@@ -270,7 +270,13 @@ def _check_native(path):
         running_source_abi=int(library.perfsage_running_source_abi())
     capabilities['cross_thread_state']=(capabilities['cross_thread_state'] and running_source_abi==1
         and hasattr(library,'perfsage_running_source_packed'))
-    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,measured_frame_abi=measured_frame_abi,paired_frame_abi=paired_frame_abi,trace_context_abi=context_abi,paired_decision_abi=pair_abi,
+    unit_abi=None
+    if hasattr(library,'perfsage_analysis_unit_abi'):
+        library.perfsage_analysis_unit_abi.restype=ctypes.c_int
+        unit_abi=int(library.perfsage_analysis_unit_abi())
+    capabilities['complete_unit_boundary']=(unit_abi==1 and all(hasattr(library,name) for name in (
+        'perfsage_execute_analysis_unit','perfsage_reduce_analysis_units','perfsage_analysis_unit_result_free')))
+    return dict(analysis_unit_abi=unit_abi,interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,measured_frame_abi=measured_frame_abi,paired_frame_abi=paired_frame_abi,trace_context_abi=context_abi,paired_decision_abi=pair_abi,
                 function_scope_abi=function_abi,function_measurement_abi=measurement_abi,analysis_measurement_abi=analysis_measurement_abi,
                 text_replacements_abi=text_abi,
                 frequency_summary_abi=frequency_abi,
@@ -357,12 +363,17 @@ def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):
     native_value=discover_native_library()
     if not native_value:
         add('native_acceleration','failed' if require_native else 'optional_missing',
-            'native library not found; build with scripts/build_vnext_native.py or use NumPy/Python')
+            'native library not found; build with scripts/build_vnext_native.py; production analysis requires the complete native unit ABI')
     else:
         native_path=Path(native_value).resolve()
         try:
             if not native_path.is_file():raise FileNotFoundError(native_path)
-            add('native_acceleration','ok',native_path,**_check_native(native_path))
+            details=_check_native(native_path)
+            add('native_acceleration','ok',native_path,**details)
+            ready=details['numeric_kernels']['complete_unit_boundary']
+            add('native_unit_boundary','ok' if ready else 'failed',
+                'complete unit ABI available; behavioral equivalence requires separate validation' if ready else
+                'production unit ABI missing or incompatible; rebuild the integrated native library')
         except Exception as exc:
             add('native_acceleration','failed',str(exc),path=str(native_path),error_type=type(exc).__name__)
 

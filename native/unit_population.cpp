@@ -1,0 +1,4314 @@
+#include "unit_operations_detail.h"
+#include "marker_semantics.h"
+#include "unit_json.h"
+#include "unit_completion.h"
+#include "unit_business.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cctype>
+#include <cstdlib>
+#include <map>
+#include <numeric>
+#include <optional>
+#include <set>
+#include <sstream>
+
+extern "C" int perfsage_fence_explanation_coverage(const std::int64_t*,std::size_t,
+        std::int64_t,std::int64_t*);
+
+namespace perfsage::unit::operation_analysis {
+namespace {
+const std::array<const char*,5> kStateNames{{"running","runnable","sleep","d","io"}};
+struct CandidateRow {
+    std::size_t index=0;
+    std::string id,source,side,scope_key,branch,leaf;
+    std::int64_t start=0,end=0,duration=0;
+    std::optional<std::int64_t> delta;
+    bool selected=false,explicit_metric=false;
+    std::array<std::int64_t,5> states{};
+};
+struct CandidateGroup {
+    std::string scope,branch,leaf;
+    std::vector<std::size_t> rows;
+};
+
+std::int64_t median(std::vector<std::int64_t> values) {
+    if(values.empty())return 0;
+    const auto middle=values.begin()+static_cast<std::ptrdiff_t>(values.size()/2);
+    std::nth_element(values.begin(),middle,values.end());
+    if(values.size()%2)return *middle;
+    const auto lower=*std::max_element(values.begin(),middle);
+    const long double average=(static_cast<long double>(lower)+*middle)/2.0L;
+    return static_cast<std::int64_t>(average);
+}
+std::optional<std::int64_t> hypothesis_impact(const V& hypothesis) {
+    const V* root=&hypothesis;
+    const auto mechanism=str(hypothesis,"mechanism");
+    if(mechanism=="sleep_dependency") {
+        const auto* detail=get(hypothesis,"sleep_detail");
+        if(detail)if(const auto* cause=get(*detail,"root_cause");cause&&object(cause))root=cause;
+    }
+    const auto root_mechanism=str(*root,"mechanism");
+    if(root_mechanism=="function_load") {
+        const auto* detail=get(*root,"function_detail");
+        if(detail)if(const auto value=int_at(*detail,"exclusive_running_ns"))return *value;
+        return int_at(*root,"observed_ns");
+    }
+    if(root_mechanism=="lock_contention") {
+        const auto* detail=get(*root,"wait_detail");
+        if(detail)if(const auto value=int_at(*detail,"impact_duration_ns"))return *value;
+        return int_at(*root,"observed_ns");
+    }
+    if(root_mechanism=="io_blocking") {
+        const auto* detail=get(*root,"io_detail");
+        if(detail)if(const auto value=int_at(*detail,"impact_duration_ns"))return *value;
+        return int_at(*root,"observed_ns");
+    }
+    if(root_mechanism=="cpu_supply") {
+        const auto* detail=get(*root,"supply_counterfactual");
+        if(detail)return int_at(*detail,"impact_duration_ns");
+        return std::nullopt;
+    }
+    return int_at(*root,"observed_ns");
+}
+std::string normalize_function(const std::string& input) {
+    std::string value;value.reserve(input.size());
+    for(std::size_t i=0;i<input.size();) {
+        const auto c=static_cast<unsigned char>(input[i]);
+        if(std::isdigit(c)) {
+            std::size_t end=i+1;while(end<input.size()&&std::isdigit(static_cast<unsigned char>(input[end])))++end;
+            const bool left=i==0||(!std::isalpha(static_cast<unsigned char>(input[i-1]))||
+                input[i-1]=='_'||input[i-1]=='#');
+            const bool right=end==input.size()||!std::isalpha(static_cast<unsigned char>(input[end]));
+            if(left&&right)value+="{n}";else value.append(input,i,end-i);
+            i=end;
+        } else {value.push_back(static_cast<char>(std::tolower(c)));++i;}
+    }
+    const auto first=value.find_first_not_of(" \t\r\n"),last=value.find_last_not_of(" \t\r\n");
+    return first==std::string::npos?std::string():value.substr(first,last-first+1);
+}
+V stable_scope(const V& original,const V* source_descriptor) {
+    O scope;
+    const auto* nested=observation_scope(original);
+    const auto source=observation_source_id(original).empty()&&source_descriptor?
+        first_string(*source_descriptor,{"source_id","id","trace_id"}):observation_source_id(original);
+    const auto add=[&](const char* key,std::initializer_list<const char*> aliases) {
+        const auto value=nested?first_string(*nested,aliases):std::string();
+        const auto normalized=(value.empty()&&(std::string(key)=="platform"||
+            std::string(key)=="application"))?"unknown-source:"+source:value;
+        if(!normalized.empty())scope[key]=normalized;
+    };
+    add("platform",{"platform"});add("application",{"application","application_name","app_name"});
+    add("process_role",{"process_role"});add("thread_role",{"thread_role"});
+    const auto& payload=metric_payload(original);
+    const auto definition=first_string(payload,{"metric_definition_id"});
+    if(!definition.empty())scope["metric_definition_id"]=definition;
+    return V(std::move(scope));
+}
+std::array<std::int64_t,5> state_values(const ScopeEvidence* evidence) {
+    return evidence?evidence->states_ns:std::array<std::int64_t,5>{};
+}
+std::string branch_for(const std::array<std::int64_t,5>& states) {
+    std::size_t best=0;for(std::size_t i=1;i<states.size();++i)if(states[i]>states[best])best=i;
+    return std::any_of(states.begin(),states.end(),[](auto value){return value>0;})?kStateNames[best]:"unknown";
+}
+std::string leaf_for(const ScopeEvidence* evidence) {
+    if(!evidence)return {};
+    if(const auto declared=first_string(evidence->metadata,{"dominant_leaf_function","leaf_function"});!declared.empty())
+        return normalize_function(declared);
+    if(!evidence->calls.data||evidence->calls.size%9||!evidence->names.data)return {};
+    const auto count=evidence->calls.size/9;
+    if(evidence->call_states.data&&evidence->call_states.size!=count*6)return {};
+    std::set<std::int64_t> parents;
+    for(std::size_t i=0;i<count;++i) {
+        const auto* row=evidence->calls.data+i*9;
+        const auto name_index=row[6];
+        if(row[7]&&name_index>=0&&static_cast<std::size_t>(name_index)<evidence->names.size&&
+           !perfsage::non_stack_marker(evidence->names.data[name_index],false))parents.insert(row[3]);
+    }
+    std::string selected;std::int64_t best_running=-1,best_duration=-1;
+    for(std::size_t i=0;i<count;++i) {
+        const auto* row=evidence->calls.data+i*9;
+        const auto name_index=row[6];
+        if(!row[7]||name_index<0||static_cast<std::size_t>(name_index)>=evidence->names.size||
+           perfsage::non_stack_marker(evidence->names.data[name_index],false)||parents.count(row[4]))continue;
+        const auto running=evidence->call_states.data?evidence->call_states.data[i*6]:row[2];
+        const auto duration=std::max<std::int64_t>(0,row[1]-row[0]);
+        if(running>best_running||(running==best_running&&duration>best_duration)) {
+            selected=evidence->names.data[name_index];best_running=running;best_duration=duration;
+        }
+    }
+    return normalize_function(selected);
+}
+std::vector<double> feature_vector(const CandidateRow& row) {
+    const auto total=std::accumulate(row.states.begin(),row.states.end(),std::int64_t(0),
+        [](std::int64_t sum,std::int64_t value){return sum+std::max<std::int64_t>(0,value);});
+    std::vector<double> output{static_cast<double>(std::max<std::int64_t>(1,row.duration))};
+    for(auto state:row.states)output.push_back(static_cast<double>(std::max<std::int64_t>(0,state))/
+        std::max<std::int64_t>(1,total));
+    return output;
+}
+double median_double(std::vector<double> values) {
+    if(values.empty())return 0.0;
+    const auto middle=values.begin()+static_cast<std::ptrdiff_t>(values.size()/2);
+    std::nth_element(values.begin(),middle,values.end());
+    if(values.size()%2)return *middle;
+    return (*std::max_element(values.begin(),middle)+*middle)/2.0;
+}
+std::vector<double> feature_scales(const std::vector<std::size_t>& rows,const std::vector<CandidateRow>& values) {
+    if(rows.empty())return {};
+    std::vector<std::vector<double>> vectors;vectors.reserve(rows.size());
+    for(auto row:rows)vectors.push_back(feature_vector(values[row]));
+    std::vector<double> scales(vectors.front().size(),1.0);
+    for(std::size_t column=0;column<scales.size();++column) {
+        std::vector<double> values_for_column;values_for_column.reserve(vectors.size());
+        for(const auto& vector:vectors)values_for_column.push_back(vector[column]);
+        const auto center=median_double(values_for_column);std::vector<double> deviations;
+        for(const auto value:values_for_column)deviations.push_back(std::abs(value-center));
+        const auto bounds=std::minmax_element(values_for_column.begin(),values_for_column.end());
+        scales[column]=std::max({2.0*median_double(std::move(deviations)),*bounds.second-*bounds.first,1e-9});
+    }
+    return scales;
+}
+double feature_distance(const CandidateRow& left,const CandidateRow& right,const std::vector<double>& scales) {
+    const auto a=feature_vector(left),b=feature_vector(right);
+    if(a.size()!=b.size()||a.size()!=scales.size())return std::numeric_limits<double>::infinity();
+    double total=0;
+    for(std::size_t i=0;i<a.size();++i)total+=std::min(1.0,std::abs(a[i]-b[i])/scales[i]);
+    return total/std::max<std::size_t>(1,a.size());
+}
+std::size_t typical_row(const std::vector<std::size_t>& rows,const std::vector<CandidateRow>& values) {
+    const auto scales=feature_scales(rows,values);
+    double best=std::numeric_limits<double>::infinity();std::size_t selected=rows.front();
+    for(std::size_t i=0;i<rows.size();++i) {
+        double score=0;
+        for(const auto candidate:rows)score+=feature_distance(values[rows[i]],values[candidate],scales);
+        if(score<best||(score==best&&values[rows[i]].id<values[selected].id)) {
+            best=score;selected=rows[i];
+        }
+    }
+    return selected;
+}
+std::string identity_for_frame(const SourceSet& sources,const FrameDirectoryRow& frame) {
+    std::string source;
+    if(frame.source_index<sources.entries.size())source=first_string(sources.entries[frame.source_index].descriptor,{"source_id","id"});
+    return "frame:"+source+":"+std::to_string(frame.tid)+":"+
+        std::to_string(frame.frame_identity)+":"+std::to_string(frame.start_ns)+":"+std::to_string(frame.end_ns);
+}
+ScopeRequest query_request(const ScopeDescriptor& scope,const std::string& id,const std::string& profile) {
+    ScopeRequest request;request.source_index=scope.source_index;request.tid=scope.tid;
+    request.ranges.push_back(ThreadRange{scope.tid,scope.start_ns,scope.end_ns});request.profile=profile;
+    request.identity=V(O{{"observation_id",id},{"scope_index",static_cast<std::int64_t>(scope.ordinal)},
+        {"purpose",scope.purpose},{"side",observation_side(scope.observation)},
+        {"metric_kind",observation_metric_kind(scope.observation,scope.purpose)}});
+    return request;
+}
+bool has_deep_request(const EvidenceSet& evidence,const std::string& id) {
+    for(const auto& item:evidence.additional)
+        if(str(item.request.identity,"observation_id")==id&&item.request.profile!="shallow")return true;
+    return false;
+}
+bool application_association_complete(const V& observation) {
+    const auto* scope=observation_scope(observation);
+    if(!scope||first_string(*scope,{"detector"})!="present_fence")return true;
+    const auto* proof=get(*scope,"application_frame_link");
+    if(!proof||!object(proof)||!boolean(get(*proof,"complete")))return false;
+    const auto method=first_string(*proof,{"method"});
+    if(method!="buffer_identity"&&method!="platform_frame_identity")return false;
+    const auto id=observation_id(observation),source=observation_source_id(observation);
+    if(id.empty()||first_string(*proof,{"observation_id"})!=id||source.empty()||
+       first_string(*proof,{"source_id"})!=source)return false;
+    const auto* evidence_refs=array(get(*proof,"evidence_refs"));
+    return evidence_refs&&!evidence_refs->empty();
+}
+}
+
+PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan& scopes,
+        const EvidenceSet& evidence,const ComparisonPlan& comparisons,const V& comparison_input,
+        const V& validation_policy,const ControlView& control) {
+    check_cancelled(control);
+    PopulationPlans output;
+    const auto* iterative_config=get(validation_policy,"iterative_analysis");
+    const auto representative_limit=integer(iterative_config?get(*iterative_config,"max_representatives_per_group"):nullptr).value_or(3);
+    const auto control_limit=integer(iterative_config?get(*iterative_config,"max_normal_control_frames_per_source"):nullptr).value_or(16);
+    if(representative_limit<1||control_limit<0)throw std::invalid_argument("invalid existing population/representative budget");
+    std::vector<CandidateRow> rows;
+    std::vector<std::size_t> selected_targets;
+    for(std::size_t i=0;i<scopes.scopes.size();++i) {
+        if((i&127u)==0)check_cancelled(control);
+        const auto& descriptor=scopes.scopes[i];const auto& observation=descriptor.observation;
+        const auto kind=observation_metric_kind(observation,descriptor.purpose);
+        if(kind!="jank"&&kind!="jank_control"&&kind!="frame_population")continue;
+        const auto side=observation_side(observation).empty()&&descriptor.source_index<sources.entries.size()?
+            first_string(sources.entries[descriptor.source_index].descriptor,{"side","role"}):observation_side(observation);
+        if(side!="target"&&side!="baseline")continue;
+        const auto id=observation_id(observation);
+        if(id.empty())continue;
+        CandidateRow row;row.index=i;row.id=id;row.source=observation_source_id(observation);
+        if(row.source.empty()&&descriptor.source_index<sources.entries.size())
+            row.source=first_string(sources.entries[descriptor.source_index].descriptor,{"source_id","id"});
+        row.side=side;row.start=descriptor.start_ns;row.end=descriptor.end_ns;
+        row.duration=std::max<std::int64_t>(0,row.end-row.start);
+        row.selected=kind=="jank"&&side=="target"&&observation_selected(observation);
+        const auto authority=first_string(metric_payload(observation),{"detection_authority"});
+        row.explicit_metric=authority.empty()||authority=="external_metric"||
+            (authority.rfind("native_",0)!=0&&!first_string(metric_payload(observation),{"metric_id"}).empty());
+        const auto* measured=i<evidence.scopes.size()?evidence.scopes[i].get():nullptr;
+        row.states=state_values(measured);row.branch=branch_for(row.states);row.leaf=leaf_for(measured);
+        const auto* source_descriptor=descriptor.source_index<sources.entries.size()?&sources.entries[descriptor.source_index].descriptor:nullptr;
+        const auto identity_scope=stable_scope(observation,source_descriptor);
+        row.scope_key=identity_scope.json();
+        for(const auto& item:comparisons.items)if(item.target_scope==i) {
+            const auto value=int_at(item.comparison,"metric_delta");
+            if(value&&truthy(get(item.comparison,"trusted_metric_delta")))row.delta=*value;
+            break;
+        }
+        rows.push_back(std::move(row));
+        if(rows.back().selected)selected_targets.push_back(rows.size()-1);
+    }
+    std::vector<std::int64_t> durations;for(auto index:selected_targets)durations.push_back(rows[index].duration);
+    const auto center=median(durations);std::vector<std::int64_t> deviations;
+    for(auto value:durations)deviations.push_back(std::llabs(value-center));
+    const auto severe_limit=durations.empty()?0:center+std::max<std::int64_t>({
+        static_cast<std::int64_t>(std::llround(median(deviations)*3.0*1.4826)),
+        static_cast<std::int64_t>(std::llround(center*.25)),1000000});
+    std::map<std::string,CandidateGroup> groups;
+    for(auto index:selected_targets) {
+        auto& row=rows[index];const auto key=row.scope_key+"|"+row.branch+"|"+row.leaf;
+        auto& group=groups[key];group.scope=row.scope_key;group.branch=row.branch;group.leaf=row.leaf;group.rows.push_back(index);
+    }
+    std::set<std::string> investigate,deferred;
+    A candidates;
+    for(auto& entry:groups) {
+        auto& group=entry.second;
+        std::stable_sort(group.rows.begin(),group.rows.end(),[&](auto a,auto b) {
+            return std::tie(rows[a].source,rows[a].start,rows[a].id)<
+                   std::tie(rows[b].source,rows[b].start,rows[b].id);
+        });
+        const bool repeated=group.rows.size()>=2;
+        const auto maximum=std::max_element(group.rows.begin(),group.rows.end(),[&](auto a,auto b) {
+            return rows[a].duration<rows[b].duration;
+        });
+        const bool severe=maximum!=group.rows.end()&&rows[*maximum].duration>severe_limit;
+        const bool explicit_target=std::any_of(group.rows.begin(),group.rows.end(),[&](auto index){return rows[index].explicit_metric;});
+        std::vector<std::int64_t> deltas;for(auto index:group.rows)if(rows[index].delta)deltas.push_back(*rows[index].delta);
+        const bool worsened=!deltas.empty()&&median(deltas)>0;
+        const bool eligible=explicit_target||repeated||severe||worsened;
+        A members,reasons;
+        for(auto index:group.rows) {
+            members.emplace_back(rows[index].id);
+            (eligible?investigate:deferred).insert(rows[index].id);
+        }
+        if(explicit_target)reasons.emplace_back("explicit_target_jank");
+        if(repeated)reasons.emplace_back("repeated_population_clue");
+        if(severe)reasons.emplace_back("robust_severity_outlier");
+        if(worsened)reasons.emplace_back("trusted_baseline_worsening");
+        if(!eligible)reasons.emplace_back("isolated_low_priority_clue");
+        std::vector<std::int64_t> group_durations;for(auto index:group.rows)group_durations.push_back(rows[index].duration);
+        const auto prevalence=static_cast<double>(group.rows.size())/std::max<std::size_t>(1,selected_targets.size());
+        const auto severity=static_cast<double>(maximum==group.rows.end()?0:rows[*maximum].duration)/std::max<std::int64_t>(1,severe_limit);
+        const auto delta_ratio=deltas.empty()?0.0:static_cast<double>(std::max<std::int64_t>(0,median(deltas)))/
+            std::max<std::int64_t>(1,median(group_durations));
+        const auto score=std::round((std::min(1.0,prevalence)*.45+
+            std::min(2.0,severity)/2*.35+std::min(1.0,delta_ratio)*.20)*10000.0)/10000.0;
+        std::ostringstream candidate_id;candidate_id<<"population-candidate:"<<entry.first;
+        const auto* candidate_scope=observation_scope(scopes.scopes[group.rows.front()].observation);
+        candidates.emplace_back(O{{"id",candidate_id.str()},{"candidate_key",candidate_id.str()},
+            {"analysis_purpose","cross_frame_anomaly_discovery"},
+            {"scope",candidate_scope?*candidate_scope:V::object()},
+            {"clue",O{{"branch",group.branch},{"leaf_function",group.leaf.empty()?V():V(group.leaf)}}},
+            {"member_observation_ids",V(std::move(members))},
+            {"member_observations",[&] { A rows_value; for(auto index:group.rows) rows_value.emplace_back(O{{"observation_id",rows[index].id},{"duration_ns",rows[index].duration},{"paired_delta_ns",rows[index].delta?V(*rows[index].delta):V()}}); return V(std::move(rows_value)); }()},
+            {"affected_frames",static_cast<std::int64_t>(group.rows.size())},
+            {"prevalence",std::round(prevalence*10000.0)/10000.0},{"median_duration_ns",median(group_durations)},
+            {"median_paired_delta_ns",deltas.empty()?V():V(median(deltas))},{"score",score},
+            {"status",eligible?"investigate":"deferred"},{"reasons",V(std::move(reasons))}});
+    }
+    std::vector<std::string> investigate_order(investigate.begin(),investigate.end());
+    std::vector<std::string> deferred_order(deferred.begin(),deferred.end());
+    std::sort(investigate_order.begin(),investigate_order.end());std::sort(deferred_order.begin(),deferred_order.end());
+    A investigate_ids,deferred_ids;for(const auto& id:investigate_order)investigate_ids.emplace_back(id);
+    for(const auto& id:deferred_order)deferred_ids.emplace_back(id);
+    std::stable_sort(candidates.begin(),candidates.end(),[](const V& left,const V& right) {
+        const auto left_status=str(left,"status"),right_status=str(right,"status");
+        if(left_status!=right_status)return left_status=="investigate";
+        const auto left_count=int_at(left,"affected_frames").value_or(0);
+        const auto right_count=int_at(right,"affected_frames").value_or(0);
+        if(left_count!=right_count)return left_count>right_count;
+        const auto left_score=num_at(left,"score").value_or(0.0);
+        const auto right_score=num_at(right,"score").value_or(0.0);
+        if(left_score!=right_score)return left_score>right_score;
+        return str(left,"id")<str(right,"id");
+    });
+    output.discovery=V(O{{"schema","population-discovery/1"},
+        {"target_population",static_cast<std::int64_t>(selected_targets.size())},
+        {"candidates",V(std::move(candidates))},{"investigate_observation_ids",V(std::move(investigate_ids))},
+        {"deferred_observation_ids",V(std::move(deferred_ids))},
+        {"investigation_frames",static_cast<std::int64_t>(investigate.size())},
+        {"deferred_frames",static_cast<std::int64_t>(deferred.size())},
+        {"coverage_ratio",static_cast<double>(investigate.size())/std::max<std::size_t>(1,selected_targets.size())},
+        {"severity_limit_ns",severe_limit}});
+
+    std::map<std::string,std::vector<std::size_t>> eligible_groups;
+    for(auto index:selected_targets)if(investigate.count(rows[index].id))
+        eligible_groups[rows[index].scope_key+"|"+rows[index].branch+"|"+rows[index].leaf].push_back(index);
+    A representative_groups,representative_ids;std::set<std::string> seen_representatives;
+    std::map<std::string,std::size_t> row_by_id;for(std::size_t i=0;i<rows.size();++i)row_by_id[rows[i].id]=i;
+    for(auto& [key,members]:eligible_groups) {
+        auto typical=typical_row(members,rows);
+        const auto severe=*std::max_element(members.begin(),members.end(),[&](auto a,auto b) {
+            if(rows[a].duration!=rows[b].duration)return rows[a].duration<rows[b].duration;
+            if(rows[a].start!=rows[b].start)return rows[a].start>rows[b].start;
+            return rows[a].id>rows[b].id;
+        });
+        std::vector<std::size_t> paired;
+        for(auto index:members)if(rows[index].delta)paired.push_back(index);
+        std::optional<std::size_t> contrast;
+        if(!paired.empty())contrast=*std::max_element(paired.begin(),paired.end(),[&](auto a,auto b) {
+            if(*rows[a].delta!=*rows[b].delta)return *rows[a].delta<*rows[b].delta;
+            if(rows[a].duration!=rows[b].duration)return rows[a].duration<rows[b].duration;
+            return rows[a].id>rows[b].id;
+        });
+        A representatives;
+        auto add=[&](std::size_t row,const char* role,const char* reason) {
+            if(representatives.size()>=static_cast<std::size_t>(representative_limit)||!seen_representatives.insert(rows[row].id).second)return;
+            representatives.emplace_back(O{{"observation_id",rows[row].id},{"role",role},{"reason",reason}});
+            representative_ids.emplace_back(rows[row].id);
+        };
+        add(typical,"typical","minimum_robust_group_distance");
+        add(severe,"severe","maximum_frame_duration");
+        if(contrast)add(*contrast,"contrast","maximum_trusted_baseline_delta");
+        // Pick one nearest real normal/baseline reference within the same
+        // business scope and mechanism branch; absence is not a normal sample.
+        std::vector<std::size_t> references;
+        for(std::size_t i=0;i<rows.size();++i)
+            if(rows[i].scope_key==rows[typical].scope_key&&rows[i].branch==rows[typical].branch&&
+               rows[i].leaf==rows[typical].leaf&&(rows[i].side=="baseline"||!rows[i].selected))references.push_back(i);
+        if(!references.empty()&&representatives.size()<static_cast<std::size_t>(representative_limit)) {
+            auto reference_population=members;
+            reference_population.insert(reference_population.end(),references.begin(),references.end());
+            const auto scales=feature_scales(reference_population,rows);
+            auto closest=*std::min_element(references.begin(),references.end(),[&](auto a,auto b) {
+                const auto ad=feature_distance(rows[typical],rows[a],scales);
+                const auto bd=feature_distance(rows[typical],rows[b],scales);
+                return ad==bd?rows[a].id<rows[b].id:ad<bd;
+            });
+            add(closest,"counterexample","nearest_normal_or_baseline_reference");
+        }
+        std::string group_id="representative-group:"+key;
+        representative_groups.emplace_back(O{{"id",group_id},
+            {"scope",observation_scope(scopes.scopes[rows[typical].index].observation)?
+                *observation_scope(scopes.scopes[rows[typical].index].observation):V::object()},
+            {"clue",O{{"branch",rows[typical].branch},{"leaf_function",rows[typical].leaf.empty()?V():V(rows[typical].leaf)}}},
+            {"member_observation_ids",V::array()},{"representatives",V(std::move(representatives))},
+            {"population_frames",static_cast<std::int64_t>(members.size())}});
+        A group_members;for(auto index:members)group_members.emplace_back(rows[index].id);
+        representative_groups.back()["member_observation_ids"]=V(std::move(group_members));
+        representative_groups.back()["scope_key"]=rows[typical].scope_key;
+    }
+    output.representatives=V(O{{"schema","representative-selection/1"},
+        {"groups",V(std::move(representative_groups))},
+        {"representative_observation_ids",V(std::move(representative_ids))},
+        {"selected_target_frames",static_cast<std::int64_t>(selected_targets.size())},
+        {"representative_frames",static_cast<std::int64_t>(seen_representatives.size())}});
+
+    A deep_ids,reference_ids,deep_rows;
+    std::set<std::string> requested_observations;
+    for(const auto& item:output.representatives.at("representative_observation_ids").items()) {
+        const auto id=item.text();auto found=row_by_id.find(id);if(found==row_by_id.end())continue;
+        const auto& row=rows[found->second];if(row.side!="target")continue;
+        deep_ids.emplace_back(id);
+        A references;
+        std::vector<std::pair<std::size_t,std::string>> baseline_references;
+        for(const auto& comparison:comparisons.items)if(comparison.target_scope==row.index)
+            for(auto base:comparison.baseline_scopes) {
+                if(base>=scopes.scopes.size())continue;
+                const auto baseline_id=observation_id(scopes.scopes[base].observation);
+                if(baseline_id.empty())continue;
+                references.emplace_back(baseline_id);
+                baseline_references.emplace_back(base,baseline_id);
+            }
+        reference_ids.emplace_back(O{{"observation_id",id},{"baseline_observation_ids",V(references)}});
+        auto request=query_request(scopes.scopes[row.index],id,"all");
+        request.identity["request_role"]="target_representative";
+        if(!has_deep_request(evidence,id)&&requested_observations.insert(id).second)
+            output.evidence_requests.push_back(request);
+        for(const auto& [base,baseline_id]:baseline_references) {
+            if(has_deep_request(evidence,baseline_id)||!requested_observations.insert(baseline_id).second)continue;
+            auto baseline_request=query_request(scopes.scopes[base],baseline_id,"all");
+            baseline_request.identity["request_role"]="paired_baseline_reference";
+            output.evidence_requests.push_back(std::move(baseline_request));
+        }
+        deep_rows.emplace_back(O{{"observation_id",id},{"scope_index",static_cast<std::int64_t>(row.index)},
+            {"profile","all"},{"baseline_observation_ids",V(std::move(references))}});
+    }
+
+    // Select bounded, time-uniform normal controls from the complete frame
+    // directory. The control limit is per observed target source and these
+    // samples stay distinct from the target anomaly population.
+    A control_ids,control_rows;std::map<std::size_t,std::vector<std::size_t>> controls_by_source;
+    std::map<std::tuple<std::size_t,I,I,I,I>,std::pair<std::string,V>> frame_operation_scope;
+    if(const auto* operation_rows=array(get(comparisons.operation_inventory,"operations")))
+        for(const auto& operation:*operation_rows) {
+            const auto operation_id=first_string(operation,{"operation_id"});
+            const auto source=int_at(operation,"source_index");
+            const auto* frames=array(get(operation,"frames"));if(!source||*source<0||!frames)continue;
+            for(const auto& frame:*frames) {
+                const auto tid=int_at(frame,"thread_id"),identity=int_at(frame,"frame_identity");
+                const auto start=int_at(frame,"start_ns"),end=int_at(frame,"end_ns");
+                if(!tid||!identity||!start||!end)continue;
+                frame_operation_scope.emplace(std::make_tuple(static_cast<std::size_t>(*source),*tid,*identity,*start,*end),
+                    std::make_pair(operation_id,copy(get(operation,"scope"))));
+            }
+        }
+    if(scopes.frames&&control_limit>0) {
+        std::set<std::size_t> sources_with_jank;
+        for(auto index:selected_targets)sources_with_jank.insert(scopes.scopes[rows[index].index].source_index);
+        std::vector<std::vector<std::pair<std::int64_t,std::int64_t>>> requested(sources.entries.size());
+        for(const auto& descriptor:scopes.scopes) {
+            const auto kind=observation_metric_kind(descriptor.observation,descriptor.purpose);
+            const auto side=observation_side(descriptor.observation).empty()&&descriptor.source_index<sources.entries.size()?
+                first_string(sources.entries[descriptor.source_index].descriptor,{"side","role"}):observation_side(descriptor.observation);
+            if(kind=="jank"&&side=="target"&&descriptor.source_index<requested.size()&&
+               descriptor.end_ns>descriptor.start_ns)
+                requested[descriptor.source_index].emplace_back(descriptor.start_ns,descriptor.end_ns);
+        }
+        for(auto& ranges:requested) {
+            std::sort(ranges.begin(),ranges.end());std::vector<std::pair<std::int64_t,std::int64_t>> merged;
+            for(const auto& range:ranges) {
+                if(merged.empty()||range.first>merged.back().second)merged.push_back(range);
+                else merged.back().second=std::max(merged.back().second,range.second);
+            }
+            ranges=std::move(merged);
+        }
+        std::vector<std::size_t> frame_order(scopes.frames->rows.size());
+        for(std::size_t i=0;i<frame_order.size();++i)frame_order[i]=i;
+        std::stable_sort(frame_order.begin(),frame_order.end(),[&](auto left,auto right) {
+            const auto& a=scopes.frames->rows[left];const auto& b=scopes.frames->rows[right];
+            return std::tie(a.source_index,a.start_ns,a.end_ns,a.tid,a.frame_identity)<
+                std::tie(b.source_index,b.start_ns,b.end_ns,b.tid,b.frame_identity);
+        });
+        for(const auto i:frame_order) {
+            const auto& frame=scopes.frames->rows[i];
+            if(frame.detection_state!=0||!sources_with_jank.count(frame.source_index)||frame.source_index>=requested.size())continue;
+            const auto& ranges=requested[frame.source_index];
+            const auto overlap=std::lower_bound(ranges.begin(),ranges.end(),frame.start_ns,
+                [](const auto& range,std::int64_t start){return range.second<=start;});
+            if(overlap!=ranges.end()&&overlap->first<frame.end_ns)continue;
+            controls_by_source[frame.source_index].push_back(i);
+        }
+        for(auto& [source_index,indices]:controls_by_source) {
+            (void)source_index;
+            std::stable_sort(indices.begin(),indices.end(),[&](auto a,auto b) {
+                const auto& left=scopes.frames->rows[a];const auto& right=scopes.frames->rows[b];
+                return std::tie(left.start_ns,left.tid,left.frame_identity)<std::tie(right.start_ns,right.tid,right.frame_identity);
+            });
+            if(indices.size()>static_cast<std::size_t>(control_limit)) {
+                std::vector<std::size_t> sampled;sampled.reserve(static_cast<std::size_t>(control_limit));
+                for(std::int64_t n=0;n<control_limit;++n) {
+                    const auto position=static_cast<std::size_t>(std::llround(
+                        static_cast<double>(n)*(indices.size()-1)/std::max<std::int64_t>(1,control_limit-1)));
+                    if(sampled.empty()||sampled.back()!=indices[position])sampled.push_back(indices[position]);
+                }
+                indices=std::move(sampled);
+            }
+            for(auto index:indices) {
+                const auto& frame=scopes.frames->rows[index];const auto id=identity_for_frame(sources,frame);
+                control_ids.emplace_back(id);
+                ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;
+                request.ranges.push_back(ThreadRange{frame.tid,frame.start_ns,frame.end_ns});request.profile="all";
+                const auto operation=frame_operation_scope.find(std::make_tuple(frame.source_index,frame.tid,
+                    frame.frame_identity,frame.start_ns,frame.end_ns));
+                const auto scope=operation==frame_operation_scope.end()?V():operation->second.second;
+                const auto operation_id=operation==frame_operation_scope.end()?std::string():operation->second.first;
+                std::set<std::string> source_metric_definitions;
+                for(const auto& descriptor:scopes.scopes)if(descriptor.source_index==frame.source_index&&
+                    observation_metric_kind(descriptor.observation,descriptor.purpose)=="jank") {
+                    const auto definition=first_string(metric_payload(descriptor.observation),{"metric_definition_id"});
+                    if(!definition.empty())source_metric_definitions.insert(definition);
+                }
+                request.identity=V(O{{"observation_id",id},{"purpose","normal_control"},
+                    {"source_id",frame.source_index<sources.entries.size()?V(first_string(sources.entries[frame.source_index].descriptor,{"source_id","id"})):V()},
+                    {"side","target"},{"metric_kind","jank_control"},
+                    {"selection",O{{"selected",false},{"kind","normal_frame_control"}}},
+                    {"thread_id",frame.tid},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
+                    {"frame_identity",frame.frame_identity},{"normal_control",true},
+                    {"metric_definition_id",source_metric_definitions.size()==1?V(*source_metric_definitions.begin()):V()},
+                    {"operation_id",operation_id.empty()?V():V(operation_id)},
+                    {"scope",scope}});
+                control_rows.emplace_back(O{{"observation_id",id},
+                    {"source_id",first_string(sources.entries[frame.source_index].descriptor,{"source_id","id"})},
+                    {"source_index",static_cast<std::int64_t>(frame.source_index)},
+                    {"side","target"},{"metric_kind","jank_control"},{"purpose","normal_control"},
+                    {"metric_definition_id",source_metric_definitions.size()==1?V(*source_metric_definitions.begin()):V()},
+                    {"thread_id",frame.tid},{"frame_identity",frame.frame_identity},
+                    {"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
+                    {"scope",scope},{"operation_id",operation_id.empty()?V():V(operation_id)},
+                    {"control_status","pending_mechanism_investigation"}});
+                const bool materialized=std::any_of(evidence.additional.begin(),evidence.additional.end(),
+                    [&](const auto& item) {
+                        return str(item.request.identity,"purpose")=="normal_control"&&
+                            str(item.request.identity,"observation_id")==id&&item.evidence;
+                    });
+                if(!materialized)output.evidence_requests.push_back(std::move(request));
+            }
+        }
+    }
+    output.representatives["normal_control_observation_ids"]=V(std::move(control_ids));
+    output.representatives["normal_control_observations"]=V(control_rows);
+    A representative_population;
+    for(const auto& row:rows) {
+        const auto& observation=scopes.scopes[row.index].observation;
+        const auto* nested_scope=observation_scope(observation);
+        O state_map;for(std::size_t i=0;i<kStateNames.size();++i)state_map[kStateNames[i]]=row.states[i];
+        representative_population.emplace_back(O{{"observation_id",row.id},{"source_id",row.source},
+            {"side",row.side},{"scope_key",row.scope_key},
+            {"scope",nested_scope?*nested_scope:V::object()},{"start_ns",row.start},{"end_ns",row.end},
+            {"duration_ns",row.duration},{"selected",row.selected},{"branch",row.branch},
+            {"leaf_function",row.leaf.empty()?V():V(row.leaf)},{"states_ns",V(std::move(state_map))},
+            {"paired_delta_ns",row.delta?V(*row.delta):V()}});
+    }
+    A base_scopes;
+    for(std::size_t index=0;index<scopes.scopes.size();++index) {
+        const auto& scope=scopes.scopes[index];const auto& observation=scope.observation;
+        const auto* source=scope.source_index<sources.entries.size()?&sources.entries[scope.source_index].descriptor:nullptr;
+        const auto source_id=source?first_string(*source,{"source_id","id"}):std::string();
+        auto side=observation_side(observation);
+        if(side.empty()&&source)side=first_string(*source,{"side","role"});
+        base_scopes.emplace_back(O{{"observation_id",observation_id(observation)},
+            {"scope_index",static_cast<std::int64_t>(index)},
+            {"source_index",static_cast<std::int64_t>(scope.source_index)},
+            {"source_id",source_id.empty()?V():V(source_id)},
+            {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
+            {"purpose",scope.purpose},{"side",side.empty()?V():V(side)},
+            {"metric_kind",observation_metric_kind(observation,scope.purpose)}});
+    }
+    const V* manifest=get(comparison_input,"manifest");
+    const V* selected_history=manifest?get(*manifest,"selected_history"):get(comparison_input,"selected_history");
+    if(selected_history&&!array(selected_history))
+        throw std::invalid_argument("selected history must be the frozen revision array");
+    const auto* history_config=manifest?get(*manifest,"config"):nullptr;
+    std::set<std::string> explicitly_selected_runs;
+    if(const auto* runs=history_config?array(get(*history_config,"history_runs")):nullptr)
+        for(const auto& run:*runs) {
+            const auto id=scalar_key(&run);
+            if(!id.empty())explicitly_selected_runs.insert(id);
+        }
+    std::set<std::string> selected_revision_ids;
+    if(selected_history)for(const auto& revision:*array(selected_history)) {
+        const auto revision_id=first_string(revision,{"revision_id"});
+        const auto run_id=first_string(revision,{"run_id"});
+        const auto* signature=get(revision,"signature");
+        if(revision_id.empty()||run_id.empty()||!signature||!object(signature)||
+           (!explicitly_selected_runs.empty()&&!explicitly_selected_runs.count(run_id))||
+           !selected_revision_ids.insert(revision_id).second)
+            throw std::invalid_argument("selected history contains an unselected or incomplete revision");
+    }
+    V baseline_reference_plan(reference_ids);
+    A deep_requests;
+    const auto append_request=[&](const ScopeRequest& request,const char* status) {
+        A ranges;for(const auto& range:request.ranges)
+            ranges.emplace_back(O{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
+        const auto source_id=request.source_index<sources.entries.size()?
+            first_string(sources.entries[request.source_index].descriptor,{"source_id","id"}):std::string();
+        deep_requests.emplace_back(O{{"identity",request.identity},
+            {"source_index",static_cast<std::int64_t>(request.source_index)},
+            {"source_id",source_id.empty()?V():V(source_id)},{"thread_id",request.tid},
+            {"profile",request.profile},{"ranges",V(std::move(ranges))},{"status",status}});
+    };
+    for(const auto& item:evidence.additional)append_request(item.request,"materialized");
+    for(const auto& request:output.evidence_requests) {
+        append_request(request,"planned");
+    }
+    V history_budget_value=V(8);
+    const V* manifest_config=manifest?get(*manifest,"config"):nullptr;
+    A selected_history_runs;
+    const V* configured_history_runs=manifest_config?get(*manifest_config,"history_runs"):nullptr;
+    if(const auto* values=array(configured_history_runs)) {
+        std::set<std::string> seen_runs;
+        for(const auto& value:*values) {
+            const auto run=scalar_key(&value);
+            if(!run.empty()&&seen_runs.insert(run).second)selected_history_runs.emplace_back(run);
+        }
+    }
+    if(manifest_config)if(const auto* budgets=get(*manifest_config,"budgets"))
+        if(const auto* max_queries=get(*budgets,"max_history_queries"))history_budget_value=*max_queries;
+    A history_source_snapshot;
+    for(const auto& source:sources.entries) {
+        O row;
+        for(const auto* field:{"source_id","sha256","side"})if(const auto* value=get(source.descriptor,field))row[field]=*value;
+        history_source_snapshot.emplace_back(std::move(row));
+    }
+    const auto dataset_id=manifest?first_string(*manifest,{"run_id"}):std::string();
+    const auto evidence_snapshot=manifest&&has(*manifest,"analysis_fingerprint")?
+        first_string(*manifest,{"analysis_fingerprint"}):
+        stable_identity("history-evidence-snapshot",V(A{V(dataset_id),V(std::move(history_source_snapshot))}));
+    output.deep_investigation=V(O{{"schema","deep-investigation-plan/1"},
+        {"representative_target_ids",V(std::move(deep_ids))},
+        {"representative_fact_ids",V::array()},
+        {"baseline_reference_ids",V(std::move(reference_ids))},
+        {"investigation_population_ids",copy(get(output.discovery,"investigate_observation_ids"))},
+        {"deep_observations",V(std::move(deep_rows))},
+        {"representative_population",V(std::move(representative_population))},
+        {"max_representatives_per_group",representative_limit},
+        {"max_normal_control_frames_per_source",control_limit},
+        {"normal_control_ids",copy(get(output.representatives,"normal_control_observation_ids"))},
+        {"normal_control_observations",V(std::move(control_rows))},
+        {"deferred_target_ids",copy(get(output.discovery,"deferred_observation_ids"))},
+        {"initial_query_count",static_cast<std::int64_t>(output.evidence_requests.size())},
+        {"base_measurement_plan",O{{"schema","population-base-measurement/1"},
+            {"status","original_scopes_already_materialized"},{"profile","all"},
+            {"scope_count",static_cast<std::int64_t>(base_scopes.size())},
+            {"scopes",V(std::move(base_scopes))},
+            {"mechanism_check_complete",false}}},
+        {"deep_request_plan",O{{"schema","population-deep-request-plan/1"},
+            {"profile","all"},{"requests",V(std::move(deep_requests))},
+            {"representative_target_ids",copy(get(output.representatives,"representative_observation_ids"))},
+            {"normal_control_ids",copy(get(output.representatives,"normal_control_observation_ids"))},
+            {"paired_baseline_ids",std::move(baseline_reference_plan)}}},
+        {"selected_history",selected_history?*selected_history:V::array()},
+        {"selected_history_runs",V(std::move(selected_history_runs))},
+        {"selected_history_query_budget",history_budget_value},
+        {"history_dataset_id",dataset_id},{"history_evidence_snapshot",evidence_snapshot}});
+    if(selected_history)output.deep_investigation["selected_history_review_schema"]="selected-history-review/1";
+    return output;
+}
+
+namespace {
+V scope_identity_value(const ScopeDescriptor& scope) {
+    return V(O{{"ordinal",static_cast<std::int64_t>(scope.ordinal)},
+        {"source_index",static_cast<std::int64_t>(scope.source_index)},
+        {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
+        {"observation",scope.observation}});
+}
+std::string exact_signature(const V& row) {
+    const auto source=first_string(row,{"source","origin","candidate_source"});
+    const auto mechanism=first_string(row,{"mechanism"});
+    if(mechanism.empty()||source=="llm"||source=="codrax"||mechanism=="llm_candidate")return {};
+    const auto* signature=get(row,"signature_key");
+    if(!signature)signature=get(row,"signature");
+    if(!signature||signature->null())return {};
+    return mechanism+"|"+signature->json();
+}
+std::string exact_signature_display(const V& row) {
+    const auto* signature=get(row,"signature_key");
+    if(!signature)signature=get(row,"signature");
+    if(!signature)return {};
+    if(const auto* text=std::get_if<std::string>(&signature->data))return *text;
+    return signature->json();
+}
+bool complete_receipt(const V& row) {
+    const auto* coverage=get(row,"coverage");
+    return coverage&&truthy(get(*coverage,"complete"));
+}
+V history_metric_definition(const V& observation) {
+    const auto& payload=metric_payload(observation);
+    const auto id=first_string(payload,{"metric_definition_id","definition_id"});
+    const auto revision=first_string(payload,{"definition_revision","metric_definition_revision"});
+    if(id.empty()||revision.empty())return V();
+    return V(O{{"id",id},{"revision",revision}});
+}
+bool history_observation_applicable(const V& observation,const V& signature) {
+    const auto* scope=observation_scope(observation);
+    if(!scope||!object(scope))return false;
+    const auto platform=first_string(*scope,{"platform"});
+    const auto application=first_string(*scope,{"application","application_name","app_name"});
+    const auto expected_platform=first_string(signature,{"platform"});
+    const auto expected_application=first_string(signature,{"application"});
+    const auto* expected_metric=get(signature,"metric_definition");
+    const auto metric=history_metric_definition(observation);
+    return !platform.empty()&&!application.empty()&&platform==expected_platform&&
+        application==expected_application&&expected_metric&&metric.json()==expected_metric->json();
+}
+V history_candidate_identity(const V& candidate,const V& observation) {
+    const auto* scope=observation_scope(observation);
+    const auto& payload=metric_payload(observation);
+    V metric=history_metric_definition(observation);
+    const auto* saved_identity=get(candidate,"history_identity");
+    const auto function=first_string(candidate,{"function","function_name"});
+    const auto cause=first_string(candidate,{"cause","object"});
+    auto object_name=!function.empty()?function:cause;
+    if(object_name.empty())object_name=first_string(candidate,{"caller","file"});
+    if(saved_identity&&object(saved_identity))object_name=first_string(*saved_identity,{"object"});
+    const auto rule=saved_identity&&object(saved_identity)?first_string(*saved_identity,{"rule_version"}):
+        first_string(candidate,{"revision","rule_version"});
+    const auto platform=scope?first_string(*scope,{"platform"}):std::string();
+    const auto application=scope?first_string(*scope,{"application","application_name","app_name"}):std::string();
+    const auto identity_metric=saved_identity&&object(saved_identity)?get(*saved_identity,"metric_definition"):nullptr;
+    O result{{"mechanism",saved_identity&&object(saved_identity)?copy(get(*saved_identity,"mechanism")):
+            V(first_string(candidate,{"mechanism"}))},
+        {"metric_definition",identity_metric?copy(identity_metric):std::move(metric)},
+        {"object",object_name.empty()?V():V(object_name)},
+        {"rule_version",rule.empty()?copy(get(payload,"rule_version")):V(rule)},
+        {"normalization","problem-match/1"}};
+    result["platform"]=saved_identity&&object(saved_identity)?copy(get(*saved_identity,"platform")):
+        platform.empty()?V():V(platform);
+    result["application"]=saved_identity&&object(saved_identity)?copy(get(*saved_identity,"application")):
+        application.empty()?V():V(application);
+    return V(std::move(result));
+}
+std::string history_comparison(const V& candidate,const V& previous) {
+    static const std::array<const char*,6> required{{"platform","application","metric_definition",
+        "mechanism","object","rule_version"}};
+    for(const auto* key:required)if(!has(candidate,key)||!has(previous,key)||
+        copy(get(candidate,key)).null()||copy(get(previous,key)).null())return "insufficient";
+    if(const auto* metric=get(candidate,"metric_definition");!object(metric)||
+       first_string(*metric,{"id"}).empty()||first_string(*metric,{"revision"}).empty())return "insufficient";
+    if(const auto* metric=get(previous,"metric_definition");!object(metric)||
+       first_string(*metric,{"id"}).empty()||first_string(*metric,{"revision"}).empty())return "insufficient";
+    for(std::size_t i=0;i<5;++i)if(copy(get(candidate,required[i])).json()!=copy(get(previous,required[i])).json())
+        return "incompatible";
+    return copy(get(candidate,"rule_version")).json()==copy(get(previous,"rule_version")).json()&&
+        copy(get(candidate,"normalization")).json()==copy(get(previous,"normalization")).json()?"exact":"compatible";
+}
+bool known_deep_complete(const EvidenceSet& evidence,const std::string& id) {
+    for(const auto& extra:evidence.additional) {
+        if(str(extra.request.identity,"observation_id")!=id||extra.request.profile=="shallow"||!extra.evidence)continue;
+        if(extra.evidence->unknown_ns!=0)continue;
+        const auto* coverage=get(extra.evidence->metadata,"coverage");
+        if(coverage&&truthy(get(*coverage,"complete")))return true;
+    }
+    return false;
+}
+V source_identity(const V& source) {
+    O identity;
+    for(const auto* key:{"source_id","sha256","side","file_identity","plan_identity",
+            "test_case_name","test_case_execution_id"})
+        if(const auto* value=get(source,key);value&&!value->null())identity[key]=*value;
+    return V(std::move(identity));
+}
+bool same_json(const V* left,const V* right) {
+    return left&&right&&left->json()==right->json();
+}
+void merge_record_array(V& destination,const V& source,const char* field) {
+    const auto* incoming=array(get(source,field));
+    if(!incoming)return;
+    if(!has(destination,field))destination[field]=V::array();
+    auto* existing=std::get_if<A>(&get(destination,field)->data);
+    if(!existing)throw std::invalid_argument(std::string("unit business field is not an array: ")+field);
+    std::set<std::string> seen;
+    for(const auto& row:*existing)seen.insert(row.json());
+    for(const auto& row:*incoming)if(seen.insert(row.json()).second)existing->push_back(row);
+}
+void rebase_source_index(V& row,const std::string& source_id,
+        const std::map<std::string,std::size_t>& manifest_source_order) {
+    const auto found=manifest_source_order.find(source_id);
+    row["source_index"]=found==manifest_source_order.end()?V():V(static_cast<std::int64_t>(found->second));
+}
+V startup_business_identity(const V& observation) {
+    O identity;
+    const auto& payload=metric_payload(observation);
+    const auto* scope=observation_scope(observation);
+    for(const auto* key:{"application_name","test_case_name","operation_name","operation_ordinal",
+            "startup_type","metric_definition_id","definition_revision"}) {
+        if(has(payload,key))identity[key]=copy(get(payload,key));
+        else if(scope&&has(*scope,key))identity[key]=copy(get(*scope,key));
+    }
+    return identity_fields(V(std::move(identity)));
+}
+struct StartupStageAggregate {
+    V identity;
+    std::set<std::string> target_ids,baseline_ids;
+    std::map<std::string,std::map<std::string,std::int64_t>> target;
+    std::map<std::string,std::map<std::string,std::int64_t>> baseline;
+    std::map<std::string,V> stage_identity;
+};
+std::pair<A,A> aggregate_startup_stages(const std::vector<V>& startup_rows) {
+    std::map<std::string,StartupStageAggregate> cohorts;
+    for(const auto& startup:startup_rows) {
+        const auto side=first_string(startup,{"side"});
+        if(side!="target"&&side!="baseline")continue;
+        const auto id=first_string(startup,{"startup_id"});if(id.empty())continue;
+        const auto identity=copy(get(startup,"business_identity"));
+        const auto key=object(&identity)?identity.json():std::string();
+        if(key.empty())continue;
+        auto& cohort=cohorts[key];if(cohort.identity.null())cohort.identity=identity;
+        auto& ids=side=="target"?cohort.target_ids:cohort.baseline_ids;
+        auto& values=side=="target"?cohort.target:cohort.baseline;
+        if(!ids.insert(id).second)continue;
+        const auto* stages=array(get(startup,"stages"));if(!stages)continue;
+        for(const auto& stage:*stages) {
+            const auto from=first_string(stage,{"start_boundary"}),to=first_string(stage,{"end_boundary"});
+            const auto duration=int_at(stage,"duration_ns");if(from.empty()||to.empty()||!duration||*duration<0)continue;
+            const auto stage_key=V(A{V(from),V(to)}).json();
+            cohort.stage_identity.emplace(stage_key,O{{"start_boundary",from},{"end_boundary",to}});
+            values[stage_key].emplace(id,*duration);
+        }
+    }
+    A applications,statistics;
+    for(const auto& [cohort_key,cohort]:cohorts) {
+        (void)cohort_key;
+        A target_ids,baseline_ids;
+        for(const auto& id:cohort.target_ids)target_ids.emplace_back(id);
+        for(const auto& id:cohort.baseline_ids)baseline_ids.emplace_back(id);
+        applications.emplace_back(O{{"business_identity",cohort.identity},
+            {"target_startup_count",static_cast<std::int64_t>(cohort.target_ids.size())},
+            {"baseline_startup_count",static_cast<std::int64_t>(cohort.baseline_ids.size())},
+            {"target_startup_ids",V(std::move(target_ids))},
+            {"baseline_startup_ids",V(std::move(baseline_ids))}});
+        for(const auto& [stage_key,stage]:cohort.stage_identity) {
+            const auto target=cohort.target.find(stage_key),baseline=cohort.baseline.find(stage_key);
+            const std::map<std::string,std::int64_t> empty;
+            const auto& target_values=target==cohort.target.end()?empty:target->second;
+            const auto& baseline_values=baseline==cohort.baseline.end()?empty:baseline->second;
+            std::vector<std::int64_t> target_durations,baseline_durations;
+            for(const auto& [id,duration]:target_values){(void)id;target_durations.push_back(duration);}
+            for(const auto& [id,duration]:baseline_values){(void)id;baseline_durations.push_back(duration);}
+            const bool target_complete=!cohort.target_ids.empty()&&target_values.size()==cohort.target_ids.size();
+            const bool baseline_complete=!cohort.baseline_ids.empty()&&baseline_values.size()==cohort.baseline_ids.size();
+            const V target_median=target_durations.empty()?V():V(median(std::move(target_durations)));
+            const V baseline_median=baseline_durations.empty()?V():V(median(std::move(baseline_durations)));
+            V delta;
+            if(target_complete&&baseline_complete) {
+                const auto target_value=std::get_if<std::int64_t>(&target_median.data);
+                const auto baseline_value=std::get_if<std::int64_t>(&baseline_median.data);
+                if(target_value&&baseline_value)delta=V(*target_value-*baseline_value);
+            }
+            const auto status=target_values.empty()&&baseline_values.empty()?"unavailable":
+                target_complete&&baseline_complete?"measured":"partial";
+            statistics.emplace_back(O{{"business_identity",cohort.identity},{"stage",stage},
+                {"target_median_duration_ns",target_median},{"baseline_median_duration_ns",baseline_median},
+                {"duration_delta_ns",delta},{"target_coverage",O{{"known",static_cast<std::int64_t>(target_values.size())},
+                    {"total",static_cast<std::int64_t>(cohort.target_ids.size())},{"complete",target_complete}}},
+                {"baseline_coverage",O{{"known",static_cast<std::int64_t>(baseline_values.size())},
+                    {"total",static_cast<std::int64_t>(cohort.baseline_ids.size())},{"complete",baseline_complete}}},
+                {"comparison_basis",cohort.baseline_ids.empty()?V("unpaired_population"):V("population_cohort")},
+                {"causal_claim",false},{"status",status}});
+        }
+    }
+    return {std::move(applications),std::move(statistics)};
+}
+V insufficient_window_explanation(const std::string& reason) {
+    return O{{"basis","anomalous_fence_gap_union"},{"status","insufficient"},{"reason",reason},
+        {"total_ns",V()},{"explained_ns",V()},{"unexplained_ns",V()},{"ratio",V()}};
+}
+std::string startup_window_status(const std::string& source_status) {
+    if(source_status=="matched"||source_status.find("uniquely_associated")!=std::string::npos)return "matched";
+    if(source_status=="skipped_invalid"||source_status.find("invalid")!=std::string::npos)return "skipped_invalid";
+    if(source_status.find("unresolved")!=std::string::npos||source_status.find("unmatched")!=std::string::npos||
+       source_status.find("ambiguous")!=std::string::npos||source_status.find("not_observed")!=std::string::npos)
+        return "application_unresolved";
+    if(source_status=="cancelled")return "cancelled";
+    return "failed";
+}
+V project_startup_windows(const V* input_rows,const V& startups,const V& errors,const V& local_windows) {
+    const auto* frozen=array(input_rows);
+    if(!frozen)return V::array();
+    std::map<std::int64_t,V> supplied;
+    if(const auto* rows=array(&local_windows))for(const auto& item:*rows) {
+        const auto row=int_at(item,"row");const auto* window=get(item,"window");
+        if(!row||!window||!object(window))throw std::invalid_argument("startup window calculation lacks its frozen row");
+        const auto [found,inserted]=supplied.emplace(*row,item);
+        if(!inserted&&found->second.json()!=item.json())
+            throw std::runtime_error("conflicting startup window calculation identity");
+    }
+    A output;
+    for(const auto& input:*frozen) {
+        const auto row=int_at(input,"row");
+        if(!row)throw std::invalid_argument("frozen startup window has no integer row identity");
+        auto found=supplied.find(*row);
+        if(found!=supplied.end()) {
+            if(!same_json(get(found->second,"window"),&input))
+                throw std::runtime_error("startup calculation differs from frozen Excel row");
+            output.push_back(found->second);supplied.erase(found);continue;
+        }
+        const auto expected_startup_id="Excel row "+std::to_string(*row);
+        const V* matched_startup=nullptr;
+        if(const auto* rows=array(&startups))for(const auto& startup:*rows)
+            if(first_string(startup,{"input_startup_id"})==expected_startup_id) {
+                matched_startup=&startup;break;
+            }
+        V status;V startup_id;V error;
+        if(matched_startup) {
+            status=V("matched");startup_id=copy(get(*matched_startup,"startup_id"));
+        } else {
+            if(const auto* rows=array(&errors))for(const auto& candidate:*rows)
+                if(first_string(candidate,{"startup_id"})==expected_startup_id||int_at(candidate,"row")==row) {
+                    error=candidate;
+                    status=V(startup_window_status(first_string(candidate,{"status","error","reason"})));
+                    break;
+                }
+            if(status.null()) {
+                if(const auto raw=first_string(input,{"status"});raw=="skipped_invalid"||raw=="failed"||raw=="cancelled")
+                    status=V(raw);
+                else status=V(array(&startups)&&!array(&startups)->empty()?"application_unresolved":"failed");
+            }
+        }
+        O result{{"row",*row},{"window",input},{"status",status}};
+        if(!startup_id.null())result["startup_id"]=startup_id;
+        if(!error.null())result["error"]=error;
+        output.emplace_back(std::move(result));
+    }
+    if(!supplied.empty())throw std::runtime_error("startup calculation is outside frozen Excel rows");
+    return V(std::move(output));
+}
+V calculate_window_explanation(const V* inputs,std::int64_t row_number) {
+    if(!inputs||!object(inputs))return insufficient_window_explanation("window_contribution_receipt_unavailable");
+    const auto* expected=array(get(*inputs,"expected_scopes"));
+    const auto* receipts=array(get(*inputs,"receipts"));
+    if(!expected||!receipts)return insufficient_window_explanation("window_contribution_receipt_malformed");
+    const auto identity_key=[](const V& value) {
+        return first_string(value,{"source_id"})+"\x1f"+first_string(value,{"observation_id"});
+    };
+    std::map<std::string,V> expected_by_identity,receipt_by_identity;
+    bool expected_identity_complete=true;
+    for(const auto& item:*expected) {
+        const auto key=identity_key(item);
+        if(key=="\x1f") {expected_identity_complete=false;continue;}
+        const auto [found,inserted]=expected_by_identity.emplace(key,item);
+        if(!inserted&&found->second.json()!=item.json())
+            return insufficient_window_explanation("conflicting_expected_scope_identity");
+    }
+    for(const auto& receipt:*receipts) {
+        if(!object(&receipt)||int_at(receipt,"row").value_or(-1)!=row_number)continue;
+        const auto key=identity_key(receipt);
+        if(key=="\x1f")return insufficient_window_explanation("contribution_scope_identity_missing");
+        if(!expected_by_identity.count(key))
+            return insufficient_window_explanation("contribution_outside_window_scope");
+        const auto [found,inserted]=receipt_by_identity.emplace(key,receipt);
+        if(!inserted&&found->second.json()!=receipt.json())
+            return insufficient_window_explanation("conflicting_window_contribution_receipt");
+    }
+    if(!expected_identity_complete||expected_by_identity.empty())
+        return insufficient_window_explanation("window_scope_identity_incomplete");
+    if(receipt_by_identity.size()!=expected_by_identity.size())
+        return insufficient_window_explanation("window_contribution_coverage_incomplete");
+    std::optional<std::int64_t> budget;
+    std::vector<std::int64_t> rows;
+    for(const auto& [identity,receipt]:receipt_by_identity) {
+        (void)identity;
+        if(first_string(receipt,{"coverage_status","status"})!="complete")
+            return insufficient_window_explanation("window_contribution_coverage_incomplete");
+        const auto receipt_budget=int_at(receipt,"gap_duration_ns");
+        const auto* contributions=array(get(receipt,"contributions"));
+        if(!receipt_budget||*receipt_budget<0||!contributions)
+            return insufficient_window_explanation("window_contribution_receipt_malformed");
+        if(budget&&*budget!=*receipt_budget)
+            return insufficient_window_explanation("conflicting_window_gap_budget");
+        budget=*receipt_budget;
+        for(const auto& contribution:*contributions) {
+            const auto frame_start=int_at(contribution,"frame_start_ns");
+            const auto frame_end=int_at(contribution,"frame_end_ns");
+            const auto gap_start=int_at(contribution,"gap_start_ns");
+            const auto gap_end=int_at(contribution,"gap_end_ns");
+            const auto impact=int_at(contribution,"unclipped_impact_ns");
+            const auto participants=int_at(contribution,"participant_count");
+            const auto* supported_value=get(contribution,"supported");
+            const auto* endpoint_value=get(contribution,"endpoint_interval");
+            const auto* supported=supported_value?std::get_if<bool>(&supported_value->data):nullptr;
+            const auto* endpoint=endpoint_value?std::get_if<bool>(&endpoint_value->data):nullptr;
+            if(!object(&contribution)||!frame_start||!frame_end||!gap_start||!gap_end||!impact||
+               !participants||!supported||!endpoint||*frame_end<*frame_start||*impact<0||*participants<=0)
+                return insufficient_window_explanation("window_contribution_row_malformed");
+            rows.insert(rows.end(),{*frame_start,*frame_end,*gap_start,*gap_end,*impact,
+                *supported?1:0,*participants,*endpoint?1:0});
+        }
+    }
+    if(!budget)return insufficient_window_explanation("window_gap_budget_unavailable");
+    if(*budget==0)return insufficient_window_explanation("zero_fence_gap_budget");
+    std::int64_t output[2]{};
+    const auto* data=rows.empty()?nullptr:rows.data();
+    const auto code=perfsage_fence_explanation_coverage(data,rows.size()/8,*budget,output);
+    if(code!=0)throw std::runtime_error("native fence explanation coverage kernel rejected contribution rows");
+    return O{{"basis","anomalous_fence_gap_union"},{"status","measured"},{"total_ns",*budget},
+        {"explained_ns",output[0]},{"unexplained_ns",output[1]},
+        {"ratio",static_cast<double>(output[0])/static_cast<double>(*budget)}};
+}
+V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
+        const ComparisonPlan& comparisons,const InvestigationResults& investigation) {
+    struct WindowRow {V window;std::set<std::size_t> scopes;std::vector<std::string> resolutions;};
+    std::map<std::int64_t,WindowRow> windows;
+    std::map<std::size_t,std::string> source_by_scope;
+    if(const auto* bindings=array(&comparisons.operation_bindings))for(const auto& binding:*bindings) {
+        const auto index=int_at(binding,"scope_index");
+        if(index&&*index>=0)source_by_scope[static_cast<std::size_t>(*index)]=first_string(binding,{"source_id"});
+    }
+    const auto add_window=[&](const V& row,const std::string& resolution) {
+        if(!object(&row))return;
+        const auto number=int_at(row,"row");if(!number)return;
+        auto& entry=windows[*number];
+        if(entry.window.null())entry.window=row;
+        else if(entry.window.json()!=row.json())throw std::runtime_error("conflicting frozen window row identity");
+        if(!resolution.empty())entry.resolutions.push_back(resolution);
+    };
+    if(const auto* resolutions=array(&scopes.external_frame_resolution))for(const auto& resolution:*resolutions)
+        if(const auto* row=get(resolution,"observation"))add_window(*row,first_string(resolution,{"status"}));
+    for(std::size_t index=0;index<scopes.scopes.size();++index) {
+        const auto& scope=scopes.scopes[index];
+        if(scope.purpose.find("fence")==std::string::npos&&!has(scope.observation,"window"))continue;
+        const auto* nested=get(scope.observation,"window");
+        const auto* row=nested&&object(nested)?nested:&scope.observation;
+        add_window(*row,{});
+        if(const auto number=int_at(*row,"row"))windows[*number].scopes.insert(index);
+    }
+    if(windows.empty())return V::array();
+    std::map<std::string,std::vector<const V*>> findings_by_scope;
+    if(const auto* findings=array(&investigation.findings))for(const auto& finding:*findings)
+        if(const auto* identity=get(finding,"scope_identity");identity&&object(identity))
+            findings_by_scope[identity->json()].push_back(&finding);
+    const auto* contribution_rows=array(get(investigation.display_evidence,"fence_window_contributions"));
+    A calculations;
+    for(const auto& [row_number,window]:windows) {
+        A details,observations;std::set<std::string> seen_findings,seen_frames;
+        A expected_scopes,window_contributions;std::set<std::string> expected_scope_keys;
+        struct FindingAggregate {std::string mechanism,title;std::set<std::string> members;
+            std::map<std::string,std::int64_t> impacts;};
+        std::map<std::string,FindingAggregate> grouped_findings;
+        for(const auto index:window.scopes) {
+            const auto& scope=scopes.scopes[index];const auto identity=scope_identity_value(scope);
+            const auto source=source_by_scope[index];
+            const auto observation=observation_id(scope.observation);
+            const auto expected_key=source+"\x1f"+observation;
+            if(expected_scope_keys.insert(expected_key).second)
+                expected_scopes.emplace_back(O{{"source_id",source.empty()?V():V(source)},
+                    {"observation_id",observation.empty()?V():V(observation)},
+                    {"scope_identity",identity}});
+            A links;
+            for(const auto& link:scope.frame_links) {
+                const auto key=source+"|"+std::to_string(scope.source_index)+"|"+std::to_string(link.tid)+"|"+
+                    std::to_string(link.frame_identity)+"|"+std::to_string(link.start_ns)+"|"+
+                    std::to_string(link.end_ns);
+                if(!seen_frames.insert(key).second)continue;
+                links.emplace_back(O{{"source_id",source.empty()?V():V(source)},
+                    {"thread_id",link.tid},{"frame_identity",link.frame_identity},
+                    {"start_ns",link.start_ns},{"end_ns",link.end_ns},{"role",link.role}});
+            }
+            const auto* measured=index<evidence.scopes.size()?evidence.scopes[index].get():nullptr;
+            observations.emplace_back(O{{"source_id",source.empty()?V():V(source)},
+                {"observation_id",observation.empty()?V():V(observation)},
+                {"scope_identity",identity},{"thread_id",scope.tid},
+                {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
+                {"measurement_status",!measured?V("unavailable"):measured->unknown_ns?V("partial"):V("measured")},
+                {"unknown_ns",measured?V(measured->unknown_ns):V()},{"frame_links",V(std::move(links))}});
+            const auto found=findings_by_scope.find(identity.json());if(found==findings_by_scope.end())continue;
+            for(const auto* finding:found->second) {
+                if(seen_findings.insert(finding->json()).second)details.push_back(*finding);
+                const auto* primary=get(*finding,"primary_conclusion");
+                if(!primary||str(*primary,"status")!="supported")continue;
+                const auto mechanism=first_string(*primary,{"mechanism"});
+                const auto title=first_string(*primary,{"title","name","conclusion","mechanism"});
+                const auto signature=exact_signature(*primary);
+                const auto key=mechanism+"|"+(signature.empty()?title:signature);
+                auto& aggregate=grouped_findings[key];aggregate.mechanism=mechanism;aggregate.title=title;
+                const auto member=observation.empty()?identity.json():observation;
+                aggregate.members.insert(member);
+                if(const auto impact=int_at(*primary,"impact_duration_ns"))aggregate.impacts[member]=*impact;
+                else if(const auto impact=int_at(*primary,"impact_ns"))aggregate.impacts[member]=*impact;
+            }
+        }
+        if(contribution_rows)for(const auto& contribution:*contribution_rows)
+            if(int_at(contribution,"row")==row_number)window_contributions.push_back(contribution);
+        A findings;std::string conclusion;
+        A resolution_statuses;for(const auto& resolution:window.resolutions)resolution_statuses.emplace_back(resolution);
+        for(const auto& [key,aggregate]:grouped_findings) {
+            (void)key;if(conclusion.empty()&&!aggregate.title.empty())conclusion=aggregate.title;
+            V impact;
+            if(!aggregate.members.empty()&&aggregate.impacts.size()==aggregate.members.size()) {
+                std::int64_t sum=0;bool overflow=false;
+                for(const auto& [id,value]:aggregate.impacts) {
+                    (void)id;if(value>(std::numeric_limits<std::int64_t>::max)()-sum){overflow=true;break;}sum+=value;
+                }
+                if(!overflow)impact=V(sum);
+            }
+            findings.emplace_back(O{{"mechanism",aggregate.mechanism},{"conclusion",aggregate.title},
+                {"affected_frames",static_cast<std::int64_t>(aggregate.members.size())},{"impact_ns",impact},
+                {"impact_coverage",O{{"known",static_cast<std::int64_t>(aggregate.impacts.size())},
+                    {"total",static_cast<std::int64_t>(aggregate.members.size())},
+                    {"complete",aggregate.impacts.size()==aggregate.members.size()}}}});
+        }
+        const std::string status=!window.scopes.empty()?"analyzed":
+            std::any_of(window.resolutions.begin(),window.resolutions.end(),[](const auto& value) {
+                return value.find("invalid")!=std::string::npos;
+            })?"invalid_trace":
+            std::any_of(window.resolutions.begin(),window.resolutions.end(),[](const auto& value) {
+                return value.find("cancelled")!=std::string::npos;
+            })?"cancelled":
+            std::any_of(window.resolutions.begin(),window.resolutions.end(),[](const auto& value) {
+                return value.find("outside_trace")!=std::string::npos||value.find("outside_bounds")!=std::string::npos;
+            })?"outside_trace":"failed";
+        if(conclusion.empty())conclusion=status=="failed"?"Trace 分析失败":
+            status=="outside_trace"?"时间区间不在 Trace 内":status=="invalid_trace"?"输入区间无效":"原因待确认";
+        const V* decision=get(window.window,"frame_decision");
+        if(!decision)for(const auto index:window.scopes)
+            if((decision=get(scopes.scopes[index].observation,"frame_decision")))break;
+        const V coverage_inputs=O{{"expected_scopes",V(expected_scopes)},
+            {"receipts",V(window_contributions)}};
+        auto explanation=calculate_window_explanation(&coverage_inputs,row_number);
+        auto frame_decision=copy(decision);
+        if(object(&frame_decision))frame_decision["explanation_coverage"]=explanation;
+        A fence_markers;
+        if(const auto* markers=array(get(window.window,"fence_markers")))fence_markers=*markers;
+        if(fence_markers.empty()&&decision)
+            if(const auto* markers=array(get(*decision,"fence_markers")))fence_markers=*markers;
+        calculations.emplace_back(O{{"row",row_number},{"window",window.window},{"status",status},
+            {"conclusion",conclusion},{"frame_count",static_cast<std::int64_t>(seen_frames.size())},
+            {"frame_decision",std::move(frame_decision)},{"explanation_coverage",std::move(explanation)},
+            {"details",V(std::move(details))},{"findings",V(std::move(findings))},
+            {"observations",V(std::move(observations))},{"fence_markers",V(std::move(fence_markers))},
+            {"resolution_statuses",V(std::move(resolution_statuses))},
+            {"_native_explanation_coverage_inputs",coverage_inputs}});
+    }
+    return V(std::move(calculations));
+}
+bool checkpoint_pool_field(const std::string& field) {
+    static const std::set<std::string> fields={"functions","nodes","edges","states","events","records","slices"};
+    return fields.count(field)!=0;
+}
+std::optional<std::int64_t> checkpoint_codec_integer(const V& value) {
+    if(const auto* integer_value=std::get_if<std::int64_t>(&value.data))return *integer_value;
+    return std::nullopt;
+}
+V decode_checkpoint_evidence(const V& checkpoint) {
+    const auto* receipt=get(checkpoint,"receipt");
+    if(!receipt||!object(receipt))throw std::invalid_argument("derived checkpoint omits its receipt object");
+    const auto* codec=get(checkpoint,"receipt_codec");
+    if(!codec)return *receipt;
+    if(str(*codec,"version")!="checkpoint-evidence/1")
+        throw std::invalid_argument("derived checkpoint uses an unsupported evidence codec");
+    const auto* paths=array(get(*codec,"paths"));const auto* pool=array(get(*codec,"pool"));
+    if(!paths||!pool)throw std::invalid_argument("derived checkpoint evidence table is malformed");
+    for(const auto& value:*pool)if(!object(&value))
+        throw std::invalid_argument("derived checkpoint evidence pool contains a non-object");
+    V decoded=*receipt;std::set<std::string> seen_paths;
+    for(const auto& path_value:*paths) {
+        const auto* path=array(&path_value);
+        if(!path||path->empty()||!seen_paths.insert(path_value.json()).second)
+            throw std::invalid_argument("derived checkpoint evidence path is invalid or duplicated");
+        V* node=&decoded;
+        for(std::size_t index=0;index<path->size();++index) {
+            const auto& step=(*path)[index];const bool final=index+1==path->size();
+            if(const auto* key=std::get_if<std::string>(&step.data)) {
+                if(final&&(!checkpoint_pool_field(*key)||!object(node)))
+                    throw std::invalid_argument("derived checkpoint evidence path is outside pooled fields");
+                auto* fields=std::get_if<O>(&node->data);
+                if(!fields)throw std::invalid_argument("derived checkpoint evidence path does not resolve");
+                const auto found=fields->find(*key);
+                if(found==fields->end())
+                    throw std::invalid_argument("derived checkpoint evidence path does not resolve");
+                node=&found->second;
+            } else {
+                const auto offset=checkpoint_codec_integer(step);auto* rows=std::get_if<A>(&node->data);
+                if(!offset||*offset<0||!rows||static_cast<std::size_t>(*offset)>=rows->size()||final)
+                    throw std::invalid_argument("derived checkpoint evidence path has an invalid index");
+                node=&(*rows)[static_cast<std::size_t>(*offset)];
+            }
+        }
+        auto* encoded=std::get_if<A>(&node->data);
+        if(!encoded)throw std::invalid_argument("derived checkpoint encoded evidence is not an array");
+        A expanded;expanded.reserve(encoded->size());
+        for(const auto& reference:*encoded) {
+            const auto* pair=array(&reference);
+            if(!pair||pair->size()!=2)throw std::invalid_argument("derived checkpoint evidence reference is malformed");
+            const auto tag=checkpoint_codec_integer((*pair)[0]);
+            if(!tag)throw std::invalid_argument("derived checkpoint evidence reference tag is invalid");
+            if(*tag==0)expanded.push_back((*pair)[1]);
+            else if(*tag==1) {
+                const auto index=checkpoint_codec_integer((*pair)[1]);
+                if(!index||*index<0||static_cast<std::size_t>(*index)>=pool->size())
+                    throw std::invalid_argument("derived checkpoint evidence pool index is out of range");
+                expanded.push_back((*pool)[static_cast<std::size_t>(*index)]);
+            } else throw std::invalid_argument("derived checkpoint evidence reference tag is unsupported");
+        }
+        *node=V(std::move(expanded));
+    }
+    return decoded;
+}
+V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
+        const std::map<std::string,std::string>& manifest_sources,
+        const std::map<std::string,std::size_t>& manifest_source_order) {
+    const auto expected_fingerprint=first_string(frozen_input,{"analysis_fingerprint"});
+    if(str(reference,"codec")!="case-checkpoint-receipt/1"||expected_fingerprint.empty()||
+       first_string(reference,{"analysis_fingerprint"})!=expected_fingerprint||
+       str(frozen_input,"kind")!="trace")
+        throw std::invalid_argument("derived checkpoint reference codec, kind, or fingerprint is invalid");
+    const auto checkpoint=read_verified_receipt(reference);
+    if(str(checkpoint,"schema")!="case-checkpoint/1"||
+       first_string(checkpoint,{"fingerprint"})!=expected_fingerprint)
+        throw std::invalid_argument("verified derived checkpoint identity differs from frozen input");
+    const auto batch_id=first_string(checkpoint,{"batch_id"});
+    if(batch_id.empty())throw std::invalid_argument("derived checkpoint omits its batch identity");
+    const auto decoded=decode_checkpoint_evidence(checkpoint);
+    const auto* facts=get(decoded,"facts");const auto* evidence=get(decoded,"evidence");
+    const auto* investigation=get(decoded,"investigation");
+    if(!facts||!object(facts)||!evidence||!object(evidence)||!investigation||!object(investigation))
+        throw std::invalid_argument("decoded derived checkpoint omits facts, evidence, or investigation");
+    const auto* source_rows=array(get(*facts,"sources"));
+    if(!source_rows||source_rows->empty())throw std::invalid_argument("derived checkpoint has no source identities");
+    A source_identities;std::set<std::string> source_ids;std::map<std::string,std::string> source_sides;
+    std::size_t prior_order=0;bool first=true;
+    for(const auto& source:*source_rows) {
+        const auto identity=source_identity(source);const auto id=first_string(identity,{"source_id"});
+        const auto expected=manifest_sources.find(id);const auto order=manifest_source_order.find(id);
+        if(id.empty()||first_string(identity,{"sha256"}).empty()||first_string(identity,{"side"}).empty()||
+           expected==manifest_sources.end()||order==manifest_source_order.end()||
+           expected->second!=identity.json()||!source_ids.insert(id).second||(!first&&order->second<=prior_order))
+            throw std::invalid_argument("derived checkpoint source lineage or manifest order is invalid");
+        first=false;prior_order=order->second;source_sides.emplace(id,first_string(identity,{"side"}));
+        source_identities.push_back(identity);
+    }
+    const auto* observations=array(get(*facts,"observations"));A target_ids,scope_views;
+    std::set<std::string> target_seen;std::int64_t target_count=0;
+    if(observations)for(const auto& observation:*observations) {
+        const auto id=first_string(observation,{"observation_id"});
+        const auto kind=first_string(observation,{"metric_kind","kind"});
+        const auto side=first_string(observation,{"side","population_side"});
+        if(id.empty())continue;
+        const auto source=first_string(observation,{"source_id","trace_id"});
+        const auto lineage=source_sides.find(source);
+        if(source.empty()||lineage==source_sides.end()||side.empty()||lineage->second!=side)
+            throw std::invalid_argument("derived checkpoint observation is outside its source lineage");
+        if(side=="target"&&kind=="jank"&&target_seen.insert(id).second) {
+            target_ids.emplace_back(id);++target_count;
+        }
+        scope_views.emplace_back(O{{"observation_id",id},{"source_id",copy(get(observation,"source_id"))},
+            {"side",side.empty()?V():V(side)},{"metric_kind",kind.empty()?V():V(kind)},
+            {"analysis_depth",copy(get(observation,"analysis_depth"))},
+            {"measurement_status","unavailable"},{"legacy_source","case-checkpoint/1"}});
+    }
+    const auto* population_saved=get(*evidence,"population_discovery");
+    V population=population_saved&&object(population_saved)?*population_saved:
+        V(O{{"schema","population-discovery/1"},{"status","legacy_partial"},
+            {"target_population",target_count},{"candidates",A{}},
+            {"investigate_observation_ids",A{}},{"deferred_observation_ids",A{}},
+            {"investigation_frames",0},{"deferred_frames",0},{"coverage_ratio",0.0}});
+    auto representative=copy(get(*evidence,"representative_plan"));
+    if(!object(&representative))representative=V(O{{"schema","representative-selection/1"},
+        {"status","legacy_partial"},{"groups",A{}},{"representative_observation_ids",A{}}});
+    auto deep=copy(get(*evidence,"deep_investigation_plan"));
+    if(!object(&deep))deep=V(O{{"schema","deep-investigation-plan/1"},{"status","legacy_partial"}});
+    A unexplained=target_ids;
+    V validation=O{{"schema","hypothesis-validation/1"},{"status","legacy_partial"},
+        {"hypotheses",A{}},{"matrix",A{}},{"normal_control_matrix",A{}},
+        {"target_jank_frames",target_count},{"explained_target_frames",0},
+        {"unexplained_target_observation_ids",V(std::move(unexplained))},
+        {"coverage_ratio",0.0},{"signature_catalogue_complete",false}};
+    V impact=O{{"schema","impact-attribution/2"},{"status","legacy_partial"},
+        {"problems",A{}},{"target_jank_frames",target_count},{"explained_union_frames",0},
+        {"unexplained_frames",target_count},{"unexplained_target_observation_ids",V(target_ids)},
+        {"overlap_frames",0},{"accounting_complete",true},{"primary_assignment",A{}}};
+    V coverage=O{{"target_jank_frames",target_count},{"explained_target_frames",0},
+        {"unexplained_target_frames",target_count},{"known_scope_frames",0},
+        {"query_gaps",true},{"comparison_gaps",false},{"ratio",0.0},{"status","partial"}};
+    auto old_frames=copy(get(decoded,"operation_frames"));
+    if(!object(&old_frames)) {
+        A rows;
+        if(const auto* saved_rows=array(&old_frames))rows=*saved_rows;
+        old_frames=V(O{{"schema","operation-frame-observations/1"},{"rows",V(std::move(rows))},
+            {"coverage",A{}},{"alignment",A{}},{"behavior_findings",A{}},{"omitted",0},
+            {"unscoped",0},{"display_sampling","none_all_observations"}});
+    }
+    const auto* old_frame_rows=array(get(old_frames,"rows"));
+    V inventory=O{{"schema","operation-frame-inventory/1"},{"operations",A{}},
+        {"unassigned_frame_observations",A{}},{"operation_frame_observations",old_frames},
+        {"operation_count",0},{"frame_count",static_cast<std::int64_t>(old_frame_rows?old_frame_rows->size():0)},
+        {"assigned_frames",0},{"unassigned_frames",0},{"normal_frames",0},{"anomaly_frames",0},{"unknown_frames",0}};
+    V payload=O{{"schema","native-analysis-unit-population-receipt/1"},
+        {"population_discovery",std::move(population)},{"representative_plan",std::move(representative)},
+        {"deep_investigation_plan",std::move(deep)},{"hypothesis_validation",std::move(validation)},
+        {"impact_attribution",std::move(impact)},
+        {"pattern_impact_attribution",O{{"schema","cross-frame-pattern-impact/1"},
+            {"status","legacy_partial"},{"patterns",A{}},{"target_jank_frames",target_count},
+            {"covered_union_frames",0},{"uncovered_frames",target_count},{"coverage_ratio",0.0}}},
+        {"groups",A{}},{"formal_groups",A{}},{"scope_views",V(std::move(scope_views))},
+        {"coverage",std::move(coverage)},
+        {"grouping_coverage",O{{"target_jank_frames",target_count},{"grouped_frames",0},
+            {"unexplained_frames",target_count},{"unexplained_observation_ids",V(target_ids)},
+            {"accounting_complete",true}}},
+        {"operation_frame_inventory",std::move(inventory)},{"operation_comparisons",A{}},
+        {"operation_frame_observations",std::move(old_frames)},
+        {"cross_frame_patterns",copy(get(decoded,"cross_frame_patterns"))},
+        {"history_reviews",copy(get(decoded,"history_reviews"))},
+        {"target_observation_ids",V(std::move(target_ids))},{"target_observation_durations",A{}},
+        {"query_request_ledger",A{}},{"analysis_status","partial"},{"complete",false},{"legacy_checkpoint",true}};
+    const auto* manifest=get(frozen_input,"manifest");
+    if(!manifest||!object(manifest))throw std::invalid_argument("derived checkpoint requires a frozen manifest");
+    V receipt=O{{"schema","native-analysis-unit-receipt/1"},{"unit_identity",batch_id},
+        {"analysis_fingerprint",expected_fingerprint},{"kind","trace"},
+        {"run_id",copy(get(*manifest,"run_id"))},{"configuration",copy(get(*manifest,"config"))},
+        {"source_identities",V(source_identities)},{"budget_receipt",V::object()},
+        {"payload",std::move(payload)}};
+    V analysis=O{{"schema","perfsage-vnext-analysis/1"},{"status","partial"},
+        {"run_id",copy(get(*manifest,"run_id"))},{"analysis_fingerprint",expected_fingerprint},
+        {"sources",V(*source_rows)},{"metrics",copy(get(*facts,"metrics"))},
+        {"findings",copy(get(*investigation,"findings"))},{"decisions",copy(get(*investigation,"decisions"))},
+        {"optimizations",copy(get(*investigation,"optimizations"))},
+        {"comparison_contract",copy(get(*facts,"contract"))},{"ledgers",V::object()},
+        {"legacy_checkpoint",true}};
+    for(const auto* field:{"sources","metrics","findings","decisions","optimizations"})
+        if(!array(get(analysis,field)))analysis[field]=V::array();
+    return V(O{{"receipt",std::move(receipt)},{"analysis",std::move(analysis)}});
+}
+V compose_business_result(const std::vector<V>& analyses,const V& reduction,const V& frozen_input) {
+    if(analyses.empty()) {
+        O result;
+        const auto* manifest=get(frozen_input,"manifest");
+        result["schema"]="perfsage-vnext-analysis/1";
+        result["status"]=str(reduction,"status").empty()?V("failed"):copy(get(reduction,"status"));
+        result["run_id"]=manifest?copy(get(*manifest,"run_id")):V();
+        result["analysis_fingerprint"]=copy(get(frozen_input,"analysis_fingerprint"));
+        result["analysis_mode"]="single_dataset";
+        if(manifest&&str(frozen_input,"kind")=="trace")if(const auto* sources=array(get(*manifest,"sources")))
+            for(const auto& source:*sources)if(first_string(source,{"side","role"})=="baseline")result["analysis_mode"]="comparison";
+        result["sources"]=V::array();
+        if(const auto* excluded=array(get(frozen_input,"excluded_sources")))result["sources"]=V(*excluded);
+        result["source_failures"]=copy(get(frozen_input,"excluded_sources"));
+        result["metrics"]=manifest?copy(get(*manifest,"metrics")):V::array();
+        result["metric_associations"]=V::array();result["findings"]=V::array();
+        result["decisions"]=V::array();result["optimizations"]=V::array();
+        result["comparison_contract"]=V::object();result["ledgers"]=V::object();
+        result["failure_reason"]="no_valid_analysis_units";
+        for(const auto* field:{"population_discovery","representative_plan","deep_investigation_plan",
+                "hypothesis_validation","impact_attribution","pattern_impact_attribution","groups",
+                "formal_groups","scope_views","coverage","grouping_coverage","operation_frame_inventory",
+                "operation_comparisons","cross_frame_patterns","operation_frame_observations",
+                "operation_execution_comparisons","history_reviews"})
+            if(const auto* value=get(reduction,field))result[field]=*value;
+        if(!has(result,"groups"))result["groups"]=V::array();
+        if(!has(result,"formal_groups"))result["formal_groups"]=V::array();
+        if(!has(result,"scope_views"))result["scope_views"]=V::array();
+        if(!has(result,"coverage"))result["coverage"]=V::object();
+        if(!has(result,"hypothesis_validation"))result["hypothesis_validation"]=V::object();
+        if(!has(result,"impact_attribution"))result["impact_attribution"]=V::object();
+        if(!has(result,"grouping_coverage"))result["grouping_coverage"]=V::object();
+        const auto kind=str(frozen_input,"kind");
+        if(kind=="fence-gap") {
+            A windows;
+            if(manifest)if(const auto* rows=array(get(*manifest,"window_rows")))for(const auto& window:*rows) {
+                const auto row=int_at(window,"row");if(!row)continue;
+                windows.emplace_back(O{{"row",*row},{"window",window},{"status","failed"},
+                    {"conclusion","Trace 分析失败"},{"error","no_valid_analysis_units"},
+                    {"frame_count",0},{"details",A{}},{"findings",A{}},{"observations",A{}},
+                    {"fence_markers",A{}},{"explanation_coverage",O{{"status","insufficient"},
+                        {"reason","no_valid_analysis_units"},{"total_ns",V()},{"explained_ns",V()},
+                        {"unexplained_ns",V()},{"ratio",V()}}}});
+            }
+            result["window_calculations"]=V(std::move(windows));
+        } else if(kind=="startup") {
+            const auto* excluded=array(get(frozen_input,"excluded_sources"));
+            const auto* windows=manifest?get(*manifest,"window_rows"):nullptr;
+            const auto startup_windows=project_startup_windows(windows,V::array(),
+                excluded?V(*excluded):V::array(),V::array());
+            result["startup_calculations"]=O{{"schema","native-startup-calculations/1"},
+                {"status","FAIL"},{"startups",A{}},{"applications",A{}},{"stage_statistics",A{}},
+                {"windows",startup_windows},
+                {"findings",A{}},{"errors",excluded?V(*excluded):V::array()},
+                {"execution_summary",O{{"startup_count",0},{"finding_count",0},{"cache_hits",0},
+                    {"cache_hits_status","unavailable"}}}};
+        }
+        return V(std::move(result));
+    }
+    V result=analyses.front();
+    if(!object(&result))throw std::invalid_argument("unit business analysis must be an object");
+    // Inventory counts are additive only across distinct source identities.
+    // Do not leave the first shard's totals in a multi-execution report.
+    std::map<std::string,V> source_frames;std::set<std::string> inventory_applications;
+    bool inventory_complete=true;
+    for(const auto& analysis:analyses) {
+        const auto* inventory=get(analysis,"frame_inventory");
+        const auto* contributions=inventory?array(get(*inventory,"source_counts")):nullptr;
+        if(!contributions){inventory_complete=false;continue;}
+        if(const auto* names=array(get(*inventory,"applications")))for(const auto& name:*names)
+            inventory_applications.insert(string(&name));
+        for(const auto& contribution:*contributions) {
+            const auto id=str(contribution,"source_id");
+            if(id.empty())throw std::invalid_argument("frame inventory contribution has no source identity");
+            const auto [found,inserted]=source_frames.emplace(id,contribution);
+            if(!inserted&&found->second.json()!=contribution.json())
+                throw std::runtime_error("conflicting frame inventory for one source");
+            if(const auto* names=array(get(contribution,"applications")))for(const auto& name:*names)
+                inventory_applications.insert(string(&name));
+        }
+    }
+    if(inventory_complete) {
+        V inventory=O{{"application_count",static_cast<std::int64_t>(inventory_applications.size())}};
+        for(const auto* field:{"frame_count","unmeasured_frame_count","measured_normal_frame_count","observed_anomaly_frame_count"}) {
+            std::int64_t total=0;
+            for(const auto& [id,row]:source_frames) {
+                (void)id;const auto value=int_at(row,field);
+                if(!value||*value<0||*value>(std::numeric_limits<std::int64_t>::max)()-total)
+                    throw std::invalid_argument("invalid frame inventory contribution");
+                total+=*value;
+            }
+            inventory[field]=total;
+        }
+        A contributions;for(const auto& [id,row]:source_frames){(void)id;contributions.push_back(row);}
+        for(const auto& analysis:analyses)if(const auto* original=get(analysis,"frame_inventory"))
+            merge_record_array(inventory,*original,"present_fences");
+        A application_names;for(const auto& name:inventory_applications)application_names.emplace_back(name);
+        inventory["applications"]=std::move(application_names);
+        inventory["source_counts"]=std::move(contributions);result["frame_inventory"]=std::move(inventory);
+    }
+    for(std::size_t i=1;i<analyses.size();++i) {
+        if(!object(&analyses[i]))throw std::invalid_argument("unit business analysis must be an object");
+        for(const auto* field:{"sources","metrics","metric_associations","findings","decisions","optimizations"})
+            merge_record_array(result,analyses[i],field);
+        // Batch reports may add producer-specific business fields. Preserve
+        // their exact rows while keeping aggregation identities explicit.
+        for(const auto& [field,value]:std::get<O>(analyses[i].data)) {
+            if(field=="sources"||field=="metrics"||field=="metric_associations"||field=="findings"||
+               field=="decisions"||field=="optimizations")continue;
+            if(field=="population_discovery"||field=="representative_plan"||field=="deep_investigation_plan"||
+               field=="hypothesis_validation"||field=="impact_attribution"||field=="pattern_impact_attribution"||
+               field=="groups"||field=="formal_groups"||field=="scope_views"||field=="coverage"||
+               field=="grouping_coverage"||field=="operation_frame_inventory"||field=="operation_comparisons"||
+               field=="cross_frame_patterns"||field=="operation_frame_observations"||
+               field=="operation_execution_comparisons"||field=="history_reviews")continue;
+            if(field=="ledgers"||field=="comparison_contract"||field=="task_graph"||field=="frame_inventory")continue;
+            if(field=="status"||field=="run_id"||field=="analysis_fingerprint"||
+               field=="analysis_generation")continue;
+            const auto* existing=get(result,field);
+            if(!existing)result[field]=value;
+            else if(existing->json()!=value.json()) {
+                const auto* left=std::get_if<A>(&existing->data);
+                const auto* right=std::get_if<A>(&value.data);
+                if(left&&right) {
+                    V next=*existing;
+                    V wrapper=V(O{{"rows",next}});
+                    V incoming=V(O{{"rows",value}});
+                    merge_record_array(wrapper,incoming,"rows");
+                    result[field]=*get(wrapper,"rows");
+                } else if(std::get_if<O>(&existing->data)&&std::get_if<O>(&value.data)) {
+                    // Distinct per-unit dictionaries cannot be collapsed by
+                    // choosing one shard. Keep the original unit payloads in
+                    // an explicit contribution field for the owning reducer.
+                    if(!has(result,"unit_business_contributions"))result["unit_business_contributions"]=V::array();
+                    auto* contributions=std::get_if<A>(&get(result,"unit_business_contributions")->data);
+                    contributions->emplace_back(O{{"field",field},{"unit_index",static_cast<std::int64_t>(i)},
+                        {"value",value}});
+                }
+            }
+        }
+    }
+    for(const auto* field:{"population_discovery","representative_plan","deep_investigation_plan",
+            "hypothesis_validation","impact_attribution","pattern_impact_attribution","groups",
+            "formal_groups","scope_views","coverage","grouping_coverage","operation_frame_inventory",
+            "operation_comparisons","cross_frame_patterns","operation_frame_observations",
+            "operation_execution_comparisons","history_reviews"})
+        if(const auto* value=get(reduction,field))result[field]=*value;
+    if(const auto* status=get(reduction,"status")) {
+        const auto value=string(status);
+        if(value=="partial"||value=="failed"||value=="cancelled")result["status"]=value;
+    }
+    if(const auto* manifest=get(frozen_input,"manifest")) {
+        if(const auto* run_id=get(*manifest,"run_id"))result["run_id"]=*run_id;
+        if(str(frozen_input,"kind")=="trace") {
+            result["schema"]="perfsage-vnext-analysis/1";
+            const auto* manifest_sources=array(get(*manifest,"sources"));
+            const bool baseline=manifest_sources&&std::any_of(manifest_sources->begin(),manifest_sources->end(),
+                [](const V& source){return first_string(source,{"side","role"})=="baseline";});
+            result["analysis_mode"]=baseline?V("comparison"):V("single_dataset");
+        }
+        if(const auto* excluded=array(get(frozen_input,"excluded_sources"))) {
+            if(!excluded->empty()) {
+                result["source_failures"]=V(*excluded);
+                if(!has(result,"sources"))result["sources"]=V::array();
+                auto* sources=std::get_if<A>(&get(result,"sources")->data);
+                if(!sources)throw std::invalid_argument("unit business sources must be an array");
+                std::set<std::string> known;
+                for(const auto& row:*sources)known.insert(first_string(row,{"source_id","id"}));
+                for(const auto& row:*excluded) {
+                    const auto id=first_string(row,{"source_id","id"});
+                    if(!id.empty()&&!known.count(id)){sources->push_back(row);known.insert(id);}
+                }
+                if(const auto* rows=array(get(*manifest,"sources"))) {
+                    std::map<std::string,std::size_t> order;
+                    for(std::size_t i=0;i<rows->size();++i)order[first_string((*rows)[i],{"source_id","id"})]=i;
+                    const auto rank=[&order](const V& row) {
+                        const auto found=order.find(first_string(row,{"source_id","id"}));
+                        return found==order.end()?(std::numeric_limits<std::size_t>::max)():found->second;
+                    };
+                    std::stable_sort(sources->begin(),sources->end(),[&](const V& left,const V& right) {
+                        return rank(left)<rank(right);
+                    });
+                }
+            }
+        }
+    }
+    if(const auto* fingerprint=get(frozen_input,"analysis_fingerprint"))result["analysis_fingerprint"]=*fingerprint;
+    if(const auto* generation=get(frozen_input,"continuation_request"))
+        if(const auto* value=get(*generation,"generation"))result["analysis_generation"]=*value;
+    if(const auto* status=get(reduction,"status"))result["status"]=*status;
+    if(str(frozen_input,"kind")=="trace") {
+        const auto* manifest=get(frozen_input,"manifest");
+        if(!manifest)throw std::invalid_argument("trace business result requires its frozen manifest");
+        project_business_result(result,*manifest);
+        if(const auto* status=get(reduction,"status")) {
+            const auto value=string(status);
+            // Reduction completeness describes evidence/validation coverage.
+            // An unexplained observation must not change completed execution
+            // into a failed/partial task. Actual source failures were assessed
+            // above; terminal execution errors still take precedence.
+            if(value=="failed"||value=="cancelled")result["status"]=*status;
+        }
+    } else if(str(frozen_input,"kind")=="fence-gap") {
+        std::map<std::int64_t,V> merged_windows;
+        const auto append_unique=[](V& destination,const V& source,const char* field) {
+            if(!has(destination,field))destination[field]=A{};
+            auto* current=std::get_if<A>(&get(destination,field)->data);
+            const auto* incoming=array(get(source,field));if(!current||!incoming)return;
+            std::set<std::string> seen;for(const auto& row:*current)seen.insert(row.json());
+            for(const auto& row:*incoming)if(seen.insert(row.json()).second)current->push_back(row);
+        };
+        for(const auto& analysis:analyses)if(const auto* rows=array(get(analysis,"window_calculations")))
+            for(const auto& calculation:*rows) {
+                const auto row=int_at(calculation,"row");const auto* window=get(calculation,"window");
+                if(!row||!window||!object(window))throw std::invalid_argument("native window calculation has no frozen row identity");
+                auto found=merged_windows.find(*row);
+                if(found==merged_windows.end())merged_windows.emplace(*row,calculation);
+                else {
+                    if(!same_json(get(found->second,"window"),window))
+                        throw std::runtime_error("conflicting native window inputs across units");
+                    const auto old_status=str(found->second,"status"),new_status=str(calculation,"status");
+                    for(const auto* field:{"details","findings","observations","fence_markers","resolution_statuses"})
+                        append_unique(found->second,calculation,field);
+                    if(old_status!="analyzed"&&new_status=="analyzed") {
+                        found->second["status"]="analyzed";
+                        found->second["conclusion"]=copy(get(calculation,"conclusion"));
+                    }
+                    if(const auto* incoming=get(calculation,"_native_explanation_coverage_inputs")) {
+                        if(!has(found->second,"_native_explanation_coverage_inputs"))
+                            found->second["_native_explanation_coverage_inputs"]=*incoming;
+                        else {
+                            auto& current=found->second["_native_explanation_coverage_inputs"];
+                            append_unique(current,*incoming,"expected_scopes");
+                            append_unique(current,*incoming,"receipts");
+                        }
+                    }
+                    std::set<std::string> frame_ids;
+                    if(const auto* observations=array(get(found->second,"observations")))for(const auto& observation:*observations)
+                        if(const auto* links=array(get(observation,"frame_links")))for(const auto& link:*links)
+                            frame_ids.insert(first_string(link,{"source_id"})+"|"+
+                                std::to_string(int_at(link,"thread_id").value_or(0))+"|"+
+                                std::to_string(int_at(link,"frame_identity").value_or(-1))+"|"+
+                                std::to_string(int_at(link,"start_ns").value_or(0))+"|"+
+                                std::to_string(int_at(link,"end_ns").value_or(0)));
+                    found->second["frame_count"]=static_cast<std::int64_t>(frame_ids.size());
+                }
+            }
+        for(auto& [row,calculation]:merged_windows) {
+            calculation["explanation_coverage"]=calculate_window_explanation(
+                get(calculation,"_native_explanation_coverage_inputs"),row);
+            if(auto* decision=get(calculation,"frame_decision");decision&&object(decision))
+                (*decision)["explanation_coverage"]=copy(get(calculation,"explanation_coverage"));
+            if(auto* fields=std::get_if<O>(&calculation.data))
+                fields->erase("_native_explanation_coverage_inputs");
+        }
+        A ordered;
+        const auto* manifest=get(frozen_input,"manifest");
+        const auto* input_rows=manifest?array(get(*manifest,"window_rows")):nullptr;
+        if(input_rows)for(const auto& input:*input_rows) {
+            const auto row=int_at(input,"row");if(!row)throw std::invalid_argument("frozen window row has no integer identity");
+            const auto found=merged_windows.find(*row);
+            if(found!=merged_windows.end()) {
+                if(!same_json(get(found->second,"window"),&input))
+                    throw std::runtime_error("native window result differs from the frozen input row");
+                ordered.push_back(found->second);merged_windows.erase(found);
+            } else ordered.emplace_back(O{{"row",*row},{"window",input},{"status","failed"},
+                {"conclusion","Trace 分析失败"},{"error","native_window_result_missing"},
+                {"frame_count",0},{"details",A{}},{"findings",A{}},{"observations",A{}},
+                {"fence_markers",A{}},{"explanation_coverage",O{{"status","insufficient"},
+                    {"reason","native_window_result_missing"},{"total_ns",V()},
+                    {"explained_ns",V()},{"unexplained_ns",V()},{"ratio",V()}}}});
+        }
+        if(!merged_windows.empty())throw std::runtime_error("native window calculation is outside frozen input rows");
+        result["window_calculations"]=V(std::move(ordered));
+    } else if(str(frozen_input,"kind")=="startup") {
+        std::map<std::string,V> startups;A findings,errors;std::set<std::string> finding_ids,error_ids;
+        std::int64_t cache_hits=0;std::size_t startup_unit_count=0;A local_startup_windows;
+        bool cache_hits_complete=true,failed=false,partial=false;
+        for(const auto& analysis:analyses)if(const auto* calculation=get(analysis,"startup_calculations");calculation&&object(calculation)) {
+            ++startup_unit_count;
+            const auto status=str(*calculation,"status");failed=failed||status=="FAIL";partial=partial||status=="PARTIAL";
+            const V* execution=get(*calculation,"execution_summary");
+            const auto unit_cache_hits=execution?int_at(*execution,"cache_hits"):std::nullopt;
+            cache_hits_complete=cache_hits_complete&&execution&&
+                first_string(*execution,{"cache_hits_status"})=="measured"&&unit_cache_hits&&*unit_cache_hits>=0;
+            if(unit_cache_hits) {
+                if(*unit_cache_hits<0||*unit_cache_hits>(std::numeric_limits<std::int64_t>::max)()-cache_hits)
+                    throw std::overflow_error("startup cache-hit total overflow");
+                cache_hits+=*unit_cache_hits;
+            }
+            if(const auto* rows=array(get(*calculation,"startups")))for(const auto& startup:*rows) {
+                const auto id=first_string(startup,{"startup_id"});if(id.empty())throw std::invalid_argument("startup sample has no identity");
+                const auto [found,inserted]=startups.emplace(id,startup);
+                if(!inserted&&found->second.json()!=startup.json())
+                    throw std::runtime_error("conflicting startup sample identity across units");
+            }
+            if(const auto* rows=array(get(*calculation,"findings")))for(const auto& row:*rows)
+                if(finding_ids.insert(row.json()).second)findings.push_back(row);
+            if(const auto* rows=array(get(*calculation,"errors")))for(const auto& row:*rows)
+                if(error_ids.insert(row.json()).second)errors.push_back(row);
+            if(const auto* rows=array(get(*calculation,"windows")))for(const auto& row:*rows)
+                local_startup_windows.push_back(row);
+        }
+        if(startup_unit_count==0)cache_hits_complete=false;
+        if(const auto* excluded=array(get(frozen_input,"excluded_sources")))for(const auto& row:*excluded)
+            if(error_ids.insert(row.json()).second)errors.push_back(row);
+        std::vector<V> startup_rows;startup_rows.reserve(startups.size());
+        for(const auto& [id,row]:startups){(void)id;startup_rows.push_back(row);}
+        std::map<std::string,std::size_t> source_order;
+        if(const auto* manifest=get(frozen_input,"manifest"))if(const auto* sources=array(get(*manifest,"sources")))
+            for(std::size_t index=0;index<sources->size();++index)
+                source_order[first_string((*sources)[index],{"source_id","id"})]=index;
+        std::stable_sort(startup_rows.begin(),startup_rows.end(),[&](const V& left,const V& right) {
+            const auto li=source_order.find(first_string(left,{"source_id"}));
+            const auto ri=source_order.find(first_string(right,{"source_id"}));
+            const auto lr=li==source_order.end()?(std::numeric_limits<std::size_t>::max)():li->second;
+            const auto rr=ri==source_order.end()?(std::numeric_limits<std::size_t>::max)():ri->second;
+            if(lr!=rr)return lr<rr;
+            return std::make_tuple(int_at(left,"start_ns").value_or(0),first_string(left,{"startup_id"}))<
+                std::make_tuple(int_at(right,"start_ns").value_or(0),first_string(right,{"startup_id"}));
+        });
+        const auto [applications,stage_statistics]=aggregate_startup_stages(startup_rows);
+        A startup_array;for(const auto& row:startup_rows)startup_array.push_back(row);
+        const auto* startup_manifest=get(frozen_input,"manifest");
+        const auto* frozen_windows=startup_manifest?get(*startup_manifest,"window_rows"):nullptr;
+        const auto projected_windows=project_startup_windows(frozen_windows,V(startup_array),
+            V(errors),V(local_startup_windows));
+        const auto status=startup_rows.empty()?"FAIL":(failed||partial)?"PARTIAL":"PASS";
+        const auto finding_count=static_cast<std::int64_t>(findings.size());
+        result["startup_calculations"]=O{{"schema","native-startup-calculations/1"},{"status",status},
+            {"startups",V(std::move(startup_array))},{"applications",applications},{"windows",projected_windows},
+            {"stage_statistics",stage_statistics},{"findings",V(std::move(findings))},
+            {"errors",V(std::move(errors))},{"execution_summary",O{{"startup_count",static_cast<std::int64_t>(startup_rows.size())},
+                {"finding_count",finding_count},{"cache_hits",cache_hits},
+                {"cache_hits_status",cache_hits_complete?V("measured"):V("unavailable")}}}};
+    }
+    return result;
+}
+
+V build_startup_calculations(const ScopePlan& scopes,const ComparisonPlan& comparisons,
+        const InvestigationResults& investigation) {
+    std::map<std::size_t,V> bindings;
+    if(const auto* rows=array(&comparisons.operation_bindings))for(const auto& binding:*rows) {
+        const auto index=int_at(binding,"scope_index");
+        if(index&&*index>=0)bindings.emplace(static_cast<std::size_t>(*index),binding);
+    }
+    const auto startup_id=[&](std::size_t index) {
+        const auto& scope=scopes.scopes[index];
+        const auto binding=bindings.find(index);
+        const auto source=binding==bindings.end()?observation_source_id(scope.observation):
+            first_string(binding->second,{"source_id"});
+        const auto side=binding==bindings.end()?observation_side(scope.observation):
+            first_string(binding->second,{"side"});
+        const auto business=startup_business_identity(scope.observation);
+        const auto& payload=metric_payload(scope.observation);
+        const auto start=int_at(scope.observation,"start_ns").value_or(
+            int_at(payload,"start_ns").value_or(scope.start_ns));
+        const auto end=int_at(scope.observation,"end_ns").value_or(
+            int_at(payload,"end_ns").value_or(scope.end_ns));
+        auto original=first_string(scope.observation,{"observation_id","startup_id","id"});
+        if(original.empty())original=first_string(payload,{"observation_id","startup_id","id","metric_id"});
+        return stable_identity("native-startup-observation",V(A{V(source),V(side),V(original),business,
+            V(start),V(end),copy(get(scope.observation,"startup_identity"))}));
+    };
+    std::map<std::string,V> rows_by_id;
+    bool missing_stage_data=false;
+    for(std::size_t index=0;index<scopes.scopes.size();++index) {
+        const auto& scope=scopes.scopes[index];
+        if(scope.purpose!="startup"&&observation_metric_kind(scope.observation,scope.purpose)!="startup")continue;
+        const auto binding=bindings.find(index);
+        const auto source=binding==bindings.end()?observation_source_id(scope.observation):
+            first_string(binding->second,{"source_id"});
+        const auto side=binding==bindings.end()?observation_side(scope.observation):
+            first_string(binding->second,{"side"});
+        const auto& payload=metric_payload(scope.observation);
+        const auto* stages=array(get(scope.observation,"startup_flow"));
+        if(!stages)stages=array(get(payload,"startup_flow"));
+        if(!stages||stages->empty())missing_stage_data=true;
+        A stage_rows;if(stages)stage_rows=*stages;
+        auto business=startup_business_identity(scope.observation);
+        if(const auto* identity=object(&business);identity&&identity->empty())
+            business=V(O{{"unresolved_startup_identity",startup_id(index)}});
+        auto input_startup_id=first_string(scope.observation,{"startup_id"});
+        if(input_startup_id.empty())input_startup_id=first_string(payload,{"startup_id"});
+        const auto start=int_at(scope.observation,"start_ns").value_or(
+            int_at(payload,"start_ns").value_or(scope.start_ns));
+        const auto end=int_at(scope.observation,"end_ns").value_or(
+            int_at(payload,"end_ns").value_or(scope.end_ns));
+        auto application_name=copy(get(scope.observation,"application_name"));
+        if(application_name.null())application_name=copy(get(payload,"application_name"));
+        auto startup_platform=copy(get(scope.observation,"startup_platform"));
+        if(startup_platform.null())startup_platform=copy(get(payload,"startup_platform"));
+        auto start_evidence=copy(get(scope.observation,"start_evidence"));
+        if(start_evidence.null())start_evidence=copy(get(payload,"start_evidence"));
+        auto first_frame_endpoint=copy(get(scope.observation,"first_frame_endpoint"));
+        if(first_frame_endpoint.null())first_frame_endpoint=copy(get(payload,"first_frame_endpoint"));
+        V row=O{{"startup_id",startup_id(index)},{"source_id",source.empty()?V():V(source)},
+            {"side",side.empty()?V():V(side)},
+            {"input_startup_id",input_startup_id.empty()?V():V(input_startup_id)},
+            {"business_identity",business},
+            {"application_name",std::move(application_name)},
+            {"startup_platform",std::move(startup_platform)},
+            {"start_ns",start},{"end_ns",end},
+            {"start_evidence",std::move(start_evidence)},
+            {"first_frame_endpoint",std::move(first_frame_endpoint)},
+            {"milestones",get(scope.observation,"startup_milestones")?
+                copy(get(scope.observation,"startup_milestones")):copy(get(payload,"startup_milestones"))},
+            {"stages",V(std::move(stage_rows))},{"observation",scope.observation}};
+        for(const auto* field:{"desktop_association","presentation_links","first_frame_evidence",
+                "response_evidence","completion_evidence","first_draw_evidence",
+                "stop_at_first_frame_requested","presentation_endpoint_status"}) {
+            const auto* value=get(scope.observation,field);if(!value)value=get(payload,field);
+            if(value)row[field]=*value;
+        }
+        for(const auto& comparison:comparisons.items)if(comparison.target_scope==index) {
+            A baseline_ids;
+            for(const auto baseline_index:comparison.baseline_scopes)
+                if(baseline_index<scopes.scopes.size())baseline_ids.emplace_back(startup_id(baseline_index));
+            row["baseline_startup_ids"]=V(std::move(baseline_ids));
+            row["comparison_status"]=copy(get(comparison.comparison,"status"));
+            row["comparison_basis"]=copy(get(comparison.comparison,"basis"));
+            row["causal_claim"]=false;
+            break;
+        }
+        const auto id=first_string(row,{"startup_id"});
+        const auto previous=rows_by_id.find(id);
+        if(previous==rows_by_id.end())rows_by_id.emplace(id,std::move(row));
+        else if(get(previous->second,"observation")&&
+                get(previous->second,"observation")->json()!=scope.observation.json())
+            throw std::runtime_error("conflicting startup observation identity across owned scopes");
+    }
+    std::vector<V> startup_rows;startup_rows.reserve(rows_by_id.size());
+    for(const auto& [id,row]:rows_by_id){(void)id;startup_rows.push_back(row);}
+    const auto [applications,stage_statistics]=aggregate_startup_stages(startup_rows);
+    A findings,errors;std::set<std::string> finding_identities,error_identities;
+    if(const auto* rows=array(&investigation.findings))for(const auto& finding:*rows) {
+        const auto* identity=get(finding,"scope_identity");
+        const auto* observation=identity?get(*identity,"observation"):nullptr;
+        if(!observation||!object(observation))continue;
+        const auto source=first_string(finding,{"source_id"});
+        const bool belongs=std::any_of(startup_rows.begin(),startup_rows.end(),[&](const V& startup) {
+            return get(startup,"observation")&&get(startup,"observation")->json()==observation->json()&&
+                (source.empty()||first_string(startup,{"source_id"})==source);
+        });
+        if(belongs&&finding_identities.insert(finding.json()).second)findings.push_back(finding);
+    }
+    A startup_windows;
+    if(const auto* resolutions=array(&scopes.external_frame_resolution))for(const auto& resolution:*resolutions) {
+        const auto* observation=get(resolution,"observation");
+        const V* window=get(resolution,"window");
+        if(!window&&observation)window=get(*observation,"window");
+        const auto row_number=int_at(resolution,"row").value_or(
+            window?int_at(*window,"row").value_or(observation?int_at(*observation,"row").value_or(-1):-1):
+                observation?int_at(*observation,"row").value_or(-1):-1);
+        if(row_number>=0&&window&&object(window)) {
+            O row{{"row",row_number},{"window",*window},
+                {"status",startup_window_status(first_string(resolution,{"status"}))}};
+            for(const auto* field:{"startup_id","first_frame_observed","error"})
+                if(has(resolution,field))row[field]=copy(get(resolution,field));
+            startup_windows.emplace_back(std::move(row));
+        }
+        if(!observation||!object(observation)||
+           (first_string(*observation,{"kind"})!="startup"&&!has(*observation,"first_frame_us")))continue;
+        const auto status=first_string(resolution,{"status"});
+        if(status.find("unresolved")==std::string::npos&&status.find("unavailable")==std::string::npos&&
+           status.find("invalid")==std::string::npos)continue;
+        if(error_identities.insert(resolution.json()).second)errors.push_back(resolution);
+    }
+    A startups;for(const auto& row:startup_rows)startups.push_back(row);
+    const auto finding_count=static_cast<std::int64_t>(findings.size());
+    const auto investigation_status=str(investigation.diagnostics,"status");
+    const auto status=startup_rows.empty()?"FAIL":
+        missing_stage_data||investigation_status!="complete"?"PARTIAL":"PASS";
+    const auto cache_hits=int_at(scopes.diagnostics,"startup_cache_hits");
+    if(cache_hits&&*cache_hits<0)throw std::invalid_argument("startup cache-hit count must be nonnegative");
+    return O{{"schema","native-startup-calculations/1"},{"status",status},
+        {"startups",V(std::move(startups))},{"applications",applications},
+        {"stage_statistics",stage_statistics},{"windows",V(std::move(startup_windows))},
+        {"findings",V(std::move(findings))},
+        {"errors",V(std::move(errors))},
+        {"execution_summary",O{{"startup_count",static_cast<std::int64_t>(startup_rows.size())},
+            {"finding_count",finding_count},{"cache_hits",cache_hits.value_or(0)},
+            {"cache_hits_status",cache_hits?V("measured"):V("unavailable")}}}};
+}
+}
+
+PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& evidence,
+        const ComparisonPlan& comparisons,const InvestigationResults& investigation,
+        ScopeQueryPort& query,const V& validation_policy,V& budget_state,const ControlView& control) {
+    (void)query;(void)budget_state;
+    check_cancelled(control);
+    PopulationOutput output;
+    const auto* iterative=get(validation_policy,"iterative_analysis");
+    const auto max_rounds=integer(iterative?get(*iterative,"max_rounds"):nullptr).value_or(3);
+    const auto residual_limit=integer(iterative?get(*iterative,"max_residual_representatives_per_branch"):nullptr).value_or(3);
+    const auto* execution=get(validation_policy,"_native_execution");
+    const auto round=integer(execution?get(*execution,"round"):nullptr).value_or(0);
+    const auto last_round=truthy(execution?get(*execution,"last_round"):nullptr);
+    if(max_rounds<1||residual_limit<1||round<0)throw std::invalid_argument("invalid iterative population limits");
+
+    std::map<std::string,std::size_t> index_by_id;
+    std::map<std::size_t,std::string> side_by_index;
+    if(const auto* bindings=array(&comparisons.operation_bindings))for(const auto& binding:*bindings) {
+        const auto index=int_at(binding,"scope_index");const auto side=first_string(binding,{"side"});
+        if(index&&*index>=0&&!side.empty())side_by_index[static_cast<std::size_t>(*index)]=side;
+    }
+    std::vector<std::string> ids(scopes.scopes.size());
+    std::set<std::string> target_ids;
+    std::vector<std::size_t> relevant;
+    for(std::size_t i=0;i<scopes.scopes.size();++i) {
+        const auto& descriptor=scopes.scopes[i];const auto& observation=descriptor.observation;
+        if(observation_metric_kind(observation,descriptor.purpose)!="jank")continue;
+        const auto id=observation_id(observation);if(id.empty())continue;
+        ids[i]=id;index_by_id.emplace(id,i);relevant.push_back(i);
+        auto side=side_by_index[i];
+        if(side.empty())side=observation_side(observation);
+        if(side.empty())side=first_string(metric_payload(observation),{"side","population_side"});
+        if(side=="target"&&observation_selected(observation))target_ids.insert(id);
+    }
+    const auto* representative_groups=array(get(comparisons.representative_plan,"groups"));
+    const auto representative_ids=unique_strings(get(comparisons.representative_plan,"representative_observation_ids"));
+
+    // Scope identity is the exact join key emitted by investigation. If it
+    // does not identify one planned scope, the finding is not attached.
+    std::map<std::string,std::size_t> scope_to_index;
+    std::set<std::string> ambiguous_scope_keys;
+    for(const auto index:relevant) {
+        const auto key=scope_identity_value(scopes.scopes[index]).json();
+        if(!scope_to_index.emplace(key,index).second)ambiguous_scope_keys.insert(key);
+    }
+    std::map<std::string,const V*> finding_by_id;
+    std::set<std::string> ambiguous_findings;
+    std::map<std::string,const V*> requested_findings;
+    std::set<std::string> ambiguous_requested_findings;
+    if(const auto* findings=array(&investigation.findings))for(const auto& finding:*findings) {
+        if(const auto* identity=get(finding,"scope_identity");identity&&object(identity)) {
+            const auto key=identity->json();
+            if(std::any_of(evidence.additional.begin(),evidence.additional.end(),[&](const auto& extra) {
+                return object(&extra.request.identity)&&extra.request.identity.json()==key;
+            })) {
+                if(const auto [found,inserted]=requested_findings.emplace(key,&finding);!inserted&&
+                   found->second->json()!=finding.json())ambiguous_requested_findings.insert(key);
+            }
+        }
+        const auto* identity=get(finding,"scope_identity");if(!identity)continue;
+        const auto key=identity->json();const auto index=scope_to_index.find(key);
+        if(index==scope_to_index.end()||ambiguous_scope_keys.count(key))continue;
+        const auto& id=ids[index->second];
+        if(!finding_by_id.emplace(id,&finding).second)ambiguous_findings.insert(id);
+    }
+    for(const auto& id:ambiguous_findings)finding_by_id.erase(id);
+    for(const auto& key:ambiguous_requested_findings)requested_findings.erase(key);
+
+    std::map<std::string,std::vector<const V*>> receipts_by_id;
+    std::map<std::string,std::vector<const V*>> requested_receipts;
+    if(const auto* receipts=array(&investigation.explanation_receipts))for(const auto& receipt:*receipts) {
+        const auto* identity=get(receipt,"scope");if(!identity)continue;
+        const auto request_key=identity->json();
+        if(std::any_of(evidence.additional.begin(),evidence.additional.end(),[&](const auto& extra) {
+            return object(&extra.request.identity)&&extra.request.identity.json()==request_key;
+        }))requested_receipts[request_key].push_back(&receipt);
+        const auto key=identity->json();const auto index=scope_to_index.find(key);
+        if(index==scope_to_index.end()||ambiguous_scope_keys.count(key))continue;
+        receipts_by_id[ids[index->second]].push_back(&receipt);
+    }
+
+    struct Hypothesis {std::string key,mechanism,title,signature;V signature_value;std::set<std::string> origins;};
+    std::map<std::string,Hypothesis> hypotheses;
+    A unkeyed_receipts;
+    for(const auto& [id,rows]:receipts_by_id)for(const auto* receipt:rows)if(exact_signature(*receipt).empty())
+        unkeyed_receipts.emplace_back(O{{"observation_id",id},{"mechanism",first_string(*receipt,{"mechanism","id"})},
+            {"source_status",str(*receipt,"status")},{"status","insufficient"},
+            {"reason","candidate_signature_missing"},{"coverage",copy(get(*receipt,"coverage"))}});
+    for(const auto& id:representative_ids) {
+        const auto found=finding_by_id.find(id);if(found==finding_by_id.end())continue;
+        const auto planned=index_by_id.find(id);
+        if(planned==index_by_id.end()||!application_association_complete(scopes.scopes[planned->second].observation))continue;
+        for(const auto* field:{"hypotheses","validation_hypotheses"})if(const auto* rows=array(get(*found->second,field)))
+            for(const auto& row:*rows) {
+                const auto key=exact_signature(row);if(key.empty())continue;
+                auto& hypothesis=hypotheses[key];hypothesis.key=key;
+                hypothesis.mechanism=first_string(row,{"mechanism"});
+                hypothesis.title=first_string(row,{"title","name","root_cause","cause"});
+                if(hypothesis.title.empty()) {
+                    if(hypothesis.mechanism=="function_load") {
+                        auto name=first_string(row,{"function"});
+                        if(name.empty())if(const auto* detail=get(row,"function_detail"))name=str(*detail,"name");
+                        hypothesis.title=(name.empty()?"线程":name)+std::string("高负载");
+                    } else if(hypothesis.mechanism=="cpu_supply")hypothesis.title="供给不足";
+                    else if(hypothesis.mechanism=="priority_insufficiency")hypothesis.title="优先级不足";
+                    else if(hypothesis.mechanism=="io_blocking")hypothesis.title="IO阻塞";
+                    else if(hypothesis.mechanism=="lock_contention")hypothesis.title="锁竞争";
+                    else hypothesis.title="原因待确认";
+                }
+                hypothesis.signature=exact_signature_display(row);
+                const auto* signature=get(row,"signature_key");if(!signature)signature=get(row,"signature");
+                if(signature)hypothesis.signature_value=*signature;
+                if(str(row,"status")=="supported")hypothesis.origins.insert(id);
+            }
+        for(const auto* receipt:receipts_by_id[id]) {
+            // Complete checks of unselected scheduler states can validate a
+            // known mechanism, but do not introduce a new business conclusion.
+            if(const auto* selected=get(*receipt,"selected_for_explanation");selected&&!truthy(selected))continue;
+            const auto key=exact_signature(*receipt);if(key.empty())continue;
+            auto& hypothesis=hypotheses[key];hypothesis.key=key;
+            hypothesis.mechanism=first_string(*receipt,{"mechanism"});
+            hypothesis.signature=exact_signature_display(*receipt);
+            const auto* signature=get(*receipt,"signature_key");if(!signature)signature=get(*receipt,"signature");
+            if(signature)hypothesis.signature_value=*signature;
+            if(str(*receipt,"status")=="supported")hypothesis.origins.insert(id);
+        }
+    }
+
+    A matrix,hypothesis_rows,normal_control_matrix;
+    std::set<std::string> explained;
+    for(const auto& [key,hypothesis]:hypotheses) {
+        std::set<std::string> target_support,baseline_support,target_unknown,baseline_unknown;
+        for(const auto index:relevant) {
+            if((index&127u)==0)check_cancelled(control);
+            const auto& descriptor=scopes.scopes[index];const auto& id=ids[index];
+            auto side=side_by_index[index];
+            if(side.empty())side=observation_side(descriptor.observation);
+            if(side.empty())side=first_string(metric_payload(descriptor.observation),{"side","population_side"});
+            const auto finding=finding_by_id.find(id);
+            const V* positive=nullptr;
+            if(finding!=finding_by_id.end()) {
+                for(const auto* field:{"hypotheses","validation_hypotheses"})if(const auto* rows=array(get(*finding->second,field)))
+                    for(const auto& row:*rows)if(exact_signature(row)==key&&str(row,"status")=="supported")positive=&row;
+            }
+            const V* exact_receipt=nullptr;
+            if(const auto receipts=receipts_by_id.find(id);receipts!=receipts_by_id.end())
+                for(const auto* row:receipts->second)if(exact_signature(*row)==key)exact_receipt=row;
+            std::string status,reason;V impact;
+            if(positive) {
+                status="supported";reason="matching_positive_signature";
+                if(const auto value=hypothesis_impact(*positive))impact=*value;
+            } else if(exact_receipt&&str(*exact_receipt,"status")=="supported") {
+                status="supported";reason="matching_positive_signature";
+                if(const auto value=hypothesis_impact(*exact_receipt))impact=*value;
+            } else if(exact_receipt&&complete_receipt(*exact_receipt)&&
+                    (str(*exact_receipt,"status")=="refuted"||str(*exact_receipt,"status")=="not_applicable")) {
+                status=str(*exact_receipt,"status");reason="complete_exact_signature_receipt";impact=0;
+            } else if(known_deep_complete(evidence,id)) {
+                status="insufficient";reason="deep_facts_without_complete_signature_receipt";
+            } else {
+                status="unassessed";reason="mechanism_or_signature_not_checked";
+            }
+            if(!application_association_complete(descriptor.observation)) {
+                status="insufficient";reason="application_frame_association_unproven";impact=V();
+            }
+            if(side=="target"&&status=="supported"&&target_ids.count(id)) {
+                target_support.insert(id);explained.insert(id);
+            }
+            if(side=="baseline"&&status=="supported")baseline_support.insert(id);
+            if(side=="target"&&target_ids.count(id)&&(status=="unassessed"||status=="insufficient"))target_unknown.insert(id);
+            if(side=="baseline"&&(status=="unassessed"||status=="insufficient"))baseline_unknown.insert(id);
+            matrix.emplace_back(O{{"hypothesis_key",key},{"hypothesis_id","hypothesis:"+key},
+                {"observation_id",id},{"side",side},{"status",status},{"reason",reason},
+                {"impact_duration_ns",impact}});
+        }
+        for(const auto& extra:evidence.additional) {
+            const auto& request=extra.request;
+            if(str(request.identity,"purpose")!="normal_control"||!truthy(get(request.identity,"normal_control")))continue;
+            const auto control_id=str(request.identity,"observation_id");
+            if(control_id.empty())continue;
+            const auto control_operation=first_string(request.identity,{"operation_id"});
+            bool same_scope=false;
+            for(const auto& origin:hypothesis.origins) {
+                const auto origin_index=index_by_id.find(origin);if(origin_index==index_by_id.end())continue;
+                const auto& descriptor=scopes.scopes[origin_index->second];
+                const auto* origin_scope=observation_scope(descriptor.observation);
+                const auto origin_operation=origin_scope?operation_identity(*origin_scope,
+                    observation_side(descriptor.observation)):std::string();
+                if(!control_operation.empty()&&control_operation==origin_operation) {same_scope=true;break;}
+            }
+            if(!same_scope)continue;
+            const auto request_key=request.identity.json();
+            const V* finding=nullptr;
+            if(const auto found=requested_findings.find(request_key);found!=requested_findings.end())finding=found->second;
+            const V* positive=nullptr;
+            if(finding)for(const auto* field:{"hypotheses","validation_hypotheses"})
+                if(const auto* rows=array(get(*finding,field)))for(const auto& candidate:*rows)
+                    if(exact_signature(candidate)==key&&str(candidate,"status")=="supported")positive=&candidate;
+            const V* receipt=nullptr;bool conflicting_receipt=false;
+            if(const auto found=requested_receipts.find(request_key);found!=requested_receipts.end())
+                for(const auto* candidate:found->second)if(exact_signature(*candidate)==key) {
+                    if(receipt&&str(*receipt,"status")!=str(*candidate,"status"))conflicting_receipt=true;
+                    receipt=candidate;
+                }
+            std::string status,reason;V impact;
+            if(conflicting_receipt) {status="insufficient";reason="conflicting_mechanism_receipts";}
+            else if(positive) {status="supported";reason="matching_positive_signature";
+                if(const auto value=hypothesis_impact(*positive))impact=*value;}
+            else if(receipt&&str(*receipt,"status")=="supported") {
+                status="supported";reason="matching_positive_signature";
+                if(const auto value=hypothesis_impact(*receipt))impact=*value;
+            } else if(receipt&&complete_receipt(*receipt)&&
+                    (str(*receipt,"status")=="refuted"||str(*receipt,"status")=="not_applicable")) {
+                status=str(*receipt,"status");reason="complete_exact_signature_receipt";impact=0;
+            } else if(!extra.evidence) {status="insufficient";reason="normal_control_scope_unavailable";}
+            else if(extra.evidence->unknown_ns!=0||
+                    !truthy(get(get(extra.evidence->metadata,"coverage")?*get(extra.evidence->metadata,"coverage"):V::object(),"complete"))) {
+                status="insufficient";reason="normal_control_measurement_incomplete";
+            } else if(!finding) {status="unassessed";reason="normal_control_mechanism_not_investigated";}
+            else {status="insufficient";reason="normal_control_mechanism_receipt_missing";}
+            V row=O{{"hypothesis_key",key},{"hypothesis_id","hypothesis:"+key},
+                {"observation_id",control_id},{"side","target"},{"metric_kind","jank_control"},
+                {"role","normal_control"},{"request_identity",request.identity},
+                {"scope_identity",request.identity},{"status",status},{"reason",reason},
+                {"impact_duration_ns",impact}};
+            matrix.push_back(row);normal_control_matrix.push_back(std::move(row));
+        }
+        A target_rows,baseline_rows,target_gaps,baseline_gaps;
+        for(const auto& id:target_support)target_rows.emplace_back(id);
+        for(const auto& id:baseline_support)baseline_rows.emplace_back(id);
+        for(const auto& id:target_unknown)target_gaps.emplace_back(id);
+        for(const auto& id:baseline_unknown)baseline_gaps.emplace_back(id);
+        const auto origin_ids=hypothesis.origins;
+        hypothesis_rows.emplace_back(O{{"id","hypothesis:"+key},{"signature_key",hypothesis.signature},
+            {"signature",hypothesis.signature_value},{"mechanism",hypothesis.mechanism},
+            {"title",hypothesis.title},{"origin_observation_ids",[&] { A a;for(const auto& id:origin_ids)a.emplace_back(id);return V(std::move(a)); }()},
+            {"target_supported_observation_ids",V(std::move(target_rows))},
+            {"baseline_supported_observation_ids",V(std::move(baseline_rows))},
+            {"target_unassessed_observation_ids",V(std::move(target_gaps))},
+            {"baseline_unassessed_observation_ids",V(std::move(baseline_gaps))},
+            {"validation_complete",target_unknown.empty()},{"baseline_validation_complete",baseline_unknown.empty()}});
+    }
+
+    A target_ids_value,unexplained_ids,representatives_value,target_durations;
+    for(const auto& id:target_ids) {
+        target_ids_value.emplace_back(id);
+        if(!explained.count(id))unexplained_ids.emplace_back(id);
+        const auto found=index_by_id.find(id);
+        if(found!=index_by_id.end()) {
+            const auto& scope=scopes.scopes[found->second];
+            target_durations.emplace_back(O{{"observation_id",id},
+                {"duration_ns",std::max<std::int64_t>(0,scope.end_ns-scope.start_ns)}});
+        }
+    }
+    for(const auto& id:representative_ids)representatives_value.emplace_back(id);
+    const auto explained_target=static_cast<std::int64_t>(explained.size());
+    V validation=V(O{{"schema","hypothesis-validation/1"},{"rounds",V::array()},
+        {"hypotheses",V(std::move(hypothesis_rows))},{"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"explained_target_frames",explained_target},{"unexplained_target_observation_ids",V(std::move(unexplained_ids))},
+        {"representative_observation_ids",V(std::move(representatives_value))},
+        {"coverage_ratio",static_cast<double>(explained_target)/std::max<std::size_t>(1,target_ids.size())},
+        {"matrix",V(std::move(matrix))},{"normal_control_matrix",V(std::move(normal_control_matrix))},
+        {"unkeyed_receipts",V(unkeyed_receipts)},
+        {"signature_catalogue_complete",unkeyed_receipts.empty()}});
+
+    // Residual representative requests are bounded by the already-frozen
+    // per-branch budget. An absent exact signature stays unknown after query.
+    std::set<std::string> attempted;
+    for(const auto& item:evidence.additional) {
+        if(item.request.profile!="shallow") {
+            const auto id=str(item.request.identity,"observation_id");if(!id.empty())attempted.insert(id);
+        }
+    }
+    std::set<std::string> requested_ids;
+    std::set<std::string> history_requested_observations;
+    std::set<std::string> materialized_history_observations;
+    for(const auto& item:evidence.additional)if(str(item.request.identity,"purpose")=="history_review") {
+        const auto id=str(item.request.identity,"observation_id");
+        if(!id.empty())materialized_history_observations.insert(id);
+    }
+    const auto* history_rows=array(get(comparisons.deep_investigation_plan,"selected_history"));
+    const auto history_budget=integer(get(comparisons.deep_investigation_plan,"selected_history_query_budget")).value_or(8);
+    if(history_budget<0)throw std::invalid_argument("selected-history query budget must be nonnegative");
+    std::size_t history_requested_count=materialized_history_observations.size();
+    if(history_rows&&!last_round)for(const auto& previous:*history_rows) {
+        const auto revision_id=first_string(previous,{"revision_id"});
+        const auto* signature=get(previous,"signature");
+        if(revision_id.empty()||!signature||!object(signature))continue;
+        for(std::size_t index=0;index<scopes.scopes.size();++index) {
+            const auto& descriptor=scopes.scopes[index];const auto& observation=descriptor.observation;
+            auto side=side_by_index[index];
+            if(side.empty())side=observation_side(observation);
+            if(side!="target"||observation_metric_kind(observation,descriptor.purpose)!="jank"||
+               !history_observation_applicable(observation,*signature))continue;
+            const auto id=ids[index];if(id.empty())continue;
+            bool already_requested=false;
+            for(const auto& extra:evidence.additional)
+                if(str(extra.request.identity,"purpose")=="history_review"&&
+                   str(extra.request.identity,"observation_id")==id&&extra.evidence)already_requested=true;
+            if(already_requested||history_requested_observations.count(id))continue;
+            if(history_requested_count>=static_cast<std::size_t>(history_budget))continue;
+            auto request=query_request(descriptor,id,"all");
+            request.identity["purpose"]="history_review";
+            request.identity["side"]="target";
+            request.identity["metric_kind"]="jank";
+            request.identity["historical_revision_id"]=revision_id;
+            request.identity["request_role"]="selected_history_review";
+            output.next_requests.push_back(std::move(request));
+            requested_ids.insert(id);history_requested_observations.insert(id);++history_requested_count;
+        }
+    }
+    std::set<std::string> supported_origins;
+    for(const auto& entry:hypotheses)supported_origins.insert(entry.second.origins.begin(),entry.second.origins.end());
+    std::map<std::string,std::size_t> requested_branch_count;
+    if(!last_round&&representative_groups)for(const auto& group_value:*representative_groups) {
+        const auto* members=array(get(group_value,"member_observation_ids"));if(!members)continue;
+        const auto* clue=get(group_value,"clue");const auto branch=clue?str(*clue,"branch"):std::string("unknown");
+        const auto group_budget_key=str(group_value,"id")+"|"+branch;
+        bool has_supported_seed=false;
+        for(const auto& member:*members)if(supported_origins.count(string(&member)))has_supported_seed=true;
+        if(has_supported_seed)continue;
+        std::vector<std::size_t> residual;
+        for(const auto& member:*members) {
+            const auto id=string(&member);const auto found=index_by_id.find(id);
+            if(found!=index_by_id.end()&&target_ids.count(id)&&!attempted.count(id))residual.push_back(found->second);
+        }
+        std::stable_sort(residual.begin(),residual.end(),[&](auto left,auto right) {
+            const auto& a=scopes.scopes[left];const auto& b=scopes.scopes[right];
+            const auto ad=a.end_ns-a.start_ns,bd=b.end_ns-b.start_ns;
+            return ad==bd?ids[left]<ids[right]:ad>bd;
+        });
+        std::size_t taken=0;
+        for(const auto index:residual) {
+            if(taken>=static_cast<std::size_t>(residual_limit))break;
+            if(requested_branch_count[group_budget_key]>=static_cast<std::size_t>(residual_limit))break;
+            const auto& descriptor=scopes.scopes[index];const auto id=ids[index];
+            output.next_requests.push_back(query_request(descriptor,id,"all"));
+            requested_ids.insert(id);++taken;++requested_branch_count[group_budget_key];
+            for(const auto baseline_index:matching_baseline_scopes(scopes,index,comparisons.contract)) {
+                const auto& baseline=scopes.scopes[baseline_index];const auto baseline_id=observation_id(baseline.observation);
+                if(!baseline_id.empty()&&!attempted.count(baseline_id)&&requested_ids.insert(baseline_id).second)
+                    output.next_requests.push_back(query_request(baseline,baseline_id,"all"));
+            }
+        }
+    }
+    const auto* selected_runs=array(get(comparisons.deep_investigation_plan,"selected_history_runs"));
+    A selected_history_reviews,persistence_receipts;
+    std::set<std::string> history_query_results;
+    std::map<std::string,const V*> history_finding_by_observation;
+    std::map<std::string,const EvidenceSet::Additional*> history_extra_by_observation;
+    for(const auto& extra:evidence.additional)if(str(extra.request.identity,"purpose")=="history_review") {
+        const auto id=str(extra.request.identity,"observation_id");if(id.empty())continue;
+        history_query_results.insert(id);history_extra_by_observation.emplace(id,&extra);
+        const auto found=requested_findings.find(extra.request.identity.json());
+        if(found!=requested_findings.end())history_finding_by_observation.emplace(id,found->second);
+    }
+    const auto* history_rows_for_review=array(get(comparisons.deep_investigation_plan,"selected_history"));
+    const auto dataset_id=str(comparisons.deep_investigation_plan,"history_dataset_id");
+    const auto snapshot=str(comparisons.deep_investigation_plan,"history_evidence_snapshot");
+    const auto* constraints=get(validation_policy,"constraints");
+    if(!constraints)constraints=get(validation_policy,"_constraints");
+    bool history_retryable=false;
+    if(history_rows_for_review)for(const auto& previous:*history_rows_for_review) {
+        check_cancelled(control);
+        const auto revision_id=first_string(previous,{"revision_id"});
+        const auto problem_id=first_string(previous,{"problem_id"});
+        const auto source_run=first_string(previous,{"run_id"});
+        const auto* signature=get(previous,"signature");
+        if(revision_id.empty()||!signature||!object(signature))continue;
+        A applicable_ids,checked_ids;std::set<std::string> refs_seen;A evidence_refs;
+        bool retryable=false,rule_semantics_changed=false,query_failed=false,query_pending=false;
+        bool supported=false,budget_stopped=false;
+        for(std::size_t index=0;index<scopes.scopes.size();++index) {
+            const auto& descriptor=scopes.scopes[index];const auto& observation=descriptor.observation;
+            auto side=side_by_index[index];
+            if(side.empty())side=observation_side(observation);
+            if(side!="target"||observation_metric_kind(observation,descriptor.purpose)!="jank"||
+               !history_observation_applicable(observation,*signature))continue;
+            const auto id=ids[index];if(id.empty())continue;
+            if(std::find_if(applicable_ids.begin(),applicable_ids.end(),[&](const V& value){return string(&value)==id;})==applicable_ids.end())
+                applicable_ids.emplace_back(id);
+            const auto extra=history_extra_by_observation.find(id);
+            if(extra==history_extra_by_observation.end()) {
+                if(history_requested_count>=static_cast<std::size_t>(history_budget)&&
+                   !history_requested_observations.count(id))budget_stopped=true;
+                else if(last_round)query_pending=true;
+                else query_pending=true;
+                continue;
+            }
+            checked_ids.emplace_back(id);
+            if(!extra->second->evidence) {query_failed=true;retryable=true;continue;}
+            const auto finding=history_finding_by_observation.find(id);
+            if(finding==history_finding_by_observation.end()) {query_pending=true;retryable=true;continue;}
+            const V* candidates=array(get(*finding->second,"hypotheses"))?get(*finding->second,"hypotheses"):get(*finding->second,"validation_hypotheses");
+            if(const auto* rows=array(candidates))for(const auto& candidate:*rows) {
+                if(str(candidate,"status")!="supported"||exact_signature(candidate).empty())continue;
+                const auto comparison=history_comparison(history_candidate_identity(candidate,observation),*signature);
+                if(comparison=="compatible")rule_semantics_changed=true;
+                if(comparison!="exact")continue;
+                const auto* candidate_refs=array(get(candidate,"evidence_refs"));
+                const auto* finding_refs=array(get(*finding->second,"evidence_refs"));
+                for(const auto* group:{candidate_refs,finding_refs})if(group)for(const auto& ref:*group)
+                    if(refs_seen.insert(ref.json()).second)evidence_refs.push_back(ref);
+                if(!evidence_refs.empty())supported=true;
+            }
+        }
+        std::string reason="mechanism_not_confirmed";
+        if(applicable_ids.empty())reason="applicable_observation_missing";
+        else if(budget_stopped) {reason="history_query_budget";retryable=true;}
+        else if(query_failed)reason="history_query_failed";
+        else if(query_pending) {reason=last_round?"population_round_budget_exhausted":"history_investigation_pending";retryable=true;}
+        else if(rule_semantics_changed)reason="rule_semantics_require_revalidation";
+        if(supported)reason="exact_mechanism_reobserved";
+        history_retryable=history_retryable||retryable;
+        const auto metric_definition=copy(get(*signature,"metric_definition"));
+        O context{{"evidence_snapshot",snapshot},{"metric_definition",metric_definition},
+            {"scope",O{{"platform",copy(get(*signature,"platform"))},
+                {"application",copy(get(*signature,"application"))}}},
+            {"rule_version",copy(get(*signature,"rule_version"))},
+            {"query_version","selected-history-review/1"},
+            {"budgets",O{{"max_queries",history_budget}}},
+            {"constraints",constraints?*constraints:V::object()}};
+        const auto request_id=stable_identity("selected-history-review",V(A{V(dataset_id),V(revision_id),V(context)}));
+        A checked_values;for(const auto& item:checked_ids)checked_values.push_back(item);
+        V refs_value(std::move(evidence_refs));
+        V payload=V(O{{"reason",reason},{"checked_observations",V(std::move(checked_values))},
+            {"applicable_observations",V(applicable_ids)},
+            {"evidence_refs",refs_value},
+            {"mechanism_check",O{{"status",supported?V("supported"):V("insufficient")},
+                {"mechanism",copy(get(*signature,"mechanism"))},{"complete",false},
+                {"evidence_refs",refs_value}}},
+            {"absence_is_not_resolution",true}});
+        const auto status=supported?std::string("supported"):std::string("insufficient");
+        V review=O{{"problem_id",problem_id},{"revision_id",revision_id},{"source_run_id",source_run},
+            {"request_id",request_id},{"context",V(context)},{"status",status},{"payload",payload},{"replayed",false}};
+        selected_history_reviews.push_back(review);
+        if(!retryable&&!cancelled(control))persistence_receipts.emplace_back(O{{"request_id",request_id},
+            {"revision_id",revision_id},{"dataset_id",dataset_id},{"context",V(std::move(context))},
+            {"status",status},{"payload",std::move(payload)}});
+    }
+    A selected_run_values;
+    if(selected_runs)for(const auto& run:*selected_runs)selected_run_values.push_back(run);
+    if(selected_run_values.empty()&&history_rows_for_review) {
+        std::set<std::string> seen_runs;
+        for(const auto& row:*history_rows_for_review) {
+            const auto run=first_string(row,{"run_id"});if(!run.empty()&&seen_runs.insert(run).second)selected_run_values.emplace_back(run);
+        }
+    }
+    const bool history_requested=!selected_run_values.empty();
+    const bool has_pending_history=std::any_of(output.next_requests.begin(),output.next_requests.end(),[](const auto& request) {
+        return str(request.identity,"purpose")=="history_review";
+    });
+    V selected_history_review=V(O{{"version","selected-history-review/1"},
+        {"status",!history_requested?V("not_requested"):(has_pending_history||history_retryable)?V("pending"):V("checked")},
+        {"selected_runs",V(std::move(selected_run_values))},{"reviews",V(std::move(selected_history_reviews))},
+        {"queries",static_cast<std::int64_t>(history_query_results.size())},{"max_queries",history_budget},
+        {"persistence_requests",V(std::move(persistence_receipts))}});
+    const bool terminal=output.next_requests.empty();
+    output.complete=terminal;
+    A requested_value;for(const auto& id:requested_ids)requested_value.emplace_back(id);
+    validation["rounds"]=V(A{O{{"round",round+1},{"seed_observation_ids",V(requested_value)},
+        {"hypotheses_total",static_cast<std::int64_t>(hypotheses.size())},
+        {"explained_frames",explained_target},{"residual_frames",static_cast<std::int64_t>(target_ids.size()-explained.size())},
+        {"stop_reason",output.next_requests.empty()?V("no_unqueried_residual_representatives"):V()}}});
+
+    A comparison_rows;
+    for(const auto& item:comparisons.items)if(item.target_scope<ids.size())
+        comparison_rows.emplace_back(O{{"target_observation_id",ids[item.target_scope]},
+            {"comparison",item.comparison}});
+    std::map<std::string,std::set<std::string>> target_membership;
+    std::map<std::string,std::map<std::string,std::int64_t>> impact_by_observation;
+    std::map<std::pair<std::string,std::string>,std::string> status_by_hypothesis_observation;
+    if(const auto* rows=array(get(validation,"matrix")))for(const auto& row:*rows) {
+        const auto hid=first_string(row,{"hypothesis_id"}),id=first_string(row,{"observation_id"});
+        const auto status=str(row,"status"),side=str(row,"side");
+        if(hid.empty()||id.empty())continue;
+        status_by_hypothesis_observation[{hid,id}]=status;
+        if(status=="supported"&&side=="target") {
+            if(target_ids.count(id)) {
+                target_membership[id].insert(hid);
+                if(const auto amount=int_at(row,"impact_duration_ns"))
+                    impact_by_observation[id][hid]=*amount;
+            }
+        }
+    }
+    std::map<std::string,std::set<std::string>> target_to_baselines,baseline_to_targets;
+    for(const auto& row:comparison_rows) {
+        const auto id=first_string(row,{"target_observation_id"});
+        const auto* comparison=get(row,"comparison");if(id.empty()||!comparison)continue;
+        auto baseline_ids=unique_strings(get(*comparison,"baseline_observation_ids"));
+        if(const auto singular=first_string(*comparison,{"baseline_observation_id"});!singular.empty())baseline_ids.push_back(singular);
+        for(const auto& baseline_id:baseline_ids) {
+            target_to_baselines[id].insert(baseline_id);baseline_to_targets[baseline_id].insert(id);
+        }
+    }
+    A problem_rows,primary_assignments;std::set<std::string> explained_union;
+    for(const auto& item:target_membership)explained_union.insert(item.first);
+    const auto* validation_hypotheses=array(get(validation,"hypotheses"));
+    if(validation_hypotheses)for(const auto& hypothesis:*validation_hypotheses) {
+        const auto hid=first_string(hypothesis,{"id"});if(hid.empty())continue;
+        auto targets=unique_strings(get(hypothesis,"target_supported_observation_ids"));
+        targets.erase(std::remove_if(targets.begin(),targets.end(),[&](const auto& id){return !target_ids.count(id);}),targets.end());
+        const auto baselines=unique_strings(get(hypothesis,"baseline_supported_observation_ids"));
+        A new_ids,persistent_ids,unmatched_ids,unknown_ids,improved_ids,unknown_improvement_ids;
+        std::vector<std::int64_t> impacts;std::int64_t exclusive=0,overlap=0;
+        for(const auto& id:targets) {
+            const auto refs=target_to_baselines[id];
+            if(refs.empty())unmatched_ids.emplace_back(id);
+            else {
+                bool any_supported=false,all_refuted=true;
+                for(const auto& ref:refs) {
+                    any_supported=any_supported||std::find(baselines.begin(),baselines.end(),ref)!=baselines.end();
+                    const auto status=status_by_hypothesis_observation[{hid,ref}];
+                    if(status!="refuted"&&status!="not_applicable")all_refuted=false;
+                }
+                if(any_supported)persistent_ids.emplace_back(id);
+                else if(all_refuted)new_ids.emplace_back(id);
+                else unknown_ids.emplace_back(id);
+            }
+            const auto membership=target_membership.find(id);
+            if(membership!=target_membership.end()&&membership->second.size()==1)++exclusive;else ++overlap;
+            const auto values=impact_by_observation.find(id);
+            if(values!=impact_by_observation.end()) {
+                const auto amount=values->second.find(hid);
+                if(amount!=values->second.end())impacts.push_back(amount->second);
+            }
+        }
+        for(const auto& id:baselines) {
+            const auto linked=baseline_to_targets[id];if(linked.empty())continue;
+            bool all_improved=true;bool any_target=false;
+            bool linked_target_supported=false;
+            for(const auto& target:linked) {
+                any_target=true;const auto status=status_by_hypothesis_observation[{hid,target}];
+                if(status!="refuted"&&status!="not_applicable")all_improved=false;
+                if(std::find(targets.begin(),targets.end(),target)!=targets.end())linked_target_supported=true;
+            }
+            if(any_target&&all_improved)improved_ids.emplace_back(id);
+            else if(any_target&&!linked_target_supported)unknown_improvement_ids.emplace_back(id);
+        }
+        const auto impact_known=static_cast<std::int64_t>(impacts.size());
+        const auto impact_total=static_cast<std::int64_t>(targets.size());
+        const bool impact_complete=impact_known==impact_total&&impact_total>0;
+        const auto median_impact=impact_complete?V(median(std::move(impacts))):V();
+        auto problem=O{{"hypothesis_id",hid},{"signature_key",copy(get(hypothesis,"signature_key"))},
+            {"title",copy(get(hypothesis,"title"))},{"mechanism",copy(get(hypothesis,"mechanism"))},
+            {"target_affected_frames",static_cast<std::int64_t>(targets.size())},
+            {"baseline_affected_frames",static_cast<std::int64_t>(baselines.size())},
+            {"median_impact_ns",median_impact},
+            {"impact_coverage",O{{"known",impact_known},{"total",impact_total},{"complete",impact_complete}}},
+            {"new_frames",static_cast<std::int64_t>(new_ids.size())},
+            {"persistent_frames",static_cast<std::int64_t>(persistent_ids.size())},
+            {"improved_frames",static_cast<std::int64_t>(improved_ids.size())},
+            {"unknown_transition_frames",static_cast<std::int64_t>(unknown_ids.size())},
+            {"unknown_improvement_frames",static_cast<std::int64_t>(unknown_improvement_ids.size())},
+            {"unmatched_frames",static_cast<std::int64_t>(unmatched_ids.size())},
+            {"exclusive_frames",exclusive},{"overlap_frames",overlap},{"primary_frames",0},
+            {"new_observation_ids",V(std::move(new_ids))},{"persistent_observation_ids",V(std::move(persistent_ids))},
+            {"improved_observation_ids",V(std::move(improved_ids))},
+            {"unknown_transition_observation_ids",V(std::move(unknown_ids))},
+            {"unknown_improvement_observation_ids",V(std::move(unknown_improvement_ids))},
+            {"unmatched_observation_ids",V(std::move(unmatched_ids))},
+            {"target_observation_ids",copy(get(hypothesis,"target_supported_observation_ids"))},
+            {"baseline_observation_ids",copy(get(hypothesis,"baseline_supported_observation_ids"))}};
+        problem_rows.emplace_back(std::move(problem));
+    }
+    for(const auto& [id,members]:target_membership) {
+        auto winner=members.begin();std::int64_t best=0;bool best_known=false;
+        for(auto candidate=members.begin();candidate!=members.end();++candidate) {
+            std::optional<std::int64_t> amount;
+            if(const auto row=impact_by_observation.find(id);row!=impact_by_observation.end())
+                if(const auto value=row->second.find(*candidate);value!=row->second.end())amount=value->second;
+            const bool known=amount.has_value();
+            if((known&&!best_known)||(known==best_known&&known&&*amount>best)||
+                    (known==best_known&&(!known||*amount==best)&&*candidate>*winner)) {
+                best=known?*amount:0;best_known=known;winner=candidate;
+            }
+        }
+        primary_assignments.emplace_back(O{{"observation_id",id},{"hypothesis_id",*winner}});
+        if(validation_hypotheses)for(const auto& hypothesis:*validation_hypotheses)
+            if(first_string(hypothesis,{"id"})==*winner) {
+                // `primary_frames` is assigned after per-row construction below.
+                for(auto& problem:problem_rows)if(first_string(problem,{"hypothesis_id"})==*winner)
+                    problem["primary_frames"]=int_at(problem,"primary_frames").value_or(0)+1;
+                break;
+            }
+    }
+    std::stable_sort(problem_rows.begin(),problem_rows.end(),[](const V& a,const V& b) {
+        const auto an=int_at(a,"new_frames").value_or(0),bn=int_at(b,"new_frames").value_or(0);
+        if(an!=bn)return an>bn;
+        const auto ac=int_at(a,"target_affected_frames").value_or(0),bc=int_at(b,"target_affected_frames").value_or(0);
+        if(ac!=bc)return ac>bc;
+        const auto ap=int_at(a,"primary_frames").value_or(0),bp=int_at(b,"primary_frames").value_or(0);
+        if(ap!=bp)return ap>bp;
+        return str(a,"title")<str(b,"title");
+    });
+    A unexplained_support_ids;for(const auto& id:target_ids)if(!explained_union.count(id))unexplained_support_ids.emplace_back(id);
+    const auto support_overlap=static_cast<std::int64_t>(std::count_if(target_membership.begin(),target_membership.end(),
+        [](const auto& item){return item.second.size()>1;}));
+    const auto explained_and_unexplained=static_cast<std::int64_t>(explained_union.size()+unexplained_support_ids.size());
+    V attribution=V(O{{"schema","impact-attribution/2"},{"problems",V(std::move(problem_rows))},
+        {"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"explained_union_frames",static_cast<std::int64_t>(explained_union.size())},
+        {"unexplained_frames",static_cast<std::int64_t>(unexplained_support_ids.size())},
+        {"unexplained_target_observation_ids",V(std::move(unexplained_support_ids))},
+        {"overlap_frames",support_overlap},
+        {"accounting_complete",explained_and_unexplained==static_cast<std::int64_t>(target_ids.size())},
+        {"primary_assignment",V(std::move(primary_assignments))}});
+    A uncovered_pattern_ids;for(const auto& id:target_ids)uncovered_pattern_ids.emplace_back(id);
+    V pattern_attribution=V(O{{"schema","cross-frame-pattern-impact/1"},{"status","insufficient_signature_evidence"},
+        {"patterns",V::array()},
+        {"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"covered_union_frames",0},{"uncovered_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"coverage_ratio",0.0},
+        {"reason","cross_frame_pattern_candidates_not_provided"},
+        {"uncovered_observation_ids",V(std::move(uncovered_pattern_ids))}});
+    A groups,formal_groups;
+    std::set<std::string> grouped_targets;
+    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+        const auto* supported=array(get(hypothesis,"target_supported_observation_ids"));
+        if(!supported||supported->empty())continue;
+        A selected_support;
+        for(const auto& item:*supported)if(target_ids.count(string(&item)))selected_support.push_back(item);
+        if(selected_support.empty())continue;
+        const auto selected_count=static_cast<std::int64_t>(selected_support.size());
+        auto group=O{{"id",copy(get(hypothesis,"id"))},{"name",copy(get(hypothesis,"title"))},
+            {"cause",copy(get(hypothesis,"title"))},
+            {"mechanism",copy(get(hypothesis,"mechanism"))},{"signature_key",copy(get(hypothesis,"signature_key"))},
+            {"status",truthy(get(hypothesis,"validation_complete"))?V("supported"):V("insufficient")},
+            {"affected_observation_ids",V(std::move(selected_support))},{"affected_frames",selected_count},
+            {"validation_complete",copy(get(hypothesis,"validation_complete"))}};
+        for(const auto& item:*supported)if(target_ids.count(string(&item)))grouped_targets.insert(string(&item));
+        groups.emplace_back(group);
+        if(truthy(get(hypothesis,"validation_complete")))formal_groups.emplace_back(std::move(group));
+    }
+    A unexplained_group_ids;
+    for(const auto& id:target_ids)if(!grouped_targets.count(id))unexplained_group_ids.emplace_back(id);
+    const bool grouping_accounted=grouped_targets.size()+unexplained_group_ids.size()==target_ids.size();
+    A scope_views;
+    std::map<std::size_t,const ComparisonItem*> comparison_by_scope;
+    for(const auto& item:comparisons.items)comparison_by_scope[item.target_scope]=&item;
+    std::map<std::size_t,const V*> binding_by_scope;
+    if(const auto* bindings=array(&comparisons.operation_bindings))for(const auto& binding:*bindings) {
+        const auto index=int_at(binding,"scope_index");if(index&&*index>=0)binding_by_scope[static_cast<std::size_t>(*index)]=&binding;
+    }
+    for(std::size_t i=0;i<scopes.scopes.size();++i) {
+        if((i&127u)==0)check_cancelled(control);
+        const auto& descriptor=scopes.scopes[i];const auto& observation=descriptor.observation;
+        const auto id=observation_id(observation);const auto* measured=i<evidence.scopes.size()?evidence.scopes[i].get():nullptr;
+        auto view_side=side_by_index[i];if(view_side.empty())view_side=observation_side(observation);
+        if(view_side.empty())view_side=first_string(metric_payload(observation),{"side","population_side"});
+        O view{{"scope_index",static_cast<std::int64_t>(i)},
+            {"observation_id",id.empty()?V():V(id)},
+            {"source_id",observation_source_id(observation)},
+            {"source_index",static_cast<std::int64_t>(descriptor.source_index)},
+            {"thread_id",descriptor.tid},{"start_ns",descriptor.start_ns},{"end_ns",descriptor.end_ns},
+            {"side",view_side},{"metric_kind",observation_metric_kind(observation,descriptor.purpose)},
+            {"scope",copy(observation_scope(observation))},{"selected",observation_selected(observation)},
+            {"metric_definition_id",copy(get(metric_payload(observation),"metric_definition_id"))},
+            {"measurement_status",!measured?V("unavailable"):measured->unknown_ns?V("partial"):V("measured")}};
+        if(measured)view["measurement"]=V(O{{"states_ns",V(O{{"running",measured->states_ns[0]},
+            {"runnable",measured->states_ns[1]},{"sleep",measured->states_ns[2]},
+            {"d",measured->states_ns[3]},{"io",measured->states_ns[4]}})},
+            {"unknown_ns",measured->unknown_ns}});
+        if(measured)if(const auto* resources=get(measured->metadata,"resource_measurements"))
+            view["resource_measurements"]=*resources;
+        if(const auto found=comparison_by_scope.find(i);found!=comparison_by_scope.end())view["comparison"]=found->second->comparison;
+        if(const auto found=binding_by_scope.find(i);found!=binding_by_scope.end())view["operation_binding"]=*found->second;
+        if(const auto found=finding_by_id.find(id);found!=finding_by_id.end()) {
+            view["primary_conclusion"]=copy(get(*found->second,"primary_conclusion"));
+            view["hypotheses"]=copy(get(*found->second,"hypotheses"));
+        }
+        scope_views.emplace_back(std::move(view));
+    }
+    const auto* planned_controls=array(get(comparisons.deep_investigation_plan,"normal_control_observations"));
+    if(planned_controls)for(const auto& control:*planned_controls) {
+        auto view=control;
+        const auto id=first_string(control,{"observation_id"});
+        const EvidenceSet::Additional* extra=nullptr;
+        for(const auto& item:evidence.additional)
+            if(str(item.request.identity,"purpose")=="normal_control"&&
+               str(item.request.identity,"observation_id")==id) {extra=&item;break;}
+        if(extra) {
+            view["request_identity"]=extra->request.identity;
+            view["measurement_status"]=!extra->evidence?V("unavailable"):
+                extra->evidence->unknown_ns?V("partial"):V("measured");
+            const auto finding=requested_findings.find(extra->request.identity.json());
+            if(finding!=requested_findings.end()) {
+                view["hypotheses"]=copy(get(*finding->second,"hypotheses"));
+                view["validation_hypotheses"]=copy(get(*finding->second,"validation_hypotheses"));
+                view["investigation_status"]="completed";
+            } else view["investigation_status"]="not_investigated";
+        } else {
+            view["measurement_status"]="pending";
+            view["investigation_status"]="pending";
+        }
+        view["role"]="normal_control";
+        scope_views.emplace_back(std::move(view));
+    }
+    const auto population_key=[](const V& view) {
+        const auto* scope=get(view,"scope");const auto source=first_string(view,{"source_id"});
+        O identity;
+        const auto platform=scope?first_string(*scope,{"platform"}):std::string();
+        const auto application=scope?first_string(*scope,{"application","application_name","app_name"}):std::string();
+        identity["platform"]=platform.empty()?V("unknown-source:"+source):V(platform);
+        identity["application"]=application.empty()?V("unknown-source:"+source):V(application);
+        if(scope)for(const auto* field:{"process_role","thread_role"})
+            if(has(*scope,field))identity[field]=copy(get(*scope,field));
+        if(has(view,"metric_definition_id")&&!copy(get(view,"metric_definition_id")).null())
+            identity["metric_definition_id"]=copy(get(view,"metric_definition_id"));
+        return V(std::move(identity)).json();
+    };
+    std::map<std::string,const V*> view_by_id;
+    std::map<std::string,std::set<std::string>> target_population_by_scope;
+    std::map<std::string,std::vector<const V*>> control_views_by_scope;
+    for(const auto& view:scope_views) {
+        const auto id=first_string(view,{"observation_id"});if(!id.empty())view_by_id[id]=&view;
+        const auto key=population_key(view);
+        if(str(view,"side")=="target"&&str(view,"metric_kind")=="jank"&&target_ids.count(id))
+            target_population_by_scope[key].insert(id);
+        if(str(view,"side")=="target"&&str(view,"metric_kind")=="jank_control")
+            control_views_by_scope[key].push_back(&view);
+    }
+    std::map<std::pair<std::string,std::string>,std::string> validation_status;
+    if(const auto* rows=array(get(validation,"matrix")))for(const auto& row:*rows) {
+        const auto hypothesis=first_string(row,{"hypothesis_id"}),id=first_string(row,{"observation_id"});
+        if(!hypothesis.empty()&&!id.empty())validation_status[{hypothesis,id}]=str(row,"status");
+    }
+    struct PatternGroup {const V* hypothesis=nullptr;std::set<std::string> members;};
+    std::map<std::string,PatternGroup> repeated_mechanisms;
+    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+        const auto hypothesis_id=first_string(hypothesis,{"id"});if(hypothesis_id.empty())continue;
+        for(const auto& id:unique_strings(get(hypothesis,"target_supported_observation_ids"))) {
+            const auto view=view_by_id.find(id);if(view==view_by_id.end())continue;
+            const auto scope_key=population_key(*view->second);
+            auto& group=repeated_mechanisms[hypothesis_id+"|"+scope_key];
+            group.hypothesis=&hypothesis;group.members.insert(id);
+        }
+    }
+    A cross_frame_patterns;
+    for(const auto& [group_key,group]:repeated_mechanisms) {
+        (void)group_key;
+        if(!group.hypothesis||group.members.size()<2)continue;
+        const auto hypothesis_id=first_string(*group.hypothesis,{"id"});
+        const auto first_view=view_by_id.find(*group.members.begin());if(first_view==view_by_id.end())continue;
+        const auto key=population_key(*first_view->second);
+        const auto population=target_population_by_scope.find(key);
+        A members,representatives,unverified,counterexamples,unverified_controls;
+        std::vector<std::int64_t> impacts;
+        for(const auto& id:group.members) {
+            members.emplace_back(id);
+            const auto matrix_status=validation_status[{hypothesis_id,id}];
+            if(matrix_status!="supported")unverified.emplace_back(id);
+            if(const auto* rows=array(get(validation,"matrix")))for(const auto& row:*rows)
+                if(first_string(row,{"hypothesis_id"})==hypothesis_id&&first_string(row,{"observation_id"})==id)
+                    if(const auto impact=int_at(row,"impact_duration_ns"))impacts.push_back(*impact);
+        }
+        for(auto it=group.members.begin();it!=group.members.end()&&representatives.size()<3;++it)
+            representatives.emplace_back(*it);
+        const auto controls=control_views_by_scope.find(key);
+        std::int64_t checked_controls=0,supported_controls=0;
+        if(controls!=control_views_by_scope.end())for(const auto* control:controls->second) {
+            const auto id=first_string(*control,{"observation_id"});
+            const auto status=validation_status[{hypothesis_id,id}];
+            if(status=="supported") {counterexamples.emplace_back(id);++supported_controls;++checked_controls;}
+            else if(status=="refuted"||status=="not_applicable")++checked_controls;
+            else if(!id.empty())unverified_controls.emplace_back(id);
+        }
+        const auto planned_count=static_cast<std::int64_t>(controls==control_views_by_scope.end()?0:controls->second.size());
+        const bool control_missing=planned_count==0&&integer(get(comparisons.deep_investigation_plan,
+            "max_normal_control_frames_per_source")).value_or(16)>0;
+        const bool complete=unverified.empty()&&unverified_controls.empty()&&counterexamples.empty()&&!control_missing;
+        const auto total=population==target_population_by_scope.end()?static_cast<std::int64_t>(group.members.size()):
+            static_cast<std::int64_t>(population->second.size());
+        const auto impact_known=static_cast<std::int64_t>(impacts.size());
+        const auto impact_total=static_cast<std::int64_t>(group.members.size());
+        const bool impact_complete=impact_known==impact_total&&impact_total>0;
+        const auto median_impact=impact_complete?V(median(std::move(impacts))):V();
+        const V impact_coverage=O{{"known",impact_known},{"total",impact_total},{"complete",impact_complete}};
+        const auto control_rate=checked_controls?static_cast<double>(supported_controls)/checked_controls:0.0;
+        const auto target_rate=static_cast<double>(group.members.size())/std::max<std::int64_t>(1,total);
+        const auto signature=copy(get(*group.hypothesis,"signature"));
+        A member_values;for(const auto& id:group.members)member_values.emplace_back(id);
+        O business_labels;
+        const auto* label_scope=get(*first_view->second,"scope");
+        if(label_scope)for(const auto* field:{"application","application_name","app_name","platform",
+                "process_role","thread_role","test_case_name","test_case"})
+            if(has(*label_scope,field))business_labels[field]=copy(get(*label_scope,field));
+        const auto pattern_id=stable_identity("cross-frame-root-cause",V(A{V("cross-frame-root-cause/2"),
+            V(key),V(exact_signature(*group.hypothesis)),signature,V(member_values)}));
+        V pattern=O{{"id",pattern_id},{"analysis_purpose","cross_frame_anomaly_discovery"},
+            {"kind","repeated_root_cause"},{"title",copy(get(*group.hypothesis,"title"))},
+            {"hypothesis_id",hypothesis_id},{"business_labels",V(std::move(business_labels))},
+            {"status",complete?V("confirmed"):V("candidate")},{"reportable",complete},
+            {"scope",copy(get(*first_view->second,"scope"))},
+            {"affected_observation_ids",V(member_values)},
+            {"affected_frames",static_cast<std::int64_t>(group.members.size())},
+            {"population_frames",total},{"coverage_ratio",static_cast<double>(group.members.size())/std::max<std::int64_t>(1,total)},
+            {"impact_coverage",impact_coverage},
+            {"target",O{{"frames",static_cast<std::int64_t>(group.members.size())},
+                {"median_impact_ns",median_impact},{"impact_coverage",impact_coverage}}},
+            {"baseline",V()},{"delta",V()},
+            {"evidence",O{{"mechanism",copy(get(*group.hypothesis,"mechanism"))},
+                {"validation","same_cause_across_frames"},{"median_impact_ns",median_impact},
+                {"impact_coverage",impact_coverage},
+                {"signature_key",copy(get(*group.hypothesis,"signature_key"))}}},
+            {"representative_observation_ids",V(std::move(representatives))},
+            {"explanation",O{{"mechanism",copy(get(*group.hypothesis,"mechanism"))},
+                {"supported_frames",static_cast<std::int64_t>(group.members.size())},
+                {"observation_ids",V(member_values)},{"hypothesis",*group.hypothesis}}},
+            {"unverified_observation_ids",V(std::move(unverified))},
+            {"counterexample_observation_ids",V(std::move(counterexamples))},
+            {"unverified_control_observation_ids",V(std::move(unverified_controls))},
+            {"normal_control_coverage",O{{"status",control_missing?V("not_available"):planned_count==0?V("not_requested"):
+                checked_controls==planned_count?V("complete"):V("partial")},
+                {"planned",planned_count},{"checked",checked_controls},{"supported",supported_controls}}},
+            {"counterexample_validation",O{{"status",checked_controls?V("measured"):V("insufficient")},
+                {"target_rate",target_rate},{"normal_control_rate",checked_controls?V(control_rate):V()},
+                {"relative_risk",checked_controls&&control_rate>0?V(target_rate/control_rate):V()},
+                {"target_observations",static_cast<std::int64_t>(group.members.size())},
+                {"normal_control_observations",checked_controls}}}};
+        cross_frame_patterns.push_back(std::move(pattern));
+    }
+    if(const auto* candidates=array(get(comparisons.population_discovery,"candidates")))
+        for(const auto& candidate:*candidates)if(str(candidate,"status")=="investigate"&&
+            int_at(candidate,"affected_frames").value_or(0)>=2) {
+            cross_frame_patterns.emplace_back(O{{"id","population-clue:"+first_string(candidate,{"id"})},
+                {"analysis_purpose","cross_frame_anomaly_discovery"},{"kind","population_anomaly_candidate"},
+                {"title","跨帧状态/函数候选"},{"status","candidate"},{"reportable",false},
+                {"scope",copy(get(candidate,"scope"))},
+                {"affected_observation_ids",copy(get(candidate,"member_observation_ids"))},
+                {"affected_frames",copy(get(candidate,"affected_frames"))},
+                {"evidence",O{{"source","population_discovery"},{"candidate_id",copy(get(candidate,"id"))},
+                    {"clue",copy(get(candidate,"clue"))}}}});
+        }
+    A pattern_impact_rows;std::set<std::string> pattern_covered;
+    std::map<std::string,std::set<std::string>> pattern_membership;
+    std::map<std::string,std::map<std::string,std::int64_t>> pattern_impact_by_observation;
+    std::map<std::string,std::string> pattern_hypothesis;
+    for(auto& pattern:cross_frame_patterns)if(truthy(get(pattern,"reportable"))) {
+        const auto id=first_string(pattern,{"id"});
+        const auto hypothesis_id=first_string(pattern,{"hypothesis_id"});
+        if(!hypothesis_id.empty())pattern_hypothesis[id]=hypothesis_id;
+        const auto affected=unique_strings(get(pattern,"affected_observation_ids"));
+        for(const auto& observation_id:affected)if(target_ids.count(observation_id)) {
+            pattern_covered.insert(observation_id);
+            pattern_membership[observation_id].insert(id);
+            if(!hypothesis_id.empty()) {
+                const auto impacts=impact_by_observation.find(observation_id);
+                if(impacts!=impact_by_observation.end()) {
+                    const auto value=impacts->second.find(hypothesis_id);
+                    if(value!=impacts->second.end())pattern_impact_by_observation[observation_id][id]=value->second;
+                }
+            }
+        }
+    }
+    for(auto& pattern:cross_frame_patterns)if(truthy(get(pattern,"reportable"))) {
+        const auto id=first_string(pattern,{"id"});
+        const auto affected=unique_strings(get(pattern,"affected_observation_ids"));A selected;
+        for(const auto& observation_id:affected)if(target_ids.count(observation_id))selected.emplace_back(observation_id);
+        std::int64_t exclusive=0,overlap=0;
+        for(const auto& item:selected) {
+            const auto& memberships=pattern_membership[string(&item)];
+            if(memberships.size()==1)++exclusive;else ++overlap;
+        }
+        std::int64_t primary=0;
+        for(const auto& item:selected) {
+            const auto observation_id=string(&item);const auto memberships=pattern_membership.find(observation_id);
+            if(memberships==pattern_membership.end())continue;
+            auto winner=memberships->second.begin();std::int64_t winner_impact=0;bool winner_known=false;
+            for(auto candidate=memberships->second.begin();candidate!=memberships->second.end();++candidate) {
+                std::optional<std::int64_t> amount;
+                if(const auto impact_rows=pattern_impact_by_observation.find(observation_id);
+                        impact_rows!=pattern_impact_by_observation.end())
+                    if(const auto value=impact_rows->second.find(*candidate);value!=impact_rows->second.end())
+                        amount=value->second;
+                const bool known=amount.has_value();
+                if((known&&!winner_known)||(known==winner_known&&known&&*amount>winner_impact)||
+                        (known==winner_known&&(!known||*amount==winner_impact)&&*candidate>*winner)) {
+                    winner=candidate;winner_impact=known?*amount:0;winner_known=known;
+                }
+            }
+            if(*winner==id)++primary;
+        }
+        V impact_row=O{{"pattern_id",id},{"title",copy(get(pattern,"title"))},{"kind",copy(get(pattern,"kind"))},
+            {"affected_jank_frames",static_cast<std::int64_t>(selected.size())},
+            {"exclusive_frames",exclusive},{"overlap_frames",overlap},{"primary_frames",primary},
+            {"affected_observation_ids",V(std::move(selected))}};
+        pattern["impact_attribution"]=impact_row;pattern_impact_rows.push_back(std::move(impact_row));
+    }
+    A pattern_uncovered;for(const auto& id:target_ids)if(!pattern_covered.count(id))pattern_uncovered.emplace_back(id);
+    pattern_attribution=V(O{{"schema","cross-frame-pattern-impact/1"},
+        {"status",pattern_impact_rows.empty()?V("insufficient_signature_evidence"):V("measured")},
+        {"patterns",V(std::move(pattern_impact_rows))},{"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"covered_union_frames",static_cast<std::int64_t>(pattern_covered.size())},
+        {"uncovered_frames",static_cast<std::int64_t>(target_ids.size()-pattern_covered.size())},
+        {"coverage_ratio",static_cast<double>(pattern_covered.size())/std::max<std::size_t>(1,target_ids.size())},
+        {"overlap_frames",static_cast<std::int64_t>(std::count_if(pattern_membership.begin(),pattern_membership.end(),
+            [](const auto& row){return row.second.size()>1;}))},
+        {"uncovered_observation_ids",V(std::move(pattern_uncovered))}});
+    std::int64_t known_target=0;
+    for(std::size_t i=0;i<scopes.scopes.size();++i)
+        if(target_ids.count(ids[i])&&i<evidence.scopes.size()&&evidence.scopes[i])++known_target;
+    const bool query_gaps=std::any_of(scopes.scopes.begin(),scopes.scopes.end(),[&](const auto& descriptor) {
+        const auto id=observation_id(descriptor.observation);if(!target_ids.count(id))return false;
+        const auto found=index_by_id.find(id);return found==index_by_id.end()||found->second>=evidence.scopes.size()||!evidence.scopes[found->second];
+    });
+    const bool comparison_gaps=std::any_of(comparisons.items.begin(),comparisons.items.end(),[](const auto& item) {
+        const auto status=str(item.comparison,"status");
+        return (status=="paired"||status=="cohort")&&
+            (str(item.comparison,"measurement_status")=="target_measurement_unavailable"||
+             str(item.comparison,"measurement_status")=="baseline_measurement_unavailable"||
+             str(item.comparison,"measurement_coverage")=="partial");
+    });
+    const auto result_status=(explained.size()==target_ids.size()&&!query_gaps&&!comparison_gaps)?"complete":"partial";
+    V coverage=V(O{{"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"explained_target_frames",explained_target},{"unexplained_target_frames",static_cast<std::int64_t>(target_ids.size()-explained.size())},
+        {"known_scope_frames",known_target},{"query_gaps",query_gaps},
+        {"comparison_gaps",comparison_gaps},
+        {"ratio",static_cast<double>(explained_target)/std::max<std::size_t>(1,target_ids.size())},
+        {"status",result_status}});
+    V grouping_coverage=V(O{{"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"grouped_frames",static_cast<std::int64_t>(grouped_targets.size())},
+        {"unexplained_frames",static_cast<std::int64_t>(unexplained_group_ids.size())},
+        {"unexplained_observation_ids",V(std::move(unexplained_group_ids))},
+        {"accounting_complete",grouping_accounted}});
+    A request_ledger;std::set<std::string> materialized_deep_ids;
+    for(const auto& item:evidence.additional) {
+        A ranges;for(const auto& range:item.request.ranges)
+            ranges.emplace_back(O{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
+        const auto id=str(item.request.identity,"observation_id");
+        if(item.request.profile!="shallow"&&!id.empty())materialized_deep_ids.insert(id);
+        request_ledger.emplace_back(O{{"observation_id",id.empty()?V():V(id)},
+            {"source_index",static_cast<std::int64_t>(item.request.source_index)},
+            {"thread_id",item.request.tid},{"profile",item.request.profile},
+            {"ranges",V(std::move(ranges))},
+            {"status",!item.evidence?V("unavailable"):item.evidence->unknown_ns?V("partial"):V("measured")},
+            {"unknown_ns",item.evidence?V(item.evidence->unknown_ns):V()},
+            {"coverage",item.evidence?copy(get(item.evidence->metadata,"coverage")):V()}});
+    }
+    A materialized_deep_values;for(const auto& id:materialized_deep_ids)materialized_deep_values.emplace_back(id);
+    auto deep_plan_for_analysis=comparisons.deep_investigation_plan;
+    deep_plan_for_analysis["materialized_validation_observation_ids"]=V(std::move(materialized_deep_values));
+    auto analysis=V(O{{"schema","native-analysis-unit-analysis/1"},{"status",result_status},
+        {"population_discovery",comparisons.population_discovery},
+        {"representative_plan",comparisons.representative_plan},
+        {"deep_investigation_plan",deep_plan_for_analysis},
+        {"hypothesis_validation",validation},{"impact_attribution",attribution},
+        {"pattern_impact_attribution",pattern_attribution},
+        {"cross_frame_patterns",V(cross_frame_patterns)},
+        {"normal_control_matrix",copy(get(validation,"normal_control_matrix"))},
+        {"history_reviews",selected_history_review},
+        {"groups",V(std::move(groups))},{"formal_groups",V(std::move(formal_groups))},
+        {"scope_views",V(std::move(scope_views))},{"coverage",coverage},
+        {"grouping_coverage",grouping_coverage},
+        {"operation_frame_inventory",comparisons.operation_inventory},
+        {"operation_frame_observations",copy(get(comparisons.operation_inventory,"operation_frame_observations"))},
+        {"operation_comparisons",V(comparison_rows)}});
+    const auto requested_kind=execution?str(*execution,"kind"):std::string();
+    const bool startup_mode=requested_kind=="startup"||std::any_of(scopes.scopes.begin(),scopes.scopes.end(),[](const auto& scope) {
+        return scope.purpose=="startup"||observation_metric_kind(scope.observation,scope.purpose)=="startup";
+    });
+    if(startup_mode)analysis["startup_calculations"]=build_startup_calculations(scopes,comparisons,investigation);
+    const bool discovered_fence=std::any_of(scopes.scopes.begin(),scopes.scopes.end(),[](const auto& scope) {
+        return scope.purpose.find("fence")!=std::string::npos;
+    })||!scopes.fence_quality.items().empty()||
+        std::any_of(scopes.external_frame_resolution.items().begin(),scopes.external_frame_resolution.items().end(),
+            [](const V& row) {
+                const auto* observation=get(row,"observation");
+                return observation&&has(*observation,"row")&&!has(*observation,"first_frame_us");
+            });
+    const bool fence_mode=requested_kind=="fence-gap"||(!startup_mode&&discovered_fence);
+    if(fence_mode)analysis["window_calculations"]=build_window_calculations(scopes,evidence,comparisons,investigation);
+    output.analysis_fields=std::move(analysis);
+    output.continuation=V(O{{"round",round+1},{"terminal",terminal},
+        {"requested_observation_ids",V(requested_value)},
+        {"unexplained_target_observation_ids",copy(get(validation,"unexplained_target_observation_ids"))}});
+    output.receipt=V(O{{"schema","native-analysis-unit-population-receipt/1"},
+        {"operation_frame_inventory",comparisons.operation_inventory},
+        {"population_discovery",comparisons.population_discovery},
+        {"representative_plan",comparisons.representative_plan},
+        {"deep_investigation_plan",deep_plan_for_analysis},
+        {"hypothesis_validation",validation},{"impact_attribution",attribution},
+        {"pattern_impact_attribution",pattern_attribution},
+        {"cross_frame_patterns",V(std::move(cross_frame_patterns))},
+        {"normal_control_matrix",copy(get(validation,"normal_control_matrix"))},
+        {"history_reviews",std::move(selected_history_review)},
+        {"groups",copy(get(output.analysis_fields,"groups"))},
+        {"formal_groups",copy(get(output.analysis_fields,"formal_groups"))},
+        {"scope_views",copy(get(output.analysis_fields,"scope_views"))},
+        {"coverage",copy(get(output.analysis_fields,"coverage"))},
+        {"grouping_coverage",copy(get(output.analysis_fields,"grouping_coverage"))},
+        {"operation_comparisons",V(std::move(comparison_rows))},
+        {"operation_frame_observations",copy(get(comparisons.operation_inventory,"operation_frame_observations"))},
+        {"target_observation_ids",V(std::move(target_ids_value))},
+        {"target_observation_durations",V(std::move(target_durations))},
+        {"query_request_ledger",V(std::move(request_ledger))},
+        {"analysis_status",result_status},
+        {"complete",terminal}});
+    if(startup_mode)output.receipt["startup_calculations"]=copy(get(output.analysis_fields,"startup_calculations"));
+    if(fence_mode)output.receipt["window_calculations"]=copy(get(output.analysis_fields,"window_calculations"));
+    return output;
+}
+
+V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const ControlView& control) {
+    check_cancelled(control);
+    const auto* input_references=array(&ordered_receipt_refs);
+    if(!input_references)throw std::invalid_argument("ordered receipt references must be an array");
+    A resolved_references;std::vector<V> business_analyses;
+    const auto expected_fingerprint=first_string(frozen_input,{"analysis_fingerprint"});
+    const auto* manifest=get(frozen_input,"manifest");
+    const auto* frozen_selected_history=manifest?get(*manifest,"selected_history"):nullptr;
+    if(frozen_selected_history&&!array(frozen_selected_history))
+        throw std::invalid_argument("frozen selected history must be a revision array");
+    const auto* frozen_config=manifest?get(*manifest,"config"):nullptr;
+    std::set<std::string> frozen_history_runs;
+    if(const auto* runs=frozen_config?array(get(*frozen_config,"history_runs")):nullptr)
+        for(const auto& run:*runs) {
+            const auto id=scalar_key(&run);if(!id.empty())frozen_history_runs.insert(id);
+        }
+    std::map<std::string,V> frozen_history_by_revision;
+    if(const auto* rows=array(frozen_selected_history))for(const auto& row:*rows) {
+        const auto revision=first_string(row,{"revision_id"}),run=first_string(row,{"run_id"});
+        if(revision.empty()||run.empty()||!object(get(row,"signature"))||
+           (!frozen_history_runs.empty()&&!frozen_history_runs.count(run))||
+           !frozen_history_by_revision.emplace(revision,row).second)
+            throw std::invalid_argument("frozen history selection contains an invalid revision");
+    }
+    std::map<std::string,std::string> manifest_sources;
+    std::map<std::string,std::size_t> manifest_source_order;
+    if(manifest)if(const auto* rows=array(get(*manifest,"sources")))for(std::size_t index=0;index<rows->size();++index) {
+        const auto& source=(*rows)[index];const auto id=first_string(source,{"source_id"});
+        if(!id.empty()) {
+            manifest_sources[id]=source_identity(source).json();
+            manifest_source_order[id]=index;
+        }
+    }
+    for(std::size_t position=0;position<input_references->size();++position) {
+        if((position&31u)==0)check_cancelled(control);
+        const auto& reference=(*input_references)[position];
+        const auto schema=str(reference,"schema");
+        if(schema=="native-derived-receipt-reference/1") {
+            resolved_references.push_back(legacy_case_checkpoint_unit(reference,frozen_input,
+                manifest_sources,manifest_source_order));
+            continue;
+        }
+        if(schema=="native-analysis-unit-reference/1") {
+            if(!manifest||!array(get(*manifest,"sources")))
+                throw std::invalid_argument("native unit references require frozen manifest sources");
+            const V* lineage=nullptr;
+            if(const auto* entries=array(get(frozen_input,"receipt_lineage")))for(const auto& entry:*entries)
+                if(str(entry,"unit_identity")==str(reference,"unit_identity")) {
+                    if(lineage)throw std::invalid_argument("duplicate native receipt lineage");
+                    lineage=&entry;
+                }
+            if(lineage)for(const auto* key:{"analysis_fingerprint","implementation","source_identities","run_id"})
+                if(!same_json(get(*lineage,key),get(reference,key)))
+                    throw std::invalid_argument("native receipt differs from committed lineage");
+            if(expected_fingerprint.empty()||(!lineage&&first_string(reference,{"analysis_fingerprint"})!=expected_fingerprint))
+                throw std::invalid_argument("native unit reference does not match frozen analysis fingerprint");
+            const auto* implementation=get(frozen_input,"implementation");
+            if(!implementation||!same_json(get(reference,"implementation"),implementation))
+                throw std::invalid_argument("native unit reference implementation differs from frozen input");
+            if(!has(frozen_input,"kind"))throw std::invalid_argument("native unit references require frozen analysis kind");
+            const auto outcome=read_verified_receipt(reference);
+            if(str(outcome,"schema")!="native-analysis-unit-result/1")
+                throw std::invalid_argument("verified outcome has an unsupported native result schema");
+            const auto unit=first_string(reference,{"unit_identity"});
+            const auto fingerprint=first_string(reference,{"analysis_fingerprint"});
+            if(unit.empty()||str(outcome,"unit_identity")!=unit||str(outcome,"analysis_fingerprint")!=fingerprint)
+                throw std::invalid_argument("verified outcome identity differs from its file reference");
+            const auto* receipt=get(outcome,"receipt");
+            const auto* analysis=get(outcome,"analysis");
+            if(!receipt||!analysis||!object(analysis)||str(*receipt,"schema")!="native-analysis-unit-receipt/1"||
+               str(*receipt,"unit_identity")!=unit||str(*receipt,"analysis_fingerprint")!=fingerprint)
+                throw std::invalid_argument("verified outcome omits its matching business analysis or receipt");
+            if(lineage&&(!same_json(get(*receipt,"configuration"),get(*manifest,"config"))||
+                    !same_json(get(*receipt,"run_id"),get(*lineage,"run_id"))))
+                throw std::invalid_argument("native receipt configuration/run differs from assembly lineage");
+            if(const auto* kind=get(frozen_input,"kind");kind&&string(kind)=="trace") {
+                const auto* run_id=get(lineage?*lineage:*manifest,"run_id");
+                if(!run_id||!same_json(get(*analysis,"run_id"),run_id))
+                    throw std::invalid_argument("verified outcome belongs to another run");
+                if(string(get(*analysis,"analysis_fingerprint"))!=fingerprint)
+                    throw std::invalid_argument("verified business analysis has another fingerprint");
+            }
+            if(const auto* kind=get(frozen_input,"kind");kind&&str(*receipt,"kind")!=string(kind))
+                throw std::invalid_argument("verified outcome kind differs from frozen input");
+            const auto* reference_sources=array(get(reference,"source_identities"));
+            const auto* receipt_sources=array(get(*receipt,"source_identities"));
+            if(!reference_sources||reference_sources->empty()||!receipt_sources||
+               V(*reference_sources).json()!=V(*receipt_sources).json())
+                throw std::invalid_argument("verified outcome source identities differ from file reference");
+            std::set<std::string> covered_sources;
+            std::size_t prior_source_order=0;bool first_source=true;
+            for(const auto& source:*reference_sources) {
+                const auto id=first_string(source,{"source_id"});
+                const auto found=manifest_sources.find(id);
+                const auto source_order=manifest_source_order.find(id);
+                bool compatible=found!=manifest_sources.end()&&found->second==source.json();
+                if(lineage&&found!=manifest_sources.end()) {
+                    const auto frozen=parse_json(found->second);
+                    compatible=true;
+                    for(const auto* key:{"source_id","sha256","side"})
+                        compatible&=same_json(get(frozen,key),get(source,key));
+                    if(const auto* fields=object(&frozen))for(const auto& item:*fields)
+                        compatible&=same_json(&item.second,get(source,item.first.c_str()));
+                }
+                if(id.empty()||source_order==manifest_source_order.end()||!compatible||
+                   !covered_sources.insert(id).second||(!first_source&&source_order->second<=prior_source_order))
+                    throw std::invalid_argument("verified outcome source identity is outside frozen manifest");
+                first_source=false;prior_source_order=source_order->second;
+            }
+            resolved_references.emplace_back(O{{"receipt",*receipt},{"analysis",*analysis}});
+            continue;
+        }
+        if(schema!="native-analysis-unit-receipt/1")
+            throw std::invalid_argument("receipt reference has an unsupported schema");
+        // Embedded receipts are retained for focused native unit fixtures;
+        // production references always pass through the verified-file path.
+        resolved_references.push_back(reference);
+    }
+    V resolved_value(std::move(resolved_references));
+    const auto* references=array(&resolved_value);
+    if(!references)throw std::logic_error("resolved receipt array was not constructed");
+    struct SavedUnit {std::string fingerprint,receipt,analysis;};
+    std::map<std::string,SavedUnit> seen;
+    std::map<std::string,std::string> source_unit_owner;
+    A accepted,source_identities;
+    std::set<std::string> all_targets;
+    std::set<std::string> all_baselines;
+    std::map<std::string,std::int64_t> target_durations;
+    std::set<std::string> conflicting_target_durations;
+    struct CandidateAggregate {V row;std::map<std::string,V> members;std::set<std::string> reasons;};
+    std::map<std::string,CandidateAggregate> candidates;
+    std::map<std::string,V> operations;
+    std::map<std::string,std::map<std::string,V>> operation_frames;
+    std::map<std::string,V> unassigned_frames;
+    std::map<std::string,V> operation_observation_rows;
+    std::map<std::string,V> operation_observation_coverage;
+    std::map<std::string,std::array<std::int64_t,3>> operation_observation_alignment;
+    std::map<std::string,V> base_measurement_scopes,deep_initial_requests,selected_history_rows;
+    std::string operation_observation_mode;
+    std::map<std::string,V> saved_legacy_patterns;
+    std::vector<V> history_review_shards;
+    std::int64_t normal_control_budget=16;
+    std::int64_t history_query_budget=(std::numeric_limits<std::int64_t>::max)();
+    std::set<std::string> unique_sources;
+    bool partial_analysis=false;
+    if(const auto* excluded=array(get(frozen_input,"excluded_sources"));excluded&&!excluded->empty())
+        partial_analysis=true;
+    std::map<std::string,V> comparison_by_target;
+    std::map<std::string,V> validation_matrix;
+    std::map<std::string,V> hypotheses;
+    std::map<std::string,V> unkeyed_receipts;
+    struct RepresentativeGroupAggregate {V row;std::set<std::string> members;std::map<std::string,V> reps;};
+    std::map<std::string,RepresentativeGroupAggregate> representative_groups;
+    std::set<std::string> representative_ids,deep_target_ids,deep_fact_ids,investigation_population_ids;
+    std::set<std::string> materialized_validation_ids;
+    std::set<std::string> deferred_target_ids,normal_control_ids;
+    std::map<std::string,V> deep_observations,deep_reference_rows,representative_population;
+    std::map<std::string,V> grouped_rows,scope_view_rows;
+    std::set<std::string> conflicting_group_identities;
+    std::map<std::string,std::set<std::string>> grouped_members;
+    A query_request_ledger;
+    std::int64_t representative_budget=(std::numeric_limits<std::int64_t>::max)();
+
+    for(std::size_t position=0;position<references->size();++position) {
+        if((position&31u)==0)check_cancelled(control);
+        const auto& reference=(*references)[position];
+        const V* receipt=&reference;
+        if(const auto* wrapped=get(reference,"receipt");wrapped&&object(wrapped))receipt=wrapped;
+        if(str(*receipt,"schema")!="native-analysis-unit-receipt/1")
+            throw std::invalid_argument("receipt reference has an unsupported schema");
+        const auto unit=first_string(*receipt,{"unit_identity"});
+        const auto fingerprint=first_string(*receipt,{"analysis_fingerprint"});
+        const auto* payload=get(*receipt,"payload");
+        if(unit.empty()||fingerprint.empty()||!payload||!object(payload))
+            throw std::invalid_argument("receipt identity or payload is incomplete");
+        const auto receipt_json=receipt->json();
+        const auto* business_analysis=get(reference,"analysis");
+        const auto analysis_json=business_analysis?business_analysis->json():std::string();
+        if(const auto previous=seen.find(unit);previous!=seen.end()) {
+            if(previous->second.fingerprint!=fingerprint||previous->second.receipt!=receipt_json||
+               previous->second.analysis!=analysis_json)
+                throw std::runtime_error("conflicting duplicate analysis unit receipt: "+unit);
+            continue;
+        }
+        seen.emplace(unit,SavedUnit{fingerprint,receipt_json,analysis_json});
+        if(business_analysis&&object(business_analysis))business_analyses.push_back(*business_analysis);
+        accepted.push_back(*receipt);
+        const auto* source_rows=array(get(*receipt,"source_identities"));
+        if(source_rows)for(const auto& source:*source_rows) {
+            const auto source_id=first_string(source,{"source_id"});
+            if(!source_id.empty()) {
+                const auto [owner,inserted]=source_unit_owner.emplace(source_id,unit);
+                if(!inserted&&owner->second!=unit)
+                    throw std::runtime_error("source identity occurs in multiple analysis units: "+source_id);
+            }
+            if(unique_sources.insert(source.json()).second)source_identities.push_back(source);
+        }
+
+        if(str(*payload,"schema")!="native-analysis-unit-population-receipt/1")
+            throw std::invalid_argument("population receipt payload has an unsupported schema");
+        if(str(*payload,"analysis_status")=="partial"||!truthy(get(*payload,"complete")))partial_analysis=true;
+        if(const auto* rows=array(get(*payload,"groups")))for(const auto& row:*rows) {
+            const auto id=first_string(row,{"id"});if(id.empty())continue;
+            const auto [found,inserted]=grouped_rows.emplace(id,row);
+            if(!inserted&&(exact_signature(found->second)!=exact_signature(row)||
+                    first_string(found->second,{"mechanism"})!=first_string(row,{"mechanism"})))
+                conflicting_group_identities.insert(id);
+            for(const auto& member:unique_strings(get(row,"affected_observation_ids")))grouped_members[id].insert(member);
+        }
+        if(const auto* rows=array(get(*payload,"scope_views")))for(const auto& source_row:*rows) {
+            auto row=source_row;const auto source_id=first_string(row,{"source_id"});
+            rebase_source_index(row,source_id,manifest_source_order);
+            auto key=source_id+"|"+first_string(row,{"observation_id"});
+            if(key=="|")key=unit+"|scope:"+string(get(row,"scope_index"));
+            const auto found=scope_view_rows.find(key);
+            if(found==scope_view_rows.end())scope_view_rows.emplace(key,row);
+            else if(found->second.json()!=row.json()) {
+                found->second["measurement_status"]="conflicting_duplicate_observation";
+                found->second["comparison"]=V();
+            }
+        }
+        if(const auto* ids=array(get(*payload,"target_observation_ids")))
+            for(const auto& id:*ids)all_targets.insert(string(&id));
+        if(const auto* durations=array(get(*payload,"target_observation_durations")))for(const auto& item:*durations) {
+            const auto id=first_string(item,{"observation_id"});const auto duration=int_at(item,"duration_ns");
+            if(!id.empty()&&duration&&!conflicting_target_durations.count(id)) {
+                const auto [found,inserted]=target_durations.emplace(id,*duration);
+                if(!inserted&&found->second!=*duration) {
+                    target_durations.erase(found);conflicting_target_durations.insert(id);
+                }
+            }
+        }
+        if(const auto* discovery=get(*payload,"population_discovery")) {
+            if(const auto* rows=array(get(*discovery,"candidates")))for(const auto& row:*rows) {
+                auto key=first_string(row,{"candidate_key","id"});if(key.empty())continue;
+                auto& candidate=candidates[key];if(candidate.row.null())candidate.row=row;
+                if(const auto* reasons=array(get(row,"reasons")))for(const auto& reason:*reasons)
+                    candidate.reasons.insert(string(&reason));
+                const auto* members=array(get(row,"member_observations"));
+                if(members)for(const auto& member:*members) {
+                    const auto id=first_string(member,{"observation_id"});if(!id.empty()) {
+                        const auto [found,inserted]=candidate.members.emplace(id,member);
+                        if(!inserted&&found->second.json()!=member.json())
+                            found->second=V(O{{"observation_id",id},{"merge_status","conflicting_duplicate"}});
+                    }
+                } else if(const auto* member_ids=array(get(row,"member_observation_ids")))for(const auto& member:*member_ids) {
+                    const auto id=string(&member);if(!id.empty())candidate.members.emplace(id,V(O{{"observation_id",id}}));
+                }
+            }
+        }
+        if(const auto* plan=get(*payload,"representative_plan")) {
+            if(const auto* ids=array(get(*plan,"representative_observation_ids")))
+                for(const auto& id:*ids)representative_ids.insert(string(&id));
+            if(const auto* groups=array(get(*plan,"groups")))for(const auto& group:*groups) {
+                auto key=first_string(group,{"id"});if(key.empty())continue;
+                auto& merged=representative_groups[key];if(merged.row.null())merged.row=group;
+                for(const auto& id:unique_strings(get(group,"member_observation_ids")))merged.members.insert(id);
+                if(const auto* reps=array(get(group,"representatives")))for(const auto& rep:*reps) {
+                    const auto id=first_string(rep,{"observation_id"});if(!id.empty())merged.reps.emplace(id,rep);
+                }
+            }
+        }
+        if(const auto* plan=get(*payload,"deep_investigation_plan")) {
+            if(const auto* ids=array(get(*plan,"representative_target_ids")))for(const auto& id:*ids)deep_target_ids.insert(string(&id));
+            if(const auto* ids=array(get(*plan,"representative_fact_ids")))for(const auto& id:*ids)deep_fact_ids.insert(string(&id));
+            if(const auto* ids=array(get(*plan,"investigation_population_ids")))for(const auto& id:*ids)investigation_population_ids.insert(string(&id));
+            if(const auto* ids=array(get(*plan,"deferred_target_ids")))for(const auto& id:*ids)deferred_target_ids.insert(string(&id));
+            if(const auto* ids=array(get(*plan,"normal_control_ids")))for(const auto& id:*ids)normal_control_ids.insert(string(&id));
+            if(const auto* ids=array(get(*plan,"materialized_validation_observation_ids")))
+                for(const auto& id:*ids)materialized_validation_ids.insert(string(&id));
+            if(const auto* rows=array(get(*plan,"deep_observations")))for(const auto& row:*rows) {
+                const auto id=first_string(row,{"observation_id"});if(!id.empty()) {
+                    auto joined=row;joined["unit_identity"]=unit;
+                    deep_observations.emplace(unit+"|"+id,std::move(joined));
+                }
+            }
+            if(const auto* rows=array(get(*plan,"baseline_reference_ids")))for(const auto& row:*rows) {
+                const auto id=first_string(row,{"observation_id"});if(!id.empty()) {
+                    auto joined=row;joined["unit_identity"]=unit;
+                    deep_reference_rows.emplace(unit+"|"+id,std::move(joined));
+                }
+            }
+            if(const auto* rows=array(get(*plan,"representative_population")))for(const auto& row:*rows) {
+                const auto id=first_string(row,{"observation_id"});if(!id.empty())representative_population.emplace(id,row);
+            }
+            representative_budget=std::min(representative_budget,
+                int_at(*plan,"max_representatives_per_group").value_or(representative_budget));
+            normal_control_budget=std::min(normal_control_budget,
+                int_at(*plan,"max_normal_control_frames_per_source").value_or(normal_control_budget));
+            history_query_budget=std::min(history_query_budget,
+                int_at(*plan,"selected_history_query_budget").value_or(history_query_budget));
+            if(const auto* base=get(*plan,"base_measurement_plan"))
+                if(const auto* scopes=array(get(*base,"scopes")))for(const auto& source_row:*scopes) {
+                    auto row=source_row;const auto source=first_string(row,{"source_id"});
+                    rebase_source_index(row,source,manifest_source_order);
+                    auto key=source+"|"+first_string(row,{"observation_id"});
+                    if(key=="|")key=unit+"|scope:"+string(get(row,"scope_index"));
+                    const auto [found,inserted]=base_measurement_scopes.emplace(key,row);
+                    if(!inserted&&found->second.json()!=row.json())
+                        found->second["merge_status"]="conflicting_duplicate_scope_identity";
+                }
+            if(const auto* request_plan=get(*plan,"deep_request_plan"))
+                if(const auto* requests=array(get(*request_plan,"requests")))for(const auto& source_row:*requests) {
+                    auto row=source_row;const auto source=first_string(row,{"source_id"});
+                    rebase_source_index(row,source,manifest_source_order);
+                    const auto* identity=get(row,"identity");
+                    const auto key=identity&&object(identity)?identity->json():row.json();
+                    const auto [found,inserted]=deep_initial_requests.emplace(key,row);
+                    if(!inserted&&found->second.json()!=row.json())
+                        found->second["merge_status"]="conflicting_duplicate_request_identity";
+                }
+            const auto* selected_plan=get(*plan,"selected_history");
+            const auto* rows=array(selected_plan);
+            if(selected_plan&&!rows)throw std::invalid_argument("unit selected history is not a revision array");
+            if(rows&&!rows->empty()&&!frozen_selected_history)
+                throw std::invalid_argument("unit selected history is not bound to the frozen manifest snapshot");
+            if(rows&&frozen_selected_history&&V(*rows).json()!=frozen_selected_history->json())
+                throw std::invalid_argument("unit selected history differs from the frozen revision snapshot");
+            if(rows)for(const auto& source_row:*rows) {
+                const auto revision=first_string(source_row,{"revision_id"});
+                const auto run=first_string(source_row,{"run_id"});
+                if(revision.empty()||run.empty()||!object(get(source_row,"signature")))
+                    throw std::invalid_argument("unit selected history contains an incomplete revision");
+                if(!frozen_history_by_revision.empty()) {
+                    const auto selected=frozen_history_by_revision.find(revision);
+                    if(selected==frozen_history_by_revision.end()||selected->second.json()!=source_row.json())
+                        throw std::invalid_argument("unit selected history is outside the frozen revision snapshot");
+                } else if(!frozen_history_runs.empty()&&!frozen_history_runs.count(run))
+                    throw std::invalid_argument("unit selected history is outside the explicitly selected runs");
+                const auto [found,inserted]=selected_history_rows.emplace(revision,source_row);
+                if(!inserted&&found->second.json()!=source_row.json())
+                    throw std::runtime_error("selected historical revision differs between unit receipts: "+revision);
+            }
+        }
+        const auto* operation_inventory=get(*payload,"operation_frame_inventory");
+        const auto* operation_observations=get(*payload,"operation_frame_observations");
+        if(!operation_observations&&operation_inventory)
+            operation_observations=get(*operation_inventory,"operation_frame_observations");
+        if(operation_observations&&object(operation_observations)) {
+            if(operation_observation_mode.empty())operation_observation_mode=str(*operation_observations,"mode");
+            if(const auto* rows=array(get(*operation_observations,"rows")))for(const auto& source_row:*rows) {
+                auto row=source_row;const auto source=first_string(row,{"source_id"});
+                rebase_source_index(row,source,manifest_source_order);
+                const auto key=source+"|"+string(get(row,"thread_id"))+"|"+
+                    string(get(row,"frame_identity"))+"|"+string(get(row,"start_ns"))+"|"+
+                    string(get(row,"end_ns"))+"|"+string(get(row,"source_call"));
+                const auto [found,inserted]=operation_observation_rows.emplace(key,row);
+                if(!inserted&&found->second.json()!=row.json()) {
+                    found->second["detection_state"]=-1;found->second["is_jank"]=V();
+                    found->second["merge_status"]="conflicting_duplicate_frame";
+                }
+            }
+            if(const auto* rows=array(get(*operation_observations,"coverage")))for(const auto& row:*rows) {
+                const auto key=first_string(row,{"source_id"})+"|"+first_string(row,{"operation_id"});
+                if(!key.empty()) {
+                    auto rebased=row;rebase_source_index(rebased,first_string(row,{"source_id"}),manifest_source_order);
+                    operation_observation_coverage.emplace(key,std::move(rebased));
+                }
+            }
+            if(const auto* rows=array(get(*operation_observations,"alignment")))for(const auto& row:*rows) {
+                const auto source=first_string(row,{"source_id"});if(source.empty())continue;
+                auto& aggregate=operation_observation_alignment[source];
+                aggregate[0]+=int_at(row,"observed").value_or(0);
+                aggregate[1]+=int_at(row,"matched").value_or(0);
+                aggregate[2]+=int_at(row,"unmatched").value_or(0);
+            }
+        }
+        if(truthy(get(*payload,"legacy_checkpoint")))
+        if(const auto* patterns=array(get(*payload,"cross_frame_patterns")))for(const auto& source_row:*patterns) {
+            const auto id=first_string(source_row,{"id"});if(id.empty())continue;
+            auto row=source_row;
+            if(truthy(get(row,"legacy_source"))||truthy(get(*payload,"legacy_checkpoint"))) {
+                row["status"]="candidate";row["reportable"]=false;
+                row["validation_status"]="legacy_validation_receipts_unavailable";
+            }
+            const auto [found,inserted]=saved_legacy_patterns.emplace(id,row);
+            if(!inserted&&found->second.json()!=row.json()) {
+                found->second["status"]="candidate";found->second["reportable"]=false;
+                found->second["merge_status"]="conflicting_duplicate_pattern";
+            }
+        }
+        if(const auto* history=get(*payload,"history_reviews");history&&!history->null())
+            history_review_shards.push_back(*history);
+        if(const auto* ops=array(operation_inventory?get(*operation_inventory,"operations"):nullptr))for(const auto& op:*ops) {
+            const auto op_id=first_string(op,{"operation_id"});const auto source=first_string(op,{"source_id"});
+            const auto side=first_string(op,{"side"});
+            const auto start=string(get(op,"start_ns")),end=string(get(op,"end_ns"));
+            const auto key=op_id+"|"+source+"|"+side+"|"+start+"|"+end;
+            auto rebased_operation=op;rebase_source_index(rebased_operation,source,manifest_source_order);
+            if(!operations.count(key))operations.emplace(key,rebased_operation);
+            if(const auto* frames=array(get(op,"frames")))for(const auto& frame:*frames) {
+                const auto frame_key=source+"|"+string(get(frame,"thread_id"))+"|"+
+                    string(get(frame,"frame_identity"))+"|"+string(get(frame,"start_ns"))+"|"+
+                    string(get(frame,"end_ns"))+"|"+string(get(frame,"source_call"));
+                auto rebased_frame=frame;rebase_source_index(rebased_frame,source,manifest_source_order);
+                const auto [found,inserted]=operation_frames[key].emplace(frame_key,rebased_frame);
+                if(!inserted&&found->second.json()!=rebased_frame.json()) {
+                    found->second["detection_state"]=-1;
+                    found->second["merge_status"]="conflicting_duplicate_frame";
+                }
+            }
+        }
+        if(const auto* rows=array(get(*payload,"query_request_ledger")))for(const auto& row:*rows) {
+            auto joined=row;joined["unit_identity"]=unit;query_request_ledger.push_back(std::move(joined));
+        }
+        if(const auto* rows=array(operation_inventory?get(*operation_inventory,"unassigned_frame_observations"):nullptr))
+            for(const auto& frame:*rows) {
+                const auto source=first_string(frame,{"source_id"});
+                const auto key=source+"|"+string(get(frame,"thread_id"))+"|"+
+                    string(get(frame,"frame_identity"))+"|"+string(get(frame,"start_ns"))+"|"+
+                    string(get(frame,"end_ns"))+"|"+string(get(frame,"source_call"));
+                auto rebased_frame=frame;rebase_source_index(rebased_frame,source,manifest_source_order);
+                const auto [found,inserted]=unassigned_frames.emplace(key,rebased_frame);
+                if(!inserted&&found->second.json()!=rebased_frame.json()) {
+                    found->second["detection_state"]=-1;
+                    found->second["merge_status"]="conflicting_duplicate_frame";
+                }
+            }
+        if(const auto* rows=array(get(*payload,"operation_comparisons")))for(const auto& row:*rows) {
+            const auto id=first_string(row,{"target_observation_id"});if(id.empty())continue;
+            const auto* comparison=get(row,"comparison");if(!comparison)continue;
+            for(const auto& baseline_id:unique_strings(get(*comparison,"baseline_observation_ids")))all_baselines.insert(baseline_id);
+            if(const auto baseline_id=first_string(*comparison,{"baseline_observation_id"});!baseline_id.empty())all_baselines.insert(baseline_id);
+            const auto found=comparison_by_target.find(id);
+            if(found==comparison_by_target.end())comparison_by_target.emplace(id,*comparison);
+            else if(found->second.json()!=comparison->json())
+                found->second=V(O{{"status","uncomparable"},{"reason","conflicting_duplicate_observation"},
+                    {"target_observation_id",id},{"causal_claim",false}});
+        }
+        if(const auto* validation=get(*payload,"hypothesis_validation")) {
+            if(const auto* rows=array(get(*validation,"unkeyed_receipts")))for(const auto& row:*rows) {
+                const auto id=first_string(row,{"observation_id"});const auto mechanism=first_string(row,{"mechanism"});
+                const auto key=id+"|"+mechanism+"|"+str(row,"reason");
+                if(!key.empty())unkeyed_receipts.emplace(key,row);
+            }
+            if(const auto* rows=array(get(*validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+                const auto key=first_string(hypothesis,{"signature_key"});
+                const auto mechanism=first_string(hypothesis,{"mechanism"});
+                if(!key.empty()&&!mechanism.empty())hypotheses.emplace(mechanism+"|"+key,hypothesis);
+            }
+            if(const auto* rows=array(get(*validation,"matrix")))for(const auto& row:*rows) {
+                const auto signature=first_string(row,{"hypothesis_key","hypothesis_id"});
+                const auto id=first_string(row,{"observation_id"});if(signature.empty()||id.empty())continue;
+                const auto key=signature+"|"+id;const auto found=validation_matrix.find(key);
+                if(found==validation_matrix.end())validation_matrix.emplace(key,row);
+                else if(str(found->second,"status")!=str(row,"status")) {
+                    found->second["status"]="insufficient";
+                    found->second["reason"]="conflicting_duplicate_observation_receipts";
+                    found->second["impact_duration_ns"]=V();
+                }
+            }
+        }
+    }
+
+    std::vector<std::int64_t> all_durations;
+    for(const auto& item:target_durations)all_durations.push_back(item.second);
+    const auto center=median(all_durations);std::vector<std::int64_t> deviations;
+    for(const auto value:all_durations)deviations.push_back(std::llabs(value-center));
+    const auto severe_limit=all_durations.empty()?0:center+std::max<std::int64_t>({
+        static_cast<std::int64_t>(std::llround(median(deviations)*3.0*1.4826)),
+        static_cast<std::int64_t>(std::llround(center*.25)),1000000});
+    A merged_candidates;std::set<std::string> investigated,deferred;
+    for(auto& [key,aggregate]:candidates) {
+        const auto count=aggregate.members.size();std::vector<std::int64_t> durations,deltas;
+        A member_ids,member_rows,reasons;
+        std::int64_t maximum=0;
+        for(const auto& [id,member]:aggregate.members) {
+            member_ids.emplace_back(id);member_rows.push_back(member);
+            if(const auto duration=int_at(member,"duration_ns")){durations.push_back(*duration);maximum=std::max(maximum,*duration);}
+            if(const auto delta=int_at(member,"paired_delta_ns"))deltas.push_back(*delta);
+        }
+        const bool duration_complete=durations.size()==count;
+        const bool paired_delta_complete=deltas.size()==count;
+        const bool repeated=count>=2;const bool severe=duration_complete&&maximum>severe_limit;
+        const bool explicit_target=aggregate.reasons.count("explicit_target_jank")!=0;
+        const auto delta=median(deltas);const bool worsened=paired_delta_complete&&delta>0;
+        const bool eligible=explicit_target||repeated||severe||worsened;
+        if(explicit_target)reasons.emplace_back("explicit_target_jank");
+        if(repeated)reasons.emplace_back("repeated_population_clue");
+        if(severe)reasons.emplace_back("robust_severity_outlier");
+        if(worsened)reasons.emplace_back("trusted_baseline_worsening");
+        if(!eligible)reasons.emplace_back("isolated_low_priority_clue");
+        const auto prevalence=static_cast<double>(count)/std::max<std::size_t>(1,all_targets.size());
+        const auto severity=duration_complete?static_cast<double>(maximum)/
+            std::max<std::int64_t>(1,severe_limit):0.0;
+        const auto delta_ratio=!paired_delta_complete||!duration_complete?0.0:
+            static_cast<double>(std::max<std::int64_t>(0,delta))/
+            std::max<std::int64_t>(1,median(durations));
+        auto row=aggregate.row;
+        row["candidate_key"]=key;row["member_observation_ids"]=V(std::move(member_ids));
+        row["member_observations"]=V(std::move(member_rows));row["affected_frames"]=static_cast<std::int64_t>(count);
+        row["prevalence"]=prevalence;
+        row["median_duration_ns"]=duration_complete?V(median(durations)):V();
+        row["duration_coverage"]=O{{"known",static_cast<std::int64_t>(durations.size())},
+            {"total",static_cast<std::int64_t>(count)},
+            {"unknown",static_cast<std::int64_t>(count-durations.size())},{"complete",duration_complete}};
+        row["median_paired_delta_ns"]=paired_delta_complete?V(delta):V();
+        row["paired_delta_coverage"]=O{{"known",static_cast<std::int64_t>(deltas.size())},
+            {"total",static_cast<std::int64_t>(count)},
+            {"unknown",static_cast<std::int64_t>(count-deltas.size())},{"complete",paired_delta_complete}};
+        row["statistic_coverage"]=O{{"duration_complete",duration_complete},
+            {"paired_delta_complete",paired_delta_complete}};
+        row["score"]=std::min(1.0,prevalence)*.45+std::min(2.0,severity)/2*.35+
+            std::min(1.0,delta_ratio)*.20;
+        row["status"]=eligible?V("investigate"):V("deferred");row["reasons"]=V(std::move(reasons));
+        for(const auto& member:aggregate.members)(eligible?investigated:deferred).insert(member.first);
+        merged_candidates.push_back(std::move(row));
+    }
+    std::stable_sort(merged_candidates.begin(),merged_candidates.end(),[](const V& a,const V& b) {
+        if(str(a,"status")!=str(b,"status"))return str(a,"status")=="investigate";
+        const auto ac=int_at(a,"affected_frames").value_or(0),bc=int_at(b,"affected_frames").value_or(0);
+        if(ac!=bc)return ac>bc;
+        const auto as=num_at(a,"score").value_or(0),bs=num_at(b,"score").value_or(0);
+        return as==bs?str(a,"id")<str(b,"id"):as>bs;
+    });
+    A deferred_values,investigate_values;
+    for(const auto& candidate:merged_candidates)if(str(candidate,"status")=="investigate") {
+        for(const auto& id:unique_strings(get(candidate,"member_observation_ids")))investigate_values.emplace_back(id);
+    } else for(const auto& id:unique_strings(get(candidate,"member_observation_ids")))deferred_values.emplace_back(id);
+    std::set<std::string> investigate_unique,deferred_unique;
+    for(const auto& id:investigate_values)investigate_unique.insert(string(&id));
+    for(const auto& id:deferred_values)if(!investigate_unique.count(string(&id)))deferred_unique.insert(string(&id));
+    A investigate_array,deferred_array;
+    for(const auto& id:investigate_unique)investigate_array.emplace_back(id);
+    for(const auto& id:deferred_unique)deferred_array.emplace_back(id);
+    V population=V(O{{"schema","population-discovery/1"},{"target_population",static_cast<std::int64_t>(all_targets.size())},
+        {"candidates",V(std::move(merged_candidates))},{"investigate_observation_ids",V(std::move(investigate_array))},
+        {"deferred_observation_ids",V(std::move(deferred_array))},
+        {"investigation_frames",static_cast<std::int64_t>(investigate_unique.size())},
+        {"deferred_frames",static_cast<std::int64_t>(deferred_unique.size())},
+        {"coverage_ratio",static_cast<double>(investigate_unique.size())/std::max<std::size_t>(1,all_targets.size())},
+        {"severity_limit_ns",severe_limit}});
+
+    A global_representative_groups,global_representative_ids;
+    for(const auto& id:representative_ids)global_representative_ids.emplace_back(id);
+    for(auto& [group_id,group]:representative_groups) {
+        A members,reps;for(const auto& id:group.members)members.emplace_back(id);
+        for(const auto& entry:group.reps)reps.push_back(entry.second);
+        auto row=group.row;row["member_observation_ids"]=V(std::move(members));
+        row["representatives"]=V(std::move(reps));
+        row["population_frames"]=static_cast<std::int64_t>(group.members.size());
+        row["id"]=group_id;global_representative_groups.push_back(std::move(row));
+    }
+    V representative_plan=V(O{{"schema","representative-selection/1"},
+        {"status","combined_unit_shards"},{"selection_basis","preserved_per_unit_selection"},
+        {"groups",V(std::move(global_representative_groups))},
+        {"representative_observation_ids",V(std::move(global_representative_ids))},
+        {"selected_target_frames",static_cast<std::int64_t>(all_targets.size())},
+        {"representative_frames",static_cast<std::int64_t>(representative_ids.size())}});
+    A global_deep_targets,global_deep_facts,global_population_ids,global_deferred,global_control_ids_rows;
+    A global_deep_observations,global_reference_rows,global_population_rows,global_validation_ids;
+    std::set<std::string> all_deep_facts=deep_fact_ids;
+    for(const auto& id:deep_target_ids) {global_deep_targets.emplace_back(id);all_deep_facts.insert(id);}
+    for(const auto& id:investigation_population_ids)global_population_ids.emplace_back(id);
+    for(const auto& id:deferred_target_ids)global_deferred.emplace_back(id);
+    for(const auto& id:normal_control_ids)global_control_ids_rows.emplace_back(id);
+    for(const auto& id:materialized_validation_ids)global_validation_ids.emplace_back(id);
+    for(const auto& [id,row]:deep_observations){(void)id;global_deep_observations.push_back(row);}
+    for(const auto& [id,row]:deep_reference_rows) {
+        (void)id;
+        global_reference_rows.push_back(row);
+        for(const auto& baseline_id:unique_strings(get(row,"baseline_observation_ids")))all_deep_facts.insert(baseline_id);
+    }
+    for(const auto& id:all_deep_facts)global_deep_facts.emplace_back(id);
+    for(const auto& [id,row]:representative_population){(void)id;global_population_rows.push_back(row);}
+    if(const auto* rows=array(frozen_selected_history))for(const auto& row:*rows) {
+        const auto revision=first_string(row,{"revision_id"});
+        const auto found=selected_history_rows.find(revision);
+        if(found!=selected_history_rows.end()&&found->second.json()!=row.json())
+            throw std::runtime_error("selected history shard differs from the frozen revision snapshot: "+revision);
+        selected_history_rows.emplace(revision,row);
+    }
+    A global_base_scopes,global_deep_requests,global_selected_history,global_selected_history_runs;
+    for(const auto& [key,row]:base_measurement_scopes){(void)key;global_base_scopes.push_back(row);}
+    for(const auto& [key,row]:deep_initial_requests){(void)key;global_deep_requests.push_back(row);}
+    std::set<std::string> selected_run_ids;
+    if(const auto* rows=array(frozen_selected_history))for(const auto& selected:*rows) {
+        const auto revision=first_string(selected,{"revision_id"});
+        const auto found=selected_history_rows.find(revision);
+        if(found!=selected_history_rows.end())global_selected_history.push_back(found->second);
+    }
+    else for(const auto& [revision,row]:selected_history_rows) {
+        (void)revision;global_selected_history.push_back(row);
+    }
+    if(const auto* runs=frozen_config?array(get(*frozen_config,"history_runs")):nullptr)
+        for(const auto& run:*runs) {
+            const auto id=scalar_key(&run);
+            if(!id.empty()&&selected_run_ids.insert(id).second)global_selected_history_runs.emplace_back(id);
+        }
+    for(const auto& row:global_selected_history) {
+        const auto run=first_string(row,{"run_id"});
+        if(!run.empty()&&selected_run_ids.insert(run).second)global_selected_history_runs.emplace_back(run);
+    }
+    const V global_control_ids(global_control_ids_rows);
+    const V global_paired_baseline_ids(global_reference_rows);
+    const auto global_representative_budget=representative_budget==(std::numeric_limits<std::int64_t>::max)()?3:representative_budget;
+    V deep_plan=V(O{{"schema","deep-investigation-plan/1"},{"status","combined_unit_shards"},
+        {"representative_target_ids",V(std::move(global_deep_targets))},
+        {"representative_fact_ids",V(std::move(global_deep_facts))},
+        {"baseline_reference_ids",V(std::move(global_reference_rows))},
+        {"investigation_population_ids",V(std::move(global_population_ids))},
+        {"deep_observations",V(std::move(global_deep_observations))},
+        {"normal_control_ids",V(std::move(global_control_ids_rows))},
+        {"deferred_target_ids",V(std::move(global_deferred))},
+        {"representative_population",V(std::move(global_population_rows))},
+        {"materialized_validation_observation_ids",V(std::move(global_validation_ids))},
+        {"max_representatives_per_group",global_representative_budget},
+        {"max_normal_control_frames_per_source",normal_control_budget},
+        {"initial_query_count",static_cast<std::int64_t>(all_deep_facts.size()+normal_control_ids.size())},
+        {"base_measurement_plan",O{{"schema","population-base-measurement/1"},
+            {"status","original_scopes_already_materialized"},{"profile","all"},
+            {"scope_count",static_cast<std::int64_t>(global_base_scopes.size())},
+            {"scopes",V(std::move(global_base_scopes))},{"mechanism_check_complete",false}}},
+        {"deep_request_plan",O{{"schema","population-deep-request-plan/1"},{"profile","all"},
+            {"requests",V(std::move(global_deep_requests))},
+            {"representative_target_ids",copy(get(representative_plan,"representative_observation_ids"))},
+            {"normal_control_ids",global_control_ids},{"paired_baseline_ids",global_paired_baseline_ids}}},
+        {"selected_history",V(std::move(global_selected_history))},
+        {"selected_history_runs",V(std::move(global_selected_history_runs))},
+        {"selected_history_query_budget",history_query_budget==(std::numeric_limits<std::int64_t>::max)()?V(8):V(history_query_budget)},
+        {"history_dataset_id",manifest?copy(get(*manifest,"run_id")):V()},
+        {"history_evidence_snapshot",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
+
+    A operation_rows,unassigned_rows;std::int64_t operation_frame_count=0,normal_frames=0,anomaly_frames=0,unknown_frames=0,assigned_frames=0;
+    for(auto& [key,op]:operations) {
+        const auto frames=operation_frames.find(key);A rows;std::int64_t normal=0,anomaly=0,unknown=0;
+        if(frames!=operation_frames.end())for(const auto& [frame_key,frame]:frames->second) {
+            (void)frame_key;rows.push_back(frame);
+            const auto state=int_at(frame,"detection_state").value_or(-1);
+            if(state<0)++unknown;else if(state==0)++normal;else ++anomaly;
+        }
+        op["frames"]=V(std::move(rows));op["frame_count"]=static_cast<std::int64_t>(normal+anomaly+unknown);
+        op["normal_frames"]=normal;op["anomaly_frames"]=anomaly;op["unmeasured_frames"]=unknown;
+        operation_frame_count+=normal+anomaly+unknown;assigned_frames+=normal+anomaly+unknown;
+        normal_frames+=normal;anomaly_frames+=anomaly;unknown_frames+=unknown;operation_rows.push_back(op);
+    }
+    for(const auto& [key,frame]:unassigned_frames) {
+        (void)key;unassigned_rows.push_back(frame);++operation_frame_count;
+        const auto state=int_at(frame,"detection_state").value_or(-1);
+        if(state<0)++unknown_frames;else if(state==0)++normal_frames;else ++anomaly_frames;
+    }
+    std::stable_sort(unassigned_rows.begin(),unassigned_rows.end(),[](const V& left,const V& right) {
+        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        if(li!=ri)return li<ri;
+        return std::make_tuple(int_at(left,"start_ns").value_or(0),int_at(left,"end_ns").value_or(0),
+                   int_at(left,"thread_id").value_or(0),int_at(left,"frame_identity").value_or(0))<
+               std::make_tuple(int_at(right,"start_ns").value_or(0),int_at(right,"end_ns").value_or(0),
+                   int_at(right,"thread_id").value_or(0),int_at(right,"frame_identity").value_or(0));
+    });
+    std::stable_sort(operation_rows.begin(),operation_rows.end(),[](const V& left,const V& right) {
+        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        if(li!=ri)return li<ri;
+        return std::make_tuple(int_at(left,"start_ns").value_or(0),int_at(left,"end_ns").value_or(0),
+                   first_string(left,{"operation_id"}))<
+               std::make_tuple(int_at(right,"start_ns").value_or(0),int_at(right,"end_ns").value_or(0),
+                   first_string(right,{"operation_id"}));
+    });
+    A comparison_rows;
+    std::map<std::string,std::int64_t> comparison_status_counts;
+    std::vector<std::int64_t> metric_deltas;
+    std::vector<std::pair<std::string,V>> ordered_comparisons(comparison_by_target.begin(),comparison_by_target.end());
+    std::map<std::string,std::int64_t> target_order_by_observation;
+    for(const auto& [key,view]:scope_view_rows) {
+        (void)key;const auto id=first_string(view,{"observation_id"});
+        if(!id.empty())target_order_by_observation.emplace(id,
+            int_at(view,"source_index").value_or((std::numeric_limits<std::int64_t>::max)()));
+    }
+    const auto target_source_order=[&](const std::string& id) {
+        const auto found=target_order_by_observation.find(id);
+        if(found!=target_order_by_observation.end())return found->second;
+        return (std::numeric_limits<std::int64_t>::max)();
+    };
+    std::stable_sort(ordered_comparisons.begin(),ordered_comparisons.end(),[&](const auto& left,const auto& right) {
+        const auto li=target_source_order(left.first),ri=target_source_order(right.first);
+        return li==ri?left.first<right.first:li<ri;
+    });
+    for(const auto& [id,comparison]:ordered_comparisons) {
+        comparison_rows.emplace_back(O{{"target_observation_id",id},{"comparison",comparison}});
+        ++comparison_status_counts[str(comparison,"status")];
+        if(const auto delta=int_at(comparison,"metric_delta"))metric_deltas.push_back(*delta);
+    }
+    A validation_rows,hypothesis_rows;std::set<std::string> explained_targets;
+    std::map<std::string,std::set<std::string>> target_support,baseline_support;
+    std::map<std::string,std::set<std::string>> target_membership;
+    std::map<std::string,std::map<std::string,std::int64_t>> impact_by_observation;
+    std::map<std::pair<std::string,std::string>,std::string> validation_statuses;
+    for(const auto& [key,row]:validation_matrix) {
+        (void)key;
+        validation_rows.push_back(row);const auto hid=first_string(row,{"hypothesis_id","hypothesis_key"});
+        const auto id=first_string(row,{"observation_id"});const auto side=first_string(row,{"side"});
+        validation_statuses[{hid,id}]=str(row,"status");
+        if(str(row,"status")=="supported") {
+            if(side=="target") {
+                if(all_targets.count(id)) {
+                    target_support[hid].insert(id);target_membership[id].insert(hid);
+                    explained_targets.insert(id);
+                    if(const auto amount=int_at(row,"impact_duration_ns"))impact_by_observation[id][hid]=*amount;
+                }
+            }
+            if(side=="baseline")baseline_support[hid].insert(id);
+        }
+    }
+    for(const auto& [key,hypothesis]:hypotheses) {
+        (void)key;
+        const auto hid=first_string(hypothesis,{"id"});
+        A targets,baselines,unknown_targets,unknown_baselines;
+        for(const auto& id:target_support[hid])targets.emplace_back(id);
+        for(const auto& id:baseline_support[hid])baselines.emplace_back(id);
+        bool unknown_target=false,unknown_baseline=false;
+        for(const auto& [validation_key,row]:validation_matrix)if(first_string(row,{"hypothesis_id","hypothesis_key"})==hid&&
+            (str(row,"status")=="unassessed"||str(row,"status")=="insufficient")) {
+            (void)validation_key;
+            if(str(row,"side")=="target"&&all_targets.count(first_string(row,{"observation_id"}))) {
+                unknown_targets.emplace_back(first_string(row,{"observation_id"}));unknown_target=true;
+            }
+            else if(str(row,"side")=="baseline"){unknown_baselines.emplace_back(first_string(row,{"observation_id"}));unknown_baseline=true;}
+        }
+        auto merged=hypothesis;merged["target_supported_observation_ids"]=V(std::move(targets));
+        merged["baseline_supported_observation_ids"]=V(std::move(baselines));
+        merged["target_unassessed_observation_ids"]=V(std::move(unknown_targets));
+        merged["baseline_unassessed_observation_ids"]=V(std::move(unknown_baselines));
+        merged["validation_complete"]=!unknown_target;merged["baseline_validation_complete"]=!unknown_baseline;
+        hypothesis_rows.push_back(std::move(merged));
+    }
+    const auto explained_count=static_cast<std::int64_t>(explained_targets.size());
+    A unexplained_ids;for(const auto& id:all_targets)if(!explained_targets.count(id))unexplained_ids.emplace_back(id);
+    A global_representative_ids_value,unkeyed_receipt_rows;
+    for(const auto& id:representative_ids)global_representative_ids_value.emplace_back(id);
+    for(const auto& [key,row]:unkeyed_receipts){(void)key;unkeyed_receipt_rows.push_back(row);}
+    A global_normal_control_matrix;
+    for(const auto& row:validation_rows)if(str(row,"role")=="normal_control")
+        global_normal_control_matrix.push_back(row);
+    V validation=V(O{{"schema","hypothesis-validation/1"},
+        {"status",unkeyed_receipts.empty()?V("combined_unit_shards"):V("partial_signature_contract")},
+        {"rounds",V::array()},{"representative_observation_ids",V(std::move(global_representative_ids_value))},
+        {"hypotheses",V(std::move(hypothesis_rows))},
+        {"target_jank_frames",static_cast<std::int64_t>(all_targets.size())},{"explained_target_frames",explained_count},
+        {"unexplained_target_observation_ids",V(std::move(unexplained_ids))},
+        {"coverage_ratio",static_cast<double>(explained_count)/std::max<std::size_t>(1,all_targets.size())},
+        {"matrix",V(std::move(validation_rows))},{"normal_control_matrix",V(std::move(global_normal_control_matrix))},
+        {"unkeyed_receipts",V(std::move(unkeyed_receipt_rows))},
+        {"signature_catalogue_complete",unkeyed_receipts.empty()}});
+    std::map<std::string,std::set<std::string>> target_to_baselines,baseline_to_targets;
+    for(const auto& [id,comparison]:comparison_by_target) {
+        auto baseline_ids=unique_strings(get(comparison,"baseline_observation_ids"));
+        if(const auto baseline_id=first_string(comparison,{"baseline_observation_id"});!baseline_id.empty())baseline_ids.push_back(baseline_id);
+        for(const auto& baseline_id:baseline_ids) {
+            target_to_baselines[id].insert(baseline_id);baseline_to_targets[baseline_id].insert(id);
+        }
+    }
+    A problems,primary_assignment;
+    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+        const auto id=first_string(hypothesis,{"id"});if(id.empty())continue;
+        const auto& baselines=baseline_support[id];
+        std::set<std::string> targets;
+        for(const auto& target_id:target_support[id])if(all_targets.count(target_id))targets.insert(target_id);
+        A target_ids_for_hypothesis,baseline_ids_for_hypothesis,new_ids,persistent_ids;
+        A improved_ids,unknown_ids,unknown_improvement_ids,unmatched_ids;
+        std::vector<std::int64_t> impacts;
+        std::int64_t exclusive=0,overlap=0;
+        for(const auto& target_id:targets) {
+            target_ids_for_hypothesis.emplace_back(target_id);
+            const auto references=target_to_baselines[target_id];
+            if(references.empty())unmatched_ids.emplace_back(target_id);
+            else {
+                bool supported_baseline=false,all_refuted=true;
+                for(const auto& ref:references) {
+                    supported_baseline=supported_baseline||baselines.count(ref)!=0;
+                    const auto status=validation_statuses[{id,ref}];
+                    if(status!="refuted"&&status!="not_applicable")all_refuted=false;
+                }
+                if(supported_baseline)persistent_ids.emplace_back(target_id);
+                else if(all_refuted)new_ids.emplace_back(target_id);
+                else unknown_ids.emplace_back(target_id);
+            }
+            const auto member=target_membership.find(target_id);
+            if(member!=target_membership.end()&&member->second.size()==1)++exclusive;else ++overlap;
+            if(const auto found=impact_by_observation.find(target_id);found!=impact_by_observation.end())
+                if(const auto amount=found->second.find(id);amount!=found->second.end())impacts.push_back(amount->second);
+        }
+        for(const auto& baseline_id:baselines) {
+            baseline_ids_for_hypothesis.emplace_back(baseline_id);
+            const auto targets_linked=baseline_to_targets[baseline_id];if(targets_linked.empty())continue;
+            bool all_improved=true;
+            bool linked_target_supported=false;
+            for(const auto& target_id:targets_linked) {
+                const auto status=validation_statuses[{id,target_id}];
+                if(status!="refuted"&&status!="not_applicable")all_improved=false;
+                if(std::find(targets.begin(),targets.end(),target_id)!=targets.end())linked_target_supported=true;
+            }
+            if(all_improved)improved_ids.emplace_back(baseline_id);
+            else if(!linked_target_supported)unknown_improvement_ids.emplace_back(baseline_id);
+        }
+        const auto impact_known=static_cast<std::int64_t>(impacts.size());
+        const auto impact_total=static_cast<std::int64_t>(targets.size());
+        const bool impact_complete=impact_known==impact_total&&impact_total>0;
+        const auto median_impact=impact_complete?V(median(std::move(impacts))):V();
+        auto problem=O{{"hypothesis_id",id},{"signature_key",copy(get(hypothesis,"signature_key"))},
+            {"title",copy(get(hypothesis,"title"))},{"mechanism",copy(get(hypothesis,"mechanism"))},
+            {"target_affected_frames",static_cast<std::int64_t>(targets.size())},
+            {"baseline_affected_frames",static_cast<std::int64_t>(baselines.size())},
+            {"median_impact_ns",median_impact},
+            {"impact_coverage",O{{"known",impact_known},{"total",impact_total},{"complete",impact_complete}}},
+            {"new_frames",static_cast<std::int64_t>(new_ids.size())},
+            {"persistent_frames",static_cast<std::int64_t>(persistent_ids.size())},
+            {"improved_frames",static_cast<std::int64_t>(improved_ids.size())},
+            {"unknown_transition_frames",static_cast<std::int64_t>(unknown_ids.size())},
+            {"unknown_improvement_frames",static_cast<std::int64_t>(unknown_improvement_ids.size())},
+            {"unmatched_frames",static_cast<std::int64_t>(unmatched_ids.size())},
+            {"exclusive_frames",exclusive},{"overlap_frames",overlap},{"primary_frames",0},
+            {"target_observation_ids",V(std::move(target_ids_for_hypothesis))},
+            {"baseline_observation_ids",V(std::move(baseline_ids_for_hypothesis))},
+            {"new_observation_ids",V(std::move(new_ids))},{"persistent_observation_ids",V(std::move(persistent_ids))},
+            {"improved_observation_ids",V(std::move(improved_ids))},
+            {"unknown_transition_observation_ids",V(std::move(unknown_ids))},
+            {"unknown_improvement_observation_ids",V(std::move(unknown_improvement_ids))},
+            {"unmatched_observation_ids",V(std::move(unmatched_ids))}};
+        problems.emplace_back(std::move(problem));
+    }
+    for(const auto& [target_id,members]:target_membership) {
+        auto best=members.begin();std::int64_t best_impact=0;bool best_known=false;
+        for(auto candidate=members.begin();candidate!=members.end();++candidate) {
+            std::optional<std::int64_t> impact_value;
+            if(const auto row=impact_by_observation.find(target_id);row!=impact_by_observation.end())
+                if(const auto value=row->second.find(*candidate);value!=row->second.end())impact_value=value->second;
+            const bool known=impact_value.has_value();
+            if((known&&!best_known)||(known==best_known&&known&&*impact_value>best_impact)||
+                    (known==best_known&&(!known||*impact_value==best_impact)&&*candidate>*best)) {
+                best=candidate;best_impact=known?*impact_value:0;best_known=known;
+            }
+        }
+        primary_assignment.emplace_back(O{{"observation_id",target_id},{"hypothesis_id",*best}});
+        for(auto& problem:problems)if(first_string(problem,{"hypothesis_id"})==*best)
+            problem["primary_frames"]=int_at(problem,"primary_frames").value_or(0)+1;
+    }
+    std::stable_sort(problems.begin(),problems.end(),[](const V& a,const V& b) {
+        const auto an=int_at(a,"new_frames").value_or(0),bn=int_at(b,"new_frames").value_or(0);
+        if(an!=bn)return an>bn;
+        const auto ac=int_at(a,"target_affected_frames").value_or(0),bc=int_at(b,"target_affected_frames").value_or(0);
+        if(ac!=bc)return ac>bc;
+        const auto ap=int_at(a,"primary_frames").value_or(0),bp=int_at(b,"primary_frames").value_or(0);
+        if(ap!=bp)return ap>bp;
+        return str(a,"title")<str(b,"title");
+    });
+    const auto overlap_count=static_cast<std::int64_t>(std::count_if(target_membership.begin(),target_membership.end(),
+        [](const auto& item){return item.second.size()>1;}));
+    V impact=V(O{{"schema","impact-attribution/2"},{"problems",V(std::move(problems))},
+        {"target_jank_frames",static_cast<std::int64_t>(all_targets.size())},
+        {"explained_union_frames",explained_count},{"unexplained_frames",static_cast<std::int64_t>(all_targets.size()-explained_count)},
+        {"unexplained_target_observation_ids",copy(get(validation,"unexplained_target_observation_ids"))},
+        {"overlap_frames",overlap_count},{"accounting_complete",explained_count<=static_cast<std::int64_t>(all_targets.size())},
+        {"primary_assignment",V(std::move(primary_assignment))}});
+    A units;
+    for(const auto& [unit,info]:seen)units.emplace_back(O{{"unit_identity",unit},
+        {"analysis_fingerprint",info.fingerprint}});
+    std::map<std::string,std::int64_t> status_counts;
+    for(const auto& [status,count]:comparison_status_counts)status_counts[status]=count;
+    std::int64_t target_source_count=0,baseline_source_count=0;
+    for(const auto& source:source_identities) {
+        const auto side=first_string(source,{"side"});
+        if(side=="target")++target_source_count;else if(side=="baseline")++baseline_source_count;
+    }
+    std::stable_sort(source_identities.begin(),source_identities.end(),[&](const V& left,const V& right) {
+        const auto left_order=manifest_source_order.find(first_string(left,{"source_id"}));
+        const auto right_order=manifest_source_order.find(first_string(right,{"source_id"}));
+        const auto li=left_order==manifest_source_order.end()?(std::numeric_limits<std::size_t>::max)():left_order->second;
+        const auto ri=right_order==manifest_source_order.end()?(std::numeric_limits<std::size_t>::max)():right_order->second;
+        return li<ri;
+    });
+    A baseline_ids_value;for(const auto& id:all_baselines)baseline_ids_value.emplace_back(id);
+    std::map<std::string,bool> hypothesis_complete;
+    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+        const auto id=first_string(hypothesis,{"id"});if(!id.empty())
+            hypothesis_complete[id]=truthy(get(hypothesis,"validation_complete"));
+    }
+    std::map<std::string,std::string> hypothesis_id_by_signature;
+    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+        const auto signature=exact_signature(hypothesis);
+        const auto id=first_string(hypothesis,{"id"});
+        if(!signature.empty()&&!id.empty())hypothesis_id_by_signature.emplace(signature,id);
+    }
+    std::map<std::string,std::int64_t> primary_frames_by_hypothesis;
+    for(const auto& assignment:impact.at("primary_assignment").items())
+        ++primary_frames_by_hypothesis[first_string(assignment,{"hypothesis_id"})];
+    A global_groups,global_formal_groups;std::set<std::string> grouped_targets;
+    for(const auto& [id,saved]:grouped_rows) {
+        auto row=saved;A members,candidate_members,unverified;
+        const auto group_signature=exact_signature(saved);
+        auto hypothesis_id=first_string(saved,{"hypothesis_id"});
+        if(hypothesis_id.empty()) {
+            const auto match=hypothesis_id_by_signature.find(group_signature);
+            if(match!=hypothesis_id_by_signature.end())hypothesis_id=match->second;
+        }
+        std::vector<std::int64_t> member_impacts;std::int64_t exclusive=0,overlap=0;
+        for(const auto& member:grouped_members[id])if(all_targets.count(member)) {
+            candidate_members.emplace_back(member);
+            const auto status=validation_statuses[{hypothesis_id,member}];
+            if(!hypothesis_id.empty()&&status=="supported") {
+                members.emplace_back(member);grouped_targets.insert(member);
+                const auto found=impact_by_observation.find(member);
+                if(found!=impact_by_observation.end()) {
+                    const auto impact=found->second.find(hypothesis_id);
+                    if(impact!=found->second.end())member_impacts.push_back(impact->second);
+                }
+                const auto memberships=target_membership.find(member);
+                if(memberships!=target_membership.end()&&memberships->second.size()>1)++overlap;
+                else ++exclusive;
+            } else unverified.emplace_back(member);
+        }
+        if(candidate_members.empty())continue;
+        const auto supported_count=static_cast<std::int64_t>(members.size());
+        const bool complete=!hypothesis_id.empty()&&!conflicting_group_identities.count(id)&&
+            truthy(get(saved,"validation_complete"))&&hypothesis_complete[hypothesis_id]&&
+            unverified.empty()&&supported_count==static_cast<std::int64_t>(candidate_members.size());
+        row["hypothesis_id"]=hypothesis_id.empty()?V():V(hypothesis_id);
+        row["candidate_observation_ids"]=V(std::move(candidate_members));
+        row["unverified_observation_ids"]=V(std::move(unverified));
+        const auto supported_member_count=members.size();
+        const bool complete_member_impacts=member_impacts.size()==supported_member_count&&!member_impacts.empty();
+        const auto median_member_impact=complete_member_impacts?V(median(std::move(member_impacts))):V();
+        row["affected_observation_ids"]=V(std::move(members));
+        row["affected_frames"]=supported_count;row["target_affected_frames"]=supported_count;
+        row["exclusive_frames"]=exclusive;row["overlap_frames"]=overlap;
+        row["primary_frames"]=primary_frames_by_hypothesis[hypothesis_id];
+        row["median_impact_ns"]=median_member_impact;
+        row["validation_complete"]=complete;
+        if(!complete)row["status"]="insufficient";
+        global_groups.push_back(row);
+        if(complete)global_formal_groups.push_back(std::move(row));
+    }
+    A unexplained_group_ids,global_scope_views;
+    for(const auto& id:all_targets)if(!grouped_targets.count(id))unexplained_group_ids.emplace_back(id);
+    for(const auto& [key,row]:scope_view_rows){(void)key;global_scope_views.push_back(row);}
+    const auto global_population_key=[](const V& view) {
+        const auto* scope=get(view,"scope");const auto source=first_string(view,{"source_id"});
+        O identity;
+        const auto platform=scope?first_string(*scope,{"platform"}):std::string();
+        const auto application=scope?first_string(*scope,{"application","application_name","app_name"}):std::string();
+        identity["platform"]=platform.empty()?V("unknown-source:"+source):V(platform);
+        identity["application"]=application.empty()?V("unknown-source:"+source):V(application);
+        if(scope)for(const auto* field:{"process_role","thread_role"})if(has(*scope,field))
+            identity[field]=copy(get(*scope,field));
+        if(has(view,"metric_definition_id")&&!copy(get(view,"metric_definition_id")).null())
+            identity["metric_definition_id"]=copy(get(view,"metric_definition_id"));
+        return V(std::move(identity)).json();
+    };
+    std::map<std::string,const V*> global_views_by_id;
+    std::map<std::string,std::set<std::string>> global_target_population;
+    std::map<std::string,std::vector<const V*>> global_controls;
+    for(const auto& view:global_scope_views) {
+        const auto id=first_string(view,{"observation_id"});if(!id.empty())global_views_by_id[id]=&view;
+        const auto key=global_population_key(view);
+        if(str(view,"side")=="target"&&str(view,"metric_kind")=="jank"&&all_targets.count(id))
+            global_target_population[key].insert(id);
+        if(str(view,"side")=="target"&&str(view,"metric_kind")=="jank_control")
+            global_controls[key].push_back(&view);
+    }
+    std::map<std::pair<std::string,std::string>,const V*> global_matrix_by_hypothesis_observation;
+    std::map<std::pair<std::string,std::string>,std::string> global_validation_status;
+    if(const auto* rows=array(get(validation,"matrix")))for(const auto& row:*rows) {
+        const auto hypothesis=first_string(row,{"hypothesis_id","hypothesis_key"});
+        const auto id=first_string(row,{"observation_id"});if(hypothesis.empty()||id.empty())continue;
+        global_matrix_by_hypothesis_observation[{hypothesis,id}]=&row;
+        global_validation_status[{hypothesis,id}]=str(row,"status");
+    }
+    struct GlobalPatternGroup {const V* hypothesis=nullptr;std::set<std::string> members;};
+    std::map<std::string,GlobalPatternGroup> global_pattern_groups;
+    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+        const auto id=first_string(hypothesis,{"id"});if(id.empty()||exact_signature(hypothesis).empty())continue;
+        for(const auto& observation_id:unique_strings(get(hypothesis,"target_supported_observation_ids"))) {
+            const auto view=global_views_by_id.find(observation_id);
+            if(view==global_views_by_id.end()||!all_targets.count(observation_id))continue;
+            const auto scope_key=global_population_key(*view->second);
+            auto& group=global_pattern_groups[id+"|"+scope_key];
+            group.hypothesis=&hypothesis;group.members.insert(observation_id);
+        }
+    }
+    A global_cross_frame_patterns;
+    std::map<std::string,std::map<std::string,std::int64_t>> global_pattern_impacts;
+    for(const auto& [key,group]:global_pattern_groups) {
+        (void)key;
+        if(!group.hypothesis||group.members.size()<2)continue;
+        const auto hypothesis_id=first_string(*group.hypothesis,{"id"});
+        const auto first=global_views_by_id.find(*group.members.begin());
+        if(first==global_views_by_id.end())continue;
+        const auto scope_key=global_population_key(*first->second);
+        const auto population=global_target_population.find(scope_key);
+        A members,representatives,unverified,counterexamples,unverified_controls;
+        std::vector<std::int64_t> impacts;
+        for(const auto& id:group.members) {
+            members.emplace_back(id);
+            const auto status=global_validation_status[{hypothesis_id,id}];
+            if(status!="supported")unverified.emplace_back(id);
+            const auto row=global_matrix_by_hypothesis_observation.find({hypothesis_id,id});
+            if(row!=global_matrix_by_hypothesis_observation.end())
+                if(const auto impact=int_at(*row->second,"impact_duration_ns"))impacts.push_back(*impact);
+        }
+        for(auto it=group.members.begin();it!=group.members.end()&&representatives.size()<3;++it)
+            representatives.emplace_back(*it);
+        std::set<std::string> operation_ids;
+        for(const auto& id:group.members) {
+            const auto found=global_views_by_id.find(id);if(found==global_views_by_id.end())continue;
+            const auto* scope=get(*found->second,"scope");
+            auto operation=scope?first_string(*scope,{"operation_id"}):std::string();
+            if(operation.empty())if(const auto* binding=get(*found->second,"operation_binding"))
+                operation=first_string(*binding,{"operation_id","operation_identity"});
+            if(!operation.empty())operation_ids.insert(operation);
+        }
+        const auto controls=global_controls.find(scope_key);
+        std::int64_t checked_controls=0,supported_controls=0,planned_controls=0;
+        if(controls!=global_controls.end())for(const auto* control_view:controls->second) {
+            const auto id=first_string(*control_view,{"observation_id"});
+            const auto operation=first_string(*control_view,{"operation_id"});
+            if(!operation_ids.empty()&&(!operation.empty()&&!operation_ids.count(operation)))continue;
+            ++planned_controls;
+            const auto status=global_validation_status[{hypothesis_id,id}];
+            if(status=="supported") {counterexamples.emplace_back(id);++supported_controls;++checked_controls;}
+            else if(status=="refuted"||status=="not_applicable")++checked_controls;
+            else if(!id.empty())unverified_controls.emplace_back(id);
+        }
+        const bool control_missing=planned_controls==0&&normal_control_budget>0;
+        const bool complete=unverified.empty()&&unverified_controls.empty()&&
+            counterexamples.empty()&&!control_missing;
+        const auto total=population==global_target_population.end()?static_cast<std::int64_t>(group.members.size()):
+            static_cast<std::int64_t>(population->second.size());
+        const auto impact_known=static_cast<std::int64_t>(impacts.size());
+        const auto impact_total=static_cast<std::int64_t>(group.members.size());
+        const bool impact_complete=impact_known==impact_total&&impact_total>0;
+        const auto median_impact=impact_complete?V(median(std::move(impacts))):V();
+        const V impact_coverage=O{{"known",impact_known},{"total",impact_total},{"complete",impact_complete}};
+        const auto target_rate=static_cast<double>(group.members.size())/std::max<std::int64_t>(1,total);
+        const auto control_rate=checked_controls?static_cast<double>(supported_controls)/checked_controls:0.0;
+        const auto signature=copy(get(*group.hypothesis,"signature"));
+        const auto pattern_id=stable_identity("cross-frame-root-cause",V(A{V("cross-frame-root-cause/2"),
+            V(scope_key),V(exact_signature(*group.hypothesis)),signature,V(members)}));
+        O labels;
+        if(const auto* scope=get(*first->second,"scope"))for(const auto* field:{
+            "application","application_name","app_name","platform","process_role","thread_role",
+            "test_case_name","test_case"})if(has(*scope,field))labels[field]=copy(get(*scope,field));
+        V pattern=O{{"id",pattern_id},{"analysis_purpose","cross_frame_anomaly_discovery"},
+            {"kind","repeated_root_cause"},{"title",copy(get(*group.hypothesis,"title"))},
+            {"hypothesis_id",hypothesis_id},{"business_labels",V(std::move(labels))},
+            {"status",complete?V("confirmed"):V("candidate")},{"reportable",complete},
+            {"scope",copy(get(*first->second,"scope"))},{"affected_observation_ids",V(members)},
+            {"affected_frames",static_cast<std::int64_t>(group.members.size())},{"population_frames",total},
+            {"coverage_ratio",static_cast<double>(group.members.size())/std::max<std::int64_t>(1,total)},
+            {"impact_coverage",impact_coverage},
+            {"target",O{{"frames",static_cast<std::int64_t>(group.members.size())},
+                {"median_impact_ns",median_impact},{"impact_coverage",impact_coverage}}},
+            {"baseline",V()},{"delta",V()},
+            {"evidence",O{{"mechanism",copy(get(*group.hypothesis,"mechanism"))},
+                {"validation","same_cause_across_frames"},{"median_impact_ns",median_impact},
+                {"impact_coverage",impact_coverage},
+                {"signature_key",copy(get(*group.hypothesis,"signature_key"))}}},
+            {"representative_observation_ids",V(std::move(representatives))},
+            {"explanation",O{{"mechanism",copy(get(*group.hypothesis,"mechanism"))},
+                {"supported_frames",static_cast<std::int64_t>(group.members.size())},
+                {"observation_ids",V(members)},{"hypothesis",*group.hypothesis}}},
+            {"unverified_observation_ids",V(std::move(unverified))},
+            {"counterexample_observation_ids",V(std::move(counterexamples))},
+            {"unverified_control_observation_ids",V(std::move(unverified_controls))},
+            {"normal_control_coverage",O{{"status",control_missing?V("not_available"):
+                !planned_controls?V("not_requested"):checked_controls==planned_controls?V("complete"):V("partial")},
+                {"planned",planned_controls},{"checked",checked_controls},{"supported",supported_controls}}},
+            {"counterexample_validation",O{{"status",checked_controls?V("measured"):V("insufficient")},
+                {"target_rate",target_rate},{"normal_control_rate",checked_controls?V(control_rate):V()},
+                {"relative_risk",checked_controls&&control_rate>0?V(target_rate/control_rate):V()},
+                {"target_observations",static_cast<std::int64_t>(group.members.size())},
+                {"normal_control_observations",checked_controls}}}};
+        for(const auto& id:group.members) {
+            const auto row=global_matrix_by_hypothesis_observation.find({hypothesis_id,id});
+            if(row!=global_matrix_by_hypothesis_observation.end())
+                if(const auto amount=int_at(*row->second,"impact_duration_ns"))
+                    global_pattern_impacts[pattern_id][id]=*amount;
+        }
+        global_cross_frame_patterns.push_back(std::move(pattern));
+    }
+    if(const auto* rows=array(get(population,"candidates")))for(const auto& candidate:*rows)
+        if(str(candidate,"status")=="investigate"&&int_at(candidate,"affected_frames").value_or(0)>=2)
+            global_cross_frame_patterns.emplace_back(O{{"id","population-clue:"+first_string(candidate,{"id"})},
+                {"analysis_purpose","cross_frame_anomaly_discovery"},{"kind","population_anomaly_candidate"},
+                {"title","跨帧状态/函数候选"},{"status","candidate"},{"reportable",false},
+                {"scope",copy(get(candidate,"scope"))},
+                {"affected_observation_ids",copy(get(candidate,"member_observation_ids"))},
+                {"affected_frames",copy(get(candidate,"affected_frames"))},
+                {"evidence",O{{"source","population_discovery"},{"candidate_id",copy(get(candidate,"id"))},
+                    {"clue",copy(get(candidate,"clue"))}}}});
+    for(const auto& [id,pattern]:saved_legacy_patterns) {
+        (void)id;global_cross_frame_patterns.push_back(pattern);
+    }
+    std::stable_sort(global_cross_frame_patterns.begin(),global_cross_frame_patterns.end(),[](const V& left,const V& right) {
+        const auto left_count=int_at(left,"affected_frames").value_or(0);
+        const auto right_count=int_at(right,"affected_frames").value_or(0);
+        return left_count==right_count?first_string(left,{"title"})<first_string(right,{"title"}):left_count>right_count;
+    });
+    std::map<std::string,std::set<std::string>> global_pattern_membership;
+    std::set<std::string> global_pattern_covered;
+    for(const auto& pattern:global_cross_frame_patterns)if(truthy(get(pattern,"reportable")))
+        for(const auto& id:unique_strings(get(pattern,"affected_observation_ids")))
+            if(all_targets.count(id)) {
+                global_pattern_membership[id].insert(first_string(pattern,{"id"}));
+                global_pattern_covered.insert(id);
+            }
+    A global_pattern_impact_rows,global_pattern_uncovered,global_pattern_primary;
+    std::map<std::string,std::int64_t> global_pattern_primary_counts;
+    for(const auto& [observation_id,memberships]:global_pattern_membership) {
+        auto winner=memberships.begin();std::int64_t winner_impact=0;bool winner_known=false;
+        for(auto candidate=memberships.begin();candidate!=memberships.end();++candidate) {
+            std::optional<std::int64_t> amount;
+            if(const auto values=global_pattern_impacts.find(*candidate);values!=global_pattern_impacts.end())
+                if(const auto item=values->second.find(observation_id);item!=values->second.end())amount=item->second;
+            const bool known=amount.has_value();
+            if((known&&!winner_known)||(known==winner_known&&known&&*amount>winner_impact)||
+                    (known==winner_known&&(!known||*amount==winner_impact)&&*candidate>*winner)) {
+                winner=candidate;winner_impact=known?*amount:0;winner_known=known;
+            }
+        }
+        ++global_pattern_primary_counts[*winner];
+        global_pattern_primary.emplace_back(O{{"observation_id",observation_id},{"pattern_id",*winner}});
+    }
+    for(const auto& id:all_targets)if(!global_pattern_covered.count(id))global_pattern_uncovered.emplace_back(id);
+    for(auto& pattern:global_cross_frame_patterns)if(truthy(get(pattern,"reportable"))) {
+        const auto id=first_string(pattern,{"id"});A members;
+        for(const auto& observation_id:unique_strings(get(pattern,"affected_observation_ids")))
+            if(all_targets.count(observation_id))members.emplace_back(observation_id);
+        std::int64_t exclusive=0,overlap=0;
+        for(const auto& member:members) {
+            const auto count=global_pattern_membership[string(&member)].size();
+            if(count==1)++exclusive;else ++overlap;
+        }
+        V row=O{{"pattern_id",id},{"title",copy(get(pattern,"title"))},{"kind",copy(get(pattern,"kind"))},
+            {"affected_jank_frames",static_cast<std::int64_t>(members.size())},
+            {"exclusive_frames",exclusive},{"overlap_frames",overlap},
+            {"primary_frames",global_pattern_primary_counts[id]},{"affected_observation_ids",V(std::move(members))}};
+        pattern["impact_attribution"]=row;global_pattern_impact_rows.push_back(std::move(row));
+    }
+    const auto global_pattern_overlap=static_cast<std::int64_t>(std::count_if(global_pattern_membership.begin(),
+        global_pattern_membership.end(),[](const auto& row){return row.second.size()>1;}));
+    V pattern_attribution=O{{"schema","cross-frame-pattern-impact/1"},
+        {"status",global_pattern_impact_rows.empty()?V("insufficient_signature_evidence"):V("measured")},
+        {"patterns",V(std::move(global_pattern_impact_rows))},
+        {"target_jank_frames",static_cast<std::int64_t>(all_targets.size())},
+        {"covered_union_frames",static_cast<std::int64_t>(global_pattern_covered.size())},
+        {"uncovered_frames",static_cast<std::int64_t>(all_targets.size()-global_pattern_covered.size())},
+        {"coverage_ratio",static_cast<double>(global_pattern_covered.size())/std::max<std::size_t>(1,all_targets.size())},
+        {"overlap_frames",global_pattern_overlap},{"primary_assignment",V(std::move(global_pattern_primary))},
+        {"uncovered_observation_ids",V(std::move(global_pattern_uncovered))}};
+    bool query_gaps=false;
+    for(const auto& request:query_request_ledger)if(str(request,"profile")!="shallow"&&
+            (str(request,"status")=="unavailable"||str(request,"status")=="partial"))query_gaps=true;
+    bool comparison_gaps=false;
+    for(const auto& [id,comparison]:comparison_by_target) {
+        (void)id;const auto status=str(comparison,"status");
+        if((status=="paired"||status=="cohort")&&
+           (str(comparison,"measurement_status")=="target_measurement_unavailable"||
+            str(comparison,"measurement_status")=="baseline_measurement_unavailable"||
+            str(comparison,"measurement_coverage")=="partial"))comparison_gaps=true;
+    }
+    const auto result_status=seen.empty()?std::string("failed"):
+        partial_analysis||explained_count!=static_cast<std::int64_t>(all_targets.size())||
+        query_gaps||comparison_gaps?std::string("partial"):std::string("complete");
+    std::int64_t known_scope_count=0;
+    for(const auto& [key,row]:scope_view_rows) {
+        (void)key;
+        if(all_targets.count(first_string(row,{"observation_id"}))&&
+           str(row,"measurement_status")!="unavailable")++known_scope_count;
+    }
+    V coverage=V(O{{"target_jank_frames",static_cast<std::int64_t>(all_targets.size())},
+        {"explained_target_frames",explained_count},
+        {"unexplained_target_frames",static_cast<std::int64_t>(all_targets.size())-explained_count},
+        {"known_scope_frames",known_scope_count},{"query_gaps",query_gaps},{"comparison_gaps",comparison_gaps},
+        {"ratio",static_cast<double>(explained_count)/std::max<std::size_t>(1,all_targets.size())},
+        {"status",result_status}});
+    V grouping_coverage=V(O{{"target_jank_frames",static_cast<std::int64_t>(all_targets.size())},
+        {"grouped_frames",static_cast<std::int64_t>(grouped_targets.size())},
+        {"unexplained_frames",static_cast<std::int64_t>(unexplained_group_ids.size())},
+        {"unexplained_observation_ids",V(std::move(unexplained_group_ids))},
+        {"accounting_complete",true}});
+    struct ExecutionViewAggregate {
+        V identity;
+        std::map<std::string,V> members;
+        std::set<std::string> target_executions,baseline_executions;
+        std::vector<std::int64_t> target_durations,baseline_durations;
+        std::int64_t target_frames=0,baseline_frames=0;
+        std::int64_t target_normal=0,baseline_normal=0;
+        std::int64_t target_anomaly=0,baseline_anomaly=0;
+        std::int64_t target_unmeasured=0,baseline_unmeasured=0;
+    };
+    std::map<std::string,ExecutionViewAggregate> execution_views;
+    for(const auto& operation:operation_rows) {
+        const auto* scope=get(operation,"scope");
+        if(!scope||!object(scope))continue;
+        const auto execution=first_string(*scope,{"test_case_execution_id","execution_id","execution"});
+        const auto case_name=first_string(*scope,{"test_case_name","test_case","test_scene_name"});
+        const auto side=first_string(operation,{"side"});
+        const auto source=first_string(operation,{"source_id"});
+        if(execution.empty()||case_name.empty()||source.empty()||(side!="target"&&side!="baseline"))continue;
+        O identity;
+        for(const auto* field:{"application","application_name","app_name","test_case_name","operation_id",
+                "operation_index","operation_ordinal","operation_name","atom_scene_operation"})
+            if(has(*scope,field))identity[field]=copy(get(*scope,field));
+        const auto business_identity=identity_fields(V(std::move(identity)));
+        if(std::get<O>(business_identity.data).empty())continue;
+        const auto identity_key=business_identity.json();
+        auto& aggregate=execution_views[identity_key];
+        if(aggregate.identity.null())aggregate.identity=business_identity;
+        const auto member_key=side+"|"+source+"|"+execution+"|"+
+            string(get(operation,"start_ns"))+"|"+string(get(operation,"end_ns"));
+        V member=O{{"operation_id",copy(get(operation,"operation_id"))},{"source_id",source},
+            {"source_index",copy(get(operation,"source_index"))},{"side",side},
+            {"test_case_execution_id",execution},{"status",copy(get(operation,"status"))},
+            {"start_ns",copy(get(operation,"start_ns"))},{"end_ns",copy(get(operation,"end_ns"))},
+            {"frame_count",copy(get(operation,"frame_count"))},{"normal_frames",copy(get(operation,"normal_frames"))},
+            {"anomaly_frames",copy(get(operation,"anomaly_frames"))},
+            {"unmeasured_frames",copy(get(operation,"unmeasured_frames"))}};
+        if(!aggregate.members.emplace(member_key,std::move(member)).second)continue;
+        const auto execution_key=source+"|"+execution;
+        const auto frame_count=int_at(operation,"frame_count").value_or(0);
+        const auto normal=int_at(operation,"normal_frames").value_or(0);
+        const auto anomaly=int_at(operation,"anomaly_frames").value_or(0);
+        const auto unknown=int_at(operation,"unmeasured_frames").value_or(0);
+        if(side=="target") {
+            aggregate.target_executions.insert(execution_key);aggregate.target_frames+=frame_count;
+            aggregate.target_normal+=normal;aggregate.target_anomaly+=anomaly;aggregate.target_unmeasured+=unknown;
+            const auto start=int_at(operation,"start_ns"),end=int_at(operation,"end_ns");
+            if(start&&end&&*end>=*start)aggregate.target_durations.push_back(*end-*start);
+        } else {
+            aggregate.baseline_executions.insert(execution_key);aggregate.baseline_frames+=frame_count;
+            aggregate.baseline_normal+=normal;aggregate.baseline_anomaly+=anomaly;aggregate.baseline_unmeasured+=unknown;
+            const auto start=int_at(operation,"start_ns"),end=int_at(operation,"end_ns");
+            if(start&&end&&*end>=*start)aggregate.baseline_durations.push_back(*end-*start);
+        }
+    }
+    A cross_execution_views;
+    for(const auto& [identity,aggregate]:execution_views) {
+        (void)identity;A members;
+        std::vector<V> ordered_members;
+        for(const auto& [key,member]:aggregate.members){(void)key;ordered_members.push_back(member);}
+        std::stable_sort(ordered_members.begin(),ordered_members.end(),[](const V& left,const V& right) {
+            const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+            const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+            if(li!=ri)return li<ri;
+            return std::make_tuple(first_string(left,{"test_case_execution_id"}),first_string(left,{"side"}))<
+                std::make_tuple(first_string(right,{"test_case_execution_id"}),first_string(right,{"side"}));
+        });
+        for(const auto& member:ordered_members)members.push_back(member);
+        const auto target_measured=aggregate.target_normal+aggregate.target_anomaly;
+        const auto baseline_measured=aggregate.baseline_normal+aggregate.baseline_anomaly;
+        const auto target_rate=target_measured?V(static_cast<double>(aggregate.target_anomaly)/target_measured):V();
+        const auto baseline_rate=baseline_measured?V(static_cast<double>(aggregate.baseline_anomaly)/baseline_measured):V();
+        const auto target_duration=aggregate.target_durations.empty()?V():V(median(aggregate.target_durations));
+        const auto baseline_duration=aggregate.baseline_durations.empty()?V():V(median(aggregate.baseline_durations));
+        cross_execution_views.emplace_back(O{{"business_identity",aggregate.identity},
+            {"target_execution_count",static_cast<std::int64_t>(aggregate.target_executions.size())},
+            {"baseline_execution_count",static_cast<std::int64_t>(aggregate.baseline_executions.size())},
+            {"target_frame_count",aggregate.target_frames},{"baseline_frame_count",aggregate.baseline_frames},
+            {"target_normal_frames",aggregate.target_normal},{"baseline_normal_frames",aggregate.baseline_normal},
+            {"target_anomaly_frames",aggregate.target_anomaly},{"baseline_anomaly_frames",aggregate.baseline_anomaly},
+            {"target_unmeasured_frames",aggregate.target_unmeasured},
+            {"baseline_unmeasured_frames",aggregate.baseline_unmeasured},{"executions",V(std::move(members))}});
+        cross_execution_views.back()["target_median_duration_ns"]=target_duration;
+        cross_execution_views.back()["baseline_median_duration_ns"]=baseline_duration;
+        cross_execution_views.back()["median_duration_delta_ns"]=target_duration.null()||baseline_duration.null()?
+            V():V(int_at(cross_execution_views.back(),"target_median_duration_ns").value_or(0)-
+                int_at(cross_execution_views.back(),"baseline_median_duration_ns").value_or(0));
+        cross_execution_views.back()["target_anomaly_rate"]=target_rate;
+        cross_execution_views.back()["baseline_anomaly_rate"]=baseline_rate;
+        cross_execution_views.back()["anomaly_rate_delta"]=target_rate.null()||baseline_rate.null()?V():
+            V(num_at(cross_execution_views.back(),"target_anomaly_rate").value_or(0)-
+              num_at(cross_execution_views.back(),"baseline_anomaly_rate").value_or(0));
+    }
+    V cross_execution_result(std::move(cross_execution_views));
+    std::vector<V> ordered_operation_observations;
+    for(const auto& [key,row]:operation_observation_rows){(void)key;ordered_operation_observations.push_back(row);}
+    std::stable_sort(ordered_operation_observations.begin(),ordered_operation_observations.end(),
+        [](const V& left,const V& right) {
+            const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+            const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+            if(li!=ri)return li<ri;
+            return std::make_tuple(int_at(left,"start_ns").value_or(0),int_at(left,"end_ns").value_or(0),
+                       int_at(left,"thread_id").value_or(0),int_at(left,"frame_identity").value_or(0))<
+                   std::make_tuple(int_at(right,"start_ns").value_or(0),int_at(right,"end_ns").value_or(0),
+                       int_at(right,"thread_id").value_or(0),int_at(right,"frame_identity").value_or(0));
+        });
+    A global_operation_observation_rows,global_operation_alignment,global_operation_coverage;
+    std::int64_t operation_observation_unscoped=0;
+    for(const auto& row:ordered_operation_observations) {
+        global_operation_observation_rows.push_back(row);
+        if(first_string(row,{"operation_id"}).empty())++operation_observation_unscoped;
+    }
+    for(const auto& [key,row]:operation_observation_coverage){(void)key;global_operation_coverage.push_back(row);}
+    for(const auto& [source,counts]:operation_observation_alignment) {
+        std::string side;
+        for(const auto& identity:source_identities)if(first_string(identity,{"source_id"})==source) {
+            side=first_string(identity,{"side"});break;
+        }
+        const auto order=manifest_source_order.find(source);
+        global_operation_alignment.emplace_back(O{{"source_id",source},
+            {"source_index",order==manifest_source_order.end()?V():V(static_cast<std::int64_t>(order->second))},
+            {"side",side.empty()?V():V(side)},{"observed",counts[0]},{"matched",counts[1]},
+            {"unmatched",counts[2]},{"raw_available",counts[0]>0}});
+    }
+    std::stable_sort(global_operation_coverage.begin(),global_operation_coverage.end(),[](const V& left,const V& right) {
+        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        return li==ri?first_string(left,{"operation_id"})<first_string(right,{"operation_id"}):li<ri;
+    });
+    std::stable_sort(global_operation_alignment.begin(),global_operation_alignment.end(),[](const V& left,const V& right) {
+        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
+        return li==ri?first_string(left,{"source_id"})<first_string(right,{"source_id"}):li<ri;
+    });
+    V operation_observations=O{{"schema","operation-frame-observations/1"},
+        {"rows",V(std::move(global_operation_observation_rows))},
+        {"coverage",V(std::move(global_operation_coverage))},{"alignment",V(std::move(global_operation_alignment))},
+        {"behavior_findings",A{}},{"omitted",0},{"unscoped",operation_observation_unscoped},
+        {"display_sampling","none_all_observations"},{"basis","native_frame_directory"},
+        {"mode",operation_observation_mode.empty()?V("native"):V(operation_observation_mode)}};
+    struct HistoryAggregate {
+        V first_review=V(),context=V::object();
+        std::string request_id,dataset_id;
+        std::set<std::string> applicable,checked,evidence_refs;
+        std::set<std::string> retryable_reasons;
+        bool supported=false,rule_semantics_changed=false,conflict=false;
+    };
+    std::map<std::string,HistoryAggregate> global_history;
+    A legacy_persistence_receipts;std::set<std::string> legacy_receipt_keys;
+    std::set<std::string> selected_history_run_set,history_query_ids;
+    A selected_history_run_order;
+    bool has_pending_history=!frozen_selected_history&&!frozen_history_runs.empty();
+    std::int64_t legacy_history_query_count=0;
+    for(const auto& shard:history_review_shards)if(object(&shard)) {
+        if(str(shard,"status")=="pending")has_pending_history=true;
+        if(const auto* runs=array(get(shard,"selected_runs")))for(const auto& run:*runs) {
+            const auto id=scalar_key(&run);
+            if(!id.empty()&&selected_history_run_set.insert(id).second)selected_history_run_order.emplace_back(id);
+        }
+        legacy_history_query_count+=int_at(shard,"queries").value_or(0);
+        if(const auto* reviews=array(get(shard,"reviews")))for(const auto& review:*reviews) {
+            const auto revision=first_string(review,{"revision_id"});
+            const auto request_id=first_string(review,{"request_id"});
+            if(revision.empty())continue;
+            auto& aggregate=global_history[revision];
+            if(aggregate.first_review.null())aggregate.first_review=review;
+            if(!aggregate.request_id.empty()&&!request_id.empty()&&aggregate.request_id!=request_id)
+                aggregate.conflict=true;
+            if(aggregate.request_id.empty())aggregate.request_id=request_id;
+            if(aggregate.dataset_id.empty())aggregate.dataset_id=first_string(shard,{"dataset_id"});
+            if(const auto* context=get(review,"context");context&&object(context)) {
+                if(!object(&aggregate.context)||std::get<O>(aggregate.context.data).empty())aggregate.context=*context;
+                else if(aggregate.context.json()!=context->json())aggregate.conflict=true;
+            }
+            const auto* payload=get(review,"payload");
+            if(payload&&object(payload)) {
+                if(str(review,"status")=="supported"||str(*payload,"reason")=="exact_mechanism_reobserved")
+                    aggregate.supported=true;
+                for(const auto& id:unique_strings(get(*payload,"applicable_observations")))aggregate.applicable.insert(id);
+                for(const auto& id:unique_strings(get(*payload,"checked_observations"))) {
+                    aggregate.checked.insert(id);history_query_ids.insert(id);
+                }
+                for(const auto& ref:unique_strings(get(*payload,"evidence_refs")))aggregate.evidence_refs.insert(ref);
+                const auto reason=str(*payload,"reason");
+                if(reason=="rule_semantics_require_revalidation")aggregate.rule_semantics_changed=true;
+                if(reason=="history_query_budget"||reason=="history_query_failed"||
+                   reason=="history_investigation_pending"||reason=="population_round_budget_exhausted"||
+                   reason=="cancelled")aggregate.retryable_reasons.insert(reason);
+            }
+        }
+        if(const auto* receipts=array(get(shard,"persistence_receipts")))for(const auto& receipt:*receipts)
+            if(legacy_receipt_keys.insert(receipt.json()).second)legacy_persistence_receipts.push_back(receipt);
+    }
+    const auto* global_manifest=get(frozen_input,"manifest");
+    const auto* global_config=global_manifest?get(*global_manifest,"config"):nullptr;
+    if(const auto* runs=global_config?array(get(*global_config,"history_runs")):nullptr)
+        for(const auto& run:*runs) {
+            const auto id=scalar_key(&run);
+            if(!id.empty()&&selected_history_run_set.insert(id).second)selected_history_run_order.emplace_back(id);
+        }
+    const auto global_history_budget=integer(global_config&&get(*global_config,"budgets")?
+        get(*get(*global_config,"budgets"),"max_history_queries"):nullptr).value_or(8);
+    const auto global_dataset_id=global_manifest?first_string(*global_manifest,{"run_id"}):std::string();
+    for(const auto& [revision,row]:selected_history_rows) {
+        (void)row;
+        if(!global_history.count(revision))has_pending_history=true;
+    }
+    A global_history_reviews,global_history_persistence_requests;
+    for(auto& [revision,aggregate]:global_history) {
+        const auto* source=object(&aggregate.first_review)?&aggregate.first_review:nullptr;
+        const auto* first_payload=source?get(*source,"payload"):nullptr;
+        auto reason=aggregate.supported?std::string("exact_mechanism_reobserved"):
+            !aggregate.retryable_reasons.empty()?*aggregate.retryable_reasons.begin():
+            aggregate.rule_semantics_changed?std::string("rule_semantics_require_revalidation"):
+            aggregate.applicable.empty()?std::string("applicable_observation_missing"):std::string("mechanism_not_confirmed");
+        if(aggregate.conflict)reason="conflicting_duplicate_history_review";
+        A applicable_values,checked_values,refs_values;
+        for(const auto& id:aggregate.applicable)applicable_values.emplace_back(id);
+        for(const auto& id:aggregate.checked)checked_values.emplace_back(id);
+        for(const auto& ref:aggregate.evidence_refs)refs_values.emplace_back(ref);
+        const auto mechanism=first_payload?copy(get(*first_payload,"mechanism_check")):V::object();
+        auto check_mechanism=mechanism;
+        if(!object(&check_mechanism))check_mechanism=V::object();
+        check_mechanism["status"]=aggregate.supported?V("supported"):V("insufficient");
+        check_mechanism["complete"]=false;
+        check_mechanism["evidence_refs"]=V(refs_values);
+        V payload=O{{"reason",reason},{"applicable_observations",V(std::move(applicable_values))},
+            {"checked_observations",V(std::move(checked_values))},{"evidence_refs",V(refs_values)},
+            {"mechanism_check",std::move(check_mechanism)},{"absence_is_not_resolution",true}};
+        const auto status=aggregate.supported&&!aggregate.conflict?std::string("supported"):std::string("insufficient");
+        V review=source?*source:V::object();
+        review["revision_id"]=revision;review["request_id"]=aggregate.request_id;
+        review["status"]=status;review["payload"]=payload;review["replayed"]=false;
+        global_history_reviews.push_back(review);
+        if(!aggregate.conflict&&aggregate.retryable_reasons.empty()&&object(&aggregate.context)&&
+           !std::get<O>(aggregate.context.data).empty()&&!global_dataset_id.empty())
+            global_history_persistence_requests.emplace_back(O{{"request_id",aggregate.request_id},
+                {"revision_id",revision},{"dataset_id",global_dataset_id},{"context",aggregate.context},
+                {"status",status},{"payload",std::move(payload)}});
+    }
+    const bool history_was_requested=!selected_history_run_set.empty()||has_pending_history||
+        !global_history.empty()||!legacy_persistence_receipts.empty();
+    V global_history_reviews_value=O{{"version","selected-history-review/1"},
+        {"status",!history_was_requested?V("not_requested"):has_pending_history?V("pending"):V("checked")},
+        {"selected_runs",V(std::move(selected_history_run_order))},{"reviews",V(std::move(global_history_reviews))},
+        {"queries",static_cast<std::int64_t>(std::max<std::size_t>(history_query_ids.size(),
+            static_cast<std::size_t>(std::max<std::int64_t>(0,legacy_history_query_count))))},
+        {"max_queries",global_history_budget},{"persistence_requests",V(std::move(global_history_persistence_requests))},
+        {"prior_persistence_receipts",V(std::move(legacy_persistence_receipts))}};
+    V operation_inventory_result=O{{"schema","operation-frame-inventory/1"},
+        {"operations",V(std::move(operation_rows))},{"unassigned_frame_observations",V(std::move(unassigned_rows))},
+        {"operation_frame_observations",operation_observations},
+        {"cross_execution_views",cross_execution_result},
+        {"operation_count",static_cast<std::int64_t>(operations.size())},
+        {"frame_count",operation_frame_count},{"assigned_frames",assigned_frames},
+        {"unassigned_frames",static_cast<std::int64_t>(unassigned_frames.size())},
+        {"normal_frames",normal_frames},{"anomaly_frames",anomaly_frames},{"unknown_frames",unknown_frames}};
+    V reduction=V(O{{"schema","native-analysis-unit-reduction/1"},
+        {"status",result_status},{"unit_count",static_cast<std::int64_t>(seen.size())},
+        {"units",V(std::move(units))},{"source_identities",V(std::move(source_identities))},
+        {"target_source_count",target_source_count},{"baseline_source_count",baseline_source_count},
+        {"population_discovery",population},{"representative_plan",representative_plan},
+        {"deep_investigation_plan",deep_plan},{"hypothesis_validation",validation},
+        {"impact_attribution",impact},{"pattern_impact_attribution",pattern_attribution},
+        {"cross_frame_patterns",V(std::move(global_cross_frame_patterns))},
+        {"history_reviews",std::move(global_history_reviews_value)},
+        {"groups",V(std::move(global_groups))},{"formal_groups",V(std::move(global_formal_groups))},
+        {"scope_views",V(std::move(global_scope_views))},{"coverage",coverage},
+        {"grouping_coverage",grouping_coverage},
+        {"query_request_ledger",V(std::move(query_request_ledger))},
+        {"operation_frame_inventory",std::move(operation_inventory_result)},
+        {"operation_frame_observations",std::move(operation_observations)},
+        {"operation_execution_comparisons",std::move(cross_execution_result)},
+        {"operation_comparisons",V(std::move(comparison_rows))},
+        {"comparison_status_counts",[&] {O o;for(const auto& [k,v]:status_counts)o[k]=v;return V(std::move(o));}()},
+        {"metric_delta_median",metric_deltas.empty()?V():V(median(std::move(metric_deltas)))},
+        {"target_observation_ids",[&] {A a;for(const auto& id:all_targets)a.emplace_back(id);return V(std::move(a));}()},
+        {"target_observation_count",static_cast<std::int64_t>(all_targets.size())},
+        {"baseline_observation_ids",V(std::move(baseline_ids_value))},
+        {"baseline_observation_count",static_cast<std::int64_t>(all_baselines.size())},
+        {"receipt_index",V(std::move(accepted))},
+        {"frozen_input_identity",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
+    if(!object(get(frozen_input,"manifest")))return reduction;
+    auto result=compose_business_result(business_analyses,reduction,frozen_input);
+    for(const auto* field:{"unit_count","units","receipt_index","source_identities",
+            "target_source_count","baseline_source_count"})result[field]=copy(get(reduction,field));
+    return result;
+}
+
+} // namespace perfsage::unit::operation_analysis
+
+namespace perfsage::unit {
+PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& evidence,
+        const ComparisonPlan& comparisons,const InvestigationResults& investigation,
+        ScopeQueryPort& query,const Value& validation_policy,Value& budget_state,
+        const ControlView& control) {
+    return operation_analysis::validate_population(scopes,evidence,comparisons,investigation,
+        query,validation_policy,budget_state,control);
+}
+Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_input,
+        const ControlView& control) {
+    return operation_analysis::reduce_receipts(ordered_receipt_refs,frozen_input,control);
+}
+}

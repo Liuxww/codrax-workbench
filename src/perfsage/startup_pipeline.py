@@ -65,6 +65,7 @@ def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None, trac
     # This materialization belongs to the startup runtime. Retain query indexes
     # across calls; mutable, externally supplied query inputs remain unchanged.
     raw['_query_index_owned']=True
+    raw['_evolution_source_key']=source_row['sha256']
     if '_fact_query_index' not in raw:
         raw['_fact_query_index']=FactQueryIndex()
     return _startup_facts(raw),result.cache_hit

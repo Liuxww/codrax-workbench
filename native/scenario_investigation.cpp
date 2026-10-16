@@ -80,13 +80,13 @@ PERFSAGE_KERNEL int perfsage_analyze_scenarios(const PerfsageScenarioScope* inpu
         if (!row[1]) {result->columns[2].insert(result->columns[2].end(),{index,0});continue;}
         const auto family=row[0];bool order=row[3]<=row[4]&&row[4]<=row[5]&&row[5]<=row[6];
         if (family==1) order=order&&row[6]<=row[7];
-        if (family<0 || family>1 || row[2]<-1 || row[2]>2) return 2;
+        if (family<0 || family>2 || row[2]<-1 || row[2]>2) return 2;
         if (!order) {result->columns[2].insert(result->columns[2].end(),{index,family+1});continue;}
         if (family==1 && !row[8]) {result->columns[2].insert(result->columns[2].end(),{index,5});continue;}
         if (family==0) {
             emit(*result,index,0,row[3],row[4],intersect(bounds,row[3],row[4]),input->minimum);
             emit(*result,index,1,row[4],row[5],intersect(bounds,row[4],row[5]),input->minimum);
-        } else {
+        } else if (family==1) {
             emit(*result,index,2,row[3],row[4],intersect(bounds,row[3],row[4]),input->minimum);
             emit(*result,index,3,row[4],row[5],intersect(bounds,row[4],row[5]),input->minimum);
             emit(*result,index,4,row[6],row[7],intersect(bounds,row[6],row[7]),input->minimum);

@@ -94,7 +94,7 @@ def _focus(frames,findings):
             key=(conclusion.get('root_cause_id'),conclusion.get('root_cause_scope','unresolved'),title,confirmed)
             bucket=buckets.setdefault(key,dict(ids=set(),executions=set(),evidence=[]))
             bucket['ids'].add(identity)
-            execution=finding.get('scope',{}).get('test_case_execution_id')
+            execution=(finding.get('scope') or {}).get('test_case_execution_id')
             if execution is not None:bucket['executions'].add(str(execution))
             evidence=conclusion.get('evidence')
             if evidence and evidence not in bucket['evidence']:bucket['evidence'].append(evidence)
@@ -115,14 +115,17 @@ def previews(result, *, frame_items=()):
     payload=result.get('operation_frame_observations')
     if not payload:return None
     sources={row['source_id']:row for row in result.get('sources',[])}
-    applications={(row.get('source_id'),row.get('thread_id')):row.get('scope',{}).get('application')
-                  for row in result.get('findings',[]) if row.get('scope',{}).get('application')}
+    applications={(row.get('source_id'),row.get('thread_id')):(row.get('scope') or {}).get('application')
+                  for row in result.get('findings',[]) if (row.get('scope') or {}).get('application')}
     groups=defaultdict(list)
     cover_groups=defaultdict(list)
     source_apps=defaultdict(set)
     for (sid,_),app in applications.items():source_apps[sid].add(app)
     def group_key(row):
-        scope=row['scope'];apps=source_apps.get(row['source_id'],set())
+        scope=row.get('scope')
+        if not isinstance(scope,dict) or any(scope.get(field) in (None,'') for field in
+                ('test_case_name','test_case_execution_id','operation_name')):return None
+        apps=source_apps.get(row['source_id'],set())
         return (scope.get('application_name') or scope.get('application') or
             applications.get((row['source_id'],row.get('thread_id'))) or (next(iter(apps)) if len(apps)==1 else '应用未确认'),
             scope['test_case_name'],scope.get('operation_index'),scope['operation_name'])
@@ -134,10 +137,14 @@ def previews(result, *, frame_items=()):
             'target':{'analysis_results':frame.get('target',{}).get('analysis_results',[])}}
     for row in payload['rows']:
         key=group_key(row)
+        if key is None:continue # Keep unscoped observations in data, not an invented operation.
         groups[key].append(row)
     for row in payload.get('coverage',[]):
-        if not row['scope'].get('operation_name'):continue
-        key=group_key(row);groups.setdefault(key,[]);cover_groups[key].append(row)
+        if not (row.get('scope') or {}).get('operation_name'):continue
+        key=group_key(row)
+        if key is None:continue
+        groups.setdefault(key,[]);cover_groups[key].append(row)
+    if not groups:return None
     text=lambda value:escape(str(value),quote=True)
     apps=sorted({key[0] for key in groups})
     body='<div class="scope-comparison"><div class="scope-filters"><label>应用 <select id="application-filter">'

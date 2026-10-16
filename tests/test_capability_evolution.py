@@ -35,6 +35,27 @@ def test_budget_is_persistent_at_most_once_and_failures_keep_reservation(tmp_pat
     assert not store.reserve('four',1,daily_tokens=1000,daily_calls=100)
 
 
+def test_explicit_unlimited_daily_research_keeps_request_and_identity_checks(tmp_path):
+    store=EvolutionStore(tmp_path/'state')
+    for i in range(20):assert store.reserve(str(i),100000,daily_tokens=None,daily_calls=None)
+    assert not store.reserve('0',1,daily_tokens=None,daily_calls=None)
+    assert not store.reserve('calls_only',1,daily_tokens=None,daily_calls=20)
+    assert not store.reserve('tokens_only',1,daily_tokens=2000000,daily_calls=None)
+    store.finish('0','budget_overrun',{})
+    assert not store.reserve('usage_anomaly',1,daily_tokens=None,daily_calls=None)
+    for invalid in (0,-1,True,'unlimited'):
+        with pytest.raises(ValueError):store.reserve('bad',1,daily_tokens=invalid,daily_calls=None)
+        with pytest.raises(ValueError):store.reserve('bad',1,daily_tokens=None,daily_calls=invalid)
+    with pytest.raises(ValueError):store.reserve('bad',0,daily_tokens=None,daily_calls=None)
+    config=initialize(tmp_path/'config.json');value=json.loads(config.read_text(encoding='utf8'))
+    value['llm'].update(daily_calls=None,daily_token_reservations=None)
+    config.write_text(json.dumps(value),encoding='utf8')
+    assert load(config)['llm']['daily_calls'] is None
+    value['llm']['max_request_reservation']=None
+    config.write_text(json.dumps(value),encoding='utf8')
+    with pytest.raises(ValueError):load(config)
+
+
 def change():
     return dict(source_ref=dict(repository='fixture',revision='a'*40,path='render.cpp',blob='b'*40),access_domain='public',delta='RS_TRACE_NAME("test")')
 
@@ -60,7 +81,7 @@ def test_model_proposal_is_untrusted_and_source_bound(tmp_path,monkeypatch):
             assert 'fixture-secret' not in request.full_url
             return Response()
     opener=Opener();monkeypatch.setattr('urllib.request.build_opener',lambda *args:opener)
-    settings=dict(enabled=True,endpoint='https://model.invalid/chat/completions',model='fixture')
+    settings=dict(enabled=True,endpoint='https://model.invalid/chat/completions',model='fixture',daily_calls=None,daily_token_reservations=None)
     assert research(store,value,settings)=='candidate'
     assert research(store,value,settings)=='recorded_candidate'
     assert opener.calls==1

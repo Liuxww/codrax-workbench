@@ -73,6 +73,8 @@ class ReportProjector <<service>> {
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
   +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
   +render(view): ArtifactRef
+  +bind native calculations to frozen input rows; restore order including failed rows
+  +Python envelope / audit graph only; no root, coverage or impact recomputation
 }
 class PreparedReportFrames <<resource>> {
   +source_identity: ArtifactGeneration?

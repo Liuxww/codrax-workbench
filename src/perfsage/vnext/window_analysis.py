@@ -1512,6 +1512,27 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
 def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_workers=2,
                     backend='numpy',config_path=None,frame_platform='all',analysis_config=None,
                     completed_batches=None,on_batch=None,cancelled=lambda:False,allow_partial=False,publication_guard=None,on_result=None):
+    """Compatibility entry delegates a complete window unit to C++."""
+    from contextlib import nullcontext
+    from .configuration import load_configuration
+    from .native_execution import run_rows
+    from perfsage.output_branding import report_path
+    if kind not in ('fence-gap','startup'):raise ValueError('kind must be fence-gap or startup')
+    if frame_platform not in ('all','aosp','harmony','guest'):
+        raise ValueError('frame_platform must be all, aosp, harmony or guest')
+    config=dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
+    config['frame_platform']=frame_platform
+    config['_scheduler_platform']=frame_platform
+    run_rows(input_rows,workspace,kind=kind,configuration=config,workers=trace_workers,
+        cancelled=cancelled,publication_guard=publication_guard or nullcontext,
+        completed_batches=completed_batches,on_batch=on_batch,on_result=on_result,
+        download_workers=download_workers,allow_partial=allow_partial)
+    return report_path(workspace)
+
+
+def _run_window_rows_oracle(input_rows, workspace, *, kind, download_workers=4,trace_workers=2,
+                    backend='numpy',config_path=None,frame_platform='all',analysis_config=None,
+                    completed_batches=None,on_batch=None,cancelled=lambda:False,allow_partial=False,publication_guard=None,on_result=None):
     """Structured windows delegate to the same facts, roots and report path."""
     from .window_inputs import validate_window_rows
     rows=validate_window_rows(input_rows)
@@ -1522,7 +1543,7 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
     if not 1 <= int(trace_workers) <= 64:
         raise ValueError('Trace workers must be between 1 and 64')
     if kind == 'startup':
-        from .startup_windows import run_startup_rows
+        from .startup_windows import _run_startup_rows_oracle as run_startup_rows
         startup_config=dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
         startup_config['frame_platform']=frame_platform
         return run_startup_rows(rows, workspace,

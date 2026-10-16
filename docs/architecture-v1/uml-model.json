@@ -250,7 +250,8 @@
         "engine-written receipt order -> immutable bounded index ref; per-unit source population checked across shards",
         "model_population headers independent of optional delegation: measured zero vs unmeasured vs legacy not_recorded",
         "population_ref immutable small projection: first publication verifies full receipt; later budget reads do not reopen it",
-        "candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending"
+        "candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending",
+        "coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]"
       ]
     },
     "BatchSourceLifecycle": {
@@ -344,9 +345,9 @@
         "probe(source): CapabilitySet",
         "parse(source, options): ParsedArtifactRef",
         "iter_fact_events(index): FactEventStream",
-          "file_io_events(index): official paths / descriptor history",
-          "native filemap ABI 1: selected SYS numeric facts -> private export table",
-          "filemap references: source byte offsets; half-open window query"
+        "file_io_events(index): official paths / descriptor history",
+        "native filemap ABI 1: selected SYS numeric facts -> private export table",
+        "filemap references: source byte offsets; half-open window query"
       ]
     },
     "NativeTraceAdapter": {
@@ -421,7 +422,10 @@
       "members": [
         "open(facts, context): SessionHandle",
         "analyze_batch(session, batch, cancel): ResultBatchRef",
-        "close(session): void"
+        "close(session): void",
+        "execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]",
+        "execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]",
+        "reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]"
       ]
     },
     "LocalKernelClient": {
@@ -429,7 +433,12 @@
       "members": [
         "open(facts, context): SessionHandle",
         "analyze_batch(session, batch, cancel): ResultBatchRef",
-        "close(session): void"
+        "close(session): void",
+        "execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]",
+        "execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]",
+        "reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]",
+        "ordered durable receipts; replay committed callback without recomputation",
+        "freeze explicit historical revisions once; resume uses the same snapshot"
       ]
     },
     "KernelSession": {
@@ -440,7 +449,10 @@
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
         "analyze_batch(batch, cancel): ResultBatch",
         "close(): void",
-        "resident_bytes(): uint64"
+        "resident_bytes(): uint64",
+        "execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]",
+        "execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]",
+        "reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]"
       ]
     },
     "FactIndex": {
@@ -463,6 +475,8 @@
         "register_async_observed(raw_prints, materialized_spans, retention): SourceHandle",
         "read_async_observations(result): ExactNamesSignedCookiesAndSourceRefs",
         "decode_lock_markers(names): OrderedLockFieldsAndUnverifiedReportedOwnerIds",
+        "register_lock_waits(markers, actor_lifetimes, states, wakes): SourceOwnedLockIndex",
+        "query_lock_waits(scope, excluded, limit): OwnerWakeCorroboratedWaitIntervals",
         "observed_threads(columns): ThreadObservationBatch",
         "capabilities(): CapabilitySet"
       ]
@@ -693,7 +707,9 @@
         "lookup_marker(marker, version, actor): CodeEvidenceRef",
         "retrieve(query, actor, code_version): KnowledgeBundleRef",
         "inventory_changed_blobs(repository, commit, access_domain): SourceInventory",
-        "freeze_research_packet(source_refs, limits): ResearchPacket"
+        "inventory_initial_lock_sources(pinned_components, explicit_paths): FullLineCoverageManifest",
+        "freeze_research_packet(source_refs, limits): ResearchPacket",
+        "select_frozen_capability(snapshot, source_digest, component_build): ApplicableCapabilityOrGap"
       ]
     },
     "CodeRepositoryPort": {
@@ -744,7 +760,20 @@
         "review_causal_requirements(candidate, sources, counterexamples): ReviewDecision",
         "access_domain: PublicOrInternal",
         "prepare_private_implementation(candidate, frozen_core, operator_checks): PrivateImplementationTask",
-        "check_private_implementation(task): OperatorCheckReport"
+        "research_initial_baseline(manifest, bounded_model): SourceVerifiedCandidateSet",
+        "discover_source_workspace(single_git_or_repo_root): FrozenComponentCommits",
+        "materialize_selected_source_blobs(frozen_commits, explicit_network_permission): SourceCacheReceipt",
+        "resume_whole_source_research(frozen_commits, coverage_ledger): VerifiedProposalAndAgentTasks",
+        "advance_after_complete_baseline(git_diff, deletions): IncrementalResearchGeneration",
+        "research_pinned_context(baseline, source_packet_refs, question): SourceVerifiedFollowup",
+        "record_external_agent_delivery(baseline, research_candidate, evaluated_native_package): BoundDeliveryReceipt",
+        "check_private_implementation(task): OperatorCheckReport",
+        "advance_public_package(source_candidate, existing_handler): ImmutableCapabilityPackage",
+        "evaluate_package(package, frozen_operator_checks): BoundEvaluationReceipt",
+        "record_external_quality(package, evaluation, reviewer, bound_report): HumanAttestedQualityReceipt",
+        "approve_package(package, evaluation, operator, channel): ApprovalRecord",
+        "activate_or_rollback(channel, expected_generation, approved_package): ChannelHead",
+        "freeze_runtime_view(channel, component_builds, source_builds): ImmutableSnapshotRef"
       ]
     },
     "AnalysisInvestigationIR": {
@@ -934,8 +963,10 @@
       "kind": "service",
       "members": [
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
-          "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
-        "render(view): ArtifactRef"
+        "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
+        "render(view): ArtifactRef",
+        "bind native calculations to frozen input rows; restore order including failed rows",
+        "Python envelope / audit graph only; no root, coverage or impact recomputation"
       ]
     },
     "PreparedReportFrames": {
@@ -1109,6 +1140,62 @@
         "sample(attempt, roots): last known bytes or unknown; nonblocking",
         "discard(attempt): release observation state",
         "close(): cancel queued observations; never block dispatcher"
+      ]
+    },
+    "EvidencePacket": {
+      "kind": "cpp",
+      "members": [
+        "assemble_selected_scope(source, window): compact columns",
+        "bind(existing_frame_kernel): native evidence inputs",
+        "project(native_verdicts): conclusion evidence; no further queries"
+      ]
+    },
+    "NativeFactStore": {
+      "kind": "cpp",
+      "members": [
+        "state_rows / function_rows / point_rows: borrowed const facts",
+        "event_decode_registry.h: shared payload whitelist; validated headers for unused events",
+        "decode_statistics: runtime-only; never persisted as fact or fabricated on recovery",
+        "metadata_family / point_families: read-only native views",
+        "save / load: generation 4 integrity; explicit legacy generation 2/3 read",
+        "source_clock_alignment: native filename / first event / explicit sync metadata",
+        "official export supplement: selected raw SYS metadata; no duplicate full scheduler/function store",
+        "filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets",
+        "per-family coverage; source-line / SQLite-row / SYS-byte-offset references stay distinct"
+      ]
+    },
+    "DependencySource": {
+      "kind": "cpp",
+      "members": [
+        "register(Store): immutable per-Trace state / wait / query indexes",
+        "analyze(request, budget, packet_builder): exact disjoint blocker scopes",
+        "borrowed source lifetime; no Python fact callbacks"
+      ]
+    },
+    "NativeUnitRequest": {
+      "kind": "value",
+      "members": [
+        "native-analysis-unit-request/1 [ABI 1; acceptance pending]",
+        "manifest / kind / rows / input_assets: frozen input descriptors",
+        "unit_identity / fingerprint / attempt / budget_receipt",
+        "analysis_unit_identity: stable computation owner across continuation checkpoints",
+        "parser limits: manifest.config.budgets max_events_per_trace / max_trace_bytes",
+        "observation identity: metric / source / location / exact interval / thread",
+        "no precomputed frames, roots or Trace event payload"
+      ]
+    },
+    "NativeUnitOutcome": {
+      "kind": "value",
+      "members": [
+        "native-analysis-unit-result/1 [ABI 1; acceptance pending]",
+        "analysis: complete computational conclusions and bounded evidence",
+        "frame_inventory.source_counts: deduplicated source contributions; conflicting counts rejected",
+        "selected_for_explanation: distinguish checks from new business conclusions",
+        "execution_status independent of mechanism / evidence status",
+        "model_population / candidate_facts: bounded native producer summaries",
+        "receipt / continuation: derived durable data; no native pointers",
+        "receipt lineage: original run / configuration / source / implementation",
+        "diagnostics: timing and quality; not causal proof"
       ]
     }
   },
@@ -1405,7 +1492,12 @@
         "OutputSizeSampler"
       ],
       "edges": [
-        ["ClusterMonitor", "TaskRepository", "dependency", "read-only node/grant projection"],
+        [
+          "ClusterMonitor",
+          "TaskRepository",
+          "dependency",
+          "read-only node/grant projection"
+        ],
         [
           "AnalysisWorkflow",
           "WorkPlanner",
@@ -1691,7 +1783,12 @@
         "AnalysisBatch",
         "ResultBatch",
         "CancellationView",
-        "SupplementaryDecision"
+        "SupplementaryDecision",
+        "EvidencePacket",
+        "NativeFactStore",
+        "DependencySource",
+        "NativeUnitRequest",
+        "NativeUnitOutcome"
       ],
       "edges": [
         [
@@ -1789,6 +1886,72 @@
           "SupplementaryDecision",
           "dependency",
           "numeric supplementary selection"
+        ],
+        [
+          "KernelSession",
+          "EvidencePacket",
+          "composition",
+          "selected-scope evidence; migration in progress"
+        ],
+        [
+          "EvidencePacket",
+          "RuleEngine",
+          "dependency",
+          "reuse native decisions"
+        ],
+        [
+          "KernelSession",
+          "NativeFactStore",
+          "composition",
+          "one immutable source generation"
+        ],
+        [
+          "EvidencePacket",
+          "NativeFactStore",
+          "dependency",
+          "borrow const facts; no Python projection"
+        ],
+        [
+          "KernelSession",
+          "DependencySource",
+          "composition",
+          "one registration per source generation"
+        ],
+        [
+          "DependencySource",
+          "NativeFactStore",
+          "dependency",
+          "borrow immutable facts"
+        ],
+        [
+          "DependencySource",
+          "EvidencePacket",
+          "dependency",
+          "bounded native blocker packet builder"
+        ],
+        [
+          "LocalKernelClient",
+          "NativeUnitRequest",
+          "dependency",
+          "freeze descriptors; one native unit call"
+        ],
+        [
+          "KernelSession",
+          "NativeUnitRequest",
+          "dependency",
+          "consume frozen input; no Python analysis callbacks"
+        ],
+        [
+          "KernelSession",
+          "NativeUnitOutcome",
+          "dependency",
+          "complete decisions and derived receipt; design"
+        ],
+        [
+          "NativeUnitOutcome",
+          "ResultBatch",
+          "composition",
+          "preserve existing measurements and decision semantics"
         ]
       ]
     },
@@ -1907,10 +2070,30 @@
         "PrivateImplementationTask"
       ],
       "edges": [
-        ["EvolutionWorkflow", "PrivateImplementationTask", "dependency", "isolated agent handoff"],
-        ["EvolutionWorkflow", "AnalysisExtensionManifest", "dependency", "approved artifact target"],
-        ["ExtensionHostPort", "AnalysisExtensionManifest", "dependency", "approved registration target"],
-        ["ExtensionHostPort", "AnalysisInvestigationIR", "dependency", "batch request and deltas target"],
+        [
+          "EvolutionWorkflow",
+          "PrivateImplementationTask",
+          "dependency",
+          "isolated agent handoff"
+        ],
+        [
+          "EvolutionWorkflow",
+          "AnalysisExtensionManifest",
+          "dependency",
+          "approved artifact target"
+        ],
+        [
+          "ExtensionHostPort",
+          "AnalysisExtensionManifest",
+          "dependency",
+          "approved registration target"
+        ],
+        [
+          "ExtensionHostPort",
+          "AnalysisInvestigationIR",
+          "dependency",
+          "batch request and deltas target"
+        ],
         [
           "CodeKnowledgeService",
           "KnowledgeReadPort",

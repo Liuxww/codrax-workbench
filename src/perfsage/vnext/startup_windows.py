@@ -209,6 +209,21 @@ def _locate_window(item, path, facts, launches, guests, parse_error, association
 
 def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=2,config_path=None,analysis_config=None,
                      completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
+    """Compatibility entry: input rows to one native unit, no Python discovery."""
+    from contextlib import nullcontext
+    from .configuration import load_configuration
+    from .native_execution import run_rows
+    from perfsage.output_branding import report_path
+    config=dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
+    run_rows(input_rows,workspace,kind='startup',configuration=config,workers=trace_workers,
+        cancelled=cancelled,publication_guard=publication_guard or nullcontext,
+        completed_records=completed_records,on_record=on_record,on_progress=on_progress,
+        download_workers=download_workers)
+    return report_path(workspace)
+
+
+def _run_startup_rows_oracle(input_rows, workspace, *, download_workers=4,trace_workers=2,config_path=None,analysis_config=None,
+                     completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
     from .window_inputs import validate_window_rows
     from ..trace_validity import InvalidTraceError
     workspace = Path(workspace).resolve()

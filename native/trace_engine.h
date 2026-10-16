@@ -91,6 +91,25 @@ struct PerfsageSleepExecution {
 };
 PERFSAGE_KERNEL int perfsage_sleep_execution_abi();
 PERFSAGE_KERNEL int perfsage_sleep_source_execute(const PerfsageSleepExecution*,void**);
+// Continuation ABI 1. A graph state is a compact snapshot of one exact
+// (tid,start,end) wait-graph query. Node, edge and frontier rows use the same
+// widths as perfsage_wait_graph_query. The source snapshot is bound by the
+// caller's query identity; no Trace or process pointer is persisted here.
+struct PerfsageWaitGraphState {
+    int64_t tid,start,end;
+    const int64_t* nodes;size_t node_count;       // width 9
+    const int64_t* edges;size_t edge_count;       // width 6; source index included
+    const int64_t* frontier;size_t frontier_count;// width 4
+    const int64_t* ranking;size_t ranking_count;  // width 8
+    const int64_t* contribution_spans;size_t contribution_span_count; // width 3
+    int64_t truncated;
+};
+PERFSAGE_KERNEL int perfsage_sleep_continuation_abi();
+// Preserves SleepExecution ABI 2 and resumes only saved graph frontiers. The
+// additional graph-node allowance is shared by all resumed/new graph segments
+// in this execution; already visited nodes are never charged again.
+PERFSAGE_KERNEL int perfsage_sleep_source_continue(const PerfsageSleepExecution*,
+    const PerfsageWaitGraphState*,size_t,int64_t,void**);
 // Plan metadata columns 4: tid,session position. Column 5: fact group,local
 // position, in original request order. take_fact transfers one owned result;
 // unclaimed results are reclaimed by the existing plan_free.

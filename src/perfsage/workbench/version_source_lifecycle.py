@@ -10,7 +10,7 @@ from .version_provider import create_provider
 from .version_units import execution_identity,capture_name
 from .input_inventory import input_kind
 from .prepared_metadata import contexts,attach_prepared_map
-from .version_transfer import acquire_item
+from .version_transfer import acquire_item,source_failure
 from ..vnext.contracts import stable_id
 from ..vnext.importer import scan
 
@@ -150,7 +150,21 @@ class VersionSourceLifecycle:
 
     def acquire(self,sources,check):
         provider=self.validate(sources)
-        futures=[self.pool.submit(self._acquire,row,provider,check) if row.get('acquisition_ref') else None for row in sources]
+        def acquire_source(row):
+            try:return self._acquire(row,provider,check)
+            except WorkbenchError as error:
+                check()
+                if self._cancelled():raise WorkbenchError('cancelled',409) from None
+                if not source_failure(error):raise
+                failed=dict(row,status='failed',error=error.code,error_code=error.code,
+                    retryable=error.retryable,acquisition_status='failed',
+                    acquisition_attempts=getattr(error,'acquisition_attempts',1))
+                with self.lock:
+                    self.done+=1
+                    self.progress('download',downloaded_files=self.done,total_files=len(self.objects),
+                        source_id=row['source_id'],error_code=error.code)
+                return failed
+        futures=[self.pool.submit(acquire_source,row) if row.get('acquisition_ref') else None for row in sources]
         # Completion order never changes input order or the case budget ledger.
         return [future.result() if future else row for row,future in zip(sources,futures)]
 

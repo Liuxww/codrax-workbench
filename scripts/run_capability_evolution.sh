@@ -8,11 +8,13 @@ if [[ -z "${PERFSAGE_PYTHON:-}" && -x "$PROJECT/.venv/bin/python" ]]; then PYTHO
 export PYTHONPATH="$PROJECT/src${PYTHONPATH:+:$PYTHONPATH}"
 case "$ACTION" in
   start|stop|status) ACTION="service-$ACTION" ;;
-  init|sync-public|once|watch|export-research|import-proposals|review-candidates|foundation-status|validate-ir|validate-manifest|prepare-implementation|verify-implementation) ;;
+  init|sync-public|once|watch|export-research|import-proposals|review-candidates|foundation-status|validate-ir|validate-manifest|prepare-implementation|verify-implementation|pipeline-*|package-*|baseline-*) ;;
   *) echo 'Usage: run_capability_evolution.sh COMMAND [config] [env-file, proposal-json, IR-json, candidate-id or task-id] [host-request-json]' >&2; exit 2 ;;
 esac
 ARGS=("$ACTION" --config "$CONFIG")
-if [[ "$ACTION" == import-proposals ]]; then
+if [[ "$ACTION" == pipeline-* || "$ACTION" == package-* || "$ACTION" == baseline-* ]]; then
+  if [[ $# -ge 2 ]]; then ARGS+=("${@:3}"); else ARGS+=("${@:2}"); fi
+elif [[ "$ACTION" == import-proposals ]]; then
   if [[ -z "${3:-}" ]]; then echo 'import-proposals requires a proposal JSON as argument 3' >&2; exit 2; fi
   ARGS+=(--proposal "$3")
 elif [[ "$ACTION" == validate-ir || "$ACTION" == validate-manifest ]]; then

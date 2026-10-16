@@ -1,7 +1,7 @@
 """Configured URL/path acquisition; database tools do not download these bytes."""
 import time
 import socket
-from http.client import HTTPConnection,HTTPSConnection
+from http.client import HTTPConnection,HTTPSConnection,IncompleteRead
 from urllib.parse import urlsplit,quote,unquote
 from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler,HTTPHandler,HTTPSHandler
 from urllib.error import HTTPError,URLError
@@ -123,10 +123,14 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
                 if expected_size and sink.size+len(block)>expected_size:raise WorkbenchError('version_content_changed',409)
                 sink.write(block)
                 if progress:progress(sink.size)
-        if declared is not None and sink.size!=declared:raise WorkbenchError('version_content_changed',409)
-        if expected_size and sink.size!=expected_size:raise WorkbenchError('version_content_changed',409)
+        if declared is not None and sink.size!=declared:
+            raise WorkbenchError('version_content_changed',409,retryable=sink.size<declared)
+        if expected_size and sink.size!=expected_size:
+            raise WorkbenchError('version_content_changed',409,retryable=sink.size<expected_size)
         if expected_sha256 and sink.digest.hexdigest()!=expected_sha256:raise WorkbenchError('version_content_changed',409)
     except WorkbenchError:raise
+    except IncompleteRead:
+        raise WorkbenchError('version_content_changed',409,retryable=True) from None
     except HTTPError as exc:
         code={401:'authentication_failed',403:'authentication_failed',404:'object_unavailable'}.get(exc.code,'provider_unavailable')
         raise WorkbenchError(code,503,retryable=exc.code in (429,500,502,503,504)) from None

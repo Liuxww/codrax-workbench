@@ -1,0 +1,447 @@
+"""Task 1 acceptance tests through the complete native analysis-unit boundary.
+
+The fixtures are synthetic and intentionally exercise facts/identities rather
+than importing private customer traces.  They call the production native ABI;
+there is no Python fact-parser fallback in this test.
+"""
+from pathlib import Path
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from perfsage import native_unit
+from perfsage.vnext.contracts import stable_id
+from perfsage.vnext.configuration import load_configuration
+from perfsage.vnext.native_execution import _request
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "native_parallel" / "1"
+FACT_TRACE = FIXTURES / "fact-scope-complete.ftrace"
+STARTUP_TRACE = FIXTURES / "startup-aosp.ftrace"
+HARMONY_STARTUP_TRACE = FIXTURES / "startup-harmony.ftrace"
+
+
+def _config(mode="frame_duration", *, startup=None, present_adapter=None):
+    config = load_configuration()
+    config["jank_detection"]["mode"] = mode
+    config["trace_streamer"] = {"enabled": False}
+    config["llm"] = {"enabled": False}
+    config["codrax"] = {"enabled": False}
+    if startup is not None:
+        config["_native_startup_execution"] = startup
+    if present_adapter is not None:
+        config["present_fence_adapter"] = present_adapter
+    return config
+
+
+def _source(source_id, path, *, side="target", format="text_ftrace", platform="aosp",
+            execution_id=None, status="observed", clock_alignment=None, **extra):
+    row = dict(source_id=source_id, path=str(path), format=format,
+               sha256=f"sha256-{source_id}", side=side, status=status,
+               platform=platform)
+    if execution_id is not None:
+        row["test_case_name"] = "QQ 启动"
+        row["test_case_execution_id"] = execution_id
+    if clock_alignment is not None:
+        row["clock_alignment"] = clock_alignment
+    row.update(extra)
+    return row
+
+
+def _execute(tmp_path, sources, *, mode="frame_duration", kind="trace", rows=(),
+             startup=None, present_adapter=None, input_assets=None):
+    config = _config(mode, startup=startup, present_adapter=present_adapter)
+    manifest = dict(run_id="native-parallel-1", config=config, sources=sources,
+                    metrics=[], local_scopes=[], comparison_context={})
+    request = _request(manifest, "native-parallel-1", "frozen-test-fingerprint",
+                       native_unit.implementation_identity(), kind=kind, rows=rows)
+    request["input_assets"] = input_assets if input_assets is not None else [
+        dict(source, cache_directory=str(tmp_path / "facts" / source["source_id"]))
+        for source in sources
+        if source.get("status") in ("observed", "discovered")
+    ]
+    return native_unit.execute(request)
+
+
+def _family(source_row, family):
+    return source_row["fact_family_coverage"]["families"][family]
+
+
+def _make_official_export(path):
+    """Create a minimal supported Trace Streamer export with X and unknown rows."""
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE thread(itid,tid,name,ipid);
+            CREATE TABLE process(ipid,pid,name);
+            CREATE TABLE trace_range(start_ts,end_ts);
+            CREATE TABLE stat(stat_type,count);
+            CREATE TABLE callstack(id,parent_id,name,ts,dur,callid,cookie,cat,argsetid);
+            CREATE TABLE thread_state(id,ts,dur,tid,cpu,state,arg_setid);
+            CREATE TABLE instant(ts,name,ref,wakeup_from,ref_type);
+            INSERT INTO process VALUES(1,1000,'com.example.app');
+            INSERT INTO thread VALUES(1,1000,'com.example.app',1);
+            INSERT INTO trace_range VALUES(1000000000,1100000000);
+            INSERT INTO stat VALUES('received',3),('data_lost',0);
+            INSERT INTO callstack VALUES
+                (11,4294967295,'Choreographer#doFrame 42',1000000000,100000000,1,NULL,NULL,NULL),
+                (12,11,'measure',1010000000,1000000,1,NULL,NULL,NULL);
+            INSERT INTO thread_state VALUES
+                (1,1000000000,50000000,1000,0,'Running',NULL),
+                (2,1050000000,10000000,1000,NULL,'X',NULL),
+                (3,1060000000,10000000,1000,NULL,'UnmappedState',NULL);
+        """)
+
+
+def _make_binary_sys(path):
+    """Create a tiny HiTrace binary page including a malformed known event."""
+    def segment(kind, content):
+        return kind.to_bytes(4, "little") + len(content).to_bytes(4, "little") + content
+
+    header = bytearray(12)
+    header[0:2] = b"\x34\x12"
+    header[2] = 1
+    header[4] = 1
+    header[8] = 2  # one CPU in the HiTrace header encoding
+    formats = b"""name: print
+ID: 1
+format:
+ field:unsigned short common_type; offset:0; size:2; signed:0;
+ field:int common_pid; offset:4; size:4; signed:1;
+ field:char buf[128]; offset:8; size:128; signed:1;
+print fmt: ignored
+"""
+    page = bytearray(4096)
+    page[0:8] = (1_000_000_000).to_bytes(8, "little")
+    page[16] = 0
+    cursor = 17
+
+    def add_event(delta, payload):
+        nonlocal cursor
+        page[cursor:cursor + 4] = delta.to_bytes(4, "little")
+        page[cursor + 4:cursor + 6] = len(payload).to_bytes(2, "little")
+        page[cursor + 6:cursor + 6 + len(payload)] = payload
+        cursor += 6 + ((len(payload) + 3) & ~3)
+
+    def print_payload(text):
+        payload = bytearray(136)
+        payload[0:2] = (1).to_bytes(2, "little")
+        payload[4:8] = (100).to_bytes(4, "little", signed=True)
+        encoded = text.encode("utf-8")
+        payload[8:8 + len(encoded)] = encoded
+        return payload
+
+    add_event(100, print_payload("B|100|Choreographer#doFrame 42"))
+    add_event(50_000_100, print_payload("E"))
+    malformed = bytearray(20)
+    malformed[0:2] = (1).to_bytes(2, "little")
+    malformed[4:8] = (100).to_bytes(4, "little", signed=True)
+    add_event(60_000_100, malformed)  # recognized `print`, but `buf[128]` is truncated
+
+    content = bytes(header)
+    content += segment(1, formats)
+    content += segment(2, b"100 com.example.app\n")
+    content += segment(3, b"100 100\n")
+    content += segment(4, bytes(page))
+    path.write_bytes(content)
+    return path
+
+
+def test_direct_source_fact_families_marker_identity_and_x_are_preserved(tmp_path):
+    adapter = dict(event_names=["fence_signal"], display_field="display_id",
+                   layer_field="layer_id", sequence_field="active_sequence",
+                   slot_field="slot_index", refresh_hz_field="refresh_hz",
+                   virtual_field="virtual_display", assume_continuous=False)
+    source = _source("direct", FACT_TRACE, platform="all", execution_id="exec-001",
+                     present_fence_adapter=adapter)
+    result = _execute(tmp_path, [source], mode="jank_event_sync",
+                      present_adapter=adapter)
+    analysis = result["analysis"]
+    inventory = analysis["fragment_inventory"]["sources"][0]
+    assert inventory["identity"]["test_case_name"] == "QQ 启动"
+    assert inventory["identity"]["test_case_execution_id"] == "exec-001"
+
+    coverage = inventory["fact_family_coverage"]["families"]
+    for family in ("scheduler", "functions", "async_markers", "thread_lifecycle",
+                   "clock_sync", "priorities", "cpu_frequency", "cpu_frequency_limits",
+                   "wakeup", "blocked_reasons", "binder", "io_intervals", "filemap",
+                   "interrupts", "cpu_idle", "present_signals", "nonquantitative_states"):
+        assert coverage[family]["status"] in ("available", "available_empty", "partial")
+    assert coverage["file_io"]["status"] == "unavailable"
+    assert coverage["bio_latency"]["status"] == "unavailable"
+    assert coverage["present_signals"]["status"] == "available"
+    assert coverage["nonquantitative_states"]["row_count"] == 1
+    assert coverage["nonquantitative_states"]["complete"] is True
+    for family in ("async_markers", "thread_lifecycle", "clock_sync", "priorities",
+                   "cpu_frequency", "cpu_frequency_limits", "wakeup", "blocked_reasons",
+                   "binder", "io_intervals", "filemap", "interrupts", "cpu_idle",
+                   "present_signals"):
+        assert coverage[family]["row_count"] > 0
+
+    aosp = next(metric for metric in analysis["metrics"]
+                if metric["scope"].get("platform") == "aosp")
+    assert aosp["scope"]["declared_jank_frames"] == 8  # last duplicate field wins
+    assert aosp["record_id"] and aosp["metric_id"] and aosp["definition_revision"]
+    harmony = next(metric for metric in analysis["metrics"]
+                   if metric["scope"].get("platform") == "openharmony")
+    assert harmony["scope"]["page_name"] == "Photos Home Page"
+    assert len(harmony["scope"]["radar_events"]) == 2
+    assert harmony["scope"]["vsync_id"] == 3762
+    assert harmony["record_id"] and harmony["metric_id"] and harmony["definition_revision"]
+
+
+def test_detector_threshold_duplicate_and_excluded_thread_semantics_are_stable(tmp_path):
+    source = _source("detector", FACT_TRACE, platform="all")
+    result = _execute(tmp_path, [source], mode="jank_event_sync")
+    metrics = result["analysis"]["metrics"]
+    aosp = [row for row in metrics
+            if row["scope"].get("platform") == "aosp" and
+            row["scope"].get("detector") == "jank_event_sync"]
+    harmony = [row for row in metrics
+               if row["scope"].get("platform") == "openharmony" and
+               row["scope"].get("detector") == "jank_event_sync"]
+    # Duplicate jank_frames fields retain the legacy last-value-wins rule;
+    # the separate value equal to the threshold and android.anim are excluded.
+    assert len(aosp) == 1
+    assert aosp[0]["scope"]["declared_jank_frames"] == 8
+    assert len(harmony) == 1
+    assert [row["skipped_frame_time_ms"] for row in
+            harmony[0]["scope"]["radar_events"]] == [150.0, 125.0]
+    assert aosp[0]["record_id"] != harmony[0]["record_id"]
+    assert aosp[0]["definition_revision"] != "1"
+    assert harmony[0]["definition_revision"] == \
+        "harmony-radar/filter-zero-skipped-gt100/1"
+    expected_revision = stable_id("event-sync-rule", dict(
+        jank_frames_gt=6, jank_frame_period_ms=16,
+        detector_version="jank-detection/11-radar-event-authority"))
+    expected_event = stable_id("jank-event-sync", ["detector",
+        [100, 0, 1_000_000_000, 1_100_000_000, 42], 8, expected_revision])
+    expected_radar = stable_id("harmony-radar", ["detector",
+        [200, 0, 1_400_000_000, 1_430_000_000]])
+    assert aosp[0]["record_id"] == expected_event
+    assert harmony[0]["record_id"] == expected_radar
+
+
+def test_frame_duration_record_identity_keeps_legacy_threshold_inputs(tmp_path):
+    source = _source("duration-identity", FACT_TRACE, platform="all")
+    result = _execute(tmp_path, [source], mode="frame_duration")
+    records = [row for row in result["analysis"]["metrics"]
+               if row["scope"].get("detector") == "frame_duration" and
+               row["scope"].get("platform") == "aosp"]
+    assert records
+    row = records[0]
+    location = row["locations"][0]
+    scope = row["scope"]
+    # The frozen Python detector iterates raw.functions' string TID keys.
+    expected = stable_id("frame-duration", ["duration-identity", str(location["thread_id"]),
+        location["start"], location["end"], scope["do_frame_vsync_id"],
+        scope["threshold_ms"], scope["refresh_hz"]])
+    assert row["record_id"] == expected
+    assert row["definition_revision"] == "1"
+    assert row["metric_id"] == stable_id("metric", ["duration-identity",
+        "trace-derived", expected, None])
+
+
+def test_frame_directory_retains_normal_anomalous_and_unmeasured_rows(tmp_path):
+    source = _source("directory", FACT_TRACE, platform="all", execution_id="exec-directory")
+    unmeasured = _execute(tmp_path, [source], mode="external")["analysis"]
+    inventory = unmeasured["frame_inventory"]
+    assert inventory["frame_count"] > 0
+    assert inventory["unmeasured_frame_count"] == inventory["frame_count"]
+
+    measured = _execute(tmp_path, [source], mode="frame_duration")["analysis"]
+    inventory = measured["frame_inventory"]
+    assert inventory["frame_count"] > 0
+    assert inventory["observed_anomaly_frame_count"] > 0
+    assert inventory["measured_normal_frame_count"] > 0
+    assert inventory["unmeasured_frame_count"] == 0
+    assert (inventory["observed_anomaly_frame_count"] +
+            inventory["measured_normal_frame_count"] == inventory["frame_count"])
+
+
+def test_official_export_reports_missing_families_and_unquantified_states(tmp_path):
+    database = tmp_path / "official-export.db"
+    _make_official_export(database)
+    source = _source("official", database, format="openharmony_sys_export",
+                     platform="aosp", execution_id="exec-002")
+    result = _execute(tmp_path, [source])
+    inventory = result["analysis"]["fragment_inventory"]["sources"][0]
+    coverage = inventory["fact_family_coverage"]["families"]
+    assert inventory["identity"]["test_case_execution_id"] == "exec-002"
+    assert coverage["scheduler"]["status"] == "partial"
+    assert coverage["scheduler"]["reason"] == "unknown_scheduler_state_rows_retained_without_durations"
+    assert coverage["nonquantitative_states"]["status"] == "available"
+    assert coverage["nonquantitative_states"]["row_count"] == 2
+    assert coverage["thread_lifecycle"]["status"] == "unavailable"
+    assert coverage["io_intervals"]["status"] == "unavailable"
+    assert coverage["present_signals"]["status"] == "unavailable"
+    assert coverage["cpu_idle"]["status"] == "unavailable"
+    assert coverage["file_io"]["status"] == "unavailable"
+    assert coverage["bio_latency"]["status"] == "unavailable"
+
+
+def test_x_state_is_counted_but_never_added_to_quantified_scheduler_time(tmp_path):
+    database = tmp_path / "state-boundary.db"
+    _make_official_export(database)
+    source = _source("state", database, format="openharmony_sys_export", platform="aosp")
+    result = _execute(tmp_path, [source], mode="frame_duration")
+    finding = next(item for item in result["analysis"]["findings"]
+                   if item["thread_id"] == 1000)
+    assert finding["states_ns"]["running"] == 50_000_000
+    assert sum(finding["states_ns"].values()) == 50_000_000
+    counts = result["analysis"]["fragment_inventory"]["sources"][0][
+        "fact_family_coverage"]["families"]["nonquantitative_states"]
+    assert counts["row_count"] == 2
+
+
+def test_malformed_binary_sys_payload_is_skipped_and_marks_coverage_partial(tmp_path):
+    trace = _make_binary_sys(tmp_path / "malformed.sys")
+    source = _source("sys", trace, format="openharmony_sys", platform="aosp")
+    result = _execute(tmp_path, [source])
+    descriptor = result["analysis"]["sources"][0]
+    assert descriptor["status"] == "observed"
+    assert result["diagnostics"]["source_diagnostics"][0]["diagnostics"]["quality_count"] >= 1
+    coverage = result["analysis"]["fragment_inventory"]["sources"][0][
+        "fact_family_coverage"]["families"]
+    assert coverage["functions"]["status"] == "partial"
+    assert "quality" in coverage["functions"]["reason"]
+
+
+def test_recovery_asset_generation_and_source_identity_are_enforced(tmp_path):
+    source = _source("recoverable", FACT_TRACE, execution_id="exec-original")
+    first = _execute(tmp_path, [source])
+    asset = first["continuation"]["assets"][0]
+    assert asset["schema"] == "native-fact-asset/1"
+    assert asset["fact_generation"] == 4
+
+    reused = _execute(tmp_path, [source], input_assets=[asset])
+    reused_status = reused["diagnostics"]["source_diagnostics"][0]["diagnostics"]
+    assert reused_status["recovery_status"] == "reused"
+    assert reused_status["fact_family_coverage"] == \
+        first["diagnostics"]["source_diagnostics"][0]["diagnostics"]["fact_family_coverage"]
+
+    changed_identity = _source("recoverable", FACT_TRACE, execution_id="exec-changed")
+    rejected = _execute(tmp_path, [changed_identity], input_assets=[asset])
+    rejected_source = rejected["analysis"]["sources"][0]
+    assert rejected_source["status"] == "failed"
+    assert "identity does not match" in rejected_source["error"]
+
+
+def test_all_execution_ids_and_partial_source_failure_remain_in_order(tmp_path):
+    unsupported_path = tmp_path / "unsupported.bin"
+    unsupported_path.write_bytes(b"synthetic unsupported input")
+    sources = [
+        _source("target-a", FACT_TRACE, execution_id="exec-A"),
+        _source("target-b", FACT_TRACE, side="baseline", execution_id="exec-B"),
+        _source("unsupported", unsupported_path, side="baseline", format="opaque",
+                execution_id="exec-C"),
+        _source("filtered", unsupported_path, side="baseline", format="opaque",
+                execution_id="exec-D", status="filtered"),
+    ]
+    result = _execute(tmp_path, sources)
+    analysis = result["analysis"]
+    assert [row["source_id"] for row in analysis["sources"]] == [
+        "target-a", "target-b", "unsupported", "filtered"]
+    assert [row["status"] for row in analysis["sources"]] == [
+        "observed", "observed", "unsupported", "filtered"]
+    inventory = analysis["fragment_inventory"]["sources"]
+    assert [row["identity"].get("test_case_execution_id") for row in inventory] == [
+        "exec-A", "exec-B", "exec-C", "exec-D"]
+    assert inventory[2]["fact_family_coverage"]["families"]["scheduler"]["status"] == "unavailable"
+    assert inventory[3]["fact_family_coverage"]["families"]["scheduler"]["status"] == "not_attempted"
+
+
+def test_source_clock_alignment_uses_capture_name_before_at_suffix(tmp_path):
+    capture = datetime(2026, 10, 16, 9, 30, tzinfo=timezone(timedelta(hours=8)))
+    expected_unix_us = int(capture.timestamp()) * 1_000_000
+    trace = tmp_path / "record_trace_20261016093000@141-174197374.ftrace"
+    trace.write_bytes(b''.join(line for line in FACT_TRACE.read_bytes().splitlines(True)
+                              if b'trace_event_clock_sync:' not in line))
+    source = _source("clock", trace, execution_id="exec-clock")
+    result = _execute(tmp_path, [source])
+    identity = result["analysis"]["fragment_inventory"]["sources"][0]["identity"]
+    alignment = identity["clock_alignment"]
+    assert alignment["status"] == "aligned"
+    assert alignment["origin"] == "filename_and_first_observed_event"
+    assert alignment["capture"]["capture_start_unix_us"] == expected_unix_us
+    assert alignment["first_observed_ns"] == 800_000_000
+    assert alignment["offset_ns"] == expected_unix_us * 1000 - 800_000_000
+    assert alignment["capture"]["precision_us"] == 1_000_000
+    assert identity["test_case_execution_id"] == "exec-clock"
+    assert identity["source_id"] == "clock"
+
+
+def test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof(tmp_path):
+    source = _source("fence", FACT_TRACE, execution_id="exec-fence")
+    row = dict(source_id="fence", kind="fence-gap", start_ns=1_040_000_000,
+               end_ns=1_050_000_000, platform="aosp", threshold_ms=33.3)
+    result = _execute(tmp_path, [source], kind="fence-gap", rows=[row])
+    analysis = result["analysis"]
+    quality = analysis["present_fence_quality"][0]
+    assert quality["application_match_proof"]["status"] == "association_unresolved"
+    assert quality["application_match_proof"]["method"] == "fixed_lookback_fallback"
+    assert quality["application_match_proof"]["half_open_window"]["start_ns"] == row["start_ns"]
+    assert quality["application_match_proof"]["half_open_window"]["end_ns"] == row["end_ns"]
+    assert any(item["status"] == "fence_fixed_lookback_fallback"
+               for item in analysis["external_frame_resolution"])
+
+
+def test_aosp_startup_emits_ordered_milestones_and_honest_first_frame_endpoint(tmp_path):
+    source = _source("startup", STARTUP_TRACE, execution_id="exec-startup")
+    result = _execute(tmp_path, [source], kind="startup",
+                      startup=dict(application="com.example.app", synthetic=False,
+                                   stop_at_first_frame=True))
+    calculation = result["analysis"]["startup_calculations"]
+    assert len(calculation["startups"]) == 1
+    startup = calculation["startups"][0]
+    assert startup["application_name"] == "com.example.app"
+    assert startup["first_frame_endpoint"]["status"] == "observed"
+    assert startup["first_frame_endpoint"]["draw"]["frame_identity"] == 91
+    names = [row["name"] for row in startup["milestones"]]
+    assert "startActivityInner" in names
+    assert "process_start" in names
+    assert "QueuedBuffer" in names
+    assert names.index("launcher_UP") < names.index("bindApplication")
+    assert startup["observation"]["stop_at_first_frame_requested"] is True
+    assert startup["observation"]["presentation_endpoint_status"] == \
+        "requires_correlated_presentation_evidence"
+
+
+def test_harmony_startup_uses_native_lifecycle_and_desktop_input_evidence(tmp_path):
+    source = _source("harmony-startup", HARMONY_STARTUP_TRACE,
+                     platform="openharmony", execution_id="exec-harmony-startup")
+    result = _execute(tmp_path, [source], kind="startup",
+                      startup=dict(application="com.example.harmony", synthetic=False,
+                                   stop_at_first_frame=True))
+    starts = result["analysis"]["startup_calculations"]["startups"]
+    assert len(starts) == 1
+    startup = starts[0]
+    assert startup["application_name"] == "com.example.harmony"
+    assert startup["desktop_association"]["status"] == "matched"
+    assert startup["start_evidence"] == "launcher_DispatchTouchEvent_UP_bundle_link"
+    assert startup["first_frame_endpoint"]["kind"] == \
+        "application_RS_transaction_not_present_fence"
+    assert startup["stop_at_first_frame_requested"] is True
+    assert startup["presentation_endpoint_status"] == \
+        "requires_correlated_presentation_evidence"
+
+
+def test_explicit_sync_keeps_legacy_priority_over_filename_anchor(tmp_path):
+    source = _source('explicit-sync', FACT_TRACE,
+                     capture_name='record_trace_20261016093000@99999999999999.ftrace')
+    result = _execute(tmp_path, [source])
+    alignment = result['analysis']['sources'][0]['clock_alignment']
+    assert alignment['origin'] == 'trace_event_clock_sync'
+    assert alignment['offset_ns'] == 1791596975000 * 1000000 - 897000000
+    assert alignment['uncertainty_ns'] == 999999
+
+
+def test_partial_scheduler_keeps_positive_root_and_separates_normal_controls(tmp_path):
+    result = _execute(tmp_path, [_source('partial-positive', FACT_TRACE)])['analysis']
+    assert len(result['findings']) == 1
+    finding = result['findings'][0]
+    assert finding['states_ns']['running'] == 50000000
+    assert finding['unknown_ns'] == 50000000
+    assert finding['hypotheses'][0]['mechanism'] == 'function_load'
+    assert finding['hypotheses'][0]['status'] == 'supported'
+    assert result['validation_findings']
+    assert all(row['observation_id'] != finding['observation_id'] for row in result['validation_findings'])
+    assert all('action' in row and 'outcome' in row for row in result['decisions'])

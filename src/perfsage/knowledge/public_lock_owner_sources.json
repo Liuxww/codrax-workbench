@@ -13,6 +13,16 @@
   "verified_interpretation":"AOSP 16 monitor trace producer supplies GetTid(), not ART GetThreadId(). Explicit ART runtime lock owner tid is the sampled mutex owner. Neither marker proves one owner holds the lock for the entire wait, nor identifies the lock object.",
   "runtime_boundary":"Monitor numeric identity is projected as reported text with producer_version_unverified unless device component mapping is separately established; no name-based owner edge, wait duration or reuse inference is added.",
   "native_path":"perfsage_lock_markers -> analysis.lock_owners java_lock_events/java_lock_owners -> common supplementary explanations and report projection",
+  "wait_chain_delivery":{
+    "date":"2026-10-16",
+    "native_abi":"public lifecycle locks ABI 1, additive registration and bounded eight-column query",
+    "path":"native owner/lifetime/wait/wake admission -> common scenario family 2 -> existing fact callback -> C++ investigation tree -> supplementary projection",
+    "proof_boundary":"Sampled explicit owner plus matching observed wake and continuous wait, not interval-long ownership or lock-object proof; no guest/host TID guessing",
+    "verification":"288 passed; outputs/lock-chain-release.xml; build/perfsage-lock-wait-chain-20261016.dll",
+    "real_trace":"14 sampled frame primaries equal; no qualified positive owner chain in two current ftrace samples; outputs/lock-chain-real-release-comparison.json",
+    "real_scope_seconds":{"reference":[0.7302991,0.1292129],"candidate":[0.8489182,0.1733982]},
+    "scope":"Not whole-report equivalence or throughput speedup; positive chains are synthetic native-path tests. No deployment or service restart."
+  },
   "verification":{
     "source_gate":"3 exact excerpts verified by evolution.SourceVerifier against local pinned Git, no lazy fetch",
     "native_library":"build/perfsage-public-lock-markers-20261015.dll",

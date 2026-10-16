@@ -337,8 +337,9 @@ def verify(workspace="outputs/vnext-verification", workers=2):
         {"exclude_mechanisms": ["function_load"]}
         and revision_result['status']=='succeeded'
         and len(revision_result['sources'])==len(result['sources'])
-        and any(not row.get("cache_hit") for row in stage_rows
-                if row.get("stage") == "investigate")
+        and any(row.get("cache_hit") is False and row.get('cache_reason') in (
+                    'computed_after_missing_checkpoint','computed_after_incomplete_checkpoint')
+                for row in stage_rows if row.get("stage") == "native_unit")
     )
     return {
         "ok": all(checks.values()), "checks": checks,

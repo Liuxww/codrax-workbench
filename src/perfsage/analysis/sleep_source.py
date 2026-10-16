@@ -226,6 +226,10 @@ def drive(raw,tid,start,end,functions,backend,operators,query,fetch,query_facts)
     for node,thread,a,b,profile in requested:
         requests.extend(fact_requests(thread,[(a,b)],'all' if profile==5 else STATES[int(profile)],
             depth,query.get('max_wakeup_nodes',256),query.get('sleep_wakeup_min_duration_us',100)))
+    # Fact delivery inside a scenario investigation must not re-enter scenario
+    # expansion with a fresh budget through a legacy wake-chain subquery.
+    if query.get('_skip_scenario_evidence'):
+        for request in requests:request['_skip_scenario_evidence']=True
     facts=query_facts(raw,requests,backend,_native_source_batches=numeric) if requests else []
     if len(facts)!=len(requests):raise RuntimeError('Sleep fact batch returned wrong result count')
     records={};ancestry_path=path;child_functions=functions

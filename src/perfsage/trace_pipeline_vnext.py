@@ -35,7 +35,7 @@ from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
 TRACE_FACT_VERSION='trace-facts/20-native-sys-filemap'
-TRACE_QUERY_VERSION='trace-query/26-native-sys-filemap'
+TRACE_QUERY_VERSION='trace-query/27-native-lock-wait-chain'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -1166,6 +1166,9 @@ def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] =
     plan = _plan_query_hydration(windows, cached)
     requested=prepare_states and any(EvidencePolicy.for_query(query).need_idle for query in queries)
     if plan.reuse:
+        for key in ('_evolution_source_key','_evolution_binding'):
+            if key in raw:plan.cached_facts[key]=raw[key]
+            else:plan.cached_facts.pop(key,None)
         if raw.get('_analysis_platform'):plan.cached_facts['_analysis_platform']=raw['_analysis_platform']
         if requested:
             from .prepared_states import prepare_existing
@@ -1179,6 +1182,9 @@ def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] =
     if raw.get('_thread_process_aliases') and not selected.get('_thread_process_aliases'):
         selected['_thread_process_aliases']=raw['_thread_process_aliases']
     if raw.get('_analysis_platform'):selected['_analysis_platform']=raw['_analysis_platform']
+    for key in ('_evolution_source_key','_evolution_binding'):
+        if key in raw:selected[key]=raw[key]
+        else:selected.pop(key,None)
     selected['_compact_hydrated'] = True
     from .fact_generation import reuse_generation
     cached=raw.get('_query_hydration') or {}
@@ -1823,7 +1829,8 @@ def _collect_scenario_evidence(window: QueryWindow, evidence: CollectedEvidence)
     # Prefix admission routes this fact family; C++ validates exact producer
     # tags, identities and completeness. A block callsite is not a wait claim.
     if raw.get('scenario_records') or raw.get('binder_events') or raw.get('async_marker_endpoints') or limits or any(
-            call.get('async_source_kind') or str(call.get('name') or '').startswith(('FFBK','H:FFBK')) or needs_state_intervals(call.get('name')) for call in calls):
+            call.get('async_source_kind') or str(call.get('name') or '').startswith(('FFBK','H:FFBK',
+                'Contending for pthread mutex','H:Contending for pthread mutex')) or needs_state_intervals(call.get('name')) for call in calls):
         scenario=collect_evidence(raw,int(tid),a,b,query,backend,query_snapshot,limit_records=limits)
         if scenario['records'] or scenario['audit'] or scenario['endpoint_pairs'] or scenario.get('task_lifecycles') or scenario.get('task_block_observations') or scenario.get('async_observations'):
             evidence.additional['scenario_evidence']=scenario
@@ -2129,8 +2136,10 @@ def run_trace(entry,cache_path,backend='numpy',analysis_version='interval-states
     # Actual parser code changes invalidate facts, independently of downstream rules.
     parser_version=['snapshot/2',file_digest(native_trace.__file__),file_digest(__file__)]
     parsed=cache.run('parse',parser_version,dict(path=str(path),sha256=digest),lambda:snapshot(path,digest))
+    parsed.value['_evolution_source_key']=digest
     from . import interval_ops
-    queried=cache.run('query',[analysis_version,backend,file_digest(__file__),file_digest(interval_ops.__file__)],
+    from .evolution.runtime import query_identity
+    queried=cache.run('query',query_identity([analysis_version,backend,file_digest(__file__),file_digest(interval_ops.__file__)]),
         dict(side=entry['side'],trace_id=entry['trace_id'],queries=entry['queries']),
         lambda:query_snapshot(parsed.value,entry['queries'],backend),dependencies=[parsed.key])
     return dict(side=entry['side'],trace_id=entry['trace_id'],path=str(path),

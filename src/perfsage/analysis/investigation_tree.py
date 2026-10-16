@@ -67,7 +67,7 @@ def prepare(finding,policy,include_existing,depth):
             row['packets']=packets
             if not guard:
                 for record_index,record in enumerate((result.get('scenario_evidence') or {}).get('records') or []):
-                    if record.get('family') not in ('task','ipc'):continue
+                    if record.get('family') not in ('task','ipc','lock'):continue
                     for ordinal,worker in enumerate(record.get('worker_results') or []):
                         a,b=int(worker['start_time_us']*1000),int(worker['end_time_us']*1000)
                         child=add(dict(current,thread_id=record['worker_tid'],start_ns=a,end_ns=b,result=worker),True,0)

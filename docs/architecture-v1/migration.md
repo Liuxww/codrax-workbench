@@ -1,5 +1,185 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-16 内存排查与可用版本门槛
+
+本轮先在 C++ 事实收尾消除 Binder 事件及待配对发送的整行复制，并及时释放已经
+转移的线程临时行；不改事实格式、ABI、规则或取证范围，既有类图无需增加组件。
+官方导出行身份兼容修复接受零行 ID，恢复验证同步修正，文本源行号仍要求正值。
+实测内存与耗时记录在 `docs/native-e2e-budget-followup.md`。内存降低本身不代表
+完整集成可用；启动报告、可选工具和全结果一致性缺口通过前，不宣布整体替换完成，
+不移除显式 Python oracle，也不要求用户用真实环境替代未完成的本地验收。
+
+## 2026-10-16 真实 SYS 端到端修复验收
+
+旧两份 SYS 同配置、单 worker 的完整运行基准已冻结在
+`outputs/e2e-effects-20261016/real-sys/audit.json`：341.3125785 秒，进程树采样
+峰值 RSS 2,472,300,544 字节。按用户要求不再重跑旧链路，修复后用
+`verify_native_unit_production.py --oracle-audit` 复用其结果与统计，只重跑 C++。
+早先原生 39.8482759 秒是预算超限失败，不能计作提速。
+
+本次修正预算接线、函数列投影、启动信封冲突、操作来源映射/去重、跨单元帧数和
+主归因帧数；计算归属保持 C++，Python 仅改接入和输出装配。集中构建与验收结果
+另见 `outputs/e2e-effects-20261016/`；未通过的完整输出差异不得靠更新冻结基线消除。
+
+## 主控制器与生产接线进度（2026-10-16，未整体验收）
+
+主 Agent 新增 analysis_unit/unit_json 和 native_unit/native_execution，实际 engine、
+window_tasks、Excel/自动启动与续查已写入同一个原生执行边界。Python 旧求解暂存为
+显式私有 oracle，待完整行为对照后统一删除，新生产路径无默认求解回退。
+
+三个模块交付还须满足 [实际 IO](../agent-tasks/native-completion-integration-io.md)：
+包括物理资产/官方数据库、恢复事实、续查资格、完整窗口/启动与旧业务 schema、
+收据文件归并。文件存在不代表这些职责已经完成。主文件严格语法检查通过；新增
+边界与恢复测试尚未运行，按用户要求等模块齐备后集中构建、行为、安装、报告与性能
+验收。未更新默认库或重启服务，也未消除原有迁移门禁。
+
+## 内部源码统一运行入口（2026-10-16）
+
+现有14个AOSP／鸿蒙bare镜像按public_source_run_order.json逐仓执行，详见docs/public-source-research-runbook.md。命令可不提供新配置文件，直接用--source-root MIRROR --workspace OUTSIDE_CORE --model-config config/perfsage.local.json；浅／部分镜像需要时显式加--materialize补齐固定commit的源码对象。每仓独立覆盖账本，先拿提案交给Agent审视和实施，不自动运行模型代码或同时展开全部仓库。
+
+新增`scripts/research_source_workspace.py --config /data/codrax-research.json`，配置source_root及llm endpoint/model/api_key_env即可。默认状态与Agent目录位于配置同级research-state中，必须在源码根目录之外；这也确保源码ZIP覆盖不影响研究账本。一次运行持续到所选正文研究完成或遇门禁，--limit N限制本次调用量并保留断点；同一命令恢复原快照，完成后下一次运行才捕获新commit增量。--retry-failed是显式再次收费授权，不抹除旧失败。进程级文件锁防重复运行，退出／崩溃由OS释放。
+
+输出generation、各组件commits、文件／分片统计、outcomes及handoff路径。source-handoffs保存代次与删除变更交接，private/agent-tasks保存复用现有契约的逐提案任务包；source_chunks.task记录对应关系。研究状态码0为完成、2为仍待处理，其他异常保持原账本供修复后恢复。此入口为离线Python IO与受控LLM编排，不增加C++数值逻辑、变更在线根因或启动任何服务。API必须是内网允许访问地址；HTTPS默认，HTTP只有显式allow_http=true才允许。
+
+## 2026-10-16 原生完整单元迁移的实施分工（设计，待实施）
+
+用户自行向三个 Agent 分配任务，主 Agent 不启动子 Agent。以
+[完整迁移设计](../native-analysis-completion-plan.md) 和
+`native/analysis_unit_contract.h` 为统一边界：Agent 1 事实／范围，Agent 2 查询／调查，
+Agent 3 操作／比较／验证／统计，主 Agent 控制器／两个生产入口／生命周期／统一验收。
+分别可使用 `docs/agent-tasks/native-completion-agent-{1,2,3}.md`，主 Agent 的义务见
+`docs/agent-tasks/native-completion-main.md`。共享文件由主 Agent 管理，不能多方覆盖。
+
+本批只冻结设计和接口声明，不声称原生整单元或生产切换已经实现。三个模块齐备后
+集中构建和验收；旧 Python 计算路径须在实际替换和验证后统一删除，不保留默认静默
+回退，也不将合法接入、调度、存储、报告职责一并删除。
+
+## 首次锁机制基线：实际研究和实现（2026-10-16，替代先做增量的顺序）
+
+用户授权取消离线研究每日上限：本轮CONFIG的`llm.daily_calls`和`llm.daily_token_reservations`均为JSON `null`，不是设置极大整数。仍按有限批次推进研究，保持单次请求／超时限制、失败记录、源码证据门禁与人工实施核验。仅此离线配置改变，在线配置及初始化模板默认预算不变。
+
+鸿蒙后续复用同一工作区和manifest，不重扫或复制源码：`run_lock_baseline.py --config CONFIG --baseline-id BASELINE --research --context-file CONTEXT.json`。CONTEXT只含`packet_ids`与`question`，引用已盘点片段，不能提供新的源码位置／版本或模型命令。原失败和超额不清账，每日预算按显式配置执行。八片段FFRT上下文研究已实际返回提案，经Codex复核实现`oh_ffrt_lock_context_v1`；musl两片段重锁研究只确认无可用owner发射，并登记缺口。Ark 63行头文件最初由Codex直接核验；取消日限额后已补齐该头文件和RuntimeLockHolder实现的两次真实模型研究，均不增加未经观测的GC或持锁推断。
+
+新增库需要重新构建；`deliver_lock_baseline.py`支持受宿主固定注册的OH FFRT与Bionic两个新handler，按handler选择实际原生正反例和局部性能检查，不执行提案中的命令。OH复核输入为`src/perfsage/knowledge/oh_lock_context_agent_review.json`，缺口账本为`oh_lock_baseline_gaps.json`。新增能力只有精确FFRT组件映射与对应制品／代码快照通过后启用，旧legacy和其他组件包不启用；无自动服务切换。它改善锁调用后的任务恢复证据，不声称已经找出鸿蒙锁持有者或所有锁等待根因。
+
+以下先建立当前源码基线，不需要上游发生变化。初次执行用`--init`并为七个组件提供`--repository ID=/本地/固定版本.git`；ID及源码范围见`src/perfsage/knowledge/lock_baseline_plan.json`。初始化解析本地HEAD为具体commit，不把HEAD写成在线适用版本；已存在配置拒绝覆盖。公开仓库获取由操作员显式完成，`--materialize`只准备计划选中的Git普通blob。
+
+```bash
+python scripts/run_lock_baseline.py --config /data/lock-baseline/config.json --init --repository aosp-art=/repos/art.git --repository aosp-bionic=/repos/bionic.git --repository oh-runtime=/repos/ark.git --repository oh-musl=/repos/musl.git --repository oh-ffrt=/repos/ffrt.git --repository aosp-kernel=/repos/android-kernel.git --repository oh-kernel=/repos/oh-kernel.git --materialize
+python scripts/run_lock_baseline.py --config /data/lock-baseline/config.json --baseline-id BASELINE --research --model-config /opt/codrax/config/perfsage.local.json --research-limit 4
+```
+
+研究入口复用PerfSage当前model配置，密钥仅在该进程短暂环境中使用，不写入公开配置、研究包或控制台日志；每次调用沿用预算账本。`--research-path`可限定本轮研究专题，不把其他行标为已研究。模型基线/3返回证据编号，宿主补全固定源码信息，再进入既有SourceVerifier。源码核验成功的提案交给外部Codex实现Agent，不能跳过行为审查直接发布。
+
+本轮实际闭环是Bionic PI锁等待新增handler，而非旧ART包重新发布：读取现有源码 → 当前配置DeepSeek研究 → 源码门禁 → Codex审查并纠正不充分推断 → 修改共享C++调查入口 → 构建独立库 → 统一根因调用链正反例及局部性能检查 → 保存绑定研究的交付收据。
+
+```bash
+python scripts/deliver_lock_baseline.py --config /data/lock-baseline/config.json --baseline-id BASELINE --candidate-id RESEARCH_CANDIDATE --review-file /path/to/review.json --library /path/to/actually-built-kernel.so
+```
+
+交付脚本不生成代码，不执行模型提供的命令；实际代码由外部Codex在受用户授权的开发流程中实现。检查命令固定为宿主脚本，缺少新原生符号、源码绑定或行为验证会失败。旧ART库不能用来验收该新增能力。public包仍为待审批，部署需真实组件构建映射及既有审批门禁，未自动修改服务。后续初始基线任务继续使用同一manifest，不切成“只研究差异”。全选定源码覆盖不代表所有锁机制完成研究，更不代表所有商用版本适用。
+
+## P5/P6 锁机制流水线（2026-10-16）
+
+以下保留最初pilot阶段记录，不代表随后首次基线的新增Bionic交付：该阶段停止扩充内核，只实现离线编排、版本范围、不可变知识/制品资产和运行组合门禁。沿用scanner/research/SourceVerifier/store/implementation检查能力，增加pipeline、packages、applicability及runtime窄边界。锁机制已有C++handler，不重复生成计算代码；未知能力必须交接受控实现，不能把研究JSON当作新算法。该阶段原生二进制未修改，实际调用仍由既有source/scenario内核执行。
+
+锁pilot先用已审核公开ART材料机械导入、实际原生三类检查、待审批收据，再以测试状态验证staging审批/激活/版本选择/回退；未配置外部Agent和真实质量验收，不声称自主写新内核或自动生产发布。治理快照经业务装配附输入身份并进入缓存版本，在线不实时调研/扫描。内部插件SDK和跨版本历史结果检索不是本轮交付。
+
+### 锁机制流水线操作入口
+
+首次准备/检查（Windows使用项目Python的完整路径替代python；Linux同一入口）：
+
+```sh
+python scripts/run_lock_evolution.py --workspace /data/codrax-evolution --source-repo /repos/aosp-art.git --library /opt/codrax/build/libperfsage.so
+```
+
+仓库必须含已审核ART commit与blob；默认不联网取源码、不调用模型、不批准发布。输出config、candidate/package/evaluation ID及待审批或失败状态。再次执行复用源码库存及同一包的验收；工作树已变化会生成新的独立候选副本，不拿旧收据冒充新版本。首次旧方案因其他窗口改源导致验收过期的失败记录保留；现在在独立content-addressed code-snapshots中检查，原工作树继续开发不影响已冻结副本。复制范围仅public core的src/native、脚本与Python测试，不复制Trace、工作区数据库、凭据配置或虚拟环境。检查命令、制品、源及冻结验收副本变化仍拒绝。
+
+外部Luna仍可使用已有export-research导出包、import-proposals核验，再pipeline-stage；内部API开启后，once/watch会把research/2结构化结果直接接到同一pipeline，不需人工再次导入。config的llm提供endpoint、model和api_key_env；密钥放环境，不写提案或交付包。沿用每日调用/预留token上限，失败不退额度、不自动无限重试。无变化blob不研究；脚本能处理的已有handler打包不消耗模型token。未知handler输出implementation-requests，不执行提案中的代码/命令，可用原prepare-implementation交给隔离内部Agent；现有私有SDK尚未接通时返回接口请求，不能说成已自动生成可用新内核。
+
+使用同一个配置文件操作（将ID替换为实际输出）：
+
+```sh
+bash scripts/run_capability_evolution.sh pipeline-evaluate /data/codrax-evolution/config.json --package-id PACKAGE
+bash scripts/run_capability_evolution.sh package-approve /data/codrax-evolution/config.json --package-id PACKAGE --evaluation-id EVALUATION --actor REVIEWER --channel staging
+bash scripts/run_capability_evolution.sh package-activate /data/codrax-evolution/config.json --package-id PACKAGE --actor REVIEWER --channel staging --expected-generation 0
+bash scripts/run_capability_evolution.sh package-freeze /data/codrax-evolution/config.json --channel staging
+```
+
+REVIEWER须由操作员加入release_approvers，默认空列表，脚本不会自行添加审批人。staging用于受控验收；production在本pilot中因没有独立质量验收而拒绝批准，不能把回归通过当作机制因果正确的独立证明。`pipeline-evaluate --force`只用于明确重跑失败检查，不修改冻结答案；改变验收输入需重新stage。
+
+正式质量验收由quality_reviewers中的授权复核人通过`package-record-quality --package-id PACKAGE --evaluation-id EVALUATION --actor QA_REVIEWER --quality-report FILE`登记。报告schema为codrax-independent-quality/1，必须包含package_id、evaluation_id、kernel_digest、core_snapshot、holdout_manifest_sha256、ground_truth_sha256、developer_corpus_sha256、disjointness_evidence_sha256、verdict=accepted和limitations数组。散列引用应指向真实留出集、真值与不重叠证据，不上传原始涉密数据。程序只核验绑定、格式和授权；外部结论真实性由复核人负责，不包装成自动独立验证。本轮未提供或代填真实报告，默认质量复核人也为空。
+
+在freeze前补齐操作员构建清单，例如：
+
+```json
+{
+  "component_builds": {
+    "weekly-build-1": {
+      "schema": "codrax-component-build/1",
+      "components": [{
+        "component": "aosp.art",
+        "repository": "https://android.googlesource.com/platform/art",
+        "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+        "mapping_evidence": "实际构建清单的受信引用，不是产品版本号推测",
+        "capture": {"tid_namespace": "linux_tid"}
+      }]
+    }
+  },
+  "source_builds": {"替换为已登记原Trace的64位内容SHA256": "weekly-build-1"}
+}
+```
+
+这是结构示例，不证明真实设备使用该源码；未获得真实构建/采集证据不要照抄启用。一个构建可含多个组件，各自映射；两个产品或周版本不能凭名字互认。对旧版本可保留多项已审核commit及对应验收，或将作业送到对应旧快照与制品；新内核散列变化也须重新验收，不能仅改配置声称兼容。
+
+部署主控与全部worker使用package-freeze输出的**同一文件引用**设置`PERFSAGE_EVOLUTION_SNAPSHOT`，并使用该评估绑定的Python候选版本与原生制品。不会在当前运行中热读通道latest；激活新包/回退后为新进程生成对应快照，再正常部署切换。源身份由接入/缓存装配传入，窗口水合和启动共用，不接受前端提交eligible或任意build_id覆盖。没有构建映射只审计缺口，基础分析仍可运行。
+
+回退/停用同样要指定读到的通道代次：
+
+```sh
+bash scripts/run_capability_evolution.sh package-activate /data/codrax-evolution/config.json --deactivate --actor REVIEWER --channel staging --expected-generation 1
+bash scripts/run_capability_evolution.sh package-freeze /data/codrax-evolution/config.json --channel staging
+```
+
+后台沿用原`run_capability_evolution.sh start CONFIG ENV_FILE`的独立Linux服务；本次未启动后台服务或改动控制台部署。API未配置、未知handler、独立质量真值或审批未完成时会停在对应状态，不伪造“全部演进完成”。
+
+## 原生分析会话单次执行（2026-10-16，进行中）
+
+Agent 1 集成批次：SYS／事实构建仍由同一 C++ Builder 完成，原生会话和证据装配改用
+Store 的只读借用接口；PSFACT3 校验、PSFACT2 兼容及已注册索引寿命以行为测试核对。
+验证包含解析器错误经一次 execute 传出、UTF-8 替换后根因名称、保存／重开后的查询
+一致性、取消后再次执行、关闭句柄保护。Agent 2 文件不在本批次构建／调用范围。
+
+分工中第 3／5 项：新增 `analysis_evidence` 负责原生证据装配，直接复用共用帧内核，
+包括 Java monitor、D caller、IO 文件权重、优先级时长、同 CPU 中断、GC／网络 marker、
+13 类函数补充机制及公开机制。单次执行内部消费这些结果，Python 不参与取证调度。
+当前只有显式线程窗口接通，尚不能替代控制台／CLI 的整个分析单元，未删除 Python
+生产路径。测试与性能结果须以本轮实际产物记录为准，不沿用旧通过数量。
+
+给其他 Agent 的接口边界：解析 Agent 继续拥有 fact_store／SYS 事实语义；依赖 Agent
+以独立 analysis_dependencies 模块提供原生源查询与依赖结果；集成在 analysis_session
+装配。集成本轮仅在 SYS 新增事实段外加参考构建宏，在 fact_store 的暂未使用 helper
+加 maybe_unused，均不改变解析行为。不要覆盖其他人在这两份文件中的改动。
+
+本次用户明确要求：Python 保留大颗粒度任务编排，输入进入一次 C++ 执行后，
+到结构化结论产出不再经过 Python 的分析步骤编排。迁移的正式落点为原生分析会话，
+内部复用已有源查询、帧、依赖调查、对应与统计内核，不以 Python 外层函数包装替代。
+原生事实导出／分阶段查询 API 仅供事实对照和内部模块验证，不能据此启用新生产路径。
+
+已经写入但尚待完整验收：SYS 容器元数据及事件解析、五态连续性、marker 栈、
+异步端点、IO 分类、资源配对、生命周期和持久事实存储；高频 wake／priority／频率
+使用紧凑数值记录。正在整合一次执行、共享索引和结论交付。C++ ModelPort 预留受控
+模型决策的窄接口；真实模型传输与行为验收不属于已完成能力。
+
+切换门禁：全事实逐族一致，原始结论／追加顺序／影响统计一致，普通帧、Fence、
+启动、操作及双侧对比都走实际单次调用，预算／取消／恢复不回到 Python 中间求解；
+同两份真实 SYS 的隔离进程耗时与 RSS 对比留证。当前不宣称迁移完成，不改冻结答案，
+不因支持范围不足静默回退或缩减事实，不自动替换服务。
+
+## 锁等待链闭环（2026-10-16）
+
+沿已迁移public_lifecycle增加紧凑锁索引，C++一次注册解析marker并校验进程／线程生命周期、真实调度等待及owner唤醒，Python共用原查询队列交付owner事实。场景内核增加lock family而不是伪装成IPC／task；共用investigation tree调查Running、Runnable、IO及上游锁／IPC。原始首根因保留，仅追加有界解释。修改Sleep子事实交付的禁止场景重入标记传播，避免锁循环通过旧唤醒取证路径反复开启预算。没有扩大为全量调查引擎重写，也不自动恢复无关架构任务。
+
 ## 操作多执行覆盖修复（2026-10-15）
 
 local_tools 保留既有身份和时间规则，补全已提供操作目录的隔离；operation_display 是有界报告选择器，不承担帧匹配、根因或统计计算。operation_report 与 case_checkpoint 共用该选择器及覆盖契约，正常目标的基础解析事实保留至执行批次的操作对比完成，仍跳过根因深查，再统一释放。报告保留全部执行目录而非仅保留有展示帧的执行。原生内核未改；已有计数合并继续调用原生 diagnostic_counters。详见 contracts.md 同日章节的业务变化与收据兼容边界。
@@ -578,3 +758,41 @@ workbench.version_lifecycle 的全局数据集租约（settings 的 version-data
 2026-10-15 官方文件 IO 接入完成：Python 仅负责已公开 SQLite 表结构解码、输入取证和结果投影，fd 生命周期局部迁入 C++ 并接入实际调用链。复用既有 IO 分摊及根因规则，不新增官方/文本两套根因决策。事实与查询业务缓存版本显式升级；官方导出缓存保持。能力边界与源码/行为验证见 contracts.md 的同日 Trace Streamer 文件 IO 接入说明。
 
 2026-10-15 F05：共同锁补充解释的点位分类和 owner 字段解析整批迁入 C++，删除 java_lock_events/java_lock_owners 中对应正则；Python 保留字段投影、分组及既有活动记录展示。本轮不迁移无关的缩略图布局，也未新增私有扩展或完整 futex 所有权推断。AOSP 16 源码核验纠正 monitor 数字身份的错误命名，作为明确的元数据业务变化测试，不更改冻结根因预期。
+
+
+2026-10-16 依赖交付集成：SleepExecution 的原生贡献区间和查询结果接入
+`analysis_session` 的证据 packet。等待图按 Trace 代际注册一次；根窗口与依赖调查借用
+相同线程索引，取消或失败不发布半初始化索引。多段 Sleep 的聚合成员索引按原始排名
+校验，避免误判为不可用。空调度窗口保持未知，不访问未计算的函数选择结果。
+`candidate_impact_ns` 保留原 Python 投影语义，已支持详情的测得影响不写入该候选字段。
+
+验收补正：原生对照 fixture 必须提供 thread_id/start_ns/end_ns；只提供 result 的旧
+fixture 会被完整内核输入校验拒绝，不能把 unsupported_scope 用作首根因基线。
+基准脚本明确是 SYS 解析加显式窗口对照，未提供生产全任务计时或受控冷缓存结果。
+完整用例对比、补充调查收据和实际生产入口仍为未完成门禁，不通过标记开关消除失败。
+
+2026-10-16 主接线继续开发：生产 engine/window_tasks/CLI 委托同一 native_execution，
+新增 Python 纯结果装配端，绑定原始行、审计图和报告协议；计算字段仍由 C++ 提供。
+窗口/自动启动输入准备进入执行锁，有序收据与崩溃后回调重放接入恢复路径。显式
+历史修订冻结复用，模型候选/总体摘要在跨进程传输时绑定原生父收据，不重算事实。
+UML 权威源同步记录边界；图册派生文件与全部代码在四任务合并后统一生成、构建及
+验收。本轮未运行测试；主交接见 docs/agent-tasks/native-parallel-main-delivery.md。
+
+2026-10-16 来源交接补缺：新增原生 unit_clock，按原 filename-first-event/2 生成锚点。
+Unix 微秒范围改为整数换算并保留非零不确定度的保守包含语义。官方导出准备传入
+工具/配置及原始 SYS 身份；原生元数据扫描补充缺失事实，并持久化到原 generation 4
+资产，未升级缓存/格式版本。窗口行、Fence 找帧决策和启动里程碑接入计算投影。
+开发完成后集中构建独立候选库；验收日志位于 outputs/native-source-integration-*，
+不以交接文档中的历史构建失败或旧库成功状态代替本轮结果。
+
+2026-10-16 SYS载荷登记：`native/event_decode_registry.h`统一声明现有事件消费者，
+解码计划在格式读取完成后生成，主分析与官方补充两道筛选均使用同一登记结果。
+未注册事件只跳过字段map/body构造，原验证、时钟锚点、身份和质量问题保留；
+没有修改事实generation或缓存版本。`decode_statistics`是非持久的构建诊断，恢复
+读取不能伪造零计数。详见[事件扩展指南](../sys-event-decode-registry.md)。
+
+本轮同步修复函数摘要六列布局的解释、测量覆盖判定，以及续查检查点与稳定分析
+身份混淆。新身份字段可选，旧收据按原unit_identity读取；新检查点不覆盖旧判断。
+实际生产库完成构建、六组smoke及70项相关验收；此前集中回归198通过、3失败、
+1跳过，残留启动报告、旧session迁移门禁和工具接线缺口仍未关闭。不能仅凭白名单
+事实一致或单次提速宣称完整迁移/整体可用，未删除oracle，未更换冻结输出。

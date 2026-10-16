@@ -11,6 +11,12 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include <memory>
+#include <atomic>
+#include <charconv>
+#include <string_view>
+#include "fact_store.h"
+#include "event_decode_registry.h"
 #ifdef _WIN32
 #define SYS_API extern "C" __declspec(dllexport)
 #else
@@ -25,6 +31,20 @@ struct SysFilemap { std::uint64_t stamp,offset,ino,major,minor; std::int64_t tid
 namespace {
 struct Field { std::string name; std::int64_t offset,size; std::uint32_t flags; };
 struct Format { std::vector<Field> fields; bool marker,scheduler,filemap; };
+struct HeaderField {const Field* field=nullptr;bool identity=false,body=false;};
+struct EventDecodePlan {
+    bool payload=false,supplement=false,present=false;
+    std::vector<HeaderField> header_fields;
+};
+static std::int64_t signed_bits(std::uint64_t value) {
+    if(value<=std::uint64_t((std::numeric_limits<std::int64_t>::max)()))return std::int64_t(value);
+    return -1-std::int64_t(~value);
+}
+static std::uint64_t checked_stamp(std::uint64_t base,std::uint64_t delta) {
+    if(delta>(std::numeric_limits<std::uint64_t>::max)()-base)
+        throw std::overflow_error("HiTrace event timestamp overflow");
+    return base+delta;
+}
 // Tie ordering is exactly the Python reference heap tuple, including cursor.
 using Cursor=std::tuple<std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t>;
 struct Page { std::uint64_t stamp,offset,base,cpu; };
@@ -33,6 +53,7 @@ struct Reader {
     std::vector<Page> pages;
     std::priority_queue<Cursor,std::vector<Cursor>,std::greater<Cursor>> heap;
     std::unordered_map<std::uint32_t,Format> formats;
+    bool has_format_metadata=false;
     std::vector<SysRow> rows; std::string text,error,scheduler_values;
     std::vector<SysFilemap> filemaps;
     bool advance=false; Cursor prior;
@@ -48,7 +69,7 @@ struct Reader {
         auto delta=number(cursor,4),length=number(cursor+4,2);cursor+=6;
         if(!length) return;
         if(length>end-cursor) throw std::runtime_error("raw event exceeds page");
-        heap.emplace(base+delta,cursor,length,end,base,cpu);
+        heap.emplace(checked_stamp(base,delta),cursor,length,end,base,cpu);
     }
     bool next(Cursor& value) {
         if(advance) {
@@ -71,8 +92,13 @@ struct Reader {
             value|=(~std::uint64_t(0))<<(f.size*8);
         return value;
     }
-    std::string field(std::uint64_t record,std::uint64_t length,const Field& f) {
-        if(f.flags&2) {
+    std::int64_t signed_integer(std::uint64_t record,std::uint64_t length,const Field& f) {
+        const auto value=integer(record,length,f);
+        if(!(f.flags&1)&&value>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
+            throw std::overflow_error("unsigned event identity exceeds signed 64-bit range: "+f.name);
+        return signed_bits(value);
+    }
+    std::string_view string_field(std::uint64_t record,std::uint64_t length,const Field& f) {
             if(f.offset<0 || f.size<0 || std::uint64_t(f.offset)>length ||
                std::uint64_t(f.size)>length-std::uint64_t(f.offset))
                 throw std::runtime_error("event string field exceeds record: "+f.name);
@@ -83,23 +109,37 @@ struct Reader {
             }
             const char* p=reinterpret_cast<const char*>(data+record+offset);
             const void* zero=std::memchr(p,0,static_cast<std::size_t>(size_));
-            return std::string(p,zero ? static_cast<const char*>(zero)-p : static_cast<std::size_t>(size_));
+            return std::string_view(p,zero ? static_cast<const char*>(zero)-p : static_cast<std::size_t>(size_));
+    }
+    std::size_t field_size(std::uint64_t record,std::uint64_t length,const Field& f) {
+        if(f.flags&2)return string_field(record,length,f).size();
+        const auto value=integer(record,length,f);char buffer[32];
+        if(f.flags&8) {
+            const bool negative=(f.flags&1)&&signed_bits(value)<0;
+            const auto result=std::to_chars(buffer,buffer+sizeof(buffer),negative?~value+1:value,16);
+            return std::size_t(result.ptr-buffer)+2+(negative?1:0);
         }
+        const auto result=f.flags&1?std::to_chars(buffer,buffer+sizeof(buffer),signed_bits(value)):
+            std::to_chars(buffer,buffer+sizeof(buffer),value);
+        return std::size_t(result.ptr-buffer);
+    }
+    std::string field(std::uint64_t record,std::uint64_t length,const Field& f) {
+        if(f.flags&2)return std::string(string_field(record,length,f));
         auto value=integer(record,length,f);
         if(f.flags&8) {
             std::ostringstream out;out<<"0x";
-            if((f.flags&1) && static_cast<std::int64_t>(value)<0) out<<'-'<<std::hex<<(~value+1);
+            if((f.flags&1) && signed_bits(value)<0) out<<'-'<<std::hex<<(~value+1);
             else out<<std::hex<<value;
             return out.str();
         }
-        return f.flags&1 ? std::to_string(static_cast<std::int64_t>(value)) : std::to_string(value);
+        return f.flags&1 ? std::to_string(signed_bits(value)) : std::to_string(value);
     }
     void decode(const Cursor& cursor,std::uint32_t id,SysRow& row) {
         auto record=std::get<1>(cursor),length=std::get<2>(cursor);
         const auto& format=formats.at(id);
         const Field* pid=nullptr;
         for(const auto& f:format.fields) if(f.name=="common_pid") pid=&f;
-        row.pid=pid ? static_cast<std::int64_t>(integer(record,length,*pid)) : 0;
+        row.pid=pid ? signed_integer(record,length,*pid) : 0;
         std::vector<std::pair<std::string,std::string>> values;
         for(const auto& f:format.fields) {
             if(f.name.compare(0,7,"common_")==0) continue;
@@ -120,6 +160,30 @@ struct Reader {
         for(const auto& v:values) {if(!first) text+=' ';first=false;text+=v.first;text+='=';text+=v.second;}
     }
 };
+// Shared numeric decoder for the selective scanner and the full fact builder.
+// Inode is an unsigned kernel identity; never narrow it to signed event text.
+struct FilemapPlan {const Field *pid=nullptr,*dev=nullptr,*ino=nullptr,*order=nullptr;};
+FilemapPlan filemap_plan(const Format& format) {
+    FilemapPlan p;
+    for(const auto& f:format.fields) {
+        if(f.name=="common_pid")p.pid=&f;
+        else if(f.name=="s_dev"||f.name=="dev")p.dev=&f;
+        else if(f.name=="i_ino"||f.name=="ino")p.ino=&f;
+        else if(f.name=="order")p.order=&f;
+    }
+    if(!p.pid||!p.dev||!p.ino)throw std::runtime_error("filemap format lacks pid/dev/ino");
+    return p;
+}
+SysFilemap filemap_row(Reader& r,const FilemapPlan& p,std::uint64_t record,
+        std::uint64_t length,std::uint64_t stamp,std::uint64_t cpu) {
+    const auto dev=r.integer(record,length,*p.dev),ino=r.integer(record,length,*p.ino);
+    const auto tid=r.signed_integer(record,length,*p.pid);
+    const auto order=p.order?r.signed_integer(record,length,*p.order):-1;
+    if(dev>0xffffffffULL||order< -1||order>30||tid<0||
+       cpu>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
+        throw std::runtime_error("invalid filemap identity/order");
+    return {stamp,record,ino,dev>>20,dev&0xfffff,tid,static_cast<std::int64_t>(cpu),order};
+}
 }
 SYS_API void* perfsage_sys_open(const unsigned char* data,std::uint64_t size,const SysSegment* segments,
                               std::uint64_t count,std::uint64_t maximum) noexcept {
@@ -174,6 +238,258 @@ SYS_API int perfsage_sys_batch(void* context,std::uint64_t capacity,const SysRow
 SYS_API void perfsage_sys_close(void* context) noexcept {delete static_cast<Reader*>(context);}
 SYS_API int perfsage_sys_decoder_abi() noexcept {return 2;}
 
+#ifndef PERFSAGE_REFERENCE_PARSERS_ONLY
+namespace {
+std::string sys_trim(const std::string& s){const auto a=s.find_first_not_of(" \t\r\n"),b=s.find_last_not_of(" \t\r\n");return a==std::string::npos?std::string():s.substr(a,b-a+1);}
+std::int64_t sys_int(const std::string& s){const auto value=sys_trim(s);std::size_t n=0;const auto v=std::stoll(value,&n);if(n!=value.size())throw std::runtime_error("invalid event format integer");return v;}
+void sys_formats(Reader& reader,const std::string& data,std::unordered_map<std::uint32_t,std::string>& names){
+    if(!perfsage::facts::valid_utf8(data))throw std::runtime_error("invalid UTF-8 in HiTrace event format metadata");
+    std::istringstream input(data);std::string line,name;std::int64_t id=-1;Format format{};
+    bool have_name=false,have_id=false;
+    while(std::getline(input,line)){
+        line=sys_trim(line);
+        if(line.rfind("name: ",0)==0){name=sys_trim(line.substr(6));have_name=true;}
+        else if(line.rfind("ID: ",0)==0){id=sys_int(line.substr(4));have_id=true;}
+        else if(line.rfind("field:",0)==0){
+            std::vector<std::string> parts;std::istringstream fields(line);std::string p;while(std::getline(fields,p,';'))parts.push_back(sys_trim(p));
+            if(parts.size()<4)throw std::runtime_error("invalid event field declaration");
+            const auto declaration=sys_trim(parts[0].substr(6));const auto split=declaration.rfind(' ');
+            if(split==std::string::npos)throw std::runtime_error("invalid event field type/name");
+            const auto type=sys_trim(declaration.substr(0,split));auto field_name=sys_trim(declaration.substr(split+1));
+            field_name=field_name.substr(0,field_name.find('['));
+            if(parts[1].rfind("offset:",0)||parts[2].rfind("size:",0)||parts[3].rfind("signed:",0))throw std::runtime_error("invalid event field layout");
+            const auto offset=sys_int(parts[1].substr(7)),size=sys_int(parts[2].substr(5));
+            const std::uint32_t flags=(sys_trim(parts[3].substr(7))=="1"?1u:0u)|
+                (type.find("char")!=std::string::npos||type.find("__data_loc")!=std::string::npos?2u:0u)|
+                (type.find("__data_loc")!=std::string::npos?4u:0u)|
+                (field_name=="caller"||field_name=="ip"||field_name=="parent_ip"||type.find('*')!=std::string::npos?8u:0u);
+            format.fields.push_back({field_name,offset,size,flags});
+        }else if(line.rfind("print fmt:",0)==0){
+            // Raw records carry a uint16 event id. Python retains other IDs as
+            // unreachable metadata; narrowing them here would alias a real ID.
+            if(have_name&&have_id){
+                reader.has_format_metadata=true;
+                // Raw records carry a uint16 event id. Python retains other
+                // IDs as unreachable metadata; narrowing would alias a real ID.
+                if(id>=0&&id<=std::numeric_limits<std::uint16_t>::max()){
+                    const auto event_id=std::uint32_t(id);
+                    format.marker=(perfsage::facts::event_uses(name)&perfsage::facts::marker_payload)!=0;
+                    format.scheduler=name=="sched_switch"||name=="sched_wakeup"||name=="sched_wakeup_new"||name=="sched_waking";
+                    reader.formats[event_id]=std::move(format);names[event_id]=name;}}
+            format=Format{};name.clear();id=-1;have_name=false;have_id=false;
+        }
+    }
+}
+thread_local std::string sys_facts_error;
+}
+SYS_API const char* perfsage_sys_facts_error()noexcept{return sys_facts_error.c_str();}
+SYS_API int perfsage_sys_facts_abi()noexcept{return 1;}
+// The buffer is borrowed synchronously. No source event or Python callback crosses
+// the ABI; cancellation is a caller-owned flag checked between bounded batches.
+static int sys_facts_build(const unsigned char* data,std::uint64_t size,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
+    const char* const* present_fields,int present_continuous,void** output,bool metadata_only)noexcept{
+    if(output)*output=nullptr;sys_facts_error.clear();
+    try{
+        if(!output||!data||size>max_bytes||size>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
+            throw std::runtime_error("trace byte budget exceeded");
+        if(max_events>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
+            throw std::runtime_error("trace event budget exceeds signed 64-bit fact limits");
+        Reader reader(data,size,max_events);if(size<12)throw std::runtime_error("truncated HiTrace file header");
+        const auto cpus=(reader.number(8,4)>>1)&31;
+        if(!reader.number(0,2)||!cpus)throw std::runtime_error("invalid HiTrace file header");
+        std::unordered_map<std::uint32_t,std::string> event_names;
+        std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
+        std::vector<SysSegment> segments;
+        for(std::uint64_t p=12;p<size;){
+            if(size-p<8)throw std::runtime_error("truncated HiTrace segment header");
+            const auto type=reader.number(p,4),length=reader.number(p+4,4);p+=8;
+            if(length>max_bytes||length>size-p)throw std::runtime_error("invalid HiTrace segment size");
+            if(type==1)sys_formats(reader,std::string(reinterpret_cast<const char*>(data+p),std::size_t(length)),event_names);
+            else if(type==2||type==3){
+                std::istringstream rows(std::string(reinterpret_cast<const char*>(data+p),std::size_t(length)));std::string row;
+                while(std::getline(rows,row)){
+                    row.erase(std::remove(row.begin(),row.end(),'\t'),row.end());row=sys_trim(row);const auto split=row.find(' ');
+                    if(split==std::string::npos)continue;
+                    try{const auto tid=sys_int(row.substr(0,split));if(type==2)names[tid]=perfsage::facts::replace_invalid_utf8(row.substr(split+1));else processes[tid]=sys_int(row.substr(split+1));}
+                    catch(const std::exception&){}
+                }
+            }else if(type>=4&&type<=4+cpus)segments.push_back({p,length});p+=length;
+        }
+        if(!reader.has_format_metadata)throw std::runtime_error("HiTrace contains no event format metadata");
+        std::unordered_map<std::uint32_t,EventDecodePlan> decode_plans;
+        decode_plans.reserve(reader.formats.size());
+        for(const auto& item:reader.formats) {
+            const auto& name=event_names.at(item.first);const auto uses=perfsage::facts::event_uses(name);
+            bool present=false;
+            if(present_count) {
+                if(!present_names)throw std::runtime_error("invalid present adapter");
+                present=std::any_of(present_names,present_names+present_count,[&](const char* value){
+                    if(!value)throw std::runtime_error("invalid present adapter");return name==value;});
+            }
+            EventDecodePlan plan;plan.present=present;plan.payload=(uses&perfsage::facts::analysis_payload)||present;
+            plan.supplement=(uses&perfsage::facts::export_supplement)||present||perfsage::facts::supplemental_header(name);
+            if(!plan.payload) {
+                std::unordered_map<std::string,const Field*> last;
+                for(const auto& field:item.second.fields)if(field.name.rfind("common_",0)!=0)last[field.name]=&field;
+                for(const auto& field:item.second.fields) {
+                    if(field.name=="common_pid")plan.header_fields.push_back({&field,true,false});
+                    else if(field.name.rfind("common_",0)!=0)plan.header_fields.push_back({&field,false,last.at(field.name)==&field});
+                }
+            }
+            decode_plans.emplace(item.first,std::move(plan));
+        }
+        // Same page ordering and tie key as the original decoder, without a
+        // second inventory pass or a Python metadata parser.
+        for(const auto& s:segments)for(auto p=s.offset;s.size>=4096&&p<=s.offset+s.size-4096;p+=4096){
+            const auto base=reader.number(p,8),cpu=reader.number(p+16,1),delta=reader.number(p+17,4),length=reader.number(p+21,2);
+            if(length)reader.pages.push_back({checked_stamp(base,delta),p,base,cpu});
+        }
+        std::sort(reader.pages.begin(),reader.pages.end(),[](const Page& a,const Page& b){return std::tie(a.stamp,a.offset,a.base,a.cpu)<std::tie(b.stamp,b.offset,b.base,b.cpu);});
+        perfsage::facts::Builder builder;
+        std::int64_t first_observed=-1,last_observed=0;
+        for(std::size_t i=0;i<present_count;++i){if(!present_names||!present_names[i])throw std::runtime_error("invalid present adapter");builder.present_names.emplace_back(present_names[i]);}
+        if(present_fields)for(std::size_t i=0;i<6;++i)builder.present_fields[i]=present_fields[i]?present_fields[i]:"";
+        builder.present_continuous=present_continuous!=0;Cursor cursor;
+        std::uint64_t payload_attempts=0,header_attempts=0;
+        perfsage::facts::Object header_counts;
+        while(reader.next(cursor)){
+            const auto record=std::get<1>(cursor),length=std::get<2>(cursor);if(length<2)continue;
+            const auto id=std::uint32_t(reader.number(record,2));const auto found=reader.formats.find(id);if(found==reader.formats.end())continue;
+            if(++reader.line>max_events)throw std::runtime_error("trace event budget exceeded");
+            if((reader.line&4095)==1&&cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
+            const auto& format=found->second;
+            const auto& decode_plan=decode_plans.at(id);
+            const auto timestamp=std::get<0>(cursor);
+            if(timestamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
+                throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
+            if(metadata_only) {
+                if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
+                last_observed=static_cast<std::int64_t>(timestamp);
+                if(!decode_plan.supplement)continue; // no scheduler payload/body allocation
+            }
+            if(!decode_plan.payload) {
+                ++header_attempts;
+                auto& count=header_counts[event_names.at(id)];count=count.integer()+1;
+                // Validate the same record/identity/line-budget contract without
+                // formatting unused values or allocating body/field maps.
+                std::int64_t tid=0;std::uint64_t body_size=0,body_fields=0;
+                try {
+                    for(const auto& planned:decode_plan.header_fields) {
+                        const auto& field=*planned.field;
+                        if(planned.identity)tid=reader.signed_integer(record,length,field);
+                        else {
+                            const auto size_=reader.field_size(record,length,field);
+                            if(planned.body){body_size+=field.name.size()+1+size_;++body_fields;}
+                        }
+                    }
+                }catch(const std::overflow_error&){throw;}
+                 catch(const std::runtime_error&){
+                    builder.note_quality(std::int64_t(reader.line),"malformed_hitrace_event_payload_skipped");continue;
+                 }
+                if(body_fields)body_size+=body_fields-1;
+                if(body_size>max_line)throw std::runtime_error("decoded event exceeds record budget");
+                const auto name=names.find(tid);
+                builder.consume({std::int64_t(timestamp),tid,std::int64_t(std::get<5>(cursor)),std::int64_t(reader.line),
+                    event_names.at(id),tid==0?"<idle>":name==names.end()?"<...>":name->second,"",{}});
+                if(first_observed<0)first_observed=std::int64_t(timestamp);
+                last_observed=std::int64_t(timestamp);continue;
+            }
+            ++payload_attempts;
+            if(event_names.at(id)=="mm_filemap_add_to_page_cache"&&
+                    !(filemap_plan(format).dev->flags&2)) {
+                const auto plan=filemap_plan(format); // invalid schema fails explicitly
+                try {
+                    const auto row=filemap_row(reader,plan,record,length,timestamp,std::get<5>(cursor));
+                    std::ostringstream ino;ino<<"0x"<<std::hex<<row.ino;
+                    const auto name=names.find(row.tid);
+                    perfsage::facts::Event event{static_cast<std::int64_t>(row.stamp),row.tid,row.cpu,
+                        static_cast<std::int64_t>(reader.line),"mm_filemap_add_to_page_cache",
+                        name==names.end()?"<...>":name->second,"",{}};
+                    event.fields["dev"]=std::to_string(row.major)+":"+std::to_string(row.minor);
+                    event.fields["ino"]=ino.str();
+                    if(row.order>=0)event.fields["order"]=std::to_string(row.order);
+                    builder.consume(std::move(event));
+                    auto& fact=builder.store.metadata["filemap_events"].items().back();
+                    fact["cpu"]=row.cpu;fact["source_offset"]=static_cast<std::int64_t>(row.offset);
+                    fact["source_reference"]="sys_byte_offset";
+                }catch(const std::runtime_error&) {
+                    builder.note_quality(std::int64_t(reader.line),"malformed_hitrace_filemap_payload_skipped");
+                }
+                if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
+                last_observed=static_cast<std::int64_t>(timestamp);
+                continue;
+            }
+            perfsage::facts::Event e{std::int64_t(timestamp),0,std::int64_t(std::get<5>(cursor)),std::int64_t(reader.line),event_names.at(id),"","",{}};
+            std::vector<std::pair<std::string,std::string>> values;
+            try{
+                for(const auto& field:format.fields){
+                    if(field.name=="common_pid")e.tid=reader.signed_integer(record,length,field);
+                    if(field.name.rfind("common_",0)==0)continue;
+                    auto value=reader.field(record,length,field);e.fields[field.name]=value;
+                    const auto previous=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==field.name;});
+                    if(previous==values.end())values.emplace_back(field.name,std::move(value));else previous->second=std::move(value);
+                }
+            }catch(const std::overflow_error&){throw;}
+             catch(const std::runtime_error&){
+                // Preserve the reference reader's skip/no-continuity-reset
+                // behavior, but do not report complete family coverage when
+                // a recognized binary event could not be decoded.
+                builder.note_quality(std::int64_t(reader.line),"malformed_hitrace_event_payload_skipped");
+                continue;
+             }
+            if(format.marker){for(const auto* key:{"buf","buffer","str"})if(e.fields.count(key)){e.body=e.fields.at(key);break;}}
+            else for(const auto& v:values){if(!e.body.empty())e.body+=' ';e.body+=v.first;e.body+='=';e.body+=v.second;}
+            if(e.body.size()>max_line)throw std::runtime_error("decoded event exceeds record budget");
+            const auto name=names.find(e.tid);e.name=e.tid==0?"<idle>":name==names.end()?"<...>":name->second;
+            if(first_observed<0)first_observed=e.stamp;last_observed=e.stamp;
+            if(metadata_only) {
+                const bool marker=format.marker;
+                const bool metadata_event=decode_plan.supplement&&(!marker||decode_plan.present);
+                const bool metadata_marker=marker&&(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0||
+                    e.body.rfind("C|",0)==0||sys_trim(e.body).rfind("trace_event_clock_sync:",0)==0);
+                if(!metadata_event&&!metadata_marker)continue;
+            }
+            builder.consume(std::move(e));
+        }
+        if(cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
+        builder.finish(names,processes);
+        builder.store.decode_statistics=perfsage::facts::Object{
+            {"schema",perfsage::facts::event_registry_version},{"status","measured"},
+            {"mode",metadata_only?"official_export_supplement":"complete_analysis"},
+            {"records_scanned",std::int64_t(reader.line)},
+            {"payload_attempts",std::int64_t(payload_attempts)},
+            {"header_only_attempts",std::int64_t(header_attempts)},
+            {"header_only_by_event",std::move(header_counts)}};
+        if(metadata_only) {
+            builder.store.first=first_observed;builder.store.last=last_observed;
+            builder.store.metadata["supplement_scanned_events"]=static_cast<std::int64_t>(reader.line);
+            builder.store.metadata["source_ref_kind"]="source_line";
+        }
+        *output=perfsage::facts::own(std::move(builder.store));return 0;
+    }catch(const std::exception& e){sys_facts_error=e.what();return 1;}catch(...){sys_facts_error="native SYS fact allocation failed";return 1;}
+}
+
+SYS_API int perfsage_sys_facts_build(const unsigned char* data,std::uint64_t size,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
+    const char* const* present_fields,int present_continuous,void** output)noexcept {
+    return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,present_names,present_count,
+        present_fields,present_continuous,output,false);
+}
+// Native export supplementation: scan once, retain only missing metadata
+// families. No second scheduler/function fact store or Python event projection.
+SYS_API int perfsage_sys_metadata_build(const unsigned char* data,std::uint64_t size,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
+    const char* const* present_fields,int present_continuous,void** output)noexcept {
+    return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,present_names,present_count,
+        present_fields,present_continuous,output,true);
+}
+
+#endif // PERFSAGE_REFERENCE_PARSERS_ONLY
+
 // A separate narrow capability: no all-event merge, text rendering or Python
 // event objects. Source offsets are byte references, never synthetic line IDs.
 SYS_API int perfsage_sys_filemap_abi() noexcept {return 1;}
@@ -183,21 +499,13 @@ SYS_API int perfsage_sys_filemap_scan(void* context,std::uint64_t limit,const Sy
     auto& r=*static_cast<Reader*>(context);r.filemaps.clear();*count=0;*scanned=0;*malformed=0;*rows=nullptr;
     try {
         if(!r.error.empty()) throw std::runtime_error(r.error);
-        struct Plan { const Field *pid=nullptr,*dev=nullptr,*ino=nullptr,*order=nullptr; };
-        std::vector<Plan> plans(65536);std::vector<bool> known(65536,false),selected(65536,false);
+        std::vector<FilemapPlan> plans(65536);std::vector<bool> known(65536,false),selected(65536,false);
         bool any=false;
         for(const auto& entry:r.formats) {
             if(entry.first>=plans.size()) throw std::runtime_error("invalid HiTrace event ID");
             known[entry.first]=true;
             if(!entry.second.filemap) continue;
-            any=true;selected[entry.first]=true;auto& p=plans[entry.first];
-            for(const auto& f:entry.second.fields) {
-                if(f.name=="common_pid") p.pid=&f;
-                else if(f.name=="s_dev" || f.name=="dev") p.dev=&f;
-                else if(f.name=="i_ino" || f.name=="ino") p.ino=&f;
-                else if(f.name=="order") p.order=&f;
-            }
-            if(!p.pid || !p.dev || !p.ino) throw std::runtime_error("filemap format lacks pid/dev/ino");
+            any=true;selected[entry.first]=true;plans[entry.first]=filemap_plan(entry.second);
         }
         if(!any) return 0;
         for(const auto& page:r.pages) {
@@ -214,15 +522,8 @@ SYS_API int perfsage_sys_filemap_scan(void* context,std::uint64_t limit,const Sy
                         try {
                             if(delta>std::numeric_limits<std::uint64_t>::max()-page.base)
                                 throw std::runtime_error("filemap timestamp overflow");
-                            auto dev=r.integer(cursor,length,*p.dev),ino=r.integer(cursor,length,*p.ino);
-                            auto tid=static_cast<std::int64_t>(r.integer(cursor,length,*p.pid));
-                            auto order=p.order ? static_cast<std::int64_t>(r.integer(cursor,length,*p.order)) : -1;
-                            // Kernel dev_t, not the userspace encoded st_dev layout.
-                            if(dev>0xffffffffULL || order < -1 || order>30 || tid<0)
-                                throw std::runtime_error("invalid filemap identity/order");
                             if(r.filemaps.size()>=limit) throw std::length_error("filemap row budget exceeded");
-                            r.filemaps.push_back({page.base+delta,cursor,ino,dev>>20,dev&0xfffff,tid,
-                                                 static_cast<std::int64_t>(page.cpu),order});
+                            r.filemaps.push_back(filemap_row(r,p,cursor,length,page.base+delta,page.cpu));
                         } catch(const std::runtime_error&) {++*malformed;}
                     }
                 }

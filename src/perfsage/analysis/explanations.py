@@ -78,7 +78,7 @@ def _timestamp(value):
 def _link_intervals(record,tid):
     """Public identity and timing decoding, without window attribution."""
     relation=record.get('relationship') or {}
-    expected={'task':'await_result','ipc':'await_result','presentation':'frame_submission',
+    expected={'task':'await_result','ipc':'await_result','lock':'lock_owner_wakeup','presentation':'frame_submission',
         'input':'input_frame','runtime':'gc_pause','resource_limit':'resource_limit'}
     family=record.get('family')
     refs=record.get('evidence_refs')
@@ -156,7 +156,7 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
     def materialize(record,links,waiting_tid,wa,wb,sink):
         nonlocal used
         worker=record.get('worker_tid')
-        if worker is None or record.get('family') not in ('task','ipc'):return
+        if worker is None or record.get('family') not in ('task','ipc','lock'):return
         try:
             a,b=_timestamp(record['start_ns']),_timestamp(record['end_ns'])
             spans=_intersections(links,[(a,b)])
@@ -166,7 +166,7 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
             if not spans:return
             used+=len(spans)
             record['worker_results']=query_callback(raw,[dict(thread_id=worker,start_time_us=x//1000,
-                end_time_us=(y+999)//1000,analysis_depth='deep',investigation_profile='runnable',
+                end_time_us=(y+999)//1000,analysis_depth='deep',investigation_profile='all' if record['family']=='lock' else 'runnable',
                 _skip_scenario_evidence=True) for x,y in spans],backend)
             record['worker_states']=[dict(start_ns=max(x,row[0]),end_ns=min(y,row[1]),state=row[2])
                 for x,y in spans for row in state_rows_in_window(raw,worker,x,y) if min(y,row[1])>max(x,row[0])]
@@ -178,7 +178,9 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
                 record['waiting_context']=waiting.get('resource_context') or {}
         except (KeyError,ValueError,TypeError,OverflowError) as exc:
             sink.append(dict(id=record.get('id'),reason='worker_query_failed',detail=str(exc)))
-    for original in chain(raw.get('scenario_records') or [],public_rows['records'],limits):
+    external=(row for row in raw.get('scenario_records') or []
+              if not isinstance(row,dict) or row.get('family')!='lock')
+    for original in chain(external,public_rows['records'],limits):
         if not isinstance(original,dict):continue
         relation=original.get('relationship') or {}
         if not isinstance(relation,dict) or relation.get('waiting_thread_id')!=tid:continue
@@ -205,8 +207,8 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
     # requests, without recursive analysis or expanding the per-query budget.
     queue=[]
     for record in records:
-        if record.get('family') in ('task','ipc'):
-            ancestry=(record['public_lifecycle_id'],) if record.get('lifecycle_contract')=='public-lifecycle/1' else ()
+        if record.get('family') in ('task','ipc','lock'):
+            ancestry=(record['public_lifecycle_id'],) if record.get('lifecycle_contract') in ('public-lifecycle/1','public-lock/1') else ()
             for result in record.get('worker_results') or []:queue.append((result,record['worker_tid'],ancestry))
     position=0
     while position<len(queue) and position<limit:
@@ -402,7 +404,7 @@ def _investigate_scope(finding,policy=None, *, include_existing=True, depth=0):
                             dict(finding,thread_id=record['worker_tid'],start_ns=a,end_ns=b,result=worker_result),policy)
                         for cause in worker['causes']:
                             cause=_project_dependency_parent(deepcopy(cause),dict(family=record['family'],id=record['id'],
-                                worker_tid=record['worker_tid']),record.get('lifecycle_contract')=='public-lifecycle/1')
+                                worker_tid=record['worker_tid']),record.get('lifecycle_contract') in ('public-lifecycle/1','public-lock/1'))
                             causes.append(cause)
             except (KeyError,ValueError,TypeError,AttributeError,OverflowError) as exc:
                 diagnostics.append(dict(id=record.get('id'),family=record.get('family'),reason='scenario_evidence_incomplete',detail=str(exc)))

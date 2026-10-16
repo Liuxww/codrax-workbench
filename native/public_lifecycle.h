@@ -32,6 +32,19 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_async_columns(void*,const int64_t*
 // field=0 exact observed name, field=1 raw cookie text; borrowed until result_free.
 PERFSAGE_KERNEL const char* perfsage_public_lifecycle_async_text(void*,size_t,int);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_async_retention(void*);
+// Lock ABI 1: actor rows tid,pid,incarnation,start,end; wake rows waiter,
+// waker,wait_start,wake_time,source ordinal; states retain the existing width 5.
+// A sampled owner alone never authorizes an attributed wait edge.
+PERFSAGE_KERNEL int perfsage_public_lifecycle_locks_abi();
+PERFSAGE_KERNEL int perfsage_public_lifecycle_add_locks(void*,const PerfsageLifecycleFunction*,size_t,
+    const int64_t*,size_t,const int64_t*,size_t,const int64_t*,size_t);
+// Separately admitted Bionic PI owner marker. Reuses the same wait/wake/lifetime
+// proof and output contract; generic pthread/futex waits supply no owner.
+PERFSAGE_KERNEL int perfsage_public_lifecycle_pthread_locks_abi();
+PERFSAGE_KERNEL int perfsage_public_lifecycle_add_pthread_locks(void*,const PerfsageLifecycleFunction*,size_t,
+    const int64_t*,size_t,const int64_t*,size_t,const int64_t*,size_t);
+// id,waiter,owner,start,end,source function,wake ordinal,owner incarnation.
+PERFSAGE_KERNEL int perfsage_public_lifecycle_lock_columns(void*,const int64_t**,size_t*);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_query(void*,int64_t,int64_t,int64_t,
     const int64_t*,size_t,size_t,void**);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_columns(void*,const int64_t**,size_t*);
@@ -43,6 +56,14 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_task_context_columns(void*,const i
 // Block-site observation ABI 1: task observation ID, source function index,
 // reviewed tag code, PID, process incarnation. No wait interval/owner/ready claim.
 PERFSAGE_KERNEL int perfsage_public_lifecycle_block_sites_abi();
+// Additive lock-context ABI 1, explicit version-gated enable during construction
+// before any concurrent query. Returns:
+// run, block, wake, tag, previous_end, resume_start, observed_gap,
+// before_wake_path, after_wake_path, previous_run. These are observed execution
+// intervals, NOT lock ownership, pure blocking, readiness or queue delay.
+PERFSAGE_KERNEL int perfsage_public_lifecycle_task_lock_context_abi();
+PERFSAGE_KERNEL int perfsage_public_lifecycle_enable_task_lock_context(void*);
+PERFSAGE_KERNEL int perfsage_public_lifecycle_task_lock_context_columns(void*,const int64_t**,size_t*);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_block_site_columns(void*,const int64_t**,size_t*);
 PERFSAGE_KERNEL void perfsage_public_lifecycle_result_free(void*);
 PERFSAGE_KERNEL void perfsage_public_lifecycle_free(void*);

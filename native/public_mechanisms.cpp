@@ -1,4 +1,4 @@
-#include "kernel_api.h"
+#include "public_mechanisms.h"
 #include "interval_sets.h"
 #include "transaction_identity.h"
 #include "ffrt_markers.h"
@@ -14,11 +14,6 @@
 // 99b01a65cc4c104933788b3143285ab6bae65827), OpenHarmony 6.0 component commits
 // recorded in knowledge/public_mechanism_baseline.json. These are measured
 // stage facts, not claims that a vendor build equals upstream or that GPU is slow.
-struct PublicFunction {
-    int64_t start,end,tid,complete;
-    const char* name;
-    const int64_t* states;size_t state_count; // state,start,end; same five-state contract
-};
 namespace {
 constexpr int64_t bound=9007199254740991LL;
 bool valid(int64_t v) {return v>=-bound && v<=bound;}

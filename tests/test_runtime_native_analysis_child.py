@@ -29,9 +29,11 @@ com.demo.app-10 (   10) [000] d..2 1.060002: sched_switch: prev_comm=com.demo.ap
 
 @pytest.mark.parametrize('referenced_sources',[False,True,'prepared'])
 def test_real_native_analysis_delivers_result_set_without_trace_payload(tmp_path,monkeypatch,referenced_sources):
-    native=Path('build/perfsage-result-assembly-20261015.dll').resolve()
+    from perfsage.native_library import discover_native_library
+    native=Path(discover_native_library()).resolve()
     from perfsage.vnext.doctor import _check_native
     assert _check_native(native)['numeric_kernels']['whole_frame_computation']
+    assert _check_native(native)['numeric_kernels']['complete_unit_boundary']
     monkeypatch.setenv('PERFSAGE_NATIVE_LIBRARY',str(native))
     monkeypatch.setenv('PERFSAGE_INTERVAL_LIBRARY',str(native))
     monkeypatch.setenv('PYTHONPATH',str(Path('src').resolve()))

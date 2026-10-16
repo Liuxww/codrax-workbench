@@ -2,6 +2,7 @@
 import base64
 import json
 import time
+from http.client import IncompleteRead
 from urllib.parse import urlsplit
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -95,10 +96,14 @@ class HttpVersionProvider:
                     if not block:break
                     if sink.size+len(block)>message['expected_size']:raise WorkbenchError('version_content_changed',409)
                     sink.write(block)
-            if sink.size!=message['expected_size'] or sink.digest.hexdigest()!=message['expected_sha256']:
+            if sink.size!=message['expected_size']:
+                raise WorkbenchError('version_content_changed',409,retryable=sink.size<message['expected_size'])
+            if sink.digest.hexdigest()!=message['expected_sha256']:
                 raise WorkbenchError('version_content_changed',409)
             return receipt
         except WorkbenchError:raise
+        except IncompleteRead:
+            raise WorkbenchError('version_content_changed',409,retryable=True) from None
         except HTTPError as exc:raise self.http_error(exc.code) from None
         except Exception:raise WorkbenchError('provider_unavailable',503,retryable=True) from None
 

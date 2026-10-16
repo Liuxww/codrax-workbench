@@ -1,0 +1,86 @@
+#pragma once
+
+#include "analysis_unit_contract.h"
+#include <stdexcept>
+
+namespace perfsage::unit {
+namespace finding_projection {
+inline const Value& member(const Value& value,const char* key) {
+    static const Value absent;
+    const auto* fields=std::get_if<facts::Object>(&value.data);
+    if(!fields)return absent;
+    const auto found=fields->find(key);return found==fields->end()?absent:found->second;
+}
+inline void copy_present(Value& target,const Value& source,const char* key) {
+    if(!member(source,key).null())target[key]=member(source,key);
+}
+}
+
+// Publish the identity and already-computed conclusion under the established
+// finding envelope. This projection cannot query facts, select a frame, run a
+// root rule, or upgrade an unknown result. Native-only context remains intact
+// for the population validator and future continuation.
+inline void project_finding_envelopes(InvestigationResults& investigation,
+        const ScopePlan& plan,const SourceSet& sources,const ComparisonPlan& comparisons) {
+    using namespace finding_projection;
+    for(auto& finding:investigation.findings.items()) {
+        const auto& identity=member(finding,"scope_identity");
+        const auto* ordinal=std::get_if<I>(&member(identity,"ordinal").data);
+        if(!ordinal||*ordinal<0||std::size_t(*ordinal)>=plan.scopes.size())
+            throw std::runtime_error("native finding has no matching planned scope");
+        const auto& scope=plan.scopes[std::size_t(*ordinal)];
+        if(scope.source_index>=sources.entries.size())throw std::runtime_error("native finding source is unavailable");
+        const auto& source=sources.entries[scope.source_index].descriptor;
+        const auto& observation=scope.observation;
+        const auto& wrapped=member(observation,"metric");
+        const auto& metric=std::holds_alternative<facts::Object>(wrapped.data)?wrapped:observation;
+        for(const auto* key:{"observation_id","source_id","trace_id","side"})copy_present(finding,observation,key);
+        if(member(finding,"source_id").null())finding["source_id"]=member(source,"source_id");
+        if(member(finding,"side").null())finding["side"]=member(source,"side");
+        if(member(finding,"trace_id").null())finding["trace_id"]=member(source,"trace_id");
+        for(const auto* key:{"metric_id","metric_kind","count","sample_id","metric_definition_id",
+                "definition_revision","startup_type","measurement"})finding[key]=member(metric,key);
+        Value business_scope=member(metric,"scope");
+        if(!std::holds_alternative<facts::Object>(business_scope.data))business_scope=Value::object();
+        const auto& location=member(observation,"location");
+        const auto& phase=member(location,"phase");
+        if(!phase.null()){business_scope["startup_phase"]=phase;finding["startup_phase"]=phase;}
+        finding["scope"]=std::move(business_scope);
+        finding["duration_ns"]=scope.end_ns-scope.start_ns;
+        // Every original scope was measured with profile=all and investigated
+        // by the kernel. This is execution depth, not proof of a mechanism.
+        finding["analysis_depth"]="deep";
+        facts::Array refs;
+        const auto& original=member(source,"original_path");
+        refs.push_back(original.null()?member(source,"path"):original);
+        if(!location.null())refs.push_back(location);
+        finding["evidence_refs"]=std::move(refs);
+        Value result=Value::object();
+        result["thread_id"]=scope.tid;result["start_time_us"]=scope.start_ns/1000;
+        result["end_time_us"]=scope.end_ns/1000;
+        result["frame_start_ns"]=scope.start_ns;result["frame_end_ns"]=scope.end_ns;
+        result["analysis_depth"]="deep";
+        for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
+                "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
+                "functions","resource_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
+                "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
+                "validation_hypotheses","source_status","continuation","analysis_purpose","metric_kind",
+                "metric_id","count","scope"})
+            copy_present(result,finding,key);
+        finding["result"]=std::move(result);
+        finding["comparison_contract_id"]=member(comparisons.contract,"id");
+        for(const auto& item:comparisons.items)if(item.target_scope==std::size_t(*ordinal)) {
+            finding["comparison"]=item.comparison;break;
+        }
+        // Never sort the hypotheses here: their first element is the original
+        // deterministic conclusion. Supplementary explanations stay appended.
+        // Relative hypotheses and absolute validation must have been computed
+        // independently by the native investigation. A missing validation set
+        // remains explicit; this projector never duplicates one into the other.
+        // top_function was selected from measured exclusive Running by the
+        // native function kernel; causal_function follows the first root.
+        // A CPU/IO root must not erase the independently measured top function.
+    }
+}
+}

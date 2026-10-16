@@ -66,7 +66,9 @@ def assemble(unit,objects,engine_root,namespace,parents_ref,workers,descriptor_d
     def receipts():
         for reference in references:
             part=reference.load()
-            for source in part['facts']['sources']:
+            population=(part['source_identities'] if part.get('schema')=='native-analysis-unit-reference/1'
+                        else part['facts']['sources'])
+            for source in population:
                 identity=source['source_id']
                 if identity in seen or expected.get(identity)!=(source['side'],source['sha256']):
                     raise ValueError('case source population duplicates or differs from plan')

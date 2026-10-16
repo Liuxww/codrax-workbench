@@ -30,6 +30,12 @@ class RunCatalog(Protocol):
     def save_groups(self, run_id, groups):
         """Persist completed groups for subsequent history queries."""
 
+    def selected_problem_revisions(self, selected_run_ids):
+        """Read only explicitly selected historical records for native comparison."""
+
+    def review_problem(self, request_id, revision_id, dataset_id, context, status, payload):
+        """Commit a native review under revision/idempotency storage guards."""
+
 
 class InvestigationExecution(Protocol):
     """Pure root calculation and bounded pool lifetime, not publication."""

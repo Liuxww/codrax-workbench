@@ -1,6 +1,8 @@
 #include "public_lifecycle.h"
 #include "interval_sets.h"
 #include "ffrt_markers.h"
+#include "analysis_core.h"
+#include <cstring>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -28,12 +30,17 @@ struct AsyncRow {
     std::string_view name,raw_cookie;
 };
 struct Source {
+    struct Lock {int64_t id,waiter,owner,start,end,function,wake,epoch;};
+    std::map<int64_t,std::vector<Lock>> locks;
+    std::map<int64_t,std::vector<int64_t>> lock_ends;
     std::vector<Call> calls;std::map<int64_t,std::vector<size_t>> callers;
     std::map<int64_t,std::vector<int64_t>> caller_ends,state_ends,worker_ends;
     std::map<int64_t,std::vector<std::array<int64_t,4>>> states;
     std::vector<PerfsageLifecycleFunction> functions;
     std::vector<Task> tasks;std::map<int64_t,std::vector<std::pair<size_t,size_t>>> workers;
     std::map<size_t,std::array<int64_t,5>> task_context;
+    std::map<size_t,std::array<int64_t,9>> task_lock_context;
+    bool lock_context_enabled=false;
     std::map<int64_t,std::vector<std::array<size_t,3>>> block_sites;
     std::map<int64_t,std::vector<AsyncRow>> asynchronous;
     std::map<int64_t,std::vector<int64_t>> asynchronous_ends;
@@ -41,8 +48,9 @@ struct Source {
     std::map<int64_t,std::vector<std::pair<int64_t,int64_t>>> diagnostics;
 };
 struct Result {
+    std::vector<int64_t> locks;
     std::array<std::vector<int64_t>,4> columns;
-    std::vector<int64_t> task_context,block_sites,asynchronous;
+    std::vector<int64_t> task_context,block_sites,asynchronous,task_lock_context;
     std::vector<std::array<std::string,2>> async_text;
     int endpoint_retention=0;
 };
@@ -321,6 +329,17 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_query(void* handle,int64_t tid,int
     if(!handle||!result||tid<=0||start<0||end<=start||end>bound||(excluded_count&&!excluded)||limit>256)return 2;
     *result=nullptr;const auto& source=*static_cast<Source*>(handle);auto output=std::make_unique<Result>();
     std::set<int64_t> omit;if(excluded_count)omit.insert(excluded,excluded+excluded_count);
+    const auto lock_entry=source.locks.find(tid);size_t lock_count=0;
+    if(lock_entry!=source.locks.end()) {
+        const auto& ends=source.lock_ends.at(tid);
+        for(size_t i=static_cast<size_t>(std::upper_bound(ends.begin(),ends.end(),start)-ends.begin());i<lock_entry->second.size();++i) {
+            const auto& row=lock_entry->second[i];if(row.start>=end)break;
+            if(row.end<=start||omit.count(row.id))continue;
+            if(lock_count++>=limit){output->columns[3].push_back(11);break;}
+            output->locks.insert(output->locks.end(),{row.id,row.waiter,row.owner,std::max(start,row.start),
+                std::min(end,row.end),row.function,row.wake,row.epoch});
+        }
+    }
     const auto entry=source.callers.find(tid);size_t selected=0;
     if(entry!=source.callers.end())for(size_t k=static_cast<size_t>(std::upper_bound(source.caller_ends.at(tid).begin(),
         source.caller_ends.at(tid).end(),start)-source.caller_ends.at(tid).begin());k<entry->second.size();++k) {
@@ -354,6 +373,11 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_query(void* handle,int64_t tid,int
         const auto& context=source.task_context.at(run_id);
         output->task_context.push_back(static_cast<int64_t>(run_id));
         output->task_context.insert(output->task_context.end(),context.begin(),context.end());
+        const auto lock_context=source.task_lock_context.find(run_id);
+        if(lock_context!=source.task_lock_context.end()) {
+            output->task_lock_context.push_back(static_cast<int64_t>(run_id));
+            output->task_lock_context.insert(output->task_lock_context.end(),lock_context->second.begin(),lock_context->second.end());
+        }
     }
     const auto blocks=source.block_sites.find(tid);size_t block_count=0;
     if(blocks!=source.block_sites.end()) {
@@ -399,6 +423,41 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_task_context_columns(void* result,
     *data=values.data();*size=values.size();return 0;
 }
 PERFSAGE_KERNEL int perfsage_public_lifecycle_block_sites_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_task_lock_context_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_enable_task_lock_context(void* handle) try {
+    if(!handle)return 2;
+    auto& source=*static_cast<Source*>(handle);
+    if(source.lock_context_enabled)return 0;
+    std::map<size_t,std::array<int64_t,9>> contexts;
+    for(const auto& task:source.tasks) {
+        // Existing task_context contains only uniquely submitted, nonoverlapping
+        // execution timelines in one observed process incarnation.
+        auto blocks=task.blocks;
+        std::stable_sort(blocks.begin(),blocks.end(),[&](size_t a,size_t b){return source.functions[a].start<source.functions[b].start;});
+        for(size_t i=1;i<task.runs.size();++i) {
+            const auto run_id=task.runs[i],previous_id=task.runs[i-1];
+            const auto ctx=source.task_context.find(run_id);
+            if(ctx==source.task_context.end()||ctx->second[1]<0||ctx->second[2]!=1)continue;
+            const auto& previous=source.functions[previous_id];const auto& run=source.functions[run_id];
+            const auto wake_id=static_cast<size_t>(ctx->second[1]);const auto& wake=source.functions[wake_id];
+            if(previous.end>=run.start||wake.start<previous.end||wake.end>run.start)continue;
+            auto first=std::lower_bound(blocks.begin(),blocks.end(),previous.start,[&](size_t id,int64_t time){return source.functions[id].start<time;});
+            auto last=std::lower_bound(first,blocks.end(),previous.end,[&](size_t id,int64_t time){return source.functions[id].start<time;});
+            if(last-first!=1)continue; // No arbitrary choice among repeated/other block reasons.
+            const auto block_id=*first;const auto& block=source.functions[block_id];
+            const auto tag=perfsage::ffrt_block_site(block.name);
+            if((tag!=5&&tag!=6&&tag!=9&&tag!=10)||block.tid!=previous.tid||block.end>previous.end)continue;
+            contexts.emplace(run_id,std::array<int64_t,9>{static_cast<int64_t>(block_id),static_cast<int64_t>(wake_id),tag,
+                previous.end,run.start,run.start-previous.end,wake.start-previous.end,run.start-wake.start,
+                static_cast<int64_t>(previous_id)});
+        }
+    }
+    source.task_lock_context=std::move(contexts);source.lock_context_enabled=true;return 0;
+}catch(const std::bad_alloc&){return 4;}catch(...){return 2;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_task_lock_context_columns(void* result,const int64_t** data,size_t* size) {
+    if(!result||!data||!size)return 2;
+    const auto& rows=static_cast<Result*>(result)->task_lock_context;*data=rows.data();*size=rows.size();return 0;
+}
 PERFSAGE_KERNEL int perfsage_public_lifecycle_block_site_columns(void* result,const int64_t** data,size_t* size) {
     if(!result||!data||!size)return 2;
     const auto& values=static_cast<Result*>(result)->block_sites;
@@ -416,4 +475,130 @@ PERFSAGE_KERNEL const char* perfsage_public_lifecycle_async_text(void* result,si
 }
 PERFSAGE_KERNEL int perfsage_public_lifecycle_async_retention(void* result) {
     return result?static_cast<Result*>(result)->endpoint_retention:-1;
+}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_locks_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_lock_columns(void* result,const int64_t** data,size_t* size) {
+    if(!result||!data||!size)return 2;
+    const auto& rows=static_cast<Result*>(result)->locks;*data=rows.data();*size=rows.size();return 0;
+}
+static int add_observed_locks(void* handle,const PerfsageLifecycleFunction* functions,
+    size_t count,const int64_t* actors,size_t actor_count,const int64_t* wakes,size_t wake_count,
+    const int64_t* states,size_t state_count,bool pthread_pi) try {
+    if(!handle||(count&&!functions)||(actor_count&&!actors)||(wake_count&&!wakes)||(state_count&&!states))return 2;
+    auto& source=*static_cast<Source*>(handle);
+    if(!source.locks.empty())return 2;
+    using Row=std::array<int64_t,4>;
+    std::map<int64_t,std::vector<Row>> lives,waiting,waking;
+    std::set<int64_t> ambiguous;
+    for(size_t i=0;i<actor_count;++i) {
+        const auto* row=actors+i*5;
+        if(row[0]<=0||row[1]<=0||row[2]<=0||row[3]<0||row[4]<=row[3]||row[4]>bound)return 2;
+        lives[row[0]].push_back({row[3],row[4],row[1],row[2]});
+    }
+    for(auto& [tid,rows]:lives) {
+        std::sort(rows.begin(),rows.end());int64_t previous=-1;
+        for(const auto& row:rows){if(row[0]<previous)ambiguous.insert(tid);previous=std::max(previous,row[1]);}
+    }
+    const auto life=[&](int64_t tid,int64_t a,int64_t b)->const Row* {
+        const auto it=lives.find(tid);if(it==lives.end()||ambiguous.count(tid))return nullptr;
+        const auto& rows=it->second;
+        const auto after=std::upper_bound(rows.begin(),rows.end(),a,[](int64_t time,const Row& row){return time<row[0];});
+        if(after==rows.begin())return nullptr;
+        const auto& row=*std::prev(after);return row[0]<=a&&b<=row[1]?&row:nullptr;
+    };
+    for(size_t i=0;i<state_count;++i) {
+        const auto* row=states+i*5;
+        if(row[0]<=0||row[1]<=0||row[2]<0||row[2]>4||row[3]<0||row[4]<row[3]||row[4]>bound)return 2;
+        if(row[2]>=2)waiting[row[0]].push_back({row[3],row[4],row[1],row[2]});
+    }
+    for(auto& [tid,rows]:waiting){(void)tid;std::sort(rows.begin(),rows.end());}
+    for(size_t i=0;i<wake_count;++i) {
+        const auto* row=wakes+i*5;
+        if(row[0]<=0||row[1]<=0||row[2]<0||row[3]<=row[2]||row[3]>bound||row[4]<0)return 2;
+        waking[row[0]].push_back({row[3],row[2],row[1],row[4]});
+    }
+    for(auto& [tid,rows]:waking){(void)tid;std::sort(rows.begin(),rows.end());}
+    std::vector<const char*> names;std::vector<size_t> sizes;
+    for(size_t i=0;i<count;++i) {
+        const auto& f=functions[i];if(!f.name||f.start<0||f.end<=f.start||f.end>bound)return 2;
+        names.push_back(f.name);sizes.push_back(std::strlen(f.name));
+    }
+    std::vector<int64_t> decoded(count*14);
+    if(pthread_pi) {
+        // Bionic PIMutexTimedLock masks FUTEX_TID_MASK, samples owner, then
+        // traces the PI futex call. Normal mutex traces do not emit an owner.
+        constexpr std::string_view prefix="Contending for pthread mutex owned by tid: ";
+        for(size_t i=0;i<count;++i) {
+            std::string_view name(names[i],sizes[i]);
+            if(name.substr(0,2)=="H:")name.remove_prefix(2);
+            if(name.substr(0,prefix.size())!=prefix)continue;
+            name.remove_prefix(prefix.size());int64_t owner=0;
+            const auto parsed=std::from_chars(name.data(),name.data()+name.size(),owner);
+            if(parsed.ec!=std::errc{}||parsed.ptr!=name.data()+name.size()||owner<=0||owner>INT32_MAX)continue;
+            decoded[i*14]=3;decoded[i*14+1]=owner;
+        }
+    } else if(perfsage_lock_markers(names.data(),sizes.data(),count,decoded.data()))return 2;
+    std::map<std::pair<int64_t,int64_t>,Source::Lock> chosen;
+    for(size_t i=0;i<count;++i) {
+        const auto& f=functions[i];const auto owner=decoded[i*14+1];bool linked=false;
+        const auto* caller=life(f.tid,f.start,f.end);const auto* worker=life(owner,f.start,f.end);
+        const auto* process=life(f.pid,f.start,f.end);
+        if(f.complete&&decoded[i*14]&&owner>0&&owner!=f.tid&&caller&&worker&&process&&
+            (*caller)[2]==f.pid&&(*worker)[2]==f.pid&&(*process)[3]==f.process_incarnation) {
+            const auto entry=waking.find(f.tid),state=waiting.find(f.tid);
+            if(entry!=waking.end()&&state!=waiting.end()) {
+                const auto& rows=entry->second;
+                for(auto it=std::lower_bound(rows.begin(),rows.end(),f.start,[](const Row& row,int64_t time){return row[0]<time;});
+                    it!=rows.end()&&(*it)[0]<=f.end;++it) {
+                    const auto& wake=*it;if(wake[2]!=owner)continue;
+                    // Conflicting/duplicated wake records are not owner proof.
+                    if((it!=rows.begin()&&std::prev(it)->at(0)==wake[0])||
+                        (std::next(it)!=rows.end()&&std::next(it)->at(0)==wake[0]))continue;
+                    std::vector<Span> spans;
+                    const auto& waiting_rows=state->second;
+                    auto first=std::upper_bound(waiting_rows.begin(),waiting_rows.end(),std::max(f.start,wake[1]),
+                        [](int64_t time,const Row& row){return time<row[0];});
+                    if(first!=waiting_rows.begin())--first;
+                    for(auto cursor=first;cursor!=waiting_rows.end();++cursor) {
+                        const auto& wait=*cursor;
+                        if(wait[0]>=wake[0])break;
+                        if(wait[2]!=(*caller)[3])continue;
+                        const auto a=std::max({f.start,wake[1],wait[0]}),b=std::min(wake[0],wait[1]);
+                        if(b>a)spans.emplace_back(a,b);
+                    }
+                    spans=perfsage::interval_union(std::move(spans));
+                    // One continuous observed sleep episode ending at this
+                    // owner wake; never attribute gaps or scheduler Running.
+                    if(spans.size()!=1||spans[0].second!=wake[0])continue;
+                    Source::Lock edge{-1,f.tid,owner,spans[0].first,spans[0].second,
+                        static_cast<int64_t>(i),wake[3],(*worker)[3]};
+                    const auto key=std::make_pair(f.tid,wake[3]);auto old=chosen.find(key);
+                    if(old==chosen.end()||f.end-f.start<functions[old->second.function].end-functions[old->second.function].start)
+                        chosen[key]=edge;
+                    linked=true;
+                }
+            }
+        }
+        if(!linked)source.diagnostics[f.tid].emplace_back(f.start,10);
+    }
+    int64_t id=static_cast<int64_t>(source.calls.size());
+    for(auto& [key,edge]:chosen){(void)key;edge.id=id++;source.locks[edge.waiter].push_back(edge);}
+    for(auto& [tid,rows]:source.locks) {
+        std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return std::tie(a.start,a.id)<std::tie(b.start,b.id);});
+        int64_t end=0;for(const auto& row:rows){end=std::max(end,row.end);source.lock_ends[tid].push_back(end);}
+    }
+    for(auto& [tid,rows]:source.diagnostics){(void)tid;std::sort(rows.begin(),rows.end());}
+    return 0;
+}catch(const std::bad_alloc&){return 4;}catch(...){return 2;}
+
+PERFSAGE_KERNEL int perfsage_public_lifecycle_add_locks(void* handle,const PerfsageLifecycleFunction* functions,
+    size_t count,const int64_t* actors,size_t actor_count,const int64_t* wakes,size_t wake_count,
+    const int64_t* states,size_t state_count) {
+    return add_observed_locks(handle,functions,count,actors,actor_count,wakes,wake_count,states,state_count,false);
+}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_pthread_locks_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_add_pthread_locks(void* handle,const PerfsageLifecycleFunction* functions,
+    size_t count,const int64_t* actors,size_t actor_count,const int64_t* wakes,size_t wake_count,
+    const int64_t* states,size_t state_count) {
+    return add_observed_locks(handle,functions,count,actors,actor_count,wakes,wake_count,states,state_count,true);
 }

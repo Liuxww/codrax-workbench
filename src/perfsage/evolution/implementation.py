@@ -40,6 +40,16 @@ def private_root(path,core):
 
 
 def prepare(store,settings,candidate_id):
+    return _prepare(store,settings,candidate_id,snapshot(core_root()))
+
+
+def prepare_many(store,settings,candidate_ids):
+    """One core fingerprint per bounded handoff batch, not per source chunk."""
+    frozen=snapshot(core_root())
+    return [_prepare(store,settings,identity,frozen) for identity in candidate_ids]
+
+
+def _prepare(store,settings,candidate_id,core_snapshot):
     root=core_root();private=private_root(settings['private_workspace'],root)
     candidate=store.candidate(candidate_id)
     if candidate['status']!='source_verified_pending_behavior_review':raise ValueError('source evidence has not passed')
@@ -48,7 +58,7 @@ def prepare(store,settings,candidate_id):
         raise ValueError('checks must be operator-owned argv arrays')
     task=dict(schema='codrax-implementation-task/1',candidate_id=candidate_id,
         proposal=json.loads(candidate['payload']),source_review=json.loads(candidate['review']),
-        private_workspace=str(private),core_workspace=str(root),core_snapshot=snapshot(root),
+        private_workspace=str(private),core_workspace=str(root),core_snapshot=core_snapshot,
         analysis_ir='codrax-analysis-ir/1',checks=checks,
         contract_resources=dict(analysis_ir='perfsage.evolution.contracts/analysis-ir.schema.json',
             extension_manifest='perfsage.evolution.contracts/extension-manifest.schema.json'),

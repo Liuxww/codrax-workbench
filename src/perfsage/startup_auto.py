@@ -142,6 +142,32 @@ class _AutoProvider:
 def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,synthetic=False,trace_cache=None,association_config=None,
                        analysis_config=None,completed_records=None,on_record=None,cancelled=lambda:False,
                        publication_guard=None,stop_at_first_frame=False):
+    """Compatibility input adapter to the complete native startup unit."""
+    from contextlib import nullcontext
+    from .vnext.configuration import load_configuration
+    from .vnext.native_execution import run_startup_inputs
+    if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
+        raise ValueError('workers must be a positive integer')
+    config=dict(analysis_config) if analysis_config is not None else load_configuration()
+    if association_config is not None:config['startup_association']=dict(association_config)
+    config['_native_startup_execution']=dict(application=application,synthetic=bool(synthetic),
+        trace_cache=str(trace_cache) if trace_cache is not None else None,
+        stop_at_first_frame=bool(stop_at_first_frame))
+    result=run_startup_inputs(list(targets),output,baselines=list(baselines),configuration=config,
+        workers=workers,cancelled=cancelled,publication_guard=publication_guard or nullcontext,
+        completed_records=completed_records,on_record=on_record)
+    from .output_branding import report_path
+    from .native_unit import NativeUnitRejected
+    summary=result.get('execution_summary')
+    if not isinstance(summary,dict) or any(key not in summary for key in ('startup_count','finding_count','cache_hits')):
+        raise NativeUnitRejected('native startup omitted its execution summary')
+    return dict(summary,status=result['status'],report_path=str(report_path(output).resolve()),
+                result_path=str((Path(output)/'analysis.json').resolve()),errors=result.get('errors',[]))
+
+
+def _run_startup_traces_oracle(targets,output,*,baselines=(),application=None,workers=4,synthetic=False,trace_cache=None,association_config=None,
+                       analysis_config=None,completed_records=None,on_record=None,cancelled=lambda:False,
+                       publication_guard=None,stop_at_first_frame=False):
     from .startup_checkpoint import check_cancelled
     check_cancelled(cancelled)
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:

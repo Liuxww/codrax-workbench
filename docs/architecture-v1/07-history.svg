@@ -235,14 +235,16 @@
 <!-- ReportProjector -->
 <g id="node12" class="node">
 <title>ReportProjector</title>
-<polygon fill="#f3f4f6" stroke="none" points="1,-450.6 1,-491.6 841.71,-491.6 841.71,-450.6 1,-450.6"/>
-<text xml:space="preserve" text-anchor="start" x="393.37" y="-474.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="371.99" y="-461" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ReportProjector</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-430.6" font-family="Consolas" font-size="12.00">+project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-400.2" font-family="Consolas" font-size="12.00">+operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-369.8" font-family="Consolas" font-size="12.00">+render(view): ArtifactRef</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-450.6 0,-450.6 842.71,-450.6 842.71,-450.6 0,-450.6"/>
-<polygon fill="none" stroke="#9ca3af" points="0,-358.4 0,-492.6 842.71,-492.6 842.71,-358.4 0,-358.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="1,-481 1,-522 841.71,-522 841.71,-481 1,-481"/>
+<text xml:space="preserve" text-anchor="start" x="393.37" y="-505.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="371.99" y="-491.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ReportProjector</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-461" font-family="Consolas" font-size="12.00">+project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-430.6" font-family="Consolas" font-size="12.00">+operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-400.2" font-family="Consolas" font-size="12.00">+render(view): ArtifactRef</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-369.8" font-family="Consolas" font-size="12.00">+bind native calculations to frozen input rows; restore order including failed rows</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-339.4" font-family="Consolas" font-size="12.00">+Python envelope / audit graph only; no root, coverage or impact recomputation</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-481 0,-481 842.71,-481 842.71,-481 0,-481"/>
+<polygon fill="none" stroke="#9ca3af" points="0,-328 0,-523 842.71,-523 842.71,-328 0,-328"/>
 </g>
 <!-- ReportProjector&#45;&gt;ResultAsset -->
 <g id="edge9" class="edge">
@@ -254,8 +256,8 @@
 <!-- ReportProjector&#45;&gt;HistoryComparison -->
 <g id="edge11" class="edge">
 <title>ReportProjector&#45;&gt;HistoryComparison</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M777.61,-492.57C923.58,-520.13 1084.26,-550.47 1196.11,-571.59"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1195.56,-574.33 1203.94,-573.06 1196.6,-568.83 1195.56,-574.33"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M842.63,-504.85C969.84,-528.87 1100.98,-553.62 1196.44,-571.65"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1195.7,-574.36 1204.08,-573.09 1196.74,-568.85 1195.7,-574.36"/>
 <text xml:space="preserve" text-anchor="middle" x="949.79" y="-540.9" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">read only projections</text>
 </g>
 <!-- PreparedReportFrames -->
@@ -275,8 +277,8 @@
 <!-- ReportProjector&#45;&gt;PreparedReportFrames -->
 <g id="edge10" class="edge">
 <title>ReportProjector&#45;&gt;PreparedReportFrames</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M609.72,-358.43C784.92,-295.72 1042.54,-203.5 1199.96,-147.15"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1200.77,-149.83 1207.36,-144.5 1198.88,-144.56 1200.77,-149.83"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M694.49,-328.09C860.85,-268.54 1066.63,-194.88 1200.18,-147.07"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1200.86,-149.8 1207.44,-144.47 1198.97,-144.53 1200.86,-149.8"/>
 <text xml:space="preserve" text-anchor="middle" x="949.79" y="-264.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">generation bound display handoff</text>
 </g>
 <!-- LocalHistoryComputeClient -->

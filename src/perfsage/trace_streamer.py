@@ -254,6 +254,11 @@ def open_fact_index(raw, windows=None, *, text_index_factory=None, reuse_supply=
 
 
 def cached_snapshot_valid(raw):
+    if isinstance(raw,dict) and raw.get('_native_fact_path'):
+        try:
+            stat=Path(raw['_native_fact_path']).stat()
+            return [stat.st_size,stat.st_mtime_ns]==raw.get('_native_fact_identity')
+        except OSError:return False
     if not isinstance(raw,dict) or raw.get('_fact_index_kind')!='trace_streamer':
         return True
     try:

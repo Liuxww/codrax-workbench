@@ -10,7 +10,13 @@ class SourceCapacityError(ValueError):
 class BatchSourceLifecycle(Protocol):
     residency_limit: int
     def validate(self, sources): ...
-    def acquire(self, sources, check): ...
+    def acquire(self, sources, check):
+        """Return every source in input order, including explicit per-source failures.
+
+        Cancellation, frozen-plan violations and task-wide failures still raise.
+        A failed source never supplies bytes or becomes an observed/normal source.
+        """
+        ...
     def release(self, sources): ...
 
 

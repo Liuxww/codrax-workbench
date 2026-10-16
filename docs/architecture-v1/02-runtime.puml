@@ -101,6 +101,7 @@ class AnalysisWorker <<service>> {
   +model_population headers independent of optional delegation: measured zero vs unmeasured vs legacy not_recorded
   +population_ref immutable small projection: first publication verifies full receipt; later budget reads do not reopen it
   +candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending
+  +coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: int

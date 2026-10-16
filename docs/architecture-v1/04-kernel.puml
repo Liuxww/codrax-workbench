@@ -9,11 +9,19 @@ interface KernelClientPort <<interface>> {
   +open(facts, context): SessionHandle
   +analyze_batch(session, batch, cancel): ResultBatchRef
   +close(session): void
+  +execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]
+  +execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
+  +reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
 }
 class LocalKernelClient <<adapter>> {
   +open(facts, context): SessionHandle
   +analyze_batch(session, batch, cancel): ResultBatchRef
   +close(session): void
+  +execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]
+  +execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
+  +reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
+  +ordered durable receipts; replay committed callback without recomputation
+  +freeze explicit historical revisions once; resume uses the same snapshot
 }
 class KernelSession <<C++>> {
   +query(request): FactView
@@ -22,6 +30,9 @@ class KernelSession <<C++>> {
   +analyze_batch(batch, cancel): ResultBatch
   +close(): void
   +resident_bytes(): uint64
+  +execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]
+  +execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]
+  +reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]
 }
 class FactIndex <<C++>> {
   +view(scope, families): FactView
@@ -41,6 +52,8 @@ class FactIndex <<C++>> {
   +register_async_observed(raw_prints, materialized_spans, retention): SourceHandle
   +read_async_observations(result): ExactNamesSignedCookiesAndSourceRefs
   +decode_lock_markers(names): OrderedLockFieldsAndUnverifiedReportedOwnerIds
+  +register_lock_waits(markers, actor_lifetimes, states, wakes): SourceOwnedLockIndex
+  +query_lock_waits(scope, excluded, limit): OwnerWakeCorroboratedWaitIntervals
   +observed_threads(columns): ThreadObservationBatch
   +capabilities(): CapabilitySet
 }
@@ -142,6 +155,47 @@ class SupplementaryDecision <<C++>> {
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
   +select_phase_work(rows, reference frames, minimum): index
 }
+class EvidencePacket <<C++>> {
+  +assemble_selected_scope(source, window): compact columns
+  +bind(existing_frame_kernel): native evidence inputs
+  +project(native_verdicts): conclusion evidence; no further queries
+}
+class NativeFactStore <<C++>> {
+  +state_rows / function_rows / point_rows: borrowed const facts
+  +event_decode_registry.h: shared payload whitelist; validated headers for unused events
+  +decode_statistics: runtime-only; never persisted as fact or fabricated on recovery
+  +metadata_family / point_families: read-only native views
+  +save / load: generation 4 integrity; explicit legacy generation 2/3 read
+  +source_clock_alignment: native filename / first event / explicit sync metadata
+  +official export supplement: selected raw SYS metadata; no duplicate full scheduler/function store
+  +filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets
+  +per-family coverage; source-line / SQLite-row / SYS-byte-offset references stay distinct
+}
+class DependencySource <<C++>> {
+  +register(Store): immutable per-Trace state / wait / query indexes
+  +analyze(request, budget, packet_builder): exact disjoint blocker scopes
+  +borrowed source lifetime; no Python fact callbacks
+}
+class NativeUnitRequest <<value>> {
+  +native-analysis-unit-request/1 [ABI 1; acceptance pending]
+  +manifest / kind / rows / input_assets: frozen input descriptors
+  +unit_identity / fingerprint / attempt / budget_receipt
+  +analysis_unit_identity: stable computation owner across continuation checkpoints
+  +parser limits: manifest.config.budgets max_events_per_trace / max_trace_bytes
+  +observation identity: metric / source / location / exact interval / thread
+  +no precomputed frames, roots or Trace event payload
+}
+class NativeUnitOutcome <<value>> {
+  +native-analysis-unit-result/1 [ABI 1; acceptance pending]
+  +analysis: complete computational conclusions and bounded evidence
+  +frame_inventory.source_counts: deduplicated source contributions; conflicting counts rejected
+  +selected_for_explanation: distinguish checks from new business conclusions
+  +execution_status independent of mechanism / evidence status
+  +model_population / candidate_facts: bounded native producer summaries
+  +receipt / continuation: derived durable data; no native pointers
+  +receipt lineage: original run / configuration / source / implementation
+  +diagnostics: timing and quality; not causal proof
+}
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
@@ -158,4 +212,15 @@ RuleEngine ..> DependencyInvestigator : causal investigation
 DifferenceInvestigator ..> RuleEngine : shared mechanisms
 MatchingEngine ..> FactIndex : original facts
 LocalKernelClient ..> SupplementaryDecision : numeric supplementary selection
+KernelSession *-- EvidencePacket : selected-scope evidence; migration in progress
+EvidencePacket ..> RuleEngine : reuse native decisions
+KernelSession *-- NativeFactStore : one immutable source generation
+EvidencePacket ..> NativeFactStore : borrow const facts; no Python projection
+KernelSession *-- DependencySource : one registration per source generation
+DependencySource ..> NativeFactStore : borrow immutable facts
+DependencySource ..> EvidencePacket : bounded native blocker packet builder
+LocalKernelClient ..> NativeUnitRequest : freeze descriptors; one native unit call
+KernelSession ..> NativeUnitRequest : consume frozen input; no Python analysis callbacks
+KernelSession ..> NativeUnitOutcome : complete decisions and derived receipt; design
+NativeUnitOutcome *-- ResultBatch : preserve existing measurements and decision semantics
 @enduml

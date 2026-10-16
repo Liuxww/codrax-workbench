@@ -327,10 +327,14 @@ def test_partial_download_checkpoint_resumes_without_redownloading_finished_file
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'partial'}).json()
     state['fail_candidate']='o2'
-    assert run_prepare(app,ack['id'])['status']=='failed'
+    assert run_prepare(app,ack['id'])['status']=='partial'
     with app.state.store.db() as db:
         data=db.execute('SELECT * FROM datasets WHERE id=?',(ack['id'],)).fetchone()
-        assert data['status']=='failed' and len(json.loads(data['request'])['version_completed'])==1
+        assert data['status']=='ready' and data['error_code']=='partial_inputs'
+        assert len(json.loads(data['request'])['version_completed'])==1
+        manifest=json.loads(data['manifest'])
+        assert len(manifest['entries'])==1 and len(manifest['errors'])==1
+        assert manifest['errors'][0]['error_code']=='version_content_changed'
     state['fail_candidate']=None
     assert run_prepare(app,ack['id'])['status']=='completed'
     downloads=[x['candidate_id'] for x in state['calls'] if x['action']=='download']

@@ -60,7 +60,7 @@ def prepare(finding,result,policy):
         minimum=max(1,int(float((policy or {}).get('explanation_min_duration_ms',1))*1e6))
         for index,record in enumerate(records):
             meta=dict(record=record,error=None,link_error=None,priority_detail={});metadata.append(meta)
-            family={'task':0,'ipc':1}.get(record.get('family'),-1)
+            family={'task':0,'ipc':1,'lock':2}.get(record.get('family'),-1)
             row=[family,0,0,0,0,0,0,0,1];priority=[0]*6
             if family>=0:
                 try:links.extend((index,a,b) for a,b in _link_intervals(record,tid))
@@ -69,8 +69,9 @@ def prepare(finding,result,policy):
                     try:
                         fields=('submitted_ns','ready_ns','start_ns','end_ns') if family==0 else (
                             'sent_ns','received_ns','start_ns','end_ns','reply_received_ns')
-                        times=[_timestamp(record[field]) for field in fields]
-                        row=[family,1,0,*times,*([0] if family==0 else []),int(family==0 or record.get('reply_to')==record['id'])]
+                        times=([_timestamp(record['start_ns'])]*3+[_timestamp(record['end_ns'])]*2 if family==2 else
+                               [_timestamp(record[field]) for field in fields])
+                        row=[family,1,0,*times,*([0] if family==0 else []),int(family!=1 or record.get('reply_to')==record['id'])]
                         workers=record.get('worker_results') or []
                         row[2]=(0 if not workers else 2 if any(int(worker.get('unknown_ns') or 0)>0 or
                             (worker.get('thread_identity') or {}).get('status')=='multiple_incarnations' for worker in workers) else 1)
@@ -88,7 +89,7 @@ def prepare(finding,result,policy):
         columns=[np.ascontiguousarray(rows,dtype=np.int64).reshape(-1,width) for rows,width in ((values,10),(links,3),(states,4))]
         columns.append(np.ascontiguousarray(priorities,dtype=np.float64).reshape(-1,6))
     except (ValueError,KeyError,TypeError,OverflowError,AttributeError):
-        if any(value>=0 for value in ipc_flags):raise
+        if any(value>=0 for value in ipc_flags) or any(r.get('family')=='lock' for r in records):raise
         return None
     args=[2,start,end,minimum]
     for column in columns[:3]:args.extend((column.ctypes.data_as(_IP),len(column)))
@@ -101,7 +102,7 @@ def project(packet,columns):
     output={};tid=packet.finding.get('thread_id');start,end=packet.scope.start,packet.scope.end
     for index,meta in enumerate(packet.metadata):
         record=meta['record']
-        if record.get('family') not in ('task','ipc'):continue
+        if record.get('family') not in ('task','ipc','lock'):continue
         item=dict(causes=[],diagnostics=[],worker_allowed=False);output[index]=item
         if meta['link_error'] is not None:item['diagnostics'].append(dict(id=record.get('id'),family=record.get('family'),
             reason='scenario_evidence_incomplete',detail=meta['link_error']))
@@ -116,7 +117,7 @@ def project(packet,columns):
                 events=[dict(name=title,start_ns=int(a),end_ns=int(b))])]
         else:
             state=STATES[stage-10];label={'running':'执行耗时','runnable':'优先级反转' if inversion else 'CPU调度延迟','io':'IO等待','d':'阻塞等待'}[state]
-            key=family+'_worker_'+state;title=('异步任务' if family=='task' else 'IPC服务线程')+label
+            key=family+'_worker_'+state;title={'task':'异步任务','ipc':'IPC服务线程','lock':'持锁关联线程'}[family]+label
             detail=dict(id=identity,worker_tid=record.get('worker_tid'),evidence_refs=record['evidence_refs'])
             if state=='runnable':detail.update(packet.metadata[record_index]['priority_detail'])
             tracks=[]
@@ -124,6 +125,10 @@ def project(packet,columns):
             supplementary=True,evidence='%s；影响时长 %.2f ms'%(title,amount/1e6),impact_duration_ms=amount/1e6,
             thread_id=tid,start_ns=start,end_ns=end,source_url=source,trace_markers=[],
             investigation_detail=dict(detail,intervals=spans.get(int(index),[])),semantic_tracks=tracks))
+        if family=='lock':
+            output[record_index]['causes'][-1]['investigation_detail']['lock_dependency']={field:record.get(field)
+                for field in ('marker','wake_evidence','owner_incarnation','ownership_boundary','capability_provenance')
+                if field!='capability_provenance' or field in record}
         if record.get('lifecycle_contract')=='public-lifecycle/1':
             from .public_mechanisms import baseline
             spec=baseline();source=spec['lifecycle']['ipc_source'];cause=output[record_index]['causes'][-1]
@@ -161,7 +166,7 @@ def execute(packet):
     function=_bound(library,'perfsage_analyze_scenarios',(ctypes.POINTER(_Scope),ctypes.POINTER(_VP)))
     status=function(ctypes.byref(packet.scope),ctypes.byref(handle))
     if status:
-        if any(row[9]>=0 for row in packet.columns[0]):
+        if any(row[9]>=0 or row[0]==2 for row in packet.columns[0]):
             raise ValueError('Native IPC scenario rejected facts: '+str(status))
         return None
     free=_bound(library,'perfsage_scenario_free',(_VP,));free.restype=None

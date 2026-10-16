@@ -94,14 +94,14 @@ def prepare_version_dataset(store,job,cancelled,progress):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event,Lock
     from ..query_runtime import bounded_results
-    stop=Event();guard=Lock()
+    stop=Event();guard=Lock();failed_traces={}
     def stopped():return stop.is_set() or cancelled()
     def download_one(value):
         nonlocal done
         group,item,context,admitted_kind=value
         if stopped():raise WorkbenchError('cancelled',409)
         key=encode([group['selection_id'],item['id']])
-        from .version_transfer import acquire_item
+        from .version_transfer import acquire_item,source_failure
         try:
             if key not in unavailable:acquire_item(store,job,dataset,request,provider,group,item,context,admitted_kind,stopped)
             if admitted_kind=='operations':
@@ -111,11 +111,18 @@ def prepare_version_dataset(store,job,cancelled,progress):
             if admitted_kind=='operations':
                 LOG.warning('stage=operation_download selection_id=%s status=failed error_code=%s retryable=%s',
                             group['selection_id'],exc.code,exc.retryable)
-            if admitted_kind!='operations' or exc.code!='object_unavailable':raise
-            with store.db(write=True) as db:
-                saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
-                saved.setdefault('version_unavailable_auxiliary',{})[key]=exc.code
-                db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(saved),job['dataset_id']))
+            if stopped():raise WorkbenchError('cancelled',409) from None
+            if admitted_kind=='trace' and source_failure(exc):
+                with guard:
+                    failed_traces[key]=dict(name=item['name'],kind='trace',error_code=exc.code,
+                        message=exc.code,retryable=exc.retryable,selection_id=group['selection_id'],
+                        item_id=item['id'],acquisition_attempts=getattr(exc,'acquisition_attempts',1))
+            elif admitted_kind=='operations' and exc.code=='object_unavailable':
+                with store.db(write=True) as db:
+                    saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
+                    saved.setdefault('version_unavailable_auxiliary',{})[key]=exc.code
+                    db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(saved),job['dataset_id']))
+            else:raise
         with guard:
             done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
     allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
@@ -142,15 +149,31 @@ def prepare_version_dataset(store,job,cancelled,progress):
     from .zip_uploads import expand
     limits=_limits(frozen.get('limits'))
     expanded=expand(store,dataset,frozen.get('sources',[]),limits,cancelled)
-    proposed=_discover(store,dataset,dict(frozen,sources=expanded),cancelled,limits)
+    # An empty acquired selection is valid only as an explicit failure ledger.
+    # Do not replace exhausted transfer errors with invalid_input_sources.
+    proposed=(_discover(store,dataset,dict(frozen,sources=expanded),cancelled,limits)
+              if expanded or not failed_traces else
+              dict(schema=1,frozen=True,complete=False,entries=[],candidates=[],errors=[]))
+    for group,item,_,kind in downloads:
+        failure=failed_traces.get(encode([group['selection_id'],item['id']]))
+        if failure:proposed['errors'].append(failure)
     if old.get('prepared_metadata'):proposed['prepared_metadata']=old['prepared_metadata']
     with store.db(write=True) as db:
         db.execute('UPDATE datasets SET manifest=?,request=? WHERE id=?',
                    (encode(proposed),encode(frozen),job['dataset_id']))
     manifest=prepare_dataset(store,job['dataset_id'],cancelled,progress=progress,workers=max(1,int(allocation)))
-    # A complete test selection cannot silently degrade to a partial selection.
+    # Preserve failed Trace records while allowing valid siblings to publish.
+    # Auxiliary preparation and an entirely unusable selection still fail.
     if manifest.get('errors'):
+        trace_names={item['name'] for _,item,_,kind in downloads if kind=='trace'}
+        trace_errors=all(error.get('kind')=='trace' or error.get('name') in trace_names
+                         for error in manifest['errors'])
+        partial=not metadata_only and trace_errors and any(entry['kind']=='trace' for entry in manifest['entries'])
+        codes={error['error_code'] for error in failed_traces.values()}
+        error_code='partial_inputs' if partial else next(iter(codes)) if len(codes)==1 else 'version_preparation_failed'
         with store.db(write=True) as db:
-            db.execute("UPDATE datasets SET status='failed',error_code='version_preparation_failed' WHERE id=?",(job['dataset_id'],))
-        raise WorkbenchError('version_preparation_failed')
+            db.execute('UPDATE datasets SET status=?,error_code=? WHERE id=?',
+                       ('ready' if partial else 'failed',error_code,job['dataset_id']))
+        if not partial:
+            raise WorkbenchError(error_code,retryable=all(error.get('retryable',False) for error in manifest['errors']))
     return manifest

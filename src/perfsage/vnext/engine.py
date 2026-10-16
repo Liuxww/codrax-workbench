@@ -634,6 +634,7 @@ def _parse_source(args):
         with telemetry as progress:
             fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),snapshot)
         parsed_source=_source_with_conversion(source,fact.value)
+        fact.value['_evolution_source_key']=source['sha256']
         return parsed_source,fact.value,dict(stage='parse',status='succeeded',cache_hit=fact.cache_hit,
             cache_reason=fact.cache_reason,elapsed_ms=round((perf_counter()-started)*1000,3))
     except Exception as exc:
@@ -657,6 +658,7 @@ def _parse_cache_hit(args):
     version=_parse_version(limits,source.get('format'))
     hit=StageCache(cache,**validation).lookup('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits))
     if hit is None:return None
+    hit.value['_evolution_source_key']=source['sha256']
     result = (_source_with_conversion(source,hit.value,cache_hit=True),hit.value,
               dict(stage='parse',status='succeeded',cache_hit=True,
                    cache_reason=hit.cache_reason,elapsed_ms=round(hit.elapsed_ms,3)))
@@ -816,7 +818,9 @@ def trace_snapshot_cache_version(limits=None,source_format=None):
 
 def load_trace_snapshot(source,cache,limits):
     """Public source-to-fact entry used by frame and startup workflows."""
-    return _snapshot_source(source,cache,limits)
+    raw=_snapshot_source(source,cache,limits)
+    raw['_evolution_source_key']=source['sha256']
+    return raw
 
 
 def _source_with_conversion(source,raw,cache_hit=None):
@@ -829,6 +833,8 @@ def _source_with_conversion(source,raw,cache_hit=None):
 
 
 def _analysis_fingerprint(manifest,backend):
+    from ..evolution.runtime import analysis_identity
+    evolution=analysis_identity()
     from .target_admission import VERSION as target_admission_version
     from ..analysis.public_mechanisms import baseline as public_mechanism_baseline
     from ..analysis.fence_chain import ASSOCIATION_VERSION
@@ -845,6 +851,7 @@ def _analysis_fingerprint(manifest,backend):
             target_admission=target_admission_version,
             public_mechanisms=public_mechanism_baseline()['version'],
             fence_association=ASSOCIATION_VERSION,
+            **({'capability_snapshot':evolution} if evolution is not None else {}),
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
             trace_parser=native_trace.TRACE_PARSER_VERSION,
             trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,
@@ -1342,6 +1349,18 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
                 manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
                 len(manifest.get('local_scopes') or []))
+    from .native_execution import run_trace
+    from perfsage.native_unit import NativeUnitCancelled
+    try:
+        return run_trace(context,resume=resume,capture_case_receipt=capture_case_receipt)
+    except NativeUnitCancelled as exc:
+        raise AnalysisCancelled(str(exc)) from exc
+
+
+def _analyze_run_oracle_context(context,*,resume=False,capture_case_receipt=False):
+    """Explicit migration oracle; production entry points must never call this."""
+    manifest=context.manifest;config=context.config;run=context.run;workers=context.workers
+    source_lifecycle=context.source_lifecycle
     from .case_batches import source_batches
     from .importer import partition_parse_sources
     admitted,excluded=partition_parse_sources(manifest['sources'],config.get('trace_conversion'))
@@ -1388,6 +1407,13 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
 
 
 def _has_single_case_receipt(run,fingerprint):
+    order=run/'native-unit-order.json'
+    if order.is_file():
+        header=read_json(order)
+        refs=header.get('receipts') or []
+        return (header.get('schema')=='native-analysis-unit-order/1' and
+                header.get('analysis_fingerprint')==fingerprint and len(refs)==1 and
+                Path(refs[0]['path']).is_file())
     from .case_checkpoint import read_checkpoint_header
     paths=list((run/'case-checkpoints').glob('*.json'))
     if len(paths)!=1:return False
@@ -1550,10 +1576,16 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False,capture_case_r
         with context.publication_guard():
             _raise_if_cancelled(context.run,'case_checkpoint')
             write_json(context.run/'case-receipts.json',index)
-    return publish_case_receipts(context,(reference.load() for reference in receipts),len(batches),excluded=excluded)
+    return _publish_case_receipts_oracle(context,(reference.load() for reference in receipts),len(batches),excluded=excluded)
 
 
 def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
+    """Publication entry consumes derived data; all reduction is native."""
+    from .native_execution import publish_receipts
+    return publish_receipts(context,receipts,batch_count,excluded=excluded)
+
+
+def _publish_case_receipts_oracle(context,receipts,batch_count,*,excluded=()):
     """Shared derived-population publication; no parser or root investigation."""
     from .case_checkpoint import combine,operation_frames
     manifest=context.manifest
@@ -2218,6 +2250,8 @@ def _prepare_run_facts(
         **({'compute_many':runtime.compute_many} if runtime is not None else {}))
     fact_query_version = [trace_pipeline_module.TRACE_QUERY_VERSION,
                           trace_pipeline_module.TRACE_FACT_VERSION]
+    from ..evolution.runtime import query_identity
+    fact_query_version=query_identity(fact_query_version)
     for source,raw,_ in parsed_sources.parsed:
         if raw is not None:
             from .platform_scope import source_platform
@@ -3129,6 +3163,8 @@ def _resume_investigation_frontiers(run, manifest, result, candidates, additiona
     fact_cache=StageCache(cache_home(run,manifest)/'fact-query-cache.sqlite')
     fact_version=['continuation/2',trace_pipeline_module.TRACE_QUERY_VERSION,
                   trace_pipeline_module.TRACE_FACT_VERSION]
+    from ..evolution.runtime import query_identity
+    fact_version=query_identity(fact_version)
     started=perf_counter();continued=[]
     LOG.warning('run_id=%s stage=continue_investigation progress=0/%d status=running',result['run_id'],len(candidates))
     append_event(run,run_id=result['run_id'],stage='continue_investigation',status='running',finished=0,total=len(candidates))
@@ -3324,6 +3360,15 @@ def _persist_continuation(run, result, evidence: ContinuedEvidence, additional_n
     return result
 
 def _continue_investigation(run_dir, *, additional_nodes=256, observation_ids=None):
+    from .native_execution import continue_run
+    from perfsage.native_unit import NativeUnitCancelled
+    try:
+        return continue_run(run_dir,additional_nodes=additional_nodes,observation_ids=observation_ids)
+    except NativeUnitCancelled as exc:
+        raise AnalysisCancelled(str(exc)) from exc
+
+
+def _continue_investigation_oracle(run_dir, *, additional_nodes=256, observation_ids=None):
     """Continue saved frontiers as a new generation of immutable inputs.
 
     Ordinary resume repairs an interrupted run; continuation expands the

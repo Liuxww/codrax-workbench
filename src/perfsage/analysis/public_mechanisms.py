@@ -108,4 +108,7 @@ def explain(finding,policy=None):
                 (result.get('scenario_evidence') or {}).get('task_lifecycles') or [],
                 task_block_observations=(result.get('scenario_evidence') or {}).get('task_block_observations') or [],
                 async_observations=(result.get('scenario_evidence') or {}).get('async_observations') or [])
+            if any(task.get('lock_resumption_context') for task in causes[-1]['investigation_detail']['task_lifecycles']):
+                causes[-1]['evidence']+='；另有关联锁调用后的任务执行观测间隔，详见恢复证据；不等于锁持有、纯阻塞或排队时长'
+                causes[-1]['investigation_detail']['lock_context_boundary']='supplementary_context_not_root_or_scope_impact'
     return causes

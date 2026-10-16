@@ -1,0 +1,459 @@
+#include "analysis_unit_contract.h"
+#include "unit_json.h"
+#include "unit_completion.h"
+#include "unit_finding_projection.h"
+#include "unit_business.h"
+#include "unit_investigation.h"
+#include <chrono>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+
+namespace perfsage::unit {
+namespace {
+using facts::Array;
+using facts::Object;
+class Cancelled final:public std::runtime_error {
+public:Cancelled():std::runtime_error("native analysis unit cancelled"){}
+};
+void check(const ControlView& control){if(control.cancelled&&*control.cancelled)throw Cancelled();}
+const Object& object(const Value& value,const char* name){
+    const auto* result=std::get_if<Object>(&value.data);
+    if(!result)throw std::invalid_argument(std::string(name)+" must be an object");return *result;
+}
+const Array& array(const Value& value,const char* name){
+    const auto* result=std::get_if<Array>(&value.data);
+    if(!result)throw std::invalid_argument(std::string(name)+" must be an array");return *result;
+}
+std::string text(const Value& value,const char* name){
+    const auto result=value.text();
+    if(result.empty()||result.find('\0')!=std::string::npos)throw std::invalid_argument(std::string("invalid ")+name);
+    return result;
+}
+const Value& field(const Value& parent,const char* key){object(parent,"parent document");return parent.at(key);}
+void merge_unique(Value& target,const Value& source){
+    auto& destination=std::get<Object>(target.data);
+    for(const auto& item:object(source,"analysis fields"))
+        if(!destination.emplace(item.first,item.second).second)
+            throw std::runtime_error("native modules produced overlapping business field: "+item.first);
+}
+void identity(Value& target,const char* key,const Value& value){
+    auto& destination=std::get<Object>(target.data);const auto existing=destination.find(key);
+    if(existing==destination.end())destination.emplace(key,value);
+    else if(existing->second.text()!=value.text())throw std::runtime_error(std::string("native output identity mismatch: ")+key);
+}
+Value source_identities(const Value& manifest){
+    Array identities;
+    for(const auto& source:array(field(manifest,"sources"),"manifest.sources")){
+        Object row;
+        for(const auto* key:{"source_id","sha256","side","file_identity","plan_identity","test_case_name","test_case_execution_id"}){
+            const auto& value=field(source,key);if(!value.null())row.emplace(key,value);
+        }
+        identities.emplace_back(std::move(row));
+    }return identities;
+}
+void validate_request(const Value& request){
+    if(text(field(request,"schema"),"request.schema")!="native-analysis-unit-request/1")
+        throw std::invalid_argument("unsupported native analysis unit request");
+    text(field(request,"unit_identity"),"unit_identity");text(field(request,"analysis_fingerprint"),"analysis_fingerprint");
+    text(field(request,"attempt"),"attempt");
+    const auto kind=text(field(request,"kind"),"kind");
+    if(kind!="trace"&&kind!="fence-gap"&&kind!="startup")throw std::invalid_argument("unsupported native unit kind");
+    const auto& manifest=field(request,"manifest");object(manifest,"manifest");
+    object(field(manifest,"config"),"manifest.config");object(field(request,"budget_receipt"),"budget_receipt");
+    object(field(request,"continuation"),"continuation");array(field(request,"input_assets"),"input_assets");
+    const auto& sources=array(field(manifest,"sources"),"manifest.sources");
+    if(sources.empty())throw std::invalid_argument("native unit has no sources");
+    std::set<std::string> ids;
+    for(const auto& source:sources){
+        const auto id=text(field(source,"source_id"),"source_id");
+        if(!ids.insert(id).second)throw std::invalid_argument("duplicate native unit source identity");
+        text(field(source,"path"),"source.path");const auto side=text(field(source,"side"),"source.side");
+        if(side!="target"&&side!="baseline")throw std::invalid_argument("invalid native unit source role");
+    }
+    std::set<std::string> assets;
+    for(const auto& asset:array(field(request,"input_assets"),"input_assets")){
+        const auto source_id=text(field(asset,"source_id"),"asset.source_id");
+        if(!ids.count(source_id))throw std::invalid_argument("native asset belongs to another source");
+        if(!assets.insert(source_id).second)throw std::invalid_argument("duplicate native source asset");
+        text(field(asset,"path"),"asset.path");
+    }
+    if(kind!="trace")array(field(request,"rows"),"rows");
+}
+std::vector<ScopeRequest> materialize_requests(const std::vector<ScopeRequest>& requests,ScopeQueryPort& queries,
+        EvidenceSet& evidence,const ControlView& control){
+    using Ranges=std::vector<std::tuple<I,I,I>>;
+    using Key=std::tuple<std::size_t,I,std::string,std::string,Ranges>;
+    const auto key_for=[](const ScopeRequest& request)->Key{
+        Ranges ranges;ranges.reserve(request.ranges.size());
+        for(const auto& range:request.ranges)ranges.emplace_back(range.tid,range.start_ns,range.end_ns);
+        return {request.source_index,request.tid,request.profile,request.identity.json(),std::move(ranges)};
+    };
+    std::set<Key> requested;
+    std::vector<ScopeRequest> added;
+    for(const auto& previous:evidence.additional)requested.insert(key_for(previous.request));
+    for(const auto& request:requests){
+        check(control);
+        // Unavailable is also a completed query attempt. Repeating the same
+        // immutable request cannot repair missing facts or replenish a budget.
+        if(!requested.insert(key_for(request)).second)continue;
+        auto result=queries.query(request);check(control);
+        evidence.additional.push_back({request,std::move(result)});added.push_back(request);}
+    return added;
+}
+void merge_investigation(InvestigationResults& current,InvestigationResults incoming){
+    const auto append=[](Value& destination,Value& source,const char* name){
+        auto& target=std::get<Array>(destination.data);
+        const auto key_for=[&](const Value& row){
+            if(!std::holds_alternative<Object>(row.data))return row.json();
+            if(std::string(name)=="findings"){
+                if(!row.at("observation_id").null())return row.at("observation_id").json();
+                if(!row.at("scope_identity").null())return row.at("scope_identity").json();
+            }
+            if(std::string(name)=="explanation receipts")
+                return Value(Object{{"scope",row.at("scope")},{"mechanism",row.at("mechanism")},
+                    {"id",row.at("id")},{"signature_key",row.at("signature_key")}}).json();
+            if(!row.at("id").null())return row.at("id").json();
+            return row.json();
+        };
+        std::map<std::string,std::string> existing;
+        for(const auto& row:target)existing.emplace(key_for(row),row.json());
+        for(auto& row:std::get<Array>(source.data)){
+            const auto key=key_for(row),content=row.json();const auto found=existing.find(key);
+            if(found!=existing.end()){
+                if(found->second!=content)throw std::runtime_error(std::string("conflicting incremental ")+name+" identity");
+                continue;
+            }
+            existing.emplace(key,content);target.push_back(std::move(row));
+        }
+    };
+    append(current.findings,incoming.findings,"findings");
+    append(current.decisions,incoming.decisions,"decisions");
+    append(current.optimizations,incoming.optimizations,"optimizations");
+    append(current.explanation_receipts,incoming.explanation_receipts,"explanation receipts");
+    // Display receipts are computed evidence, not report-only decoration. Keep
+    // incremental producers visible to the final native population reducer.
+    for(auto& entry:std::get<Object>(incoming.display_evidence.data)) {
+        auto& fields=std::get<Object>(current.display_evidence.data);
+        const auto found=fields.find(entry.first);
+        if(found==fields.end())fields.emplace(entry.first,std::move(entry.second));
+        else if(std::holds_alternative<Array>(found->second.data)&&std::holds_alternative<Array>(entry.second.data))
+            append(found->second,entry.second,entry.first.c_str());
+        else if(found->second.json()!=entry.second.json())
+            throw std::runtime_error("conflicting incremental display evidence");
+    }
+    if(!object(incoming.model_candidates,"model candidate facts").empty()){
+        if(object(current.model_candidates,"model candidate facts").empty())current.model_candidates=std::move(incoming.model_candidates);
+        else {
+            auto& current_fields=std::get<Object>(current.model_candidates.data);
+            const bool unavailable=current.model_candidates.at("status").text()=="unavailable"||
+                incoming.model_candidates.at("status").text()=="unavailable";
+            for(auto& entry:std::get<Object>(incoming.model_candidates.data)){
+                const auto existing=current_fields.find(entry.first);
+                if(existing==current_fields.end())current_fields.emplace(entry.first,std::move(entry.second));
+                else if(existing->second.json()==entry.second.json())continue;
+                else if(unavailable&&(entry.first=="records"||entry.first=="status"||entry.first=="reason"))continue;
+                else if(entry.first=="records"&&std::holds_alternative<Array>(existing->second.data)&&std::holds_alternative<Array>(entry.second.data))
+                    append(existing->second,entry.second,"findings");
+                else if(existing->second.json()!=entry.second.json())throw std::runtime_error("conflicting model candidate policy");
+            }
+            if(unavailable||current.model_candidates.json().size()>7*1024*1024){
+                current.model_candidates["status"]="unavailable";current.model_candidates["records"]=Value();
+                current.model_candidates["reason"]="candidate_metadata_limit";
+            }
+        }
+    }
+    // Result fields have one producer. New scopes may add array rows, but must
+    // never replace an earlier root or collapse incompatible dictionaries.
+    for(auto& item:std::get<Object>(incoming.analysis_fields.data)){
+        auto& fields=std::get<Object>(current.analysis_fields.data);const auto found=fields.find(item.first);
+        if(found==fields.end())fields.emplace(item.first,std::move(item.second));
+        else if(found->second.json()!=item.second.json()){
+            if(std::holds_alternative<Array>(found->second.data)&&std::holds_alternative<Array>(item.second.data))
+                append(found->second,item.second,item.first.c_str());
+            else throw std::runtime_error("conflicting incremental investigation field: "+item.first);
+        }
+    }
+    auto& continuation=std::get<Object>(current.continuation.data);
+    for(auto& item:std::get<Object>(incoming.continuation.data)){
+        const auto found=continuation.find(item.first);
+        if(found==continuation.end())continuation.emplace(item.first,std::move(item.second));
+        else if(std::holds_alternative<Array>(found->second.data)&&std::holds_alternative<Array>(item.second.data))
+            append(found->second,item.second,item.first.c_str());
+        else if(std::holds_alternative<Object>(found->second.data)&&std::holds_alternative<Object>(item.second.data)){
+            for(auto& entry:std::get<Object>(item.second.data)){
+                auto& entries=std::get<Object>(found->second.data);const auto old=entries.find(entry.first);
+                if(old==entries.end())entries.emplace(entry.first,std::move(entry.second));
+                else if(old->second.json()!=entry.second.json())throw std::runtime_error("conflicting incremental continuation identity");
+            }
+        }else if(found->second.json()!=item.second.json())throw std::runtime_error("conflicting incremental continuation field");
+    }
+    if(!object(incoming.diagnostics,"incremental diagnostics").empty()){
+        auto& diagnostics=std::get<Object>(current.diagnostics.data);
+        auto inserted=diagnostics.emplace("additional_investigations",Array{});
+        inserted.first->second.push(std::move(incoming.diagnostics));
+    }
+}
+void require_trace_fields(const Value& result){
+    for(const auto* key:{"schema","status","sources","metrics","findings","decisions","optimizations",
+            "groups","formal_groups","scope_views","coverage","hypothesis_validation","impact_attribution",
+            "grouping_coverage","comparison_contract"})
+        if(result.at(key).null())throw std::runtime_error(std::string("native unit omitted business field: ")+key);
+}
+void bind_observation_identities(ScopePlan& plan,const SourceSet& sources){
+    for(auto& scope:plan.scopes){
+        if(scope.source_index>=sources.entries.size())throw std::runtime_error("scope belongs to an unknown source");
+        auto& observation=scope.observation;
+        object(observation,"scope observation");
+        const auto& descriptor=sources.entries[scope.source_index].descriptor;
+        const auto& metric=observation.at("metric");
+        const auto& source_id=descriptor.at("source_id");
+        if(std::holds_alternative<Object>(metric.data)&&!metric.at("metric_id").null()){
+            const auto& location_index=observation.at("location_index");
+            const auto index=location_index.null()?Value(I(0)):location_index;
+            if(!std::holds_alternative<I>(index.data))throw std::invalid_argument("invalid metric location identity");
+            const auto id=stable_integer_identity("observation",Array{metric.at("metric_id"),source_id,index,
+                scope.start_ns,scope.end_ns,scope.tid});
+            if(!observation.at("observation_id").null()&&observation.at("observation_id").text()!=id)
+                throw std::invalid_argument("scope observation identity differs from its metric location");
+            observation["observation_id"]=id;
+        }
+        // Source and population are independent of the selected metric and
+        // stay explicit even for non-metric windows and startup scopes.
+        for(const auto* key:{"source_id","side"}){
+            if(!observation.at(key).null()&&observation.at(key).json()!=descriptor.at(key).json())
+                throw std::invalid_argument("scope observation source identity mismatch");
+            observation[key]=descriptor.at(key);
+        }
+        observation["trace_id"]=std::filesystem::u8path(descriptor.at("path").text()).stem().u8string();
+        observation["thread_id"]=scope.tid;observation["start_ns"]=scope.start_ns;
+        observation["end_ns"]=scope.end_ns;
+    }
+}
+Value investigation_policy(const Value& config,const std::string& kind){
+    object(config,"configuration");
+    Value policy=config.at("analysis_policy");if(policy.null())policy=Object{};
+    object(policy,"analysis_policy");
+    const auto& thresholds=config.at("thresholds");object(thresholds,"thresholds");
+    if(kind!="trace")for(const auto& item:object(thresholds,"thresholds"))
+        if(!item.second.null())policy[item.first]=item.second;
+    policy["_constraints"]=config.at("constraints").null()?Value(Object{}):config.at("constraints");
+    Value query_budget=config.at("budgets");object(query_budget,"budgets");
+    const auto& wake_minimum=thresholds.at("sleep_wakeup_min_duration_us");
+    if(!wake_minimum.null())query_budget["sleep_wakeup_min_duration_us"]=wake_minimum;
+    policy["_query_budget"]=std::move(query_budget);
+    policy["_native_execution"]=config.at("_native_execution");
+    policy["_model_candidate_policy"]=config.at("codrax");
+    return policy;
+}
+}
+
+Value execute_unit(const Value& request,const ControlView& input_control){
+    auto control=input_control;
+    if(!field(request,"execution_slots").null()){
+        const auto* slots=std::get_if<I>(&request.at("execution_slots").data);
+        if(!slots||*slots<1)throw std::invalid_argument("invalid leased native workers");
+        control.workers=std::size_t(*slots);
+    }
+    validate_request(request);check(control);
+    const auto started=std::chrono::steady_clock::now();
+    const auto& manifest=request.at("manifest");
+    Value config=manifest.at("config");
+    config["_native_execution"]=Object{{"kind",request.at("kind")},{"continuation",request.at("continuation")},
+        {"continuation_request",request.at("continuation_request")},{"unit_identity",request.at("unit_identity")},
+        {"analysis_fingerprint",request.at("analysis_fingerprint")},
+        {"preparation_identity",request.at("preparation_identity")}};
+    const auto& analysis_owner=field(request,"analysis_unit_identity");
+    if(!analysis_owner.null()) {
+        if(text(analysis_owner,"analysis_unit_identity").empty())
+            throw std::invalid_argument("analysis_unit_identity is empty");
+        config["_native_execution"]["unit_identity"]=analysis_owner;
+    }
+    Value budget=request.at("budget_receipt");
+    // These are frozen data sections, not a service locator. Every stage owns
+    // only its declared computation; no intermediate stage crosses Python.
+    auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),config,control);check(control);
+    const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
+    if(sources.entries.size()!=source_rows.size())throw std::runtime_error("native source set omitted an input");
+    for(std::size_t i=0;i<sources.entries.size();++i)
+        if(field(sources.entries[i].descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
+            throw std::runtime_error("native source result order/identity mismatch");
+    Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
+    range_input["continuation"]=request.at("continuation");
+    range_input["continuation_request"]=request.at("continuation_request");
+    auto plan=plan_scopes(sources,range_input,config,control);check(control);
+    bind_observation_identities(plan,sources);
+    auto queries=make_scope_queries(sources,config,budget,control);
+    if(!queries)throw std::runtime_error("native unit query session unavailable");
+    auto evidence=measure_scopes(plan,*queries,control);check(control);
+    if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
+    auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
+    bool has_baseline=false;
+    for(const auto& source:sources.entries)has_baseline|=source.descriptor.at("side").text()=="baseline";
+    comparisons.contract=metric_comparison_contract(plan.metrics,manifest.at("comparison_context"),has_baseline);
+    auto initial_requests=materialize_requests(comparisons.evidence_requests,*queries,evidence,control);
+    auto rounds=I(3);
+    const auto& iterative=config.at("iterative_analysis");
+    if(!iterative.null()){
+        object(iterative,"iterative_analysis");const auto& configured=iterative.at("max_rounds");
+        if(!configured.null()){
+            const auto* count=std::get_if<I>(&configured.data);
+            if(!count||*count<1)throw std::invalid_argument("invalid iterative max_rounds");rounds=*count;
+        }
+    }
+    // Original scopes have already been measured with profile=all. Population
+    // rounds query contrast/control scopes; they do not change the immutable
+    // facts of these roots. Replaying root investigation would consume the
+    // same dependency-node budget again and could degrade an earlier verdict.
+    const auto root_policy=investigation_policy(config,request.at("kind").text());
+    auto investigation=investigate_scopes(sources,plan,evidence,comparisons,*queries,root_policy,budget,control);
+    check(control);
+    project_finding_envelopes(investigation,plan,sources,comparisons);
+    std::map<std::string,const Value*> operation_bindings;
+    for(const auto& binding:comparisons.operation_bindings.items())
+        if(std::holds_alternative<Object>(binding.at("scope").data))
+            operation_bindings.emplace(binding.at("observation_id").json(),&binding.at("scope"));
+    for(auto& finding:investigation.findings.items()) {
+        const auto binding=operation_bindings.find(finding.at("observation_id").json());
+        if(binding==operation_bindings.end())continue;
+        for(const auto& field:std::get<Object>(binding->second->data))finding["scope"][field.first]=field.second;
+        finding["result"]["scope"]=finding.at("scope");
+    }
+    const auto investigate_new=[&](const std::vector<ScopeRequest>& requests){
+        if(requests.empty())return;
+        auto additional=investigate_requested_scopes(sources,plan,evidence,comparisons,*queries,
+            root_policy,budget,requests,control);check(control);
+        merge_investigation(investigation,std::move(additional));
+    };
+    investigate_new(initial_requests);
+    PopulationOutput population;
+    for(I round=0;round<rounds;++round){
+        check(control);
+        Value validation_policy=config;
+        validation_policy["_native_execution"]["round"]=round;
+        validation_policy["_native_execution"]["last_round"]=round+1==rounds;
+        population=validate_population(plan,evidence,comparisons,investigation,*queries,validation_policy,budget,control);check(control);
+        if(population.complete)break;
+        // The validator must finish with the original uncovered/budget status
+        // on its last round. The controller cannot convert gaps to completion.
+        if(round+1==rounds||population.next_requests.empty())throw std::runtime_error("native population did not return a terminal coverage receipt");
+        auto new_requests=materialize_requests(population.next_requests,*queries,evidence,control);
+        investigate_new(new_requests);
+    }
+    Value analysis=population.analysis_fields;object(analysis,"population analysis fields");
+    merge_unique(analysis,investigation.analysis_fields);
+    const bool trace_mode=request.at("kind").text()=="trace";
+    const auto finding_scope_key=[](const Value& identity){
+        return Value(Array{identity.at("source_index"),identity.at("thread_id"),identity.at("start_ns"),
+            identity.at("end_ns"),identity.at("observation").at("observation_id")}).json();
+    };
+    std::set<std::string> original_scopes,original_observations;
+    for(const auto& scope:plan.scopes) {
+        original_scopes.insert(finding_scope_key(Object{{"source_index",I(scope.source_index)},
+            {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},{"observation",scope.observation}}));
+        original_observations.insert(scope.observation.at("observation_id").text());
+    }
+    Array business_findings,validation_findings,business_optimizations;
+    for(const auto& finding:array(investigation.findings,"investigation findings")) {
+        const auto& identity=finding.at("scope_identity");object(identity,"finding scope identity");
+        (original_scopes.count(finding_scope_key(identity))?business_findings:validation_findings).push_back(finding);
+    }
+    for(const auto& optimization:array(investigation.optimizations,"investigation optimizations"))
+        if(original_observations.count(optimization.at("observation_id").text()))business_optimizations.push_back(optimization);
+    {
+        Value fixed=Object{{"sources",Array{}},{"metrics",plan.metrics},
+            {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
+            {trace_mode?"findings":"scope_findings",Value(std::move(business_findings))},
+            {"validation_findings",Value(std::move(validation_findings))},
+            {"decisions",investigation.decisions},{"optimizations",Value(std::move(business_optimizations))},
+            {"external_frame_resolution",plan.external_frame_resolution},{"fragment_inventory",plan.fragment_inventory},
+            {"frame_inventory",plan.frame_inventory},
+            {"comparison_contract",comparisons.contract}};
+        for(const auto& source:sources.entries)fixed["sources"].push(source.descriptor);
+        Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
+            {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
+            {"comparison_contract",comparisons.contract}};
+        assess_run_completion(execution);
+        fixed["execution_status"]=execution.at("status");
+        merge_unique(analysis,fixed);
+        identity(analysis,"run_id",manifest.at("run_id"));
+        identity(analysis,"analysis_fingerprint",request.at("analysis_fingerprint"));
+        if(trace_mode){project_business_result(analysis,manifest);require_trace_fields(analysis);}
+        else identity(analysis,"kind",request.at("kind"));
+    }
+    text(field(analysis,"status"),"analysis.status");
+    Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
+        {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},
+        {"analysis_unit_identity",analysis_owner.null()?request.at("unit_identity"):analysis_owner},
+        {"kind",request.at("kind")},{"source_identities",source_identities(manifest)},
+        {"run_id",manifest.at("run_id")},{"configuration",manifest.at("config")},
+        {"budget_receipt",budget},{"payload",std::move(population.receipt)}};
+    if(trace_mode){
+        auto& payload=receipt["payload"];
+        const auto add_projection=[&](const char* key,Value value){
+            auto& fields=std::get<Object>(payload.data);const auto old=fields.find(key);
+            if(old!=fields.end()&&old->second.json()!=value.json())throw std::runtime_error(std::string("conflicting native projection: ")+key);
+            if(old==fields.end())fields.emplace(key,std::move(value));
+        };
+        add_projection("model_population",model_population(analysis.at("sources"),analysis.at("metrics")));
+        if(!object(investigation.model_candidates,"model candidate facts").empty())
+            add_projection("candidate_facts",std::move(investigation.model_candidates));
+    }
+    Array recovery_assets,source_diagnostics;
+    for(const auto& source:sources.entries){
+        if(!object(source.recovery_asset,"source recovery asset").empty())recovery_assets.push_back(source.recovery_asset);
+        source_diagnostics.push_back(Object{{"source_id",source.descriptor.at("source_id")},
+            {"diagnostics",source.diagnostics}});
+    }
+    Value continuation=Object{{"investigation",std::move(investigation.continuation)},
+        {"population",std::move(population.continuation)},{"budget_receipt",budget},{"assets",std::move(recovery_assets)}};
+    check(control);
+    const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+    return Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
+        {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")},
+        {"analysis",std::move(analysis)},{"receipt",std::move(receipt)},{"continuation",std::move(continuation)},
+        {"diagnostics",Object{{"elapsed_ms",elapsed},{"sources",I(sources.entries.size())},
+            {"source_diagnostics",std::move(source_diagnostics)},
+            {"scope_plan",plan.diagnostics},{"measurements",evidence.diagnostics},
+            {"scopes",I(plan.scopes.size())},{"investigation",std::move(investigation.diagnostics)}}}};
+}
+
+namespace {
+struct Output {std::string text;};
+int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
+        PerfsageAnalysisUnitResult* result,bool reduce) noexcept {
+    if(!result)return 2;*result={nullptr,0,nullptr};
+    const auto publish=[&](Value value){auto owner=std::make_unique<Output>();owner->text=value.json();
+        result->data=owner->text.data();result->size=owner->text.size();result->owner=owner.release();};
+    try {
+        if(!bytes||!size)throw std::invalid_argument("empty native unit request");
+        ControlView control{cancelled};check(control);auto request=parse_json({bytes,size});check(control);
+        if(reduce){
+            if(text(field(request,"schema"),"reduce.schema")!="native-analysis-unit-reduce/1")throw std::invalid_argument("invalid native reduce schema");
+            const auto& references=field(request,"receipts");array(references,"receipts");
+            auto output=reduce_receipts(references,field(request,"frozen_input"),control);check(control);publish(std::move(output));
+        }else publish(execute_unit(request,control));
+        return 0;
+    }catch(const Cancelled& error){try{publish(Object{{"error_code","cancelled"},{"error",error.what()}});}catch(...){}return 5;}
+    catch(const std::bad_alloc&){return 4;}
+    catch(const std::exception& error){
+        const bool stopped=cancelled&&*cancelled;
+        try{publish(Object{{"error_code",stopped?"cancelled":"native_unit_rejected"},{"error",error.what()}});}catch(...){}
+        return stopped?5:2;
+    }
+    catch(...){return 4;}
+}
+}
+} // namespace perfsage::unit
+
+PERFSAGE_KERNEL int perfsage_analysis_unit_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
+    return perfsage::unit::boundary(bytes,size,cancelled,result,false);
+}
+PERFSAGE_KERNEL int perfsage_reduce_analysis_units(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
+    return perfsage::unit::boundary(bytes,size,cancelled,result,true);
+}
+PERFSAGE_KERNEL void perfsage_analysis_unit_result_free(void* owner){delete static_cast<perfsage::unit::Output*>(owner);}

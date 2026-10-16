@@ -10,7 +10,9 @@ from perfsage.vnext import window_tasks
 @pytest.mark.parametrize('kind',['trace','fence-gap','startup-rows','startup-whole'])
 def test_all_task_families_use_execution_grant_and_keep_snapshot(tmp_path,monkeypatch,kind):
     trace=tmp_path/'sample.ftrace';trace.write_text('# synthetic',encoding='utf8')
-    workspace=tmp_path/'engine';config=dict(workers=12)
+    from perfsage.vnext.configuration import load_configuration
+    workspace=tmp_path/'engine';config=load_configuration();config['workers']=12
+    for name in ('codrax','llm','window_llm'):config[name]=dict(config.get(name) or {},enabled=False)
     rows=[dict(trace=str(trace),application_name='com.demo.app',start_ms=1,end_ms=2)]
     seen=[]
     def write(run):
@@ -26,19 +28,14 @@ def test_all_task_families_use_execution_grant_and_keep_snapshot(tmp_path,monkey
         monkeypatch.setattr(engine,'create_run',create);monkeypatch.setattr(engine,'analyze_run',analyze)
         frozen=tasks.submit_trace_task(workspace,'request',[str(trace)],configuration=config)
     elif kind=='startup-whole':
-        import perfsage.startup_auto as startup
-        def execute(inputs,run,**options):seen.append(('startup',options));write(run)
-        monkeypatch.setattr(startup,'run_startup_traces',execute)
+        from perfsage.vnext import native_execution as startup
+        def execute(inputs,run,**options):seen.append(('startup',options));write(run);return dict(status='completed')
+        monkeypatch.setattr(startup,'run_startup_inputs',execute)
         frozen=tasks.submit_startup_task(workspace,'request',[str(trace)],configuration=config)
     else:
-        if kind=='fence-gap':
-            import perfsage.vnext.window_analysis as entry
-            function='run_window_rows'
-        else:
-            import perfsage.vnext.startup_windows as entry
-            function='run_startup_rows'
-        def execute(rows,run,**options):seen.append(('windows',options));write(run)
-        monkeypatch.setattr(entry,function,execute)
+        from perfsage.vnext import native_execution as entry
+        def execute(rows,run,**options):seen.append(('windows',options));write(run);return dict(status='completed')
+        monkeypatch.setattr(entry,'run_rows',execute)
         frozen=tasks.submit_window_task(workspace,'request',rows,kind='fence-gap' if kind=='fence-gap' else 'startup',configuration=config)
     result=tasks.execute_task(workspace,frozen['run_id'],execution_workers=2,defer_retention=True)
     assert result['status']=='completed'
@@ -46,9 +43,8 @@ def test_all_task_families_use_execution_grant_and_keep_snapshot(tmp_path,monkey
         assert seen[0][1]['runtime_workers']==2 and seen[1][1]['workers']==2
         assert seen[0][1]['analysis_config']==config
     else:
-        assert seen[0][1]['analysis_config']==config
-        assert seen[0][1].get('workers',seen[0][1].get('trace_workers'))==2
-        if kind!='startup-whole':assert seen[0][1]['download_workers']==2
+        assert seen[0][1]['configuration']==config
+        assert seen[0][1]['workers']==2
     with window_tasks._catalog(workspace).db(write=False) as db:
         payload=json.loads(db.execute('SELECT payload FROM window_task WHERE run_id=?',(frozen['run_id'],)).fetchone()[0])
     assert payload['configuration']==config

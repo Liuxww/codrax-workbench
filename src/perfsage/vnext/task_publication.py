@@ -7,8 +7,9 @@ import os
 
 
 class PublicationGate:
-    def __init__(self,workspace,run_id):
-        self.path=Path(workspace)/run_id/'publication.lock'
+    def __init__(self,workspace,run_id,*,filename='publication.lock'):
+        if not filename or Path(filename).name!=filename:raise ValueError('invalid task lock filename')
+        self.path=Path(workspace)/run_id/filename
         self.mutex=RLock()
         self.state=local()
 

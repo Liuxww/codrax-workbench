@@ -154,10 +154,13 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     aliases={(source['side'],str(Path(source.get('data_directory') or Path(source['path']).parent).resolve()),
               source.get('prepared_source_id')):source['source_id'] for source in scope_sources
              if source.get('prepared_source_id')}
+    current={(source['side'],str(Path(source.get('data_directory') or Path(source['path']).parent).resolve()),
+              source['source_id']) for source in scope_sources}
     for row in facts['scopes']:
         if row.get('source_id'):
             key=(row['side'],str(Path(row['data_directory']).resolve()),row['source_id'])
             if key in aliases:row['source_id']=aliases[key]
+            elif key in current:row.pop('_unresolved_source',None)
             else:row['_unresolved_source']=True
     for index,((side,root),group) in enumerate(scope_groups.items()):
         if (side,root) in ready:

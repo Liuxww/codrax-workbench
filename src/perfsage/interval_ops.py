@@ -19,7 +19,16 @@ def native_library():
     if _NATIVE_LIBRARY is not None:return _NATIVE_LIBRARY
     path=discover_native_library()
     if not path:raise RuntimeError('build the native library with scripts/build_vnext_native.py to use the C++ backend')
-    lib=ctypes.CDLL(str(Path(path).resolve()));lib.perfsage_interval_abi.restype=ctypes.c_int
+    import hashlib
+    location=Path(path).resolve();before=location.stat();hashed=hashlib.sha256()
+    with location.open('rb') as source:
+        for block in iter(lambda:source.read(1024*1024),b''):hashed.update(block)
+    artifact_digest=hashed.hexdigest()
+    lib=ctypes.CDLL(str(location));after=location.stat()
+    if (before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+        raise RuntimeError('native library changed while loading')
+    lib._codrax_artifact_digest=artifact_digest
+    lib.perfsage_interval_abi.restype=ctypes.c_int
     if lib.perfsage_interval_abi()!=1:raise RuntimeError('unsupported interval library ABI')
     ptr=ctypes.POINTER(ctypes.c_int64);size=ctypes.POINTER(ctypes.c_size_t)
     lib.perfsage_state_totals.argtypes=[ptr,ptr,ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ptr,ctypes.c_size_t,ptr]

@@ -9,9 +9,9 @@ from .output_branding import report_path
 
 LOG=logging.getLogger(__name__)
 WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-downloads',
-                  'codrax-workspaces','converted-traces','codrax','codrax-text-traces',
+                  'codrax-workspaces','converted-traces','extracted-traces','codrax','codrax-text-traces',
                   'case-inputs','case-checkpoints','case-caches','io-conversion','local-tools','codrax-metrics',
-                  'compact-indices','official-traces','tmp','temp')
+                  'compact-indices','official-traces','native-facts','tmp','temp')
 WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite',
             'io-conversion-cache.sqlite','startup-checkpoints.json')
 
@@ -96,6 +96,15 @@ def clean_completed_run(run, status, *, protected_paths=()):
             (root/name).is_file() for name in ('analysis.json','result.json')):
         return None
     protected=[Path(path).absolute() for path in protected_paths]
+    order=root/'native-unit-order.json'
+    if order.is_file():
+        try:
+            saved=json.loads(order.read_text(encoding='utf-8'))
+            if any(row.get('continuation_observation_ids') for row in saved.get('receipts',[])):
+                protected.append(root/'native-facts')
+        except (OSError,ValueError,TypeError,AttributeError):
+            # An unreadable recovery inventory is not proof that facts are disposable.
+            return None
     manifest=root/'import.json'
     if manifest.is_file():
         try:

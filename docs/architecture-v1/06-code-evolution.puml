@@ -9,7 +9,9 @@ class CodeKnowledgeService <<service>> {
   +lookup_marker(marker, version, actor): CodeEvidenceRef
   +retrieve(query, actor, code_version): KnowledgeBundleRef
   +inventory_changed_blobs(repository, commit, access_domain): SourceInventory
+  +inventory_initial_lock_sources(pinned_components, explicit_paths): FullLineCoverageManifest
   +freeze_research_packet(source_refs, limits): ResearchPacket
+  +select_frozen_capability(snapshot, source_digest, component_build): ApplicableCapabilityOrGap
 }
 interface KnowledgeReadPort <<interface>> {
   +retrieve(query, actor, code_version): KnowledgeBundleRef
@@ -54,7 +56,20 @@ class EvolutionWorkflow <<service>> {
   +review_causal_requirements(candidate, sources, counterexamples): ReviewDecision
   +access_domain: PublicOrInternal
   +prepare_private_implementation(candidate, frozen_core, operator_checks): PrivateImplementationTask
+  +research_initial_baseline(manifest, bounded_model): SourceVerifiedCandidateSet
+  +discover_source_workspace(single_git_or_repo_root): FrozenComponentCommits
+  +materialize_selected_source_blobs(frozen_commits, explicit_network_permission): SourceCacheReceipt
+  +resume_whole_source_research(frozen_commits, coverage_ledger): VerifiedProposalAndAgentTasks
+  +advance_after_complete_baseline(git_diff, deletions): IncrementalResearchGeneration
+  +research_pinned_context(baseline, source_packet_refs, question): SourceVerifiedFollowup
+  +record_external_agent_delivery(baseline, research_candidate, evaluated_native_package): BoundDeliveryReceipt
   +check_private_implementation(task): OperatorCheckReport
+  +advance_public_package(source_candidate, existing_handler): ImmutableCapabilityPackage
+  +evaluate_package(package, frozen_operator_checks): BoundEvaluationReceipt
+  +record_external_quality(package, evaluation, reviewer, bound_report): HumanAttestedQualityReceipt
+  +approve_package(package, evaluation, operator, channel): ApprovalRecord
+  +activate_or_rollback(channel, expected_generation, approved_package): ChannelHead
+  +freeze_runtime_view(channel, component_builds, source_builds): ImmutableSnapshotRef
 }
 class StrategyCandidate <<entity>> {
   +candidate_id: CandidateId

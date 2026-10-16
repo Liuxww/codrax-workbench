@@ -31,8 +31,14 @@ def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite
 
 def _engine_revision():
     root=Path(__file__).resolve().parents[1]
-    return stable_id('window-engine',[(str(path.relative_to(root)),digest(path))
-        for path in sorted(root.rglob('*.py')) if path.relative_to(root).parts[0]!='workbench'])
+    versions=[(str(path.relative_to(root)),digest(path))
+        for path in sorted(root.rglob('*.py')) if path.relative_to(root).parts[0]!='workbench']
+    from ..evolution.runtime import analysis_identity
+    governed=analysis_identity()
+    if governed is not None:versions.append(('capability_snapshot',governed))
+    from ..native_unit import implementation_identity
+    versions.append(('native_unit_implementation',implementation_identity()))
+    return stable_id('window-engine',versions)
 
 
 def _task(db,run_id):
@@ -223,9 +229,9 @@ def cancel_window_task(workspace,run_id):
 def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
-    Fence checkpoints are committed per source, with successful rows retained.
-    Cancellation is cooperative at source boundaries (not inside native calls).
-    Startup decisions are checkpointed individually; failed decisions retry.
+    Complete native units commit ordered durable receipts. The cancellation
+    flag is observed inside native execution; owner/lease fencing still guards
+    every publication. Partial units retain recovery inputs and budget state.
     """
     if execution_workers is not None and (type(execution_workers) is not int or not 1<=execution_workers<=64):
         raise ValueError('execution_workers must be an integer in 1..64')
@@ -309,57 +315,27 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
                 if execution_workers is not None:options['workers']=execution_workers
                 if capture_case_receipt:options['capture_case_receipt']=True
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,**options)
-        elif request['kind']=='startup':
-            append_event(run,stage='startup',finished=0,unit='startups')
-            from ..startup_checkpoint import startup_identity,encode_decision,decode_decision
-            from .startup_windows import run_startup_rows
-            checkpoint=run/'startup-checkpoints.json'
-            saved=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else {}
-            completed={key:decode_decision(value) for key,value in saved.items()}
-            def commit_startup(record,decision):
-                value=encode_decision(decision)
-                with publication_guard():
-                    # Serialize checkpoint merges with the per-task gate only.
-                    prior=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else {}
-                    prior[startup_identity(record)]=value
-                    atomic_text(checkpoint,json.dumps(prior,ensure_ascii=False,allow_nan=False))
-                    if 'inputs' in request:
-                        append_event(run,stage='startup',finished=len(prior),unit='startups')
-            config=request['configuration']
-            runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
-            download_options={} if execution_workers is None else dict(download_workers=execution_workers)
-            options=dict(analysis_config=config,completed_records=completed,
-                on_record=commit_startup,cancelled=is_cancelled,publication_guard=publication_guard)
-            if 'inputs' in request:
-                from ..startup_auto import run_startup_traces
-                run_startup_traces(request['inputs'],run,baselines=request.get('baseline',()),
-                    workers=runtime_workers,association_config=config.get('startup_association'),
-                    stop_at_first_frame=True,**options)
-                with publication_guard():
-                    atomic_text(run/'result.json',(run/'analysis.json').read_text(encoding='utf-8'))
-            else:
-                def publish_startup_progress(progress):
-                    with publication_guard():
-                        append_event(run,**progress)
-                run_startup_rows(request['rows'],run,trace_workers=runtime_workers,
-                    on_progress=publish_startup_progress,**download_options,**options)
-            from .result_store import read_result
-            result=read_result(run/'result.json')
         else:
-            append_event(run,stage='windows',finished=0,total=len(request['sources']),unit='traces')
-            completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
-            for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
-            from .window_analysis import run_window_rows
+            from .native_execution import run_rows,run_startup_inputs
             config=request['configuration']
             runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
-            download_options={} if execution_workers is None else dict(download_workers=execution_workers)
-            receipt={}
-            run_window_rows(request['rows'],run,kind=request['kind'],analysis_config=config,
-                trace_workers=runtime_workers,backend=config.get('backend','numpy'),**download_options,
-                frame_platform=config.get('frame_platform','all'),completed_batches=completed,on_batch=commit,
-                cancelled=is_cancelled,allow_partial=True,publication_guard=publication_guard,on_result=receipt.update)
-            from .result_store import read_result
-            result=receipt or read_result(run/'result.json')
+            if request['kind']=='startup' and 'inputs' in request:
+                result=run_startup_inputs(request['inputs'],run,baselines=request.get('baseline',()),
+                    configuration=config,workers=runtime_workers,cancelled=is_cancelled,
+                    publication_guard=publication_guard,resume=resume)
+            else:
+                legacy_path=run/'startup-checkpoints.json'
+                completed_records={}
+                if request['kind']=='startup' and legacy_path.is_file():
+                    from ..startup_checkpoint import decode_decision
+                    completed_records={key:decode_decision(value) for key,value in
+                        json.loads(legacy_path.read_text(encoding='utf-8')).items()}
+                completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
+                    for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
+                result=run_rows(request['rows'],run,kind=request['kind'],configuration=config,
+                    workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
+                    resume=resume,completed_batches=completed,completed_records=completed_records,
+                    on_batch=commit if request['kind']=='fence-gap' else None)
         terminal=str(result.get('status','completed')).lower()
         final=('cancelled' if is_cancelled() or terminal=='cancelled' else
                'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')

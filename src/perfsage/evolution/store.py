@@ -12,9 +12,13 @@ def digest(value):
 
 
 class EvolutionStore:
-    def __init__(self,root):
-        self.root=Path(root).resolve();self.root.mkdir(parents=True,exist_ok=True)
+    def __init__(self,root,*,readonly=False):
+        self.root=Path(root).resolve();self.readonly=readonly
+        if not readonly:self.root.mkdir(parents=True,exist_ok=True)
         self.path=self.root/'evolution.sqlite'
+        if readonly:
+            if not self.path.is_file():raise ValueError('evolution catalog unavailable')
+            return
         with self.db(write=True) as db:
             db.execute('CREATE TABLE IF NOT EXISTS files(repo TEXT,path TEXT,revision TEXT,blob TEXT,inventory TEXT,PRIMARY KEY(repo,path))')
             db.execute('CREATE TABLE IF NOT EXISTS research(id TEXT PRIMARY KEY,day TEXT,reserved INTEGER,status TEXT,payload TEXT)')
@@ -26,7 +30,9 @@ class EvolutionStore:
 
     @contextmanager
     def db(self,write=False):
-        connection=sqlite3.connect(str(self.path),timeout=30);connection.row_factory=sqlite3.Row
+        if write and self.readonly:raise ValueError('read-only evolution catalog')
+        connection=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=30) if self.readonly else sqlite3.connect(str(self.path),timeout=30)
+        connection.row_factory=sqlite3.Row
         try:
             connection.execute('BEGIN IMMEDIATE' if write else 'BEGIN');yield connection;connection.commit()
         except BaseException:connection.rollback();raise
@@ -41,13 +47,16 @@ class EvolutionStore:
             (repo,path,revision,blob,json.dumps(inventory,ensure_ascii=False)))
 
     def reserve(self,identity,tokens,*,daily_tokens,daily_calls,now=None):
-        if any(type(value) is not int or value<1 for value in (tokens,daily_tokens,daily_calls)):raise ValueError('positive research budgets required')
+        if type(tokens) is not int or tokens<1:raise ValueError('positive request reservation required')
+        if any(value is not None and (type(value) is not int or value<1) for value in (daily_tokens,daily_calls)):
+            raise ValueError('daily research budgets must be positive integers or null (unlimited)')
         day=time.strftime('%Y-%m-%d',time.gmtime(time.time() if now is None else now))
         with self.db(write=True) as db:
             if db.execute('SELECT 1 FROM research WHERE id=?',(identity,)).fetchone():return False
             if db.execute("SELECT 1 FROM research WHERE day=? AND status='budget_overrun'",(day,)).fetchone():return False
             used=db.execute('SELECT COUNT(*) AS calls,COALESCE(SUM(reserved),0) AS tokens FROM research WHERE day=?',(day,)).fetchone()
-            if used['calls']>=daily_calls or used['tokens']+tokens>daily_tokens:return False
+            if daily_calls is not None and used['calls']>=daily_calls:return False
+            if daily_tokens is not None and used['tokens']+tokens>daily_tokens:return False
             db.execute("INSERT INTO research VALUES(?,?,?,'reserved',NULL)",(identity,day,tokens))
         return True
 

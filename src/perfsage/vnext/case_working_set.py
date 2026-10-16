@@ -35,12 +35,19 @@ def stage_sources(run, batch_id, sources, validate, cancelled):
     staged = []
     for source in sources:
         cancelled()
-        error = validate(source) if source.get('file_identity') or not Path(source.get('path','')).is_file() else None
-        if error or source.get('status') not in ('observed', 'discovered'):
-            staged.append(dict(source, status='failed', error=error) if error else source)
+        if source.get('status') not in ('observed','discovered'):
+            staged.append(source)
             continue
-        original = Path(source['path'])
-        original_attributes = fingerprint(original.stat())
+        try:
+            error = validate(source) if source.get('file_identity') or not Path(source.get('path','')).is_file() else None
+            if error:
+                staged.append(dict(source, status='failed', error=error))
+                continue
+            original = Path(source['path'])
+            original_attributes = fingerprint(original.stat())
+        except OSError as exc:
+            staged.append(dict(source,status='failed',error=str(exc),snapshot_validation='copy_failed_or_changed'))
+            continue
         # Keep the basename for existing metric locations and converter dispatch.
         target = root / source['source_id'] / original.name
         target.resolve().relative_to(run_root)

@@ -17,6 +17,9 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 - [实现验收样例](acceptance-cases.json)：评审要求及合成场景，不是生产测试结果。
 - [性能验收配置](performance-profile.json)：业务时限已指定，部署环境字段待冻结。
 - [控制台效率重构执行计划](batch-efficiency-plan.md)：分模块替换、验证、旧实现清理及并行开发记录。
+- [原生单次分析完整迁移分工](../native-analysis-completion-plan.md)：三 Agent 的职责、共享接口、生产接线与集中验收；主控制器接线中，未通过整体验收。
+- [实际单元 IO](../agent-tasks/native-completion-integration-io.md)：生产请求、收据引用、字段归属和恢复协议；各模块交付必须满足。
+- [当前四任务分工](../agent-tasks/native-parallel-index.md) 与 [接口冻结](../agent-tasks/native-parallel-contract.md)：剩余计算开发的独占文件、交接与集中验收；替代旧五项编号，Python 保留报告/任务装配。
 
 图册的命名元素包含接口、服务、实体、值对象和 C++ 模块，不是必须实例化的业务类数量。无状态数值模块可实现为命名空间与纯函数；接口在 Python 中采用窄 Protocol，值对象采用不可变结构。禁止为了图中的名称引入无必要的抽象基类、服务容器或动态插件框架。
 
@@ -79,6 +82,8 @@ RepairAdvisor 只在有必要且证据充分时输出 RepairProposal，包含精
 EvolutionWorkflow 自动提出知识、策略或匹配模型候选，经过固定样本回放、独立验收、影子验证和审批后发布。开发样本与独立验收样本隔离，标签和晋级门槛先冻结；兼容不等于更正确。批准绑定内容摘要、评估与门槛，变更后重新验证。知识更新、规则语义更新和模型更新独立版本化，不以一次更新改写旧分析结果。涉密代码及衍生知识继承访问域。
 
 ### P5/P6 首批实现与运行入口
+
+内部单Git／repo源码根目录的全量研究、冻结commit、断点续跑和完成后增量研究，使用[统一源码研究操作说明](../source-workspace-research.md)与`scripts/research_source_workspace.py`。仅配置源码根目录及内网LLM API，自动生成提案和私有Agent任务包；研究完成不代表代码已实现或获准上线。
 
 首批公开机制包括 AOSP 16 UI/RenderThread 同步等待、渲染状态同步，以及 OpenHarmony 6 UI 布局、渲染任务、RS 事务命令处理，共五类。依据位于 `src/perfsage/knowledge/public_mechanism_baseline.json`，含源码提交、文件、blob、符号与边界；C++ 绑定其规范化摘要。只追加实测阶段解释，不覆盖原始首条根因。公开上游不能证明商业鸿蒙、卓易通或设备构建版本兼容；ProcessCommandUni 不等于反序列化，postAndWait 不证明整个 GPU/送显阶段都阻塞 UI。
 

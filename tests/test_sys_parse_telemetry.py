@@ -7,13 +7,17 @@ from test_trace_streamer import database
 def test_official_tool_validation_and_index_have_distinct_progress(database,tmp_path,monkeypatch):
     import perfsage.trace_streamer as streamer
     import perfsage.vnext.phase_progress as telemetry
-    phases=[];indexes=[]
+    phases=[];indexes=[];filemap=[]
     class Progress:
         def __init__(self,stage,**fields):
+            self.stage=stage
             phases.append(stage)
             assert fields['current_file']==database.name and fields['worker_pid']>0
         def __enter__(self):return self
-        def update(self,**fields):indexes.append(fields['index'])
+        def update(self,**fields):
+            if self.stage=='official_index':indexes.append(fields['index'])
+            elif self.stage=='native_filemap':filemap.append(fields)
+            else:raise AssertionError('unexpected progress update: '+self.stage)
         def __exit__(self,*args):return False
     def export(command,**kwargs):
         assert phases[-1]=='official_execute'
@@ -24,10 +28,13 @@ def test_official_tool_validation_and_index_have_distinct_progress(database,tmp_
     tool=tmp_path/'tool';tool.write_bytes(b'fixture')
     output=streamer.prepare(database,'fixture',tmp_path/'output',{'executable':str(tool)})
     assert output.is_file()
-    assert phases==['official_execute','official_validate','official_index']
+    assert phases==['official_execute','official_validate','official_index','native_filemap']
     assert len(indexes)==8 and indexes[-1]=='ps_thread_itid'
+    # This fixture is an already-exported SQLite DB, not a raw SYS file.
+    # Optional filemap extraction reports its unavailable reason separately.
+    assert len(filemap)==1 and filemap[0]['status']=='unavailable' and filemap[0]['reason']
     assert streamer.prepare(database,'fixture',tmp_path/'output',{'executable':str(tool)})==output
-    assert len(phases)==3
+    assert len(phases)==4 and len(filemap)==1
 
 
 def test_lease_wait_reports_owner_without_reclaiming_live_lease(tmp_path,monkeypatch,caplog):

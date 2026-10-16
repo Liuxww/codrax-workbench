@@ -13,6 +13,8 @@
 #include <tuple>
 #include <limits>
 #include <cstring>
+#include <iterator>
+#include <map>
 
 namespace {
 constexpr int64_t limit=9007199254740991LL;
@@ -545,15 +547,86 @@ PERFSAGE_KERNEL int perfsage_sleep_source_create(const void* graph,const int64_t
 } catch (...) {return 4;}
 PERFSAGE_KERNEL void perfsage_sleep_source_free(void* handle) {delete static_cast<SleepSource*>(handle);}
 
-PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,int64_t start,int64_t end,
+namespace {
+int restore_or_continue_graph(const void* graph,const PerfsageWaitGraphState& saved,
+        int64_t graph_depth,int64_t latest,int64_t& remaining,Result& output,size_t& added_nodes) {
+    if(saved.tid<=0||saved.start<0||saved.end<=saved.start||saved.end>limit||
+            (saved.node_count&&!saved.nodes)||(saved.edge_count&&!saved.edges)||
+            (saved.frontier_count&&!saved.frontier)||(saved.ranking_count&&!saved.ranking)||
+            (saved.contribution_span_count&&!saved.contribution_spans)||
+            saved.node_count>SIZE_MAX/9||saved.edge_count>SIZE_MAX/6||
+            saved.frontier_count>SIZE_MAX/4||saved.ranking_count>SIZE_MAX/8||
+            saved.contribution_span_count>SIZE_MAX/3||saved.truncated<0||saved.truncated>1)return 2;
+    std::vector<int64_t> seen;seen.reserve(saved.node_count*3);
+    output.columns[0].reserve(saved.node_count*9);
+    output.columns[1].reserve(saved.edge_count*6);
+    if(saved.node_count)std::copy(saved.nodes,saved.nodes+saved.node_count*9,
+        std::back_inserter(output.columns[0]));
+    if(saved.edge_count)std::copy(saved.edges,saved.edges+saved.edge_count*6,
+        std::back_inserter(output.columns[1]));
+    std::set<std::tuple<int64_t,int64_t,int64_t>> unique_nodes;
+    for(size_t i=0;i<saved.node_count;++i) {
+        const auto* row=saved.nodes+i*9;
+        if(row[0]<=0||row[1]<0||row[2]<row[1]||row[2]>limit||row[3]<0||
+                (i==0&&(row[0]!=saved.tid||row[1]!=saved.start||row[2]!=saved.end||row[3]!=0)))return 2;
+        if(!unique_nodes.emplace(row[0],row[1],row[2]).second)return 2;
+        seen.insert(seen.end(),{row[0],row[1],row[2]});
+    }
+    for(size_t i=0;i<saved.frontier_count;++i) {
+        const auto* row=saved.frontier+i*4;
+        if(row[0]<=0||row[1]<0||row[2]<row[1]||row[2]>limit||row[3]<0)return 2;
+    }
+    if((saved.frontier_count!=0)!=(saved.truncated!=0))return 2;
+    if(saved.node_count==0&&saved.frontier_count) {
+        const auto* row=saved.frontier;
+        if(row[0]!=saved.tid||row[1]!=saved.start||row[2]!=saved.end||row[3]!=0)return 2;
+    }
+    if(saved.frontier_count==0) {
+        output.columns[3].push_back(0);return 0;
+    }
+    if(remaining<0)return 2;
+    if(remaining==0) {
+        output.columns[2].assign(saved.frontier,saved.frontier+saved.frontier_count*4);
+        output.columns[3].push_back(1);return 0;
+    }
+    if(saved.node_count>static_cast<size_t>(std::numeric_limits<int64_t>::max()-remaining))return 2;
+    void* handle=nullptr;
+    const auto max_nodes=static_cast<int64_t>(saved.node_count)+remaining;
+    const auto code=perfsage_wait_graph_query(graph,saved.frontier,saved.frontier_count,
+        seen.data(),seen.size()/3,saved.node_count,graph_depth,max_nodes,latest,&handle);
+    if(code)return code;
+    std::unique_ptr<Result> delta(static_cast<Result*>(handle));
+    if(!delta||delta->columns[0].size()%9||delta->columns[1].size()%6||delta->columns[2].size()%4||
+            delta->columns[3].size()!=1)return 4;
+    added_nodes=delta->columns[0].size()/9;
+    if(added_nodes>static_cast<size_t>(remaining))return 2;
+    remaining-=static_cast<int64_t>(added_nodes);
+    output.columns[0].insert(output.columns[0].end(),delta->columns[0].begin(),delta->columns[0].end());
+    output.columns[1].insert(output.columns[1].end(),delta->columns[1].begin(),delta->columns[1].end());
+    output.columns[2]=std::move(delta->columns[2]);
+    output.columns[3].push_back(delta->columns[3][0]);
+    return 0;
+}
+}
+
+static int sleep_source_plan_impl(const void* handle,int64_t tid,int64_t start,int64_t end,
         const int64_t* scopes,size_t count,const int64_t* ancestry,size_t ancestors,
-        int64_t depth,int64_t budget,int64_t minimum,int64_t graph_depth,int64_t graph_nodes,void** output) try {
+        int64_t depth,int64_t budget,int64_t minimum,int64_t graph_depth,int64_t graph_nodes,
+        const PerfsageWaitGraphState* graph_states,size_t graph_state_count,
+        int64_t* additional_graph_nodes,void** output) try {
     if (!output) return 2;*output=nullptr;
     if (!handle || start<0 || end<=start || end>limit || depth<0 || graph_depth<0 || graph_nodes<0 ||
             minimum<-limit || minimum>limit || (count&&!scopes) || (ancestors&&!ancestry) || count>SIZE_MAX/2) return 2;
     for (size_t i=0;i<count;++i)
         if (scopes[i*2]<0 || scopes[i*2+1]<=scopes[i*2] || scopes[i*2+1]>limit) return 2;
     const auto& source=*static_cast<const SleepSource*>(handle);
+    std::map<std::tuple<int64_t,int64_t,int64_t>,const PerfsageWaitGraphState*> graph_state_index;
+    if(additional_graph_nodes)for(size_t i=0;i<graph_state_count;++i) {
+        const auto& state=graph_states[i];
+        if(state.tid<=0||state.start<0||state.end<=state.start||state.end>limit||
+                !graph_state_index.emplace(std::make_tuple(state.tid,state.start,state.end),&state).second)
+            return 2;
+    }
     auto plan=std::make_unique<SleepPlan>();std::vector<int64_t> path,selected;
     if (ancestors) path.assign(ancestry,ancestry+ancestors);
     if (count) selected.assign(scopes,scopes+count*2);else selected={start,end};
@@ -591,18 +664,51 @@ PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,in
                 node.extras.columns[2].insert(node.extras.columns[2].end(),{row[0],a,b});
                 bounds.insert(bounds.end(),{a,b});
                 const int64_t frontier[]={tid,a,b,0};void* value=nullptr;
-                auto code=perfsage_wait_graph_query(source.graph,frontier,1,nullptr,0,0,
-                    graph_depth,graph_nodes,1,&value);
-                if (code) return code;
-                auto graph=std::unique_ptr<Result>(static_cast<Result*>(value));std::vector<int64_t> edges;
+                const auto saved_state=graph_state_index.find(std::make_tuple(tid,a,b));
+                const auto* saved=saved_state==graph_state_index.end()?nullptr:saved_state->second;
+                Result* graph_result=nullptr;size_t newly_visited=0;bool can_reuse_rank=false;
+                int code=0;
+                if(saved) {
+                    auto resumed=std::make_unique<Result>();
+                    code=restore_or_continue_graph(source.graph,*saved,graph_depth,1,
+                        *additional_graph_nodes,*resumed,newly_visited);
+                    if(code)return code;
+                    graph_result=resumed.release();can_reuse_rank=(newly_visited==0);
+                } else if(additional_graph_nodes) {
+                    code=perfsage_wait_graph_query(source.graph,frontier,1,nullptr,0,0,
+                        graph_depth,*additional_graph_nodes,1,&value);
+                    if(code)return code;
+                    auto resumed=std::unique_ptr<Result>(static_cast<Result*>(value));
+                    newly_visited=resumed->columns[0].size()/9;
+                    if(newly_visited>size_t(*additional_graph_nodes))return 2;
+                    *additional_graph_nodes-=static_cast<int64_t>(newly_visited);
+                    graph_result=resumed.release();
+                } else {
+                    code=perfsage_wait_graph_query(source.graph,frontier,1,nullptr,0,0,
+                        graph_depth,graph_nodes,1,&value);
+                    if(code)return code;
+                    graph_result=static_cast<Result*>(value);
+                }
+                std::unique_ptr<Result> graph(graph_result);
+                if(!graph)return 2;
+                std::vector<int64_t> edges;
                 for (size_t j=0;j<graph->columns[1].size();j+=6) {
                     const auto* edge=graph->columns[1].data()+j;
                     if (edge[0]<0 || static_cast<size_t>(edge[0])>=source.flags.size()) return 2;
                     edges.insert(edges.end(),{edge[2],edge[1],edge[3],edge[4],edge[5],source.flags[static_cast<size_t>(edge[0])]});
                 }
-                value=nullptr;code=perfsage_wait_rank(edges.data(),edges.size()/6,tid,&value);
-                if (code) return code;
-                auto rank=std::unique_ptr<Result>(static_cast<Result*>(value));
+                std::unique_ptr<Result> rank;
+                if(can_reuse_rank&&saved) {
+                    rank=std::make_unique<Result>();
+                    if(saved->ranking_count)rank->columns[0].assign(saved->ranking,
+                        saved->ranking+saved->ranking_count*8);
+                    if(saved->contribution_span_count)rank->columns[1].assign(saved->contribution_spans,
+                        saved->contribution_spans+saved->contribution_span_count*3);
+                } else {
+                    code=perfsage_wait_rank(edges.data(),edges.size()/6,tid,&value);
+                    if(code)return code;
+                    rank.reset(static_cast<Result*>(value));
+                }
                 const auto rank_offset=static_cast<int64_t>(aggregate_ranks.size()/7);
                 for (size_t j=0;j<rank->columns[0].size();j+=8) {
                     const auto* item=rank->columns[0].data()+j;
@@ -656,6 +762,13 @@ PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,in
     plan->metadata.columns[1].push_back(budget);*output=plan.release();return 0;
 } catch (...) {return 4;}
 
+PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,int64_t start,int64_t end,
+        const int64_t* scopes,size_t count,const int64_t* ancestry,size_t ancestors,
+        int64_t depth,int64_t budget,int64_t minimum,int64_t graph_depth,int64_t graph_nodes,void** output) {
+    return sleep_source_plan_impl(handle,tid,start,end,scopes,count,ancestry,ancestors,depth,budget,minimum,
+        graph_depth,graph_nodes,nullptr,0,nullptr,output);
+}
+
 PERFSAGE_KERNEL int perfsage_sleep_source_view(const void* handle,int64_t node,int64_t segment,int64_t kind,
         int64_t column,const int64_t** values,size_t* count) {
     if (!handle || !values || !count || kind<0 || kind>1 || node<-1 || segment<-1) return 2;
@@ -695,18 +808,33 @@ PERFSAGE_KERNEL void perfsage_investigation_source_free(void* handle) {
     delete static_cast<InvestigationSource*>(handle);
 }
 PERFSAGE_KERNEL int perfsage_sleep_execution_abi() {return 2;}
-PERFSAGE_KERNEL int perfsage_sleep_source_execute(const PerfsageSleepExecution* input,void** output) try {
+PERFSAGE_KERNEL int perfsage_sleep_continuation_abi() {return 1;}
+
+static int sleep_source_execute_impl(const PerfsageSleepExecution* input,
+        const PerfsageWaitGraphState* graph_states,size_t graph_state_count,
+        int64_t additional_graph_nodes,void** output) try {
     if (!output) return 2;
     *output=nullptr;
     if (!input || !input->source_session) return 2;
+    if ((graph_state_count&&!graph_states)||graph_state_count>SIZE_MAX/sizeof(PerfsageWaitGraphState)||
+            additional_graph_nodes<-1)return 2;
     const auto& registered=*static_cast<const InvestigationSource*>(input->source_session);
     const auto& session=registered.query;
     const auto& source=*registered.sleep;
     const auto& threads=registered.threads;
     void* handle=nullptr;
-    const auto code=perfsage_sleep_source_plan(registered.sleep,input->tid,input->start,input->end,
-        input->scopes,input->scope_count,input->ancestry,input->ancestry_count,
-        input->depth,input->budget,input->minimum,input->graph_depth,input->graph_nodes,&handle);
+    int code=0;
+    if(additional_graph_nodes>=0) {
+        auto remaining=additional_graph_nodes;
+        code=sleep_source_plan_impl(registered.sleep,input->tid,input->start,input->end,
+            input->scopes,input->scope_count,input->ancestry,input->ancestry_count,
+            input->depth,input->budget,input->minimum,input->graph_depth,input->graph_nodes,
+            graph_states,graph_state_count,&remaining,&handle);
+    } else {
+        code=perfsage_sleep_source_plan(registered.sleep,input->tid,input->start,input->end,
+            input->scopes,input->scope_count,input->ancestry,input->ancestry_count,
+            input->depth,input->budget,input->minimum,input->graph_depth,input->graph_nodes,&handle);
+    }
     if (code) return code;
     auto plan=std::unique_ptr<SleepPlan>(static_cast<SleepPlan*>(handle));
     std::unordered_map<int64_t,size_t> groups;
@@ -745,6 +873,19 @@ PERFSAGE_KERNEL int perfsage_sleep_source_execute(const PerfsageSleepExecution* 
     }
     *output=plan.release();return 0;
 } catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_sleep_source_execute(const PerfsageSleepExecution* input,void** output) {
+    return sleep_source_execute_impl(input,nullptr,0,-1,output);
+}
+
+PERFSAGE_KERNEL int perfsage_sleep_source_continue(const PerfsageSleepExecution* input,
+        const PerfsageWaitGraphState* graph_states,size_t graph_state_count,
+        int64_t additional_graph_nodes,void** output) {
+    if(!output)return 2;
+    *output=nullptr;
+    if(additional_graph_nodes<0)return 2;
+    return sleep_source_execute_impl(input,graph_states,graph_state_count,additional_graph_nodes,output);
+}
 PERFSAGE_KERNEL int perfsage_sleep_source_take_fact(void* handle,size_t group,void** output) {
     if (!output) return 2;
     *output=nullptr;

@@ -1,5 +1,215 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-16 SYS 事件载荷白名单
+
+`native/event_decode_registry.h` 是原始事件载荷需求的唯一登记位置。新事件消费者须
+在此登记其主分析/官方导出补充需求，同时增加事实与行为对照；构建包必须包含该头。
+现有present_fence适配器声明的事件仍按既有受控组合点加入，不开放任意代码执行。
+
+非白名单记录不创建字段map/字符串body，但仍验证记录边界、common_pid、字段几何
+及原decoded-body字节预算，保留事件计数、源行号、每CPU顺序、线程生命周期、名字
+和首末事件时间。不得用过滤改变操作对齐、抹掉损坏记录或制造调度连续性。所有现有
+事实族仍完整读取；filemap当前有实际IO文件消费者，继续保留。原始C/S/F载荷用于
+计数与关联，不因此成为根因叶子。
+
+`Store.decode_statistics`及`perfsage_facts_decode_statistics`仅为本次构建诊断；
+schema为`analysis-event-payloads/1`，报告scanned/payload/header-only尝试数。
+它们不进入事实文件、不改变generation/缓存版本或事实投影；恢复读取返回
+`status=not_recorded`，不能声称测得零次。整单元在source diagnostics携带此收据，
+Python只记录一次汇总日志，不读取事件来重算统计。
+
+续查的公开token和frontier须来自真实native-dependency收据。remaining_nodes是剩余
+预算，不是待续查节点数；不得混用。图仍保留在sleep_investigation，公开frontier
+仅列实际待办并引用图来源，避免复制整套图事实。
+
+续查请求的`unit_identity`仍是本次检查点身份，新增可选`analysis_unit_identity`
+绑定原始计算单元；缺省等于unit_identity。它进入请求缓存身份、原生依赖的分析
+指纹和持久收据，续查各代保持不变，不能把新检查点ID当成原分析身份。发布和恢复
+须校验该字段；旧收据缺省仍按原unit_identity读取。各代检查点分别保存，不覆盖
+旧判断，取消恢复使用同一授权增量，不放宽源快照或预算检查。
+
+函数存在两种六列布局，不能混用：决策load为calls/exclusive Running/exclusive
+Wall/inclusive Running/inclusive Wall/leaf calls；ScopeEvidence中的预测量为
+calls/inclusive Wall/inclusive Running/exclusive Running/exclusive Wall/eligible calls。
+紧凑函数摘要延续后者的inclusive running_ns/wall_ns，并明确exclusive/inclusive
+别名。measurement_complete来自逐调用的实际覆盖，不能用eligible calls是否非零
+代替。新增回归须含嵌套调用与IO等待，核对四种时长及覆盖。
+
+## 2026-10-16 一致性收敛补充
+
+输入准备负责ZIP/HTML/gzip的受限解包，解包内容写入任务自有`extracted-traces`，
+不使用归档成员路径作为落盘路径。解包载荷摘要、容器类型和成员名进入已有
+`conversion`身份；C++只读取载荷建事实，公开来源仍保留原容器格式与证据行号说明。
+完成任务按既有结果保留流程清理载荷，未完成任务保留恢复数据。
+
+公开的`impact_attribution.primary_assignment`及pattern对应字段恢复既有
+observation ID到hypothesis/pattern ID的对象契约；原生内部归并仍可使用紧凑行。
+重复身份若指向不同归属须拒绝，不能静默覆盖或重新计算归属。
+
+## 2026-10-16 事实内存与官方行身份修正
+
+事实收尾不复制整张 Binder 事件表；配对使用只读引用排列，保留公开事件的稳定顺序、
+同刻发送优先的配对顺序、事务复用与歧义语义。线程函数转移完成即释放该线程的临时
+行存储，不能删减中断、filemap、空闲或 Binder 等事实来降低内存。序列化格式与缓存
+版本不变，以完整事实文件字节对照验证本次内存修改没有改变事实。
+
+官方 SQLite 的 `source_ref_kind=sqlite_row_id` 允许行 ID 0；文本/SYS 的源事件行号
+仍须为正。负行 ID 拒绝，不能统一加一破坏官方证据引用；恢复落盘验证遵循同一身份
+语义。此修正允许此前被误拒绝的官方导出进入分析，不等于该来源已获完整因果覆盖。
+
+## 2026-10-16 端到端缺陷修正契约
+
+整单元接收完整配置，原生来源读取 `budgets.max_events_per_trace` 和
+`budgets.max_trace_bytes`，不得用窄解析接口默认值覆盖。直接解析客户端的
+`max_events/max_bytes` 只作为未给出对应运行预算时的兼容输入；恢复事实使用同一
+事件预算解析结果校验身份。非法预算明确拒绝，不提升上限规避失败。
+
+调度状态的完整检查收据与被选中的解释分开：`selected_for_explanation=false`
+的检查可验证已有机制，但不能单独创建新的业务结论或已确认影响。
+函数六列的顺序保持 calls、exclusive_running、exclusive_wall、inclusive_running、
+inclusive_wall、既有末列；JSON 字段按含义投影。
+
+操作记录按来源、目标/基线、业务操作与区间去重；相同用例/执行 ID 的多份数据不能
+互相覆盖。显式未知 source_id 不退化为按名称匹配。当前来源 ID 和准备阶段 ID
+都可在同侧、同目录约束下接入；不接受其他目录的 ID。
+
+`frame_inventory.source_counts` 是按来源去重的紧凑计数收据，归并后重新汇总，
+相同来源冲突拒绝。启动内层 `native-startup-calculations/1` 是计算协议，不能覆盖
+外层分析 schema；Python 只装配既有 startup-preview-1 输出。
+
+## 整单元控制器实际边界（2026-10-16，集成中）
+
+`native_unit.py` 使用独立 ABI 1，通过 execute/reduce 数据边界接收完整结论；不传
+Python 查询、规则或逐帧回调。旧显式窗口 ABI 2 保持独立，不能冒充整单元接口。
+缺少新 ABI 明确拒绝，不回到 Python 求解。取消监视只传运行标志，返回后再次检查
+取消和 owner 发布栅栏，迟到成功不能发布。
+
+Python `native_execution` 仅冻结输入、获取工作文件、租用原槽位、保存断点和发布。
+一个原有完整业务单元一次 execute，跨单元归并由 C++ reduce；不任意切碎比较集合。
+原来源顺序、身份、半开范围与预算保持，execution_slots 不定义业务身份或新增配置。
+
+单元检查点由原分析指纹、构建摘要和源身份绑定，文件引用包含 path/sha256/bytes。
+原生归并须核验并解析同一批派生结果字节，不重开文件，不从统计收据猜完整 finding。
+续查恢复原预算，只按 C++ 声明的资格派发；提交日志覆盖结果保存但索引未更新的
+崩溃窗口。未完成或仍有续查前沿的任务保留必要事实。缺少证明不能视为可清理。
+
+真实字段归属见 [主控制器 IO](../agent-tasks/native-completion-integration-io.md)。
+trace 保持 perfsage-vnext-analysis/1、启动保持 startup-preview-1、Fence 保持原
+windows 格式；缺少核心业务字段拒绝发布。协议新增不改变业务缓存版本或冻结输出。
+ABI/doctor 通过不代表完整行为验收，当前仍在集成。
+
+## P5/P6 锁机制演进流水线（2026-10-16）
+
+### 源码根目录研究入口（单Git／repo）
+
+同一入口兼容bare镜像：用实际git-dir和HEAD冻结版本，不虚构工作树dirty状态。CLI可直接提供--source-root／--workspace／--model-config，复用当前PerfSage模型设置，密钥仅进程环境。--materialize是独立显式授权：按相同冻结代次比较本地对象库存，仅向配置origin请求缺失的已选blob；不更新源码refs／FETCH_HEAD，不执行代码，剩余磁盘低于5GiB停止。默认研究路径仍不主动同步源码。该职责是离线Python IO编排，不修改C++计算规则。逐仓顺序见public_source_run_order.json，不以优先级排除其余源码。
+
+补取须使用promisor直接对象协议：noop协商、blob:none过滤和stdin对象ID列表，不能把blob根当普通commit协商。每批成功后核对本地库存；Git失败／超时持久化source-materialization-failure/1收据，保留原始阶段和固定commit，诊断移除远端URL及凭据字段，CLI退出3，不调用模型、不清理缓存或账本。该收据不是源码或研究完成的证明。
+
+`research_source_workspace.py`只需source_root与llm；自动生成独立research-state和private目录，也可显式设置目录。发现repo的project.list（缺失时只读遍历），接受.git文件worktree；拒绝项目路径逃逸。不运行fetch/pull/sync/checkout。每组件实际commit形成冻结代次；未提交状态独立记账，研究仅读Git对象，不传未提交正文。未完成代次优先恢复，完成研究与任务交付后才对当前各仓commit执行Git diff；分支重写同样按树差异处理，重命名按删除加新增，移除组件留痕。
+
+全量指声明的源码／文档后缀及Makefile等构建文本；.git/.repo、build/out/dist、依赖缓存、二进制、链接和gitlink逐文件明确排除。不以marker、最近提交或截断前6000字节代替基线。选中文件按64行连续分片读取，空白片段确定性跳过；非UTF8、超过2MiB或读取失败记error并阻止基线完成，不伪装研究成功。当前不提供全语言调用图自动扩展，跨文件不足由提案记录依赖请求，Agent任务继续核查。
+
+代次／文件／分片覆盖保存在SQLite，分片按批读取，不一次加载全部源码。模型请求与已核验提案复用现有research、SourceVerifier和prepare实现；源码一致后自动生成只读核心约束的Agent任务包。失败阻止完成，默认不自动重试收费；显式--retry-failed保留原记录并产生新尝试，包含中断后只有reserved记录的请求。research_complete只表示所选正文研究、字面引用核验与任务交付完成，不是因果验证、代码实现、独立质量或发布完成。私有SDK与在线loader未实现的事实继续写进任务包，不自动装载代码。
+
+离线研究日预算允许显式`daily_calls: null`与`daily_token_reservations: null`，分别表示每日次数／预留Token无上限；未提供时仍用保守默认值。当前基线研究经用户授权采用双null，在线分析配置不变。单次请求预留、输出长度、超时、访问域和响应校验仍有效；重复请求保持最多一次记账，失败不清账。模型用量超出单次预留仍属于异常并触发既有安全熔断，不以无上限掩盖异常。
+
+### 首次源码基线先于增量（同日修正）
+
+后续鸿蒙锁基线交付：新增`public_lifecycle_task_lock_context ABI 1`，由`oh_ffrt_lock_context_v1`精确FFRT仓库commit与process_scoped_gid／linux_tid采集映射启用。新机制不修改旧ART／Bionic锁ABI和默认legacy输出，不改公开机制基线原有哈希。Native source沿唯一任务提交、同进程代际非重叠执行段，查找上一执行段内唯一锁类FFBK与间隔内唯一完整FFWK，计算前段结束到当前段开始的观测间隔及唤醒调用前／后两段。空隙、UID、进程、完整性及歧义判定全部在C++；Python只装配绑定和投影固定列，新增注册一次／查询小列，不补取或复制整Trace。
+
+该证据是执行观测上下文，不是新的锁持有者边、纯等待、Ready、排队或关键路径影响。上下文可位于当前窗口之前，字段明确`context_only_not_attributed`与`capture_completeness=not_proven`；现有FFRT实测Running解释追加证据说明，名称、排名和实测贡献保持，不将gap加到影响时长。跨线程任务恢复支持；多提交、重叠执行、多block／wake、错误gid／进程、缺生命周期、跨界或非同步marker均拒绝关联。瞬时FFBK不被拉成长等待区间。
+
+基线后续研究通过`research_context`引用原不可变manifest内1–16个片段，补齐调用方、宏、CoWait／CoWake及条件变量重锁上下文；不能自带未核验源码路径、修改commit或混入同组件不同版本。源码证据仍走SourceVerifier；单次请求限制不放宽，原超预算请求明确记录，缩小上下文后仍保留原记录。外部Codex核验模型说法，明确将“未执行区间”收紧为“执行观测间隔”，无完整捕获证明不做负向推断。`oh_lock_baseline_gaps.json`记录六类仍需捕获／构建／身份桥的缺口；提案和源码一致不替代实际行为或设备真值。
+
+`lock_baseline_plan.json`明确列举七个组件及所需实现／头文件范围：AOSP ART、Bionic、Linux futex，OpenHarmony Ark、musl、FFRT、Linux futex。首次按现有固定commit读取全部选中文件，包括无Trace点位的实现；按连续行区间分块，既不取首次几处marker替代全文，也不等待源码变化。缺仓库、路径、普通文件或blob正文明确为缺口。源码范围覆盖完成、机制研究完成、代码实现完成、独立质量验收分别记账；104文件的源码库存不等于完整锁能力。
+
+baseline配置的once/watch进入初始基线流程，不走增量scanner或lock-seed。`run_lock_baseline.py --materialize`是显式源码准备阶段，可下载已选公开promisor blob；研究／核验阶段仍禁止Git懒拉取。`--baseline-id`直接恢复不可变清单，避免每次研究重扫。批量入账、原子无覆盖发布避免逐段SQL提交及并行半成品JSON；旧失败记录不清除，不在同一研究模板下无限重试。
+
+基线研究/3使用模型返回的固定证据编号，由宿主恢复精确源码原文、commit、scope和requires_native_implementation。模型不能授予新handler／兼容版本，结构不符拒绝；公共失败输出仅留离线诊断，不自动执行。研究结果经现有SourceVerifier，再交外部实现Agent；当前外部Agent为Codex，不虚构额外Agent进程。`deliver_lock_baseline.py`绑定原研究candidate、Agent复核、新原生制品、冻结副本及行为／反例／性能验收。未实施的新handler不能仅凭提案得到实现收据；最终仍需审批，不自动部署。
+
+本轮实际新增Bionic PI owner链：独立`bionic_pi_owner_wait_chain_v1`与`public_lifecycle_pthread_locks ABI 1`，不改旧ART marker输出ABI。只有精确`Contending for pthread mutex owned by tid: N`、合格组件映射、同进程唯一生命周期、完整marker、连续真实Sleep和唯一owner wake共同满足，才进入原C++等待／调查内核。普通pthread／futex／FFRT GID不推断owner，PI跨进程情形当前保守拒绝。旧legacy／ART能力包不启用该新增机制；新包快照隔离查询缓存，解析缓存不变。Python只装配版本绑定和事实，不复制根因规则。原第一根因及已计影响保留，新调查只补充解释。
+
+模型研究指出的FFRT task GID／线程TID分支，以及没有Trace owner发射的RecordMutex，不自动变为锁链。缺失上下文和未经内核源码证明的返回值／持锁说法，由实现Agent明确拒绝或保留待查；源码一致不等于模型的每条因果说法正确。
+
+下文保留最初pilot阶段的契约：该阶段不新增C++根因能力，随后首次基线阶段的Bionic新增机制以上述契约为准。既有art_lock_owner_wait_chain_v1通过版本化机制包进入受控知识生命周期。扫描脚本维护blob库存和语法点位；新增ART ATraceBegin/End/Enabled识别，库存版本更新只重建旧语法库存，不冒充机制理解。结构化模型提案/2必须原样引用冻结source_evidence和component_scope，handler仅来自宿主给出的现有能力列表；不接受命令、任意适用范围或生产批准。旧/1研究结果保留，但必须补齐字面证据与组件范围，不静默晋级。
+
+pipeline-once和原once/watch可依次执行增量扫描、已有预算化研究、研究包导出、模型候选入库、SourceVerifier固定commit/blob/行号核验、版本范围验证、已有handler机制包生成、算子行为/反例/性能检查。未配置LLM时仅导出，不虚构研究完成；lock-seed明确复用已有源码审核，不称为新模型研究。未知handler只生成不可执行实现请求，复用原prepare-implementation/verify-implementation隔离交接；不默认运行模型生成代码或绕过未实现的私有SDK。改变原生能力仍需独立实现与验收，本轮不自动改内核。
+
+组件适用范围要求component、repository、已核验的明确commit集合及capture语义。不得用latest、产品版本大小或近似提交替代；每个适用commit均须有字面源码证据。产品构建映射是一组组件身份，不把一个产品版本当作所有仓库同一个commit。构建证据缺失、重复组件、未审核新commit、guest/host TID未映射均不启用本机制。示例清单不等于构建证据。旧版本需显式保留审核commit或使用对应旧快照与内核，不能套用新机制。
+
+机制包绑定candidate、source review、core snapshot、现有handler、原生制品SHA256，以及在stage时冻结的operator检查argv和验收输入散列。候选源码独立复制并由完整文件清单内容寻址，包含检查的Python依赖；在副本执行，原工作树并行修改不影响已冻结候选。副本、验收依赖、命令或制品变化均拒绝；材料不包含Trace和专用凭据目录。三个检查从宿主配置取得，不从提案取得，只替换受控kernel/result路径。结果须匹配角色与制品散列；相同包已有收据则复用，失败不默认无限重试，显式force产生新attempt才重试。复用的是操作员提供的已构建库，未声称从当前整个C++开发树重建了它。检查是可信操作员验收，不宣称其为不可信代码沙箱。原内部实现验收的Linux只读挂载门禁不变。
+
+源码核验、命令通过、质量真值和批准互不替代。可信检查通过只进入awaiting_staging_approval；审批人必须出现在操作员配置的release_approvers中，actor字符串是受信CLI审计声明，不是Web登录认证。批准精确绑定包及评估；production缺独立质量验收时拒绝。package-record-quality仅允许quality_reviewers中的复核人提交绑定包/评估/原生制品/core snapshot的外部独立验收报告，以及留出集、真值、开发集、不重叠证据散列。程序检查绑定及开发集不能冒充留出集，不自动判定外部报告真实性；收据明确human_attested且automatic_truth_validation=false。报告一经接纳不覆盖；新评估或复核使用新收据。本轮没有真实独立质量报告，不能将合成正例包装成真实设备真值，也未因此开放实际production审批。
+
+通道激活/回退使用expected_generation CAS并记录操作者及前后包；未批准包不能激活。可回退到前一已批准包或停用，不覆盖历史包。package-freeze产出内容散列的不可变runtime snapshot，包含通道代次、机制包、操作员component_builds和source_builds映射；读取不需要SQLite、Git、模型或外部研究。解析输入装配/缓存命中给raw附已登记原Trace内容身份_evolution_source_key，窗口水合和启动装配保持该字段；不从用户JSON的build_id或eligible标记选择版本。
+
+部署以PERFSAGE_EVOLUTION_SNAPSHOT固定具体快照文件；在线进程首次校验快照散列后只读复用，通道后续变化不改变在途任务。绑定检查当前已加载原生制品的加载时散列，而不是仅看动态库路径。包快照身份加入任务分析/窗口引擎及查询/恢复缓存身份；未配置治理时保持既有缓存格式和显式legacy模式，不声称旧编译能力已全部版本化。配置治理但未提供冻结快照时，新受治理锁链关闭并记录frozen_snapshot_required；第一根因和既有基础分析继续。新快照切换需整套主控/worker一致部署与重启，不能在同一运行中读取latest通道。
+
+## 原生分析单元的一次执行边界（2026-10-16，迁移中）
+
+Agent 1 事实接口集成：会话和 EvidencePacket 通过 `Store::state_rows`、
+`function_rows`、`point_rows`、`point_families`、`metadata_family` 借用只读事实，
+不依赖可变 map 的布局，不在 Python 投影后重新注册。引用只在同一 Store 代际存活
+期间有效；会话按来源持有事实，线程索引和帧结果在事实释放前完成使用。缺失线程返回
+空的只读行集，查询仍计算 unknown，不能把空集合当作正常证明。
+
+新持久事实写入 PSFACT3 并附完整性校验；PSFACT2 仅为显式旧格式读取兼容，不能
+宣称具有字节完整性证明。元数据 UTF-8、时间范围、格式 ID、损坏 payload 的语义
+沿 Agent 1 原生实现保留；解析失败不发布结论，不走 Python 静默替代。验证适配器
+NativeFacts 在关闭后拒绝操作；已注册且独立持有的线程索引继续遵守原有存活约定。
+此集成不包含等待中的 Agent 2，也不解除完整分析单元的生产切换门禁。
+
+迁移验证 ABI 2：`PerfsageAnalysisSource` 保留来源、数据集、执行与目标／基线身份，
+并显式携带平台；`PerfsageAnalysisPolicy` 传入函数负载、调度优先级、供给、GC／网络
+及补充机制的既有阈值。Python 只验证和编码请求，不能选择因果分支。`EvidencePacket`
+在 C++ 装配选中范围的紧凑证据列，交给既有 frame／mechanism／supplementary／public
+内核计算，返回主结论及独立补充证据。非完整 marker 与调度缺口分别判断；不能将整段
+API 墙钟时间替代 Running，也不能因为另一个机制成立就判定当前机制反证。
+
+该 ABI 尚非生产替换：等待依赖交付、联合线程、自动找帧、完整操作／对比及恢复仍须
+接齐并验收；`production_ready=false` 必须保留。显式给定线程窗口的原生合成测试不能
+证明整个控制台已满足一次调用。`public_mechanisms.h` 提供同一公开机制 ABI 的原生
+声明；不增加第二套计算实现。参考构建通过 `PERFSAGE_REFERENCE_PARSERS_ONLY`
+排除原生会话能力，保留旧解析 ABI，不静默回退。
+
+Python 仅编排大颗粒度工作：接入与冻结输入、目标／基线用途、任务队列、资源租约、
+启动／取消／恢复、结果落库和报告发布。Python 不编排如何得到分析结论，不消费中间
+事件、事实或索引再决定下一轮查什么。此前的 open(facts)／query／analyze 分阶段
+接口仍是旧实现或迁移对照，不是本次新生产边界。
+
+KernelClientPort.execute(unit_request, cancellation) 一次提交用例执行批次的输入引用、
+双侧身份、用户范围、策略和预算。C++ 原生分析会话内部完成文件解析、事实与索引、
+找帧、线程与操作关联、目标基线对应、依赖调查、根因裁决、影响归约及解释覆盖率，
+返回带证据和完整性状态的结构化结论；不请求 Python 装配下一阶段分析输入。
+结果内存的复制／读取／释放属于结果交付，不是再次计算。进度通知不承担控制决策。
+
+一次执行不等于整个 4000 份输入的不可恢复事务。工作单元按现有用例和执行批次冻结，
+对应目标与基线整体进入 C++；单元内的帧对应关系不由 Python 预计算。预算、取消、
+部分失败和恢复收据保留既有语义；不能把未检查或无法编码的分支当作正常或排除。
+原始第一根因、排序、统计与事实完整性必须对照通过后才能切换生产入口。
+
+受控 LLM 的 native ModelPort 只接收证据引用、缺口、约束、剩余额度及注册工具，
+返回停止、受控查询或解释候选。传输成功与动作合法、因果证明分别判定；不得执行模型
+代码／SQL，不接受跨范围来源，候选不覆盖确定性结果或进入已确认影响统计。
+本轮仅预留接口，不声称 HTTP／Codrax 调查适配已经完成。
+
+当前新增的原生事实和单次执行类型处于迁移验证阶段，旧生产入口尚未切换。
+只有实际控制台／CLI 单元接入、完整事实与结论对照、同批 Trace 时间与进程峰值内存
+验收均完成，才能宣称这一边界已经交付；不能用 ABI 存在或合成 CPU 分支通过代替。
+
+## 锁持有者等待链（2026-10-16）
+
+在既有 public lifecycle source 增加独立 locks ABI 1；不改变 Binder／FFRT／异步观察列。add_locks 在源装配期间批量接受已完成同步锁 marker、actor 五列(tid,pid,incarnation,start,end)、wake 五列(waiter,waker,wait_start,wake_time,source ordinal)和原调度五列。字符串仅在注册调用期间借用，源内只保存紧凑数字边与每线程排序／前缀最大结束。Python不解析owner或计算归因区间。
+
+C++共用原生锁解析，准入要求有效显式owner、非自身、调用方／owner／进程的已观察生命周期完整覆盖marker且进程归属一致；缺失、歧义、TID复用、未映射Monitor数字不建立边。还须实际Sleep／D／IO区间与marker和wake等待相交、形成一个连续等待片段，且结束于该owner唯一的已观察唤醒。缺失或冲突唤醒不能用邻近Running代替。相同唤醒的嵌套锁只保留最窄有效marker，避免重复计算；不是以marker墙钟长度估算等待。
+
+query_lock_waits按半开窗口返回裁剪后的八列(id,waiter,owner,start,end,source function,wake ordinal,owner incarnation)，沿既有公共查询同次返回。锁id与同源IPC id不冲突，祖先排除和limit<=256保持；没有可证明关联时只给lock_owner_chain_not_proven诊断，不指定新原因。此边证明“锁记录中的owner也唤醒了等待线程”，不证明同一锁对象、整段持锁、解锁指令或任意收益；输出ownership_boundary必须保留。卓易通guest／host TID命名空间缺映射时保持未知，不按相似线程名猜测。
+
+投影为原生生成的family=lock／relationship=lock_owner_wakeup记录，进入共用scenario_evidence、场景内核family2和investigation tree，状态测量、Running函数、Runnable优先级、IO及Sleep上游调查复用原能力。只接受source生成的锁记录；raw.scenario_records不允许注入此内部证明。C++选择的范围由Python按既有query_callback取证，不复制整份Trace，不另写锁根因引擎。锁补充事实可追加到普通帧、Fence、启动、操作和双帧共用调查；原始第一根因、排序和影响统计不变。
+
+锁和IPC共用max_explanation_queries配额及源内祖先id，所有补充调查不增加该配额。已存在的Sleep取证保留自身原预算；其子事实交付必须继承_skip_scenario_evidence，不能绕过场景队列另开递归调查与新预算。执行树仍同次提交C++计算，Python仅组装／投影。新锁链缺ABI明确要求重建，不新增默认Python回退。查询缓存业务版本有意升为trace-query/27-native-lock-wait-chain，解析事实和原始官方导出缓存不变；旧报告不重写。
+
 ## 操作执行覆盖修复（2026-10-15）
 
 操作来源同时具备用例／执行身份及操作目录时，目录也必须一致；同侧同名执行不能跨不同辅助目录借用操作。半开区间完整覆盖、时钟优先级和歧义拒绝保持不变。
@@ -1073,3 +1283,103 @@ Trace Streamer 边界核实：官方 smartperf_host/trace_streamer/doc/des_table
 2026-10-15 F05 锁字段局部迁移：perfsage_lock_markers(names, byte_sizes, count, rows) 每批一次调用，按原输入顺序返回十四列：类型、有效显式 Linux TID、锁名／显式 owner 原文／报告 owner 名／报告数字／等待位置／阻塞调用六组 UTF-8 字节范围。借用字符串只在同步调用期间有效；空批次允许，嵌入 NUL 拒绝。显式 owner 限 1..INT32_MAX，溢出保留原文，不转换为线程。Python 只还原字段、去重与关联既有已取证节点；不新增 owner 选择规则或默认回退。
 
 源码核验有意修正旧元数据：AOSP android-16.0.0_r1 monitor.cc 的 PrettyContentionInfo 使用 GetTid()，并非 GetThreadId()。未建立设备组件映射的 monitor 点位不再错误命名 owner_runtime_id，改为 owner_reported_id（原文）和 owner_id_semantics=producer_version_unverified，报告显示“记录 ID，线程身份待版本核实”。历史已保存的 owner_runtime 字段仅保留旧展示读取，不参与新判断。此变更不重新解释旧报告、不改变第一根因、预算、排序或影响量；不据采样 owner 断言整个等待区间持锁，不从 futex 或 Sleep 推定锁对象。固定源与字面摘录见 public_lock_owner_sources.json；未知版本不冒充 AOSP 16 已验证实现。
+
+
+### 原生依赖交付的集成边界（2026-10-16）
+
+`DependencySource` 借用不可变 `NativeFactStore`，在首次依赖调查时构造状态源、
+Running 源、等待图、Sleep 源和查询会话；同一 Trace 的后续窗口复用这些索引。
+来源对象不跨 Trace／事实代际共享，Store 必须晚于来源对象销毁。注册失败或取消不发布
+半初始化索引。执行预算仍由每次请求携带，不因索引复用而隐式继承前一窗口的剩余预算。
+
+`PreparedDependencyFrame` 持有证据 packet 生命周期。子节点只消费 SleepExecution
+返回的各个半开贡献区间及原生查询结果，不查询首尾包围区间，不把间隙计入状态、频率、
+函数或公开机制证据；子节点自身 Sleep 从根因选择状态中排除。父节点在内核运行前绑定
+子节点的调度优先级事实，判定仍委托既有帧内核。借用的查询缓冲区只在同步调用内有效。
+
+本接口已接入迁移会话的显式窗口路径；`plan_post_and_wait` 的责任分区接口不能据此
+视为已接入完整自动帧路径。自动找帧、Fence／启动选择、操作与版本对应、恢复及报告
+投影仍需完整生产对照门禁。ABI 2 和 production_ready=false 保持不变。
+
+### 整单元迁移设计与三方接口（2026-10-16，待实施）
+
+后续完整迁移采用 [统一实施设计](../native-analysis-completion-plan.md) 和
+`native/analysis_unit_contract.h`；声明落地不表示这些函数已有实现或生产调用。
+来源／范围、查询／调查、比较／统计分别由三个 Agent 负责，主 Agent 统一装配。
+共享头文件由主 Agent 独占修改，各模块不得另建平行协议。
+
+整单元执行和有序派生收据归并采用独立 ABI 1，使用独立结果释放函数；不改变现有
+显式窗口 ABI 2 的含义。一次执行包含范围选择到结论；跨单元归并也是 C++ 内部计算。
+Python 不在两者之间重做匹配、调查、验证和统计。外层请求／结果 envelope 是传输
+版本，不授权改变原业务 schema、预算、候选优先级、缓存版本或冻结输出。
+
+同来源事实和查询索引在原生单元内共享。完整基础帧目录采用紧凑行和名称字典；
+正常、未测与问题状态分开，不把问题操作白名单当全帧过滤器。ScopeEvidence 借用
+缓冲必须有对应原生所有权，持久收据不能包含指针或原始 Trace 全集。
+
+每个既有 config 字段、分析模式和输出字段须有明确的新处理者。启动、Excel、续查、
+多执行 ID、版本 AB 对比与报告统计不能因原型只支持显式窗口而被删减。
+生产调用探针、完整旧输出对照、生命周期、安装态及真实规模验收通过前，继续保持
+未完成状态；不能仅将 coverage 字段设为 true 解除门禁。
+
+整单元集成中，原始范围的 all-profile 调查只执行一次；验证迭代复用同代根结论，
+增加显式对照查询，不重复扣减已执行根调查预算。查询尝试按来源、线程、profile、
+身份及精确区间去重，可用和不可用均留证。指标观测身份仍采用原有指标／来源／
+位置／时间／线程哈希；finding 信封投影不重新选择根因或调整首条顺序。
+跨任务收据必须携带原 run_id、配置及显式提交血缘，不能仅凭同名来源接纳另一任务
+的结果。这些契约补充属于待集中验收的集成代码，不构成行为等价或性能通过证明。
+
+### 计算与上层装配边界修订（2026-10-16）
+
+一次原生执行返回完整计算结论及必要的有界证据，不要求原生生成整个工作台协议。
+找帧、操作匹配、启动分段、根因/机制验证、对比/影响数值与图遍历恢复在 C++；
+任务/输入/模型编排、Catalog 事务、结果信封/任务审计图/HTML/发布在 Python。
+Python 不得为装配缺失字段再调用旧求解器或读取原始 Trace 补算。
+
+剩余开发按 native-parallel-index 与 native-parallel-contract 的四任务文件归属执行。
+unit_continuation.h 与 unit_investigation.h 的新增窄入口已声明，尚待任务实现和集中
+验收；不能将符号声明视为能力已具备。资源测量用现有 ScopeEvidence.metadata 的
+有版本有界摘要传递，覆盖逐字段独立，缺失不填零。跨任务共有头由主 Agent 管理。
+
+主控制器集成补充：native_execution 保存有序原生收据，Excel/自动启动的准备与执行
+共用执行锁；恢复复用已校验结果并补交外层回调。native_result_projection 仅绑定
+原始行序、结果标签和任务审计图，不重算窗口结论、启动计数或影响值。历史修订在
+首次执行冻结，续查复用同一快照；Catalog 只消费限定范围内的持久化请求。跨进程
+模型总体/候选旁件来自原生父收据，不能在 Python 从根因标签重新推导。模式结果的
+execution_status 和证据/机制状态独立，继续保留未检查、证据不足和不可用。
+实现位置与待集中验收项目见 docs/agent-tasks/native-parallel-main-delivery.md。
+
+来源装载补充：C++ unit_clock 计算 filename-first-event/2，小型时钟元数据在原生
+来源描述与诊断中保存。Unix 微秒操作区间用整数缩放、检查溢出，并按锚点不确定度
+收紧可完整覆盖的区间；不能因不确定度非零将全部关系直接丢弃。官方导出资产绑定
+工具/配置身份及原始 SYS 补充身份；原生只补读缺失的元数据事实，不再构建完整调度
+与函数事实。恢复资产持久化补充事实及各族覆盖，源行与 SQLite row ID 域分别保留。
+独立 DB 没有原始 SYS 时保持显式能力缺口；错误补充源不得作为 observed 发布。
+Excel 窗口保留所有行及解析状态，启动只接受窗口内唯一应用启动并以窗口结束为
+调查终点。所有平台的阶段使用已观察到的里程碑，缺失及物理呈现未知不填零。
+
+### 版本输入传输失败与部分覆盖
+
+HTTP 响应体短读的 `version_content_changed` 带 `retryable=true`，版本对象 acquire
+在同一冻结身份下最多尝试三次，每次重新创建并清理临时文件及容量预约。
+完整内容的哈希、长度声明或快照身份不符不因此变成可重试。
+对象级失败以原顺序返回 `status=failed` 来源，保留错误、可重试性与尝试次数，
+有效兄弟 Trace 继续进入现有原生分析；取消、身份失效和任务资源错误仍向上抛出。
+部分准备成功保留 manifest.errors，作业为 partial；失败来源不得补成正常样本。
+该变更属于 Python 输入 IO 和生命周期编排，不改变 C++ ABI、事实结构或根因规则。
+详细行为与合成验收见 [版本输入失败契约](../version-acquisition-failure-contract.md)。
+
+## 2026-10-16 集成交接补充：filemap 与 Fence 贡献
+
+SYS filemap 由共享 C++ 数值解码器同时供选择扫描 ABI 和完整事实构建使用，
+官方导出准备的原始 SYS 元数据补读也携带该事实；不经 Python SQLite 回灌。
+保留 uint64 inode 的原始十六进制 ino_text，超出 INT64_MAX 的可选 ino 为 null，
+不是来源失败。记录原始 source_offset、sys_byte_offset 引用域、dev、folio order
+和页数；事实 generation 4 持久化/恢复保持这些字段。旧导出补充表读取仍兼容。
+
+Fence scope 的 frame_decision 仅在观察到真实相邻端点时携带 present_fence_gap。
+调查生产 display_evidence.fence_window_contributions，绑定原 row/source/observation，
+保留帧范围、gap 范围、未裁剪主结论影响、线程参与数和 endpoint 标记。
+缺 gap、缺机制收据、未检查或不完整覆盖均为 insufficient；不从窗口墙钟时间
+伪造 gap，不把已找到应用帧等同于呈现关联成立。全局解释覆盖继续由原生
+perfsage_fence_explanation_coverage 对原始贡献重算，不叠加分片比例。
