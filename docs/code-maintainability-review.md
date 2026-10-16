@@ -22,7 +22,29 @@ SYS 尾部已有的 TID 名称表优先，prev_comm/next_comm 仅补缺。两份
 显示缓存。真实远端数据尚需重跑确认，不能仅凭这个复现声称排除其他识别缺口。
 
 集中构建日志：`outputs/e2e-effects-20261016/build-consistency-radar-identity-final.log`。
-本轮等待最终验证，不更新冻结输出；已完成旧报告若缺应用名须从原始 Trace 重分析
+候选 DLL SHA256 为 7e3412765e18a355af9f24932b8504e3e03bf70a39d209fef4753603c8183e9d。
+`build-consistency-sys-tail.log` 六组原生 smoke 通过。集中相关验证
+`sys-tail-application-report-final.log` 为 69 passed / 1 failed（119.11 秒）；四个新增
+雷达/卓易通/SYS 尾表用例均通过，唯一失败是已有历史复查期望 1 次查询、实际 0 次。
+之前扩大回归的两处证据图标注失败、冻结报告 payload 差异仍未修复，不因本次修复
+忽略它们。对 Git HEAD 报告适配器与本次适配器使用相同输入逐例对照，现有 11 个
+样例输出摘要均一致；其中 7 个与冻结摘要本来就不同，证据保存于
+`report-projection-parent-comparison.json`，不更新冻结数据，也不把回归改成新预期。
+
+最终离线 HTML 验收 `radar-guest-html-acceptance.log` 为 4 passed（同时检查实际
+REPORT_DATA 的 8 条帧记录及检测数，不只检查 Python 中间对象）。
+
+同一两份 SYS 的新进程测量：97.479 秒，进程树峰值 RSS 2662846464 字节（约 2.48 GiB），
+相同样本之前 115.322 秒、2663321600 字节，本次未见额外内存增长或明显耗时倒退。
+不清 OS 缓存，不能据这两次测量宣称严格提升；旧混合路径 341.313 秒记录复用，未重跑。
+与已记录 Trace Streamer + 旧适配器 149.414 秒的单样本比较少约 34.76% 时间。完整
+原生 execute 1 次、reduce 1 次成功，旧 Python 中间计算被验证脚本禁止。
+这两份 SYS 仍没有符合当前雷达检测条件的指标（0 metric / 0 finding），只能验证
+实际原生输入链路及本样本的成本，不能证明复杂根因等价。完整输出对照仍为
+`equivalent=false`，缺旧逐帧匹配、应用资源视角及 fragment 字段等，不能当作已可用。
+产物：`outputs/e2e-effects-20261016/real-sys-application-identity/audit.json`。
+
+本轮不宣称稳定版；已完成旧报告若缺应用名须从原始 Trace 重分析
 才能补回内核身份，单纯刷新报告不会伪造丢失事实。
 
 

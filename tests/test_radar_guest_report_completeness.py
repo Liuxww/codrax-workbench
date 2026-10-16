@@ -79,6 +79,17 @@ def test_saved_report_keeps_ungrouped_frames_even_with_older_empty_display_cache
         assert len(report['frame']['items'])==8
         assert report['frame']['overview']['target_frame_count']==8
         assert report['overview']['core_issues']==[]
+        # Check the actual offline HTML payload consumed by report.js, not
+        # only the intermediate Python projection. Do not open the report.
+        import re,json
+        from perfsage.reporting import ReportRenderer
+        html=''.join(ReportRenderer().chunks(report))
+        encoded=re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)
+        assert encoded is not None
+        payload=json.loads(encoded.group(1))
+        assert len(payload['frame']['items'])==8
+        assert payload['frame']['overview']['target_frame_count']==8
+        assert '检测记录 8 帧' in html
 
 
 
