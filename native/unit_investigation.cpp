@@ -2019,6 +2019,24 @@ InvestigationResults investigate_scopes(const SourceSet& sources,const ScopePlan
             {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},{"tracks",std::move(tracks)},
             {"frame_links",std::move(frame_links)}};
         projected.finding["wait_chain"]=projected.finding.at("sleep_investigation");
+        Array io_requests;
+        std::vector<std::pair<I,I>> io_scopes;
+        const auto& io_states=source.store->state_rows(scope.tid);
+        if(measured->states_ns[4]>0)for(auto cursor=std::lower_bound(io_states.begin(),io_states.end(),scope.start_ns,
+                [](const facts::State& state,I stamp){return state.end<=stamp;});
+                cursor!=io_states.end()&&cursor->start<scope.end_ns;++cursor){const auto& state=*cursor;
+            if(state.kind==5)
+                for(const auto& span:exact){const auto lo=std::max(state.start,span.first),hi=std::min(state.end,span.second);
+                    if(lo<hi)io_scopes.emplace_back(lo,hi);}
+        }
+        if(const auto* index=io_source_index(query,scope.source_index);index&&!io_scopes.empty())
+            for(const auto* event:index->query(scope.tid,scope.start_ns,scope.end_ns,io_scopes,control.cancelled)) {
+                const auto& marker=*event->metadata;
+                if(marker.at("dev").null()||(marker.at("ino").null()&&marker.at("ino_text").null()))continue;
+                io_requests.push_back(marker);
+            }
+        projected.finding["kernel_wait_context"]=Object{{"io_requests",std::move(io_requests)}};
+        projected.finding["result"]["kernel_wait_context"]=projected.finding.at("kernel_wait_context");
         Value selection=Object{{"observation_id",scope.observation.at("observation_id")},
             {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
             {"purpose",scope.purpose},{"source_id",source.descriptor.at("source_id")},
@@ -2383,7 +2401,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                 for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
                         "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                         "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
-                        "functions","resource_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
+                        "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
                         "decision_ids","selection","investigation_plan","query_profile","validation_hypotheses",
                         "source_status","continuation","analysis_purpose","metric_kind","metric_id","count","scope"})
                     if(!source_finding.at(key).null())envelope[key]=source_finding.at(key);
@@ -2495,7 +2513,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
             for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
                     "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                     "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
-                    "functions","resource_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
+                    "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
                     "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                     "validation_hypotheses","source_status","target_jank_frame","confirmed_impact_ns",
                     "analysis_purpose","metric_kind","metric_id","count","scope"})

@@ -120,6 +120,7 @@ def mode_result(calculation, manifest, kind):
                 if key=='schema':
                     if value!='native-startup-calculations/1':
                         raise NativeUnitRejected('unsupported native startup calculation schema')
+                    result['native_startup_schema']=value
                 elif key=='status' and result.get('execution_status') is not None:
                     result[key]=value
                 elif key in result and result[key]!=value:

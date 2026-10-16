@@ -63,7 +63,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
                 "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                 "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
-                "functions","resource_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
+                "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
                 "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                 "validation_hypotheses","source_status","continuation","analysis_purpose","metric_kind",
                 "metric_id","count","scope"})

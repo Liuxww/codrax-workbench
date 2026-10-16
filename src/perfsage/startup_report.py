@@ -319,6 +319,9 @@ def _single_report(result):
 
 
 def render_startup_report(result):
+    if result.get('native_startup_schema')=='native-startup-calculations/1':
+        from .startup_native_report import render
+        return render(result)
     from .startup_function_load import project_startup_function_loads
     result=dict(result,startups=[project_startup_function_loads(r) for r in result['startups']])
     # Naming-only projection for saved results; do not rewrite findings or times.

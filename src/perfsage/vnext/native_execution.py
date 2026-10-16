@@ -255,6 +255,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     abort=Event();root=run/'native-unit-checkpoints';references=[]
     def stopped(): return abort.is_set() or cancelled()
     def check(): _check(stopped)
+    from .native_tools import ToolSession
+    tools=(ToolSession(run,config,stopped,guard) if
+           config.get('codrax',{}).get('enabled') or config.get('io_conversion',{}).get('enabled') else None)
+    order={id(job):index for index,job in enumerate(jobs)}
     def prepare(job,slots):
         started=perf_counter()
         check();request=job['request']
@@ -268,6 +272,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             # durable native outcome and its outer task callback, without
             # re-running any native analysis or downloading the source again.
             if on_unit is not None:on_unit(job,_load_outcome(saved))
+            if tools is not None:tools.skip(order[id(job)])
             return dict(working,reference=saved,committed=True,release_safe=False,
                         stage_metric=dict(stage='native_unit',cache_hit=True,cache_reason='completed_unit_checkpoint',
                             elapsed_ms=round((perf_counter()-started)*1000,3)))
@@ -286,6 +291,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         LOG.warning('run_id=%s stage=native_unit status=running unit=%s sources=%d workers=%d',
             request['manifest']['run_id'],request['unit_identity'],len(request['manifest']['sources']),slots)
         outcome=native_unit.execute(request,cancelled=stopped)
+        if tools is not None and request['kind']=='trace':
+            outcome=tools.run(order[id(job)],outcome,assets)
+        elif tools is not None:tools.skip(order[id(job)])
         diagnostics=outcome.get('diagnostics') if isinstance(outcome,dict) else None
         source_diagnostics=diagnostics.get('source_diagnostics',[]) if isinstance(diagnostics,dict) else []
         for row in source_diagnostics if isinstance(source_diagnostics,list) else []:

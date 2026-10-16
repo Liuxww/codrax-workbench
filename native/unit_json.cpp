@@ -6,6 +6,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
@@ -15,6 +16,35 @@ namespace perfsage::unit {
 using facts::Value;
 using I=std::int64_t;
 namespace {
+// Older C++17 standard libraries provide integer charconv only. Keep the
+// shortest round-trip representation without relying on floating charconv.
+[[maybe_unused]] std::string shortest_decimal(double number,long){
+    for(int precision=1;precision<=std::numeric_limits<double>::max_digits10;++precision){
+        std::ostringstream output;output.imbue(std::locale::classic());
+        output<<std::setprecision(precision)<<number;
+        const auto text=output.str();
+        std::istringstream input(text);input.imbue(std::locale::classic());
+        double restored=0;input>>restored;
+        // Some num_get implementations set failbit for representable subnormals.
+        // Overflow must still be rejected, including saturation to DBL_MAX.
+        if((!input.fail()||std::fpclassify(restored)==FP_SUBNORMAL)&&restored==number)
+            return text;
+    }
+    throw std::invalid_argument("identity number conversion failed");
+}
+#ifndef PERFSAGE_TEST_NO_FLOAT_CHARCONV
+template<class Float>
+auto shortest_decimal(Float number,int)->decltype(
+        std::to_chars(static_cast<char*>(nullptr),static_cast<char*>(nullptr),number),std::string()){
+    char buffer[128];const auto converted=std::to_chars(buffer,buffer+sizeof(buffer),number);
+    if(converted.ec!=std::errc())throw std::invalid_argument("identity number conversion failed");
+    const std::string text(buffer,converted.ptr);
+    // The three-argument overload can choose an exact fixed integer rather
+    // than the shortest significand (e.g. 99999999999999984). Canonical IDs
+    // require the same significant digits as general-format/Python repr.
+    return text.find_first_of(".eE")==std::string::npos?shortest_decimal(number,1L):text;
+}
+#endif
 class Sha256 {
     std::array<std::uint32_t,8> state{{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}};
     std::array<unsigned char,64> buffer{};
@@ -178,9 +208,7 @@ std::string stable_identity(std::string_view prefix,const facts::Value& value){
         if(const auto* number=std::get_if<double>(&current.data)){
             if(!std::isfinite(*number))throw std::invalid_argument("non-finite identity measurement");
             if(*number==0){canonical+=std::signbit(*number)?"-0.0":"0.0";return;}
-            char buffer[128];const auto converted=std::to_chars(buffer,buffer+sizeof(buffer),*number,std::chars_format::general);
-            if(converted.ec!=std::errc())throw std::invalid_argument("identity number conversion failed");
-            std::string representation(buffer,converted.ptr);const bool negative=representation.front()=='-';
+            std::string representation=shortest_decimal(*number,0);const bool negative=representation.front()=='-';
             if(negative)representation.erase(0,1);
             const auto exponent_at=representation.find_first_of("eE");int exponent=0;
             if(exponent_at!=std::string::npos){exponent=std::stoi(representation.substr(exponent_at+1));representation.resize(exponent_at);}

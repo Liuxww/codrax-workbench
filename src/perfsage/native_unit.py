@@ -111,3 +111,10 @@ def execute(request, *, cancelled=lambda: False):
 
 def reduce(request, *, cancelled=lambda: False):
     return _invoke(request, 'perfsage_reduce_analysis_units', cancelled)
+
+
+def tools(request, *, cancelled=lambda: False):
+    """Native admission/application of external transport; no Trace reanalysis."""
+    if request.get('schema')!='native-analysis-tools-request/1':
+        raise NativeUnitRejected('invalid native tool request schema')
+    return _invoke(request, 'perfsage_execute_analysis_unit', cancelled)

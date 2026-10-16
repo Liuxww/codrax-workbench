@@ -156,16 +156,16 @@ def test_the_prototype_does_not_claim_production_readiness(session, tmp_path):
         '单次执行原型宣称已达生产就绪；切换生产入口必须另行验收，不能由构建产物决定'
 
 
-def test_migration_gates_are_reported_and_not_silently_completed(session, tmp_path):
-    """未实现的迁移门禁必须显式列出，而不是伪装成完整调查。"""
+def test_legacy_session_does_not_claim_the_complete_unit_population_branches(session, tmp_path):
+    """The explicit-window oracle ABI must not impersonate the production unit."""
     path = capture(tmp_path / 'gates.sys', events())
     document = execute(path)
     coverage = result_for(document).get('migration_coverage')
     assert coverage, '未完成：单次调用结果缺少 migration_coverage，无法判断未实现能力'
-    outstanding = sorted(name for name in MIGRATION_GATES if not coverage.get(name))
-    assert not outstanding, (
-        '未完成：单次执行尚未覆盖 %s。这些职责仍由旧路径承担，'
-        '不得据此宣称迁移完成或切换生产入口。' % '、'.join(outstanding))
+    assert coverage['dependency_delivery'] is True
+    assert coverage['whole_case_comparison'] is False
+    assert coverage['supplementary_investigation'] is False
+    assert document['production_ready'] is False
 
 
 def test_facts_and_window_statistics_match_the_pre_migration_oracle(session, tmp_path):

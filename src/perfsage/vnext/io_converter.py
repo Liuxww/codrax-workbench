@@ -133,7 +133,7 @@ def _validate_result(payload,request):
     return output
 
 
-def _execute(run_dir,request,config,validator=_validate_result):
+def _execute(run_dir,request,config,validator=_validate_result,cancel_check=None):
     directory=Path(run_dir)/'io-conversion';directory.mkdir(parents=True,exist_ok=True)
     request_path=directory/'request.json';output_path=directory/'result.json'
     if output_path.exists():output_path.unlink()
@@ -143,10 +143,16 @@ def _execute(run_dir,request,config,validator=_validate_result):
     except KeyError as exc:raise ValueError('unknown IO conversion argument placeholder: '+str(exc)) from exc
     started=perf_counter();process=subprocess.Popen([config['executable']]+arguments,
         cwd=config.get('cwd'),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
-    try:stdout,stderr=process.communicate(timeout=float(config['timeout_seconds']))
-    except subprocess.TimeoutExpired:
-        process.kill();process.communicate()
-        raise TimeoutError('IO conversion exceeded %.1f seconds' % config['timeout_seconds'])
+    try:
+        while True:
+            if cancel_check is not None and cancel_check():
+                raise RuntimeError('IO conversion cancelled')
+            remaining=float(config['timeout_seconds'])-(perf_counter()-started)
+            if remaining<=0:raise TimeoutError('IO conversion exceeded %.1f seconds' % config['timeout_seconds'])
+            try:stdout,stderr=process.communicate(timeout=min(.2,remaining));break
+            except subprocess.TimeoutExpired:continue
+    except BaseException:
+        process.kill();process.communicate();raise
     if process.returncode:
         raise RuntimeError('IO converter exited with code %d: %s' %
             (process.returncode,stderr.decode('utf-8','replace')[-2000:]))

@@ -1455,7 +1455,8 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
                field=="grouping_coverage"||field=="operation_frame_inventory"||field=="operation_comparisons"||
                field=="cross_frame_patterns"||field=="operation_frame_observations"||
                field=="operation_execution_comparisons"||field=="history_reviews")continue;
-            if(field=="ledgers"||field=="comparison_contract"||field=="task_graph"||field=="frame_inventory")continue;
+            if(field=="ledgers"||field=="comparison_contract"||field=="task_graph"||field=="frame_inventory"||
+                field=="codrax"||field=="llm"||field=="io_conversion")continue;
             if(field=="status"||field=="run_id"||field=="analysis_fingerprint"||
                field=="analysis_generation")continue;
             const auto* existing=get(result,field);

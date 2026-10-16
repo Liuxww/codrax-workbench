@@ -356,6 +356,16 @@ void Builder::event(Event& e){
             else issue(l,"block_rq_complete_without_unique_issue");
         }
     }else if(k=="mm_filemap_add_to_page_cache"){
+        // Text ftrace also uses space-separated dev/ino, not key=value.
+        // Binary records already provide typed fields; never reinterpret them.
+        if(!f.count("dev")&&!f.count("s_dev")){
+            static const std::regex device(R"((?:^|\s)dev\s+([0-9]+[:,][0-9]+)(?=\s|$))");
+            std::smatch match;if(std::regex_search(e.body,match,device))f["dev"]=match[1].str();
+        }
+        if(!f.count("ino")&&!f.count("i_ino")){
+            static const std::regex inode(R"((?:^|\s)ino\s+(0[xX][0-9a-fA-F]+|[0-9]+)(?=\s|$))");
+            std::smatch match;if(std::regex_search(e.body,match,inode))f["ino"]=match[1].str();
+        }
         auto dev=field(f,"dev");if(dev.null())dev=field(f,"s_dev");auto ino=field(f,"ino");if(ino.null())ino=field(f,"i_ino");
         if(dev.null()||ino.null()){issue(l,"mm_filemap_add_to_page_cache_missing_dev_or_ino");return;}
         const auto text=ino.text();std::uint64_t inode=0;

@@ -41,6 +41,11 @@ def test_automatic_startup_runs_native_and_recovers_without_reanalysis(tmp_path,
     # This fixture has no scheduler events; missing investigation coverage
     # must stay partial rather than becoming a fully established root cause.
     assert result['status']=='PARTIAL'
+    report=Path(first['artifacts']['report.html']).read_text(encoding='utf8')
+    assert '首帧绘制完成' in report
+    assert '阶段对比' in report and '根因详情' in report
+    assert result['native_startup_schema']=='native-startup-calculations/1'
+    assert result['startups'][0]['first_frame_endpoint']['presentation_claim'] is False
 
 
 def test_two_target_two_baseline_groups_keep_all_execution_operations(tmp_path):

@@ -4,6 +4,7 @@
 #include "unit_finding_projection.h"
 #include "unit_business.h"
 #include "unit_investigation.h"
+#include "unit_tools.h"
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -431,7 +432,8 @@ int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
     try {
         if(!bytes||!size)throw std::invalid_argument("empty native unit request");
         ControlView control{cancelled};check(control);auto request=parse_json({bytes,size});check(control);
-        if(reduce){
+        if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
+        else if(reduce){
             if(text(field(request,"schema"),"reduce.schema")!="native-analysis-unit-reduce/1")throw std::invalid_argument("invalid native reduce schema");
             const auto& references=field(request,"receipts");array(references,"receipts");
             auto output=reduce_receipts(references,field(request,"frozen_input"),control);check(control);publish(std::move(output));

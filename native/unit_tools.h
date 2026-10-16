@@ -1,0 +1,164 @@
+#pragma once
+#include "unit_json.h"
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <stdexcept>
+extern "C" int perfsage_delegation_order_i64(const double*,const std::int64_t*,const std::int64_t*,
+    const char*,std::size_t,const std::size_t*,const std::size_t*,std::size_t,std::int64_t*);
+
+namespace perfsage::unit::external_tools {
+using V=facts::Value;using O=facts::Object;using A=facts::Array;using I=std::int64_t;
+inline const A& rows(const V& v){static const A empty;const auto* p=std::get_if<A>(&v.data);return p?*p:empty;}
+inline const V& get(const V& v,const char* key){static const V missing;return std::holds_alternative<O>(v.data)?v.at(key):missing;}
+inline bool yes(const V& v){const auto* p=std::get_if<bool>(&v.data);return p&&*p;}
+inline void require(bool ok,const char* why){if(!ok)throw std::invalid_argument(why);}
+inline V plan(const V& outcome,V state){
+    const auto& receipt=outcome.at("receipt");const auto& analysis=outcome.at("analysis");
+    require(outcome.at("schema").text()=="native-analysis-unit-result/1","tool parent is not a unit result");
+    const auto fingerprint=receipt.at("analysis_fingerprint").text(),unit=receipt.at("unit_identity").text();
+    const auto& config=receipt.at("configuration");
+    require(!fingerprint.empty()&&!unit.empty(),"tool parent identity missing");
+    if(state.null()||state.json()=="{}")state=O{{"analysis_fingerprint",fingerprint},{"metrics",O{}},{"admitted",I(0)},{"units",O{}}};
+    require(state.at("analysis_fingerprint").text()==fingerprint,"tool admission belongs to another analysis");
+    const auto& candidates=receipt.at("payload").at("candidate_facts");
+    const auto binding=stable_identity("tool-parent",A{unit,fingerprint,receipt.at("source_identities"),config,candidates});
+    const auto prior=state.at("units").at(unit);
+    const bool replay=!prior.null();std::set<std::string> reserved;
+    if(replay){
+        require(prior.at("parent_binding").text()==binding,"tool reservation source/policy changed");
+        for(const auto& id:rows(prior.at("admitted_ids")))reserved.insert(id.text());
+    }
+    for(const auto& metric:rows(analysis.at("metrics")))
+        if(metric.at("side").text()=="target"&&metric.at("metric_kind").text()=="jank"){
+            const auto id=metric.at("metric_id").text();require(!id.empty(),"tool population metric identity missing");
+            state["metrics"][id]=metric.at("count");
+        }
+    double population=0;for(const auto& item:std::get<O>(state.at("metrics").data)){
+        const auto& v=item.second;const double count=std::holds_alternative<double>(v.data)?std::get<double>(v.data):double(v.integer());
+        require(std::isfinite(count)&&count>=0,"invalid tool population count");population+=count;
+    }
+    const auto& codrax=config.at("codrax");double ratio=.1;
+    if(!codrax.at("max_delegation_ratio").null())ratio=std::holds_alternative<double>(codrax.at("max_delegation_ratio").data)?std::get<double>(codrax.at("max_delegation_ratio").data):double(codrax.at("max_delegation_ratio").integer());
+    require(std::isfinite(ratio)&&ratio>=0&&ratio<=.3,"invalid native delegation ratio");
+    require(std::isfinite(population)&&population<=9007199254740991.,"tool population exceeds exact numeric range");
+    I quota=replay?I(reserved.size()):std::max<I>(0,I(std::ceil(population*ratio))-state.at("admitted").integer());
+    std::map<std::string,V> sources,findings;for(const auto& source:rows(analysis.at("sources")))sources.emplace(source.at("source_id").text(),source);
+    for(const auto& finding:rows(analysis.at("findings")))findings.emplace(finding.at("observation_id").text(),finding);
+    A eligible;for(const auto& row:rows(candidates.at("records")))if(yes(row.at("audit").at("eligible")))eligible.push_back(row);
+    std::vector<double> counts;std::vector<I> starts,ends,order(eligible.size());
+    std::vector<std::size_t> offsets,sizes;std::string names;
+    for(const auto& row:eligible){counts.push_back(double(row.at("count").integer()));
+        starts.push_back(row.at("start_ns").integer());ends.push_back(row.at("end_ns").integer());
+        const auto name=row.at("observation_id").text();offsets.push_back(names.size());sizes.push_back(name.size());names+=name;}
+    require(!perfsage_delegation_order_i64(counts.data(),starts.data(),ends.data(),names.data(),names.size(),
+        offsets.data(),sizes.data(),eligible.size(),order.data()),"native delegation ordering failed");
+    A ranked;for(const auto index:order)ranked.push_back(eligible.at(std::size_t(index)));eligible=std::move(ranked);
+    A requests,admitted_ids;I admitted=0;
+    if(yes(codrax.at("enabled")))for(const auto& candidate:eligible){
+        if(admitted>=quota)break;
+        const auto id=candidate.at("observation_id").text(),source_id=candidate.at("source_id").text();
+        if(replay&&!reserved.count(id))continue;
+        require(findings.count(id)&&sources.count(source_id),"tool candidate is outside frozen findings");
+        const auto& f=findings.at(id);const auto& source=sources.at(source_id);const auto& audit=candidate.at("audit");
+        V request=O{{"schema","perfsage-codrax-frame-request/1"},{"observation_id",id},
+            {"trace",O{{"path",source.at("path")},{"source_id",source_id},{"trace_id",f.at("trace_id")},
+                {"sha256",source.at("sha256")},{"side",source.at("side")},{"binary",source.at("format").text()=="openharmony_sys"}}},
+            {"frame",O{{"thread_id",f.at("thread_id")},{"start_time_us",f.at("start_ns").integer()/1000},
+                {"end_time_us",f.at("end_ns").integer()/1000},{"locator",O{}}}},
+            {"metric",O{{"kind",f.at("metric_kind")},{"metric_id",f.at("metric_id")},{"count",f.at("count")}}},
+            {"scope",f.at("scope")},{"preliminary",f.at("primary_conclusion")},{"preanalysis",f.at("result")},
+            {"explanation_budget",O{{"required_explanation_ns",audit.at("required_explanation_ns")},
+                {"deterministic_impact_ns",audit.at("deterministic_impact_ns")}}},
+            {"required_result_schema","perfsage-codrax-frame-result/1"}};
+        requests.push_back(O{{"id",id},{"request",std::move(request)}});admitted_ids.emplace_back(id);++admitted;
+    }
+    if(!replay)state["admitted"]=state.at("admitted").integer()+admitted;
+    std::map<std::string,V> io;
+    for(const auto& entry:findings){const auto& f=entry.second;const auto sid=f.at("source_id").text();
+        if(!sources.count(sid))continue;const auto& source=sources.at(sid);
+        for(const auto& raw:rows(get(get(f,"kernel_wait_context"),"io_requests"))){
+            V identity=O{{"dev",raw.at("dev")},{"ino",raw.at("ino_text").null()?raw.at("ino"):raw.at("ino_text")}};
+            const auto id=stable_identity("io",A{sid,identity});
+            if(!io.count(id)){
+                V record=O{{"conversion_id",id},{"source_id",sid},{"trace_id",source.at("trace_id")},
+                    {"trace_path",source.at("path")},{"source_sha256",source.at("sha256")},
+                    {"data_directory",source.at("data_directory")},{"raw_identity",identity},{"occurrences",A{}}};
+                for(const auto* key:{"io_map_file","io_map_files","io_map_prepared"})if(!source.at(key).null())record[key]=source.at(key);
+                io.emplace(id,std::move(record));
+            }
+            io[id]["occurrences"].push(O{{"observation_id",entry.first},{"issuer_tid",raw.at("issuer_tid")},
+                {"timestamp_ns",raw.at("timestamp_ns")}});
+        }
+    }
+    A io_records;for(auto& entry:io)io_records.push_back(std::move(entry.second));
+    V result=O{{"schema","native-unit-tool-plan/1"},{"unit_identity",unit},{"analysis_fingerprint",fingerprint},
+        {"parent_binding",binding},{"codrax",std::move(requests)},
+        {"io",O{{"schema","perfsage-io-conversion-request/1"},{"records",std::move(io_records)}}}};
+    result["plan_identity"]=stable_identity("tool-plan",A{binding,V(admitted_ids),result.at("io")});
+    state["units"][unit]=O{{"parent_binding",binding},{"admitted_ids",std::move(admitted_ids)}};
+    return O{{"plan",result},{"state",state}};
+}
+
+inline V apply(V outcome,const V& reservation,const V& replies){
+    require(replies.at("plan_identity").text()==reservation.at("plan_identity").text(),"tool response plan identity changed");
+    require(outcome.at("receipt").at("unit_identity").text()==reservation.at("unit_identity").text()&&
+        outcome.at("receipt").at("analysis_fingerprint").text()==reservation.at("analysis_fingerprint").text(),"tool response parent changed");
+    A ids;for(const auto& item:rows(reservation.at("codrax")))ids.push_back(item.at("id"));
+    V replay_state=O{{"analysis_fingerprint",reservation.at("analysis_fingerprint")},{"metrics",O{}},{"admitted",0},
+        {"units",O{{reservation.at("unit_identity").text(),O{{"parent_binding",reservation.at("parent_binding")},{"admitted_ids",std::move(ids)}}}}}};
+    require(plan(outcome,replay_state).at("plan").json()==reservation.json(),"tool plan differs from native frozen evidence");
+    std::map<std::string,const V*> codrax,io;std::set<std::string> allowed;
+    for(const auto& request:rows(reservation.at("codrax")))allowed.insert(request.at("id").text());
+    for(const auto& reply:rows(replies.at("codrax"))){const auto id=reply.at("observation_id").text();
+        require(allowed.count(id)&&codrax.emplace(id,&reply).second,"unknown/duplicate model response");}
+    allowed.clear();for(const auto& request:rows(reservation.at("io").at("records")))allowed.insert(request.at("conversion_id").text());
+    for(const auto& reply:rows(replies.at("io"))){const auto id=reply.at("conversion_id").text();
+        require(allowed.count(id)&&io.emplace(id,&reply).second,"unknown/duplicate IO response");
+        const auto status=reply.at("status").text();
+        require(status=="mapped"||status=="failed"||status=="unresolved"||status=="ambiguous","invalid IO response status");
+        if(status=="mapped"){
+            bool named=false;for(const auto* field:{"file_identity","normalized_key","display_name","path"})
+                named|=!get(reply.at("mapped"),field).text().empty();
+            require(named,"mapped IO response has no file identity");
+        }
+    }
+    for(auto& f:outcome["analysis"]["findings"].items()){
+        const auto model=codrax.find(f.at("observation_id").text());
+        if(model!=codrax.end()){
+            f["codrax"]=*model->second;
+            A candidates;
+            if(model->second->at("status").text()=="succeeded")for(const auto& item:rows(model->second->at("result").at("conclusions"))){
+                require(!item.at("mechanism").text().empty()&&!item.at("cause").text().empty(),"invalid model candidate");
+                V candidate=item;candidate["source"]="codrax";candidate["status"]="candidate";
+                candidate["causal_claim"]=false;candidate["reason"]=item.at("cause");
+                candidate["model_claimed_causal_qualifier"]=item.at("causal_qualifier");
+                candidate["causal_qualifier"]="frame_unproven";
+                const auto id=stable_identity("model-candidate",A{f.at("observation_id"),item});
+                candidate["candidate_id"]=id;
+                bool exists=false;for(const auto& previous:rows(f.at("hypotheses")))exists|=previous.at("candidate_id").text()==id;
+                if(!exists)f["hypotheses"].push(candidate);
+                candidates.push_back(std::move(candidate));
+            }
+            f["model_candidates"]=std::move(candidates);f["result"]["model_candidates"]=f.at("model_candidates");
+        }
+        if(std::holds_alternative<A>(get(get(f,"kernel_wait_context"),"io_requests").data))
+        for(auto& request:f["kernel_wait_context"]["io_requests"].items()){
+            const V identity=O{{"dev",request.at("dev")},{"ino",request.at("ino_text").null()?request.at("ino"):request.at("ino_text")}};
+            const auto id=stable_identity("io",A{f.at("source_id"),identity});const auto reply=io.find(id);
+            if(reply!=io.end())request["conversion"]=*reply->second;
+        }
+        if(!f.at("kernel_wait_context").null())f["result"]["kernel_wait_context"]=f.at("kernel_wait_context");
+    }
+    outcome["receipt"]["external_tools"]=O{{"plan_identity",reservation.at("plan_identity")},
+        {"codrax_count",I(codrax.size())},{"io_count",I(io.size())}};
+    return outcome;
+}
+inline V execute(const V& request){
+    const auto& outcome=request.at("outcome");
+    if(request.at("action").text()=="plan")return plan(outcome,request.at("state"));
+    require(request.at("action").text()=="apply","unknown native tool operation");
+    return apply(outcome,request.at("plan"),request.at("replies"));
+}
+}

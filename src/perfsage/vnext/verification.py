@@ -238,10 +238,14 @@ def verify(workspace="outputs/vnext-verification", workers=2):
     checks['codrax_disk_artifact']=(
         codrax_result.get('codrax',{}).get('succeeded')==1
         and len(codrax_findings)==1
-        and codrax_findings[0]['hypotheses'][0].get('reason')=='verified on-disk Codrax conclusion'
-        and codrax_findings[0]['hypotheses'][0].get('status')=='supported'
-        and codrax_findings[0]['hypotheses'][1].get('status')=='candidate'
-        and codrax_findings[0]['hypotheses'][1].get('impact_caliber')=='window_projection'
+        and codrax_findings[0]['hypotheses'][0].get('source')!='codrax'
+        and codrax_findings[0]['primary_conclusion']==codrax_findings[0]['hypotheses'][0]
+        and [row.get('reason') for row in codrax_findings[0]['model_candidates']]==[
+            'verified on-disk Codrax conclusion','window-only Codrax observation']
+        and all(row.get('status')=='candidate' and row.get('causal_claim') is False
+                for row in codrax_findings[0]['model_candidates'])
+        and codrax_findings[0]['model_candidates'][1].get('impact_caliber')=='window_projection'
+        and codrax_result['codrax']['supported']==0
         # The accepted text differs from stdout; it proves the disk boundary.
         # Successful result-only retention subsequently removes the tool file.
         and not (codrax_run/'codrax').exists()
@@ -287,8 +291,9 @@ def verify(workspace="outputs/vnext-verification", workers=2):
     io_result=analyze_run(io_run,workers=workers)
     checks['io_conversion_disk_artifact']=(
         io_result.get('io_conversion',{}).get('mapped')==1
-        and any('verification.db' in hypothesis.get('reason','')
-                for finding in io_result.get('findings',[]) for hypothesis in finding.get('hypotheses',[]))
+        and any(row.get('conversion',{}).get('mapped',{}).get('display_name')=='verification.db'
+                for finding in io_result.get('findings',[])
+                for row in finding.get('kernel_wait_context',{}).get('io_requests',[]))
         and not (io_run/'io-conversion').exists())
 
     continuation_target=inputs/'continuation-target.trace'
