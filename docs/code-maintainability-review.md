@@ -1,6 +1,32 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-16 Linux C++ 驱动软链接修复
+
+用户 Linux LLVM 10 的 clang++ 最终指向 /usr/lib/llvm-10/bin/clang。构建入口和对象
+编译器均将调用路径 resolve，导致纯对象链接采用 C 驱动，候选 .so 加载时缺少
+__cxxabiv1::__class_type_info vtable。两处调用改为保留驱动名称的绝对路径，仍校验
+实际编译器内容。Linux 链接启用 -Wl,-z,defs，缺符号在链接时拒绝；原库发布、update
+load-check、失败保持停止及优化等级不变。不改分析规则、ABI 或运行配置。
+验收命令与日志存 outputs/compiler-driver-fix-20261016；实际 Linux RTTI/软链接用例
+在本机 Windows 跳过，须部署机运行。不替换当前服务库、不重启服务。
+
 ## 2026-10-16 scope_catalog 已成功但帧操作未知
+
+最终集中验收：209 passed / 25.01 s，覆盖生产 ABI/报告、操作多来源/多执行/双侧、
+旧 Python 区间 oracle、Excel Fence/卓易通、恢复/身份及架构契约；命令对应
+outputs/build-speed-20261016/accepted-tests.log。构建/缓存/update 用例另 37 项通过，
+相关结果在 combined-final-tests.log，最终 C++ 变更未改构建或更新代码。
+最终原生库 outputs/build-speed-20261016/accepted-final/perfsage.dll，六组生产对象 smoke
+均执行通过（accepted-final-build.log）。额外修正显式线程窗口：冻结原始 window 行单独保存，
+不与派生 frame_decision / observation_id 混同，防止 conflicting frozen window row identity。
+
+扩展套件曾运行 284 项，最终生产修复前为 276 passed / 8 failed：其中上述显式线程窗口
+是本次新增用例揭示的真实缺口，修复后包含在 209 项全部通过中。其余 7 项在修复前库
+也复现：4 项旧 Fence 选帧/窗口展示期望差异、2 项仍注入已不再被生产入口调用的
+Python _analyze_one_trace mock、1 项依赖旧 stage=parse 日志（StopIteration）。
+记录在 prior-tests.log / prior-local.log；不修改冻结输出或直接删除测试，不宣称全仓通过。
+另 prior-tests 的 Windows 长路径测试曾失败、同机 combined-final 中通过，保留为路径长度
+环境敏感问题待查。内网真实版本数据与 Linux 工具链/部署验收仍待用户环境确认。
 
 检视发现原生迁移存在多处断点：目录级操作命中同执行多份 Trace 被误判 source_unresolved；
 目标/基线范围匹配在获得目录帧归属前读取原 observation.scope，操作绑定只用于事后报告；

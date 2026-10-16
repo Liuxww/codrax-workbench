@@ -179,7 +179,7 @@ def test_fence_dependency_observations_survive_recovery_and_separate_windows(tmp
     assert [row['observation_id'] for row in details(recovered)]==ids
     reordered=run(tmp_path,list(reversed(rows)),first['continuation']['assets'])
     # Window projection sorts by workbook row; query identity ignores plan order.
-    assert set(reordered['continuation']['investigation']['dependency_queries'])==set(ids)
+    assert set(reordered['continuation']['investigation']['dependency_queries'])==set(receipts)
     other=dict(source,source_id='other-source')
     other_rows=[dict(row,source_id='other-source') for row in rows]
     independent=_execute(tmp_path/'other',[other],kind='fence-gap',rows=other_rows)

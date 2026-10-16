@@ -41,7 +41,10 @@ class NativeBuild:
     def __init__(self,cache,compiler,environment,*,jobs,reuse,is_msvc):
         self.cache=Path(cache).resolve();self.cache.mkdir(parents=True,exist_ok=True)
         self.work=self.cache/('work-'+uuid4().hex);self.work.mkdir()
-        self.compiler=str(Path(compiler).resolve());self.env=environment
+        # argv[0] selects the language driver: clang++ commonly symlinks to
+        # clang on Linux. Resolve the executable through PATH, not symlinks.
+        self.compiler=os.path.abspath(shutil.which(str(compiler),path=environment.get('PATH')) or str(compiler))
+        self.env=environment
         self.jobs=jobs;self.reuse=reuse;self.is_msvc=is_msvc
         self.stopped=Event();self.lock=Lock();self.processes=set();self.dependencies={}
         self.stats=dict(compiled=0,cache_hits=0,dependency_scans=0,jobs=jobs)

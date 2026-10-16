@@ -130,14 +130,16 @@ def main(argv=None):
             if is_gcc:command+=['-static-libgcc','-static-libstdc++']
         else:
             command+=['-fPIC','-pthread']
-            if sys.platform.startswith('linux'):suffix_link=['-ldl']
+            if sys.platform.startswith('linux'):suffix_link=['-Wl,-z,defs','-ldl']
         suffix=['-o',str(args.output.resolve())]
     if args.reference_kernels or args.reference_decisions:
         command.append('/DPERFSAGE_REFERENCE_PARSERS_ONLY' if is_msvc else '-DPERFSAGE_REFERENCE_PARSERS_ONLY')
     env=_windows_build_environment(dict(os.environ))
     if compiler.is_file():env['PATH']=str(compiler.resolve().parent)+os.pathsep+env.get('PATH','')
     from .native_build_cache import NativeBuild
-    tool=Path(shutil.which(args.compiler) or args.compiler).resolve()
+    # Preserve the C++ driver's invocation name; clang++ -> clang symlinks
+    # must not turn object-only linking into a C-driver link without libstdc++.
+    tool=Path(os.path.abspath(shutil.which(args.compiler) or args.compiler))
     cache=args.cache_dir or args.output.parent/'native-objects'
     builder=NativeBuild(cache,tool,env,jobs=args.jobs,reuse=args.incremental,is_msvc=is_msvc)
     stats={}

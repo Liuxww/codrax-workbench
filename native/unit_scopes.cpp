@@ -1024,6 +1024,10 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         plan.external_frame_resolution.push(std::move(resolution));
     } else add_explicit_row_impl(plan,sources,row,frame_refs,policy,kind,control);
     if(!object(row))return;
+    // Keep the frozen input row separate from derived frame decisions and
+    // observation/query identities, including explicit-thread windows.
+    for(std::size_t i=begin;i<plan.scopes.size();++i)
+        if(plan.scopes[i].observation.at("window").null())plan.scopes[i].observation["window"]=row;
     for(std::size_t i=resolutions;i<plan.external_frame_resolution.items().size();++i) {
         auto& resolution=plan.external_frame_resolution.items()[i];
         resolution["window"]=row;resolution["observation"]=row;

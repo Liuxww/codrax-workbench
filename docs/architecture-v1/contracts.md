@@ -36,7 +36,7 @@ source 输出 operation_alignment_execution 日志。scope_catalog succeeded 仅
 source_id、purpose、实际线程和半开范围、帧身份及输入窗口的行号/身份/时间边界
 生成确定性身份。同一窗口内不同帧、同一帧所属不同窗口和不同来源分别隔离；
 不使用 scope ordinal、随机值、应用名称或补零值。重复运行与事实恢复重新得到同一身份。
-Fence 正向/兜底关联均经过同一绑定步骤，Excel 与结构化窗口共用，Python 不补造身份。
+Fence 主路径/兜底关联均经过同一绑定步骤，Excel 与结构化窗口共用，Python 不补造身份。
 缺少真实来源快照的校验保持严格，不因此将未知改为正常或将关联失败改为充分证据。
 不改变 ABI 字段形状、指标身份、找帧范围、根因优先级或分析缓存版本。
 

@@ -65,6 +65,14 @@ def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_matches
              row['scope']['test_case_execution_id']=='run1']
     assert targets
     assert all(len(row['comparison']['baseline_observation_ids'])==2 for row in targets)
+    from perfsage.vnext.native_result_projection import trace_result
+    from perfsage.vnext.legacy_report_adapter import adapt
+    projected=trace_result(analysis,dict(run_id='operation-binding',sources=sources,config=_config(),
+                                       metrics=[],local_scopes=operations,comparison_context={}))
+    report=adapt(projected,explanation_source=lambda *args,**kwargs:{})
+    assert len(report['frame']['items'])==3
+    assert all(row['test_scene_name']=='播放' and row['atom_scene_operation']=='点击播放'
+               for row in report['frame']['items'])
     restored=execute(tmp_path,sources,operations)
     assert restored['analysis']['operation_frame_observations']==observations
 
