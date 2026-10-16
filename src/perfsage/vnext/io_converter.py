@@ -195,11 +195,12 @@ def _validate_directory_map(payload,request):
     return output
 
 
-def _directory_map_records(run_dir,request,config):
+def _directory_map_records(run_dir,request,config,cancel_check=None):
     """Load each data directory once, then resolve all identities locally."""
     directories=sorted({row['data_directory'] for row in request['records'] if row.get('data_directory')})
     maps={};errors={};elapsed_ms=0.0;loaded=0;reused=0
     for directory in directories:
+        if cancel_check and cancel_check():raise RuntimeError("IO conversion cancelled")
         map_request=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
                          semantic_version=config['semantic_version'])
         files={row['io_map_file'] for row in request['records'] if row.get('data_directory')==directory and row.get('io_map_file')}
@@ -231,7 +232,7 @@ def _directory_map_records(run_dir,request,config):
                     json.loads(saved_result.read_text(encoding='utf-8-sig')),map_request)
                 reused+=1
             else:
-                result=_execute(map_run,map_request,config,validator=_validate_directory_map)
+                result=_execute(map_run,map_request,config,validator=_validate_directory_map,cancel_check=cancel_check)
                 maps[directory]=result['records'];elapsed_ms+=result['elapsed_ms'];loaded+=1
         except Exception as exc:
             errors[directory]=str(exc)

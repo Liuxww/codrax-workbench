@@ -1,5 +1,7 @@
 #pragma once
 #include "unit_json.h"
+#include "unit_business.h"
+#include "unit_completion.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -20,7 +22,8 @@ inline V plan(const V& outcome,V state){
     const auto fingerprint=receipt.at("analysis_fingerprint").text(),unit=receipt.at("unit_identity").text();
     const auto& config=receipt.at("configuration");
     require(!fingerprint.empty()&&!unit.empty(),"tool parent identity missing");
-    if(state.null()||state.json()=="{}")state=O{{"analysis_fingerprint",fingerprint},{"metrics",O{}},{"admitted",I(0)},{"units",O{}}};
+    if(state.null()||state.json()=="{}")state=O{{"analysis_fingerprint",fingerprint},{"metrics",O{}},{"admitted",I(0)},{"units",O{}},{"observations",O{}}};
+    if(state.at("observations").null())state["observations"]=O{};
     require(state.at("analysis_fingerprint").text()==fingerprint,"tool admission belongs to another analysis");
     const auto& candidates=receipt.at("payload").at("candidate_facts");
     const auto binding=stable_identity("tool-parent",A{unit,fingerprint,receipt.at("source_identities"),config,candidates});
@@ -33,6 +36,8 @@ inline V plan(const V& outcome,V state){
     for(const auto& metric:rows(analysis.at("metrics")))
         if(metric.at("side").text()=="target"&&metric.at("metric_kind").text()=="jank"){
             const auto id=metric.at("metric_id").text();require(!id.empty(),"tool population metric identity missing");
+            const auto& previous=state.at("metrics").at(id);
+            require(previous.null()||previous.json()==metric.at("count").json(),"tool population metric changed");
             state["metrics"][id]=metric.at("count");
         }
     double population=0;for(const auto& item:std::get<O>(state.at("metrics").data)){
@@ -49,7 +54,8 @@ inline V plan(const V& outcome,V state){
     A eligible;for(const auto& row:rows(candidates.at("records")))if(yes(row.at("audit").at("eligible")))eligible.push_back(row);
     std::vector<double> counts;std::vector<I> starts,ends,order(eligible.size());
     std::vector<std::size_t> offsets,sizes;std::string names;
-    for(const auto& row:eligible){counts.push_back(double(row.at("count").integer()));
+    for(const auto& row:eligible){const auto& count=row.at("count");
+        counts.push_back(std::holds_alternative<double>(count.data)?std::get<double>(count.data):double(count.integer()));
         starts.push_back(row.at("start_ns").integer());ends.push_back(row.at("end_ns").integer());
         const auto name=row.at("observation_id").text();offsets.push_back(names.size());sizes.push_back(name.size());names+=name;}
     require(!perfsage_delegation_order_i64(counts.data(),starts.data(),ends.data(),names.data(),names.size(),
@@ -60,6 +66,7 @@ inline V plan(const V& outcome,V state){
         if(admitted>=quota)break;
         const auto id=candidate.at("observation_id").text(),source_id=candidate.at("source_id").text();
         if(replay&&!reserved.count(id))continue;
+        if(!replay&&!state.at("observations").at(id).null())continue;
         require(findings.count(id)&&sources.count(source_id),"tool candidate is outside frozen findings");
         const auto& f=findings.at(id);const auto& source=sources.at(source_id);const auto& audit=candidate.at("audit");
         V request=O{{"schema","perfsage-codrax-frame-request/1"},{"observation_id",id},
@@ -73,6 +80,7 @@ inline V plan(const V& outcome,V state){
                 {"deterministic_impact_ns",audit.at("deterministic_impact_ns")}}},
             {"required_result_schema","perfsage-codrax-frame-result/1"}};
         requests.push_back(O{{"id",id},{"request",std::move(request)}});admitted_ids.emplace_back(id);++admitted;
+        state["observations"][id]=unit;
     }
     if(!replay)state["admitted"]=state.at("admitted").integer()+admitted;
     std::map<std::string,V> io;
@@ -108,7 +116,10 @@ inline V apply(V outcome,const V& reservation,const V& replies){
     A ids;for(const auto& item:rows(reservation.at("codrax")))ids.push_back(item.at("id"));
     V replay_state=O{{"analysis_fingerprint",reservation.at("analysis_fingerprint")},{"metrics",O{}},{"admitted",0},
         {"units",O{{reservation.at("unit_identity").text(),O{{"parent_binding",reservation.at("parent_binding")},{"admitted_ids",std::move(ids)}}}}}};
-    require(plan(outcome,replay_state).at("plan").json()==reservation.json(),"tool plan differs from native frozen evidence");
+    V verified=plan(outcome,replay_state).at("plan"),claimed=reservation;
+    for(auto* value:{&verified,&claimed})for(auto& request:(*value)["codrax"].items())
+        std::get<O>(request["request"].data).erase("preanalysis");
+    require(verified.json()==claimed.json(),"tool plan differs from native frozen evidence");
     std::map<std::string,const V*> codrax,io;std::set<std::string> allowed;
     for(const auto& request:rows(reservation.at("codrax")))allowed.insert(request.at("id").text());
     for(const auto& reply:rows(replies.at("codrax"))){const auto id=reply.at("observation_id").text();
@@ -124,7 +135,12 @@ inline V apply(V outcome,const V& reservation,const V& replies){
             require(named,"mapped IO response has no file identity");
         }
     }
+    std::map<std::string,const V*> audits;
+    for(const auto& candidate:rows(outcome.at("receipt").at("payload").at("candidate_facts").at("records")))
+        audits.emplace(candidate.at("observation_id").text(),&candidate.at("audit"));
     for(auto& f:outcome["analysis"]["findings"].items()){
+        const auto eligibility=audits.find(f.at("observation_id").text());
+        if(eligibility!=audits.end())f["codrax_eligibility"]=*eligibility->second;
         const auto model=codrax.find(f.at("observation_id").text());
         if(model!=codrax.end()){
             f["codrax"]=*model->second;
@@ -153,6 +169,9 @@ inline V apply(V outcome,const V& reservation,const V& replies){
     }
     outcome["receipt"]["external_tools"]=O{{"plan_identity",reservation.at("plan_identity")},
         {"codrax_count",I(codrax.size())},{"io_count",I(io.size())}};
+    project_external_tool_summary(outcome["analysis"],outcome.at("receipt").at("configuration"));
+    assess_run_completion(outcome["analysis"]);
+    outcome["analysis"]["execution_status"]=outcome.at("analysis").at("status");
     return outcome;
 }
 inline V execute(const V& request){

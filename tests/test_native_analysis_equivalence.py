@@ -168,6 +168,43 @@ def test_legacy_session_does_not_claim_the_complete_unit_population_branches(ses
     assert document['production_ready'] is False
 
 
+def test_production_unit_executes_the_explicit_two_source_comparison(session,tmp_path,monkeypatch):
+    """The production gate exercises behavior on ABI 1, not ABI 2 flags."""
+    from perfsage import native_unit
+    from perfsage.vnext.native_execution import _request
+    from perfsage.vnext.configuration import load_configuration
+    from test_native_unit_sources_production import TRACE
+    config=load_configuration();config['jank_detection']['mode']='external'
+    for key in ('llm','codrax','trace_streamer','io_conversion'):config[key]['enabled']=False
+    sources=[];metrics=[]
+    for side,count in (('target',1),('baseline',0)):
+        path=tmp_path/(side+'.ftrace');path.write_text(TRACE,encoding='utf8')
+        sources.append(dict(source_id=side,path=str(path),format='text_ftrace',sha256=side,
+                            side=side,status='observed'))
+        metrics.append(dict(source_id=side,metric_id=side+'-metric',record_id=side+'-metric',
+            metric_kind='jank',metric_definition_id='same-definition',definition_revision='1',
+            side=side,count=count,scope={},sample_id='paired-sample',locations=[dict(trace_id=path.name,
+                thread_id=10,unit='ns',start=1001000000,end=1121000000)]))
+    pair=dict(target_metric_id='target-metric',baseline_metric_id='baseline-metric',
+              target_sample_id='paired-sample',baseline_sample_id='paired-sample')
+    manifest=dict(run_id='production-gate',config=config,sources=sources,metrics=metrics,
+                  local_scopes=[],comparison_context=dict(matched_pairs=[pair]))
+    request=_request(manifest,'production-unit','frozen',native_unit.implementation_identity())
+    request['input_assets']=[dict(source,cache_directory=str(tmp_path/source['source_id'])) for source in sources]
+    import perfsage.analysis.pipeline as python_rules
+    def forbidden(*a,**k):raise AssertionError('production unit called Python analysis')
+    monkeypatch.setattr(python_rules,'analyze_observation',forbidden)
+    outcome=native_unit.execute(request)
+    analysis=outcome['analysis']
+    assert len(analysis['sources'])==2
+    target=next(row for row in analysis['findings'] if row['side']=='target')
+    assert len(target['comparison']['baseline_observation_ids'])==1
+    assert target['comparison']['status']=='paired'
+    assert target['primary_conclusion']==target['hypotheses'][0]
+    assert target['unknown_ns']==0
+    assert outcome['receipt']['payload']['candidate_facts']['schema']=='codrax-candidate-facts/1'
+
+
 def test_facts_and_window_statistics_match_the_pre_migration_oracle(session, tmp_path):
     path = capture(tmp_path / 'facts.sys', events())
     facts = oracle_facts(path)
@@ -291,3 +328,30 @@ def test_target_baseline_sources_and_multiple_execution_identities(session, tmp_
     results = document.get('results') or []
     assert len(results) == 2, '目标与基线两个来源必须各自给出结论'
     assert all('primary_conclusion' in row for row in results)
+
+
+def test_production_sys_unit_matches_oracle_states_and_first_root(session,tmp_path):
+    from perfsage import native_unit
+    from perfsage.vnext.native_execution import _request
+    from perfsage.vnext.configuration import load_configuration
+    source_path=capture(tmp_path/'production-parity.sys',events())
+    raw=oracle_facts(source_path)
+    reference,primary=oracle_primary(raw)
+    config=load_configuration();config['jank_detection']['mode']='external'
+    for key in ('llm','codrax','trace_streamer','io_conversion'):config[key]['enabled']=False
+    source=dict(source_id='target',path=str(source_path),format='openharmony_sys',sha256=hashlib.sha256(source_path.read_bytes()).hexdigest(),side='target',status='observed')
+    metric=dict(metric_id='metric',record_id='metric',source_id='target',metric_kind='jank',
+        metric_definition_id='equivalence',definition_revision='1',side='target',count=1,
+        scope={},sample_id='sample',locations=[dict(trace_id=source_path.name,thread_id=1,unit='ns',
+            start=WINDOW['start_ns'],end=WINDOW['end_ns'])])
+    manifest=dict(run_id='production-parity',config=config,sources=[source],metrics=[metric],local_scopes=[])
+    request=_request(manifest,'production-parity','frozen',native_unit.implementation_identity())
+    request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'))]
+    outcome=native_unit.execute(request)
+    assert outcome['analysis']['status']=='succeeded'
+    [actual]=outcome['analysis']['findings']
+    assert actual['states_ns']==reference['states_ns']
+    assert actual['unknown_ns']==reference['unknown_ns']
+    assert actual['primary_conclusion']==actual['hypotheses'][0]
+    for key in ('state','mechanism','status','candidate_impact_ns'):
+        assert actual['primary_conclusion'].get(key)==primary.get(key),key

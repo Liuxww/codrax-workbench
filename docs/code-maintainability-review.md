@@ -1,5 +1,17 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-16 Binder 查询注册类型对齐
+
+线程查询注册的 work 校验仍只接受 0/1，实际整单元适配器及 function measurement 已使用
+2 表示 Binder 传输包装层，导致真实数据注册返回参数错误 2。共用注册内核现接受既有
+0/1/2 契约，查询不改写类型，包装层仍不参与 exclusive 工作归因。接口类型、ABI 和规则
+不变，详情见 contracts.md 的 Binder 工作类型约定。
+
+严格编译及新增原生注册/实际查询测量回归通过，修改前同一回归在 work=2 注册处失败。
+综合查询 smoke 首次在修改前后均有独立 bad_variant_access；共享工作区随后修复另一处
+空 result 投影，本轮保留该修改并重编，最终两组原生测试均通过。过程及验证边界已写入
+docs/native-analysis-agent-2-handoff.md，不把局部修复报告成完整生产验收通过。
+
 ## 2026-10-16 SYS事件载荷白名单与一致性收敛
 
 原生SYS按格式预编译解码计划，唯一事件登记表为`native/event_decode_registry.h`。

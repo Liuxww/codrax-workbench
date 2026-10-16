@@ -61,7 +61,8 @@ def _execution_error(message,log,command,started,stage,exception):
 
 def validate_config(config=None):
     value=dict(config or {})
-    if not isinstance(value.get('enabled',True),bool):
+    value.setdefault('enabled', bool(value.get('executable')))
+    if not isinstance(value['enabled'],bool):
         raise ValueError('trace_streamer.enabled must be boolean')
     threads=value.get('parser_threads',1);timeout=value.get('timeout_seconds',1800)
     if isinstance(threads,bool) or not isinstance(threads,int) or not 1<=threads<=16:
@@ -74,7 +75,7 @@ def validate_config(config=None):
 
 def executable(config=None):
     config = config or {}
-    if config.get('enabled') is False:
+    if not config.get('enabled', bool(config.get('executable'))):
         return None
     configured = config.get('executable') or os.environ.get('PERFSAGE_TRACE_STREAMER')
     if configured:

@@ -158,6 +158,31 @@ Agent 2 的局部查询/调查接口及 synthetic smoke 已编译、链接并通
 
 ## Integration follow-up: all four deliveries (2026-10-16)
 
+### Later regression follow-up: Binder registration (2026-10-16)
+
+`unit_investigation.cpp` 的线程注册报错 2 有一个可直接复现的原因：适配器按现有
+function measurement 契约生成 Binder `work=2`，但 `trace_engine.cpp::register_thread`
+仍拒绝 `work>1`。现已把注册校验对齐为 0/1/2，查询继续原样传递类型，非法值和非布尔
+marker_complete 仍拒绝。注册失败日志补充 source_id、tid、函数数和状态位置。
+
+集中重编 trace_engine、unit_investigation、unit_verdict_projection、analysis_evidence、
+analysis_dependencies、unit_continuation、unit_json、fact_store、sys_decoder 和两个测试，
+Clang C++17 `-O2 -Wall -Wextra -Werror` 通过。其余 core 对象使用工作区缓存，本次不声明
+完成全仓 clean build。`tests/native_trace_work_registration.cpp` 验证独立/共享注册、
+work 类型透传、非法值、原生 make_scope_queries 到实际测量；修改前在合法类型 2 注册
+失败，修改后全部通过，包装层 inclusive 保留、exclusive 为零，子函数仍正常归因。
+
+首次集中运行时，`tests/native_analysis_unit_query_smoke.cpp` 抛出 `bad variant access`
+（退出 2）。仅替换回 Git HEAD 修改前的 trace_engine、其他对象完全相同时也报同错，
+确认它与 Binder work=2 接受修复独立。随后共享工作区另一项修复移除了在尚未创建的
+`finding.result` 上写 kernel_wait_context 的语句；本轮保留该修改并重编
+unit_investigation（源 SHA256 E4049A2E84F9E09B78DBEF3F2D50CC05E660AC491BFCEF9A19A7161DB8EF1EAD，
+编译前后校验一致）。最终 `registration.exe` 和 `query-smoke.exe` 均通过。
+产物位于 `outputs/binder-work-registration/`；其中 `query-smoke-before.exe` 属于结果
+投影修复前的历史复现，不代表当前代码。该综合 smoke 异常不再列为本轮未决项。
+
+### Earlier combined-delivery notes
+
 The source handoff and all four parallel deliveries have been inspected together.
 The current controller calls execute_dependency_investigation and persists actual
 per-observation receipts/eligible IDs; the delivery's earlier direct-call warning

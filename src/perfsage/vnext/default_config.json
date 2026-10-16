@@ -4,7 +4,7 @@
   "backend": "numpy",
   "workers": 8,
   "trace_streamer": {
-    "enabled": true,
+    "enabled": false,
     "executable": null,
     "parser_threads": 1,
     "timeout_seconds": 1800

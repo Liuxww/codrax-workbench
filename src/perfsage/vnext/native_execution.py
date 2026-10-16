@@ -87,6 +87,7 @@ def _save_outcome(root, request, outcome, guard, cancelled):
     reusable=(all(row.get('status')=='observed' or row.get('analysis_skipped') for row in sources)
               if isinstance(sources, list) and sources else
               str(_execution_status(analysis)).lower() in ('succeeded', 'completed', 'pass'))
+    reusable=reusable and str(_execution_status(analysis)).lower() not in ('partial','failed','cancelled')
     reference=dict(schema='native-analysis-unit-reference/1', path=str(destination),
                    sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw),
                    run_id=request['manifest']['run_id'],

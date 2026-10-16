@@ -277,7 +277,10 @@ struct SourceQueryGeneration {
         if(position!=state_positions.end()) {
             const auto status=perfsage_trace_thread_from_source(calls.data(),functions.size(),state_source.value,
                 position->second,&next->thread.value);
-            if(status)throw std::runtime_error("native function query index registration failed: "+std::to_string(status));
+            if(status)throw std::runtime_error("native function query index registration failed: "+
+                std::to_string(status)+" source_id="+entry->descriptor.at("source_id").text()+
+                " tid="+std::to_string(tid)+" functions="+std::to_string(functions.size())+
+                " state_position="+std::to_string(position->second));
         } else {
             const auto status=perfsage_trace_thread_register(calls.data(),functions.size(),nullptr,0,&next->thread.value);
             if(status)throw std::runtime_error("native state-free query index registration failed: "+std::to_string(status));
@@ -2036,7 +2039,6 @@ InvestigationResults investigate_scopes(const SourceSet& sources,const ScopePlan
                 io_requests.push_back(marker);
             }
         projected.finding["kernel_wait_context"]=Object{{"io_requests",std::move(io_requests)}};
-        projected.finding["result"]["kernel_wait_context"]=projected.finding.at("kernel_wait_context");
         Value selection=Object{{"observation_id",scope.observation.at("observation_id")},
             {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
             {"purpose",scope.purpose},{"source_id",source.descriptor.at("source_id")},

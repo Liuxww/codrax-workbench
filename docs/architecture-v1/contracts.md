@@ -1,5 +1,16 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-16 Binder 工作类型注册一致性
+
+`perfsage_trace_thread_register` 和 `perfsage_trace_thread_from_source` 的函数第 6 列
+（从零计数）`work` 与九列查询包第 7 列、现有 function measurement 内核保持一致：
+0 为非调用栈标记、1 为普通执行、2 为 Binder 传输包装层。注册和查询不得将 2 拒绝或
+改写为 1；包装层保留 inclusive 测量，由现有内核排除其 exclusive 工作归因，实际子函数
+继续正常计量。负值和大于 2 的 work 仍返回参数错误 2，marker_complete 仍只接受 0/1。
+本次修复对齐既有调用方和计算契约，不新增 ABI、配置、事实格式或根因规则。
+原生回归为 `tests/native_trace_work_registration.cpp`，覆盖独立/共享状态注册、查询包
+保真、非法值拒绝及 `make_scope_queries` 到函数测量的实际路径。
+
 ## 2026-10-16 SYS 事件载荷白名单
 
 `native/event_decode_registry.h` 是原始事件载荷需求的唯一登记位置。新事件消费者须
@@ -1383,3 +1394,19 @@ Fence scope 的 frame_decision 仅在观察到真实相邻端点时携带 presen
 缺 gap、缺机制收据、未检查或不完整覆盖均为 insufficient；不从窗口墙钟时间
 伪造 gap，不把已找到应用帧等同于呈现关联成立。全局解释覆盖继续由原生
 perfsage_fence_explanation_coverage 对原始贡献重算，不叠加分片比例。
+
+
+## 2026-10-16 默认 SYS 原生解析与外部工具边界
+
+控制台新任务（包括旧分析配置创建的新任务）与 run_trace_vnext 的打包默认配置均选择
+原生 C++ SYS 解码、事实构建、查询和根因求解。安装 Trace Streamer 或设置其路径环境
+变量不改变默认选择；CLI 显式 trace_streamer.enabled=true 仍可用于官方工具对照。
+已有任务冻结配置与历史结果不批量改写，恢复仍使用原任务快照；部署更新并重启后新任务生效。
+
+native-analysis-tools-request/1 只处理已完成单元的工具计划与结果，不重复解析 Trace。
+C++ 冻结候选、排序、预算身份及结果应用；Python ToolSession 仅按原单元顺序持久化
+预约，执行受控 IO 和 Codrax 进程。单元重试复用预约和成功回复，失败回复允许重试；
+取消后禁止发布迟到结果。model_candidates 是追加候选，引用证据或声明 proven 不改变
+原始第一条根因、顺序和已确认影响统计。IO 转换只补充已有 dev/ino 请求的文件身份。
+完成任务可清理传输临时文件，未完成任务保留恢复数据；紧凑预约账本保留以防重算预算。
+启动报告直接展示 native-startup-calculations/1 的里程碑与阶段，不在报告层重算判断。

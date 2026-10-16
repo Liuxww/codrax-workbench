@@ -55,8 +55,8 @@ class ToolSession:
         from . import codrax_runner,io_converter
         for ordinal,item in enumerate(plan['codrax']):
             self._check();saved=folder/('codrax-%d.json'%ordinal)
-            if saved.is_file():reply=json.loads(saved.read_text(encoding='utf8'))
-            else:
+            reply=json.loads(saved.read_text(encoding='utf8')) if saved.is_file() else None
+            if reply is None or reply.get('status')!='succeeded':
                 request=json.loads(json.dumps(item['request']))
                 asset=routes.get(request['trace']['source_id'])
                 if asset is not None:request['trace']['path']=asset['path']
@@ -76,8 +76,10 @@ class ToolSession:
         request=json.loads(json.dumps(plan['io']))
         if self.config.get('io_conversion',{}).get('enabled') and request['records']:
             self._check();saved=folder/'io.json'
-            if saved.is_file():converted=json.loads(saved.read_text(encoding='utf8'))
-            else:
+            converted=json.loads(saved.read_text(encoding='utf8')) if saved.is_file() else {}
+            pending=[row for row in request['records'] if converted.get(row['conversion_id'],{}).get('status')!='mapped']
+            if pending:
+                request['records']=pending
                 for record in request['records']:
                     route=routes.get(record['source_id'])
                     if route is not None:
@@ -87,12 +89,13 @@ class ToolSession:
                 config=self.config['io_conversion']
                 try:
                     if config.get('mode')=='directory_map':
-                        converted,_=io_converter._directory_map_records(folder,request,config)
-                    else:converted=io_converter._execute(folder,request,config,cancel_check=self.cancelled)['records']
+                        refreshed,_=io_converter._directory_map_records(folder,request,config,cancel_check=self.cancelled)
+                    else:refreshed=io_converter._execute(folder,request,config,cancel_check=self.cancelled)['records']
+                    converted.update(refreshed)
                 except Exception as exc:
                     self._check()
-                    converted={row['conversion_id']:dict(conversion_id=row['conversion_id'],status='failed',
-                        error_type=type(exc).__name__,reason=str(exc)) for row in request['records']}
+                    converted.update({row['conversion_id']:dict(conversion_id=row['conversion_id'],status='failed',
+                        error_type=type(exc).__name__,reason=str(exc)) for row in request['records']})
                 with self.guard():
                     self._check();atomic_json(saved,converted,ensure_ascii=False)
             replies['io']=list(converted.values())

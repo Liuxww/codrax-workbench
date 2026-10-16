@@ -373,7 +373,34 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             {"external_frame_resolution",plan.external_frame_resolution},{"fragment_inventory",plan.fragment_inventory},
             {"frame_inventory",plan.frame_inventory},
             {"comparison_contract",comparisons.contract}};
-        for(const auto& source:sources.entries)fixed["sources"].push(source.descriptor);
+        for(std::size_t index=0;index<sources.entries.size();++index){
+            auto descriptor=sources.entries[index].descriptor;
+            if(trace_mode&&config.at("jank_detection").at("mode").text()!="external"){
+                Value detection=Object{{"mode",config.at("jank_detection").at("mode")},{"detected_frames",I(0)}};
+                const auto& diagnostic=plan.diagnostics.at("jank_detection");
+                if(std::holds_alternative<Object>(diagnostic.data))
+                    if(const auto* rows=std::get_if<Array>(&diagnostic.at("sources").data))
+                        for(const auto& row:*rows)if(row.at("source_id").text()==descriptor.at("source_id").text()){
+                            detection=row;auto& fields=std::get<Object>(detection.data);fields.erase("source_id");fields.erase("source_index");
+                            detection["mode"]=config.at("jank_detection").at("mode");break;
+                        }
+                I count=0;for(const auto& metric:plan.metrics.items())
+                    count+=metric.at("source_id").text()==descriptor.at("source_id").text()&&metric.at("metric_kind").text()=="jank";
+                detection["detected_frames"]=count;descriptor["jank_detection"]=detection;
+                bool observed_frame=false;if(plan.frames)for(const auto& frame:plan.frames->rows)
+                    if(frame.source_index==index){observed_frame=true;break;}
+                bool complete=descriptor.at("status").text()=="observed"&&(observed_frame||count>0);
+                for(const auto* key:{"invalid_fields","incomplete_markers","unassociated_markers","harmony_invalid_fields","harmony_unassociated_markers"})
+                    complete&=detection.at(key).integer()==0;
+                if(config.at("jank_detection").at("mode").text()=="present_fence"&&count==0)complete=false;
+                if(descriptor.at("side").text()=="target"){
+                    descriptor["target_detection_status"]=complete?"complete":"unconfirmed";
+                    if(complete&&count==0)descriptor["root_cause_analysis_skipped"]="target_no_jank";
+                }
+                if(descriptor.at("analysis_platform").null())descriptor["analysis_platform"]="all";
+            }
+            fixed["sources"].push(std::move(descriptor));
+        }
         Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
             {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
             {"comparison_contract",comparisons.contract}};

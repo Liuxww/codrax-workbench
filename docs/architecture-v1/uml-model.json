@@ -425,7 +425,8 @@
         "close(session): void",
         "execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]",
         "execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]",
-        "reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]"
+        "reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]",
+        "tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]"
       ]
     },
     "LocalKernelClient": {
@@ -438,7 +439,9 @@
         "execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]",
         "reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]",
         "ordered durable receipts; replay committed callback without recomputation",
-        "freeze explicit historical revisions once; resume uses the same snapshot"
+        "freeze explicit historical revisions once; resume uses the same snapshot",
+        "ToolSession: ordered durable admission journal and cancellable transport; replay successful replies",
+        "tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]"
       ]
     },
     "KernelSession": {
@@ -452,7 +455,8 @@
         "resident_bytes(): uint64",
         "execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]",
         "execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]",
-        "reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]"
+        "reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]",
+        "plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged"
       ]
     },
     "FactIndex": {

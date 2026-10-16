@@ -128,7 +128,7 @@ static int register_thread(const int64_t* calls,size_t n,
     for (size_t i=0;i<n;++i) {
         auto& row=thread->calls[i];std::copy(calls+i*8,calls+(i+1)*8,row.begin());
         for (auto value:row) if (value<0 || value>limit) return 2;
-        if (row[1]<row[0] || row[6]>1 || row[7]>1) return 2;
+        if (row[1]<row[0] || row[6]>2 || row[7]>1) return 2;
     }
     std::iota(thread->order.begin(),thread->order.end(),size_t(0));
     std::stable_sort(thread->order.begin(),thread->order.end(),[&](size_t a,size_t b){

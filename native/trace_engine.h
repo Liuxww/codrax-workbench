@@ -6,6 +6,8 @@ PERFSAGE_KERNEL int perfsage_sleep_aggregate(const int64_t*,size_t,const int64_t
 
 // Immutable numeric registration, owned by one materialized fact generation.
 // Function columns: start,end,node,parent,identity,name,work,marker_complete.
+// work: 0 non-stack marker, 1 ordinary work, 2 Binder transport wrapper.
+// Preserve this code in query packets for the shared function measurement kernel.
 // Scheduler columns: start,end,state (five states; exited is omitted by adapter).
 PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t*,size_t,
     const int64_t*,size_t,void**);

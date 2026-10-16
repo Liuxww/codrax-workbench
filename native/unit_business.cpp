@@ -293,6 +293,48 @@ Value model_population(const Value& sources,const Value& metrics){
         {"target_sources",std::move(targets)},{"unmeasured_source_ids",std::move(unmeasured)}};
 }
 
+void project_external_tool_summary(Value& analysis,const Value& config){
+    V codrax=O{{"enabled",truth(f(f(config,"codrax"),"enabled"))},{"eligible",0},{"submitted",0},
+        {"succeeded",0},{"supported",0},{"candidate",0},{"unknown",0},{"failed",0},
+        {"cache_hits",0},{"deferred",0},{"results",A{}},{"ineligible_reasons",O{}}};
+    std::map<std::string,V> conversions;
+    for(const auto& finding:rows(f(analysis,"findings"))){
+        if(truth(codrax.at("enabled"))&&!f(finding,"codrax_eligibility").null()){
+            const auto& eligibility=f(finding,"codrax_eligibility");
+            if(truth(f(eligibility,"eligible")))codrax["eligible"]=codrax.at("eligible").integer()+1;
+            else {const auto reason=f(eligibility,"reason").text();
+                codrax["ineligible_reasons"][reason]=f(codrax.at("ineligible_reasons"),reason).integer()+1;}
+        }
+        const auto& audit=f(finding,"codrax");
+        if(!audit.null()){
+            codrax["submitted"]=codrax.at("submitted").integer()+1;
+            const bool ok=f(audit,"status").text()=="succeeded";
+            codrax[ok?"succeeded":"failed"]=codrax.at(ok?"succeeded":"failed").integer()+1;
+            if(ok){const bool explained=f(f(audit,"result"),"status").text()=="explained";
+                codrax[explained?"candidate":"unknown"]=codrax.at(explained?"candidate":"unknown").integer()+1;}
+            codrax["results"].push(audit);
+        }
+        for(const auto& request:rows(f(f(finding,"kernel_wait_context"),"io_requests"))){
+            const auto& conversion=f(request,"conversion");
+            const V identity=A{f(finding,"source_id"),f(request,"dev"),f(request,"ino_text"),f(request,"ino")};
+            conversions[identity.json()]=conversion;
+        }
+    }
+    codrax["deferred"]=std::max<I>(0,codrax.at("eligible").integer()-codrax.at("submitted").integer());
+    analysis["codrax"]=std::move(codrax);
+    analysis["llm"]=O{{"enabled",truth(f(f(config,"llm"),"enabled"))},{"eligible",0},{"submitted",0},{"answered",0},{"unresolved",0}};
+    V io=O{{"enabled",truth(f(f(config,"io_conversion"),"enabled"))},{"requested",I(conversions.size())},
+        {"mapped",0},{"unresolved",0},{"ambiguous",0},{"failed",0},{"cache_hit",false},{"status","disabled"}};
+    if(truth(io.at("enabled"))){
+        for(const auto& entry:conversions){auto status=f(entry.second,"status").text();
+            if(status!="mapped"&&status!="ambiguous"&&status!="failed")status="unresolved";
+            io[status]=io.at(status).integer()+1;}
+        io["status"]=conversions.empty()?"not_applicable":io.at("mapped").integer()==I(conversions.size())?"succeeded":"partial";
+        if(io.at("status").text()=="partial"&&f(analysis,"status").text()=="succeeded")analysis["status"]="partial";
+    } else if(conversions.empty())io["status"]="not_applicable";
+    analysis["io_conversion"]=std::move(io);
+}
+
 void project_business_result(Value& analysis,const Value& manifest){
     const auto& config=f(manifest,"config");const auto& metrics=f(analysis,"metrics");
     // Adapt location-resolution receipts to the existing per-metric public
@@ -331,38 +373,16 @@ void project_business_result(Value& analysis,const Value& manifest){
     analysis["problem_aggregation_version"]="supported-mechanism-overview/1";
     analysis["analysis_mode"]=baseline?"comparison":"single_dataset";
     analysis["jank_detection"]=f(config,"jank_detection");
-    V codrax=O{{"enabled",truth(f(f(config,"codrax"),"enabled"))},{"eligible",0},{"submitted",0},
-        {"succeeded",0},{"supported",0},{"candidate",0},{"unknown",0},{"failed",0},
-        {"cache_hits",0},{"deferred",0},{"results",A{}},{"ineligible_reasons",O{}}};
-    std::map<std::string,V> conversions;
-    for(const auto& finding:rows(f(analysis,"findings"))){
-        const auto& audit=f(finding,"codrax");
-        if(!audit.null()){
-            codrax["submitted"]=codrax.at("submitted").integer()+1;
-            const bool ok=f(audit,"status").text()=="succeeded";
-            codrax[ok?"succeeded":"failed"]=codrax.at(ok?"succeeded":"failed").integer()+1;
-            if(ok){const bool explained=f(f(audit,"result"),"status").text()=="explained";
-                codrax[explained?"candidate":"unknown"]=codrax.at(explained?"candidate":"unknown").integer()+1;}
-            codrax["results"].push(audit);
-        }
-        for(const auto& request:rows(f(f(finding,"kernel_wait_context"),"io_requests"))){
-            const auto& conversion=f(request,"conversion");
-            const V identity=A{f(finding,"source_id"),f(request,"dev"),f(request,"ino_text"),f(request,"ino")};
-            conversions[identity.json()]=conversion;
-        }
+    project_external_tool_summary(analysis,config);
+    I healthy=0,uncertain=0,baseline_omitted=0;
+    for(const auto& source:rows(f(analysis,"sources"))){
+        healthy+=f(source,"side").text()=="target"&&(f(source,"root_cause_analysis_skipped").text()=="target_no_jank"||f(source,"analysis_skipped").text()=="target_no_jank");
+        uncertain+=f(source,"side").text()=="target"&&f(source,"target_detection_status").text()=="unconfirmed";
+        baseline_omitted+=f(source,"side").text()=="baseline"&&!f(source,"analysis_skipped").null()&&f(source,"analysis_skipped").json()!="false";
     }
-    analysis["codrax"]=std::move(codrax);
-    analysis["llm"]=O{{"enabled",truth(f(f(config,"llm"),"enabled"))},{"eligible",0},{"submitted",0},{"answered",0},{"unresolved",0}};
-    V io=O{{"enabled",truth(f(f(config,"io_conversion"),"enabled"))},{"requested",I(conversions.size())},
-        {"mapped",0},{"unresolved",0},{"ambiguous",0},{"failed",0},{"cache_hit",false},{"status","disabled"}};
-    if(truth(io.at("enabled"))){
-        for(const auto& entry:conversions){auto status=f(entry.second,"status").text();
-            if(status!="mapped"&&status!="ambiguous"&&status!="failed")status="unresolved";
-            io[status]=io.at(status).integer()+1;}
-        io["status"]=conversions.empty()?"not_applicable":io.at("mapped").integer()==I(conversions.size())?"succeeded":"partial";
-        if(io.at("status").text()=="partial"&&f(analysis,"status").text()=="succeeded")analysis["status"]="partial";
-    } else if(conversions.empty())io["status"]="not_applicable";
-    analysis["io_conversion"]=std::move(io);
+    analysis["analysis_pruning"]=O{{"version","target-demand/2"},{"target_traces_without_jank",healthy},
+        {"baseline_traces_not_analyzed",baseline_omitted},{"targets_detection_unconfirmed",uncertain},
+        {"baseline_statistics_scope",baseline_omitted?"admitted_target_problem_scopes":"complete"}};
     const auto constraints=fallback(f(config,"constraints"),O{});
     analysis["constraint_revision"]=O{{"id",stable_identity("constraints",constraints)},{"values",constraints},{"source","immutable_run_config"}};
     // Internal reduction uses compact rows; the established public contract is
@@ -408,6 +428,9 @@ void project_business_result(Value& analysis,const Value& manifest){
     coverage["metrics"]=I(rows(metrics).size());
     I matched=0;for(const auto& association:rows(f(analysis,"metric_associations")))matched+=f(association,"status").text()=="matched";
     coverage["matched_metrics"]=matched;
+    coverage["unresolved_metrics"]=I(rows(f(analysis,"metric_associations")).size())-matched;
+    I unresolved_fences=0;for(const auto& row:rows(f(analysis,"present_fence_quality")))unresolved_fences+=f(row,"status").text()!="observed";
+    coverage["unresolved_fence_groups"]=unresolved_fences;
     if(const auto* views=std::get_if<A>(&f(analysis,"scope_views").data)) {
         std::set<std::string> primary,baseline_refs,controls,deep;
         for(const auto& view:*views) {

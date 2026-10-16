@@ -333,8 +333,8 @@ def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):
         from perfsage.trace_streamer import validate_config as validate_streamer_config, executable as streamer_executable
         value['trace_streamer']=validate_streamer_config(value.get('trace_streamer'))
         streamer=streamer_executable(value['trace_streamer'])
-        add('sys_parser','ok' if streamer else 'warning',str(streamer) if streamer else 'Official Trace Streamer not installed; legacy SYS reader selected',
-            backend='official_trace_streamer' if streamer else 'legacy_sys')
+        add('sys_parser','ok',str(streamer) if streamer else 'Native C++ SYS parser selected',
+            backend='official_trace_streamer' if streamer else 'native_cpp_sys')
         from .jank_detection import validate_config as validate_jank_detection
         value['jank_detection']=validate_jank_detection(value.get('jank_detection'))
         value.setdefault('present_fence',{})['adapter']=validate_present_fence_adapter(

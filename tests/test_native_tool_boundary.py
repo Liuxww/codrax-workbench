@@ -61,8 +61,13 @@ def test_native_quota_is_shared_and_replay_never_spends_twice(tmp_path):
     base=unresolved(tmp_path);state={};admitted=0
     for index in range(12):
         outcome=deepcopy(base)
+        outcome['unit_identity']='unit-'+str(index)
         outcome['receipt']['unit_identity']='unit-'+str(index)
         for metric in outcome['analysis']['metrics']:metric['metric_id']='metric-'+str(index)
+        for finding in outcome['analysis']['findings']:
+            finding.update(metric_id='metric-'+str(index),observation_id='obs-'+str(index))
+        for row in outcome['receipt']['payload']['candidate_facts']['records']:
+            row.update(metric_id='metric-'+str(index),observation_id='obs-'+str(index))
         planned=call('plan',outcome,state=state)
         admitted+=len(planned['plan']['codrax']);state=planned['state']
         assert admitted<=math.ceil((index+1)*.1)
@@ -74,3 +79,41 @@ def test_tool_operations_are_cancelled_before_reservation(tmp_path):
     with pytest.raises(native_unit.NativeUnitCancelled):
         native_unit.tools(dict(schema='native-analysis-tools-request/1',action='plan',outcome={},state={}),
                           cancelled=lambda:True)
+
+
+def test_transport_resume_retries_failed_reply_and_reuses_success(tmp_path,monkeypatch):
+    from perfsage.vnext.native_tools import ToolSession
+    from perfsage.vnext import codrax_runner
+    outcome=unresolved(tmp_path)
+    config=dict(codrax=dict(enabled=True,executables=[dict(id='fake',path='unused')],timeout_seconds=1))
+    calls=[]
+    def execute_tool(*args,**kwargs):
+        calls.append(1)
+        if len(calls)==1:raise OSError('temporary failure')
+        return dict(result=dict(status='unknown',conclusions=[]))
+    monkeypatch.setattr(codrax_runner,'_execute',execute_tool)
+    run=tmp_path/'transport'
+    first=ToolSession(run,config,lambda:False).run(0,outcome,[])
+    assert first['analysis']['codrax']['failed']==1
+    second=ToolSession(run,config,lambda:False).run(0,outcome,[])
+    assert second['analysis']['codrax']['succeeded']==1
+    third=ToolSession(run,config,lambda:False).run(0,outcome,[])
+    assert third['analysis']['codrax']['succeeded']==1
+    assert len(calls)==2
+    assert first['analysis']['findings'][0]['primary_conclusion']==third['analysis']['findings'][0]['primary_conclusion']
+
+
+def test_transport_cancelled_reply_is_not_published(tmp_path,monkeypatch):
+    from perfsage.vnext.native_tools import ToolSession
+    from perfsage.vnext import codrax_runner
+    outcome=unresolved(tmp_path);cancelled=[False]
+    config=dict(codrax=dict(enabled=True,executables=[dict(id='fake',path='unused')],timeout_seconds=1))
+    def late(*args,**kwargs):
+        cancelled[0]=True
+        return dict(result=dict(status='unknown',conclusions=[]))
+    monkeypatch.setattr(codrax_runner,'_execute',late)
+    run=tmp_path/'cancelled-transport'
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        ToolSession(run,config,lambda:cancelled[0]).run(0,outcome,[])
+    assert not list(run.rglob('codrax-0.json'))
+    assert (run/'native-tool-admission.json').is_file()

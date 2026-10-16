@@ -128,3 +128,37 @@ def test_uint64_inode_native_builder_and_persistence(tmp_path):
         saved=tmp_path/'facts.psfacts';facts.save(saved)
     with NativeFacts.open(saved) as facts:
         assert facts.project()['filemap_events']==rows
+
+
+def test_default_sys_preparation_never_invokes_trace_streamer(tmp_path,monkeypatch):
+    from perfsage import trace_streamer
+    from perfsage.vnext import case_working_set
+    from perfsage.vnext.configuration import load_configuration
+    from perfsage.analysis_execution_policy import deterministic_configuration
+    import json
+    bundled=json.loads((Path(execution.__file__).parent/'default_config.json').read_text(encoding='utf8'))
+    assert bundled['trace_streamer']['enabled'] is False
+    # Even an executable installed or supplied by the environment cannot
+    # silently change the default parser selected by either entry point.
+    tool=tmp_path/'trace_streamer';tool.write_text('unused')
+    monkeypatch.setenv('PERFSAGE_TRACE_STREAMER',str(tool))
+    def forbidden(*a,**k):raise AssertionError('default preparation invoked Trace Streamer')
+    monkeypatch.setattr(trace_streamer,'prepare',forbidden)
+    source=dict(source_id='s',path=str(tmp_path/'source.sys'),format='openharmony_sys',
+                sha256='frozen',status='observed',side='target')
+    monkeypatch.setattr(case_working_set,'stage_sources',lambda *a,**k:[dict(source)])
+    for config in (bundled,deterministic_configuration(dict(bundled,trace_streamer=dict(enabled=True)))):
+        assets,_=execution._prepare_assets(tmp_path/'run','unit',[source],config,lambda:False)
+        assert assets[0]['format']=='openharmony_sys'
+        assert 'source_supplement' not in assets[0]
+    assert trace_streamer.executable({}) is None
+    assert trace_streamer.executable(dict(enabled=True))==tool.resolve()
+
+
+def test_native_console_admission_keeps_original_snapshot_untouched():
+    from perfsage.analysis_execution_policy import deterministic_configuration
+    original=dict(trace_streamer=dict(enabled=True,timeout_seconds=99),workers=32)
+    frozen=deterministic_configuration(original)
+    assert original['trace_streamer']['enabled'] is True
+    assert frozen['trace_streamer']==dict(enabled=False,timeout_seconds=99)
+    assert frozen['workers']==32
