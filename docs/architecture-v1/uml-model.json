@@ -452,6 +452,8 @@
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",
         "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
+        "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
+        "frame_preview_facts(scope): bounded nanosecond state/call facts and observed wake relations; Python formats report",
         "analyze_batch(batch, cancel): ResultBatch",
         "close(): void",
         "resident_bytes(): uint64",
@@ -491,6 +493,7 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
+        "application_platform(config, source side): selected frame directory and radar admission",
         "joint(main, render, composition, preframe): JointScope",
         "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan",
         "select_fence_thread_intervals(previous/current markers): ThreadScopes",

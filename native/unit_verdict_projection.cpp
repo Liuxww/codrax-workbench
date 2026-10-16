@@ -620,6 +620,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             const auto support_status=coverage_complete?"supported":"insufficient";
             const auto signature=mechanism_signature(id,value);
             Object row{{"root_cause_id",id},{"mechanism",id},{"status",support_status},
+                {"reason",coverage_complete?"mechanism_markers_and_scheduler_states_support":"scheduler_state_coverage_incomplete"},
                 {"supplementary",true},{"impact_ns",impact},{"evidence",value}};
             if(!signature.null()) {
                 row["signature_key"]=signature;
@@ -661,6 +662,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto signature=mechanism_signature(id,detail);
         const auto support_status=coverage_complete?"supported":"insufficient";
         Object decision{{"root_cause_id",id},{"mechanism",id},{"status",support_status},
+            {"reason",coverage_complete?"gc_markers_and_scheduler_states_support":"scheduler_state_coverage_incomplete"},
             {"supplementary",true},{"impact_ns",item.second},{"evidence",detail}};
         if(!signature.null()) {
             decision["signature_key"]=signature;

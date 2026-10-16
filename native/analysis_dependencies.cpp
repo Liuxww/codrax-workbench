@@ -761,16 +761,11 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
     for(const auto& [tid,functions]:store.function_threads()) {
         if(tid==main_tid)continue;
         const auto* owner=store.process_id(tid);
-        const auto* name=store.thread_name(tid);
-        if(!owner||*owner!=*process||!name)continue;
-        std::string normalized=*name;
-        std::transform(normalized.begin(),normalized.end(),normalized.begin(),[](unsigned char c){return char(std::tolower(c));});
-        if(normalized.rfind("renderthread",0)!=0)continue;
-        bool exact_frame=false;
+        if(!owner||*owner!=*process)continue;
         for(const auto& row:functions)if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity) {
-            exact_frame=true;break;
+            candidates.push_back(tid);
+            result.start_ns=std::max(start,row.start);result.end_ns=std::min(end,row.end);
         }
-        if(exact_frame)candidates.push_back(tid);
     }
     if(candidates.empty()){result.status="render_frame_unavailable";return result;}
     if(candidates.size()!=1){result.status="render_thread_ambiguous";return result;}

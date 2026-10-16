@@ -62,6 +62,29 @@ def test_ungrouped_unknown_frames_remain_visible_without_becoming_confirmed(tmp_
     assert analysis==before
 
 
+def test_supplementary_layout_decisions_satisfy_workbench_result_contract(tmp_path):
+    from test_native_parallel_1_sources_scopes import _config
+    from perfsage.vnext.native_result_projection import trace_result
+    path=tmp_path/'layout.ftrace'
+    path.write_text(''.join([
+        'app-100 ( 100) [000] .... 0.990000000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=100 next_prio=120\n',
+        'app-100 ( 100) [000] .... 1.000000000: print: B|100|H:OnVsyncEvent now:1000000000\n',
+        'app-100 ( 100) [000] .... 1.001000000: print: B|100|UITaskScheduler::FlushTask\n',
+        'app-100 ( 100) [000] .... 1.002000000: print: B|100|FlushLayoutTask\n',
+        'app-100 ( 100) [000] .... 1.090000000: print: E\n',
+        'app-100 ( 100) [000] .... 1.099000000: print: E\n',
+        'app-100 ( 100) [000] .... 1.100000000: print: E\n',
+        'app-100 ( 100) [000] .... 1.110000000: sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120\n',
+    ]),encoding='utf-8')
+    analysis=_execute(tmp_path,[_source('layout',path,platform='harmony')])['analysis']
+    decisions=[r for r in analysis['decisions'] if r['root_cause_id']=='oh_ui_layout_execution']
+    assert decisions and all(r['reason'] and r['supplementary'] for r in decisions)
+    projected=trace_result(analysis,dict(run_id='native-parallel-1',config=_config()))
+    assert projected['decisions']==analysis['decisions']
+    assert [row['primary_conclusion'] for row in projected['findings']]==[row['primary_conclusion'] for row in analysis['findings']]
+    assert [row['states_ns'] for row in projected['findings']]==[row['states_ns'] for row in analysis['findings']]
+
+
 def test_saved_report_keeps_ungrouped_frames_even_with_older_empty_display_cache(tmp_path):
     from perfsage.vnext.result_store import write_result,ResultReader
     from perfsage.vnext.frame_explanation_assets import asset_path,SCHEMA

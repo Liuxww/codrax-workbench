@@ -296,6 +296,16 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     return add_network_tracks(window,frame_start,frame_end,[hypothesis])
 
 
+def _bind_display_main_key(window,finding):
+    if finding.get('thread_id') is not None:
+        window['main_thread_key']=str(finding['thread_id'])
+    elif not window.get('main_thread_key'):
+        # Legacy display assets may omit the outer TID. A single recorded
+        # track identity can be restored for marking; never choose among peers.
+        keys={str(track['thread_key']) for track in window.get('tracks') or [] if track.get('thread_key') is not None}
+        if len(keys)==1:window['main_thread_key']=next(iter(keys))
+
+
 def _marked_frame_trace_window(finding,hypothesis):
     """Mark only evidence that can be located in the existing frame timeline."""
     original=(finding.get('result') or {}).get('frame_trace_window')
@@ -303,8 +313,7 @@ def _marked_frame_trace_window(finding,hypothesis):
     if hypothesis.get('status')!='supported' or _hypothesis_title(hypothesis)=='原因待确认':
         return None
     window=deepcopy(original)
-    if finding.get('thread_id') is not None:
-        window['main_thread_key']=str(finding['thread_id'])
+    _bind_display_main_key(window,finding)
     if hypothesis.get('mechanism')=='sleep_dependency':
         # A single Sleep block or a call stack is not wakeup-chain evidence.
         # Omit this chart when the observed relation path is unavailable.
@@ -485,8 +494,12 @@ def _mark_supplementary_frame_causes(window,finding,causes,primary_rank=1):
                 track['events'].append(event)
                 events=[event]
             for event in events:
-                marked.append(dict(id=event['id'],rank=rank,label='%d. %s：%s' % (
-                    rank,cause.get('root_cause') or '补充根因',name)))
+                existing_mark=next((mark for mark in marked if mark.get('id')==event['id'] and
+                    int(mark.get('rank') or primary_rank)==rank),None)
+                if existing_mark is None:
+                    marked.append(dict(id=event['id'],rank=rank,label='%d. %s：%s' % (
+                        rank,cause.get('root_cause') or '补充根因',name)))
+                else:existing_mark.setdefault('rank',rank)
                 matched=True
         entry=dict(rank=rank,title=cause.get('root_cause') or '')
         if matched and entry not in causes_with_marks:causes_with_marks.append(entry)
@@ -757,11 +770,10 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval, primar
     primary=next((row for row in results if row.get('rank')==primary_rank),None)
     if primary is None:primary=results[0] if results else {}
     extra_causes=[row for row in results if row is not primary]
-    primary_markers=(primary.get('trace_markers') if primary.get('root_cause') not in
-                     (None,'','原因待确认','原因未明确') else None)
-    if target_window is None and (extra_causes or baseline or primary_markers) and (finding.get('result') or {}).get('frame_trace_window'):
-        target_window = deepcopy(finding['result']['frame_trace_window'])
-        target_window['main_thread_key'] = str(finding.get('thread_id') or '')
+    original=(finding.get('result') or {}).get('frame_trace_window')
+    if target_window is None and original and any(track.get('events') for track in original.get('tracks') or []):
+        target_window = deepcopy(original)
+        _bind_display_main_key(target_window,finding)
     target_window = _mark_supplementary_frame_causes(target_window, finding, extra_causes, primary_rank)
     if target_window and primary.get('trace_markers'):
         target_window = _mark_supplementary_frame_causes(target_window, finding, [primary], primary_rank)

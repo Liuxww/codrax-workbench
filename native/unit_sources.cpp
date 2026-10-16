@@ -1648,6 +1648,18 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             set_failure(entry,"failed","source descriptor must be an object");
             result.entries.push_back(std::move(entry));continue;
         }
+        // Application selection is independent of the file/container format.
+        // Freeze it per source so discovery, radar and investigation agree.
+        auto selected=parser_policy.at("frame_platform");
+        const auto& by_side=parser_policy.at("frame_platform_by_side");
+        if(!by_side.null())selected=by_side.at(entry.descriptor.at("side").text());
+        if(!selected.null()) {
+            const auto name=selected.text();
+            if(name!="all"&&name!="aosp"&&name!="harmony"&&name!="guest")
+                throw std::invalid_argument("invalid selected application platform");
+            entry.descriptor["frame_platform"]=selected;
+            entry.descriptor["analysis_platform"]=selected;
+        }
         auto asset=asset_for(input_assets,index,entry.descriptor);
         const auto status=descriptor_status(entry.descriptor);
         if(status!="observed"&&status!="discovered") {
@@ -1692,6 +1704,17 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             const auto expected_identity=recovered?asset.value->at("identity"):
                 recovery_identity(entry.descriptor,parser_policy,*asset.value);
             if(recovered)validate_recovery_context(expected_identity,entry.descriptor,parser_policy);
+            // Version plans may omit a checksum before acquisition. Bind
+            // dependency queries to the acquired snapshot without rewriting
+            // the immutable plan or confusing the downloaded asset's path
+            // with the source identity. Recovery reuses this saved input bind.
+            Object dependency_snapshot{{"source_id",entry.descriptor.at("source_id")}};
+            auto checksum=entry.descriptor.at("sha256");
+            if(checksum.null()||checksum.text().empty())checksum=expected_identity.at("input").at("sha256");
+            if(!checksum.null())dependency_snapshot["sha256"]=checksum;
+            for(const auto* key:{"side","plan_identity","acquisition_identity","file_identity"})
+                if(!entry.descriptor.at(key).null())dependency_snapshot[key]=entry.descriptor.at(key);
+            entry.descriptor["dependency_source_snapshot"]=std::move(dependency_snapshot);
             const auto& execution=parser_policy.at("_native_execution");
             if(object(execution)) {
                 const auto& preparation=execution.at("preparation_identity");

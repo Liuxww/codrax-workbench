@@ -157,9 +157,10 @@ struct FrameResponsibilityPlan {
 struct RenderThreadAssociation {
     std::string status="unavailable";
     std::int64_t thread_id=0;
+    std::int64_t start_ns=0,end_ns=0;
 };
 
-// Resolves a renderer only when the same process contains a named RenderThread
+// Resolves a renderer only when the same process contains exactly one render callback
 // with the exact frame identity in the requested half-open interval.
 RenderThreadAssociation find_render_thread(const facts::Store&,std::int64_t main_tid,
     std::int64_t frame_identity,std::int64_t start_ns,std::int64_t end_ns);

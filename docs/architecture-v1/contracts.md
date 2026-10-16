@@ -1,5 +1,30 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-16 原生普通帧与离线报告契约补齐
+
+版本计划在下载前可无 sha256；依赖查询绑定下载后 input asset 的实际快照校验值及
+冻结的 source_id/side/plan_identity/acquisition_identity，另存 dependency_source_snapshot。
+不回写计划 sha256，不把计划 ID 当作内容摘要；恢复事实使用保存的 input 身份重新绑定。
+依赖调查仍校验非空身份、64 位摘要、观测、线程及精确范围，缺真实快照不得降级为正常。
+
+源的应用平台选择按 `frame_platform_by_side`、`frame_platform`、源声明的顺序确定，
+与 SYS/导出格式分开。普通帧目录及雷达指标使用相同选择；guest 只准入 AOSP
+应用帧，不能因为同份 Trace 含鸿蒙雷达事件就混入鸿蒙指标。双侧选择分别生效。
+
+RenderThread 关联复用同进程、精确帧 ID、唯一完整回调契约，不要求名称一定未缩写。
+内部 RenderThreadAssociation 补充匹配的半开范围 start_ns/end_ns，不改变公共 ABI。
+完整 postAndWait 使用责任区间替换主线程等待；没有完整交接时保留旧版精确关联的
+渲染回调取证（cumulative_thread_time），不擅自减去主线程时间。未知调度保留未知，
+不能把成功关联当作充分检查。展示保留原主线程调度，按线程展示归属后的调查事实。
+原始第一条根因顺序不变，渲染机制作为追加证据，不能覆盖主结论。
+
+原生有界预览输出 native-frame-preview-facts/1 的纳秒状态/调用、父子 ID 和实际
+sched_wakeup 关系；预览限制与截断标记不改变完整分析事实。事件来源为既有
+scope 查询和 Store，不经 Python 重解析。Python 报告投影负责 schema_version=1.0
+的相对毫秒、tracks/kind/events、标题、显示标签及发布，不承担匹配或根因计算。原因未知
+仍可展示已观测缩略图，不生成根因标记。补充机制决策也必须携带 reason，结果校验
+继续严格拒绝缺字段，不在 Python 猜测补写。
+
 ## 2026-10-16 调查阶段中断事实生命周期
 
 中断事实由既有 EvidencePacket 测量并提供有序统计。调查阶段不得通过临时

@@ -40,7 +40,8 @@ def trace_result(calculation, manifest):
         _object(calculation[field], 'native '+field)
     for row in calculation['decisions']:
         _required(row, ('id','action','outcome','reason'), 'native decision record')
-    result=dict(calculation)
+    from .native_preview_projection import project_previews
+    result=project_previews(calculation)
     for field, expected in (('engine',ENGINE_VERSION),('report_contract',REPORT_VERSION)):
         if field in result and result[field]!=expected:
             raise NativeUnitRejected('native result uses another '+field)
@@ -140,4 +141,5 @@ def mode_result(calculation, manifest, kind):
         result['schema_version']='startup-preview-1'
     else:
         raise ValueError('unsupported native result kind: '+kind)
-    return result
+    from .native_preview_projection import project_previews
+    return project_previews(result)

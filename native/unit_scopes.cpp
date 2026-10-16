@@ -112,7 +112,10 @@ bool get_int_any(const Value& row,std::initializer_list<const char*> keys,I& out
     return false;
 }
 std::string normalize_platform(const Value& descriptor,const Value& row) {
-    auto value=text(row.at("frame_platform"));if(value.empty())value=text(row.at("platform"));
+    const auto& by_side=row.at("frame_platform_by_side");
+    auto value=object(by_side)?text(by_side.at(text(descriptor.at("side")))):std::string();
+    if(value.empty())value=text(row.at("frame_platform"));if(value.empty())value=text(row.at("platform"));
+    if(value.empty())value=text(descriptor.at("frame_platform"));
     if(value.empty())value=text(descriptor.at("platform"));
     if(value.empty())value=text(descriptor.at("analysis_platform"));
     std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return char(std::tolower(c));});
@@ -1301,6 +1304,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             detector_diagnostics.emplace_back(Value(std::move(counters)));continue;
         }
         counters["status"]="observed";
+        const auto selected_platform=normalize_platform(sources.entries[source].descriptor,Value::object());
         std::set<std::string> seen_jank,seen_markers;
         for(const auto& thread:store->function_threads()) {
             check_cancelled(control);if(excluded_jank_thread(*store,thread.first))continue;
@@ -1355,6 +1359,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     (!is_harmony_radar&&(function.asynchronous||
                      perfsage::non_stack_marker(function.name,function.asynchronous))))continue;
                 if(std::regex_match(function.name,jank_event)) {
+                    if(!aosp_platform(selected_platform))continue;
                     ++std::get<I>(counters["matched_markers"].data);
                     const auto raw_count=field_value(function.name,"jank_frames");I count=0;
                     if(!raw_count||!parse_decimal(*raw_count,count)) {
@@ -1405,6 +1410,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     continue;
                 }
                 if(!std::regex_match(function.name,radar_event))continue;
+                if(!harmony_platform(selected_platform))continue;
                 ++std::get<I>(counters["harmony_matched_markers"].data);
                 const auto filter=harmony_field_value(function.name,"filterType");
                 const auto page=harmony_field_value(function.name,"pageName");
@@ -2775,7 +2781,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             plan.fragment_inventory["sources"].push(Value(std::move(metadata)));continue;
         }
         for(const auto& thread:entry.store->function_threads())function_counts[source]+=thread.second.size();
-        const auto platform=normalize_platform(entry.descriptor,Value::object());
+        const auto platform=normalize_platform(entry.descriptor,range_policy);
         frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows);
         frame_counts[source]=frame_refs[source].size();
         metadata["event_count"]=static_cast<I>(std::min<std::uint64_t>(entry.store->event_count,

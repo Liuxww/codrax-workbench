@@ -1,5 +1,27 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-16 本机任务 919ac9b4 与普通帧报告回归
+
+另修版本对比的 `dependency query identity is missing source_sha256`：冻结计划允许摘要
+为空，而下载后的 input asset 已有摘要；原生依赖调查误读了下载前计划。load_sources
+装配独立 dependency_source_snapshot，在原生调查与恢复中使用；原 source.sha256 和
+计划身份不变，未新增全量读文件。补充计划无摘要、实际下载摘要及恢复复用行为测试。
+
+任务为 harmony/frame_duration；解析和单元计算完成，汇总被严格接口拒绝：
+`native decision record omitted calculation fields: reason`。布局等补充机制与 GC
+决策遗漏 reason，在 C++ 生产端补齐；不在 Python 默认填充或放宽校验。
+
+同时排查旧版已有能力的迁移缺口：平台选择未传到原生雷达准入；RenderThread
+联合分析只保留完整 postAndWait 分支；调度事实未装配旧报告的 android_frame_scope；
+frame_trace_window 只有原生 states/functions 而缺少前端 tracks/events。按职责分别
+补回 C++ 选择、取证和有界事实预览，Python 负责相对时间、轨道格式、显示标签及
+发布投影，不把非计算密集的展示职责迁入内核。首结论不重排、未知不
+变为已排除，完整 handoff 不叠加线程时长；无完整 handoff 保留旧版累计口径。
+
+新增真实 ABI/HTML 行为测试覆盖混合平台雷达、双侧平台选择、精确同帧渲染关联、
+postAndWait 与无交接、错误进程/帧 ID、不依赖线程全名、逐线程调度和实际缩略图事件。
+集中构建及测试产物位于 outputs/e2e-effects-20261016，最终结果另记，不更新冻结输出。
+
 ## 2026-10-16 雷达/卓易通应用身份与报告漏帧
 
 合成复现真实反馈的共同现象：8 个符合雷达阈值的 doFrame，C++ 返回 8 个指标、8 条
