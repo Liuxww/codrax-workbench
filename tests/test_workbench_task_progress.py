@@ -20,7 +20,9 @@ def test_public_job_projects_progress_without_private_paths(store):
 def test_analysis_does_not_block_same_account_project_ingestion(store):
     job(store,'ingest',kind='prepare',dataset_id='fixture-p1')
     scheduler=Scheduler(store)
+    # Ingestion has no per-account ban, but shares the configured worker cap.
+    scheduler.limits['workers']=3
     scheduler.active['analysis']=dict(kind='analysis',project='p1',user='u1',workers=2)
     assert [row['id'] for row in scheduler._queue('prepare')]==['ingest']
-    scheduler.active['prepare']=dict(kind='prepare',project='p1',user='u1',workers=0)
+    scheduler.active['prepare']=dict(kind='prepare',project='p1',user='u1',workers=1)
     assert scheduler._queue('prepare')==[]

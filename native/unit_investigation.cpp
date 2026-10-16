@@ -1472,20 +1472,9 @@ InvestigationResults investigate_scopes(const SourceSet& sources,const ScopePlan
                 }
             }
         }
-        std::map<std::string,I> interrupt_names;
-        for(const auto& event:value_array(store->metadata_family("interrupt_intervals")?*store->metadata_family("interrupt_intervals"):Value::array())) {
-            const I a=event.at("start_ns").integer(),b=event.at("end_ns").integer(),cpu=event.at("cpu").integer(-1);
-            if(a>=scope.end_ns)break;if(b<=scope.start_ns)continue;
-            for(std::size_t k=0;k<running.size()/2;++k)if(running_cpus[k]==cpu) {
-                const I overlap=std::max<I>(0,std::min({b,scope.end_ns,running[k*2+1]})-std::max({a,scope.start_ns,running[k*2]}));
-                if(overlap) {
-                    const auto vector=event.at("vector");const auto family_name=value_text(event.at("family"));
-                    const auto name=family_name+":"+(vector.text().empty()?std::to_string(vector.integer()):vector.text());
-                    interrupt_names.emplace(name,0);
-                }
-            }
-        }
-        // Preserve the exact primary evidence packet's ordered interrupt totals.
+        // EvidencePacket owns the already measured, ordered interrupt totals.
+        // Do not rescan a conditional Value temporary through value_array():
+        // its returned reference outlives the temporary before iteration starts.
         interrupt_values=packet->interrupt_values;
         const auto platform=value_text(source.descriptor.at("platform"));
         std::size_t priority_domain=platform=="aosp"||platform=="android"?1:platform=="harmony"||platform=="ohos"?2:0;

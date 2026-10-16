@@ -962,9 +962,16 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         {"source_index",std::int64_t(*source)},{"thread_count",std::int64_t(frame_tids.size())}});
 }
 
+struct WindowStartupSourceIndex;
+using WindowStartupIndexCache=std::map<std::size_t,std::shared_ptr<const WindowStartupSourceIndex>>;
+void window_startup_candidates(perfsage::unit::ScopePlan&,const SourceSet&,std::size_t,
+    const Value&,const std::vector<FrameRef>&,const Value&,
+    const perfsage::unit::ControlView&,WindowStartupIndexCache&);
+
 void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,const Value& row,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& policy,const std::string& kind,
-    const perfsage::unit::ControlView& control,const perfsage::unit::ScopePlan* discovered_startups=nullptr) {
+    const perfsage::unit::ControlView& control,const perfsage::unit::ScopePlan* discovered_startups=nullptr,
+    WindowStartupIndexCache* window_indices=nullptr) {
     const auto resolutions=plan.external_frame_resolution.items().size(),qualities=plan.fence_quality.items().size(),begin=plan.scopes.size();
     const bool startup_window=kind=="startup"&&object(row)&&integer(row.at("row"))&&!row.at("start_ms").null();
     I window_start=0,window_end=0;
@@ -983,6 +990,11 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             if(activation<window_start||activation>=window_end)continue;
             if(!application.empty()&&lower(text(observation.at("application_name"))).find(application)==std::string::npos)continue;
             candidates.push_back(&candidate);
+        }
+        perfsage::unit::ScopePlan window_candidates;
+        if(candidates.empty()&&source&&sources.entries[*source].store&&window_indices) {
+            window_startup_candidates(window_candidates,sources,*source,row,frame_refs[*source],policy,control,*window_indices);
+            for(const auto& candidate:window_candidates.scopes)candidates.push_back(&candidate);
         }
         Value resolution=Object{{"status",candidates.size()==1?"matched":"application_unresolved"},
             {"candidate_count",static_cast<I>(candidates.size())},{"reason",candidates.empty()?
@@ -2134,6 +2146,126 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
             {"reason","no_qualifying_aosp_lifecycle_or_focus_and_owned_submission_evidence"}});
 }
 
+
+// The automatic launch detector and a user-supplied startup window have
+// different evidence contracts. This compact index borrows immutable facts;
+// multiple windows reuse it instead of rescanning/recreating the Trace.
+struct WindowStartupSourceIndex {
+    struct Work {const Function* call;unsigned flags;};
+    struct Submission {I end,tid,line;const std::string* name;};
+    const Store* store;
+    std::map<I,std::vector<Work>> work;
+    std::map<I,std::vector<Submission>> submissions;
+    explicit WindowStartupSourceIndex(const Store& input,const perfsage::unit::ControlView& control):store(&input) {
+        static const std::regex life(R"(bindApplication|activityStart|activityResume|HandleLaunchApplication|JsAbilityStage::(?:LoadModule|OnCreate)|JsUIAbility::(?:Init|OnStart|OnSceneCreated|OnForeground))",std::regex::icase);
+        static const std::regex frame(R"(Choreographer[#.]doFrame|OnVsyncEvent)",std::regex::icase);
+        static const std::regex submit(R"((?:egl)?swapBuffers|QueuedBuffer|MarshRSTransactionData)",std::regex::icase);
+        static const std::regex android(R"(bindApplication|activityStart|activityResume|Choreographer[#.]doFrame)",std::regex::icase);
+        static const std::regex no_focus(R"((?:hasFocus|focused|focus)\s*[=:]\s*(?:false|0)\b)",std::regex::icase);
+        std::size_t visited=0;
+        for(const auto& thread:input.function_threads()) {
+            const auto* pid=input.process_id(thread.first);if(!pid)continue;
+            for(const auto& call:thread.second) {
+                if((visited++&4095u)==0)check_cancelled(control);
+                if(!call.closed||call.end<call.start||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
+                unsigned flags=0;
+                if(std::regex_search(call.name,life))flags|=1;
+                if(std::regex_search(call.name,frame))flags|=2;
+                if(call.name.find("MSG_WINDOW_FOCUS_CHANGED")!=std::string::npos&&!std::regex_search(call.name,no_focus))flags|=4;
+                if((flags&4)||std::regex_search(call.name,android))flags|=8;
+                if(flags&7)work[thread.first].push_back({&call,flags});
+                if(std::regex_search(call.name,submit))submissions[*pid].push_back({call.end,thread.first,call.end_line,&call.name});
+            }
+        }
+        if(const auto* markers=array(input.metadata.at("instant_markers")))for(const auto& marker:*markers) {
+            if((visited++&4095u)==0)check_cancelled(control);
+            const auto* name=string(marker.at("name"));const auto* stamp=integer(marker.at("timestamp_ns"));
+            const auto* pid=integer(marker.at("process_id"));const auto* tid=integer(marker.at("thread_id"));
+            if(!name||!stamp||!pid||!tid||!std::regex_search(*name,submit))continue;
+            const auto* owner=input.process_id(*tid);if(owner&&*owner!=*pid)continue;
+            submissions[*pid].push_back({*stamp,*tid,marker.at("source_line").integer(-1),name});
+        }
+        for(auto& item:work)std::stable_sort(item.second.begin(),item.second.end(),[](const auto& a,const auto& b){
+            return std::tie(a.call->start,a.call->line)<std::tie(b.call->start,b.call->line);});
+        for(auto& item:submissions)std::stable_sort(item.second.begin(),item.second.end(),[](const auto& a,const auto& b){
+            return std::tie(a.end,a.tid,a.line)<std::tie(b.end,b.tid,b.line);});
+    }
+};
+
+void window_startup_candidates(perfsage::unit::ScopePlan& output,const SourceSet& sources,
+    std::size_t source,const Value& row,const std::vector<FrameRef>& frames,const Value& policy,
+    const perfsage::unit::ControlView& control,WindowStartupIndexCache& cache) {
+    const auto& store=*sources.entries[source].store;I begin=0,end=0;
+    if(!get_time(row,"start_ns","start_us","start_ms",begin)||!get_time(row,"end_ns","end_us","end_ms",end)||end<=begin)return;
+    auto& owned=cache[source];if(!owned)owned=std::make_shared<WindowStartupSourceIndex>(store,control);
+    const auto platform=normalize_platform(sources.entries[source].descriptor,policy);
+    static const std::regex system(R"(^(?:system_server|surfaceflinger|launcher|render_service|rsmain|(?:hw)?binder[:_]))",std::regex::icase);
+    struct Candidate {I tid,pid,start;bool android;std::array<I,5> score;std::vector<WindowStartupSourceIndex::Work> work;
+        std::vector<WindowStartupSourceIndex::Submission> submissions;};
+    std::vector<Candidate> candidates;
+    for(const auto& thread:owned->work) {
+        check_cancelled(control);const auto* pid=store.process_id(thread.first);if(!pid)continue;
+        const auto* name=store.thread_name(thread.first);const auto comm=name?*name:std::string();
+        if(std::regex_search(comm,system)||startup_shell_assistant(comm)||startup_desktop_name(comm,{}))continue;
+        Candidate candidate{thread.first,*pid,0,false,{}, {},{}};I lifecycle=0,frame_count=0,focus=0,first=(std::numeric_limits<I>::max)(),first_lifecycle=first;
+        const auto first_work=std::lower_bound(thread.second.begin(),thread.second.end(),begin,
+            [](const auto& item,I stamp){return item.call->start<stamp;});
+        for(auto position=first_work;position!=thread.second.end()&&position->call->start<end;++position) {
+            const auto& item=*position;candidate.work.push_back(item);first=std::min(first,item.call->start);
+            if(item.flags&1){++lifecycle;first_lifecycle=std::min(first_lifecycle,item.call->start);}
+            frame_count+=(item.flags&2)!=0;focus+=(item.flags&4)!=0;candidate.android|=(item.flags&8)!=0;
+        }
+        if(candidate.work.empty()||((platform=="harmony"||platform=="openharmony")&&candidate.android)||
+            ((platform=="aosp"||platform=="guest")&&!candidate.android))continue;
+        candidate.start=lifecycle?first_lifecycle:first;
+        const auto submits=owned->submissions.find(*pid);
+        if(submits!=owned->submissions.end()) {
+            const auto first_submit=std::lower_bound(submits->second.begin(),submits->second.end(),candidate.start,
+                [](const auto& item,I stamp){return item.end<stamp;});
+            for(auto position=first_submit;position!=submits->second.end()&&position->end<=end;++position)
+                candidate.submissions.push_back(*position);
+        }
+        candidate.score={focus>0,lifecycle>0,lifecycle,frame_count>0&&!candidate.submissions.empty(),frame_count};
+        candidates.push_back(std::move(candidate));
+    }
+    if(candidates.empty())return;
+    std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){
+        if(a.score!=b.score)return a.score>b.score;return std::tie(a.start,a.tid)<std::tie(b.start,b.tid);});
+    const auto top=candidates.front().score;
+    for(const auto& candidate:candidates) {
+        if(candidate.score!=top)break;
+        Array milestones,render_threads;std::set<I> render_ids;
+        for(const auto& item:candidate.work)if(item.call->start>=candidate.start)
+            milestones.emplace_back(Object{{"name",item.call->name},{"timestamp_ns",item.call->start},
+                {"source_thread_id",candidate.tid},{"source_line",item.call->line},{"evidence_kind","window_application_work"}});
+        Value endpoint=Object{{"status","not_observed"},{"reason","application_submission_not_observed_in_window"},{"presentation_claim",false}};
+        for(const auto& submit:candidate.submissions)if(submit.tid!=candidate.tid)render_ids.insert(submit.tid);
+        for(const auto tid:render_ids)render_threads.emplace_back(tid);
+        if(!candidate.submissions.empty()) {
+            const auto& submission=candidate.submissions.front();
+            endpoint=Object{{"status","observed"},{"kind",candidate.android?"application_buffer_submission_not_present_fence":"application_RS_transaction_not_present_fence"},
+                {"timestamp_ns",submission.end},{"thread_id",submission.tid},{"source_line",submission.line},
+                {"name",*submission.name},{"presentation_claim",false}};
+            milestones.emplace_back(Object{{"name",*submission.name},{"timestamp_ns",submission.end},
+                {"source_thread_id",submission.tid},{"source_line",submission.line},{"evidence_kind","application_submission_not_presentation"}});
+        }
+        milestones.emplace_back(Object{{"name","window_end"},{"timestamp_ns",end},{"presentation_claim",false}});
+        Value observation=row;
+        observation["source_index"]=I(source);observation["startup_platform"]=candidate.android?"aosp":"harmony";
+        observation["main_thread_id"]=candidate.tid;observation["process_id"]=candidate.pid;
+        observation["application_start_ns"]=candidate.start;observation["activation_ns"]=candidate.start;
+        observation["start_ns"]=candidate.start;observation["end_ns"]=end;
+        observation["start_evidence"]="window_application_work";observation["startup_discovery_basis"]="window_owned_work";
+        observation["observed_application_name"]=store.thread_name(candidate.tid)?Value(*store.thread_name(candidate.tid)):Value();
+        observation["owned_render_thread_ids"]=std::move(render_threads);observation["startup_milestones"]=milestones;
+        observation["first_frame_endpoint"]=endpoint;observation["first_frame_ns"]=endpoint.at("timestamp_ns");
+        observation["response_evidence"]="not_observed";observation["completion_evidence"]="external_Excel_interval_end";
+        observation["observation_end_evidence"]="user_window_end";
+        observation["startup_flow"]=startup_flow_from_milestones(milestones,candidate.start,end,"window_application_work");
+        add_scope(output,source,candidate.tid,candidate.start,end,std::move(observation),"startup",frames);
+    }
+}
+
 void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& sources,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& range_policy,
     const perfsage::unit::ControlView& control) {
@@ -2388,7 +2520,8 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                     {"candidate_times_ns",Value(std::move(candidate_times))}};
                 I scope_start=launch.start;
                 if(matched) {
-                    const auto& click=clicks[choices[0]];scope_start=click.time;
+                    const auto& click=clicks[choices[0]];
+                    scope_start=click.time;
                     association["evidence_ref"]=Object{{"thread_id",click.tid},{"process_id",click.pid},
                         {"source_line",click.line},{"function_index",click.function_index},
                         {"source",click.harmony?"harmony_desktop_UP":"launcher_publishMotionEvent_ACTION_UP"}};
@@ -2697,8 +2830,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         discovery_policy["_native_startup_execution"]["application"]=Value();
         auto_startup_scopes(discovered_startups,sources,frame_refs,discovery_policy,control);
     }
+    WindowStartupIndexCache window_indices;
     if(rows)for(const auto& row:*rows)add_explicit_row(plan,sources,row,frame_refs,range_policy,kind,control,
-        startup_windows?&discovered_startups:nullptr);
+        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr);
     if(local_scopes)for(const auto& row:*local_scopes)add_explicit_row(plan,sources,row,frame_refs,range_policy,"trace",control);
 
     // Preserve observed milestone boundaries on all startup platforms.

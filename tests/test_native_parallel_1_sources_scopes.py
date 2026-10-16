@@ -445,3 +445,52 @@ def test_partial_scheduler_keeps_positive_root_and_separates_normal_controls(tmp
     assert result['validation_findings']
     assert all(row['observation_id'] != finding['observation_id'] for row in result['validation_findings'])
     assert all('action' in row and 'outcome' in row for row in result['decisions'])
+
+
+
+def _window_startup_trace(path, *, second_application=False, submission=True):
+    events=[]
+    def marker(tid,pid,comm,stamp,payload):
+        events.append((stamp,f"{comm}-{tid} ( {pid}) [000] .... {stamp:.6f}: print: {payload}\n"))
+    for tid in ([100,200] if second_application else [100]):
+        marker(tid,tid,'com.example.app',1.1,f'B|{tid}|bindApplication')
+        marker(tid,tid,'com.example.app',1.2,'E')
+        marker(tid,tid,'com.example.app',1.3,f'B|{tid}|activityResume')
+        marker(tid,tid,'com.example.app',1.31,'E')
+        if submission:
+            marker(tid+1,tid,'RenderThread',1.38,f'B|{tid}|eglSwapBuffers')
+            marker(tid+1,tid,'RenderThread',1.4,'E')
+    path.write_text(''.join(line for _,line in sorted(events)),encoding='utf8')
+    return path
+
+
+def test_window_startup_accepts_owned_work_with_display_label_without_relaxing_auto(tmp_path):
+    path=_window_startup_trace(tmp_path/'window.ftrace')
+    source=_source('window',path)
+    row=dict(source_id='window',row=2,kind='startup',application_name='用户可读应用名',start_ms=1000,end_ms=1500)
+    result=_execute(tmp_path,[source],kind='startup',rows=[row])['analysis']['startup_calculations']
+    assert result['windows'][0]['status']=='matched'
+    assert len(result['startups'])==1
+    startup=result['startups'][0]
+    assert startup['application_name']==row['application_name']
+    assert startup['start_us']==1100000 and startup['complete_us']==1500000
+    assert startup['durations_ms']['complete']==400
+    assert startup['observation']['startup_discovery_basis']=='window_owned_work'
+    assert startup['first_frame_endpoint']['status']=='observed'
+    assert startup['first_frame_endpoint']['presentation_claim'] is False
+    assert _execute(tmp_path,[source],kind='startup')['analysis']['startup_calculations']['startups']==[]
+
+
+def test_window_startup_preserves_ambiguity_and_missing_submission(tmp_path):
+    path=_window_startup_trace(tmp_path/'ambiguous.ftrace',second_application=True)
+    row=dict(source_id='ambiguous',row=2,kind='startup',application_name='显示名称',start_ms=1000,end_ms=1500)
+    result=_execute(tmp_path,[_source('ambiguous',path)],kind='startup',rows=[row])['analysis']
+    assert result['startup_calculations']['startups']==[]
+    resolution=result['external_frame_resolution'][0]
+    assert resolution['candidate_count']==2 and resolution['reason']=='ambiguous_startups_in_window'
+    path=_window_startup_trace(tmp_path/'missing.ftrace',submission=False)
+    row['source_id']='missing'
+    result=_execute(tmp_path,[_source('missing',path)],kind='startup',rows=[row])['analysis']['startup_calculations']
+    assert result['status']=='PARTIAL' and len(result['startups'])==1
+    endpoint=result['startups'][0]['first_frame_endpoint']
+    assert endpoint['status']=='not_observed' and endpoint['presentation_claim'] is False

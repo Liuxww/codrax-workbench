@@ -1719,6 +1719,9 @@ V build_startup_calculations(const ScopePlan& scopes,const ComparisonPlan& compa
         const auto* stages=array(get(scope.observation,"startup_flow"));
         if(!stages)stages=array(get(payload,"startup_flow"));
         if(!stages||stages->empty())missing_stage_data=true;
+        if(first_string(scope.observation,{"startup_discovery_basis"})=="window_owned_work"&&
+            first_string(scope.observation.at("first_frame_endpoint"),{"status"})!="observed")
+            missing_stage_data=true;
         A stage_rows;if(stages)stage_rows=*stages;
         auto business=startup_business_identity(scope.observation);
         if(const auto* identity=object(&business);identity&&identity->empty())
@@ -1749,6 +1752,13 @@ V build_startup_calculations(const ScopePlan& scopes,const ComparisonPlan& compa
             {"milestones",get(scope.observation,"startup_milestones")?
                 copy(get(scope.observation,"startup_milestones")):copy(get(payload,"startup_milestones"))},
             {"stages",V(std::move(stage_rows))},{"observation",scope.observation}};
+        // Legacy window fields describe the supplied analysis endpoint, not
+        // physical presentation. Compute them here, never in Python/reporting.
+        if(const auto* window=get(scope.observation,"window");window&&object(window)) {
+            row["start_us"]=double(start)/1000.;row["complete_us"]=double(end)/1000.;
+            row["complete_basis"]="external_Excel_interval_end";
+            row["durations_ms"]=O{{"complete",double(end-start)/1000000.}};
+        }
         for(const auto* field:{"desktop_association","presentation_links","first_frame_evidence",
                 "response_evidence","completion_evidence","first_draw_evidence",
                 "stop_at_first_frame_requested","presentation_endpoint_status"}) {

@@ -29,6 +29,7 @@ class LocalKernelClient <<adapter>> {
 class KernelSession <<C++>> {
   +query(request): FactView
   +resolve_fence_chains(markers, window, platform): DisjointStageScopes
+  +resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved
   +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals
   +analyze_batch(batch, cancel): ResultBatch
   +close(): void

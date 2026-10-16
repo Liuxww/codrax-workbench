@@ -39,6 +39,9 @@ def test_platform_selection_reaches_task_facade(service,monkeypatch,kind,platfor
 def synthetic_trace(kind='trace'):
     events=[]
     def marker(tid,pid,name,stamp,tag,payload):
+        # Ordinary AOSP frame roots require an application comm; retain the
+        # existing worker/system exclusion instead of bypassing it in a test.
+        if tid==42:name='com.example.app'
         events.append((stamp,'%s-%d ( %d) [000] .... %.6f: print: %s|%d|%s\n' %
                        (name,tid,pid,stamp,tag,pid,payload)))
     if kind=='startup':
@@ -68,7 +71,7 @@ def synthetic_trace(kind='trace'):
             marker(555,555,'surfaceflinger',1.18,'E','')
         begin,end=.99,1.20
     events.extend([(begin,'other-20 ( 20) [000] .... %.6f: sched_switch: prev_pid=20 prev_state=R ==> next_pid=42\n'%begin),
-                   (end,'app-42 ( 42) [000] .... %.6f: sched_switch: prev_pid=42 prev_state=S ==> next_pid=20\n'%end)])
+                   (end,'com.example.app-42 ( 42) [000] .... %.6f: sched_switch: prev_pid=42 prev_state=S ==> next_pid=20\n'%end)])
     return ''.join(line for _,line in sorted(events)).encode('utf-8')
 
 
@@ -109,7 +112,7 @@ def prepared_request(store,kind):
     assert dataset['status']=='ready' and manifest['complete'] and len(manifest['entries'])==1
     request=dict(dataset_ids=[accepted['id']],configuration=explicit_configuration(),kind=kind)
     if kind!='trace':
-        request['windows']=[dict(asset_id=accepted['asset_id'],application_name='app',start_ms=1000,
+        request['windows']=[dict(asset_id=accepted['asset_id'],application_name='com.example.app',start_ms=1000,
                                 end_ms=1500 if kind=='startup' else 1185)]
     return request,manifest['entries'][0]
 
@@ -156,17 +159,19 @@ def semantic_projection(value,identities=None):
     if identities is None:identities={}
     excluded={'run_id','run_dir','output_dir','workspace','created','updated','created_at','updated_at',
               'generated_at','generation_time','elapsed_seconds','elapsed_ms','duration_seconds',
-              'trace_url','report_path','analysis_path','output_path','artifact_base_url','artifact','trace_cache'}
+              '_workspace','trace_url','report_path','analysis_path','output_path','artifact_base_url','artifact','trace_cache'}
     if isinstance(value,list):return [semantic_projection(item,identities) for item in value]
     if isinstance(value,dict):
         result={}
         for key,item in value.items():
             if key in excluded:continue
-            if key in ('problem_id','problem_revision_id') and item:
+            if key in ('problem_id','problem_revision_id','analysis_fingerprint','unit_identity',
+                       'analysis_unit_identity','history_dataset_id','history_evidence_snapshot') and isinstance(item,str) and item:
                 # Independent catalogs allocate persistent identities separately;
                 # preserve identity relationships through deterministic renaming.
-                mapping=identities.setdefault(key,{})
-                result[key]=mapping.setdefault(item,key+'-'+str(len(mapping)))
+                family={'analysis_unit_identity':'unit_identity','history_evidence_snapshot':'analysis_fingerprint'}.get(key,key)
+                mapping=identities.setdefault(family,{})
+                result[key]=mapping.setdefault(item,family+'-'+str(len(mapping)))
             else:result[key]=semantic_projection(item,identities)
         return result
     return value
@@ -194,12 +199,15 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
     assert response.headers['cache-control']=='private, no-store'
     assert b'file://' not in response.body
     direct_workspace=service.root.parent/('d'+service.root.name)
+    from perfsage.analysis_execution_policy import deterministic_configuration
+    from perfsage.analysis_intensity import apply_intensity
+    direct_config=apply_intensity(deterministic_configuration(request['configuration']),'medium')
     if kind=='trace':
-        direct=tasks.submit_trace_task(direct_workspace,'direct',[entry['path']],configuration=request['configuration'])
+        direct=tasks.submit_trace_task(direct_workspace,'direct',[entry['path']],configuration=direct_config)
     else:
-        rows=[dict(row,trace=entry['path']) for row in request['windows']]
+        rows=[dict(row,trace=entry['path'],side='target') for row in request['windows']]
         for row in rows:row.pop('asset_id')
-        direct=tasks.submit_window_task(direct_workspace,'direct',rows,kind=kind,configuration=request['configuration'])
+        direct=tasks.submit_window_task(direct_workspace,'direct',rows,kind=kind,configuration=direct_config)
     direct=tasks.execute_task(direct_workspace,direct['run_id'])
     assert direct['status']=='completed'
     actual=result_payload(completed,kind);expected=result_payload(direct,kind)

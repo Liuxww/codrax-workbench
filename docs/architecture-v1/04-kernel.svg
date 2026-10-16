@@ -12,18 +12,18 @@
 <!-- KernelClientPort -->
 <g id="node1" class="node">
 <title>KernelClientPort</title>
-<polygon fill="#f3f4f6" stroke="none" points="1147.47,-2053.8 1147.47,-2094.8 2080.54,-2094.8 2080.54,-2053.8 1147.47,-2053.8"/>
-<text xml:space="preserve" text-anchor="start" x="1582.37" y="-2077.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1561.91" y="-2064.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelClientPort</text>
-<text xml:space="preserve" text-anchor="start" x="1155.47" y="-2033.8" font-family="Consolas" font-size="12.00">+open(facts, context): SessionHandle</text>
-<text xml:space="preserve" text-anchor="start" x="1155.47" y="-2003.4" font-family="Consolas" font-size="12.00">+analyze_batch(session, batch, cancel): ResultBatchRef</text>
-<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1973" font-family="Consolas" font-size="12.00">+close(session): void</text>
-<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1942.6" font-family="Consolas" font-size="12.00">+execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]</text>
-<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1912.2" font-family="Consolas" font-size="12.00">+execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1881.8" font-family="Consolas" font-size="12.00">+reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1851.4" font-family="Consolas" font-size="12.00">+tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1146.47,-2053.8 1146.47,-2053.8 2081.54,-2053.8 2081.54,-2053.8 1146.47,-2053.8"/>
-<polygon fill="none" stroke="#9ca3af" points="1146.47,-1840 1146.47,-2095.8 2081.54,-2095.8 2081.54,-1840 1146.47,-1840"/>
+<polygon fill="#f3f4f6" stroke="none" points="1147.47,-2069.8 1147.47,-2110.8 2080.54,-2110.8 2080.54,-2069.8 1147.47,-2069.8"/>
+<text xml:space="preserve" text-anchor="start" x="1582.37" y="-2093.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1561.91" y="-2080.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelClientPort</text>
+<text xml:space="preserve" text-anchor="start" x="1155.47" y="-2049.8" font-family="Consolas" font-size="12.00">+open(facts, context): SessionHandle</text>
+<text xml:space="preserve" text-anchor="start" x="1155.47" y="-2019.4" font-family="Consolas" font-size="12.00">+analyze_batch(session, batch, cancel): ResultBatchRef</text>
+<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1989" font-family="Consolas" font-size="12.00">+close(session): void</text>
+<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1958.6" font-family="Consolas" font-size="12.00">+execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]</text>
+<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1928.2" font-family="Consolas" font-size="12.00">+execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1897.8" font-family="Consolas" font-size="12.00">+reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="1155.47" y="-1867.4" font-family="Consolas" font-size="12.00">+tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1146.47,-2069.8 1146.47,-2069.8 2081.54,-2069.8 2081.54,-2069.8 1146.47,-2069.8"/>
+<polygon fill="none" stroke="#9ca3af" points="1146.47,-1856 1146.47,-2111.8 2081.54,-2111.8 2081.54,-1856 1146.47,-1856"/>
 </g>
 <!-- LocalKernelClient -->
 <g id="node2" class="node">
@@ -47,34 +47,35 @@
 <!-- LocalKernelClient&#45;&gt;KernelClientPort -->
 <g id="edge1" class="edge">
 <title>LocalKernelClient&#45;&gt;KernelClientPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M626.63,-1255.16C826.95,-1474.71 1146.47,-1824.9 1146.47,-1824.9 1146.47,-1824.9 1161.86,-1829.62 1187.05,-1837.34"/>
-<polygon fill="none" stroke="#6b7280" points="1186.04,-1839.96 1194.51,-1839.62 1187.68,-1834.6 1186.04,-1839.96"/>
-<text xml:space="preserve" text-anchor="middle" x="1040.77" y="-1788.59" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M623.64,-1255.33C823.76,-1479.08 1146.47,-1839.9 1146.47,-1839.9 1146.47,-1839.9 1163.2,-1845.07 1190.33,-1853.44"/>
+<polygon fill="none" stroke="#6b7280" points="1189.16,-1856.01 1197.63,-1855.69 1190.82,-1850.66 1189.16,-1856.01"/>
+<text xml:space="preserve" text-anchor="middle" x="1040.77" y="-1802.79" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
 </g>
 <!-- KernelSession -->
 <g id="node3" class="node">
 <title>KernelSession</title>
-<polygon fill="#f3f4f6" stroke="none" points="1167.26,-1766.4 1167.26,-1807.4 2060.75,-1807.4 2060.75,-1766.4 1167.26,-1766.4"/>
-<text xml:space="preserve" text-anchor="start" x="1591.73" y="-1790.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1571.62" y="-1776.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelSession</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1746.4" font-family="Consolas" font-size="12.00">+query(request): FactView</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1716" font-family="Consolas" font-size="12.00">+resolve_fence_chains(markers, window, platform): DisjointStageScopes</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1685.6" font-family="Consolas" font-size="12.00">+partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1655.2" font-family="Consolas" font-size="12.00">+analyze_batch(batch, cancel): ResultBatch</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1624.8" font-family="Consolas" font-size="12.00">+close(): void</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1594.4" font-family="Consolas" font-size="12.00">+resident_bytes(): uint64</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1564" font-family="Consolas" font-size="12.00">+execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1533.6" font-family="Consolas" font-size="12.00">+execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1503.2" font-family="Consolas" font-size="12.00">+reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1472.8" font-family="Consolas" font-size="12.00">+plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1166.26,-1766.4 1166.26,-1766.4 2061.75,-1766.4 2061.75,-1766.4 1166.26,-1766.4"/>
-<polygon fill="none" stroke="#9ca3af" points="1166.26,-1461.4 1166.26,-1808.4 2061.75,-1808.4 2061.75,-1461.4 1166.26,-1461.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="1167.26,-1781.6 1167.26,-1822.6 2060.75,-1822.6 2060.75,-1781.6 1167.26,-1781.6"/>
+<text xml:space="preserve" text-anchor="start" x="1591.73" y="-1805.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1571.62" y="-1792" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelSession</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1761.6" font-family="Consolas" font-size="12.00">+query(request): FactView</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1731.2" font-family="Consolas" font-size="12.00">+resolve_fence_chains(markers, window, platform): DisjointStageScopes</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1700.8" font-family="Consolas" font-size="12.00">+resolve_startup_window(source, window): ranked owned&#45;work candidates; ambiguous and missing submission preserved</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1670.4" font-family="Consolas" font-size="12.00">+partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1640" font-family="Consolas" font-size="12.00">+analyze_batch(batch, cancel): ResultBatch</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1609.6" font-family="Consolas" font-size="12.00">+close(): void</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1579.2" font-family="Consolas" font-size="12.00">+resident_bytes(): uint64</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1548.8" font-family="Consolas" font-size="12.00">+execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1518.4" font-family="Consolas" font-size="12.00">+execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1488" font-family="Consolas" font-size="12.00">+reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="1175.26" y="-1457.6" font-family="Consolas" font-size="12.00">+plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1166.26,-1781.6 1166.26,-1781.6 2061.75,-1781.6 2061.75,-1781.6 1166.26,-1781.6"/>
+<polygon fill="none" stroke="#9ca3af" points="1166.26,-1446.2 1166.26,-1823.6 2061.75,-1823.6 2061.75,-1446.2 1166.26,-1446.2"/>
 </g>
 <!-- LocalKernelClient&#45;&gt;KernelSession -->
 <g id="edge2" class="edge">
 <title>LocalKernelClient&#45;&gt;KernelSession</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M827.51,-1255.36C960.75,-1319.73 1111.98,-1392.81 1245.93,-1457.53"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1244.54,-1459.97 1252.96,-1460.93 1246.97,-1454.93 1244.54,-1459.97"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M827.51,-1255.36C950.35,-1314.71 1088.49,-1381.46 1214.28,-1442.24"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1212.76,-1444.61 1221.18,-1445.57 1215.2,-1439.57 1212.76,-1444.61"/>
 <text xml:space="preserve" text-anchor="middle" x="1040.77" y="-1394.81" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">C ABI / borrowed buffers</text>
 </g>
 <!-- SupplementaryDecision -->
@@ -155,8 +156,8 @@
 <!-- KernelSession&#45;&gt;FactIndex -->
 <g id="edge3" class="edge">
 <title>KernelSession&#45;&gt;FactIndex</title>
-<path fill="none" stroke="#6b7280" d="M2052.52,-1812.14C2070.78,-1819.54 2081.54,-1823.9 2081.54,-1823.9 2081.54,-1823.9 2114.54,-2599.9 2114.54,-2599.9 2114.54,-2599.9 2375.44,-2828.9 2375.44,-2828.9 2375.44,-2828.9 3262.4,-2830.4 3783.83,-2831.27"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2052.7,-1812.22 2047.05,-1813.38 2043.8,-1808.61 2049.45,-1807.45 2052.7,-1812.22"/>
+<path fill="none" stroke="#6b7280" d="M2053.9,-1827.75C2071.32,-1835.41 2081.54,-1839.9 2081.54,-1839.9 2081.54,-1839.9 2114.54,-2599.9 2114.54,-2599.9 2114.54,-2599.9 2375.44,-2828.9 2375.44,-2828.9 2375.44,-2828.9 3262.4,-2830.4 3783.83,-2831.27"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2053.77,-1827.7 2048.09,-1828.69 2044.98,-1823.83 2050.66,-1822.83 2053.77,-1827.7"/>
 <text xml:space="preserve" text-anchor="middle" x="2747.31" y="-2833.45" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 index</text>
 </g>
 <!-- ScopePlanner -->
@@ -184,8 +185,8 @@
 <!-- KernelSession&#45;&gt;ScopePlanner -->
 <g id="edge4" class="edge">
 <title>KernelSession&#45;&gt;ScopePlanner</title>
-<path fill="none" stroke="#6b7280" d="M2052.52,-1812.14C2070.78,-1819.54 2081.54,-1823.9 2081.54,-1823.9 2081.54,-1823.9 2114.54,-2154.9 2114.54,-2154.9 2114.54,-2154.9 2277.77,-2217.68 2438.29,-2279.43"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2052.7,-1812.22 2047.05,-1813.38 2043.8,-1808.61 2049.45,-1807.45 2052.7,-1812.22"/>
+<path fill="none" stroke="#6b7280" d="M2053.9,-1827.75C2071.32,-1835.41 2081.54,-1839.9 2081.54,-1839.9 2081.54,-1839.9 2114.54,-2154.9 2114.54,-2154.9 2114.54,-2154.9 2277.77,-2217.68 2438.29,-2279.43"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2053.77,-1827.7 2048.09,-1828.69 2044.98,-1823.83 2050.66,-1822.83 2053.77,-1827.7"/>
 <text xml:space="preserve" text-anchor="middle" x="2228.49" y="-2243.74" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 planner</text>
 </g>
 <!-- MatchingEngine -->
@@ -204,8 +205,8 @@
 <!-- KernelSession&#45;&gt;MatchingEngine -->
 <g id="edge5" class="edge">
 <title>KernelSession&#45;&gt;MatchingEngine</title>
-<path fill="none" stroke="#6b7280" d="M2052.52,-1812.14C2070.78,-1819.54 2081.54,-1823.9 2081.54,-1823.9 2081.54,-1823.9 2114.54,-2261.9 2114.54,-2261.9 2114.54,-2261.9 2375.44,-2632.9 2375.44,-2632.9 2375.44,-2632.9 2399.35,-2639.22 2435.03,-2648.65"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2052.7,-1812.22 2047.05,-1813.38 2043.8,-1808.61 2049.45,-1807.45 2052.7,-1812.22"/>
+<path fill="none" stroke="#6b7280" d="M2053.9,-1827.75C2071.32,-1835.41 2081.54,-1839.9 2081.54,-1839.9 2081.54,-1839.9 2114.54,-2261.9 2114.54,-2261.9 2114.54,-2261.9 2375.44,-2632.9 2375.44,-2632.9 2375.44,-2632.9 2399.35,-2639.22 2435.03,-2648.65"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2053.77,-1827.7 2048.09,-1828.69 2044.98,-1823.83 2050.66,-1822.83 2053.77,-1827.7"/>
 <text xml:space="preserve" text-anchor="middle" x="2228.49" y="-2582.35" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 matcher</text>
 </g>
 <!-- RuleEngine -->
@@ -254,8 +255,8 @@
 <!-- KernelSession&#45;&gt;DependencyInvestigator -->
 <g id="edge7" class="edge">
 <title>KernelSession&#45;&gt;DependencyInvestigator</title>
-<path fill="none" stroke="#6b7280" d="M2052.52,-1812.14C2070.78,-1819.54 2081.54,-1823.9 2081.54,-1823.9 2081.54,-1823.9 2114.54,-1871.9 2114.54,-1871.9 2114.54,-1871.9 2746.31,-2129.9 2746.31,-2129.9 2746.31,-2129.9 2746.31,-2129.9 5106.13,-2129.9 5106.13,-2129.9 5437.42,-2096.9 5437.42,-2096.9 5437.42,-2096.9 5506.02,-2085.23 5590.5,-2070.87"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2052.7,-1812.22 2047.05,-1813.38 2043.8,-1808.61 2049.45,-1807.45 2052.7,-1812.22"/>
+<path fill="none" stroke="#6b7280" d="M2053.9,-1827.75C2071.32,-1835.41 2081.54,-1839.9 2081.54,-1839.9 2081.54,-1839.9 2114.54,-1871.9 2114.54,-1871.9 2114.54,-1871.9 2746.31,-2129.9 2746.31,-2129.9 2746.31,-2129.9 2746.31,-2129.9 5106.13,-2129.9 5106.13,-2129.9 5437.42,-2096.9 5437.42,-2096.9 5437.42,-2096.9 5506.02,-2085.23 5590.5,-2070.87"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2053.77,-1827.7 2048.09,-1828.69 2044.98,-1823.83 2050.66,-1822.83 2053.77,-1827.7"/>
 <text xml:space="preserve" text-anchor="middle" x="4155.65" y="-2133.2" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 investigator</text>
 </g>
 <!-- DifferenceInvestigator -->
@@ -332,7 +333,7 @@
 <!-- KernelSession&#45;&gt;AnalysisBatch -->
 <g id="edge10" class="edge">
 <title>KernelSession&#45;&gt;AnalysisBatch</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1800.54,-1461.42C2025.65,-1250.95 2375.44,-923.9 2375.44,-923.9 2375.44,-923.9 2512.93,-882.01 2620.48,-849.24"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1816.79,-1446.23C2042.07,-1235.59 2375.44,-923.9 2375.44,-923.9 2375.44,-923.9 2512.93,-882.01 2620.48,-849.24"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="2621.19,-851.95 2628.03,-846.94 2619.56,-846.59 2621.19,-851.95"/>
 <text xml:space="preserve" text-anchor="middle" x="2228.49" y="-1157.18" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">input</text>
 </g>
@@ -353,7 +354,7 @@
 <!-- KernelSession&#45;&gt;ResultBatch -->
 <g id="edge11" class="edge">
 <title>KernelSession&#45;&gt;ResultBatch</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1742.03,-1461.73C1890.03,-1259.98 2114.54,-953.9 2114.54,-953.9 2114.54,-953.9 2375.44,-684.7 2375.44,-684.7 2375.44,-684.7 3636.84,-660.74 4035.44,-653.16"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1753.16,-1446.56C1901.01,-1245 2114.54,-953.9 2114.54,-953.9 2114.54,-953.9 2375.44,-684.7 2375.44,-684.7 2375.44,-684.7 3636.84,-660.74 4035.44,-653.16"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4035.23,-655.97 4043.18,-653.02 4035.13,-650.37 4035.23,-655.97"/>
 <text xml:space="preserve" text-anchor="middle" x="2747.31" y="-688" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">output</text>
 </g>
@@ -371,7 +372,7 @@
 <!-- KernelSession&#45;&gt;CancellationView -->
 <g id="edge12" class="edge">
 <title>KernelSession&#45;&gt;CancellationView</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2042.97,-1808.27C2066.97,-1818 2081.54,-1823.9 2081.54,-1823.9 2081.54,-1823.9 2114.54,-2901.9 2114.54,-2901.9 2114.54,-2901.9 2468.78,-2942.27 2646.75,-2962.55"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2044.15,-1823.47C2067.45,-1833.71 2081.54,-1839.9 2081.54,-1839.9 2081.54,-1839.9 2114.54,-2901.9 2114.54,-2901.9 2114.54,-2901.9 2468.78,-2942.27 2646.75,-2962.55"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="2646.36,-2965.33 2654.63,-2963.45 2646.99,-2959.76 2646.36,-2965.33"/>
 <text xml:space="preserve" text-anchor="middle" x="2228.49" y="-2930.54" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded checks</text>
 </g>
@@ -441,7 +442,7 @@
 <!-- KernelSession&#45;&gt;NativeUnitRequest -->
 <g id="edge25" class="edge">
 <title>KernelSession&#45;&gt;NativeUnitRequest</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1697.08,-1461.54C1838.83,-1162.1 2114.54,-579.7 2114.54,-579.7 2114.54,-579.7 2342.44,-546.9 2342.44,-546.9 2342.44,-546.9 2375.44,-271.9 2375.44,-271.9 2375.44,-271.9 2412.34,-257.57 2462.87,-237.95"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1704.31,-1446.25C1848,-1142.74 2114.54,-579.7 2114.54,-579.7 2114.54,-579.7 2342.44,-546.9 2342.44,-546.9 2342.44,-546.9 2375.44,-271.9 2375.44,-271.9 2375.44,-271.9 2412.34,-257.57 2462.87,-237.95"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="2463.58,-240.68 2470.02,-235.18 2461.55,-235.46 2463.58,-240.68"/>
 <text xml:space="preserve" text-anchor="middle" x="2228.49" y="-583" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">consume frozen input; no Python analysis callbacks</text>
 </g>
@@ -466,7 +467,7 @@
 <!-- KernelSession&#45;&gt;NativeUnitOutcome -->
 <g id="edge26" class="edge">
 <title>KernelSession&#45;&gt;NativeUnitOutcome</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1701.16,-1461.53C1844.06,-1173.98 2114.54,-629.7 2114.54,-629.7 2114.54,-629.7 2342.44,-596.9 2342.44,-596.9 2342.44,-596.9 2374.19,-585.03 2419.89,-567.94"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1708.67,-1446.42C1853.32,-1155.36 2114.54,-629.7 2114.54,-629.7 2114.54,-629.7 2342.44,-596.9 2342.44,-596.9 2342.44,-596.9 2374.19,-585.03 2419.89,-567.94"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="2420.65,-570.65 2427.17,-565.22 2418.69,-565.4 2420.65,-570.65"/>
 <text xml:space="preserve" text-anchor="middle" x="2228.49" y="-633" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">complete decisions and derived receipt; design</text>
 </g>

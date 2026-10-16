@@ -138,8 +138,12 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
             response=client.post(base+'/version-import',json=body,headers=headers)
             assert response.status_code==202,response.text
             ack=response.json();selections.extend(groups);dataset_ids.append(ack['id'])
-            assert ack['job_id'] is None and ack['status']=='registered'
+            # Auxiliary metadata is prepared before analysis; raw Traces are
+            # still acquired by the analysis working-set controller.
+            assert ack['job_id'] and ack['status']=='queued'
             assert client.post(base+'/version-import',json=body,headers=headers).json()['job_id']==ack['job_id']
+            prepared=run_prepare(app,ack['job_id'])
+            assert prepared['status']=='completed',prepared
         with app.state.store.db(write=True) as db:
             db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('synthetic-comparison','Synthetic comparison',json.dumps(explicit_configuration())))
             frozen=[json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(value,)).fetchone()[0]) for value in dataset_ids]
@@ -151,8 +155,8 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
             assert all(len(unit['members'])==2 and unit['evidence_comparability']=='unchecked' for unit in units)
             if not bulk:assert units[0]['execution_directory']=='music_01'
         expected_downloads=4*units_per_group+8
-        assert calls==[]
-        submission={'request_key':'synthetic-comparison','dataset_ids':dataset_ids,'profile_id':'synthetic-comparison','kind':'trace'}
+        assert len(calls)==8 and all('operations.zip' in call or 'io-map.json' in call for call in calls)
+        submission={'request_key':'synthetic-comparison','dataset_ids':dataset_ids,'dataset_roles':dict(zip(dataset_ids,('target','baseline'))),'profile_id':'synthetic-comparison','kind':'trace'}
         response=client.post(base+'/jobs',json=submission,headers=headers)
         assert response.status_code==202,response.text
         job_id=response.json()['id'];completed=run_prepare(app,job_id)

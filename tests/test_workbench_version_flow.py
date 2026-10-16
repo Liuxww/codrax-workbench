@@ -271,7 +271,8 @@ def test_four_groups_real_http_download_prepare_and_idempotent_replay(tmp_path,i
     assert len(json.loads(data['request'])['version_groups'])==4
     assert len([x for x in state['calls'] if x['action']=='download'])==4
     replay=client.post(base+'/version-import',headers=headers,json={'groups':groups,'request_key':'stable'})
-    assert replay.json()['id']==ack['id'] and replay.json()['job_id'] is None
+    assert replay.json()['id']==ack['id'] and replay.json()['job_id']==job['id']
+    # Replays expose the historical preparation job without redownloading.
     run_prepare(app,ack['id'])
     assert len([x for x in state['calls'] if x['action']=='download'])==4
     bad=dict(groups[0],version_id='b2')

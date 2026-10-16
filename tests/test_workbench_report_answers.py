@@ -97,14 +97,14 @@ def test_explicit_short_id_resolves_beyond_recent_tasks():
     from types import SimpleNamespace
     from perfsage.workbench.assistant_actions import resource_context,resolve_job
     connection=sqlite3.connect(':memory:');connection.row_factory=sqlite3.Row
-    for sql in ('CREATE TABLE jobs(id,kind,status,created)', 'CREATE TABLE datasets(id,status,created,request)',
+    for sql in ('CREATE TABLE jobs(id,kind,status,created,dataset_id,request)', 'CREATE TABLE datasets(id,status,created,request)',
                 'CREATE TABLE profiles(id,name)','CREATE TABLE import_roots(id,label,path)',
                 'CREATE TABLE users(id,username,enabled)'):
         connection.execute(sql)
     old='job-293b8307aea644db81416b1518f710f5'
-    connection.execute('INSERT INTO jobs VALUES(?,?,?,?)',(old,'analysis','completed',0))
+    connection.execute('INSERT INTO jobs(id,kind,status,created) VALUES(?,?,?,?)',(old,'analysis','completed',0))
     for number in range(25):
-        connection.execute('INSERT INTO jobs VALUES(?,?,?,?)',('job-'+format(number,'032x'),'analysis','completed',number+1))
+        connection.execute('INSERT INTO jobs(id,kind,status,created) VALUES(?,?,?,?)',('job-'+format(number,'032x'),'analysis','completed',number+1))
     @contextmanager
     def db():yield connection
     store=SimpleNamespace(db=db)
@@ -112,7 +112,7 @@ def test_explicit_short_id_resolves_beyond_recent_tasks():
     question='18f710f5 任务的核心性能问题是什么'
     context=resource_context(store,message=question)
     assert resolve_job('',question,context)==old
-    connection.execute('INSERT INTO jobs VALUES(?,?,?,?)',('job-'+('f'*24)+'18f710f5','analysis','completed',-1))
+    connection.execute('INSERT INTO jobs(id,kind,status,created) VALUES(?,?,?,?)',('job-'+('f'*24)+'18f710f5','analysis','completed',-1))
     assert resolve_job('',question,resource_context(store,message=question))==''
     connection.close()
 
