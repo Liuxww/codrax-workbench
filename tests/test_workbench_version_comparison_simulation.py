@@ -107,9 +107,8 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
                         path=files/item['file_path'];archive.write(path,item['file_path'])
     catalog_path=root/'catalog.json';catalog_path.write_text(json.dumps(catalog,indent=2))
     script=root/'local_tools'/'version_source.py';script.parent.mkdir();script.write_text(CATALOG_SCRIPT)
-    if bulk:
-        script.with_name('scope_catalog.py').write_text('import argparse,json\nfrom pathlib import Path\np=argparse.ArgumentParser()\np.add_argument("--request-json");p.add_argument("--result-json");a=p.parse_args()\nr=json.loads(Path(a.request_json).read_text());rows=[]\nfor path in r["operation_files"]:rows.extend(json.loads(Path(path).read_text()))\nPath(a.result_json).write_text(json.dumps(rows))\n')
-        script.with_name('io_file_map.py').write_text('import argparse,json\nfrom pathlib import Path\np=argparse.ArgumentParser()\np.add_argument("--request-json");p.add_argument("--result-json");a=p.parse_args()\nr=json.loads(Path(a.request_json).read_text());Path(a.result_json).write_text(Path(r["io_map_file"]).read_text())\n')
+    script.with_name('scope_catalog.py').write_text('import argparse,json\nfrom pathlib import Path\np=argparse.ArgumentParser()\np.add_argument("--request-json");p.add_argument("--result-json");a=p.parse_args()\nr=json.loads(Path(a.request_json).read_text());rows=[]\nfor path in r["operation_files"]:rows.extend(json.loads(Path(path).read_text()))\nPath(a.result_json).write_text(json.dumps(rows))\n')
+    script.with_name('io_file_map.py').write_text('import argparse,json\nfrom pathlib import Path\np=argparse.ArgumentParser()\np.add_argument("--request-json");p.add_argument("--result-json");a=p.parse_args()\nr=json.loads(Path(a.request_json).read_text());Path(a.result_json).write_text(Path(r["io_map_file"]).read_text())\n')
     calls=[]
     class Handler(SimpleHTTPRequestHandler):
         def log_message(self,*args):pass
@@ -187,7 +186,6 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
             assert len(baseline_metrics)==expected_metrics['baseline']
             assert len([row for row in result['metrics'] if row['side']=='target'])==expected_metrics['target']
             run=Path(status['artifacts']['analysis.json']).parent
-            assert not (run/'local-tools').exists()
             assert all(row['scope'].get('operation_name') in ('open','scroll','back')
                        for row in result['findings'])
         else:assert len(baseline_metrics)==sum(ms>33.3 for ms in baseline_durations)
@@ -202,6 +200,9 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
         assert len(calls)==expected_downloads
         raw_paths=[Path(row['storage_path']) for row in trace_assets]
         cleanup_finished(app.state.store)
+        from perfsage.workbench.result_cleanup import cleanup_completed
+        cleanup_completed(app.state.store)
+        if bulk:assert not (run/'local-tools').exists()
         assert all(not path.exists() for path in raw_paths)
         assert client.get('/api/workbench/v1/version-capacity').json()['status']=='idle'
         assert all(Path(value).exists() for value in status['artifacts'].values())

@@ -169,7 +169,11 @@ void Builder::consume(Event e){
     ++store.event_count;store.line_count=std::uint64_t(e.line);
     store.first=store.first<0?e.stamp:std::min(store.first,e.stamp);store.last=std::max(store.last,e.stamp);
     if(last_cpu.count(e.cpu)&&e.stamp<last_cpu[e.cpu])throw std::runtime_error("CPU clock regression at line "+std::to_string(e.line));
-    last_cpu[e.cpu]=e.stamp;observe(e.tid,e.stamp,e.line);store.names[e.tid]=e.name;
+    last_cpu[e.cpu]=e.stamp;observe(e.tid,e.stamp,e.line);
+    // A shortened ftrace emitter must not erase a name already recorded in
+    // metadata or scheduler comms. This is identity recovery, not app guessing.
+    if(!e.name.empty()&&e.name!="<...>")store.names[e.tid]=e.name;
+    else store.names.emplace(e.tid,e.name);
     try{event(e);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
         if(e.kind.rfind("sched_",0)==0||e.kind=="binder_set_priority")scheduler_damage(e.line,error.what(),{e.tid},e.cpu);
         else if(e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write"){
@@ -230,6 +234,10 @@ void Builder::event(Event& e){
         std::string flag=field(f,"prev_state").text();
         if(hm){const auto n=number(f,"pstate").integer(-1);flag=n==0?"R":n==1?"S":n==2?"D":n==16?"X":n==256?"R+":"?";}
         observe(prev,t,l);observe(nxt,t,l);
+        for(const auto& entry:{std::pair<std::int64_t,const char*>{prev,"prev_comm"},{nxt,"next_comm"}}) {
+            const auto recorded=field(f,entry.second).text();
+            if(entry.first>0&&!recorded.empty()&&recorded!="<...>")store.names[entry.first]=recorded;
+        }
         if(!pp.null())store.timelines["priorities"][prev].push_back({t,pp.integer(),0,l,0});
         if(!np.null())store.timelines["priorities"][nxt].push_back({t,np.integer(),0,l,0});
         if(flag!="R"&&flag!="R+"&&flag!="S"&&flag!="D") {
@@ -413,7 +421,13 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     if(std::any_of(interrupts.begin(),interrupts.end(),[](const auto& row){return !row.second.empty();}))
         issue(std::int64_t(store.line_count),"unclosed_interrupt_endpoints_at_eof");
     if(!idle.empty())issue(std::int64_t(store.line_count),"unclosed_cpu_idle_endpoints_at_eof");
-    for(const auto& row:names)store.names.emplace(row.first,replace_invalid_utf8(row.second));
+    for(const auto& row:names) {
+        const auto recorded=replace_invalid_utf8(row.second);const auto found=store.names.find(row.first);
+        // SYS task-name metadata is authoritative; scheduler comms are a
+        // fallback only when the supplied identity table/header has no name.
+        if(found==store.names.end())store.names.emplace(row.first,recorded);
+        else if(!recorded.empty()&&recorded!="<...>")found->second=recorded;
+    }
     // An explicit thread-to-process identity recovered from the ftrace header
     // is stronger than the PID token embedded in an atrace marker. In
     // particular, RenderThread markers can carry the emitting thread id while

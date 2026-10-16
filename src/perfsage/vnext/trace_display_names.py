@@ -32,7 +32,7 @@ def recover_application_labels(findings,sources):
         if any(valid(scope.get(key)) for key in ('application','app','app_name')):
             output.append(row);continue
         name=resolved.get((row.get('source_id'),row.get('thread_id')))
-        if not name:name='应用未识别（主线程 TID %s）'%row.get('thread_id','未知')
+        if not name:name='应用未识别（线程 TID %s）'%row.get('thread_id','未知')
         scope=dict(scope)
         for key in ('application','app','app_name'):
             if not valid(scope.get(key)):scope.pop(key,None)

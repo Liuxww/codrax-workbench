@@ -450,6 +450,7 @@
         "query(request): FactView",
         "resolve_fence_chains(markers, window, platform): DisjointStageScopes",
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",
+        "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
         "analyze_batch(batch, cancel): ResultBatch",
         "close(): void",

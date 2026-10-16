@@ -1086,7 +1086,7 @@ def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impa
     return GroupCases(issues, progressive, applications)
 
 
-def _aggregate_frame_causes(frames, by_id, target_total):
+def _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=None):
     """Count supported conclusions, ignoring volatile numbers in identity."""
     from ..report_cause_identity import cause_cluster_key
     core = []
@@ -1097,6 +1097,7 @@ def _aggregate_frame_causes(frames, by_id, target_total):
     frame_causes = {}
     for frame in frames.iter_summaries() if hasattr(frames,'iter_summaries') else frames:
         finding = by_id.get(frame['frame_key'])
+        if eligible_ids is not None and frame['frame_key'] not in eligible_ids:continue
         if not finding:
             continue
         hypothesis = _display_hypothesis(finding)
@@ -1307,6 +1308,8 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
         matched_frame_count=matched, unmatched_frame_count=unmatched,
         match_ratio=round(matched / max(1, len(frames)) * 100, 1) if has_baseline else 0,
         unmatched_ratio=round(unmatched / max(1, len(frames)) * 100, 1) if has_baseline else 0)
+    if (result.get('jank_detection') or {}).get('mode')=='jank_event_sync':
+        frame_overview['observed_jank_count']=totals.target
     version_comparison = dict(
         target_version_name='目标版本' if has_baseline else '当前数据', baseline_version_name='基线版本',
         target_frame_count=totals.target, baseline_frame_count=totals.baseline,
@@ -1382,6 +1385,15 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         'groups', []) for identity in group.get('members', [])}
     frame_members.update(row['observation_id'] for row in findings if row.get('llm_candidates')
                          and (row.get('selection') or {}).get('selected'))
+    # Problem-group membership controls explanation/impact admission, not the
+    # existence of a detected frame. Keep unknown and ungrouped observations.
+    display_members=set(frame_members)
+    for row in findings:
+        if row.get('side')!='target' or row.get('metric_kind')!='jank':continue
+        scope=row.get('scope') or {}
+        if (scope.get('do_frame_vsync_id') is not None or scope.get('frame_association') in
+                ('do_frame_ancestor','unique_same_thread_containing_do_frame','receive_vsync_ancestor')):
+            display_members.add(row['observation_id'])
     unmatched_frame_reasons = {row['target_observation_id']: row.get('reason')
                                for row in ((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows', [])
                                if row.get('status') == 'unmatched' and row.get('target_observation_id')}
@@ -1394,14 +1406,14 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
             str((row.get('scope') or {}).get('application') or (row.get('result') or {}).get('process_name') or '') for row in findings)
     if frame_projector is None:
         mechanism_results = source(analysis_findings, **kwargs)
-        frames = _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons,
+        frames = _project_frames(findings, by_id, display_members, profile, unmatched_frame_reasons,
                                 mechanism_results, explanation_audit)
         resolve_frame_trace_names(frames, by_id, result.get('sources') or [])
     else:
-        frames=frame_projector(findings,by_id,frame_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
+        frames=frame_projector(findings,by_id,display_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
     group_cases = _project_group_cases(
         groups, by_id, formal_ids, optimizations, result.get('ledgers', {}), impact_total, comparison_summary)
-    roots = _aggregate_frame_causes(frames, by_id, target_total)
+    roots = _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=frame_members)
     pattern_cases = _project_pattern_cases(result.get('cross_frame_patterns', []),
                                            result.get('impact_attribution') or {}, result.get(
                                                'pattern_impact_attribution') or {},

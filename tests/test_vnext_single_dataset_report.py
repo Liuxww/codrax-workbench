@@ -102,7 +102,8 @@ def test_absolute_supported_evidence_is_not_counted_as_unknown():
     coverage=report['progressive_diagnosis']['analysis_coverage']['frame_diagnosis_by_application']['reader']
     assert coverage['explained_target_frames']==2
     assert coverage['unexplained_target_frames']==0
-    assert report['frame']['items'][0]['target']['root_cause']=='renderItem42高负载'
+    frame=next(row for row in report['frame']['items'] if row['frame_key']=='observation-1')
+    assert frame['target']['root_cause']=='renderItem42高负载'
 
 
 def test_frame_trace_window_uses_existing_report_chart():

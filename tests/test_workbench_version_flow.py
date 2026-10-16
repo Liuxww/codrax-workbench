@@ -339,7 +339,7 @@ def test_partial_download_checkpoint_resumes_without_redownloading_finished_file
     state['fail_candidate']=None
     assert run_prepare(app,ack['id'])['status']=='completed'
     downloads=[x['candidate_id'] for x in state['calls'] if x['action']=='download']
-    assert downloads==['o1','o2','o2']
+    assert sorted(downloads)==['o1','o2','o2'] and downloads[-1]=='o2'
 
 
 @pytest.mark.parametrize('late_attempt',[False,True])

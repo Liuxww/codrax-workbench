@@ -60,6 +60,9 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         result["end_time_us"]=scope.end_ns/1000;
         result["frame_start_ns"]=scope.start_ns;result["frame_end_ns"]=scope.end_ns;
         result["analysis_depth"]="deep";
+        for(const auto* key:{"thread_name","process_name"}) {
+            copy_present(finding,observation,key);copy_present(result,observation,key);
+        }
         for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
                 "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                 "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",

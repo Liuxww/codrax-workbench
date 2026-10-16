@@ -1,5 +1,64 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-16 雷达/卓易通应用身份与报告漏帧
+
+合成复现真实反馈的共同现象：8 个符合雷达阈值的 doFrame，C++ 返回 8 个指标、8 条
+调查记录、groups 为空；报告概览为 8 帧、帧页为 0。报告曾把问题分组当作逐帧展示
+白名单；此次保留有帧身份或明确帧关联的目标 jank finding 的展示，未知保持原因待确认。概览支持影响
+仍限于原分组准入成员，未增加证据、未扩大机制支持或改写首根因。
+
+另有原生迁移缺口：旧 recover_frame_thread_names / infer_application_scope 的已记录
+身份恢复未完整对接。共用 C++ Builder 补齐 sched_switch prev_comm/next_comm，后续
+<...> 不再覆盖有效名称；在范围计划向应用标签传递确切线程身份，并在结果包络保留
+线程/进程名。显式业务标签优先，不以同名或看到某应用推断因果，不跨源关联 TID。
+SYS 尾部已有的 TID 名称表优先，prev_comm/next_comm 仅补缺。两份本机 SYS
+尾表分别有 7476/8573 条名称记录；原生已经扫描尾表，但未完整把名字传到应用标签
+和结果包络。新增尾表置于 CPU 页之后、没有 scheduler comm 的二进制行为测试。
+无可恢复名字时仍未知；报告不重解析 SYS 或执行根因补查。
+
+生产报告同时处理旧显示资产未保存未归组帧、帧缓存中空列表的情况：按已有 finding
+投影，缺补充收据不临时调查；原本需要补充收据的分组或已选 LLM 帧仍严格检查缺失。
+合成用例覆盖有 scheduler comm 但标记头缩写、全程无名称、8 条未归组未知帧、旧空
+显示缓存。真实远端数据尚需重跑确认，不能仅凭这个复现声称排除其他识别缺口。
+
+集中构建日志：`outputs/e2e-effects-20261016/build-consistency-radar-identity-final.log`。
+本轮等待最终验证，不更新冻结输出；已完成旧报告若缺应用名须从原始 Trace 重分析
+才能补回内核身份，单纯刷新报告不会伪造丢失事实。
+
+
+## 2026-10-16 真实输入稳定性与显式启动窗口补缺
+
+本轮不宣布达到可用状态，不替换运行中服务的 DLL。候选库位置为
+`outputs/native-source-integration-20261016/perfsage_intervals.dll`，SHA256
+`c644f094a5f8bd6159ce7f120fd4c52c92bced14d6ebe03e1299977da82ad662`。
+原生严格增量构建及六组生产对象 smoke 通过；编译记录
+`outputs/e2e-effects-20261016/build-consistency-window-fallback.log`。
+
+实际缺陷：Excel 启动窗口错误依赖自动启动的 activityStart 严格条件，且把应用显示名
+当包名过滤。C++ 在自动候选为空时恢复显式窗口的可归属生命周期/绘帧/焦点候选排名，
+同分保留歧义；按源复用借用事实的紧凑索引。缺提交保留已观察工作及 PARTIAL，
+提交端点不宣称物理送显。显式窗口时间兼容字段由内核计算，自动检测条件不变。
+后续实际服务检查还发现输入装配遗漏：acquire_traces 取得 local_trace 后没有将 scan
+返回的确切 source_id 绑定到原生窗口行。补齐 Python 接入身份装配，不在 C++ 猜来源；
+窗口根因逻辑仍由 C++ 执行。Fence 检查新增非零候选帧及无缺失来源的断言，避免仅有
+“原因未明确”文字也被当作通过。
+
+实际故障诊断：MemoryError 不再只有 worker_failed；记录 analysis_memory_exhausted，
+无结果时统计不可用，不能伪造成功/失败来源数。原生单元失败日志带 run/unit、
+来源数、至多 16 个 source_id 和异常类型；不打印完整事实，不执行 Python 决策回退。
+
+扩展工作台首轮在 maxfail=10 截止，10 failed / 491 passed / 1 skipped，966 collected；
+不是完整套件通过或全部失败清单。部分用例仍在旧 Python parser 注入故障、模拟数据库
+缺少现行列、共享 Worker 预算已满却期待继续运行，或忽略已实现的版本辅助元数据异步
+准备。修正实际入口和夹具，保留帧/根因/统计、幂等、下载去重及跨用户下载断言。
+版本下载失败的旧 fake engine 无条件返回 completed，其失败恢复断言仍须单独复核；
+不能把这个测试失败解释为真实链路已经正常，也不修改生产状态来迎合旧假设。
+
+最终集中验证记录：`outputs/e2e-effects-20261016/native-stability-consolidated.log`。
+全量行为/位置匹配、正常基线参考、旧 fragment 规划及真实部署报错尚未完成验收。
+冻结基线不重生成，旧 oracle 不删除；真实异常仍需对应任务的脱敏完整 traceback。
+
+
 ## 2026-10-16 丢帧原生错误阶段定位
 
 `native_unit.py:94` 为原生错误转发口，用户报告的 unexpected index 未提供可复现任务。

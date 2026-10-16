@@ -159,7 +159,7 @@ def semantic_projection(value,identities=None):
     if identities is None:identities={}
     excluded={'run_id','run_dir','output_dir','workspace','created','updated','created_at','updated_at',
               'generated_at','generation_time','elapsed_seconds','elapsed_ms','duration_seconds',
-              '_workspace','trace_url','report_path','analysis_path','output_path','artifact_base_url','artifact','trace_cache'}
+              '_workspace','_codrax_index','_codrax_index_start','trace_url','report_path','analysis_path','output_path','artifact_base_url','artifact','trace_cache'}
     if isinstance(value,list):return [semantic_projection(item,identities) for item in value]
     if isinstance(value,dict):
         result={}
@@ -186,9 +186,10 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
     # and published by the service worker rather than submitted a second time.
     worker.execute_job(service,job['id'],1)
     completed=tasks.task_status(worker.execution_workspace(service,job),accepted['run_id'])
-    assert completed['status']=='completed',completed
+    expected_status='completed' if kind=='trace' else 'partial'
+    assert completed['status']==expected_status,completed
     with service.db() as db:
-        assert db.execute('SELECT status FROM jobs WHERE id=?',(job['id'],)).fetchone()[0]=='completed'
+        assert db.execute('SELECT status FROM jobs WHERE id=?',(job['id'],)).fetchone()[0]==expected_status
         assert db.execute('SELECT COUNT(*) FROM artifacts WHERE job_id=?',(job['id'],)).fetchone()[0]>=2
         report=dict(db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(job['id'],)).fetchone())
     from perfsage.workbench.artifacts import artifact_response
@@ -209,7 +210,7 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
         for row in rows:row.pop('asset_id')
         direct=tasks.submit_window_task(direct_workspace,'direct',rows,kind=kind,configuration=direct_config)
     direct=tasks.execute_task(direct_workspace,direct['run_id'])
-    assert direct['status']=='completed'
+    assert direct['status']==expected_status
     actual=result_payload(completed,kind);expected=result_payload(direct,kind)
     if kind=='trace':
         assert actual['metrics'] and actual['findings']
@@ -220,6 +221,8 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
         assert actual['startups'][0]['complete_us']==1500000
     else:
         assert actual['windows'] and actual['windows'][0]['conclusion']
+        assert actual['windows'][0]['frame_count']>0
+        assert 'source_identity_missing_or_ambiguous' not in actual['windows'][0]['resolution_statuses']
     assert semantic_projection(actual)==semantic_projection(expected)
     # Another logged-in account, with no membership, downloads the completed
     # result and raw observation without invoking analysis or creating a job.
@@ -235,8 +238,7 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
         assert db.execute('SELECT count(*) FROM members WHERE user_id=?',(account['id'],)).fetchone()[0]==0
     monkeypatch.setattr(tasks,'execute_task',lambda *a,**kw:pytest.fail('download must not execute analysis'))
     items=client.get('/api/workbench/v1/jobs/'+job['id']+'/artifacts').json()['items']
-    if kind=='startup':assert [item['name'] for item in items]==['report.html']
-    else:assert len(items)>=2
+    assert [item['name'] for item in items]==(['codrax-report.html','result.json'] if kind=='fence-gap' else ['codrax-report.html'])
     for item in items:
         response=client.get('/api/workbench/v1/artifacts/'+item['id']+'/download')
         assert response.status_code==200 and 'attachment' in response.headers['content-disposition']
@@ -253,7 +255,7 @@ def test_cancel_before_execute_and_explicit_resume_reuses_real_run(service,kind)
     assert tasks.cancel_task(workspace,accepted['run_id'])['cancel_requested']
     assert tasks.execute_task(workspace,accepted['run_id'])['status']=='cancelled'
     result=tasks.execute_task(workspace,accepted['run_id'],resume=True)
-    assert result['status']=='completed' and result['run_id']==accepted['run_id']
+    assert result['status']==('completed' if kind=='trace' else 'partial') and result['run_id']==accepted['run_id']
     assert tasks.lookup_task(workspace,job['engine_request_id'])['run_id']==accepted['run_id']
     assert result_payload(result,kind)
 
@@ -291,11 +293,11 @@ def test_invalid_frozen_request_fails_without_engine_submission(service,monkeypa
 def test_preparation_retains_partial_input_errors(service,tmp_path):
     root=tmp_path/'import';root.mkdir()
     (root/'good.ftrace').write_bytes(synthetic_trace())
-    (root/'unsupported.bin').write_bytes(b'not a supported trace')
+    (root/'unrelated.bin').write_bytes(b'not a trace; ignored by directory discovery')
     with service.db(write=True) as db:
         db.execute('INSERT INTO import_roots(id,project_id,path,label) VALUES(?,?,?,?)',('root','p',str(root),'synthetic'))
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                   ('dataset','p','u','accepted',encode({'sources':[{'root_id':'root','relative_path':'.'}]}),time.time()))
+                   ('dataset','p','u','accepted',encode({'sources':[{'root_id':'root','relative_path':'.'},{'root_id':'unknown-root','relative_path':'.'}]}),time.time()))
     preparation=create_job(service,'partial',{},kind='prepare',dataset='dataset')
     worker.execute_job(service,preparation['id'],1)
     with service.db() as db:

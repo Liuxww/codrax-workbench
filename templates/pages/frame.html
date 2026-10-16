@@ -8,8 +8,9 @@
 
   <section class="metric-grid">
     <article class="metric-card">
-      <div class="metric-label">目标丢帧</div>
+      <div class="metric-label">可展示目标帧</div>
       <div class="metric-value">{{ report_data.frame.overview.target_frame_count }}</div>
+      {% if report_data.frame.overview.observed_jank_count | default(none) is not none %}<div class="metric-footnote">检测记录 {{ report_data.frame.overview.observed_jank_count | int }} 帧；此处为已定位的逐帧记录，包含原因未明确的帧。</div>{% endif %}
     </article>
     {% if layout.has_baseline | default(true) %}<article class="metric-card">
       <div class="metric-label">成功匹配基线</div>

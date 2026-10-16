@@ -94,3 +94,30 @@ com.demo.app-10 ( 10) [000] .... 1.300000000: sched_switch: prev_pid=10 prev_pri
     assert {r['scope']['operation_name'] for r in rows}=={'open','scroll'}
     assert len({r['source_id'] for r in rows})==8
     assert sum(g['primary_frames'] for g in analysis['groups'])==analysis['impact_attribution']['explained_union_frames']
+
+
+
+def test_legacy_window_snapshot_binds_exact_source_without_recomputing_or_accepting_changed_input(tmp_path,monkeypatch):
+    import pytest
+    from perfsage import native_unit
+    from perfsage.vnext import native_execution
+    config=load_configuration()
+    for key in ('llm','codrax','trace_streamer','io_conversion','trace_conversion'):config[key]['enabled']=False
+    trace=Path(__file__).parent/'fixtures/native_parallel/1/startup-aosp.ftrace'
+    rows=[dict(trace=str(trace.resolve()),application_name='显示名称',start_ms=1900,end_ms=2600)]
+    first=native_execution.run_rows(rows,tmp_path/'window',kind='startup',configuration=config,workers=1)
+    assert first['startups'] and first['windows'][0]['status']=='matched'
+    frozen_path=tmp_path/'window'/'native-mode-import.json'
+    original=json.loads(frozen_path.read_text(encoding='utf8'))
+    legacy=json.loads(json.dumps(original))
+    for row in legacy['manifest']['window_rows']:row.pop('source_id')
+    frozen_path.write_text(json.dumps(legacy),encoding='utf8')
+    def forbidden(*args,**kwargs):raise AssertionError('valid completed native unit was recomputed')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    restored=native_execution.run_rows(rows,tmp_path/'window',kind='startup',configuration=config,workers=1)
+    assert restored['startups']==first['startups']
+    assert json.loads(frozen_path.read_text(encoding='utf8'))==original
+    legacy['input_rows'][0]['end_ms']+=1
+    frozen_path.write_text(json.dumps(legacy),encoding='utf8')
+    with pytest.raises(native_unit.NativeUnitRejected,match='different frozen inputs'):
+        native_execution.run_rows(rows,tmp_path/'window',kind='startup',configuration=config,workers=1)

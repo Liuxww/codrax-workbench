@@ -2893,6 +2893,28 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     plan.frame_inventory["source_counts"]=std::move(source_counts);
     Array application_names;for(const auto& name:directory->applications)application_names.emplace_back(name);
     plan.frame_inventory["applications"]=std::move(application_names);
+    // Preserve the old Trace-owned application inference before comparison and
+    // population planning. A missing business label must not discard the
+    // recorded frame emitter; a placeholder is not an application identity.
+    for(auto& scope:plan.scopes) {
+        if(scope.source_index>=sources.entries.size()||!sources.entries[scope.source_index].store)continue;
+        const auto& store=*sources.entries[scope.source_index].store;
+        const auto valid=[](const Value& value){const auto name=text(value);return !name.empty()&&name!="<...>";};
+        const auto* name=store.thread_name(scope.tid);
+        if(!name||name->empty()||*name=="<...>")continue;
+        scope.observation["thread_name"]=*name;
+        if(const auto* pid=store.process_id(scope.tid)) {
+            const auto* process_name=store.thread_name(*pid);
+            if(process_name&&!process_name->empty()&&*process_name!="<...>")scope.observation["process_name"]=*process_name;
+        }
+        Value* metric=&scope.observation;
+        if(object(scope.observation.at("metric")))metric=&scope.observation["metric"];
+        if(!object(metric->at("scope")))(*metric)["scope"]=Object{};
+        auto& business_scope=(*metric)["scope"];
+        if(valid(business_scope.at("application"))||valid(business_scope.at("app"))||valid(business_scope.at("app_name")))continue;
+        business_scope["application"]=*name;
+        business_scope["application_identity_source"]="trace_main_thread_name";
+    }
     plan.diagnostics["scope_count"]=std::int64_t(plan.scopes.size());
     plan.diagnostics["unresolved_count"]=std::int64_t(plan.external_frame_resolution.items().size());
     check_cancelled(control);return plan;

@@ -497,11 +497,20 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
         # Preserve source/input row order. Native reduction restores window order.
         sources=[row.to_dict() for row in scan(list(by_path), workers=workers,
                  max_bytes=int(config['budgets']['max_trace_bytes']), trace_conversion=config.get('trace_conversion'))]
+        # Freeze the same bound rows in the aggregate manifest and per-source
+        # requests; the reducer validates these identities byte-for-byte.
+        identities={source['path']:source['source_id'] for source in sources}
+        prepared=[dict(row,source_id=identities[row['local_trace']]) for row in prepared]
+        by_path={}
+        for row in prepared:by_path.setdefault(row['local_trace'],[]).append(row)
         fingerprint=stable_id('native-window-input', dict(rows=input_rows, kind=kind, configuration=config,
                              sources=_sources_identity(sources)))
         manifest=dict(run_id=run.name, sources=sources, config=config, metrics=[], local_scopes=[], window_rows=prepared)
         root=run/'native-unit-checkpoints';jobs=[]
         for source in sources:
+            # Acquisition has already resolved the exact local asset. Bind its
+            # frozen source identity before entering C++; display names and
+            # filenames must never select a different Trace inside the kernel.
             local=by_path[source['path']]
             unit_id=stable_id('window-source', [fingerprint, source['source_id']])
             part=dict(manifest, sources=[source], window_rows=local)
@@ -517,8 +526,21 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
         frozen=dict(schema='native-mode-import/1',kind=kind,input_rows=input_rows,manifest=manifest,
             analysis_fingerprint=fingerprint)
         if frozen_path.is_file():
-            if _document(frozen_path)!=frozen:
-                raise native_unit.NativeUnitRejected('window/startup workspace belongs to different frozen inputs')
+            prior=_document(frozen_path)
+            if prior!=frozen:
+                # Older snapshots omitted only this derived source binding.
+                # Upgrade it only if every other frozen field is identical;
+                # an explicit foreign identity is never rewritten.
+                previous=prior.get('manifest',{}) if isinstance(prior,dict) else {}
+                legacy_rows=previous.get('window_rows') if isinstance(previous,dict) else None
+                if isinstance(legacy_rows,list) and all(isinstance(row,dict) for row in legacy_rows):
+                    rebound=[dict(row,source_id=identities[row['local_trace']])
+                             if 'source_id' not in row and row.get('local_trace') in identities else row
+                             for row in legacy_rows]
+                    prior=dict(prior,manifest=dict(previous,window_rows=rebound))
+                if prior!=frozen:
+                    raise native_unit.NativeUnitRejected('window/startup workspace belongs to different frozen inputs')
+                with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
         else:
             with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
         finished=[0];progress_lock=Lock()

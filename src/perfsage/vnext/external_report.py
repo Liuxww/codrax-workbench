@@ -29,6 +29,7 @@ def project_report(path,*,frame_rows=None):
             with project_report(converted) as projected:yield projected
         return
     result=reader.read_metadata();summaries=[];display=asset.read_metadata()
+    grouped_members={identity for group in result.get('groups',[]) for identity in group.get('members',[])}
     # Keep cohort identity, scope, hypotheses and accounting; charts and raw
     # functions are loaded only for the active pair, never all report frames.
     for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns'))):
@@ -44,8 +45,14 @@ def project_report(path,*,frame_rows=None):
                 audit={};mechanisms={}
                 for target,_ in batch:
                     identity=target['observation_id']
-                    if identity not in asset_positions:raise ValueError('frame explanation snapshot is incomplete')
-                    stored=asset.finding_at(asset_positions[identity])
+                    if identity not in asset_positions:
+                        # Ungrouped observed frames have no supplementary
+                        # investigation receipt. Render their saved conclusion
+                        # without querying or inventing additional evidence.
+                        if identity in grouped_members or (target.get('llm_candidates') and (target.get('selection') or {}).get('selected')):
+                            raise ValueError('frame explanation snapshot is incomplete')
+                        stored={'causes':[],'audit':[]}
+                    else:stored=asset.finding_at(asset_positions[identity])
                     mechanisms[identity]=stored['causes']
                     if stored['audit']:audit[identity]=stored['audit']
                 for target,pair in batch:
@@ -59,7 +66,7 @@ def project_report(path,*,frame_rows=None):
                 identity=summary['observation_id']
                 if summary.get('side')!='target' or summary.get('metric_kind')!='jank' or identity not in members:continue
                 prepared=frame_rows.get(position,reader.identity) if frame_rows is not None and frame_rows.identity is not None else None
-                if prepared is not None:
+                if prepared is not None and (prepared or identity in asset_positions):
                     # Flush preceding uncached positions before replay so that
                     # physical finding order and duplicate identities remain exact.
                     if batch:flush()
@@ -74,6 +81,14 @@ def project_report(path,*,frame_rows=None):
             if batch:flush()
             name_cache={path:{int(tid):name for tid,name in names} for path,names in display['thread_names']}
             for item in raw_frames:
+                if item.get('frame_key') not in asset_positions:
+                    # Names absent from an older display asset remain explicit
+                    # unknowns; report rendering must not reparse a large Trace.
+                    from .trace_display_names import pending_name_refs
+                    from ..trace_thread_names import display_thread_name
+                    for path,refs in pending_name_refs([item],by_id,result.get('sources') or []).items():
+                        cached=name_cache.setdefault(path,{})
+                        for tid,_ in refs:cached.setdefault(tid,display_thread_name(None,tid))
                 resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache,allow_recovery=False)
                 frames.append_row(item)
             return frames
