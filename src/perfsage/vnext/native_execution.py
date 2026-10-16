@@ -291,7 +291,18 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         append_event(run,run_id=request['manifest']['run_id'],stage='native_unit',status='running',unit_identity=request['unit_identity'])
         LOG.warning('run_id=%s stage=native_unit status=running unit=%s sources=%d workers=%d',
             request['manifest']['run_id'],request['unit_identity'],len(request['manifest']['sources']),slots)
-        outcome=native_unit.execute(request,cancelled=stopped)
+        try:
+            outcome=native_unit.execute(request,cancelled=stopped)
+        except native_unit.NativeUnitCancelled:
+            raise
+        except Exception as exc:
+            # Preserve the exception class and checkpoint state; emit only
+            # bounded identities, never another inferred analysis result.
+            failed_sources=request['manifest']['sources']
+            source_ids=[row.get('source_id') for row in failed_sources[:16]]
+            LOG.exception('run_id=%s stage=native_unit status=failed unit=%s sources=%d source_ids=%s error_type=%s',
+                request['manifest']['run_id'],request['unit_identity'],len(failed_sources),source_ids,type(exc).__name__)
+            raise
         if tools is not None and request['kind']=='trace':
             outcome=tools.run(order[id(job)],outcome,assets)
         elif tools is not None:tools.skip(order[id(job)])

@@ -2032,7 +2032,7 @@ InvestigationResults investigate_scopes(const SourceSet& sources,const ScopePlan
                 for(const auto& span:exact){const auto lo=std::max(state.start,span.first),hi=std::min(state.end,span.second);
                     if(lo<hi)io_scopes.emplace_back(lo,hi);}
         }
-        if(const auto* index=io_source_index(query,scope.source_index);index&&!io_scopes.empty())
+        if(!io_scopes.empty())if(const auto* index=io_source_index(query,scope.source_index))
             for(const auto* event:index->query(scope.tid,scope.start_ns,scope.end_ns,io_scopes,control.cancelled)) {
                 const auto& marker=*event->metadata;
                 if(marker.at("dev").null()||(marker.at("ino").null()&&marker.at("ino_text").null()))continue;

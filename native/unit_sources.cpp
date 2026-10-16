@@ -43,6 +43,9 @@ using perfsage::facts::Store;
 using perfsage::facts::Value;
 using I=std::int64_t;
 
+// Whole-input emptiness is distinct from corruption, budgets and cancellation.
+struct NoUsableEvents:std::runtime_error {using std::runtime_error::runtime_error;};
+
 struct NativeTraceLine {
     std::uint64_t line_start,line_length,name_start,name_length,kind_start,kind_length;
     std::uint64_t body_start,body_length;
@@ -701,6 +704,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     for(const auto& item:process_conflict)if(item.second) {
         processes.erase(item.first);ambiguous_process_tids.insert(item.first);
     }
+    if(!builder.store.event_count)throw NoUsableEvents("Trace contains no usable events");
     builder.finish(names,processes,ambiguous_process_tids);
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";
@@ -873,7 +877,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
         SqliteStatement query(api,db,"SELECT 1 FROM \""+std::string(table)+"\" LIMIT 1");
         if(query.next()){has_events=true;break;}
     }
-    if(!has_events)throw std::runtime_error("Trace Streamer database exported no usable events");
+    if(!has_events)throw NoUsableEvents("Trace Streamer database exported no usable events");
 
     I first=0,last=0;
     {
@@ -1568,6 +1572,8 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,con
         control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle);
     if(rc!=0) {
         const char* error=perfsage_sys_facts_error();
+        if(!metadata_only&&error&&std::string(error)=="no supported text Trace events found")
+            throw NoUsableEvents("Trace contains no usable events");
         throw std::runtime_error(error&&*error?error:"native HiTrace fact build failed");
     }
     if(!handle)throw std::runtime_error("native HiTrace fact builder returned no owner");
@@ -1774,6 +1780,11 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 entry.diagnostics["callstack_parent_diagnostics"]=mutable_store->metadata.at("callstack_parent_diagnostics");
             if(!recovery_error.empty())entry.diagnostics["recovery_error"]=recovery_error;
             if(recovered)entry.diagnostics["recovery_status"]="reused";
+        } catch(const NoUsableEvents& error) {
+            if(cancelled(control))throw;
+            set_failure(entry,"unsupported",error.what());
+            entry.descriptor["skipped_invalid"]=true;
+            entry.descriptor["error_code"]="invalid_trace";
         } catch(const SqliteUnavailable& error) {
             if(cancelled(control))throw;
             set_failure(entry,"unsupported",error.what());

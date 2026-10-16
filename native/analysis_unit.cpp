@@ -20,6 +20,13 @@ using facts::Object;
 class Cancelled final:public std::runtime_error {
 public:Cancelled():std::runtime_error("native analysis unit cancelled"){}
 };
+class StageVariantError final:public std::bad_variant_access {
+    std::string detail;
+public:
+    StageVariantError(const char* stage,const char* reason):
+        detail(std::string("native unit stage=")+stage+": value type mismatch: "+reason){}
+    const char* what()const noexcept override{return detail.c_str();}
+};
 void check(const ControlView& control){if(control.cancelled&&*control.cancelled)throw Cancelled();}
 const Object& object(const Value& value,const char* name){
     const auto* result=std::get_if<Object>(&value.data);
@@ -253,6 +260,8 @@ Value investigation_policy(const Value& config,const std::string& kind){
 }
 
 Value execute_unit(const Value& request,const ControlView& input_control){
+    const char* stage="request_validation";
+    try {
     auto control=input_control;
     if(!field(request,"execution_slots").null()){
         const auto* slots=std::get_if<I>(&request.at("execution_slots").data);
@@ -260,6 +269,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         control.workers=std::size_t(*slots);
     }
     validate_request(request);check(control);
+    stage="configuration";
     const auto started=std::chrono::steady_clock::now();
     const auto& manifest=request.at("manifest");
     Value config=manifest.at("config");
@@ -276,6 +286,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value budget=request.at("budget_receipt");
     // These are frozen data sections, not a service locator. Every stage owns
     // only its declared computation; no intermediate stage crosses Python.
+    stage="load_sources";
     auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),config,control);check(control);
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
     if(sources.entries.size()!=source_rows.size())throw std::runtime_error("native source set omitted an input");
@@ -285,16 +296,23 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
     range_input["continuation"]=request.at("continuation");
     range_input["continuation_request"]=request.at("continuation_request");
+    stage="plan_scopes";
     auto plan=plan_scopes(sources,range_input,config,control);check(control);
+    stage="bind_observation_identities";
     bind_observation_identities(plan,sources);
+    stage="make_scope_queries";
     auto queries=make_scope_queries(sources,config,budget,control);
     if(!queries)throw std::runtime_error("native unit query session unavailable");
+    stage="measure_scopes";
     auto evidence=measure_scopes(plan,*queries,control);check(control);
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
+    stage="plan_comparisons";
     auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
     bool has_baseline=false;
     for(const auto& source:sources.entries)has_baseline|=source.descriptor.at("side").text()=="baseline";
+    stage="comparison_contract";
     comparisons.contract=metric_comparison_contract(plan.metrics,manifest.at("comparison_context"),has_baseline);
+    stage="comparison_evidence";
     auto initial_requests=materialize_requests(comparisons.evidence_requests,*queries,evidence,control);
     auto rounds=I(3);
     const auto& iterative=config.at("iterative_analysis");
@@ -309,9 +327,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // rounds query contrast/control scopes; they do not change the immutable
     // facts of these roots. Replaying root investigation would consume the
     // same dependency-node budget again and could degrade an earlier verdict.
+    stage="investigation_policy";
     const auto root_policy=investigation_policy(config,request.at("kind").text());
+    stage="investigate_scopes";
     auto investigation=investigate_scopes(sources,plan,evidence,comparisons,*queries,root_policy,budget,control);
     check(control);
+    stage="finding_projection";
     project_finding_envelopes(investigation,plan,sources,comparisons);
     std::map<std::string,const Value*> operation_bindings;
     for(const auto& binding:comparisons.operation_bindings.items())
@@ -325,6 +346,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
     const auto investigate_new=[&](const std::vector<ScopeRequest>& requests){
         if(requests.empty())return;
+        stage="investigate_requested_scopes";
         auto additional=investigate_requested_scopes(sources,plan,evidence,comparisons,*queries,
             root_policy,budget,requests,control);check(control);
         merge_investigation(investigation,std::move(additional));
@@ -336,14 +358,17 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         Value validation_policy=config;
         validation_policy["_native_execution"]["round"]=round;
         validation_policy["_native_execution"]["last_round"]=round+1==rounds;
+        stage="validate_population";
         population=validate_population(plan,evidence,comparisons,investigation,*queries,validation_policy,budget,control);check(control);
         if(population.complete)break;
         // The validator must finish with the original uncovered/budget status
         // on its last round. The controller cannot convert gaps to completion.
         if(round+1==rounds||population.next_requests.empty())throw std::runtime_error("native population did not return a terminal coverage receipt");
+        stage="additional_evidence";
         auto new_requests=materialize_requests(population.next_requests,*queries,evidence,control);
         investigate_new(new_requests);
     }
+    stage="result_projection";
     Value analysis=population.analysis_fields;object(analysis,"population analysis fields");
     merge_unique(analysis,investigation.analysis_fields);
     const bool trace_mode=request.at("kind").text()=="trace";
@@ -447,6 +472,19 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             {"source_diagnostics",std::move(source_diagnostics)},
             {"scope_plan",plan.diagnostics},{"measurements",evidence.diagnostics},
             {"scopes",I(plan.scopes.size())},{"investigation",std::move(investigation.diagnostics)}}}};
+    }catch(const Cancelled&){
+        throw;
+    }catch(const std::bad_alloc&){
+        throw;
+    }catch(const std::bad_variant_access& error){
+        throw StageVariantError(stage,error.what());
+    }catch(const std::out_of_range& error){
+        throw std::out_of_range(std::string("native unit stage=")+stage+": index out of range: "+error.what());
+    }catch(const std::invalid_argument& error){
+        throw std::invalid_argument(std::string("native unit stage=")+stage+": "+error.what());
+    }catch(const std::exception& error){
+        throw std::runtime_error(std::string("native unit stage=")+stage+": "+error.what());
+    }
 }
 
 namespace {

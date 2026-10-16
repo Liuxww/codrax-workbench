@@ -17,11 +17,12 @@ def test_missing_window_reference_has_actionable_public_error(service,monkeypatc
 def test_invalid_trace_task_completes_with_public_notice(service,monkeypatch):
     import json
     from perfsage.vnext import engine
-    from perfsage.trace_validity import InvalidTraceError
+    import test_workbench_execution as fixtures
+    monkeypatch.setattr(fixtures,'synthetic_trace',lambda kind:b'# tracing_mark_write: no captured events\n')
     request,_=prepared_request(service,'trace')
     job=create_job(service,'invalid-trace',request)
-    def empty(*args,**kwargs):raise InvalidTraceError('no usable events')
-    monkeypatch.setattr(engine,'_snapshot_source',empty)
+    def forbidden(*args,**kwargs):raise AssertionError('production entered retired Python parser')
+    monkeypatch.setattr(engine,'_snapshot_source',forbidden)
     worker.execute_job(service,job['id'],1)
     with service.db() as db:
         row=db.execute('SELECT status,error_code,projection FROM jobs WHERE id=?',(job['id'],)).fetchone()

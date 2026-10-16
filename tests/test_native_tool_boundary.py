@@ -87,17 +87,22 @@ def test_transport_resume_retries_failed_reply_and_reuses_success(tmp_path,monke
     outcome=unresolved(tmp_path)
     config=dict(codrax=dict(enabled=True,executables=[dict(id='fake',path='unused')],timeout_seconds=1))
     calls=[]
+    assets=[dict(source_id='s',path=str(tmp_path/'official.db'),format='openharmony_sys_export',
+        source_supplement=dict(path=str(tmp_path/'original.sys'),format='openharmony_sys'))]
     def execute_tool(*args,**kwargs):
+        request=args[2]
+        assert request['trace']['path']==str(tmp_path/'original.sys')
+        assert request['trace']['binary'] is True
         calls.append(1)
         if len(calls)==1:raise OSError('temporary failure')
         return dict(result=dict(status='unknown',conclusions=[]))
     monkeypatch.setattr(codrax_runner,'_execute',execute_tool)
     run=tmp_path/'transport'
-    first=ToolSession(run,config,lambda:False).run(0,outcome,[])
+    first=ToolSession(run,config,lambda:False).run(0,outcome,assets)
     assert first['analysis']['codrax']['failed']==1
-    second=ToolSession(run,config,lambda:False).run(0,outcome,[])
+    second=ToolSession(run,config,lambda:False).run(0,outcome,assets)
     assert second['analysis']['codrax']['succeeded']==1
-    third=ToolSession(run,config,lambda:False).run(0,outcome,[])
+    third=ToolSession(run,config,lambda:False).run(0,outcome,assets)
     assert third['analysis']['codrax']['succeeded']==1
     assert len(calls)==2
     assert first['analysis']['findings'][0]['primary_conclusion']==third['analysis']['findings'][0]['primary_conclusion']

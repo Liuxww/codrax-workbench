@@ -59,7 +59,10 @@ class ToolSession:
             if reply is None or reply.get('status')!='succeeded':
                 request=json.loads(json.dumps(item['request']))
                 asset=routes.get(request['trace']['source_id'])
-                if asset is not None:request['trace']['path']=asset['path']
+                if asset is not None:
+                    trace_asset=asset.get('source_supplement') or asset
+                    request['trace']['path']=trace_asset['path']
+                    request['trace']['binary']=trace_asset.get('format')=='openharmony_sys'
                 endpoint=self.config['codrax']['executables'][ordinal%len(self.config['codrax']['executables'])]
                 try:
                     value=codrax_runner._execute(endpoint,folder/'codrax',request,
@@ -83,7 +86,8 @@ class ToolSession:
                 for record in request['records']:
                     route=routes.get(record['source_id'])
                     if route is not None:
-                        path=Path(route['path']).resolve()
+                        trace_asset=route.get('source_supplement') or route
+                        path=Path(trace_asset['path']).resolve()
                         record.update(trace_path=str(path),trace_directory=str(path.parent))
                         if not record.get('data_directory'):record['data_directory']=str(path.parent)
                 config=self.config['io_conversion']

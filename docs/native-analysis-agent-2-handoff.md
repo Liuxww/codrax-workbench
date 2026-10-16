@@ -1,5 +1,31 @@
 # Agent 2 原生查询与调查交接
 
+## 2026-10-16 远端丢帧任务 unexpected index 跟进
+
+用户报告丢帧入口在 `native_unit.py:94` 抛出 `NativeUnitRejected: unexpected index`，
+确认后面没有其他文字。本机没有该任务的 Trace/请求，现有输入尚未复现，不能据此
+认定与 Binder work=2 注册拒绝相同，也不能只凭标准库错误文字认定具体 Value 字段。
+Python 此行只转发 C++ 返回的错误；未在 Python 增加空结果、正常结果或求解回退。
+
+`analysis_unit.cpp` 已补充 native 阶段上下文：找帧、观测身份、索引、测量、匹配、根因
+调查、补充调查、群体验证、结果投影中的标准异常携带 `native unit stage=<stage>`，
+保留原始错误原因和失败返回码。bad_variant_access 和 out_of_range 有明确类型标签；
+bad_alloc 和取消仍按原专用类别透传，不能包装成普通拒绝。
+
+验证使用 `outputs/unit-error-context/perfsage_intervals.dll`：全部 43 个生产 C++ 源文件
+以 Clang C++17、`-O2 -Wall -Wextra -Werror` 构建，未链接旧 core 对象；构建时校验
+原生源文件/头文件快照。后续阶段诊断调整仅重编 analysis_unit 并核验其余快照一致。
+`tests/test_native_unit_error_context.py`、`tests/test_native_unit_sources_production.py`、
+`tests/test_native_unit_boundary.py` 共 **20 passed**。新增真实 ABI 回归验证有效丢帧可以
+产出等待上下文和已初始化 result 信封；错误配置会保留原因并显示 plan_scopes 阶段。
+边界套件含受控 Python callable 测试，不把它当作真实数据或原生取消端到端验收。
+
+**交给集成阶段的未决项：**真实任务这次 `unexpected index` 的具体根因仍未确定。
+需要实际运行库更新后返回的 stage、原始错误及对应任务范围，或可复现的合成请求；
+据此缩小到具体阶段/字段再修复。现有通过只证明本机合成路径和错误传递，不证明远端
+真实问题已消失。此前 result 尚未创建时写入 kernel_wait_context 的问题当前已修复，
+新增回归覆盖该结果投影顺序；不要把它无证据地套用为所有 unexpected index 的根因。
+
 日期：2026-10-16
 
 本文记录 Agent 2 已交付的局部实现、验证边界及需集成阶段继续处理的问题。它不是

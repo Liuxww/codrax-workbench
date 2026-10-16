@@ -119,11 +119,11 @@ def result_payload(status,kind):
     return json.loads(Path(status['artifacts'][name]).read_text(encoding='utf-8'))
 
 
-def test_parser_memory_failure_is_projected_without_blank_error_or_success(service,monkeypatch):
-    from perfsage.vnext import engine
+def test_parser_memory_failure_is_projected_without_blank_error_or_success(service,monkeypatch,caplog):
+    from perfsage import native_unit
     request,_=prepared_request(service,'trace')
     def fail_allocation(*args,**kwargs):raise MemoryError()
-    monkeypatch.setattr(engine,'_snapshot_source',fail_allocation)
+    monkeypatch.setattr(native_unit,'execute',fail_allocation)
     job=create_job(service,'memory-failure',request)
     worker.execute_job(service,job['id'],1)
     with service.db() as db:
@@ -131,9 +131,14 @@ def test_parser_memory_failure_is_projected_without_blank_error_or_success(servi
         assert not db.execute('SELECT 1 FROM artifacts WHERE job_id=?',(job['id'],)).fetchone()
     assert saved['status']=='failed'
     assert saved['error_code']=='analysis_memory_exhausted'
+    assert 'stage=native_unit status=failed' in caplog.text
+    assert 'error_type=MemoryError' in caplog.text and 'source_ids=' in caplog.text
     projection=json.loads(saved['projection'])
-    assert projection['analysis_coverage']['analyzed']==0
-    assert projection['analysis_coverage']['failed']==1
+    # No outcome was returned: neither successful nor failed source counts
+    # can be invented, including when earlier units may have completed.
+    assert projection['analysis_coverage']['statistics_unavailable'] is True
+    assert 'analyzed' not in projection['analysis_coverage']
+    assert 'failed' not in projection['analysis_coverage']
     assert str(service.root) not in json.dumps(projection['analysis_coverage'])
 
 

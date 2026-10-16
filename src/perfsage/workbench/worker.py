@@ -421,6 +421,12 @@ def execute_job(store,job_id,attempt):
                     db.execute("UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!='ready'",
                                ('cancelled' if current['cancel_requested'] else 'failed',getattr(exc,'code','worker_failed'),job['dataset_id']))
         error_code=getattr(exc,'code','worker_failed')
+        if isinstance(exc,MemoryError) and job['kind']=='analysis':
+            error_code='analysis_memory_exhausted'
+            # The native call did not return an outcome. Previously committed
+            # units may exist, so zero/failed source counts would be fictional.
+            progress('analysis',analysis_error_code=error_code,
+                     analysis_coverage={'statistics_unavailable':True})
         if isinstance(exc,ValueError) and str(exc)=='window_reference_ambiguous_or_unregistered':
             error_code='window_reference_ambiguous_or_unregistered'
         complete('cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',error_code)

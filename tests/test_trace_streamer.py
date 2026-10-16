@@ -202,12 +202,12 @@ def test_invalid_trace_is_successful_skip_not_execution_failure():
 def test_all_invalid_trace_task_publishes_warning_and_succeeds(tmp_path,monkeypatch):
     import json
     from perfsage.vnext import engine
-    from perfsage.trace_validity import InvalidTraceError
     trace=tmp_path/'input.ftrace'
-    trace.write_text('demo-10 (10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame 1\n'
-                     'demo-10 (10) [000] .... 1.010001: tracing_mark_write: E\n')
-    def empty(*args,**kwargs):raise InvalidTraceError('no usable events')
-    monkeypatch.setattr(engine,'_snapshot_source',empty)
+    # A recognizable text container with no physical events. The actual native
+    # reader must establish emptiness; patching a retired Python parser cannot.
+    trace.write_text('# tracing_mark_write: capture contains no events\n')
+    def forbidden(*args,**kwargs):raise AssertionError('production entered Python parser')
+    monkeypatch.setattr(engine,'_snapshot_source',forbidden)
     config=engine._configuration(None);config['workers']=1
     created=engine.create_run([str(trace)],tmp_path/'workspace',analysis_config=config)
     run=created
