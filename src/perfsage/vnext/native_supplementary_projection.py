@@ -1,0 +1,68 @@
+"""Format saved native verdicts; never investigate facts or promote candidates."""
+import math
+
+from ..analysis.model_candidates import is_llm_candidate
+
+
+def _title(verdict):
+    from ..analysis.results import _hypothesis_title
+    from ..analysis.mechanisms import mechanism_label
+    from ..analysis.explanations import FUNCTION_RULES
+    from ..analysis.public_mechanisms import baseline
+    mechanism=verdict.get('mechanism') or verdict.get('root_cause_id')
+    title=verdict.get('root_cause') or mechanism_label(mechanism)
+    if title:return title
+    for identity,label,*_ in FUNCTION_RULES:
+        if identity==mechanism:return label
+    for rule in baseline().get('mechanisms',[]):
+        if rule['id']==mechanism:return rule['title']
+    if mechanism=='gc_execution':return 'GC执行耗时'
+    if mechanism=='gc_completion_wait':return 'GC完成等待'
+    return _hypothesis_title(dict(verdict,mechanism=mechanism))
+
+
+def append_native_supplementary(existing,finding):
+    """Append saved supported verdicts, preserving every existing display slot.
+
+    Primary selection, causal decisions, impact measurement and population
+    accounting remain with their existing owners. Canonical identity is the
+    shared conclusion contract, used here only to avoid duplicate display rows.
+    """
+    from ..analysis.conclusion_merge import identify_conclusions
+    from ..analysis.results import _hypothesis_title,wait_evidence_text
+    output=list(existing)
+    candidates=[row for index,row in enumerate(finding.get('hypotheses') or [])
+                if (index>0 or row.get('supplementary')) and row.get('status')=='supported'
+                and not is_llm_candidate(row)]
+    if not candidates:return output
+    def key(row):
+        normalized=identify_conclusions([row],finding)[0]
+        return (normalized.get('root_cause_id'),normalized.get('root_cause_scope'))
+    seen={key(row) for row in existing}
+    for verdict in candidates:
+        mechanism=verdict.get('mechanism') or verdict.get('root_cause_id')
+        if not mechanism or mechanism in ('unknown','excluded_by_constraint'):continue
+        title=_title(verdict)
+        if title in ('原因待确认','原因未明确'):continue
+        evidence=verdict.get('evidence') or {}
+        detail=evidence if isinstance(evidence,dict) else {}
+        markers=verdict.get('trace_markers') or detail.get('markers') or []
+        impact=verdict.get('impact_duration_ns',verdict.get('impact_ns'))
+        text=wait_evidence_text(verdict) if _hypothesis_title(verdict)!='原因待确认' else ''
+        if not text:text=verdict.get('reason') or title
+        row=dict(root_cause=title,root_cause_id=mechanism,status='supported',
+            source='native_frame_decision',supplementary=True,
+            native_decision_id=verdict.get('id'),evidence=text,
+            thread_id=verdict.get('thread_id',finding.get('thread_id')),
+            trace_markers=markers,high_load_threads=[],priority_competitors=[])
+        if isinstance(impact,(int,float)) and not isinstance(impact,bool) and math.isfinite(impact) and impact>=0:
+            row['impact_duration_ns']=impact
+            row['evidence']+='；实测贡献 %.2f ms'%(impact/1e6)
+        for field in ('signature_key','thread_role','root_cause_scope','function_detail',
+                      'io_detail','wait_detail','network_detail'):
+            if verdict.get(field) is not None:row[field]=verdict[field]
+        identity=key(row)
+        if identity in seen:continue
+        seen.add(identity)
+        output.append(dict(row,rank=len(output)+1))
+    return output

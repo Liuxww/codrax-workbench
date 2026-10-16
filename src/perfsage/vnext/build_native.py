@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import hashlib
 import json
+import time
 from perfsage.native_library import default_output_path
 
 
@@ -72,6 +73,8 @@ def main(argv=None):
     parser.add_argument('--output',type=Path,help='output library; defaults to the project build directory')
     parser.add_argument('--incremental',action='store_true',
                         help='Reuse verified compiler/source/header object files under the output directory')
+    parser.add_argument('--cache-dir',type=Path,help='Persistent object cache, independent of staging/output paths')
+    parser.add_argument('--jobs',type=int,default=min(8,os.cpu_count() or 1),help='Parallel compiler processes (default: up to 8 CPUs)')
     parser.add_argument('--smoke-tests',action='store_true',
                         help='Build/run native query and population smoke against the SAME production objects (requires --incremental)')
     parser.add_argument('--reference-kernels',action='store_true',
@@ -79,6 +82,8 @@ def main(argv=None):
     parser.add_argument('--reference-decisions',action='store_true',
                         help='Verification only: keep numeric kernels, omit native decisions/projections')
     args=parser.parse_args(argv)
+    if args.jobs<1:parser.error('--jobs must be positive')
+    started=time.perf_counter()
     if args.smoke_tests and (not args.incremental or args.reference_kernels or args.reference_decisions):
         parser.error('--smoke-tests requires a complete --incremental build')
     if not args.compiler:
@@ -131,63 +136,64 @@ def main(argv=None):
         command.append('/DPERFSAGE_REFERENCE_PARSERS_ONLY' if is_msvc else '-DPERFSAGE_REFERENCE_PARSERS_ONLY')
     env=_windows_build_environment(dict(os.environ))
     if compiler.is_file():env['PATH']=str(compiler.resolve().parent)+os.pathsep+env.get('PATH','')
-    if args.incremental:
-        tool=Path(shutil.which(args.compiler) or args.compiler).resolve()
-        attributes=tool.stat()
-        headers=hashlib.sha256()
-        for header in sorted(native.glob('*.h')):
-            headers.update(header.name.encode('utf-8'));headers.update(header.read_bytes())
-        identity=json.dumps(dict(compiler=str(tool),size=attributes.st_size,mtime=attributes.st_mtime_ns,
-            flags=command,headers=headers.hexdigest(),include=env.get('INCLUDE'),platform=sys.platform),sort_keys=True)
-        cache=args.output.parent/'native-objects'/hashlib.sha256(identity.encode('utf-8')).hexdigest()[:20]
-        cache.mkdir(parents=True,exist_ok=True);objects=[]
-        for index,source in enumerate(sources,1):
-            digest=hashlib.sha256(source.read_bytes()).hexdigest()
-            obj=cache/(source.stem+'-'+digest+('.obj' if sys.platform=='win32' else '.o'))
-            if not obj.is_file():
-                temporary=obj.with_suffix(obj.suffix+'.building')
-                compile_flags=[part for part in command if part not in ('-shared','/LD')]
-                compile_suffix=['/c','/Fo:'+str(temporary.resolve())] if is_msvc else ['-c','-o',str(temporary.resolve())]
-                print('native_compile %d/%d %s'%(index,len(sources),source.name),flush=True)
-                try:
-                    subprocess.run(compile_flags+[str(source)]+compile_suffix,check=True,env=env)
-                    if hashlib.sha256(source.read_bytes()).hexdigest()!=digest:
-                        raise RuntimeError('native source changed during compilation; retry the build: '+source.name)
-                    os.replace(temporary,obj)
-                finally:
-                    temporary.unlink(missing_ok=True)
-            objects.append(str(obj))
-        link=[args.compiler,'/nologo','/LD'] if is_msvc else [args.compiler,'-shared']
+    from .native_build_cache import NativeBuild
+    tool=Path(shutil.which(args.compiler) or args.compiler).resolve()
+    cache=args.cache_dir or args.output.parent/'native-objects'
+    builder=NativeBuild(cache,tool,env,jobs=args.jobs,reuse=args.incremental,is_msvc=is_msvc)
+    stats={}
+    try:
+        compile_flags=[part for part in command if part not in ('-shared','/LD')]
+        objects=builder.objects(sources,compile_flags)
+        stats['production']=dict(builder.stats)
+        link=[str(tool),'/nologo','/LD'] if is_msvc else [str(tool),'-shared']
         if not is_msvc and sys.platform!='win32':link+=['-pthread']
         if is_gcc and sys.platform=='win32':link+=['-static-libgcc','-static-libstdc++']
+        candidate=builder.work/args.output.name
+        destination=['/Fe:'+str(candidate)] if is_msvc else ['-o',str(candidate)]
         if source_snapshot()!=frozen_sources:raise RuntimeError('native sources/headers changed during build; retry from a stable source generation')
-        subprocess.run(link+objects+suffix+suffix_link,check=True,env=env)
+        builder.validate()
+        builder.run(link+list(map(str,objects))+destination+suffix_link)
         if args.smoke_tests:
             tests=native.parent/'tests'
-            for name in ('native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
-                         'native_main_source_adaptation','native_parallel_2_investigation',
-                         'native_parallel_3_continuation','native_parallel_4_population_history'):
-                source=tests/(name+'.cpp')
+            names=('native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
+                   'native_main_source_adaptation','native_parallel_2_investigation',
+                   'native_parallel_3_continuation','native_parallel_4_population_history')
+            test_sources=[tests/(name+'.cpp') for name in names]
+            for source in test_sources:
                 if not source.is_file():raise FileNotFoundError('native smoke source unavailable: '+str(source))
-                target=args.output.parent/(name+('.exe' if sys.platform=='win32' else ''))
-                if is_msvc:
-                    flags=[args.compiler,'/nologo','/std:c++17','/EHsc','/O2','/W4','/WX','/UNDEBUG','/I'+str(native)]
-                    destination=['/Fe:'+str(target.resolve())]
-                else:
-                    flags=[args.compiler,'-std=c++17','-O2','-Wall','-Wextra','-Werror','-UNDEBUG','-I'+str(native)]
-                    if sys.platform!='win32':flags+=['-pthread']
-                    destination=['-o',str(target.resolve())]
-                subprocess.run(flags+[str(source)]+objects+destination+suffix_link,check=True,env=env)
+            if is_msvc:
+                flags=[str(tool),'/nologo','/std:c++17','/EHsc','/O2','/W4','/WX','/UNDEBUG','/I'+str(native)]
+            else:
+                flags=[str(tool),'-std=c++17','-O2','-Wall','-Wextra','-Werror','-UNDEBUG','-I'+str(native)]
+                if sys.platform!='win32':flags+=['-pthread']
+            test_objects=builder.objects(test_sources,flags)
+            for name,test_object in zip(names,test_objects):
+                target=builder.work/(name+('.exe' if sys.platform=='win32' else ''))
+                destination=['/Fe:'+str(target)] if is_msvc else ['-o',str(target)]
+                test_link=[str(tool),'/nologo'] if is_msvc else [str(tool)]
+                if not is_msvc and sys.platform!='win32':test_link+=['-pthread']
+                builder.run(test_link+[str(test_object)]+list(map(str,objects))+destination+suffix_link)
                 fixture_args=([str(tests/'fixtures'/'native_parallel'/'4'/'population_history.json')]
                     if name=='native_parallel_4_population_history' else [])
-                subprocess.run([str(target.resolve())]+fixture_args,check=True,env=env)
-    else:
-        subprocess.run(command+[str(source) for source in sources]+suffix+suffix_link,check=True,env=env)
+                builder.run([str(target)]+fixture_args)
+        builder.validate()
+        if source_snapshot()!=frozen_sources:
+            raise RuntimeError('native sources/headers changed during build; candidate was not accepted')
+        # Validate before publication; compiler/test failures retain the prior library.
+        import uuid
+        publication=args.output.with_name(args.output.name+'.'+uuid.uuid4().hex+'.part')
+        try:
+            shutil.copy2(candidate,publication)
+            os.replace(publication,args.output)
+        finally:publication.unlink(missing_ok=True)
+        stats.update(total=dict(builder.stats),elapsed_seconds=round(time.perf_counter()-started,3))
+    finally:builder.close()
     if source_snapshot()!=frozen_sources:
         raise RuntimeError('native sources/headers changed during build; candidate was not accepted')
     args.output.with_suffix(args.output.suffix+'.build.json').write_text(json.dumps(dict(
         compiler=str(compiler),sources=frozen_sources,flags=command,incremental=args.incremental,
-        artifact_sha256=hashlib.sha256(args.output.read_bytes()).hexdigest()),indent=2),encoding='utf-8')
+        artifact_sha256=hashlib.sha256(args.output.read_bytes()).hexdigest(),build_stats=stats),indent=2),encoding='utf-8')
+    print("native_build_summary "+json.dumps(stats,sort_keys=True),flush=True)
     print(args.output.resolve());return 0
 
 

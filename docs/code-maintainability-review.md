@@ -1,5 +1,50 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-16 scope_catalog 已成功但帧操作未知
+
+检视发现原生迁移存在多处断点：目录级操作命中同执行多份 Trace 被误判 source_unresolved；
+目标/基线范围匹配在获得目录帧归属前读取原 observation.scope，操作绑定只用于事后报告；
+不透明本地下载路径仅带 case_directory 时未将旧 from_source 的业务身份装入原生请求。
+前两处在 C++ 修复，来源业务身份装配复用 Python 既有函数。以 side/目录/用例/执行索引
+限定候选，再逐 Trace 时钟归一操作时间；不恢复 Python 帧匹配，不按同名帧强行配对。
+最短区间、等长较晚起点、同边界冲突及重复记录规则对照 Python。全量盘点、问题帧与
+重点操作共享绑定；未匹配也保留可信测试用例身份，并输出逐来源原因与时钟诊断。
+真实场景尚未取得，不能仅凭 scope_catalog 的 1 case/20 operations 断言该场景唯一原因。
+
+## 2026-10-16 原生补充结论直接投影
+
+C++ 每帧 hypotheses 的 supported 补充判定此前没有直接进入报告，显示依赖旧补充
+调查再次识别。共用帧投影追加保存的原生判定并去重，保留原主结论和概览口径；
+Python 只做名称、详情及点位显示，不重新取证、决定因果或提升模型候选。
+不改 ABI、类关系、分析缓存版本及冻结基线。行为测试与兼容边界见
+native-supplementary-report.md，独立验收产物 outputs/supplementary-display-20261016。
+
+## 2026-10-16 原生构建并行、依赖增量与更新缓存
+
+构建职责保留 Python，新增 NativeBuild 仅负责编译器进程、真实传递依赖和对象缓存；
+build_native 负责源列表、原优化参数、原生验证及候选发布，update 负责备份、加载校验和重启。
+自动最多 8 个编译进程，按原顺序链接；每次调用编译器扫描实际依赖（含系统头），
+缓存绑定工具链/环境/参数/依赖内容并校验对象摘要。新增可选头不会漏失效，输入变化、
+编译失败不发布候选；六组 smoke 只缓存编译对象，仍全部实际执行。
+update 固定复用项目 runtime/build/native-cache，不绑定每次 staging/output 路径，
+原失败保持停止、备份和健康检查要求不变。构建缓存与分析缓存互不替代。
+
+同源同机 Clang / Windows，4 物理核 8 逻辑核，15.91 GiB 内存：含全部六组 smoke 的
+首次构建 518.71→273.52 s（减少 47.3%）；无变化且新 staging 输出 71.58→57.12 s
+（减少 20.2%）。首次进程树峰值 RSS 0.59→1.93 GiB；暖构建 0.28→0.24 GiB。
+新暖构建生产 43、测试 6 对象全部命中，验证照常执行。未清空 OS 页缓存，冷指对象缓存为空。
+原始命令、日志、环境、源摘要、峰值和汇总保存 outputs/build-speed-20261016/summary.json；
+Linux GCC / 真实 MSVC 耗时未验收。详细命令与适用边界见 native-build.md。
+
+## 2026-10-16 Excel Fence/卓易通观测身份缺失
+
+用户报告 investigate_scopes 的 dependency query identity is missing observation_id。
+用旧库复现 Excel→窗口输入→原生执行链，及显式线程、兜底找帧两条 ABI 用例，均报同错。
+原因是统一身份阶段只处理 metric，非指标窗口展开的应用帧遗漏 observation_id。
+在 C++ 控制器已有身份装配阶段补齐来源/窗口/帧/线程/半开范围的稳定身份，已有指标算法
+和显式身份保留，缺少来源快照仍严格拒绝。根因规则、找帧范围、阈值和缓存版本不变。
+修复构建在上述同源编译对照之后单独进行，不计入提速比例。未重写历史失败状态或已发布报告。
+
 ## 2026-10-16 本机任务 919ac9b4 与普通帧报告回归
 
 另修版本对比的 `dependency query identity is missing source_sha256`：冻结计划允许摘要
@@ -21,6 +66,31 @@ frame_trace_window 只有原生 states/functions 而缺少前端 tracks/events�
 新增真实 ABI/HTML 行为测试覆盖混合平台雷达、双侧平台选择、精确同帧渲染关联、
 postAndWait 与无交接、错误进程/帧 ID、不依赖线程全名、逐线程调度和实际缩略图事件。
 集中构建及测试产物位于 outputs/e2e-effects-20261016，最终结果另记，不更新冻结输出。
+
+最终库为 outputs/native-source-integration-20261016/perfsage_frame_parity_final.dll，
+SHA256 b0ef5f74a5db1d7e971e6e8bc728a6c75fcccf3e37b1496875fc6d6f9847e107。
+使用 scripts/build_vnext_native.py --compiler .toolchain/LLVM/bin/clang++.exe --incremental
+--smoke-tests --output 上述路径，六组使用生产对象的原生 smoke 完成。
+Python 设置 PYTHONPATH=src、PERFSAGE_NATIVE_LIBRARY=上述绝对库路径，执行
+outputs/workbench-local/venv/Scripts/python.exe -m pytest 后接以下套件：
+test_native_frame_report_parity、test_radar_guest_report_completeness、test_native_session_evidence、
+test_vnext_platform_scope、test_frame_handoff、test_native_parallel_1_sources_scopes、
+test_native_unit_boundary、test_native_unit_orchestration、test_frame_explanation_assets、
+test_vnext_single_dataset_report（均为 tests/ 下 .py）。最终 133 passed / 15.70s，
+日志 outputs/e2e-effects-20261016/frame-parity-final-tests.log。
+报告回归另外修复旧单线程显示资产缺失外层 TID 导致证据调用未标记、相同主结论证据
+被重复标记；只使用唯一显示线程身份，不猜测多线程归属。未知仍允许展示实际事件，
+空事件轨道不生成缩略图。以上属于报告投影修复，不重新调查或计入确认影响。
+这不是全仓一致性/规模最终验收，既有冻结基线及未关闭验收项保持原记录。
+
+真实复现读取 919ac9b4 的同一份 SYS，最终库任务 completed，59.915s、进程树峰值
+RSS 1470627840 bytes。此为功能复测，未做冷缓存/隔离性能对照；结论与显示格式重整
+前逐项相同。实际报告检查另发现 Harmony frame_duration 未归组帧被隐藏，修正 Python
+展示准入，复用结果重投影 1.148s，HTML 3 帧且 3 帧均有事件；不重解析 SYS。
+证据在 outputs/e2e-effects-20261016/frame-parity-real-sys-final/audit.json 与
+frame-parity-saved-report.log。该样本没有符合阈值的 AOSP 目标帧，真实 RenderThread
+与内网版本任务验收不能由这个样本替代；它们本次通过合成 ABI/恢复/HTML 测试。
+本机服务保留原工作区、账号及配置，已显式切换到最终候选库并验证 /health 与首页。
 
 ## 2026-10-16 雷达/卓易通应用身份与报告漏帧
 

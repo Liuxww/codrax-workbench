@@ -493,6 +493,7 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
+        "bind_observation_identity(source, input window, exact frame scope): StableObservationId",
         "application_platform(config, source side): selected frame directory and radar admission",
         "joint(main, render, composition, preframe): JointScope",
         "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan",
@@ -512,6 +513,8 @@
       "kind": "cpp",
       "members": [
         "match(target, baseline, model): MatchBatch",
+        "qualify_operation_catalog(side, directory, case, execution): source candidates (one-to-many)",
+        "assign_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and diagnostics",
         "perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk",
         "perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity",
         "candidate scope: application + case + execution + operation; source is provenance"

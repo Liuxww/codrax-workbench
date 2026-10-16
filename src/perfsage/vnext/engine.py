@@ -45,7 +45,7 @@ from .contracts import stable_id,validate_constraints
 from .jank_detection import (validate_config as validate_jank_detection, detect as detect_jank,
                              excluded_jank_thread,JANK_DETECTION_VERSION,frame_markers,DO_FRAME)
 from .importer import scan,read_metric_bundle
-from .case_identity import from_trace_path
+from .case_identity import from_trace_path,from_source
 from .phase_progress import PhaseProgress
 from .investigation import (group_findings,attach_counterexamples,
                             invalidate_optimizations_from_group_validation)
@@ -395,6 +395,11 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','io_map_files','io_map_prepared','prepared_source_id','capture_name','case_directory','business_identity_required') if key in context})
             if acquisition_metadata is not None:
                 source.update({key:context[key] for key in ('test_case_name','test_case_execution_id') if key in context})
+        # A version/shared acquisition may store the Trace under an opaque
+        # local filename. Reuse the same directory identity contract as the
+        # former scope matcher before handing frozen metadata to C++.
+        qualified=from_source(source)
+        if qualified:source.update(qualified)
     if not sources:raise ValueError('no input files found after directory filtering')
     config.update(engine=ENGINE_VERSION,
         backend=backend or config.get('backend','numpy'),

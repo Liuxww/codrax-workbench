@@ -83,6 +83,15 @@ def test_supplementary_layout_decisions_satisfy_workbench_result_contract(tmp_pa
     assert projected['decisions']==analysis['decisions']
     assert [row['primary_conclusion'] for row in projected['findings']]==[row['primary_conclusion'] for row in analysis['findings']]
     assert [row['states_ns'] for row in projected['findings']]==[row['states_ns'] for row in analysis['findings']]
+    # Duration-based Harmony callbacks are real frames even without problem
+    # group admission or an AOSP do_frame_vsync_id.
+    projected['groups']=[];projected['formal_groups']=[]
+    report=adapt(projected,explanation_source=lambda *args,**kwargs:{})
+    assert len(report['frame']['items'])==1
+    assert report['frame']['items'][0]['trace_evidence']['target']['event_count']>0
+    projected['findings']=[dict(row,result={key:value for key,value in row['result'].items()
+        if key!='frame_timeline'}) for row in projected['findings']]
+    assert len(adapt(projected,explanation_source=lambda *args,**kwargs:{})['frame']['items'])==1
 
 
 def test_saved_report_keeps_ungrouped_frames_even_with_older_empty_display_cache(tmp_path):

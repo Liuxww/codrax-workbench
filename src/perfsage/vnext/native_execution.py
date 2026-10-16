@@ -306,6 +306,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if tools is not None and request['kind']=='trace':
             outcome=tools.run(order[id(job)],outcome,assets)
         elif tools is not None:tools.skip(order[id(job)])
+        inventory=outcome.get('analysis',{}).get('operation_frame_observations') or {}
+        for alignment in inventory.get('alignment',[]):
+            LOG.warning('run_id=%s stage=operation_alignment_execution source_id=%s side=%s '
+                'observations=%s matched=%s unmatched=%s catalog_records=%s bound_records=%s '
+                'eligible_records=%s clock_status=%s clock_origin=%s offset_ns=%s uncertainty_ns=%s reasons=%s',
+                request['manifest']['run_id'],alignment.get('source_id'),alignment.get('side'),
+                alignment.get('observed'),alignment.get('matched'),alignment.get('unmatched'),
+                alignment.get('catalog_records'),alignment.get('bound_records'),alignment.get('eligible_records'),
+                alignment.get('clock_status'),alignment.get('clock_origin'),alignment.get('offset_ns'),
+                alignment.get('uncertainty_ns'),alignment.get('reasons'))
         diagnostics=outcome.get('diagnostics') if isinstance(outcome,dict) else None
         source_diagnostics=diagnostics.get('source_diagnostics',[]) if isinstance(diagnostics,dict) else []
         for row in source_diagnostics if isinstance(source_diagnostics,list) else []:

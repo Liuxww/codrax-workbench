@@ -971,6 +971,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             target['problem_causes']=cause_summary(finding,target,hypothesis)
             target['analysis_results'],primary_rank=order_frame_conclusions(
                 normalize_supplementary(target['analysis_results']),target['problem_causes'])
+        # Native verdicts are already computed. Project missing supplementary
+        # rows after overview accounting, without another causal investigation.
+        from .native_supplementary_projection import append_native_supplementary
+        target['analysis_results']=append_native_supplementary(target['analysis_results'],finding)
         baseline_data = None
         if baseline:
             baseline_result = baseline.get('result') or {}
@@ -1403,8 +1407,14 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     for row in findings:
         if row.get('side')!='target' or row.get('metric_kind')!='jank':continue
         scope=row.get('scope') or {}
+        timeline=(row.get('result') or {}).get('frame_timeline') or row.get('frame_timeline') or {}
+        linked=(timeline.get('status')=='frame_linked' and any(
+            link.get('thread_id')==row.get('thread_id') and
+            min(link.get('end_ns',0),row.get('end_ns',0))>
+            max(link.get('start_ns',0),row.get('start_ns',0))
+            for link in timeline.get('frame_links') or []))
         if (scope.get('do_frame_vsync_id') is not None or scope.get('frame_association') in
-                ('do_frame_ancestor','unique_same_thread_containing_do_frame','receive_vsync_ancestor')):
+                ('do_frame_ancestor','unique_same_thread_containing_do_frame','receive_vsync_ancestor') or linked):
             display_members.add(row['observation_id'])
     unmatched_frame_reasons = {row['target_observation_id']: row.get('reason')
                                for row in ((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows', [])

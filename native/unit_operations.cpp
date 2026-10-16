@@ -1,5 +1,6 @@
 #include "unit_operations_detail.h"
 
+#include <filesystem>
 #include <map>
 #include <set>
 
@@ -15,6 +16,10 @@ std::string source_id(const SourceSet& sources,std::size_t index) {
 std::string source_side(const SourceSet& sources,std::size_t index) {
     const auto* row=descriptor(sources,index);
     return row?first_string(*row,{"side","role"}):std::string();
+}
+std::string directory_key(std::string path) {
+    std::replace(path.begin(),path.end(),'\\','/');
+    return path.empty()?path:std::filesystem::u8path(path).lexically_normal().generic_u8string();
 }
 std::optional<std::int64_t> normalized_bound_ns(const V& row,const V* source,
         const char* field) {
@@ -145,40 +150,75 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     if(!array(raw_scopes))raw_scopes=get(comparison_input,"operations");
     const auto* operations=array(raw_scopes);
     std::map<std::string,std::size_t> source_index;
+    using CaseKey=std::tuple<std::string,std::string,std::string>;
+    std::map<CaseKey,std::vector<std::size_t>> by_case;
+    std::map<std::pair<std::string,std::string>,std::vector<std::size_t>> by_directory,by_locator;
     for(std::size_t i=0;i<sources.entries.size();++i) {
         const auto id=source_id(sources,i);
         if(!id.empty())source_index.emplace(id,i);
+        const auto& desc=sources.entries[i].descriptor;
+        const auto side=source_side(sources,i);
+        const auto name=first_string(desc,{"test_case_name","test_case","test_scene_name"});
+        const auto execution=first_string(desc,{"test_case_execution_id","execution_id","execution"});
+        if(!name.empty()&&!execution.empty())by_case[{side,name,execution}].push_back(i);
+        const auto directory=directory_key(first_string(desc,{"data_directory","case_directory"}));
+        if(!directory.empty())by_directory[{side,directory}].push_back(i);
+        const auto path=first_string(desc,{"path"});
+        for(const auto& locator:std::set<std::string>{id,path,std::filesystem::u8path(path).filename().u8string()})
+            if(!locator.empty())by_locator[{side,locator}].push_back(i);
     }
     std::set<std::string> seen;
     if(operations)for(std::size_t i=0;i<operations->size();++i) {
         if((i&255u)==0)check_cancelled(control);
         const auto& raw=(*operations)[i];
         if(!object(&raw))continue;
-        auto scope=operation_scope(raw);
-        auto sid=first_string(raw,{"source_id","trace_id"});
-        if(sid.empty())sid=first_string(scope,{"source_id","trace_id"});
-        std::optional<std::size_t> index;
-        const auto found=source_index.find(sid);
-        if(found!=source_index.end()&&!truthy(get(raw,"_unresolved_source")))index=found->second;
-        else if(sid.empty()&&!truthy(get(raw,"_unresolved_source"))) {
-            auto side=first_string(raw,{"side","role"});
-            if(side.empty())side=first_string(scope,{"side","role"});
-            const auto case_name=scope_value(scope,{"test_case_name","test_case","test_scene_name"});
-            const auto execution=scope_value(scope,{"test_case_execution_id","execution_id","execution"});
-            for(std::size_t source=0;source<sources.entries.size();++source) {
-                const auto* desc=descriptor(sources,source);
-                if(!desc||(!side.empty()&&source_side(sources,source)!=side))continue;
-                const auto directory=first_string(raw,{"data_directory"});
-                if(!directory.empty()&&directory!=first_string(*desc,{"data_directory","case_directory"}))continue;
-                const auto source_case=first_string(*desc,{"test_case_name","test_case","test_scene_name"});
-                const auto source_execution=first_string(*desc,{"test_case_execution_id","execution_id","execution"});
-                if((case_name.empty()||source_case==case_name)&&
-                   (execution.empty()||source_execution==execution)) {
-                    if(index){index.reset();break;}
-                    index=source;
+        const auto raw_scope=operation_scope(raw);
+        auto sid=first_string(raw,{"source_id"});
+        if(sid.empty())sid=first_string(raw_scope,{"source_id"});
+        auto requested_side=first_string(raw,{"side","role"});
+        if(requested_side.empty())requested_side=first_string(raw_scope,{"side","role"});
+        const auto case_name=scope_value(raw_scope,{"test_case_name","test_case","test_scene_name"});
+        const auto execution=scope_value(raw_scope,{"test_case_execution_id","execution_id","execution"});
+        const auto directory=directory_key(first_string(raw,{"data_directory"}));
+        std::vector<std::size_t> candidates;
+        if(!truthy(get(raw,"_unresolved_source"))) {
+            if(!sid.empty()) {
+                if(const auto found=source_index.find(sid);found!=source_index.end())candidates.push_back(found->second);
+            } else {
+                if(!case_name.empty()&&!execution.empty()) {
+                    const auto found=by_case.find({requested_side,case_name,execution});
+                    if(found!=by_case.end())candidates=found->second;
+                }
+                if(!directory.empty()) {
+                    const auto found=by_directory.find({requested_side,directory});
+                    if(found!=by_directory.end())candidates.insert(candidates.end(),found->second.begin(),found->second.end());
+                } else if(candidates.empty()) {
+                    const auto locator=first_string(raw,{"trace_path","trace_id"});
+                    const auto found=by_locator.find({requested_side,locator});
+                    if(found!=by_locator.end())candidates=found->second;
                 }
             }
         }
+        candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](auto index) {
+            const auto& desc=sources.entries[index].descriptor;
+            if(!requested_side.empty()&&requested_side!=source_side(sources,index))return true;
+            const auto source_case=first_string(desc,{"test_case_name","test_case","test_scene_name"});
+            const auto source_execution=first_string(desc,{"test_case_execution_id","execution_id","execution"});
+            if(truthy(get(desc,"business_identity_required"))&&(source_case.empty()||source_execution.empty()))return true;
+            if(!source_case.empty()&&!source_execution.empty()&&
+               (case_name!=source_case||execution!=source_execution))return true;
+            const auto source_directory=directory_key(first_string(desc,{"data_directory","case_directory"}));
+            return !directory.empty()&&!source_directory.empty()&&directory!=source_directory;
+        }),candidates.end());
+        std::sort(candidates.begin(),candidates.end());
+        candidates.erase(std::unique(candidates.begin(),candidates.end()),candidates.end());
+        // A directory operation catalog belongs to every qualified Trace in
+        // that execution. Normalize its Unix bounds independently per source;
+        // multiple captures are not ambiguous alternative source identities.
+        if(candidates.empty())candidates.push_back(sources.entries.size());
+        for(const auto candidate:candidates) {
+        const std::optional<std::size_t> index=candidate<sources.entries.size()?std::optional<std::size_t>(candidate):std::nullopt;
+        auto scope=raw_scope;
         auto side=first_string(raw,{"side","role"});
         if(side.empty())side=first_string(scope,{"side","role"});
         if(side.empty()&&index)side=source_side(sources,*index);
@@ -200,7 +240,8 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 if(!alt_end)alt_end=normalized_bound_ns(scope,index?descriptor(sources,*index):nullptr,"end_time_us");
                 if(alt_end) {const auto key=source+":"+side+":"+identity+":"+std::to_string(*alt)+":"+std::to_string(*alt_end);
                     if(!seen.insert(key).second)continue;
-                    result.operations.push_back(OperationRecord{index.value_or(sources.entries.size()),source,side,identity,scope,*alt,*alt_end,"observed"});
+                    result.operations.push_back(OperationRecord{index.value_or(sources.entries.size()),source,side,identity,scope,*alt,*alt_end,
+                        !index?"source_unresolved":valid_range(*alt,*alt_end)?"observed":"invalid_interval"});
                     continue;}
             }
         }
@@ -212,6 +253,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         else if(!valid_range(*start,*end))status="invalid_interval";
         result.operations.push_back(OperationRecord{index.value_or(sources.entries.size()),source,side,
             identity,scope,start,end,status});
+        }
     }
 
     // Scope annotations already frozen on selected observations remain usable
@@ -273,14 +315,18 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                std::tie(b.source_index,b.start_ns,b.end_ns,b.tid,b.frame_identity);
     });
     std::vector<std::vector<std::size_t>> operations_by_source(sources.entries.size());
+    std::vector<std::map<std::string,I>> operation_statuses(sources.entries.size());
     for(std::size_t op=0;op<result.operations.size();++op)
-        if(result.operations[op].source_index<operations_by_source.size()&&
-           result.operations[op].status=="observed")operations_by_source[result.operations[op].source_index].push_back(op);
+        if(result.operations[op].source_index<operations_by_source.size()) {
+            ++operation_statuses[result.operations[op].source_index][result.operations[op].status];
+            if(result.operations[op].status=="observed")operations_by_source[result.operations[op].source_index].push_back(op);
+        }
     for(auto& rows:operations_by_source)std::stable_sort(rows.begin(),rows.end(),[&](auto left,auto right) {
         const auto& a=result.operations[left];const auto& b=result.operations[right];
         return std::tie(*a.start_ns,*a.end_ns,a.identity)<std::tie(*b.start_ns,*b.end_ns,b.identity);
     });
     std::vector<std::size_t> active;
+    std::vector<std::string> frame_reasons(frame_count,"no_unique_operation_scope");
     std::size_t current_source=std::numeric_limits<std::size_t>::max(),next_operation=0;
     for(std::size_t order_index=0;order_index<frame_count;++order_index) {
         if((order_index&511u)==0)check_cancelled(control);
@@ -294,6 +340,10 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         }
         if(frame.source_index>=operations_by_source.size())continue;
         const auto& source_operations=operations_by_source[frame.source_index];
+        auto& reason=frame_reasons[frame_index];
+        reason=source_operations.empty()?operation_statuses[frame.source_index].count("clock_or_bounds_unavailable")?
+            "clock_anchor_unavailable":operations&& !operations->empty()?"operation_source_mismatch":"operation_catalog_empty":
+            "frame_outside_operation_intervals";
         while(next_operation<source_operations.size()&&
               *result.operations[source_operations[next_operation]].start_ns<=frame.start_ns)
             active.push_back(source_operations[next_operation++]);
@@ -302,15 +352,20 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         }),active.end());
         std::size_t best_index=std::numeric_limits<std::size_t>::max();
         std::int64_t best_duration=std::numeric_limits<std::int64_t>::max();
+        std::int64_t best_start=std::numeric_limits<std::int64_t>::min();
         bool ambiguous=false;
         for(const auto op:active) {
             const auto& operation=result.operations[op];
-            if(frame.end_ns>*operation.end_ns)continue;
+            if(frame.end_ns>*operation.end_ns) {reason="frame_crosses_operation_boundary";continue;}
             const auto duration=*operation.end_ns-*operation.start_ns;
-            if(duration<best_duration) {best_index=op;best_duration=duration;ambiguous=false;}
-            else if(duration==best_duration&&best_index!=std::numeric_limits<std::size_t>::max())ambiguous=true;
+            if(duration<best_duration||(duration==best_duration&&*operation.start_ns>best_start)) {
+                best_index=op;best_duration=duration;best_start=*operation.start_ns;ambiguous=false;
+            } else if(duration==best_duration&&*operation.start_ns==best_start&&
+                    best_index!=std::numeric_limits<std::size_t>::max())ambiguous=true;
         }
+        if(ambiguous)reason="ambiguous_operation";
         if(best_index==std::numeric_limits<std::size_t>::max()||ambiguous)continue;
+        reason="matched";
         const auto& best=result.operations[best_index];
         result.frame_operation_keys[frame_index]=best.identity;
         members[best_index].push_back(frame_index);++assigned_count;
@@ -332,13 +387,24 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     }
     A operation_rows,unassigned_frame_rows,operation_frame_rows,operation_coverage;
     std::map<std::size_t,std::pair<std::int64_t,std::int64_t>> frame_counts_by_source;
+    using FrameKey=std::tuple<std::size_t,I,I,I>;
+    std::map<FrameKey,std::string> assigned_frame_operations;
+    for(std::size_t i=0;i<frame_count;++i)if(!result.frame_operation_keys[i].empty()) {
+        const auto& frame=plan.frames->rows[i];
+        assigned_frame_operations.emplace(FrameKey{frame.source_index,frame.tid,frame.start_ns,frame.end_ns},
+            result.frame_operation_keys[i]);
+    }
     std::set<std::string> focus;
     for(const auto& selected:plan.scopes) {
         const auto& observation=selected.observation;
+        const auto side=observation_side(observation).empty()?source_side(sources,selected.source_index):observation_side(observation);
+        if(side=="target")for(const auto& link:selected.frame_links) {
+            const auto found=assigned_frame_operations.find({selected.source_index,link.tid,link.start_ns,link.end_ns});
+            if(found!=assigned_frame_operations.end())focus.insert(found->second);
+        }
         const auto* scope=observation_scope(observation);if(!scope||!object(scope))continue;
         const auto id=operation_identity(enrich_operation_scope(*scope,&observation,
             descriptor(sources,selected.source_index)),observation_side(observation));
-        const auto side=observation_side(observation).empty()?source_side(sources,selected.source_index):observation_side(observation);
         if(!id.empty()&&side=="target")focus.insert(id);
     }
     for(std::size_t op=0;op<result.operations.size();++op) {
@@ -358,7 +424,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 {"duration_ns",std::max<std::int64_t>(0,frame.end_ns-frame.start_ns)},
                 {"detection_state",frame.detection_state},
                 {"is_jank",frame.detection_state<0?V():V(frame.detection_state>0)},
-                {"scope",operation.scope}};
+                {"scope",operation.scope},{"operation_alignment",O{{"status","matched"},{"reason","matched"}}}};
             const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
             projected["name"]=name==frame_names.end()?V():V(name->second);
             operation_frame_rows.emplace_back(std::move(projected));
@@ -398,7 +464,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
             {"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
             {"duration_ns",std::max<std::int64_t>(0,frame.end_ns-frame.start_ns)},
             {"detection_state",frame.detection_state},{"is_jank",frame.detection_state<0?V():V(frame.detection_state>0)},
-            {"scope",V()},{"operation_alignment",O{{"status","unmatched"},{"reason","no_unique_operation_scope"}}}};
+            {"scope",V()},{"operation_alignment",O{{"status","unmatched"},{"reason",frame_reasons[index]}}}};
         const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
         projected["name"]=name==frame_names.end()?V():V(name->second);
         operation_frame_rows.emplace_back(std::move(projected));
@@ -417,13 +483,25 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         return left_key<right_key;
     });
     A alignment;
+    std::vector<O> reason_counts(sources.entries.size());
+    for(std::size_t i=0;i<frame_count;++i)if(plan.frames->rows[i].source_index<reason_counts.size()) {
+        auto& count=reason_counts[plan.frames->rows[i].source_index][frame_reasons[i]];
+        count=V(count.integer()+1);
+    }
     for(std::size_t source_index=0;source_index<sources.entries.size();++source_index) {
         const auto counts=frame_counts_by_source[source_index];
         if(counts.first==0)continue;
+        const auto& clock=sources.entries[source_index].descriptor.at("clock_alignment");
+        I bound_records=0;for(const auto& entry:operation_statuses[source_index])bound_records+=entry.second;
         alignment.emplace_back(O{{"source_id",source_id(sources,source_index)},
             {"side",source_side(sources,source_index)},
             {"observed",counts.first},{"matched",counts.second},
-            {"unmatched",counts.first-counts.second},{"raw_available",true}});
+            {"unmatched",counts.first-counts.second},{"raw_available",true},
+            {"catalog_records",operations?I(operations->size()):I(0)},{"bound_records",bound_records},
+            {"eligible_records",I(operations_by_source[source_index].size())},
+            {"clock_status",copy(get(clock,"status"))},{"clock_origin",copy(get(clock,"origin"))},
+            {"offset_ns",copy(get(clock,"offset_ns"))},{"uncertainty_ns",copy(get(clock,"uncertainty_ns"))},
+            {"reasons",std::move(reason_counts[source_index])}});
     }
     const V* config=manifest?get(*manifest,"config"):nullptr;
     const auto mode=config?first_string(get(*config,"jank_detection")?*get(*config,"jank_detection"):V::object(),{"mode"}):std::string();

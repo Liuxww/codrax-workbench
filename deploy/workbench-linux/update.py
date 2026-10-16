@@ -90,7 +90,8 @@ def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,s
 def build_native(repo,stage,python,env,runner):
     """Compile and load-check before atomically replacing the service library."""
     library=stage/'libperfsage_vnext.so'
-    runner([python,'-m','perfsage.vnext.build_native','--output',library],env)
+    runner([python,'-m','perfsage.vnext.build_native','--incremental',
+            '--cache-dir',repo/'runtime/build/native-cache','--output',library],env)
     if not library.is_file():raise ValueError('Native compiler did not produce '+str(library))
     runner([python,'-c','import ctypes,sys; ctypes.CDLL(sys.argv[1])',library],env)
     target=repo/'build/libperfsage_vnext.so'

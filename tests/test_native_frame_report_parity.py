@@ -144,3 +144,62 @@ def test_version_plan_without_checksum_binds_acquired_dependency_snapshot_and_re
     with pytest.raises(native_unit.NativeUnitRejected,match='source_sha256'):
         _execute(tmp_path,[planned],input_assets=[dict(asset,sha256=None,
             cache_directory=str(tmp_path/'missing-snapshot'))])
+
+
+@pytest.mark.parametrize('explicit_thread',[False,True])
+def test_fence_dependency_observations_survive_recovery_and_separate_windows(tmp_path,explicit_thread):
+    from test_native_parallel_1_sources_scopes import _execute
+    path=joint_trace(tmp_path/'fence.ftrace',post_wait=False,render_identity=999)
+    checksum=hashlib.sha256(path.read_bytes()).hexdigest()
+    source=_source('fence-source',path,sha256=checksum)
+    rows=[dict(row=index+2,source_id='fence-source',kind='fence-gap',start_ns=start,
+               end_ns=1_105_000_000,platform='aosp',threshold_ms=33.3)
+          for index,start in enumerate((1_090_000_000,1_095_000_000))]
+    if explicit_thread:
+        for row in rows:
+            row.update(thread_id=100,start_ns=1_000_000_000)
+        rows[1]['end_ns']=1_100_000_000
+    def run(directory,selected,assets=None):
+        return _execute(directory,[source],kind='fence-gap',rows=selected,input_assets=assets)
+    first=run(tmp_path,rows)
+    def details(result):
+        return [detail for window in result['analysis']['window_calculations'] for detail in window['details']]
+    findings=details(first)
+    assert len(findings)==2
+    ids=[row['observation_id'] for row in findings]
+    assert all(ids) and len(set(ids))==2
+    receipts=first['continuation']['investigation']['dependency_queries']
+    assert set(ids)<=set(receipts)
+    for finding in findings:
+        identity=receipts[finding['observation_id']]['query_identity']
+        assert identity['observation_id']==finding['observation_id']
+        assert identity['source_snapshot']['source_id']=='fence-source'
+        assert identity['source_snapshot']['sha256']==checksum
+    recovered=run(tmp_path,rows,first['continuation']['assets'])
+    assert [row['observation_id'] for row in details(recovered)]==ids
+    reordered=run(tmp_path,list(reversed(rows)),first['continuation']['assets'])
+    # Window projection sorts by workbook row; query identity ignores plan order.
+    assert set(reordered['continuation']['investigation']['dependency_queries'])==set(ids)
+    other=dict(source,source_id='other-source')
+    other_rows=[dict(row,source_id='other-source') for row in rows]
+    independent=_execute(tmp_path/'other',[other],kind='fence-gap',rows=other_rows)
+    assert not set(ids)&set(independent['continuation']['investigation']['dependency_queries'])
+
+
+def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_path):
+    from test_vnext_window_inputs import _workbook
+    from perfsage.vnext.window_inputs import read_windows
+    from perfsage.vnext.native_execution import run_rows
+    path=joint_trace(tmp_path/'excel-guest.ftrace',post_wait=False,render_identity=999)
+    book=tmp_path/'windows.xlsx'
+    _workbook(book,trace=str(path),start=1095,end=1105,include_application=False)
+    rows=read_windows(book,default_application='com.example.app')
+    config=_config('present_fence');config['frame_platform']='guest'
+    workspace=tmp_path/'run'
+    result=run_rows(rows,workspace,kind='fence-gap',configuration=config,workers=1)
+    assert len(result['windows'])==1
+    window=result['windows'][0]
+    assert window['status']=='analyzed'
+    assert window['window']['start_ms']==1095 and window['window']['end_ms']==1105
+    assert (workspace/'report.html').is_file()
+    assert (workspace/'result.json').is_file()

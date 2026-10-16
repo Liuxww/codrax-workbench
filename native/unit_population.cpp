@@ -2174,7 +2174,10 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             const auto& descriptor=scopes.scopes[index];const auto id=ids[index];
             output.next_requests.push_back(query_request(descriptor,id,"all"));
             requested_ids.insert(id);++taken;++requested_branch_count[group_budget_key];
-            for(const auto baseline_index:matching_baseline_scopes(scopes,index,comparisons.contract)) {
+            std::set<std::size_t> baseline_indices;
+            for(const auto& comparison:comparisons.items)if(comparison.target_scope==index)
+                baseline_indices.insert(comparison.baseline_scopes.begin(),comparison.baseline_scopes.end());
+            for(const auto baseline_index:baseline_indices) {
                 const auto& baseline=scopes.scopes[baseline_index];const auto baseline_id=observation_id(baseline.observation);
                 if(!baseline_id.empty()&&!attempted.count(baseline_id)&&requested_ids.insert(baseline_id).second)
                     output.next_requests.push_back(query_request(baseline,baseline_id,"all"));

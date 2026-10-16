@@ -228,6 +228,22 @@ void bind_observation_identities(ScopePlan& plan,const SourceSet& sources){
             if(!observation.at("observation_id").null()&&observation.at("observation_id").text()!=id)
                 throw std::invalid_argument("scope observation identity differs from its metric location");
             observation["observation_id"]=id;
+        } else if(observation.at("observation_id").null()||observation.at("observation_id").text().empty()) {
+            if(!observation.at("id").text().empty()) {
+                observation["observation_id"]=observation.at("id");
+            } else {
+                // A window can resolve to several frames, and two windows can
+                // resolve to the same frame. Bind both the input window and
+                // the actual query scope; never use plan order or a random ID.
+                const auto& window=observation.at("window").null()?observation:observation.at("window");
+                const auto& interval=window.at("analysis_interval").null()?window:window.at("analysis_interval");
+                const Value window_identity=Array{window.at("row"),window.at("id"),window.at("observation_id"),
+                    interval.at("start_ns"),interval.at("end_ns"),interval.at("start_us"),interval.at("end_us"),
+                    interval.at("start_ms"),interval.at("end_ms")};
+                observation["observation_id"]=stable_identity("scope-observation",Array{source_id,
+                    scope.purpose,scope.start_ns,scope.end_ns,scope.tid,
+                    observation.at("frame_identity"),window_identity});
+            }
         }
         // Source and population are independent of the selected metric and
         // stay explicit even for non-metric windows and startup scopes.
@@ -336,12 +352,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     project_finding_envelopes(investigation,plan,sources,comparisons);
     std::map<std::string,const Value*> operation_bindings;
     for(const auto& binding:comparisons.operation_bindings.items())
-        if(std::holds_alternative<Object>(binding.at("scope").data))
-            operation_bindings.emplace(binding.at("observation_id").json(),&binding.at("scope"));
+        operation_bindings.emplace(binding.at("observation_id").json(),&binding);
     for(auto& finding:investigation.findings.items()) {
         const auto binding=operation_bindings.find(finding.at("observation_id").json());
         if(binding==operation_bindings.end())continue;
-        for(const auto& field:std::get<Object>(binding->second->data))finding["scope"][field.first]=field.second;
+        const auto& scope=binding->second->at("scope");
+        if(std::holds_alternative<Object>(scope.data))
+            for(const auto& field:std::get<Object>(scope.data))finding["scope"][field.first]=field.second;
+        finding["operation_alignment"]=binding->second->at("operation_alignment");
         finding["result"]["scope"]=finding.at("scope");
     }
     const auto investigate_new=[&](const std::vector<ScopeRequest>& requests){

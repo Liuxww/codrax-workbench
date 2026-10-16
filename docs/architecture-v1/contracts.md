@@ -1,5 +1,45 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-16 保存的补充判定到报告
+
+帧报告直接投影原生 hypotheses 中已支持的后续/补充判定，保留判定 ID、机制、线程、
+实测影响和点位；不从 validation_hypotheses 的绝对支持另推版本劣化因果。
+只追加缺少的显示项，不修改主结论、已有槽位和概览统计；未知、未检查、证据不足、
+不适用、反证及模型候选不提升为确定性补充根因。既有结论身份契约负责显示去重。
+新增报告字段 native_decision_id 只引用已有判定，不改原生 ABI、类关系或分析缓存版本。
+细节与保存报告兼容见 ../native-supplementary-report.md。
+
+## 2026-10-16 目录操作目录与多 Trace 匹配
+
+Python 输入编排复用 case_identity.from_source，为不透明下载路径补齐既有目录业务身份；
+不在 Python 新增帧时间匹配。C++ 操作目录限定 side、data_directory、case、execution，
+显式 source_id 只能绑定该来源且不能绕过上述约束。目录级记录可绑定同一执行内多份
+Trace，分别用各来源 clock_alignment 将 Unix us 变为 Trace ns；不是任选一份来源。
+缺时钟、跨操作边界、同边界冲突保持未匹配。完整包含和半开区间不变，最短操作优先，
+等时长优先较晚开始；同起止但不同操作仍歧义，重复记录去重。
+
+全量帧盘点、问题帧展示、重点操作及目标/基线范围对比共用原生已计算的帧→操作绑定。
+matching_baseline_scopes 的私有接口可接收紧凑 scope→operation key 列，不复制 Trace 或
+再次实现时间匹配；显式指标配对优先级不变，不因此将跨采集帧宣称为物理配对。
+后续调查复用已计算的 ComparisonPlan，不从未绑定操作的原 scope 再判一次基线。
+已知测试用例即使操作未匹配也保留，不能一起抹为未知；不推断缺失操作名称。
+
+原生 operation_frame_observations.alignment 增补 catalog_records、bound_records、
+eligible_records、clock_status/origin、offset_ns、uncertainty_ns 和 reasons，Python 仅按
+source 输出 operation_alignment_execution 日志。scope_catalog succeeded 仅证明目录取得，
+不证明帧已归属。接口为增补字段，不更改缓存版本；UML 权威源及 04-kernel 图同步。
+
+## 2026-10-16 非指标范围的观测身份
+
+原生单元在 plan_scopes 后、任何查询与依赖调查之前统一绑定 observation_id。
+已有指标的身份算法不变；非指标范围保留显式 observation_id/id，无显式身份时以
+source_id、purpose、实际线程和半开范围、帧身份及输入窗口的行号/身份/时间边界
+生成确定性身份。同一窗口内不同帧、同一帧所属不同窗口和不同来源分别隔离；
+不使用 scope ordinal、随机值、应用名称或补零值。重复运行与事实恢复重新得到同一身份。
+Fence 正向/兜底关联均经过同一绑定步骤，Excel 与结构化窗口共用，Python 不补造身份。
+缺少真实来源快照的校验保持严格，不因此将未知改为正常或将关联失败改为充分证据。
+不改变 ABI 字段形状、指标身份、找帧范围、根因优先级或分析缓存版本。
+
 ## 2026-10-16 原生普通帧与离线报告契约补齐
 
 版本计划在下载前可无 sha256；依赖查询绑定下载后 input asset 的实际快照校验值及

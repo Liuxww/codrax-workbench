@@ -342,7 +342,7 @@ V scope_measurement(const EvidenceSet& evidence,std::size_t index) {
 }
 
 std::vector<std::size_t> matching_baseline_scopes(const ScopePlan& plan,std::size_t target_index,
-        const V& comparison_input) {
+        const V& comparison_input,const std::vector<std::string>* operation_keys) {
     if(target_index>=plan.scopes.size())return {};
     auto explicit_matches=explicit_metric_matches(plan,target_index,comparison_input);
     if(!explicit_matches.empty()||explicit_pair_contract(comparison_input))return explicit_matches;
@@ -360,12 +360,16 @@ std::vector<std::size_t> matching_baseline_scopes(const ScopePlan& plan,std::siz
         }
         return matches;
     }
-    const auto exact=operation_identity(*scope_of(target),"");
+    const auto key_for=[&](std::size_t index) {
+        return operation_keys&&index<operation_keys->size()&&!(*operation_keys)[index].empty()?
+            (*operation_keys)[index]:operation_identity(*scope_of(plan.scopes[index].observation),"");
+    };
+    const auto exact=key_for(target_index);
     if(!exact.empty())for(std::size_t i=0;i<plan.scopes.size();++i) {
         const auto& row=plan.scopes[i].observation;
         if(side_of(row)=="baseline"&&scope_kind(plan.scopes[i])==target_kind&&
            metric_definition(row)==metric_definition(target)&&
-           operation_identity(*scope_of(row),"")==exact)matches.push_back(i);
+           key_for(i)==exact)matches.push_back(i);
     }
     // Without explicit metric pairs or a complete business identity, source
     // order, names and nearby timestamps are not comparison evidence.
@@ -400,6 +404,12 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     std::size_t comparison_candidates=0;
     using FrameOperationKey=std::tuple<std::size_t,std::int64_t,std::int64_t,std::int64_t>;
     std::map<FrameOperationKey,std::set<std::string>> frame_operations;
+    std::map<FrameOperationKey,V> frame_alignment;
+    if(const auto* rows=array(get(operations.document.at("operation_frame_observations"),"rows")))
+        for(const auto& row:*rows)frame_alignment.emplace(FrameOperationKey{
+            std::size_t(int_at(row,"source_index").value_or(-1)),int_at(row,"thread_id").value_or(-1),
+            int_at(row,"start_ns").value_or(-1),int_at(row,"end_ns").value_or(-1)},
+            copy(get(row,"operation_alignment")));
     std::map<std::pair<std::size_t,std::string>,V> operation_scopes;
     if(scopes.frames)for(std::size_t frame=0;frame<scopes.frames->rows.size();++frame) {
         if(frame>=operations.frame_operation_keys.size()||operations.frame_operation_keys[frame].empty())continue;
@@ -408,6 +418,15 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     }
     for(const auto& operation:operations.operations)
         operation_scopes.emplace(std::make_pair(operation.source_index,operation.identity),operation.scope);
+    std::vector<std::string> scope_operations(scopes.scopes.size());
+    for(std::size_t index=0;index<scopes.scopes.size();++index) {
+        const auto& selected=scopes.scopes[index];std::set<std::string> keys;
+        for(const auto& link:selected.frame_links) {
+            const auto found=frame_operations.find({selected.source_index,link.tid,link.start_ns,link.end_ns});
+            if(found!=frame_operations.end())keys.insert(found->second.begin(),found->second.end());
+        }
+        if(keys.size()==1)scope_operations[index]=*keys.begin();
+    }
     A bindings;
     for(std::size_t index=0;index<scopes.scopes.size();++index) {
         if((index&127u)==0)check_cancelled(control);
@@ -426,22 +445,34 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         // Reuse the full inventory's frame assignment. Do not implement a
         // second timestamp/overlap matcher for problem findings.
         std::set<std::string> assigned_operations;
+        std::set<std::string> alignment_reasons;
         for(const auto& link:descriptor.frame_links) {
             const auto found=frame_operations.find({descriptor.source_index,link.tid,link.start_ns,link.end_ns});
             if(found!=frame_operations.end())assigned_operations.insert(found->second.begin(),found->second.end());
+            const auto status=frame_alignment.find({descriptor.source_index,link.tid,link.start_ns,link.end_ns});
+            if(status!=frame_alignment.end())alignment_reasons.insert(first_string(status->second,{"reason"}));
         }
+        O business_scope;
+        if(descriptor.source_index<sources.entries.size())for(const auto* field:{"test_case_name","test_case_execution_id"})
+            if(has(sources.entries[descriptor.source_index].descriptor,field))
+                business_scope[field]=copy(get(sources.entries[descriptor.source_index].descriptor,field));
+        if(!business_scope.empty())binding["scope"]=std::move(business_scope);
         if(assigned_operations.size()==1) {
             const auto found=operation_scopes.find({descriptor.source_index,*assigned_operations.begin()});
             if(found!=operation_scopes.end()) {
                 binding["scope"]=found->second;binding["operation_identity"]=*assigned_operations.begin();
             }
         }
+        const auto matched=binding.count("operation_identity")!=0;
+        const auto reason=matched?"matched":assigned_operations.size()>1?"multiple_operation_scopes":
+            alignment_reasons.size()==1?*alignment_reasons.begin():"frame_scope_unavailable";
+        binding["operation_alignment"]=O{{"status",matched?"matched":"unmatched"},{"reason",reason}};
         const auto op_identity=operation_identity(*scope_of(observation),"");
         if(!op_identity.empty()&&!binding.count("operation_identity"))binding["operation_identity"]=op_identity;
         bindings.emplace_back(std::move(binding));
         if(side!="target")continue;
 
-        auto baseline_indices=matching_baseline_scopes(scopes,index,comparison_input);
+        auto baseline_indices=matching_baseline_scopes(scopes,index,comparison_input,&scope_operations);
         const auto current_kind=scope_kind(descriptor);
         bool startup_paired=false;
         std::string startup_endpoint;

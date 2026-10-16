@@ -78,6 +78,8 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure,backup
             assert '--omit-completed-work' in values
             assert '--omit-raw-traces' in values
         if 'perfsage.vnext.build_native' in values:
+            assert '--incremental' in values
+            assert values[values.index('--cache-dir')+1]==str(tmp_path/'runtime/build/native-cache')
             if failure=='compile':raise subprocess.CalledProcessError(2,values)
             if failure!='missing_library':Path(values[-1]).write_bytes(b'new library')
         if 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' in values and failure=='load':

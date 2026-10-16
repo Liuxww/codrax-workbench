@@ -36,6 +36,6 @@ PopulationPlans build_population_plans(const SourceSet&,const ScopePlan&,const E
 std::string operation_identity(const V& scope,const std::string& side);
 std::string startup_identity(const V& observation);
 std::vector<std::size_t> matching_baseline_scopes(const ScopePlan&,std::size_t,
-    const V& comparison_input);
+    const V& comparison_input,const std::vector<std::string>* operation_keys=nullptr);
 V scope_measurement(const EvidenceSet&,std::size_t);
 }
