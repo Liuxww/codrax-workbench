@@ -5,22 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "perfsage"
 version = "0.1.0"
-description = "Evidence-driven performance solution agent for large Android system codebases"
+description = "Codrax Trace analysis console"
 requires-python = ">=3.8"
 dependencies = ["jsonschema>=4", "numpy>=1.21,<3", "Jinja2>=2.11", "psutil>=5.9,<7"]
 
 [project.optional-dependencies]
 workbench = ["fastapi>=0.100,<0.116", "uvicorn>=0.22,<0.34", "argon2-cffi>=23.1,<24", "pandas>=1.3,<3", "openpyxl>=3.1,<4", "ijson>=3.2,<4"]
 report = []
-cases = ["pypdf>=3"]
 dev = ["pytest>=7"]
 statistics = ["scipy>=1.10,<2"]
 performance = []
-cluster = ["psycopg[binary]>=3.1,<4", "temporalio>=1.34,<2"]
+cluster = ["psycopg[binary]>=3.1,<4"]
 
 [project.scripts]
-perfsage = "perfsage.cli:main"
-perfsage-vnext = "perfsage.vnext.cli:main"
 perfsage-vnext-build-native = "perfsage.vnext.build_native:main"
 perfsage-workbench = "perfsage.workbench.cli:main"
 
@@ -34,8 +31,8 @@ where = ["src"]
 perfsage = ["knowledge/*.json", "evolution/contracts/*.json", "vnext/default_config.json", "workbench/web/*.html", "workbench/web/*.css", "workbench/web/*.js", "workbench/web/*.svg", "workbench/web/*.xlsx"]
 
 [tool.setuptools.data-files]
-"share/perfsage/docs" = ["docs/workbench-reservations.md", "docs/workbench-statistics.md", "docs/workbench-result-archives.md", "docs/perfsage-vnext-usage.md"]
-templates = ["templates/report.html", "templates/active_diagnosis.html"]
+"share/perfsage/docs" = ["docs/workbench-reservations.md", "docs/workbench-statistics.md", "docs/workbench-result-archives.md", "docs/codrax-console-user-guide.md", "docs/workbench-common-commands.md"]
+templates = ["templates/report.html"]
 "templates/pages" = [
   "templates/pages/application.html",
   "templates/pages/frame.html",

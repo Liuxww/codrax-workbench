@@ -2,7 +2,7 @@
 from copy import deepcopy
 import pytest
 from perfsage.analysis.public_mechanisms import measure,needs_states
-from perfsage.analysis import scenario_kernel,explanations,mechanism_kernel,rules
+from perfsage.analysis import explanations, rules
 from test_public_mechanisms import finding,function,MS
 from test_scenario_kernel import record
 
@@ -17,33 +17,12 @@ def ipc(flags=None):
         result={'states_ns':{'sleep':20*MS},'scenario_evidence':{'records':[row]}})
 
 
-@pytest.mark.parametrize('flags',[1,3,0xffffffff])
-def test_oneway_never_claims_remote_business_or_reply_wait(flags):
-    current=ipc(flags);before=deepcopy(current)
-    result=scenario_kernel.analyze(current,current['result'],{})[0]
-    assert result['causes']==[] and not result['worker_allowed']
-    assert [row['reason'] for row in result['diagnostics']]==['ipc_oneway_not_business_reply_dependency']
-    assert current==before
 
 
-def test_oneway_without_business_reply_is_not_a_missing_reply_error():
-    current=ipc(1);row=current['result']['scenario_evidence']['records'][0]
-    row.pop('reply_received_ns');row.pop('reply_to')
-    result=scenario_kernel.analyze(current,current['result'],{})[0]
-    assert result['diagnostics'][0]['reason']=='ipc_oneway_not_business_reply_dependency'
 
 
-@pytest.mark.parametrize('flags',[0,2,None])
-def test_synchronous_reply_or_legacy_explicit_lifecycle_remains_supported(flags):
-    current=ipc(flags);result=scenario_kernel.analyze(current,current['result'],{})[0]
-    assert result['worker_allowed']
-    assert {row['root_cause_id'] for row in result['causes']}=={'ipc_delivery','ipc_service_queue','ipc_reply','ipc_worker_running'}
 
 
-def test_invalid_flags_do_not_silently_fall_back_to_python():
-    for flags in (True,'1',-2,1<<32):
-        current=ipc(flags)
-        with pytest.raises(ValueError,match='flags'):scenario_kernel.analyze(current,current['result'],{})
 
 
 def test_native_ipc_contract_failure_does_not_bypass_oneway_guard():
@@ -53,14 +32,6 @@ def test_native_ipc_contract_failure_does_not_bypass_oneway_guard():
         explanations.investigate(current,include_existing=False)
 
 
-def test_oneway_guard_runs_inside_whole_frame_investigation(monkeypatch):
-    current=ipc(1);facts=mechanism_kernel.MechanismFacts(current['result'])
-    rules.analyze_observation(current,dict(result=facts))
-    def unexpected(*args,**kwargs):raise AssertionError('separate scenario computation')
-    monkeypatch.setattr(scenario_kernel,'execute',unexpected)
-    result=scenario_kernel.analyze(current,facts,{})[0]
-    assert not result['worker_allowed'] and result['causes']==[]
-    assert result['diagnostics'][0]['reason']=='ipc_oneway_not_business_reply_dependency'
 
 
 def test_ffrt_executor_measures_exact_running_not_wall_time():

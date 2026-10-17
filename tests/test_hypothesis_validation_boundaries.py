@@ -5,7 +5,6 @@ import pytest
 
 from perfsage.vnext.hypothesis_validation import validate
 from perfsage.vnext.cross_frame import hypothesis_signature
-from perfsage.vnext.impact_attribution import build
 from perfsage.vnext import engine
 from perfsage.vnext.codrax_runner import _evidence_complete
 from perfsage.vnext.legacy_report_adapter import _pattern_detail, _project_global_attribution
@@ -96,14 +95,6 @@ def test_non_dominant_state_is_applicable_and_missing_state_is_unknown():
     assert cell(validate_rows([finding('a',[LOAD]),row]),'b')['status']=='insufficient'
 
 
-def test_positive_support_survives_partial_evidence_and_overlap_is_a_union():
-    rows=[finding('a',[LOAD,SUPPLY]),finding('b',[LOAD,SUPPLY])]
-    result=validate_rows(rows)
-    impact=build(rows,result)
-    assert {r['status'] for r in result['matrix']}=={'supported'}
-    assert result['coverage_ratio']==1
-    assert impact['explained_union_frames']==2 and impact['overlap_frames']==2
-    assert sum(p['primary_frames'] for p in impact['problems'])==2
 
 
 def test_positive_evidence_takes_precedence_over_negative_check():
@@ -119,23 +110,6 @@ def test_unknown_baseline_does_not_claim_baseline_validation_complete():
 
 
 
-@pytest.mark.parametrize('status',['unassessed','insufficient',None,'refuted','not_applicable'])
-def test_transitions_require_proven_absence_on_paired_side(status):
-    rows=[finding('t'),finding('u'),finding('b',side='baseline'),finding('c',side='baseline')]
-    rows[0]['comparison']={'baseline_observation_id':'b'}
-    rows[1]['comparison']={'baseline_observation_id':'c'}
-    matrix=[dict(hypothesis_id='h',observation_id='t',side='target',status='supported'),
-            dict(hypothesis_id='h',observation_id='c',side='baseline',status='supported')]
-    if status:
-        matrix.extend([dict(hypothesis_id='h',observation_id='b',side='baseline',status=status),
-                       dict(hypothesis_id='h',observation_id='u',side='target',status=status)])
-    result=build(rows,dict(hypotheses=[{'id':'h'}],matrix=matrix,
-                          unexplained_target_observation_ids=['u']))
-    problem=result['problems'][0]
-    proven=status in ('refuted','not_applicable')
-    assert problem['new_frames']==problem['improved_frames']==int(proven)
-    assert problem['unknown_transition_frames']==problem['unknown_improvement_frames']==int(not proven)
-    assert result['accounting_complete']
 
 
 def test_report_keeps_unknown_transition_statistics():

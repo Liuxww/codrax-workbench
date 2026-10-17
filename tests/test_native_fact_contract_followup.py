@@ -5,9 +5,7 @@ import struct
 
 import pytest
 
-from perfsage.native_facts import NativeFacts, snapshot as native_snapshot
 from perfsage.sys_trace import FILE_HEADER, SEGMENT_HEADER, PAGE_HEADER, EVENT_HEADER, PAGE_SIZE
-from perfsage.trace_pipeline_vnext import snapshot as reference_snapshot
 
 
 def _trace(path, events, *, base=1_000_000_000, bad_offsets=None, format_suffix=b"",
@@ -96,108 +94,13 @@ def _clean(raw):
             ("extractor_backend", "scheduler_backend", "marker_backend")}
 
 
-def test_equal_timestamp_order_identity_and_utf8_match_reference(tmp_path):
-    path = _trace(tmp_path / "equal.sys", [
-        (0, "sched_switch", 1, {"prev_pid": 0, "next_pid": 1, "prev_state": "R"}),
-        (1, "print", 1, {"buf": b"B|1|worker-\xff"}),
-        (1, "print", 1, {"buf": b"E"}),
-        (2, "sched_switch", 1, {"prev_pid": 1, "next_pid": 0, "prev_state": "S"}),
-    ])
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    expected = reference_snapshot(path, digest, {"lexer_backend": "python"})
-    actual = native_snapshot(path, digest, tmp_path / "facts", {"max_events": 100})
-    assert _clean(actual) == _clean(expected)
-    assert actual["thread_process_ids"]["1"] == 1
-    assert actual["functions"]["1"][0]["name"] == "worker-�"
 
 
-def test_malformed_payload_is_skipped_without_resetting_valid_facts(tmp_path):
-    path = _trace(tmp_path / "bad-payload.sys", [
-        (0, "sched_wakeup", 99, {"pid": 1, "success": 1}),
-        (1, "trace_event_clock_sync", 1, {"realtime_ts": 1_790_000_000_000}),
-    ], bad_offsets={("sched_wakeup", "pid"): 500})
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    expected = reference_snapshot(path, digest, {"lexer_backend": "python"})
-    actual = native_snapshot(path, digest, tmp_path / "facts", {"max_events": 100})
-    assert _clean(actual) == _clean(expected)
-    assert actual["event_count"] == 1
-    assert actual["wakes"] == {}
 
 
-def test_identity_table_reuse_and_unreachable_format_ids_match_reference(tmp_path):
-    path = _trace(tmp_path / "identity-reuse.sys", [
-        (0, "print", 1, {"buf": "B|11|worker"}),
-        (1, "print", 1, {"buf": "E"}),
-    ], names=[(1, b"main"), (1, b"renamed-\xff")],
-       processes=[(1, 10), (1, 11)])
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    expected = reference_snapshot(path, digest, {"lexer_backend": "python"})
-    actual = native_snapshot(path, digest, tmp_path / "facts", {"max_events": 100})
-    assert _clean(actual) == _clean(expected)
-    assert actual["thread_names"]["1"] == "renamed-�"
-    assert actual["thread_process_ids"]["1"] == 11
-
-    # A 32-bit narrowing of format ID 65536 would alias raw ID 0. Python's
-    # format map keeps the former unreachable; native parsing must do so too.
-    alias = _trace(tmp_path / "unreachable-id.sys", [
-        (0, "print", 1, {"buf": "B|1|wrong"}),
-    ], event_ids={"print": 65536}, raw_event_ids={"print": 0})
-    with pytest.raises(ValueError, match="no supported"):
-        NativeFacts.build(alias)
 
 
-def test_invalid_format_utf8_and_unrepresentable_time_fail_closed(tmp_path):
-    malformed_format = _trace(tmp_path / "invalid-format.sys", [
-        (0, "print", 1, {"buf": "B|1|x"}),
-    ], format_suffix=b"\xff")
-    with pytest.raises(ValueError, match="UTF-8"):
-        NativeFacts.build(malformed_format)
-
-    overflow_time = _trace(tmp_path / "overflow-time.sys", [
-        (0, "print", 1, {"buf": "B|1|x"}),
-    ], base=(1 << 63))
-    with pytest.raises(ValueError, match="signed 64-bit"):
-        NativeFacts.build(overflow_time)
 
 
-def test_persisted_fact_checksum_and_owned_thread_context(tmp_path):
-    path = _trace(tmp_path / "persist.sys", [
-        (0, "sched_switch", 1, {"prev_pid": 0, "next_pid": 1, "prev_state": "R"}),
-        (2, "sched_switch", 1, {"prev_pid": 1, "next_pid": 0, "prev_state": "S"}),
-    ])
-    with NativeFacts.build(path) as facts:
-        facts_path = tmp_path / "facts.psfacts"
-        facts.save(facts_path)
-        thread = facts.thread(1)
-    with NativeFacts.open(facts_path) as reopened:
-        assert reopened.project()["event_count"] == 2
-    assert thread.query([(1_000_000_000, 1_000_000_003)]).totals[0, 0] > 0
-
-    # Existing v2 artifacts remain readable, but are explicitly legacy and
-    # cannot prove byte integrity because they have no checksum footer.
-    saved = facts_path.read_bytes()
-    legacy = tmp_path / "legacy-v2.psfacts"
-    payload=saved[8:-8]
-    if struct.unpack("=Q",saved[:8])[0]==0x34544341465350:
-        # V4 adds three typed resource sections. This fixture has none; an
-        # actual V2 payload must omit their empty count words as well.
-        assert payload[-24:]==b'\0'*24
-        payload=payload[:-24]
-    legacy.write_bytes(struct.pack("=Q", 0x32544341465350) + payload)
-    with NativeFacts.open(legacy) as reopened:
-        assert reopened.project()["event_count"] == 2
-
-    damaged = bytearray(facts_path.read_bytes())
-    damaged[-9] ^= 0x01  # Change payload, leave the stored checksum untouched.
-    facts_path.write_bytes(damaged)
-    with pytest.raises(ValueError, match="integrity"):
-        NativeFacts.open(facts_path)
 
 
-def test_cancelled_fact_build_releases_output_and_rejects_partial_store(tmp_path):
-    path = _trace(tmp_path / "cancel.sys", [
-        (0, "print", 1, {"buf": "B|1|x"}),
-    ])
-    flag = ctypes.c_uint32(1)
-    with pytest.raises(ValueError, match="cancelled"):
-        NativeFacts.build(path, cancelled=flag)

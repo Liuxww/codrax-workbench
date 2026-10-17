@@ -2,7 +2,6 @@ import sqlite3
 import pytest
 
 from perfsage.trace_streamer import TraceStreamerIndex, discovery, executable, prepare
-from perfsage.trace_pipeline_vnext import _read_compact_query_facts
 
 
 @pytest.fixture
@@ -37,50 +36,10 @@ def database(tmp_path):
     return path
 
 
-def test_official_process_names_are_retained_without_requiring_schema_column(database):
-    with TraceStreamerIndex(database) as index:
-        assert index.process_names()=={}
-    with sqlite3.connect(str(database)) as db:
-        db.execute('ALTER TABLE process ADD COLUMN name TEXT')
-        db.execute("UPDATE process SET name='foundation'")
-        db.execute("UPDATE thread SET name='OS_IPC_0_500' WHERE tid=500")
-    raw=discovery(database)
-    assert raw['process_names']=={'400':'foundation'}
-    hydrated=_read_compact_query_facts(raw,[(100,200)])
-    assert hydrated['process_names']=={'400':'foundation'}
 
 
-def test_official_window_expansion_preserves_unchanged_thread_fact_identity(database):
-    from perfsage.trace_pipeline_vnext import _hydrate_query_facts
-    from perfsage.interval_ops import StateDurationOperator
-    from perfsage.analysis.state_source import STATES
-    with sqlite3.connect(str(database)) as db:
-        db.execute('UPDATE thread_state SET dur=200 WHERE tid=600')
-    source=discovery(database)
-    first=_hydrate_query_facts(source,[dict(thread_id=500,start_time_us=0,end_time_us=1,
-        _attributed_interval_ns=(100,110))])
-    index=first['_fact_query_index']
-    operator=index.state_operator('600',first['states']['600'],STATES,StateDurationOperator)
-    second=_hydrate_query_facts(source,[dict(thread_id=500,start_time_us=0,end_time_us=1,
-        _attributed_interval_ns=(270,280))])
-    assert second is not first and second['states']['600'] is first['states']['600']
-    assert second['_fact_query_index'].state_operator('600',second['states']['600'],STATES,StateDurationOperator) is operator
-    assert first.generation_identity==second.generation_identity
 
 
-def test_official_deep_preparation_uses_readonly_native_state_columns(database):
-    from perfsage.prepared_states import StateColumnsBuilder,STATES
-    from perfsage.trace_pipeline_vnext import _hydrate_query_facts
-    from perfsage.interval_ops import StateDurationOperator
-    if StateColumnsBuilder.create() is None:pytest.skip('prepared state kernel unavailable')
-    source=discovery(database)
-    query=dict(thread_id=500,start_time_us=0,end_time_us=1,_attributed_interval_ns=(100,200),
-        analysis_depth='deep',investigation_profile='all')
-    selected=_hydrate_query_facts(source,[query],prepare_states=True)
-    index=selected['_fact_query_index'];assert index.has_prepared_state('500',selected['states']['500'])
-    operator=index.state_operator('500',selected['states']['500'],STATES,StateDurationOperator)
-    assert operator._packed.readonly and operator.query([(100,200)],'python')==[[30,0,20,30,20,0]]
-    assert not source.get('_prepare_state_columns')
 
 
 def test_thread_identity_and_half_open_query(database):
@@ -210,100 +169,14 @@ def test_all_invalid_trace_task_publishes_warning_and_succeeds(tmp_path,monkeypa
     assert '存在 1 份无效 Trace' in (Path(run)/'report.html').read_text(encoding='utf-8')
 
 
-def test_same_tid_multiple_ipids_preserve_callstack_process_identity(database):
-    with sqlite3.connect(str(database)) as db:
-        db.execute("INSERT INTO thread VALUES(7,500,'com.example.app',8)")
-        db.execute('INSERT INTO process VALUES(8,700)')
-        db.execute("INSERT INTO callstack VALUES(13,4294967295,'doFrame 2',220,20,7,NULL,NULL,NULL)")
-    raw=discovery(database)
-    assert raw['_thread_process_aliases']=={'500':[400,700]}
-    assert {row['process_id'] for row in raw['functions']['500']}=={400,700}
-    facts=_read_compact_query_facts(raw,[(100,250)])
-    assert [row['process_id'] for row in facts['functions']['500']]==[400,400,700]
 
 
-def test_shared_fact_projection_and_lazy_locator(database):
-    raw=discovery(database)
-    assert raw['states']=={} and raw['_fact_index_kind']=='trace_streamer'
-    facts=_read_compact_query_facts(raw,[(100,200)])
-    assert [r[2] for r in facts['states']['500']]==['sleep','running','io','d']
-    assert facts['functions']['500'][1]['parent_id']==0
-    assert facts['wakes']['500'][0]['waker_tid']==600
-    assert facts['wakes']['500'][0]['wait_start_ns']==100
-    assert facts['blocked_reasons']['500'][0]['caller']=='lock_wait+0x1'
-    assert facts['filemap_events']==[]
-    assert facts['extractor_backend']=='official_trace_streamer'
-    assert 'evidence_references_are_sqlite_row_ids_not_source_lines' in facts['adapter_caveats']
 
 
-def test_official_io_wait_is_reported_when_file_payload_was_not_exported(database):
-    from perfsage.trace_pipeline_vnext import query_snapshot
-    from perfsage.analysis.pipeline import analyze_observation
-    from perfsage.analysis.results import _hypothesis_title
-    raw=_read_compact_query_facts(discovery(database),[(150,170)])
-    facts=query_snapshot(raw,[dict(thread_id=500,start_time_us=0,end_time_us=1,
-        investigation_profile='all')],'python')[0]
-    primary=analyze_observation(dict(observation_id='official-io',thread_id=500,
-        start_ns=0,end_ns=1000),facts,selected_state='io')[0][0]
-    assert primary['status']=='supported' and primary['mechanism']=='io_blocking'
-    assert 'IO' in _hypothesis_title(primary) and primary['io_detail'] is None
 
 
-def test_state_records_merge_clip_and_sort_per_thread(database):
-    with sqlite3.connect(str(database)) as db:
-        db.execute('DELETE FROM thread_state')
-        db.executemany('INSERT INTO thread_state VALUES(?,?,?,?,?,?,NULL)',[
-            (7,140,30,600,1,'Running'),(2,110,40,500,0,'Running'),
-            (1,100,30,500,0,'Running'),(3,120,10,500,0,'Running'),
-            (4,130,40,500,None,'R'),(5,135,5,500,None,'S'),
-            (6,170,10,500,None,'R+'),(8,180,20,500,1,'Running'),
-            (9,190,20,500,2,'Running'),(10,220,10,500,None,'D-IO'),
-            (11,230,0,500,None,'S'),(12,230,-1,500,None,'S')])
-    with TraceStreamerIndex(database) as index:rows=list(index.iter_state_records())
-    assert rows==[
-        (100,150,500,0,1,1,2),(150,170,500,-1,2,4,4),
-        (170,180,500,-1,2,6,6),(180,200,500,1,1,8,8),
-        (200,210,500,2,1,9,9),(220,230,500,-1,5,10,10),
-        (140,170,600,1,1,7,7)]
-    for tid in (500,600):
-        states=[row for row in rows if row[2]==tid]
-        assert all(left[1]<=right[0] for left,right in zip(states,states[1:]))
-    # The shared projection accepts the normalized intervals without inflated totals.
-    facts=_read_compact_query_facts(discovery(database),[(100,230)])
-    assert sum(row[1]-row[0] for row in facts['states']['500'])==120
-    from perfsage.native_trace import StateIndex
-    totals=StateIndex(facts['states']['500']).totals(100,230)
-    assert totals['running']==80 and totals['runnable']==30 and totals['io']==10
 
 
-def test_exited_state_preserved_but_not_counted_as_scheduling_time(database):
-    from perfsage.interval_ops import StateDurationOperator
-    from perfsage.native_trace import StateIndex, STATES
-    with sqlite3.connect(str(database)) as db:
-        db.execute('DELETE FROM thread_state')
-        db.executemany('INSERT INTO thread_state VALUES(?,?,?,?,?,?,NULL)',[
-            (1,100,20,500,0,'Running'),(2,120,30,500,None,'X'),
-            (3,160,10,600,None,'x')])
-    with TraceStreamerIndex(database) as index:
-        records=list(index.iter_state_records())
-        assert records[1][4]==6 and index.state_name(6)=='exited'
-        assert records[2][4]==6
-    raw=_read_compact_query_facts(discovery(database),[(100,170)])
-    rows=raw['states']['500']
-    assert [row[2] for row in rows]==['running','exited']
-    windows=[(100,150),(110,130),(120,150),(150,150)]
-    operator=StateDurationOperator(rows,STATES)
-    for backend in ('python','numpy'):
-        measured=operator.query(windows,backend)
-        assert [list(row) for row in measured]==[
-            [20,0,0,0,0,30],[10,0,0,0,0,10],
-            [0,0,0,0,0,30],[0,0,0,0,0,0]]
-    index=StateIndex(rows)
-    assert index.totals(120,150)=={state:0 for state in STATES}
-    assert index.totals(110,130)['running']==10
-    assert index.slices(120,150)[0]['state']=='exited'
-    with pytest.raises(ValueError):StateDurationOperator([(0,10,'unknown')],STATES)
-    with pytest.raises(ValueError):StateDurationOperator([(0,10,'running'),(5,20,'exited')],STATES)
 
 
 def test_state_overlap_half_open_queries_and_equal_start_order(database):
@@ -386,30 +259,8 @@ def test_formal_engine_selects_sqlite_without_python_sys_reparse(database,tmp_pa
     assert engine._reference_parse_result((source,tmp_path/'cache.sqlite',{}),result) is result
 
 
-def test_binder_endpoint_uses_destination_slice_not_reply_send(database):
-    with sqlite3.connect(str(database)) as db:
-        db.executescript('''
-        INSERT INTO data_dict VALUES(3,'transaction id'),(4,'destination slice id'),(5,'flags'),(6,'0x10 allow replies');
-        INSERT INTO callstack VALUES(20,4294967295,'binder transaction',110,50,1,NULL,'binder',12),
-          (21,4294967295,'binder reply',120,30,3,NULL,'binder',13);
-        INSERT INTO args VALUES(12,3,0,100),(12,4,0,21),(12,5,1,6);
-        ''')
-    raw=discovery(database);facts=_read_compact_query_facts(raw,[(100,200)])
-    assert len(facts['binder_events'])==2
-    pair=facts['binder_pairs']['pairs'][0]
-    assert (pair['sender_tid'],pair['receiver_tid'],pair['start_ns'],pair['end_ns'])==(500,600,110,120)
 
 
-def test_supply_sample_before_window_is_retained(database):
-    with sqlite3.connect(str(database)) as db:
-        db.executescript('''
-        CREATE TABLE measure(ts,dur,value,filter_id);
-        CREATE TABLE cpu_measure_filter(id,name,cpu);
-        INSERT INTO cpu_measure_filter VALUES(1,'cpu_frequency',0);
-        INSERT INTO measure VALUES(100,200,1000000,1);
-        ''')
-    raw=discovery(database);facts=_read_compact_query_facts(raw,[(120,150)])
-    assert facts['cpu_frequencies']['0'][0][0:2]==(100,1000000)
 
 
 def _supply_database(path):
@@ -424,36 +275,6 @@ def _supply_database(path):
         ''')
 
 
-def test_typed_supply_preserves_full_projection_and_scans_once(database,monkeypatch):
-    from perfsage.trace_pipeline_vnext import compact_snapshot
-    from perfsage import native_trace
-    _supply_database(database)
-    with TraceStreamerIndex(database,[(120,150),(180,190)]) as index:
-        # Raw public events are the original wire representation, including
-        # the raw CPU scalar while their body uses the integer serialization.
-        events=list(index.iter_resource_events(['cpu_frequency','cpu_frequency_limits']))
-        assert events[0]['cpu']==.9 and events[0]['body']=='cpu_id=0 state=123'
-        with monkeypatch.context() as guard:
-            guard.setattr(index,'iter_fact_events',index.iter_resource_events)
-            expected=compact_snapshot(index,windows=index.windows)
-        index._supply_columns.clear();queries=[]
-        index.db.set_trace_callback(queries.append)
-        actual=compact_snapshot(index,windows=index.windows)
-        assert actual==expected
-        parsed=native_trace.parsed_fields
-        def no_supply_reparse(body):
-            assert not body.startswith('cpu_id=')
-            return parsed(body)
-        monkeypatch.setattr(native_trace,'parsed_fields',no_supply_reparse)
-        frequency,limits=index.supply_context()
-        assert frequency=={'0':[(120,345,3)]}
-        assert limits=={'0':[(110,100,900,6),(180,100,800,7)]}
-        supply_queries=[row for row in queries if row.startswith('SELECT') and 'FROM measure m' in row]
-        assert len(supply_queries)==2
-        # Each query returns independent containers; never cache window selection.
-        frequency['0'].clear();index.windows=[(100,101)]
-        assert index.supply_context()[0]=={'0':[(100,123,1)]}
-    assert index._supply_columns=={}
 
 
 def test_unfinished_supply_reader_cannot_publish_partial_columns(database):
@@ -477,22 +298,6 @@ def test_cached_supply_keeps_sqlite_thread_and_closed_owner_validation(database)
         with pytest.raises(sqlite3.ProgrammingError):next(events)
 
 
-@pytest.mark.parametrize('change',[
-    'UPDATE cpu_measure_filter SET cpu=-1.9',
-    'UPDATE measure SET value=-123 WHERE rowid=1',
-    'UPDATE measure SET value=-100 WHERE rowid=5',
-    'UPDATE measure SET value=-900 WHERE rowid=6',
-])
-def test_typed_supply_retains_negative_field_quality_diagnostics(database,monkeypatch,change):
-    from perfsage.trace_pipeline_vnext import compact_snapshot
-    _supply_database(database)
-    with sqlite3.connect(str(database)) as db:db.execute(change)
-    with TraceStreamerIndex(database) as index:
-        actual=compact_snapshot(index)
-        with monkeypatch.context() as guard:
-            guard.setattr(index,'iter_fact_events',index.iter_resource_events)
-            assert actual==compact_snapshot(index)
-        assert actual['quality_issue_count']>0
 
 
 @pytest.mark.parametrize('value',[None,'123','bad'])
@@ -505,43 +310,6 @@ def test_frequency_numeric_path_preserves_invalid_serializer_input(database,valu
         assert 'cpu_frequency' not in index._supply_columns
 
 
-@pytest.mark.parametrize('layout',['ordinary','measure_index','filter_index','rowid_column','measure_rowid','without_rowid'])
-def test_sparse_supply_scan_matches_original_sql_order_and_complete_facts(database,monkeypatch,layout):
-    import random
-    from perfsage.trace_pipeline_vnext import compact_snapshot
-    rng=random.Random(4152)
-    with sqlite3.connect(str(database)) as db:
-        db.execute('CREATE TABLE measure(ts,dur,value,filter_id)')
-        if layout=='without_rowid':
-            db.execute('CREATE TABLE cpu_measure_filter(id INTEGER PRIMARY KEY,name,cpu) WITHOUT ROWID')
-            filters=[(i,'cpu_frequency' if i<4 else 'cpu_frequency_limits_min' if i<6 else 'cpu_frequency_limits_max',i%2+.9) for i in range(8)]
-        else:
-            db.execute('CREATE TABLE cpu_measure_filter(id,name,cpu)')
-            filters=[(i,'cpu_frequency' if i<4 else 'cpu_frequency_limits_min' if i<6 else 'cpu_frequency_limits_max',j+.9) for i in range(8) for j in range(2)]
-        db.executemany('INSERT INTO cpu_measure_filter VALUES(?,?,?)',filters)
-        db.executemany('INSERT INTO measure VALUES(?,?,?,?)',[(rng.choice((100,120,121,140)),1,
-            rng.choice((-20,0,50,80.9,100)),rng.randrange(12)) for _ in range(1200)])
-        if layout=='measure_index':db.execute('CREATE INDEX own_measure ON measure(filter_id,ts,value)')
-        elif layout=='filter_index':db.execute('CREATE INDEX own_filter ON cpu_measure_filter(name)')
-        elif layout=='rowid_column':
-            db.execute('ALTER TABLE cpu_measure_filter ADD COLUMN rowid')
-            db.execute('UPDATE cpu_measure_filter SET rowid=100-id')
-        elif layout=='measure_rowid':
-            db.execute('ALTER TABLE measure ADD COLUMN rowid')
-            db.execute('UPDATE measure SET rowid=100-filter_id')
-    with TraceStreamerIndex(database,[(120,130)]) as index:
-        with monkeypatch.context() as guard:
-            guard.setattr(index,'_supply_query',lambda query,values=():query)
-            expected_events=list(index.iter_resource_events(['cpu_frequency','cpu_frequency_limits']))
-            expected_supply=index.supply_context()
-            expected_facts=compact_snapshot(index,windows=index.windows)
-        index._supply_columns.clear()
-        assert list(index.iter_resource_events(['cpu_frequency','cpu_frequency_limits']))==expected_events
-        assert index.supply_context()==expected_supply
-        assert compact_snapshot(index,windows=index.windows)==expected_facts
-        if layout=='ordinary':assert any('NOT INDEXED' in query for query in index._supply_queries.values())
-        elif layout in ('measure_index','filter_index','rowid_column','measure_rowid','without_rowid'):
-            assert not any('NOT INDEXED' in query for query in index._supply_queries.values())
 
 
 def test_equal_concurrent_exports_share_one_official_process(database,tmp_path,monkeypatch):
@@ -623,16 +391,3 @@ def test_official_failure_diagnostic_is_bounded_and_distinguishes_timeout(tmp_pa
     assert 'cannot create SQLite output' in str(error)
 
 
-def test_startup_projection_reports_official_backend(database,tmp_path,monkeypatch):
-    from types import SimpleNamespace
-    from perfsage import startup_pipeline as pipeline
-    raw=discovery(database)
-    source=dict(status='observed',format='openharmony_sys',sha256='fixture')
-    monkeypatch.setattr(pipeline,'scan',lambda *a,**k:[SimpleNamespace(to_dict=lambda:source)])
-    class Cache:
-        def __init__(self,*a,**k):pass
-        def run(self,*a,**k):return SimpleNamespace(value=raw,cache_hit=False)
-    monkeypatch.setattr(pipeline,'StageCache',Cache)
-    facts,_=pipeline._parse_cached(database,tmp_path/'cache',[(.1,.2)])
-    assert facts['vnext_backends']['extractor']=='official_trace_streamer'
-    assert facts['thread_process_ids'][500]==400

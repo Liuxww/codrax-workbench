@@ -4,7 +4,6 @@ import pytest
 from perfsage.vnext.local_tools import apply_scopes
 from perfsage.vnext.operation_report import project_frames,previews
 from perfsage.vnext.operation_display import FrameDisplay,merge_payloads
-from perfsage.vnext.case_checkpoint import operation_frames
 
 
 def population(count=3):
@@ -61,24 +60,6 @@ def test_cap_keeps_execution_inventory_even_when_no_display_slots(limit):
     if limit==0:assert '不能判断正常' in page
 
 
-def test_all_receipts_and_behavior_findings_survive_aggregation():
-    raw,sources,scopes=population()
-    receipts=[]
-    for execution in range(3):
-        subset=[s for s in sources if s['source_id'].endswith(str(execution))]
-        payload=project_frames(raw,subset,scopes,[],'frame_duration')
-        payload['behavior_findings']=[dict(title='execution'+str(execution),scope=payload['rows'][0]['scope'],
-            target_frame_count=1,baseline_frame_count=1,target_risk_count=0,baseline_risk_count=0)]
-        receipts.append({'operation_frames':payload})
-    before=deepcopy(receipts)
-    merged=operation_frames(receipts,limit=3,sources=sources)
-    assert len(merged['rows'])==3 and merged['omitted']==3
-    assert {r['scope']['test_case_execution_id'] for r in merged['coverage']}=={'0','1','2'}
-    page=previews(dict(operation_frame_observations=merged,sources=sources))['pages']['operation']
-    assert all('data-operation-capture="%d"'%i in page for i in range(3))
-    assert len(merged['behavior_findings'])==3
-    assert sum(c['matched'] for c in merged['coverage'])==6
-    assert receipts==before
 
 
 def test_sampler_bounds_memory_and_prevents_early_large_source_monopoly():

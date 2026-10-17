@@ -1,12 +1,5 @@
 import unittest
 
-from perfsage.cross_scope_contract import (
-    CrossScopeContractError,
-    validate_cross_scope_input,
-    validate_difference_lens_result,
-    validate_insight_card,
-    validate_oss_fact_request,
-)
 
 
 def _identity(trial="trial-1", ordinal=1):
@@ -62,58 +55,6 @@ def cross_scope_input():
     }
 
 
-class CrossScopeContractTest(unittest.TestCase):
-    def test_cross_scope_input_accepts_gpu_submission_and_lifecycle_status(self):
-        validate_cross_scope_input(cross_scope_input())
-
-    def test_cross_scope_input_rejects_legacy_event_type_and_string_display(self):
-        payload = cross_scope_input()
-        event = payload["target"]["events"][0]
-        event.pop("status")
-        event["type"] = "resume"
-        payload["target"]["frames"][0]["is_display"] = "false"
-        with self.assertRaisesRegex(CrossScopeContractError, "is_display"):
-            validate_cross_scope_input(payload)
-
-    def test_cross_scope_input_rejects_jank_without_full_frame(self):
-        payload = cross_scope_input()
-        payload["target"]["jank_frames"][0]["function_name"] = "not-in-frames"
-        with self.assertRaisesRegex(CrossScopeContractError, "cannot be found"):
-            validate_cross_scope_input(payload)
-
-    def test_lens_checks_coverage_arithmetic(self):
-        lens = {
-            "schema_version": "difference_lens_result/0.1", "lens": "gpu_submission", "scope": "operation",
-            "statistical_unit": "frame", "target_coverage": {"available_count": 4, "total_count": 3},
-            "baseline_coverage": {"available_count": 3, "total_count": 3}, "availability": "available",
-            "changes": [], "affected_jank_count": 0, "counterexamples": [], "conclusion": "无显著变化", "recommendation_route": "none",
-        }
-        with self.assertRaisesRegex(CrossScopeContractError, "cannot exceed"):
-            validate_difference_lens_result(lens)
-
-    def test_insight_requires_closed_recommendation_route(self):
-        insight = {
-            "insight_id": "i-1", "algorithm": "paired_regression", "scope": "operation", "statistical_unit": "trial",
-            "title": "稳定回归", "evidence_summary": "2/2次回归", "effect": {}, "sample_size": {}, "coverage": {},
-            "uncertainty": [], "counterexamples": [], "data_quality": "valid", "causal_claim": False,
-            "mechanism_candidates": [], "recommendation_level": "direct", "recommendation": None,
-            "expected_affected_frames": 2, "estimated_optimization_ms": None, "next_evidence_request": None,
-            "source_references": [], "drilldown_keys": {},
-        }
-        with self.assertRaisesRegex(CrossScopeContractError, "required for direct"):
-            validate_insight_card(insight)
-        insight["recommendation"] = {"action": "cache a verified repeated read"}
-        validate_insight_card(insight)
-
-    def test_oss_request_requires_a_positive_time_window(self):
-        request = {
-            "request_id": "q-1", "trace_path": "trace-1", "thread_id": 123,
-            "start_time": 1000, "end_time": 1000, "fact_type": "io_file", "filters": {},
-            "requested_fields": ["path", "count"], "reason": "distinguish cacheable file reads",
-            "decision_branches": [{"when": "same file repeats", "route": "direct"}],
-        }
-        with self.assertRaisesRegex(CrossScopeContractError, "greater than"):
-            validate_oss_fact_request(request)
 
 
 if __name__ == "__main__":

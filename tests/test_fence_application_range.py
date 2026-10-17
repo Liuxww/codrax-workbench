@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from perfsage.analysis.fence_chain import catalogue, fence_application_range
-from perfsage.vnext.window_pipeline import TraceBounds, WindowRequest, WindowTrace
 
 _M = 1_000_000
 _THRESHOLD = 33_333_334

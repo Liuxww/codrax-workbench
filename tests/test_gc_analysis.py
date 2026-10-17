@@ -100,27 +100,5 @@ def test_missing_linked_worker_stack_is_explicit_instead_of_inventing_a_gc_cause
     assert result['diagnostics'][0]['reason']=='blocking_function_evidence_missing'
 
 
-def test_fact_query_collects_gc_scheduler_intervals_at_shared_entry():
-    from perfsage.trace_pipeline_vnext import query_snapshot
-    raw=dict(states={'10':[[0,100*MS,'sleep',1,2,0]]},functions={'10':[
-        dict(id=1,parent_id=None,name='GC: Wait For Completion Alloc',start_ns=0,end_ns=100*MS,
-             source_lines=[1,2])]},thread_names={'10':'main'},wakes={},priorities={},
-             cpu_frequencies={},blocked_reasons={},binder_events=[],io_intervals=[],quality=[])
-    result=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=100000)],'python')[0]
-    finding=dict(thread_id=10,start_ns=0,end_ns=100*MS,result=result)
-    assert investigate(finding,include_existing=False)['causes'][0]['impact_duration_ms']==100
 
 
-def test_startup_uses_same_gc_rule_without_rewriting_original_stages():
-    import runpy
-    from pathlib import Path
-    from perfsage.analysis.startup_explanations import explain_startup
-    row,facts=runpy.run_path(str(Path(__file__).with_name('test_startup_wait_analysis.py')))['fixture']()
-    before=deepcopy(row['flow_analysis'])
-    raw=facts['_trace_snapshot']
-    raw['functions']['10'][0]['name']='GC: Wait For Completion Alloc'
-    raw['functions']['20'][0]['name']='Alloc young concurrent copying GC'
-    explain_startup(row,facts)
-    assert row['flow_analysis']==before
-    assert any(c['root_cause_id']=='gc_pause' and c.get('original_root_cause_id')=='gc_completion_wait'
-               for c in row['supplementary_explanations'])

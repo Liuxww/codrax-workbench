@@ -47,16 +47,3 @@ def test_candidate_identity_duplicates_are_rejected():
     with pytest.raises(ValueError,match='duplicate'):runner.validate_candidate_facts(value)
 
 
-def test_resume_header_does_not_decode_candidate_metadata(tmp_path,monkeypatch):
-    from perfsage.vnext.case_checkpoint import write_checkpoint,read_checkpoint_header
-    from perfsage.vnext.result_store import ResultReader
-    from test_case_population import checkpoint
-    value=checkpoint();value['candidate_facts']=runner.delegation_candidate_facts([eligibility_finding()],{})
-    path=tmp_path/'case.json';write_checkpoint(path,value)
-    original=ResultReader.read
-    def selected(self,keys=None):
-        assert keys is not None and 'candidate_facts' not in keys and 'receipt' not in keys
-        return original(self,keys)
-    monkeypatch.setattr(ResultReader,'read',selected)
-    header=read_checkpoint_header(path,include_metadata=False)
-    assert header['fingerprint']=='frozen' and 'candidate_facts' not in header

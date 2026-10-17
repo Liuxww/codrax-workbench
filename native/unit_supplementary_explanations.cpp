@@ -141,6 +141,7 @@ std::string normalized_thread(std::string name) {
 std::string platform(const V &finding) {
   const auto &scope = f(finding, "scope");
   auto value = text(scope, "platform");
+  if(value.empty())value=text(f(f(finding,"scope_identity"),"observation"),"startup_platform");
   if (value == "aosp" || value == "android")
     return "android";
   if (value == "harmony" || value == "openharmony")
@@ -155,7 +156,7 @@ std::string platform(const V &finding) {
 struct Slice {
   std::string name;
   I start = 0, end = 0, tid = 0, wait = 0;
-  std::vector<Span> running;
+  std::vector<Span> running{};
 };
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
@@ -641,7 +642,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       if (vector.empty())
         vector = "unknown";
       interrupts[vector].push_back(
-          {"IRQ " + vector, a, b, integer(finding, "thread_id"), 0});
+          {"IRQ " + vector, a, b, integer(finding, "thread_id"), 0, {}});
       overlaps[vector] += overlap;
     }
   }
@@ -2239,6 +2240,10 @@ A mechanism_causes(const V &finding, const V *baseline,
           {"impact_duration_ns", row.impact},
           {"source", "trace_mechanism"},
           {"trace_markers", row.marks}}));
+    if(!row.marks.empty()&&integer(row.marks.front(),"thread_id")!=integer(finding,"thread_id")) {
+      out.back()["thread_id"]=f(row.marks.front(),"thread_id");
+      out.back()["thread_role"]="render";
+    }
     if (!row.contribution_intervals.empty())
       out.back()["investigation_detail"] =
           O{{"intervals", row.contribution_intervals}};

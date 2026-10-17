@@ -1,5 +1,3 @@
-from perfsage.case_scope_scan import scoped_scan
-from perfsage.active_diagnosis import ActiveDiagnosisOrchestrator
 from perfsage.analysis_state import AnalysisState
 
 
@@ -17,39 +15,7 @@ def prepared():
     return data
 
 
-def test_timeline_isolated_and_normal_frames_not_queried():
-    scan = scoped_scan(ActiveDiagnosisOrchestrator(analysis_mode='optimization'), prepared())
-    assert len(scan['scopes']) == 4
-    assert all(s['target']['max_interval_ms'] == 16 for s in scan['scopes'])
-    assert all(set(h['query_frame_keys']) <= {'1::1'} for h in scan['hypotheses'])
-    assert len({h['hypothesis_id'] for h in scan['hypotheses']}) == len(scan['hypotheses'])
 
 
-def test_no_target_jank_scopes_keep_statistics_without_discovery(monkeypatch):
-    import perfsage.case_scope_scan as module
-    calls=[]
-    original=module.scan_directions
-    def checked(local,*args):
-        assert local['target_jank_keys']
-        calls.append(1)
-        return original(local,*args)
-    monkeypatch.setattr(module,'scan_directions',checked)
-    scan=scoped_scan(ActiveDiagnosisOrchestrator(analysis_mode='optimization'),prepared())
-    assert len(calls)==1
-    skipped=[s for s in scan['scopes'] if s['investigation_status']=='statistics_only_no_target_jank']
-    assert len(skipped)==3
-    assert all(s['target']['frame_count']==2 and not s['directions'] and not s['interval_findings'] for s in skipped)
-    assert all(set(h['impact_candidate_frame_keys']) <= {'1::1'} for h in scan['hypotheses'])
 
 
-def test_interval_observation_drives_both_tree_routes(monkeypatch):
-    import perfsage.case_scope_scan as module
-    def intervals(local,scope,mode):
-        keys=sorted(local['target_jank_keys'])
-        return [dict(problem_id='interval',title='event interval change',
-                     impact={'affected_frame_keys':keys})] if keys else []
-    monkeypatch.setattr(module,'interval_findings',intervals)
-    scan=scoped_scan(ActiveDiagnosisOrchestrator(analysis_mode='optimization'),prepared())
-    steps=[h for h in scan['hypotheses'] if h['kind']=='interval_investigation']
-    assert {h['evidence_plan']['fact_type'] for h in steps}=={'frame_call_tree','frame_wakeup_tree'}
-    assert all(h['query_frame_keys']==['1::1'] for h in steps)

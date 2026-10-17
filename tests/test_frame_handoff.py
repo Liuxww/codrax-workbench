@@ -5,8 +5,6 @@ import json
 import pytest
 
 from test_android_joint_frame import MS, function, query, raw_fixture
-from perfsage.analysis.frame_handoff_kernel import handoff_plan
-from perfsage.analysis.paired_kernel import plan_many
 from perfsage.analysis.rules import analyze_observation, exclusive_function_load
 
 
@@ -64,17 +62,6 @@ def test_every_render_state_is_measured_only_in_handoff(state):
     assert result['android_frame_scope']['total_thread_duration_ns']==80*MS
 
 
-def test_missing_render_scheduler_remains_unknown_not_main_sleep_or_normal():
-    raw=handoff_fixture()
-    raw['states']['20']=[[20*MS,30*MS,'running',1,2,1]]
-    result=query(raw)
-    assert result['states_ns']['running']==50*MS
-    assert result['states_ns']['sleep']==0
-    assert result['unknown_ns']==30*MS
-    assert result['frame_display_unknown_ns']==0
-    baseline=dict(thread_id=10,start_ns=0,end_ns=MS,result=dict(states_ns={'running':MS},unknown_ns=0))
-    admission=plan_many([(dict(thread_id=10,start_ns=0,end_ns=80*MS,result=result),baseline)])[0]
-    assert admission is not None and admission[0]==5  # incomplete_scheduler_coverage
 
 
 def test_marker_handoff_does_not_require_complete_wakeup_records():
@@ -106,23 +93,8 @@ def test_unproven_renderer_never_replaces_main_facts(change):
     assert 'frame_display_states_ns' not in result
 
 
-def test_native_partition_unions_clips_and_rejects_unrelated_markers():
-    rows=[function(1,'doFrame 7',10,90),function(2,'postAndWait',20,40),
-          function(3,'RenderProxy::postAndWait()',30,60),
-          function(4,'postAndWait',70,80),function(5,'postAndWait',0,5),
-          function(6,'notpostAndWait',80,90)]
-    assert handoff_plan(rows,25*MS,75*MS,7)==[(1,25*MS,60*MS),(0,60*MS,70*MS),(1,70*MS,75*MS)]
 
 
-def test_real_query_clips_responsibility_without_changing_frame_bounds():
-    from perfsage.trace_pipeline_vnext import query_snapshot
-    result=query_snapshot(handoff_fixture(),[dict(thread_id=10,start_time_us=30_000,end_time_us=70_000,
-        analysis_depth='deep',frame_vsync_id=7,include_frame_trace=False)],'cpp')[0]
-    assert result['start_time_us']==30_000 and result['end_time_us']==70_000
-    assert result['states_ns']['running']==40*MS
-    assert result['states_ns']['sleep']==0
-    assert result['frame_display_states_ns']['sleep']==30*MS
-    assert result['android_frame_scope']['total_thread_duration_ns']==40*MS
 
 
 def test_multiple_handoffs_and_json_preserve_exclusive_work():
@@ -164,7 +136,3 @@ def test_entire_window_can_belong_to_renderer():
     assert {row['thread_id'] for row in result['frame_thread_facts']}=={20}
 
 
-def test_native_rejects_invalid_completeness_flag():
-    row=dict(function(1,'doFrame 7',0,80),marker_complete=-1)
-    with pytest.raises(ValueError,match='partition failed: 2'):
-        handoff_plan([row],0,80*MS,7)

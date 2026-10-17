@@ -3,34 +3,11 @@ from pathlib import Path
 import pytest
 
 from perfsage.analysis.fence_chain import resolve,select_window,explanation_coverage
-from perfsage.vnext.window_fence_chain import select,rank
-from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
 from test_reverse_fence_chain import fixture
 
 
 
 
-def test_fallback_supported_root_is_not_downgraded_in_report():
-    from perfsage.vnext import window_analysis as windows
-    from perfsage.vnext.window_report import _window_finding
-    raw=dict(thread_names={'10':'com.example.app'},thread_process_ids={'10':10},functions={'10':[
-        dict(id=1,name='Choreographer#doFrame 45',start_ns=10_000_000,end_ns=80_000_000)]})
-    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,100_000_000))
-    def query(raw,requests,backend):
-        return [dict(states_ns={'running':(q['end_time_us']-q['start_time_us'])*1000},unknown_ns=0,
-            functions=[]) for q in requests]
-    def analyze(*args,**kwargs):
-        return [dict(status='supported',mechanism='function_load',function='OriginalWork',
-            candidate_impact_ns=70_000_000)],[],None
-    result,=windows._analyze_one_trace('synthetic',[dict(row=2,start_ms=0,end_ms=100,
-        local_trace='synthetic',application_name='com.example.app')],'fence-gap',{},'numpy','aosp',
-        trace_loader=lambda *a:trace,facts_query=query,frame_analyzer=analyze,chart_projector=lambda *a:None)
-    assert result['frame_decision']['frame_search_status']=='found'
-    assert any(o['title']=='窗口找帧' and o['status']=='observed' for o in result['observations'])
-    finding,status=_window_finding(result)
-    assert status=='supported'
-    assert finding['hypotheses'][0]['function']=='OriginalWork'
-    assert finding['window_evidence']['frame_search_status']=='found'
 
 
 
@@ -74,25 +51,6 @@ def test_cpp_inventory_uses_completion_and_retains_outside_predecessor(platform)
     assert not resolve(raw,331_000_000,360_000_000,platform)['composition_inventory']
 
 
-@pytest.mark.parametrize('short',[False,True])
-def test_gap_inventory_does_not_admit_a_typical_frame_without_delivery_evidence(short):
-    raw=population(short=short)
-    result=resolve(raw,0,500_000_000,'guest')
-    plan=select_window(result,33_333_334)
-    # This optional reverse catalogue supplies no verified delivery cycles.
-    # Its long application marker precedes the observed presentation gap;
-    # fixed slice length alone must not authorize a typical-frame conclusion.
-    assert plan['selection_mode']=='multi_frame'
-    assert plan['representative_chain']==-1
-    assert plan['anomalous_gap_count']==1
-    assert plan['gap_duration_ns']==100_000_000
-    assert len(plan['selected_chains'])==1
-    request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',0,500_000_000,60,{})
-    selection=select(request,WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000)),
-        dict(refresh_period_ns=16_666_667,threshold_ns=33_333_334),50_000_000,[],lambda *a,**kw:{})
-    assert selection.frame_decision['selection_mode']=='multi_frame'
-    assert selection.frame_decision['kind']=='short_frames'
-    assert len(selection.frame_decision['composition_inventory'])==2
 
 
 def test_missing_link_does_not_erase_anomalous_gap():
@@ -104,20 +62,6 @@ def test_missing_link_does_not_erase_anomalous_gap():
     assert plan['selected_chains']==[]
 
 
-def test_guest_queries_each_thread_between_its_own_endpoints_outside_window():
-    # The optional native endpoint planner still exposes its bounded scopes;
-    # it no longer replaces the application-first runtime selection.
-    raw=population();raw['_analysis_platform']='guest'
-    request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',250_000_000,350_000_000,60,{})
-    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000))
-    selection=select(request,trace,dict(refresh_period_ns=16_666_667,threshold_ns=33_333_334),
-        50_000_000,[],lambda *a,**kw:{})
-    scopes={q['thread_id']:(q['frame_start_ns'],q['frame_end_ns']) for q in selection.queries}
-    assert scopes=={10:(80_000_000,180_000_000),11:(90_000_000,190_000_000),
-        20:(150_000_000,250_000_000),32:(230_000_000,330_000_000)}
-    assert all(q['_single_thread_scope'] for q in selection.queries)
-    assert not {30,31}.intersection(scopes)
-    assert selection.frame_decision['reverse_chains']
 
 
 def test_untyped_hop_lengths_preserve_all_anomalies_without_typical_frame_claim():

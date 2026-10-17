@@ -3,8 +3,6 @@ import random
 from dataclasses import asdict
 import pytest
 from perfsage.analysis import decision_kernel as kernel, rules
-from perfsage.analysis.decision_models import FunctionLoadCandidates, StateDecision
-from perfsage.analysis.state_mix import select_scheduler_states
 
 
 def require_native():
@@ -12,20 +10,6 @@ def require_native():
         pytest.skip('decision kernel not installed')
 
 
-def test_state_policy_strict_thresholds_and_stable_ties(monkeypatch):
-    require_native()
-    rng = random.Random(812)
-    native = kernel.select_states
-    for values in ([60, 20, 20, 0, 0], [61, 20, 19, 0, 0], [40, 40, 20, 0, 0],
-                   [40, 41, 19, 0, 0], [0]*5) + tuple([rng.randrange(100) for _ in range(5)] for _ in range(150)):
-        states = dict(zip(('running','runnable','sleep','d','io'), values))
-        observation = dict(start_ns=0, end_ns=sum(values))
-        result = dict(states_ns=states, unknown_ns=0)
-        monkeypatch.setattr(kernel, 'select_states', lambda *args: None)
-        expected = select_scheduler_states(observation, result)
-        monkeypatch.setattr(kernel, 'select_states', native)
-        assert select_scheduler_states(observation, result) == expected
-    assert native([10**18, 0, 0, 0, 0], 10**18) is None
 
 
 
@@ -93,19 +77,6 @@ def test_wait_and_runnable_priority_rules():
                         assert kernel.runnable_branch(duration,1000000,priority,threshold,limit,frequency) == expected
 
 
-def test_scheduler_transition_projection_clipping_gaps_and_overlap():
-    from perfsage.analysis.scheduler_patterns import scheduler_transitions, _scheduler_transitions_reference
-    require_native()
-    rng = random.Random(701)
-    for _ in range(150):
-        rows = []
-        cursor = 0
-        for i in range(200):
-            begin = cursor+rng.choice([-10,0,0,0,10])
-            end = begin+rng.randrange(1,50)
-            rows.append((max(0,begin),end,rng.choice(['Running','Runnable','Sleep','D','IO','Unknown','X'])))
-            cursor=end
-        assert scheduler_transitions(rows,20,cursor-20) == _scheduler_transitions_reference(rows,20,cursor-20)
 
 
 def test_integer_ranking_stable_and_large_timestamp():

@@ -2,7 +2,6 @@ from copy import deepcopy
 import pytest
 
 from perfsage.startup_observations import startup_call_observations,assign_startup_causes
-from perfsage.startup_wait_analysis import explain_startup_waits
 from test_startup_wait_analysis import fixture
 
 
@@ -17,20 +16,6 @@ def complete_call_fixture():
     return row,facts
 
 
-def test_scheduler_fragments_and_phases_do_not_split_root_query():
-    row,facts=complete_call_fixture()
-    explain_startup_waits(row,facts)
-    assert row['wait_analysis']['queries']==1
-    assert len(row['startup_causes'])==1
-    cause=row['startup_causes'][0]
-    assert cause['title']=='postAndWait被RenderThread阻塞，decodeImage高负载'
-    assert cause['intervals_us']==[[0,20000]]
-    assert cause['impact_ms']==20
-    assert cause['affected_stages']==['Application','Activity']
-    attached=[p['causes'][0] for p in row['flow_analysis']['stages']]
-    assert attached[0]['cause_id']==attached[1]['cause_id']
-    assert all(c['intervals_us']==[[0,20000]] for c in attached)
-    assert [c['stage_overlap_ms'] for c in attached]==[10,10]
 
 
 def test_complete_calls_are_distinct_and_selection_does_not_mutate_facts():

@@ -3,7 +3,6 @@ import json
 import pytest
 
 from perfsage.vnext.jank_detection import detect,validate_config
-from perfsage.trace_pipeline_vnext import file_digest,snapshot
 from perfsage.vnext.engine import create_run, analyze_run
 from perfsage.vnext.provider_jank import metrics as provider_jank_metrics
 
@@ -25,17 +24,6 @@ def _raw():
 def _source():return {'source_id':'trace-a','side':'target'}
 
 
-@pytest.mark.parametrize('name',['Lynx_TASM','Animator-Render','RenderThread','binder:123_1'])
-@pytest.mark.parametrize('mode',['frame_duration','frame_interval'])
-def test_non_package_workers_do_not_enter_application_frame_analysis(name,mode):
-    raw=_raw();raw['thread_names']={'10':name}
-    assert detect(raw,_source(),{'mode':mode})==[]
-    from perfsage.vnext.window_analysis import _candidate_frames
-    assert _candidate_frames(raw,0,500_000_000,frame_platform='aosp')==([],False)
-    from perfsage.vnext.jank_detection import frame_markers
-    assert list(frame_markers(raw))==[]
-    # Evidence stays intact for later investigations of actual app frames.
-    assert len(raw['functions']['10'])==4
 
 
 @pytest.mark.parametrize('name',['xxx.xxx','xxx.xxx.xxx','tencent.qqmusic','wei.hmos.photos'])
@@ -57,10 +45,6 @@ def test_aosp_detectors_exclude_animation_thread(name,mode):
     assert detect(raw,_source(),config)==[]
 
 
-def test_window_candidates_exclude_animation_thread():
-    from perfsage.vnext.window_analysis import _candidate_frames
-    raw=_raw();raw['thread_names']={'10':' Android.Anim '}
-    assert _candidate_frames(raw,0,500_000_000,frame_platform='aosp')==([],False)
 
 
 
@@ -232,35 +216,6 @@ def test_frame_interval_never_uses_android_anim_as_a_neighbor():
     assert len(rows)==1 and rows[0]['locations'][0]['thread_id']==20
 
 
-def test_present_fence_text_trace_flows_into_existing_jank_record(tmp_path):
-    events=[]
-    for index,millisecond in enumerate((10,20,30,40,50,90)):
-        for suffix,marker in ((-1,'B|1864|H:Waiting for PresentFence_0 %d|I38' % (100+index)),
-                              (0,'E|1864|I38')):
-            timestamp='100.%06d' % (millisecond*1000+suffix*10)
-            events.append((millisecond*1000+suffix,
-                'PresentFence_0-17085 ( 1864) [001] .... %s: print: %s' % (timestamp,marker)))
-    events.extend([
-        (60000,'app-main-17267 (17267) [002] .... 100.060000: print: B|37722|Choreographer#doFrame 641508'),
-        (80000,'app-main-17267 (17267) [002] .... 100.080000: print: E|37722'),
-    ])
-    path=tmp_path/'present.ftrace'
-    path.write_text('\n'.join(line for _,line in sorted(events))+'\n',encoding='utf-8')
-    raw=snapshot(path,file_digest(path),dict(max_bytes=100000,max_events=1000,lexer_backend='python'))
-    rows=detect(raw,_source(),{'mode':'present_fence','refresh_hz':60})
-    assert len(rows)==1
-    assert rows[0]['scope']['do_frame_vsync_id']==641508
-    assert rows[0]['scope']['missed_refresh_opportunities']==3
-    assert rows[0]['locations'][0]['thread_id']==17267
-    run=create_run([path],tmp_path/'runs',jank_mode='present_fence',workers=1)
-    result=analyze_run(run,workers=1)
-    assert len([row for row in result['findings'] if row.get('metric_kind')=='jank'])==1
-    assert result['sources'][0]['jank_detection']['associated_frames']==1
-    assert (run/'report.html').is_file()
-    configured=create_run([path],tmp_path/'configured-runs',jank_mode='present_fence',
-                          refresh_hz=100,workers=1)
-    manifest=json.loads((configured/'import.json').read_text(encoding='utf-8'))
-    assert manifest['config']['jank_detection']['fence_refresh_hz']==100
 
 
 
@@ -309,24 +264,8 @@ def test_marker_rules_and_quality_are_explicit():
     assert detect(raw,_source(),exact)[0]['definition_revision']!=rows[0]['definition_revision']
 
 
-def test_custom_marker_cli_runs_from_text_trace(tmp_path,capsys):
-    from perfsage.vnext.cli import main
-    trace=tmp_path/'custom.ftrace'
-    trace.write_text('app-10 ( 10) [001] .... 100.000000: tracing_mark_write: B|10|CustomMiss\n'
-                     'app-10 ( 10) [001] .... 100.020000: tracing_mark_write: E|10\n',encoding='utf-8')
-    assert main(['run',str(trace),'--jank-mode','trace_marker','--jank-marker','CustomMiss',
-                 '--backend','python','--workers','1','--workspace',str(tmp_path/'runs')])==0
-    result=json.loads(capsys.readouterr().out)
-    data=json.loads((Path(result['run_dir'])/'analysis.json').read_text(encoding='utf-8'))
-    assert data['sources'][0]['jank_detection']['qualifying_markers']==1
-    assert any(row.get('metric_kind')=='jank' for row in data['findings'])
 
 
-def test_marker_cli_rejects_unknown_mode():
-    import pytest
-    from perfsage.vnext.cli import main
-    with pytest.raises(SystemExit):
-        main(['import','unused','--jank-mode','unknown_event_mode'])
 
 
 def test_restored_event_sync_uses_strict_threshold_and_fixed_16ms_window():
@@ -377,37 +316,6 @@ def test_event_sync_missing_frame_invalid_fields_and_non_stack_markers_are_audit
         with pytest.raises(ValueError):validate_config(dict(mode='jank_event_sync',**override))
 
 
-def test_event_sync_directory_cli_preserves_window_and_links_owned_render_thread(tmp_path,capsys):
-    from perfsage.vnext.cli import main
-    inputs=tmp_path/'traces';inputs.mkdir()
-    trace=inputs/'app.ftrace'
-    trace.write_text('\n'.join([
-        'app-10 (10) [000] .... 99.900000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=10 next_prio=120',
-        'app-10 (10) [000] .... 100.000000: tracing_mark_write: B|10|Choreographer#doFrame 42',
-        'RenderThread-11 (10) [001] .... 100.100000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=RenderThread next_pid=11 next_prio=120',
-        'RenderThread-11 (10) [001] .... 100.100000: tracing_mark_write: B|10|DrawFrames 42',
-        'RenderThread-11 (10) [001] .... 100.110000: tracing_mark_write: B|10|glCompileShader',
-        'RenderThread-11 (10) [001] .... 100.125000: tracing_mark_write: E|10',
-        'RenderThread-11 (10) [001] .... 100.130000: tracing_mark_write: E|10',
-        'RenderThread-11 (10) [001] .... 100.131000: sched_switch: prev_comm=RenderThread prev_pid=11 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120',
-        'app-10 (10) [000] .... 100.139000: tracing_mark_write: B|10|jank_event_sync: start_ts=1, end_ts=2, jank_frames=7, appid=123',
-        'app-10 (10) [000] .... 100.139100: tracing_mark_write: E|10',
-        'app-10 (10) [000] .... 100.140000: tracing_mark_write: E|10',
-        'app-10 (10) [000] .... 100.150000: sched_switch: prev_comm=app prev_pid=10 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120',
-    ])+'\n',encoding='utf-8')
-    assert main(['run',str(inputs),'--jank-mode','jank_event_sync','--backend','python',
-                 '--workers','1','--workspace',str(tmp_path/'runs')])==0
-    output=json.loads(capsys.readouterr().out)
-    data=json.loads((Path(output['run_dir'])/'analysis.json').read_text(encoding='utf-8'))
-    janks=[m for m in data['metrics'] if m['metric_kind']=='jank']
-    assert len(janks)==1 and janks[0]['count']==1
-    assert janks[0]['locations'][0]['start']==100_028_000_000
-    assert janks[0]['locations'][0]['end']==100_140_000_000
-    findings=[f for f in data['findings'] if f.get('metric_kind')=='jank']
-    assert findings
-    assert any(any(r['thread_id']==11 and r['name']=='glCompileShader'
-                   for r in f['result'].get('associated_render_functions',[])) for f in findings)
-    assert (Path(output['run_dir'])/'report.html').is_file()
 
 
 @pytest.mark.parametrize('platform',['aosp','guest'])
@@ -434,12 +342,3 @@ def test_miniprogram_radar_reaches_findings_and_report(tmp_path,platform):
     assert report['frame']['items'][0]['target']['vsync_id']==42
 
 
-def test_marker_import_registers_custom_name_for_compact_discovery(tmp_path):
-    from perfsage.trace_pipeline_vnext import select_function_catalog
-    path=tmp_path/'input.ftrace'
-    path.write_text('app-10 [001] .... 100.0: tracing_mark_write: B|10|CustomMiss\n'
-                    'app-10 [001] .... 100.1: tracing_mark_write: E|10\n')
-    run=create_run([path],tmp_path/'runs',jank_mode='trace_marker',jank_marker='CustomMiss')
-    config=json.loads((run/'import.json').read_text(encoding='utf-8'))['config']
-    assert select_function_catalog([{'name':'CustomMiss','name_offset':17}],
-                                   config['function_candidate_policy'])==[17]

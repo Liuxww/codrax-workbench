@@ -112,52 +112,8 @@ def full_trace():
     return raw
 
 
-@pytest.mark.parametrize('clock',[True,False])
-def test_whole_window_chart_and_comp_facts_for_a_short_application_frame(clock):
-    from perfsage.vnext.window_analysis import _analyze_one_trace
-    from perfsage.vnext.window_pipeline import WindowTrace,TraceBounds
-    from perfsage.vnext.window_report import build_fence_window_payload
-    raw=full_trace()
-    if not clock:raw['functions']['30']=[r for r in raw['functions']['30'] if 'now:' not in r['name']]
-    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500*M));queried=[]
-    def analyzer(observation,facts,**kwargs):
-        queried.append(facts)
-        return [dict(status='supported',mechanism='function_load',function='DrawFrames 46',candidate_impact_ns=10*M)],[],None
-    result,=_analyze_one_trace('synthetic',[dict(row=2,start_ms=220,end_ms=260,local_trace='synthetic',
-        application_name='com.test.app')],'fence-gap',{'_scheduler_platform':'guest'},'numpy','aosp',
-        trace_loader=lambda *args:trace,frame_analyzer=analyzer)
-    assert result['frame_decision']['kind']==('long_frame' if clock else 'short_frames')
-    if clock:
-        assert result['frame_decision']['representative']['do_frame_vsync_id']==46
-        assert any(f.get('frame_composition_scopes') for f in queried)
-    chart=result['interval_trace_evidence']['target']
-    assert chart['start_ns']<=110*M and chart['end_ns']>=260*M
-    assert chart['thread_order'][:4]==['10','11','32','33']
-    assert chart['selection_events'] and chart['evidence_events']==[]
-    payload=build_fence_window_payload(dict(windows=[result],trace_count=1))
-    projected=payload['frame']['items'][0]['trace_evidence']['target']
-    assert projected['start_ns']==chart['start_ns'] and projected['end_ns']==chart['end_ns']
 
 
-def test_compthread_can_supply_native_root_after_harmony_deadline_admission():
-    from perfsage.vnext.window_analysis import _analyze_one_trace
-    from perfsage.vnext.window_pipeline import WindowTrace,TraceBounds
-    from perfsage.vnext.window_report import build_fence_window_payload
-    raw=full_trace();comp=raw['functions']['32'][0];comp['end_ns']=280*M
-    raw['functions']['32'].append(dict(id=5000,parent_id=comp['id'],name='CompositionBusiness',start_ns=211*M,end_ns=279*M))
-    for row in raw['functions']['33']:
-        if row['name']=='H:Waiting for PresentFence_0 50':row['end_ns']=300*M
-    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500*M))
-    result,=_analyze_one_trace('synthetic',[dict(row=2,start_ms=280,end_ms=310,local_trace='synthetic',
-        application_name='com.test.app')],'fence-gap',{'_scheduler_platform':'guest'},'numpy','aosp',trace_loader=lambda *args:trace)
-    assert result['frame_decision']['kind']=='long_frame'
-    assert result['details'][0]['function']=='CompositionBusiness'
-    payload=build_fence_window_payload(dict(windows=[result],trace_count=1))
-    item=payload['frame']['items'][0];chart=item['trace_evidence']['target']
-    assert item['target']['analysis_results'][0]['root_cause_scope']=='frame_thread'
-    assert chart['end_ns']>=310*M
-    comp_ids={e['id'] for t in chart['tracks'] if t['thread_key']=='32' for e in t['events'] if e['name']=='CompositionBusiness'}
-    assert comp_ids.intersection(mark['id'] for mark in chart['evidence_events'])
 
 
 def test_reverse_window_selection_uses_the_same_observed_vsync_kernel():

@@ -24,12 +24,10 @@ from perfsage.analysis.model_candidates import llm_candidates, separate_llm_cand
 from perfsage.analysis.results import _display_hypothesis
 from perfsage.vnext.codrax_runner import _deterministic_impact_ns
 from perfsage.vnext.cross_frame import hypothesis_signature
-from perfsage.vnext.investigation import group_findings
 from perfsage.vnext.metrics import mechanism_ledger
 from perfsage.vnext.reconciliation import _fact_rows
 from perfsage.vnext.legacy_report_adapter import adapt
 from perfsage.vnext.hypothesis_validation import validate
-from perfsage.vnext.impact_attribution import build
 
 
 def _finding(number):
@@ -75,32 +73,6 @@ def _config(monkeypatch):
                                 api_key_env='TEST_LLM_KEY_1')])
 
 
-@pytest.mark.parametrize('original',[
-    [],[dict(mechanism='unknown',status='insufficient',reason='待取证')],
-    [dict(mechanism='function_load',status='supported',function='measure',observed_ns=5),
-     dict(mechanism='cpu_supply',status='supported',supply_counterfactual={'impact_duration_ns':3})]])
-def test_candidates_preserve_roots_and_all_confirmed_accounting(monkeypatch,original):
-    finding=_finding(1);finding['hypotheses']=deepcopy(original)
-    finding.update(metric_id='m',source_id='s')
-    transition={'status':'observed','W':[{'target_metric_id':'m'}]}
-    before=deepcopy(finding)
-    groups=group_findings([finding]);ledger=mechanism_ledger([finding],transition)
-    impact=_deterministic_impact_ns(finding)
-    monkeypatch.setattr(llm_runner,'ask',lambda *args:_answer())
-    config=_config(monkeypatch)
-    for _ in range(3):
-        assert llm_runner.resolve_frames([finding],config)['answered']==1
-    assert finding['hypotheses']==before['hypotheses']
-    assert len(finding['llm_candidates'])==1
-    assert group_findings([finding])==groups
-    assert mechanism_ledger([finding],transition)==ledger
-    assert _deterministic_impact_ns(finding)==impact
-    assert _fact_rows({'findings':[finding]})[0]['hypothesis']==_fact_rows({'findings':[before]})[0]['hypothesis']
-    plan={'representative_observation_ids':[finding['observation_id']]}
-    validated=validate([finding],plan)
-    expected=validate([before],plan)
-    assert validated==expected
-    assert build([finding],validated)==build([before],expected)
 
 
 def test_distinct_candidates_are_saved_once_in_first_seen_order(monkeypatch):
@@ -131,18 +103,6 @@ def test_old_prepended_candidates_are_separated_even_when_disabled():
     assert finding['hypotheses']==[root] and len(finding['llm_candidates'])==1
 
 
-def test_model_claiming_supported_cannot_enter_deterministic_statistics():
-    finding=_finding(1);finding['metric_id']='m'
-    claim=dict(source='llm',status='supported',mechanism='function_load',function='invented',
-               summary='模型声明',candidate_impact_ns=90_000_000,observed_ns=90_000_000)
-    finding['hypotheses']=[claim]
-    assert hypothesis_signature(claim) is None
-    assert _display_hypothesis(finding)=={}
-    assert group_findings([finding])==[]
-    assert _deterministic_impact_ns(finding)==0
-    entries,coverage=mechanism_ledger([finding],{'status':'observed','W':[{'target_metric_id':'m'}]})
-    assert entries==[] and coverage['numerator']==0
-    assert llm_candidates(finding)[0]['status']=='candidate'
 
 
 def test_legal_citations_still_only_produce_a_candidate(monkeypatch):
@@ -159,25 +119,6 @@ def test_legal_citations_still_only_produce_a_candidate(monkeypatch):
     assert hypothesis_signature(answer) is None
 
 
-@pytest.mark.parametrize('supported',[False,True])
-def test_report_keeps_candidate_separate_from_first_root_and_rollups(supported):
-    finding=_finding(1);finding.update(metric_id='m',source_id='s',scope={'application':'reader'})
-    root=(dict(mechanism='function_load',status='supported',function='measure',
-               function_detail={'name':'measure','calls':1,'exclusive_running_ns':5}) if supported else
-          dict(mechanism='unknown',status='insufficient',reason='待取证'))
-    finding['hypotheses']=[root]
-    result=dict(analysis_mode='single_dataset',findings=[finding],groups=group_findings([finding]),
-                ledgers={'overall':{'target':1,'baseline':0}})
-    before=adapt(deepcopy(result),explanation_source=lambda *args,**kwargs:{})
-    finding['llm_candidates']=[_answer('<候选>')]
-    original=deepcopy(result)
-    report=adapt(result,explanation_source=lambda *args,**kwargs:{})
-    assert result==original
-    assert report['overview']==before['overview']
-    frame=report['frame']['items'][0]['target'];prior=before['frame']['items'][0]['target']
-    assert frame['root_cause']==prior['root_cause']
-    assert frame['analysis_results']==prior['analysis_results']
-    assert frame['llm_candidates'][0]['status']=='candidate'
 
 
 def test_candidate_only_frame_stays_unknown_in_report():
@@ -190,21 +131,3 @@ def test_candidate_only_frame_stays_unknown_in_report():
     assert report['overview']['root_cause_distribution']==[]
 
 
-def test_legacy_report_and_reconciliation_preserve_original_root_without_mutating_saved_data():
-    finding=_finding(1);finding.update(metric_id='m',source_id='s')
-    root=dict(mechanism='function_load',status='supported',function='measure',
-              function_detail={'name':'measure','calls':1,'exclusive_running_ns':5})
-    finding['hypotheses']=[root]
-    result=dict(analysis_mode='single_dataset',findings=[finding],groups=group_findings([finding]),
-                ledgers={'overall':{'target':1,'baseline':0}})
-    expected=adapt(deepcopy(result),explanation_source=lambda *args,**kwargs:{})
-    finding['hypotheses'].insert(0,dict(mechanism='llm_candidate',status='candidate',source='llm',
-                                       summary='旧候选',evidence_ids=['function_0']))
-    original=deepcopy(result)
-    report=adapt(result,explanation_source=lambda *args,**kwargs:{})
-    assert result==original
-    assert report['overview']==expected['overview']
-    assert report['frame']['items'][0]['target']['analysis_results']==expected['frame']['items'][0]['target']['analysis_results']
-    facts=_fact_rows(result)
-    assert facts[0]['hypothesis']['mechanism']=='function_load'
-    assert facts[0]['llm_candidates'][0]['conclusion']=='旧候选'

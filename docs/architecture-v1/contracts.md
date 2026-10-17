@@ -1,5 +1,28 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-17 AOSP 16 P0 共用点位与补充范围
+
+native/aosp_markers.h 提供借用名称视图和阶段分类，帧 ID 复用 analysis_dependencies 的既有解析；不修改原始事实、
+检测器身份或数量。组件新标签以完整调度覆盖的 Running 并集计量，缺证据不以墙钟补足；
+Compose animation 不归为重组，嵌套 measure/layout 不累计为多次 traversal。
+原旧标签仍按显式对照边界保留；新行为由原生生产调用链验证，不用 Python 决策或回退。
+
+RenderThreadAssociation 增加 C++ 内部 task_start_ns/task_end_ns，原 start/end 继续表示
+原责任区间交集。共用调查只对唯一同进程、同帧号且与应用帧重叠的完整任务追加尾部证据；
+多窗口／多任务歧义不按最近时间强配。主线程前工作只补到已完成前帧结束，无前帧不外推。
+启动不向启动边界之前补帧前工作。补充查询使用同 ScopeQueryPort、控制与预算，不返回 Python。
+
+可选 aosp_frame_context_components 和 aosp_frame_context_gaps 保留角色、独立范围与查询缺口。
+native_frame_work_facts 的关联函数携 evidence_scope/context_start_ns/context_end_ns，
+仅补充选择器按显式范围读取；原主线程/RT 责任分配、首条根因、调度统计和检测计数不延长。
+上下文子调查仍复用同根因内核，同 root ID 合并证据，不能把主线程等待和 RT 工作相加。
+普通帧、Fence 与 startup 的已调查 finding 共用保存的 native_frame_explanations；原首条不替换。
+Fence／启动在 population 复制窗口详情前调用同一生产器；启动报告仅展示已保存结论，
+不在 Python 重识别、取证或计算贡献。补充查询从原查询的 source_calls 定位，不逐帧重扫全 Trace；
+上下文子结论须满足父分析范围门限，未达到门限的证据仍留在组件详情中。
+未经调查或预算不足仍保留未知，不把没有点位视为正常。新原生源码摘要隔离分析结果身份，
+不改变原始事实缓存格式，不新增 C ABI 或配置项。
+
 ## 2026-10-17 内容提交的范围补充结论
 
 移除报告独立“内容更新通路”区域，C++ ContentPathIndex 在既有索引上统计并发布

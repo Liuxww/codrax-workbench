@@ -1,19 +1,6 @@
-from perfsage.vnext.aggregation import build_scope_views
 from perfsage.vnext.legacy_report_adapter import adapt
-from perfsage.vnext.investigation import (group_findings,attach_counterexamples,
-                                          invalidate_optimizations_from_group_validation)
 
 
-def test_scope_views_discover_dimensions_and_reuse_finding_lineage():
-    findings=[
-        {'observation_id':'a','source_id':'s1','metric_id':'m1','count':2,'scope':{'product':'reader','gesture':'swipe'}},
-        {'observation_id':'b','source_id':'s2','metric_id':'m2','count':1,'scope':{'product':'reader','gesture':'tap'}},
-    ]
-    groups=[{'id':'g','members':['a','b']}]
-    rows=build_scope_views(groups,findings)
-    reader=next(row for row in rows if row['dimension']=='product')
-    assert reader['value']=='reader' and reader['affected_metric_count']==3
-    assert reader['group_ids']==['g'] and reader['observation_ids']==['a','b']
 
 
 def test_report_explained_jank_uses_metric_union_not_group_sum():
@@ -44,52 +31,12 @@ def _finding(identity,function='',cause='',source='deterministic',state='running
                        'cause':cause or None,'source':source,'state':state}]}
 
 
-def test_adaptive_grouping_selects_available_discriminating_features_and_is_order_stable():
-    rows=[_finding('a','renderItem42'),_finding('b','renderItem43'),_finding('c','decodeImage7')]
-    first=group_findings(rows);second=group_findings(list(reversed(rows)))
-    assert [(g['id'],g['members']) for g in first]==[(g['id'],g['members']) for g in second]
-    assert len(first)==2
-    render=next(g for g in first if set(g['members'])=={'a','b'})
-    assert 'normalized_top_function' in render['selected_features']
-    assert render['feature_selection'] and render['distance_rule']=='exact_match_on_selected_features'
-    assert next(g for g in first if g['members']==['c'])['outlier']
 
 
-def test_adaptive_grouping_keeps_missing_features_and_specialist_causes_visible():
-    rows=[_finding('a'),_finding('b','',cause='binder timeout',source='codrax')]
-    groups=group_findings(rows)
-    assert len(groups)==2
-    missing=next(g for g in groups if g['members']==['a'])
-    assert any(row['reason']=='missing_selected_feature' for row in missing['exclusions'])
-    specialist=next(g for g in groups if g['members']==['b'])
-    assert specialist['cause']=='binder timeout'
 
 
-def test_normal_counterexample_downgrades_group_and_invalidates_recommendation():
-    anomalous=_finding('bad','renderItem42');anomalous['hypotheses'][0]['status']='supported';anomalous['side']='target'
-    anomalous['selection']={'selected':True}
-    normal=_finding('normal','renderItem43');normal['side']='target'
-    normal['hypotheses'][0]={'mechanism':'unknown','status':'insufficient','reason':'normal'}
-    normal['selection']={'selected':False}
-    groups=group_findings([anomalous]);attach_counterexamples(groups,[anomalous,normal])
-    candidate={'observation_id':'bad','recommendation_status':'ready_for_review'}
-    invalidate_optimizations_from_group_validation(groups,[candidate])
-    assert groups[0]['pre_validation_status']=='supported'
-    assert groups[0]['status']=='candidate'
-    assert groups[0]['validation']['conclusion']=='downgraded_by_counterexamples'
-    assert candidate['recommendation_status']=='evidence_only'
-    assert candidate['validation_status']=='invalidated_by_counterexample'
 
 
-def test_one_observation_can_contribute_to_multiple_mechanism_groups():
-    row=_finding('a','renderItem42')
-    row['hypotheses']=[
-        {'mechanism':'binder_wait','status':'supported','reason':'binder','cause':'binder','source':'codrax'},
-        {'mechanism':'cpu_supply','status':'supported','reason':'cpu','cause':'cpu','source':'codrax'}]
-    groups=group_findings([row])
-    assert {group['mechanism'] for group in groups}=={'binder_wait','cpu_supply'}
-    assert all(group['members']==['a'] for group in groups)
-    assert len({ref for group in groups for ref in group['hypothesis_refs']})==2
 
 
 def test_application_view_contains_patterns_without_repeating_root_cause_cards():

@@ -7,8 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from perfsage.analysis import rules, decision_models
-from perfsage.analysis.decision_models import StateEvidence, StateDecision
+from perfsage.analysis import rules
 
 
 def input_cases():
@@ -124,13 +123,3 @@ def test_guards_stop_before_state_strategy(monkeypatch, name):
 
 
 
-def test_state_models_and_strategies_have_no_query_backend_or_report_dependency():
-    tree = ast.parse(Path(decision_models.__file__).read_text(encoding='utf-8'))
-    assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} <= {'dataclasses', 'typing'}
-    tree = ast.parse(Path(rules.__file__).read_text(encoding='utf-8'))
-    forbidden = {'query_snapshot', '_parse_source', 'snapshot', 'adapt', 'render', 'Catalog'}
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name.startswith('_analyze_'):
-            calls = {call.func.id for call in ast.walk(node)
-                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)}
-            assert not calls.intersection(forbidden), node.name

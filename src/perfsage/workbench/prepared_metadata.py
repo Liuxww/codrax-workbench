@@ -166,7 +166,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
             source['io_map_file']=source['io_map_files'][0]
         else:source.pop('io_map_file',None)
     scripts=Path(tool_dir) if tool_dir else Path(__file__).resolve().parents[3]/'local_tools'
-    from ..trace_pipeline_vnext import file_digest
+    from ..vnext.importer import digest as file_digest
     tools={name:file_digest(scripts/name) if (scripts/name).is_file() else None
            for name in ('scope_catalog.py','io_file_map.py')}
     identity=request_digest(dict(auxiliary=[(row['asset_id'],row['sha256']) for row in entries
@@ -255,7 +255,7 @@ def attach(manifest,metadata,grouped,aliases,identities,capture_names=None,selec
 def for_analysis(store,request):
     """Project task-local roles without mutating reusable preparation facts."""
     scopes=[];coverage=[]
-    from ..trace_pipeline_vnext import file_digest
+    from ..vnext.importer import digest as file_digest
     datasets=[]
     with store.db() as db:
         for dataset_id in request['dataset_ids']:

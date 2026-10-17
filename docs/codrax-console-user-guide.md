@@ -437,6 +437,6 @@
 - [预约执行](workbench-reservations.md)
 - [统计图表口径](workbench-statistics.md)
 - [历史结果归档与加载](workbench-result-archives.md)
-- [命令行使用说明](perfsage-vnext-usage.md)
+- [控制台部署与运维](workbench-common-commands.md)
 
 安装、更新、容量配置和服务重启由维护人员处理，普通用户无需执行部署命令。

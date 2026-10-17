@@ -1,6 +1,5 @@
 import unittest
 
-from perfsage.difference_lens import DifferenceLensAnalyzer
 
 
 def _identity(version):
@@ -52,71 +51,6 @@ def _context():
     }
 
 
-class DifferenceLensTest(unittest.TestCase):
-    def test_all_eight_lenses_are_coverage_aware(self):
-        result = DifferenceLensAnalyzer().analyze(_context())
-        self.assertEqual(8, len(result["results"]))
-        gpu = next(item for item in result["results"] if item["lens"] == "gpu_submission")
-        self.assertEqual("available", gpu["availability"])
-        self.assertEqual("oss_query", gpu["recommendation_route"])
-
-    def test_io_file_lens_shows_real_target_baseline_change(self):
-        result = DifferenceLensAnalyzer().analyze(_context())
-        io = next(item for item in result["results"] if item["lens"] == "io_file")
-        self.assertEqual("available", io["availability"])
-        self.assertEqual("/data/target.db", io["changes"][0]["item"])
-        self.assertEqual(3.0, io["changes"][0]["delta"])
-        # The report needs an explicit target/baseline table, not only a delta.
-        rows = {row["item"]: row for row in io["comparison_rows"]}
-        self.assertEqual(3.0, rows["/data/target.db"]["target_value"])
-        self.assertEqual(0.0, rows["/data/target.db"]["baseline_value"])
-        self.assertEqual(0.0, rows["/data/base.db"]["target_value"])
-        self.assertEqual(1.0, rows["/data/base.db"]["baseline_value"])
-        self.assertIn("IO文件", io["conclusion"])
-
-    def test_lifecycle_lens_sums_callback_duration_in_milliseconds(self):
-        payload = _context()
-        payload["target"]["events"][0].update({"timestamp": 1000, "end_timestamp": 6500, "status": "resume"})
-        payload["baseline"]["events"][0].update({"timestamp": 1000, "end_timestamp": 3000, "status": "resume"})
-        result = DifferenceLensAnalyzer().analyze(payload)
-        lifecycle = next(item for item in result["results"] if item["lens"] == "lifecycle")
-        row = next(item for item in lifecycle["comparison_rows"] if item["item"] == "resume")
-        self.assertEqual("lifecycle event duration ms", lifecycle["statistical_unit"])
-        self.assertEqual(5.5, row["target_value"])
-        self.assertEqual(2.0, row["baseline_value"])
-        self.assertEqual(3.5, row["delta"])
-
-    def test_input_events_are_not_counted_as_lifecycle_duration(self):
-        payload = _context()
-        payload["target"]["events"][0]["status"] = "input"
-        payload["baseline"]["events"][0]["status"] = "input"
-        result = DifferenceLensAnalyzer().analyze(payload)
-        lifecycle = next(item for item in result["results"] if item["lens"] == "lifecycle")
-        self.assertEqual("not_extracted", lifecycle["availability"])
-        self.assertEqual([], lifecycle["comparison_rows"])
-
-    def test_compute_supply_is_running_time_weighted_mean_not_sum(self):
-        first = _context_data("/data/a", 1)
-        second = _context_data("/data/b", 1)
-        first_thread = first["root_causes"][0]["context"]["blocking_threads"][0]
-        second_thread = second["root_causes"][0]["context"]["blocking_threads"][0]
-        first_thread.update({"thread_name": "worker-a", "mean_supply": 0.2, "running_time": 1.0})
-        second_thread.update({"thread_name": "worker-b", "mean_supply": 0.8, "running_time": 3.0})
-        values, coverage = DifferenceLensAnalyzer()._advanced(
-            "compute_supply", [{"perfsage_context": first}, {"perfsage_context": second}],
-        )
-        self.assertEqual(0.65, values["mean_supply"])
-        self.assertLessEqual(values["mean_supply"], 1.0)
-        self.assertEqual({"available_count": 2, "total_count": 2}, coverage)
-
-    def test_missing_baseline_advanced_fact_is_not_zero(self):
-        payload = _context()
-        payload["baseline"]["jank_frames"][0].pop("perfsage_context")
-        result = DifferenceLensAnalyzer().analyze(payload)
-        io = next(item for item in result["results"] if item["lens"] == "io_file")
-        self.assertEqual("partial", io["availability"])
-        self.assertEqual([], io["changes"])
-        self.assertEqual("none", io["recommendation_route"])
 
 
 if __name__ == "__main__":

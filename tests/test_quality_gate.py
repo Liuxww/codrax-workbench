@@ -1,6 +1,5 @@
 import unittest
 
-from perfsage.quality_gate import TestRunQualityGate
 
 
 def _identity(trial, app="app.one", ordinal=1):
@@ -57,50 +56,6 @@ def _context(trials=("t1",), app="app.one"):
     }
 
 
-class QualityGateTest(unittest.TestCase):
-    def test_valid_data_is_available_for_formal_statistics(self):
-        result = TestRunQualityGate().evaluate(_context())
-        self.assertEqual("valid", result["overall_status"])
-        self.assertTrue(result["trials"][0]["included_in_formal_statistics"])
-
-    def test_semantic_extraction_failure_is_invalid(self):
-        payload = _context()
-        payload["target"]["operations"][0]["current_page"] = "unknown"
-        result = TestRunQualityGate().evaluate(payload)
-        trial = result["trials"][0]
-        self.assertEqual("invalid", trial["status"])
-        self.assertFalse(trial["included_in_formal_statistics"])
-
-    def test_status_sequence_mismatch_is_suspect_not_invalid(self):
-        payload = _context()
-        payload["target"]["events"][0]["status"] = "resume"
-        result = TestRunQualityGate().evaluate(payload)
-        trial = result["trials"][0]
-        self.assertEqual("suspect", trial["status"])
-        self.assertTrue(trial["requires_sensitivity_analysis"])
-
-    def test_unpaired_operation_is_invalid(self):
-        payload = _context()
-        payload["baseline"]["operations"] = []
-        result = TestRunQualityGate().evaluate(payload)
-        self.assertEqual("invalid", result["trials"][0]["status"])
-
-    def test_global_environment_shift_needs_multiple_apps_and_metrics(self):
-        payload = _context()
-        for app in ("app.two", "app.three"):
-            target = _side("target", ("t1",), app, cost=20.0)
-            baseline = _side("baseline", ("t1",), app, cost=10.0)
-            for metric in ("running_time", "runnable_time", "sleep_time"):
-                target["frames"][0][metric] = 5.0
-                baseline["frames"][0][metric] = 0.0
-            for side_name, side in (("target", target), ("baseline", baseline)):
-                payload[side_name]["operations"].extend(side["operations"])
-                payload[side_name]["frames"].extend(side["frames"])
-                payload[side_name]["events"].extend(side["events"])
-                payload[side_name]["trace_metadata"].extend(side["trace_metadata"])
-        result = TestRunQualityGate().evaluate(payload)
-        flagged = [trial for trial in result["trials"] if any(reason["code"] == "global_environment_shift" for reason in trial["reasons"])]
-        self.assertGreaterEqual(len(flagged), 2)
 
 
 if __name__ == "__main__":

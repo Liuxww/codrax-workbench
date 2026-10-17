@@ -1,6 +1,5 @@
 import unittest
 
-from perfsage.system_insight_mining import CrossScopeInsightMiner
 
 
 def _identity(trial="t1"):
@@ -53,70 +52,6 @@ def _context(target, baseline, jank_selector=lambda frame: frame["function_cost"
     }
 
 
-class SystemInsightMiningTest(unittest.TestCase):
-    def test_repeated_paired_regression_has_an_oss_closure(self):
-        result = CrossScopeInsightMiner().analyze(_context({"t1": [20], "t2": [22]}, {"t1": [10], "t2": [10]}))
-        insight = next(item for item in result["insights"] if item["algorithm"] == "paired_regression")
-        self.assertEqual("oss_query", insight["recommendation_level"])
-        self.assertEqual("repeated_regression", insight["effect"]["pattern_type"])
-        self.assertIn("app「scene」第1步“tap”", insight["title"])
-        self.assertIn("2/2次测试中都劣化", insight["title"])
-        self.assertNotIn("同语义", insight["title"])
-        self.assertNotIn("trial", insight["title"])
-        self.assertIn("丢帧净增", insight["evidence_summary"])
-        self.assertIn("增幅最大的前三个函数", insight["next_evidence_request"]["reason"])
-
-    def test_priority_check_uses_the_measured_bottleneck_instead_of_algorithm_template(self):
-        context = _context({"t1": [20], "t2": [22]}, {"t1": [10], "t2": [10]})
-        for frame in context["target"]["frames"]:
-            frame["runnable_time"] = 6.5
-        result = CrossScopeInsightMiner().analyze(context)
-        insight = next(item for item in result["insights"] if item["algorithm"] == "paired_regression")
-        reason = insight["next_evidence_request"]["reason"]
-        self.assertIn("app「scene」第1步“tap”", reason)
-        self.assertIn("UI线程Runnable", reason)
-        self.assertIn("目标版本中位6.500ms", reason)
-        self.assertIn("基线版本中位0.500ms", reason)
-        self.assertIn("Top负载线程", reason)
-
-    def test_priority_check_uses_the_current_frame_advanced_fact(self):
-        context = _context({"t1": [20], "t2": [22]}, {"t1": [10], "t2": [10]})
-        for row in context["target"]["jank_frames"]:
-            row["perfsage_context"] = {
-                "root_causes": [{
-                    "root_cause_id": "io-1", "perfsage_category": "io_blocking",
-                    "context": {"io_file": [{"path": "/data/demo/config.xml", "count": 7}]},
-                }]
-            }
-        result = CrossScopeInsightMiner().analyze(context)
-        insight = next(item for item in result["insights"] if item["algorithm"] == "paired_regression")
-        reason = insight["next_evidence_request"]["reason"]
-        self.assertIn("/data/demo/config.xml（7次）", reason)
-        self.assertIn("绘制关键路径同步访问", reason)
-
-    def test_robust_outlier_detects_non_maximum_scope_break(self):
-        target = {"t1": [10, 10.2, 9.9, 10.1, 10, 10.2, 10.1, 30]}
-        baseline = {"t1": [10] * 8}
-        result = CrossScopeInsightMiner().analyze(_context(target, baseline))
-        insights = [item for item in result["insights"] if item["algorithm"] == "robust_outlier"]
-        self.assertEqual(1, len(insights))
-        self.assertEqual("frame-7", insights[0]["drilldown_keys"]["function_name"])
-
-    def test_sequence_break_does_not_redefine_official_jank(self):
-        no_official_jank = lambda frame: False
-        result = CrossScopeInsightMiner().analyze(_context({"t1": [18, 19, 20]}, {"t1": [10, 10, 10]}, no_official_jank))
-        insight = next(item for item in result["insights"] if item["algorithm"] == "sequence_break")
-        self.assertEqual(0, insight["expected_affected_frames"])
-        self.assertEqual("pipeline_overrun", insight["effect"]["signal"])
-
-    def test_gpu_not_submitted_lift_is_an_association_not_causation(self):
-        target = {"t1": [(20, False)] * 5 + [(10, True)] * 5}
-        baseline = {"t1": [(10, True)] * 10}
-        selector = lambda frame: not frame["is_display"] or frame["function_name"] == "frame-5"
-        result = CrossScopeInsightMiner().analyze(_context(target, baseline, selector))
-        insight = next(item for item in result["insights"] if item["algorithm"] == "signal_lift")
-        self.assertFalse(insight["causal_claim"])
-        self.assertGreaterEqual(insight["effect"]["lift"], 1.5)
 
 
 if __name__ == "__main__":

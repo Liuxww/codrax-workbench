@@ -114,20 +114,6 @@ INSERT INTO thread_state VALUES(2,1050000101,2000000,100,0,'D-IO',NULL);
     subprocess.run([str(executable.resolve()),str(database),str(source)],check=True)
 
 
-def test_uint64_inode_native_builder_and_persistence(tmp_path):
-    from test_sys_filemap import capture
-    from perfsage.native_facts import NativeFacts
-    path=capture(tmp_path/'uint64.sys')
-    with NativeFacts.build(path) as facts:
-        raw=facts.project()
-        rows=raw['filemap_events']
-        assert len(rows)==2 and [row['timestamp_ns'] for row in rows]==[150,160]
-        assert all(row['ino'] is None and row['ino_text']=='0xfedcba9876543210' for row in rows)
-        assert all(row['dev']=='260:132' and row['page_count']==4 for row in rows)
-        assert all(row['source_reference']=='sys_byte_offset' and row['source_offset']>0 for row in rows)
-        saved=tmp_path/'facts.psfacts';facts.save(saved)
-    with NativeFacts.open(saved) as facts:
-        assert facts.project()['filemap_events']==rows
 
 
 def test_default_sys_preparation_never_invokes_trace_streamer(tmp_path,monkeypatch):

@@ -1,18 +1,9 @@
 from copy import deepcopy
 
-from perfsage.vnext.legacy_frame_matching import _reference_scope
 from perfsage.vnext.legacy_report_adapter import _frame_display_name, _project_frame_trace
 from perfsage.vnext.paired_frame_report import project_difference, conclusion_mode
 
 
-def test_reference_uses_own_frame_identity_and_preserves_business_scope():
-    target = {'scope': dict(platform='aosp', do_frame_vsync_id=154050029,
-                            vsync_id=154050029, application='qq.music', operation='启动')}
-    original = deepcopy(target)
-    scope = _reference_scope(target, dict(_frame_platform='aosp', _vnext_vsync_id=154040121))
-    assert _frame_display_name({'scope': scope}) == 'doFrame 154040121'
-    assert scope['operation'] == '启动' and target == original
-    assert 'vsync_id' not in scope
 
 
 def _finding(frame, duration):

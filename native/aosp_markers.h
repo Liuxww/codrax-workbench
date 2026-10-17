@@ -1,8 +1,5 @@
 #pragma once
 #include "hitrace_name.h"
-#include <charconv>
-#include <cstdint>
-#include <initializer_list>
 #include <string_view>
 
 namespace perfsage::aosp {
@@ -36,21 +33,5 @@ inline Phase phase(std::string_view raw) {
     if(label(text,"RV onCreateViewHolder")||label(text,"RV CreateView"))return Phase::rv_create;
     if(text=="inflate"||label(text,"LayoutInflater#inflate")||label(text,"LayoutInflater.inflate"))return Phase::inflate;
     return Phase::unknown;
-}
-inline std::int64_t frame_id(std::string_view raw,bool render=false) {
-    auto text=name(raw);std::string_view matched;
-    if(render) {
-        for(auto p:{"DrawFrames ","DrawFrame ","drawFrames ","drawFrame ","syncAndDrawFrame "})
-            if(prefix(text,p)){matched=p;break;}
-    } else {
-        for(auto p:{"Choreographer#doFrame ","Choreographer.doFrame ","doFrame "})
-            if(prefix(text,p)){matched=p;break;}
-    }
-    if(matched.empty())return -1;
-    text.remove_prefix(matched.size());
-    std::int64_t value=-1;
-    const auto result=std::from_chars(text.data(),text.data()+text.size(),value);
-    if(result.ec!=std::errc{}||value<0||result.ptr!=text.data()+text.size())return -1;
-    return value;
 }
 }

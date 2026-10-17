@@ -42,61 +42,6 @@ def operation(desc,unix_us,name='点击播放',**extra):
                 time_domain='unix',**extra)
 
 
-def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_matches_python(tmp_path,monkeypatch):
-    pairs=[source(tmp_path,'a',0),source(tmp_path,'b',10),source(tmp_path,'c',20,execution='run2'),
-           source(tmp_path,'d',30,side='baseline'),source(tmp_path,'e',40,side='baseline')]
-    sources=[desc for desc,_ in pairs];operations=[operation(desc,stamp) for desc,stamp in pairs]
-    result=execute(tmp_path,sources,operations);analysis=result['analysis']
-    observations=analysis['operation_frame_observations']
-    assert observations['unscoped']==0
-    assert {row['source_id'] for row in observations['rows']}=={row['source_id'] for row in sources}
-    native_sources=analysis['sources']
-    oracle=deepcopy(observations['rows'])
-    for row in oracle:row.pop('scope',None)
-    apply_scopes(oracle,native_sources,operations)
-    assert [row['scope']['operation_name'] for row in oracle]==[
-        row['scope']['operation_name'] for row in observations['rows']]
-    assert all(row['scope']['test_case_name']=='播放' for row in analysis['findings'])
-    assert all(row['scope']['operation_name']=='点击播放' for row in analysis['findings'])
-    assert all(row['operation_alignment']['status']=='matched' for row in analysis['findings'])
-    assert analysis['operation_frame_inventory']['problem_operation_count']==2
-    assert all(row['matched']==1 and row['bound_records']>=1 for row in observations['alignment'])
-    targets=[row for row in analysis['findings'] if row['side']=='target' and
-             row['scope']['test_case_execution_id']=='run1']
-    assert targets
-    by_id={row['observation_id']:row for row in analysis['findings']}
-    for target in targets:
-        # The old frame matcher chooses one measured physical reference. An
-        # operation cohort is the candidate population, not a second measured
-        # reference contributing to this frame's state/function difference.
-        reference_ids=target['comparison']['baseline_observation_ids']
-        assert len(reference_ids)==1
-        reference=by_id[reference_ids[0]]
-        assert reference['side']=='baseline'
-        assert reference['source_id'] in {'d','e'}
-        assert reference['scope']['test_case_execution_id']=='run1'
-        assert target['comparison']['frame_match']['baseline_observation_id']==reference_ids[0]
-    baseline_rows=[row for row in observations['rows'] if row['side']=='baseline']
-    assert {row['source_id'] for row in baseline_rows}=={'d','e'}
-    assert len(baseline_rows)==2
-    baseline_operations=[row for row in analysis['operation_frame_inventory']['operations']
-                         if row['side']=='baseline']
-    assert {row['source_id'] for row in baseline_operations}=={'d','e'}
-    assert sum(row['frame_count'] for row in baseline_operations)==2
-    from perfsage.vnext.native_result_projection import trace_result
-    from perfsage.vnext.legacy_report_adapter import adapt
-    projected=trace_result(analysis,dict(run_id='operation-binding',sources=sources,config=_config(),
-                                       metrics=[],local_scopes=operations,comparison_context={}))
-    from perfsage.analysis import pipeline
-    def reject_python_analysis(*args,**kwargs):
-        raise AssertionError('Native operation reporting must not rerun Python analysis')
-    monkeypatch.setattr(pipeline,'frame_mechanism_results',reject_python_analysis)
-    report=adapt(projected)
-    assert len(report['frame']['items'])==3
-    assert all(row['test_scene_name']=='播放' and row['atom_scene_operation']=='点击播放'
-               for row in report['frame']['items'])
-    restored=execute(tmp_path,sources,operations)
-    assert restored['analysis']['operation_frame_observations']==observations
 
 
 @pytest.mark.parametrize('mutation',['side','execution','directory','foreign_source','clock','boundary','ambiguous'])

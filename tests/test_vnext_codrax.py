@@ -7,7 +7,6 @@ from perfsage.vnext.codrax_runner import (_bounded_codrax_text,_codrax_text_path
                                           _stage_codrax_text_source,
                                           _delegation_eligibility,_normalize_result,delegate,
                                           validate_config,CodraxCancelled)
-from perfsage.synthetic_trace import write_trace
 from perfsage.vnext.engine import create_run,analyze_run
 
 
@@ -490,35 +489,3 @@ def test_codrax_unproven_result_preserves_local_frame_conclusion(tmp_path):
     assert finding['hypotheses'][1]['source']=='codrax'
 
 
-def test_engine_uses_codrax_file_before_version_grouping(tmp_path):
-    script=tmp_path/'fake_codrax.py'
-    script.write_text(
-        'import argparse,json\n'
-        'p=argparse.ArgumentParser();p.add_argument("--request");p.add_argument("--htrace");'
-        'p.add_argument("--root-causes-out");a=p.parse_args()\n'
-        'json.dump({"artifact_schema_version":1,"status":"available","trace_root_causes":'
-        '{"schema_version":2,"root_causes":[{"rank":1,"category":"lock_contention",'
-        '"thread_name":"main","resource_name":"mutex-X","impact_seconds":0.01,'
-        '"impact_caliber":"effective_attribution","causal_qualifier":"proven","summary":"mutex-X contention",'
-        '"description":"main waits on mutex-X","evidence":["10 ms"]}]}},'
-        'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
-    target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(target,2,'running','target');write_trace(baseline,1,'sleep','baseline')
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[
-        {'record_id':'t','metric_kind':'jank','metric_definition_id':'j','definition_revision':'1',
-         'side':'target','count':2,'sample_id':'s','scope':{'application':'reader'},
-         'locations':[{'trace_id':target.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]},
-        {'record_id':'b','metric_kind':'jank','metric_definition_id':'j','definition_revision':'1',
-         'side':'baseline','count':1,'sample_id':'s','scope':{'application':'reader'},
-         'locations':[{'trace_id':baseline.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]}
-    ]}),encoding='utf-8')
-    config=tmp_path/'config.json';config.write_text(json.dumps({'codrax':{
-        'enabled':True,'semantic_version':'fake-1','min_residual_duration_ms':0,
-        'max_deterministic_explained_ratio':1.0,'executables':[{'path':sys.executable,'args':[
-            str(script),'--request','{request_prompt}','--htrace','{trace_path}',
-            '--root-causes-out','{output_json}']} ]}}),encoding='utf-8')
-    run=create_run([target],tmp_path/'workspace',baseline=[baseline],metrics=metrics,config_path=config,workers=1)
-    result=analyze_run(run,workers=1)
-    assert result['codrax']['succeeded']==1
-    assert any(any(item.get('cause')=='main waits on mutex-X' for item in row.get('hypotheses',[]))
-               for row in result['findings'])

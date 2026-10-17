@@ -1,5 +1,5 @@
-import os
 """Real native delivery for ordinary captures without formal case metadata."""
+import os
 from dataclasses import asdict
 from io import BytesIO
 from pathlib import Path
@@ -52,20 +52,20 @@ def test_unassigned_capture_delivers_self_contained_receipt_and_report(tmp_path,
     owner=lambda args,**kwargs:ProcessTree(args,log_path=tmp_path/'child.log')
     executor=ProcessWorkExecutor(tmp_path/'scratch',owner,command,timeout_seconds=120,release_storage=release_storage)
     worker=WorkerActivity(repository,executor,'node',lambda _:ResourceDemand(1,0,1024*1024),access_domains=('project',),publication=publication)
-    if invalid=='unsupported':
-        from perfsage.runtime.process_executor import ChildExecutionError
-        with pytest.raises(ChildExecutionError):worker.execute(units[0])
-        assert repository.load_unit_commit(units[0]) is None
-        assert not list(command.workspaces.root.iterdir())
-        return
     committed=worker.execute(units[0])
     manifest=read_descriptor(objects,committed.artifacts[0],access_domain='project')
     parent_ref=ObjectRef(**next(row['ref'] for row in manifest['members'] if row['name']=='analysis.json'))
     from perfsage.vnext.result_store import read_result
-    parent=read_result(objects.local_read_path(parent_ref,access_domain='project'),keys=('findings',))['findings']
+    parent_result=read_result(objects.local_read_path(parent_ref,access_domain='project'),keys=('findings','status','coverage'))
+    parent=parent_result['findings']
+    if invalid=='unsupported':
+        assert parent_result['status'] in ('failed','skipped_invalid')
+        assert not parent and parent_result['coverage']['invalid_traces']==2
+        assert not list(command.workspaces.root.iterdir())
+        return
     from perfsage.runtime.case_results import CommittedCaseResults
     receipt=list(CommittedCaseResults(repository,objects).receipts(task.task_id))[0]
-    assert {row['source_id'] for row in receipt['facts']['sources']}=={row['source_id'] for row in sources}
+    assert {row['source_id'] for row in receipt['source_identities']}=={row['source_id'] for row in sources}
     assert not list(command.workspaces.root.iterdir())
     final=worker.execute(units[1]);assert coordinator.finalize(task.task_id,1).status=='completed'
     value=read_descriptor(objects,final.artifacts[0],access_domain='project')

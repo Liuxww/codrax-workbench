@@ -6,7 +6,7 @@ from .contracts import WorkbenchError
 
 
 REFERENCES = frozenset(('workbench-reservations.md', 'workbench-statistics.md',
-                       'workbench-result-archives.md', 'perfsage-vnext-usage.md'))
+                       'workbench-result-archives.md', 'codrax-console-user-guide.md', 'workbench-common-commands.md'))
 
 
 def reference_document(name):

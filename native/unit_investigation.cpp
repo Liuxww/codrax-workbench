@@ -10,6 +10,7 @@
 #include "analysis_unit_contract.h"
 #include "marker_semantics.h"
 #include "aosp_markers.h"
+#include "conclusion_impact.h"
 #include "state_source.h"
 #include "state_queries.h"
 #include "trace_engine.h"
@@ -857,19 +858,26 @@ void append_frame_unique(Array& destination,Value row,I tid,const char* role,con
 // Supplemental evidence has its own ranges. It must not change the frozen
 // primary responsibility partition, detector count or frame duration.
 std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
-        const SourceEntry& source,const ScopeDescriptor& scope,ScopeQueryPort& query,
-        const ControlView& control,const std::string& profile,Array& gaps) {
+        const SourceEntry& source,const ScopeDescriptor& scope,const ScopeEvidence& bounded,ScopeQueryPort& query,
+        const ControlView& control,const std::string& profile,const Value& policy,Array& gaps) {
     std::vector<JointFrameEvidence::Component> output;
-    if(!source.store||scope.purpose=="aosp_frame_context")return output;
+    if(!source.store||scope.purpose=="aosp_frame_context"||!thread_allowed(policy,scope.tid))return output;
     const auto& functions=source.store->function_rows(scope.tid);
     std::vector<const facts::Function*> frames;
-    for(const auto& fn:functions) {
-        if(fn.start>=scope.end_ns)break;
-        if(fn.closed&&fn.end>scope.start_ns&&perfsage::aosp::frame_id(fn.name)>=0)frames.push_back(&fn);
+    std::set<I> frame_indices;
+    // Reuse the source references of the bounded query: never scan the whole
+    // Trace again per frame or bypass a profile which did not request calls.
+    for(std::size_t i=0;i<bounded.source_calls.size/2;++i) {
+        if((i&1023u)==0)check_cancel(control);
+        const I index=bounded.source_calls.data[i*2+1];
+        if(index<0||std::size_t(index)>=functions.size()||!frame_indices.insert(index).second)continue;
+        const auto& fn=functions[std::size_t(index)];
+        if(fn.closed&&!fn.asynchronous&&!perfsage::non_stack_marker(fn.name,fn.asynchronous)&&
+            fn.start<scope.end_ns&&fn.end>scope.start_ns&&perfsage::analysis::application_frame_identity(fn.name)>=0)frames.push_back(&fn);
     }
     std::set<std::tuple<I,I,I>> selected;
     const auto add=[&](I tid,I start,I end,I identity,const char* role) {
-        if(start<0||end<=start||!selected.emplace(tid,start,end).second)return;
+        if(start<0||end<=start||!thread_allowed(policy,tid)||!selected.emplace(tid,start,end).second)return;
         check_cancel(control);
         ScopeRequest request;request.source_index=scope.source_index;request.tid=tid;
         request.ranges={{tid,start,end}};request.profile=profile;
@@ -885,9 +893,9 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
         component.evidence=std::move(adapted);output.push_back(std::move(component));
     };
     for(const auto* frame:frames) {
-        check_cancel(control);const I identity=perfsage::aosp::frame_id(frame->name);
+        check_cancel(control);const I identity=perfsage::analysis::application_frame_identity(frame->name);
         const auto count=std::count_if(frames.begin(),frames.end(),[&](const auto* other){
-            return perfsage::aosp::frame_id(other->name)==identity;});
+            return perfsage::analysis::application_frame_identity(other->name)==identity;});
         if(count!=1){gaps.emplace_back(Object{{"reason","aosp_main_frame_identity_ambiguous"},
             {"frame_identity",identity}});continue;}
         const auto render=perfsage::analysis::find_render_thread(*source.store,scope.tid,
@@ -903,7 +911,8 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
             auto it=std::lower_bound(functions.begin(),functions.end(),frame->start,
                 [](const auto& row,I start){return row.start<start;});
             for(;it!=functions.begin();) {
-                --it;if(!it->closed||it->end>frame->start||perfsage::aosp::frame_id(it->name)<0)continue;
+                --it;check_cancel(control);
+                if(!it->closed||it->asynchronous||it->end>frame->start||perfsage::analysis::application_frame_identity(it->name)<0)continue;
                 previous=&*it;break;
             }
             if(previous&&scope.purpose=="jank")
@@ -2404,7 +2413,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         frame_work["associated_render_functions"]=std::move(render_work);
         Array context_gaps,context_components;
-        const auto context=query_aosp_frame_context(source,scope,query,control,profile,context_gaps);
+        const auto context=incarnations>1?std::vector<JointFrameEvidence::Component>{}:
+            query_aosp_frame_context(source,scope,*display_evidence,query,control,profile,analysis_policy,context_gaps);
         for(const auto& part:context) {
             ScopePlan context_plan;context_plan.scopes.push_back(part.scope);
             EvidenceSet context_evidence;context_evidence.scopes.push_back(part.evidence);
@@ -2412,8 +2422,14 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             auto extra=investigate_scopes_impl(sources,context_plan,context_evidence,context_comparison,
                 query,analysis_policy,budget_state,control,effective_profile);
             const char* role=part.thread_id==scope.tid?"main":"render";
-            for(const auto& decision:extra.decisions.items())
-                append_frame_unique(frame_decisions,decision,part.thread_id,role,"additional_scope_evidence");
+            for(const auto& decision:extra.decisions.items()) {
+                I impact=value_int(decision.at("impact_duration_ns"),0);
+                if(impact==0)impact=value_int(decision.at("candidate_impact_ns"),0);
+                if(impact==0)impact=value_int(decision.at("function_detail").at("exclusive_running_ns"),0);
+                if(value_text(decision.at("status"))=="supported"&&
+                    impact>=perfsage::conclusion_impact_threshold(scope.start_ns,scope.end_ns))
+                    append_frame_unique(frame_decisions,decision,part.thread_id,role,"thread_evidence");
+            }
             for(const auto& receipt:extra.explanation_receipts.items())
                 append_frame_unique(frame_receipts,receipt,part.thread_id,role,"additional_scope_evidence");
             auto context_facts=frame_work_facts(*store,part.scope,*part.evidence,control);
@@ -2427,7 +2443,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             }
             if(!extra.findings.items().empty())context_components.emplace_back(Object{
                 {"thread_id",part.thread_id},{"thread_role",role},{"start_ns",part.scope.start_ns},
-                {"end_ns",part.scope.end_ns},{"finding",extra.findings.items().front()}});
+                {"end_ns",part.scope.end_ns},{"finding",extra.findings.items().front()},
+                {"continuation",extra.continuation},{"diagnostics",extra.diagnostics}});
         }
         if(!context_components.empty())projected.finding["aosp_frame_context_components"]=std::move(context_components);
         if(!context_gaps.empty())projected.finding["aosp_frame_context_gaps"]=std::move(context_gaps);

@@ -81,6 +81,7 @@ class ScopePlanner <<C++>> {
   +bind_observation_identity(source, input window, exact frame scope): StableObservationId
   +application_platform(config, source side): selected frame directory and radar admission
   +joint(main, render, composition, preframe): JointScope
+  +aosp_frame_context(unique task tail, completed predecessor): supplemental ranges; original responsibility unchanged
   +select_fence_window(raw frame bounds, endpoint gaps): WindowPlan
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
@@ -259,6 +260,7 @@ class NativeFrameWorkExplanation <<C++>> {
 }
 class NativeExplanationProjection <<C++>> {
   +project_native_frame_explanations(result, manifest): saved report decisions
+  +AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary
 }
 class FramePresentationIndex <<C++>> {
   +FramePresentationIndex(Store, ControlView): source-local token indices

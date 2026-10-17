@@ -4,7 +4,6 @@ import pytest
 from perfsage.vnext import engine
 from perfsage.vnext.case_working_set import staged_trace
 from perfsage.vnext.run_pipeline import AnalysisContext,ParsedSources
-from perfsage.trace_pipeline_vnext import file_digest
 
 
 

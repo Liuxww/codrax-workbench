@@ -2,9 +2,7 @@
 import pytest
 from perfsage.analysis.decision_kernel import supports
 from perfsage.analysis.thread_business import infer,scope_context,merge_contexts,describe
-from perfsage.analysis.pipeline import analyze_observation
 from perfsage.analysis.results import _hypothesis_title,wait_evidence_text
-from perfsage.trace_pipeline_vnext import query_snapshot
 
 
 @pytest.fixture(autouse=True)
@@ -73,83 +71,11 @@ def test_scope_prefers_marker_identity_and_explicit_process_name():
     assert scope_context(raw,1,raw['functions']['1'],{})['business_context'] is None
 
 
-def test_shared_query_and_rules_expose_context_without_changing_root():
-    raw=facts();query=dict(thread_id=1,start_time_us=0,end_time_us=20000,analysis_depth='deep')
-    result=query_snapshot(raw,[query],'numpy')[0]
-    context=result['thread_business_context']
-    assert context['process_id']==90 and context['business_context']=='音频服务'
-    observation=dict(observation_id='context',thread_id=1,start_ns=0,end_ns=20_000_000)
-    left=analyze_observation(observation,result)[0][0]
-    without=dict(result);without.pop('thread_business_context')
-    right=analyze_observation(observation,without)[0][0]
-    assert _hypothesis_title(left)==_hypothesis_title(right)
-    assert left['candidate_impact_ns']==right['candidate_impact_ns']
-    assert left['thread_business_context']==context and 'audio_server' in wait_evidence_text(left)
-    assert 'audio_server' in left['reason'] and 'audio_server' not in right['reason']
-    assert raw['thread_names']['1']=='ffrt_worker_0'
 
 
-def test_selected_cpu_competitors_keep_load_and_gain_owner_context():
-    raw=facts();raw['states']['2']=[(0,20_000_000,'running')]
-    raw['thread_names'].update({'2':'Binder:90_1'})
-    raw['thread_process_ids']['2']=90
-    query=dict(thread_id=1,start_time_us=0,end_time_us=20000,analysis_depth='deep')
-    result=query_snapshot(raw,[query],'numpy')[0]
-    item=next(row for row in result['resource_context']['top_running_threads'] if row['thread_id']==2)
-    assert item['running_ns']==20_000_000 and item['thread_name']=='Binder:90_1'
-    assert item['thread_business_context']['business_context']=='音频服务'
 
 
-def test_generation_reuses_classification_but_not_ownership_or_mutable_output(monkeypatch):
-    from perfsage.fact_query_index import FactQueryIndex
-    from perfsage.analysis import thread_business
-    original=thread_business.infer;calls=[]
-    def counted(*args,**kwargs):
-        calls.append(True);return original(*args,**kwargs)
-    monkeypatch.setattr(thread_business,'infer',counted)
-    raw=facts();raw['_fact_query_index']=FactQueryIndex()
-    first=scope_context(raw,1,raw['functions']['1'],{})
-    first['process_name']='changed output'
-    second=scope_context(raw,1,raw['functions']['1'],{})
-    assert second['process_name']=='audio_server' and len(calls)==1
-    ambiguous=scope_context(raw,1,raw['functions']['1'],{'status':'multiple_incarnations'})
-    assert ambiguous['process_name'] is None and len(calls)==2
-    raw['thread_names']['90']='foundation'
-    assert scope_context(raw,1,raw['functions']['1'],{})['business_context']=='系统基础服务'
-    assert len(calls)==3
 
 
-def test_context_cache_is_bounded_concurrent_and_reset_after_transfer():
-    from concurrent.futures import ThreadPoolExecutor
-    import pickle
-    from perfsage.fact_query_index import FactQueryIndex
-    index=FactQueryIndex()
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        rows=list(pool.map(lambda _:index.thread_business_context('Binder:90_1','foundation',process_id=90),range(32)))
-    assert all(row==rows[0] for row in rows) and len(index._thread_contexts)==1
-    for pid in range(4097):index.thread_business_context('ordinary','unknown',process_id=pid)
-    assert len(index._thread_contexts)==4096
-    restored=pickle.loads(pickle.dumps(index))
-    assert not restored._thread_contexts
-    assert restored.thread_business_context('Binder:90_1','foundation',process_id=90)==rows[0]
 
 
-def test_sleep_business_detail_and_interval_conflicts():
-    context=infer('OS_IPC_0_3171','foundation',process_id=90)
-    result=dict(states_ns={'sleep':20_000_000},sleep_investigation=dict(
-        segments=[dict(start_ns=0,end_ns=20_000_000)],top_blocker=dict(thread_id=2,
-        thread_name='OS_IPC_0_3171',contribution_ns=20_000_000,
-        representative_segment=dict(blocked_function='draw'),
-        result=dict(states_ns={'running':20_000_000},thread_business_context=context,
-                    functions=[dict(name='work',complete=True,start_ns=0,end_ns=20_000_000,
-                                    states_ns={'running':20_000_000})]))))
-    observation=dict(observation_id='sleep',thread_id=1,start_ns=0,end_ns=20_000_000)
-    primary=analyze_observation(observation,result)[0][0]
-    assert 'foundation' in wait_evidence_text(primary)
-    assert 'foundation' in primary['reason']
-    assert wait_evidence_text(primary).count('属于进程')==1
-    assert primary['sleep_detail']['analysis_diagnostic']['thread_business_context']==context
-    assert 'foundation' not in _hypothesis_title(primary)
-    other=infer('OS_IPC_0_3171','audio_server',process_id=91)
-    merged=merge_contexts([dict(thread_business_context=context),dict(thread_business_context=other)])
-    assert merged['association_status']=='ambiguous' and merged['business_context'] is None

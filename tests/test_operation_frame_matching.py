@@ -6,8 +6,6 @@ import pytest
 from time import perf_counter
 
 from perfsage.interval_ops import native_library
-from perfsage.operation_frame_matching import rank_candidates
-from perfsage.vnext.legacy_frame_matching import plan
 from perfsage.vnext.frame_comparison_scope import operation_source_pairs,operation_populations
 
 
@@ -16,44 +14,10 @@ def isolated_marker_history(tmp_path,monkeypatch):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'marker-history.sqlite'))
 
 
-def test_native_anchor_policy_duration_is_support_not_identity():
-    target=dict(function_cost=80,_operation_offset_us=100000)
-    baseline=[dict(function_cost=60,_operation_offset_us=100000,_observed_jank=True),
-              dict(function_cost=2,_operation_offset_us=100000),
-              dict(function_cost=80,_operation_offset_us=900000,_observed_jank=True)]
-    values=[(.6,[],{'identity_score':.6})]*3
-    result,_=rank_candidates(target,baseline,values,[False]*3,[True]*3,100000,[('click',(90000,90000)),('resume',(150000,150000))])
-    assert result[0][1]==result[1][1]==1 and result[0][0]>result[1][0]
-    assert result[2][1]==0
-    result,_=rank_candidates(target,baseline,values,[False]*3,[True]*3,100000,[])
-    assert all(row[1]==0 for row in result)
-    result,_=rank_candidates(target,baseline,values,[True]*3,[False]*3,100000,[])
-    assert all(row[1]==0 for row in result)
 
 
-def test_distinctive_anchors_outrank_a_long_generic_decoy():
-    target=dict(function_cost=80,_operation_offset_us=100000)
-    baseline=[dict(function_cost=20,_operation_offset_us=100000),
-              dict(function_cost=80,_operation_offset_us=900000,_observed_jank=True)]
-    result,_=rank_candidates(target,baseline,[(.5,[],{'identity_score':.5}),(1.,[],{'identity_score':1.})],
-        [True,True],[True,True],100000,[('checkpoint',(90000,90000))])
-    assert result[0][1]==1 and result[1][1]==0
 
 
-def test_slow_frames_with_conflicting_click_ordinals_do_not_match():
-    from perfsage.interaction_alignment import InteractionFrameMatcher
-    from test_frame_behavior_matching import frame
-    target=frame('target',120000,80);baseline=frame('baseline',120000,80)
-    for row in (target,baseline):
-        row.update(_operation_offset_us=120000,_exact_operation_population=True,
-            _behavior_profile={'RareBusinessCall':dict(count=1,duration_ms=60)},
-            _event_anchors=(('checkpoint',20000),))
-    def event(time):
-        return dict(app_name='app',test_scene_name='case',test_scene_trial_id='1',operation_ordinal='1',
-            thread_name='app',timestamp=time,type='click',status='input')
-    result=InteractionFrameMatcher().match_target_frames([target],[baseline],{'t::target'},
-        [event(10000),event(110000)],[event(10000)])
-    assert result[0]['alignment']['matches']==[]
 
 
 def test_native_candidate_formula_and_atomic_validation():
@@ -97,42 +61,10 @@ def fragmented_operation(count=50):
     return observations,raw,sources,contract
 
 
-def test_hundred_trace_fragments_form_one_operation_with_40_known_pairs():
-    observations,raw,sources,contract=fragmented_operation();before=deepcopy(raw)
-    started=perf_counter();result=plan(observations,raw,sources,contract)
-    assert result['aligned_groups']==1
-    assert result['counts']==dict(baseline_jank=31,baseline_normal=9,unmatched=0)
-    references={r['observation_id']:r for r in result['baseline_references']}
-    targets={r['observation_id']:r for r in observations if r['side']=='target'}
-    for match in result['rows']:
-        target=targets[match['target_observation_id']];baseline=references[match['baseline_observation_id']]
-        assert target['start_ns']-1000000000==baseline['start_ns']-5000000000
-        assert baseline['source_id']=='baseline-'+str(50-int(match['target_observation_id'].split('-')[-1]))
-    assert raw==before
-    print('100 fragments / 40 target janks native matching seconds:',round(perf_counter()-started,3))
 
 
-def test_distinct_executions_never_share_candidates():
-    observations,raw,sources,contract=fragmented_operation(3)
-    for row in observations:
-        if row['side']=='baseline':row['scope']['test_case_execution_id']='execution-B'
-    contract['frame_operation_populations']=[];contract['frame_source_pairs']=[]
-    result=plan(observations,raw,sources,contract)
-    assert result['counts']['unmatched']==3 and result['aligned_groups']==0
 
 
-def test_inserted_short_baseline_frame_does_not_displace_the_long_counterpart():
-    from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
-    FrameMarkerStatistics(default_statistics_path()).observe([
-        dict(app_name='com.example.reader',trace_path_id='history',thread_id=10,kernel_time=i,
-             _behavior_profile={'draw':dict(count=1,duration_ms=1)}) for i in range(100)])
-    observations,raw,sources,contract=fragmented_operation(3)
-    first=raw['baseline-3']['functions']['10']
-    start=first[1]['start_ns']-5000000
-    first.append(dict(id=4,parent_id=None,name='Choreographer#doFrame 2',start_ns=start,end_ns=start+1000000))
-    result=plan(observations,raw,sources,contract)
-    assert result['counts']==dict(baseline_jank=3,baseline_normal=0,unmatched=0)
-    assert all(row['top_function']=='Choreographer#doFrame 1' for row in result['baseline_references'])
 
 
 def test_fragment_bounds_do_not_restart_operation_time():
@@ -144,13 +76,6 @@ def test_fragment_bounds_do_not_restart_operation_time():
     assert operation_origins(records,sources)=={'a':1000.,'b':1500.}
 
 
-def test_repeated_catalog_events_across_fragments_do_not_hide_click_anchors():
-    from perfsage.vnext.legacy_frame_matching import _merge_source_events
-    event=dict(timestamp=100,type='click',status='input',thread_name='app')
-    merged=_merge_source_events([dict(event,_source_id='first'),dict(event,_source_id='second')])
-    assert len(merged)==1
-    assert len(_merge_source_events([dict(event,_source_id='first'),dict(event,_source_id='first')]))==2
-    assert len(_merge_source_events([dict(event,_source_id='first'),dict(event,type='swipe',_source_id='second')]))==2
 
 
 def test_case_matching_projection_preserves_decisions_and_rejects_conflicts():

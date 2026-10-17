@@ -9,7 +9,6 @@ also drops this subtree and therefore cannot establish correctness here.
 """
 import pytest
 
-from perfsage.native_facts import NativeFacts
 from test_sys_native_facts import capture, sw
 
 
@@ -44,19 +43,4 @@ def _assert_complete_descendants(raw):
     assert any(row['reason'] == 'unclosed_markers_at_eof' for row in raw['quality'])
 
 
-@pytest.mark.parametrize('open_depth', [1, 3])
-def test_complete_descendants_survive_open_ancestors_and_fact_reopen(tmp_path, open_depth):
-    path = _capture(tmp_path / 'open-parent.sys', open_depth)
-    saved = tmp_path / 'open-parent.psfacts'
-    with NativeFacts.build(path) as facts:
-        original = facts.project()
-        _assert_complete_descendants(original)
-        facts.save(saved)
-        thread = facts.thread(1)
-        assert 'Choreographer#doFrame 42' in thread.names
-        del thread
-    with NativeFacts.open(saved) as restored:
-        reopened = restored.project()
-        _assert_complete_descendants(reopened)
-        assert reopened == original
 

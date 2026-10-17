@@ -7,10 +7,7 @@ import pytest
 
 from perfsage.analysis.network import (request_phases, network_analysis,
     interval_network_hypotheses, add_network_tracks, network_function_kind)
-from perfsage.analysis.pipeline import analyze_observation
 from perfsage.analysis.results import _hypothesis_title, wait_evidence_text
-from perfsage.trace_pipeline_vnext import query_snapshot
-from perfsage.startup_wait_analysis import explain_startup_waits
 from perfsage.vnext.legacy_report_adapter import adapt, _hypothesis_detail
 
 MS=1_000_000
@@ -99,30 +96,6 @@ def fixture():
     return row,facts,raw
 
 
-def test_trace_function_wait_uses_actual_scheduler_intervals_in_all_paths():
-    row,facts,raw=fixture()
-    result=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=20_000)],'python')[0]
-    before=deepcopy(result)
-    h,_,_=analyze_observation(observation(0,20*MS),result)
-    assert h[0]['mechanism']=='synchronous_wait'  # original statistical cause stays first
-    network=next(item for item in h if item.get('supplementary'))
-    assert network['mechanism']=='network_dns'
-    assert network['candidate_impact_ns']==18*MS
-    assert network['network_detail']['intervals']==[dict(start_ns=2*MS,end_ns=20*MS)]
-    assert result==before
-    roots=interval_network_hypotheses(dict(observation(0,20*MS),result=result))
-    assert roots[0]['root_cause']=='DNS解析耗时'
-    cost=row['flow_analysis']['stages'][0]['causes'][0]
-    cost.update(function_name='getaddrinfo',path=['getaddrinfo'])
-    row['time_budget'][0].update(function_name='getaddrinfo',path=['getaddrinfo'])
-    explain_startup_waits(row,facts)
-    from perfsage.analysis.startup_explanations import explain_startup
-    before=deepcopy(row['flow_analysis'])
-    explain_startup(row,facts)
-    assert row['flow_analysis']==before
-    cause=row['supplementary_explanations'][0]
-    assert cause['root_cause']=='DNS解析耗时'
-    assert cause['impact_duration_ms']==18
 
 
 def test_processing_counts_nested_running_intervals_only_once():
@@ -149,13 +122,6 @@ def test_async_or_incomplete_function_does_not_imply_wait():
         assert not network_analysis(observation(0,20*MS),dict(functions=[candidate]))[0]
 
 
-def test_constraints_and_no_positive_comparison_are_respected():
-    result=dict(states_ns={'sleep':100*MS},network_requests=[request()])
-    for constraint in (dict(allowed_thread_ids=[20]),dict(exclude_mechanisms=['network_response_wait'])):
-        h,_,_=analyze_observation(observation(),result,constraint)
-        assert h[0]['mechanism']!='network_response_wait'
-    obs=dict(observation(),comparison=dict(status='paired',state_delta_ns={}))
-    assert analyze_observation(obs,result)[0][0]['mechanism']=='unknown'
 
 
 def test_request_phases_have_independent_chart_track_and_only_overlap_is_marked():
@@ -185,61 +151,11 @@ def test_explicit_repeated_attempt_stages_use_union_not_largest_marker():
     assert causes[0]['candidate_impact_ns']==50*MS
 
 
-def test_query_projects_only_requests_for_selected_thread_and_window():
-    _,_,raw=fixture();raw['network_requests']=[request(),dict(request(),thread_id=20,
-        relationship=dict(kind='await_result',waiting_thread_id=20,intervals=[]))]
-    result=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=20_000)],'python')[0]
-    assert len(result['network_requests'])==1
-    assert result['network_requests'][0]['relationship']['intervals']==[dict(start_ns=0,end_ns=20*MS)]
-    assert raw['network_requests'][0]==request()
-
-
-def test_network_function_marks_frame_report_without_an_async_stack():
-    helper=runpy.run_path(str(Path(__file__).with_name('test_vnext_frame_mechanisms.py')))
-    finding=helper['_finding']('openharmony',[])
-    finding.update(thread_id=10,start_ns=0,end_ns=20*MS)
-    row,facts,raw=fixture()
-    finding['result']=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=20_000,
-        include_frame_trace=True)],'python')[0]
-    finding['hypotheses']=analyze_observation(finding,finding['result'])[0]
-    frame=adapt(helper['_result'](finding))['frame']['items'][0]
-    # Concrete supported evidence replaces the unknown placeholder; it must
-    # not appear as both an unknown primary and a known supplementary cause.
-    assert frame['target']['root_cause']=='DNS解析耗时'
-    assert all(item['root_cause']!='原因待确认' for item in frame['target']['analysis_results'])
-    dns=next(item for item in frame['target']['analysis_results'] if item['root_cause']=='DNS解析耗时')
-    assert '18.00 ms' in dns['evidence']
-    chart=frame['trace_evidence']['target']
-    ids={event['id'] for track in chart['tracks'] for event in track['events'] if event['name']=='getaddrinfo'}
-    assert ids and any(mark['id'] in ids for mark in chart['evidence_events'])
 
 
 
 
-def test_network_impact_ratio_filters_measured_work_without_manufacturing_fence_coverage():
-    from perfsage.analysis.explanations import investigate
-    _,_,raw=fixture()
-    facts=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=20_000)],'python')[0]
-    finding=dict(thread_id=10,start_ns=0,end_ns=200*MS,result=facts)
-    filtered=investigate(finding,{'mechanism_min_impact_ratio':.1},include_existing=False)
-    assert not any(cause.get('root_cause_id')=='network_dns' for cause in filtered['causes'])
-    assert any(item['reason']=='mechanism_impact_below_threshold' for item in filtered['diagnostics'])
-    admitted=investigate(finding,{'mechanism_min_impact_ratio':.05},include_existing=False)
-    assert any(cause.get('root_cause_id')=='network_dns' and cause['impact_duration_ms']==18 for cause in admitted['causes'])
 
 
-def test_harmony_callback_processing_phase_and_startup_share_the_rule():
-    r=request();r['end_ns']=110*MS;r['timings']['totalTiming']=110
-    assert request_phases(r)[-1]==dict(mechanism='network_processing',start_ns=100*MS,end_ns=110*MS)
-    row,facts,raw=fixture()
-    raw['states']['10']=[[0,20*MS,'running',1,2,0]]
-    raw['functions']['10'][0]['name']='HttpExec::BuildRequestCallback'
-    cost=row['flow_analysis']['stages'][0]['causes'][0]
-    cost.update(state='Running',function_name='HttpExec::BuildRequestCallback',path=['HttpExec::BuildRequestCallback'])
-    row['time_budget'][0].update(state='Running',function_name=cost['function_name'],path=cost['path'])
-    explain_startup_waits(row,facts)
-    from perfsage.analysis.startup_explanations import explain_startup
-    before=deepcopy(row['flow_analysis'])
-    explain_startup(row,facts)
-    assert row['flow_analysis']==before
-    assert row['supplementary_explanations'][0]['root_cause']=='网络响应处理耗时'
+
+

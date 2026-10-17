@@ -1,6 +1,5 @@
 import pytest
 from perfsage.analysis.fence_chain import resolve
-from perfsage.vnext.window_fence_chain import rank,findings
 
 
 def fixture(platform='guest'):
@@ -73,51 +72,12 @@ def test_guest_comp_does_not_depend_on_rs_render_vsync():
     assert resolve(raw,220,231,'guest')['chains']
 
 
-def test_guest_direct_chain_queries_no_rs_threads_when_rs_is_absent():
-    from perfsage.vnext.window_fence_chain import select
-    from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
-    raw=fixture();raw['_analysis_platform']='guest'
-    raw['functions'].pop('30');raw['functions'].pop('31')
-    result=resolve(raw,220,231,'guest')
-    assert result['chains'][0]['association']=='comp_aosp_presentation_order_exact_frame_id'
-    assert not result['diagnostics']
-    request=WindowRequest({},'fence-gap','numpy','aosp',220,231,60,{})
-    selection=select(request,WindowTrace('unused',{},raw,{},TraceBounds(0,1000)),
-        dict(refresh_period_ns=16,threshold_ns=32),100,[],lambda *a,**kw:{})
-    assert {q['thread_id'] for q in selection.queries}=={10,20,32}
-    assert all(s['role'] not in ('rs_main','rs_render') for s in result['chains'][0]['stages'])
 
 
-def test_full_chain_ranking_includes_rs_and_caps_stage_budget():
-    details=[]
-    for role,a,b,impact in [('application',0,20_000_000,20),('rs_render',20_000_000,70_000_000,100)]:
-        details.append(dict(frame=dict(role=role,start_ns=a,end_ns=b,chain_start_ns=0,chain_end_ns=70_000_000,chain_index=0),
-            evidence_status='supported',impact_ms=impact,conclusion=role))
-    result=rank(details)
-    assert result[0]['conclusion']=='rs_render' and result[0]['impact_ms']==50
-    assert findings(result)[0]==dict(conclusion='rs_render',affected_frames=1,impact_ms=50)
 
 
-def test_window_queries_all_stages_without_joint_renderer_double_count():
-    from perfsage.vnext.window_fence_chain import select
-    from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
-    raw=fixture();raw['_analysis_platform']='guest'
-    request=WindowRequest({},'fence-gap','numpy','aosp',220,231,60,{})
-    trace=WindowTrace('unused',{},raw,{},TraceBounds(0,1000))
-    selection=select(request,trace,dict(refresh_period_ns=16,threshold_ns=32),100,[],lambda *a,**kw:{})
-    assert selection.frame_ids==['45']
-    assert len(selection.queries)==3
-    assert selection.queries[0]['frame_vsync_id']==45 and not selection.queries[0]['_single_thread_scope']
-    assert all(query['_single_thread_scope'] for query in selection.queries[1:])
-    assert selection.bounds==[(10,100),(100,210),(210,250)]
 
 
-def test_legacy_fallback_does_not_replace_reverse_chain_conclusion(tmp_path):
-    from perfsage.vnext.window_fallback import apply_fallbacks
-    row=dict(status='analyzed',conclusion='RS渲染高负载',frame_decision=dict(kind='fence_frame',reverse_chains=[{}]),
-        findings=[dict(conclusion='RS渲染高负载')],window=dict(row=1))
-    apply_fallbacks([row],{},tmp_path)
-    assert row['conclusion']=='RS渲染高负载'
 
 
 def test_reused_presentation_is_not_assigned_to_every_rs_frame():
@@ -134,36 +94,6 @@ def test_reused_presentation_is_not_assigned_to_every_rs_frame():
     assert narrow['diagnostics'][0]['status']=='application_presentation_reused'
 
 
-@pytest.mark.parametrize('state,active,blocking,expected',[
-    ('running',2_000_000,False,1_000_000),
-    ('runnable',2_000_000,False,1_000_000),
-    ('io',2_000_000,False,1_000_000),
-    ('running',0,True,1_000_000),
-    ('running',0,False,10_000_000),
-])
-def test_busy_work_before_doframe_is_admitted_but_pure_sleep_is_not(state,active,blocking,expected):
-    from perfsage.vnext.window_fence_chain import select
-    from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
-    raw=fixture()
-    for spans in raw['functions'].values():
-        for row in spans:
-            row['start_ns']*=1_000_000;row['end_ns']*=1_000_000
-    raw['functions']['10'].insert(0,dict(id=200,name='Choreographer#doFrame 44',start_ns=0,end_ns=1_000_000))
-    raw['_analysis_platform']='guest'
-    request=WindowRequest({},'fence-gap','numpy','aosp',220_000_000,231_000_000,60,{})
-    trace=WindowTrace('unused',{},raw,{},TraceBounds(0,1_000_000_000))
-    def query(raw,queries,backend):
-        functions=[dict(name='binder transaction',start_ns=2_000_000,end_ns=5_000_000)] if blocking else []
-        return [dict(states_ns={state:active,'sleep':9_000_000-active},functions=functions) for q in queries]
-    selection=select(request,trace,dict(refresh_period_ns=16_666_667,threshold_ns=33_333_334),100,[],lambda *a,**kw:{},query)
-    assert selection.bounds[0][0]==expected
-    assert selection.frame_ids==['45']
-    # The enlarged scope must reach the shared root engine, not only the UI.
-    assert selection.queries[0]['frame_start_ns']==expected
-    assert selection.queries[0]['frame_end_ns']==100_000_000
-    assert selection.queries[0]['frame_vsync_id']==45
-    assert not selection.queries[0]['_single_thread_scope']
-    assert selection.frame_decision['reverse_chains'][0]['start_ns']==expected
 
 
 def test_optional_rate_does_not_drop_predecessor_fence_or_reuse_inventory():

@@ -7,8 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from perfsage.analysis import function_load, rules
-from perfsage import trace_pipeline_vnext as pipeline
+from perfsage.analysis import rules
 
 
 def load_cases():
@@ -52,64 +51,11 @@ def test_incomplete_children_are_removed_from_complete_parent():
     assert parent['calls']==1 and parent['leaf_calls']==0
 
 
-def test_causal_functions_reuse_precomputed_facts_and_obey_rank_cutoff():
-    functions=[dict(name='work')]
-    blockers=[dict(thread_id=index,contribution_ns=contribution,result={'functions':functions})
-              for index,contribution in [(20,2_000_000),(21,1_999_999),(22,3_000_000),
-                                         (23,3_000_000),(24,100_000_000)]]
-    def forbidden(*args):
-        pytest.fail('precomputed blocker functions must not be queried again')
-    rows=pipeline._collect_causal_frame_functions({},dict(blocker_ranking=blockers),'numpy',forbidden)
-    assert [row['thread_id'] for row in rows]==[20,22,23]
-    assert rows[0]['functions'] is functions
 
 
-def test_causal_fallback_queries_only_attributed_function_intersections():
-    source=dict(id=1,name='work',start_ns=0,end_ns=100,marker_complete=False)
-    raw={'functions':{'20':[source]}}
-    sleep=dict(blocker_ranking=[dict(thread_id=20,contribution_ns=2_000_000,
-                                    intervals=[dict(start_ns=20,end_ns=40)])])
-    seen=[]
-    class Operator:
-        def query(self,windows,backend):
-            seen.append((windows,backend))
-            return [[20,0,0,0,0,0]]
-    rows=pipeline._collect_causal_frame_functions(raw,sleep,'numpy',lambda tid:Operator())
-    assert seen==[([(20,40)],'numpy')]
-    item=rows[0]['functions'][0]
-    assert item['start_ns']==20 and item['end_ns']==40
-    assert item['complete'] and not item['marker_complete']
-    assert source['start_ns']==0 and source['end_ns']==100
 
 
-def test_render_evidence_requires_one_same_process_frame_match():
-    frame=dict(id=1,name='DrawFrames 7',start_ns=0,end_ns=100)
-    raw=dict(thread_process_ids={'10':1,'20':1,'30':2},
-             thread_names={'10':'main','20':'RenderThread','30':'RenderThread'},
-             functions={'20':[frame],'30':[frame]})
-    calls=[]
-    class Operator:
-        def query(self,windows,backend):
-            calls.append(windows)
-            return [[100,0,0,0,0,0]]
-    factory=lambda tid:Operator()
-    rows=pipeline._collect_linked_render_functions(raw,'10',7,0,100,'numpy',factory)
-    assert [row['thread_id'] for row in rows]==[20] and len(calls)==1
-    raw['functions']['20'].append(dict(frame,id=2))
-    assert pipeline._collect_linked_render_functions(raw,'10',7,0,100,'numpy',factory)==[]
-    assert len(calls)==1
 
 
-def test_dependency_ids_keep_existing_order_and_duplicates():
-    assert pipeline._frame_dependency_ids([dict(thread_id=20)], [dict(thread_id=30)],
-        dict(top_blocker={'thread_id':30},segments=[dict(wakeup_source_graph=dict(nodes=[
-            dict(thread_id=40),dict(thread_id=None),dict(thread_id=20)]))]))==[20,30,30,40,20]
 
 
-def test_accounting_module_is_independent_of_queries_and_decisions():
-    tree=ast.parse(Path(function_load.__file__).read_text(encoding='utf-8'))
-    assert not any(isinstance(node,(ast.Import,ast.ImportFrom)) for node in tree.body)
-    forbidden={'query_snapshot','analyze_observation','_parse_source','StateDurationOperator'}
-    calls={node.func.id for node in ast.walk(tree)
-           if isinstance(node,ast.Call) and isinstance(node.func,ast.Name)}
-    assert not calls.intersection(forbidden)

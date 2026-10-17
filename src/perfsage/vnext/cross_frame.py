@@ -9,7 +9,7 @@ from statistics import median
 
 from .anomaly import normalize_name
 from .contracts import stable_id
-from .investigation import normalize_caller_symbol,normalize_thread_name
+from ..analysis.rules import normalize_caller_symbol,normalize_thread_name
 from ..analysis.model_candidates import is_llm_candidate
 from .cohort_identity import cohort_scope,business_labels
 from .causal_scope import application_association_complete

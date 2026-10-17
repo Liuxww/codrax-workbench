@@ -26,19 +26,3 @@ def test_missing_and_unsafe_links_remain_non_clickable_and_names_are_escaped():
     assert html.count('<a ') == 1 and '未提供链接' not in html
 
 
-def test_saved_report_reuses_jank_only_links_on_the_matching_trace(tmp_path):
-    import json
-    from examples.full_analysis_provider import FullAnalysisProvider
-    from perfsage.scoped_preview import generate_scope_previews
-    provider = FullAnalysisProvider()
-    raw = {side: {key: df.to_dict('records') for key, df in tables.items()}
-           for side, tables in provider.tables.items()}
-    for side, tables in raw.items():
-        for row in tables['frames']:
-            row.pop('trace_url', None)
-        for row in tables['jank']:
-            row['trace_url'] = 'https://viewer/'+side+'/'+str(row['trace_id'])
-    generate_scope_previews(tmp_path, raw_tables=raw, analysis_results=[])
-    page = json.loads((tmp_path/'scope_fragments.json').read_text(encoding='utf-8'))['pages']['operation']
-    assert 'href="https://viewer/target/' in page
-    assert 'href="https://viewer/baseline/' in page

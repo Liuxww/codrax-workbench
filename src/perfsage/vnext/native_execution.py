@@ -799,35 +799,6 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
     return result
 
 
-def publish_receipts(context,receipts,batch_count,*,excluded=()):
-    """Existing derived shards are data inputs to native reduction, never Python recomputation."""
-    from .engine import cancellation_requested
-    implementation=native_unit.implementation_identity()
-    root=context.run/'native-unit-checkpoints';references=[]
-    with context.publication_guard():
-        root.mkdir(parents=True,exist_ok=True)
-        for index,part in enumerate(receipts):
-            _check(lambda:cancellation_requested(context.run))
-            if part.get('schema')=='native-analysis-unit-reference/1':references.append(part);continue
-            # Lossless legacy receipt codec adaptation is storage IO only. The
-            # native reducer owns matching, validation and all statistical work.
-            path=root/('derived-%d.json'%index);raw=_encode(part)
-            from perfsage.report_recovery import atomic_text
-            atomic_text(path,raw.decode('utf-8'))
-            references.append(dict(schema='native-derived-receipt-reference/1',path=str(path),
-                sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw),
-                codec='case-checkpoint-receipt/1',analysis_fingerprint=context.analysis_fingerprint))
-    lineage=[]
-    for row in references:
-        if row.get('schema')=='native-analysis-unit-reference/1' and row['analysis_fingerprint']!=context.analysis_fingerprint:
-            if not row.get('run_id'):raise native_unit.NativeUnitRejected('native aggregate receipt has no committed run identity')
-            lineage.append({key:row[key] for key in ('unit_identity','analysis_fingerprint','run_id','implementation','source_identities')})
-    history=_frozen_history(context)
-    result=_reduce(dict(context.manifest,selected_history=history),references,context.analysis_fingerprint,implementation,
-        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,
-        extra=dict(receipt_lineage=lineage))
-    result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)
-    return _publish_trace(context,result,history)
 
 
 def continue_run(run,*,additional_nodes=256,observation_ids=None):
@@ -942,3 +913,37 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
         journal_path.unlink()
         append_event(run,run_id=manifest['run_id'],stage='continue_investigation',status=result['status'],generation=journal['generation'])
         return result
+
+
+def publish_receipts(context,receipts,batch_count,*,excluded=()):
+    """Existing derived shards are data inputs to native reduction, never Python recomputation."""
+    from .engine import cancellation_requested
+    implementation=native_unit.implementation_identity()
+    root=context.run/'native-unit-checkpoints';references=[]
+    with context.publication_guard():
+        root.mkdir(parents=True,exist_ok=True)
+        for index,part in enumerate(receipts):
+            _check(lambda:cancellation_requested(context.run))
+            if part.get('schema')=='native-analysis-unit-reference/1':references.append(part);continue
+            # Lossless legacy receipt codec adaptation is storage IO only. The
+            # native reducer owns matching, validation and all statistical work.
+            path=root/('derived-%d.json'%index);raw=_encode(part)
+            from perfsage.report_recovery import atomic_text
+            atomic_text(path,raw.decode('utf-8'))
+            references.append(dict(schema='native-derived-receipt-reference/1',path=str(path),
+                sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw),
+                codec='case-checkpoint-receipt/1',analysis_fingerprint=context.analysis_fingerprint))
+    lineage=[]
+    for row in references:
+        if row.get('schema')=='native-analysis-unit-reference/1' and row['analysis_fingerprint']!=context.analysis_fingerprint:
+            if not row.get('run_id'):raise native_unit.NativeUnitRejected('native aggregate receipt has no committed run identity')
+            lineage.append({key:row[key] for key in ('unit_identity','analysis_fingerprint','run_id','implementation','source_identities')})
+    history=_frozen_history(context)
+    result=_reduce(dict(context.manifest,selected_history=history),references,context.analysis_fingerprint,implementation,
+        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,
+        extra=dict(receipt_lineage=lineage))
+    result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)
+    result['case_batch_execution']=dict(batches=batch_count,completed=len(references),
+        boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
+    return _publish_trace(context,result,history)
+

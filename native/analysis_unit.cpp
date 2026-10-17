@@ -521,6 +521,15 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         refresh_fence_window_contributions(investigation,plan);
     };
     investigate_new(initial_requests);
+    const auto prepare_scoped_explanations=[&]() {
+        // Trace results are projected after population validation. Window and
+        // startup details snapshot their findings during validation, so invoke
+        // that SAME producer before taking those snapshots as well.
+        if(request.at("kind").text()=="trace")return;
+        Value scoped=Value::object();scoped["findings"]=std::move(investigation.findings);
+        project_native_frame_explanations(scoped,manifest,control);
+        investigation.findings=std::move(scoped["findings"]);
+    };
     PopulationOutput population;
     Array population_rounds;
     for(I round=0;round<rounds;++round){
@@ -528,6 +537,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         Value validation_policy=config;
         validation_policy["_native_execution"]["round"]=round;
         validation_policy["_native_execution"]["last_round"]=round+1==rounds;
+        prepare_scoped_explanations();
         stage="validate_population";
         population=validate_population(plan,evidence,comparisons,investigation,*queries,validation_policy,budget,control);check(control);
         if(const auto* recorded=std::get_if<Array>(&population.analysis_fields.at("deep_investigation_plan").at("rounds").data))
@@ -542,6 +552,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             // Final validation consumes them without inventing another query
             // round or silently marking unresolved evidence complete.
             validation_policy["_native_execution"]["finalize_only"]=true;
+            prepare_scoped_explanations();
             stage="finalize_population";
             population=validate_population(plan,evidence,comparisons,investigation,*queries,
                 validation_policy,budget,control);check(control);

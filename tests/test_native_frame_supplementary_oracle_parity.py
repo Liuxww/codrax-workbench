@@ -78,14 +78,6 @@ def test_async_and_counter_shader_labels_are_not_cpu_work(tmp_path):
     assert not any(row['root_cause_id']=='shader_compile' for row in finding['native_frame_explanations'])
 
 
-def test_frequency_ramp_counts_only_observed_running_before_actual_rise(tmp_path):
-    finding,_=_execute(tmp_path,"BusinessWork",extra=[(.95,"cpu_frequency: state=500000 cpu_id=0"),
-                                                    (1.06,"cpu_frequency: state=1000000 cpu_id=0")])
-    ramp=next(row for row in finding["native_frame_explanations"] if row["root_cause_id"]=="frequency_ramp_delay")
-    from perfsage.analysis.frequency_effects import ramp_effect
-    expected=ramp_effect(finding["native_frame_work_facts"]["resource_context"],finding["start_ns"],finding["end_ns"])
-    assert ramp["impact_duration_ms"]==expected["saved_ns"]/1e6
-    assert ramp["investigation_detail"]["covered_running_ns"]==expected["covered_running_ns"]
 
 
 

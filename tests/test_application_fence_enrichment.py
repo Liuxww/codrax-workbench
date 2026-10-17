@@ -6,7 +6,6 @@ actual native units in test_native_window_oracle_parity and
 """
 import pytest
 from perfsage.analysis.fence_chain import resolve,match_application_frames
-from perfsage.vnext.window_analysis import _analyze_one_trace
 from test_reverse_fence_chain import fixture
 
 
@@ -29,11 +28,3 @@ def test_native_match_requires_same_thread_and_exact_selected_frame():
 
 
 
-@pytest.mark.parametrize('capability',['trace_loader','facts_query','frame_analyzer','chart_projector'])
-def test_window_compatibility_rejects_python_solver_capability(tmp_path,capability):
-    def forbidden(*args,**kwargs):pytest.fail('retired Python capability executed')
-    with pytest.raises(ValueError,match='Python window solver capabilities are retired'):
-        _analyze_one_trace(tmp_path/'synthetic.ftrace',[],'fence-gap',
-                           {'_workspace':str(tmp_path/'work')},'cpp',
-                           **{capability:forbidden})
-    assert not (tmp_path/'work').exists()

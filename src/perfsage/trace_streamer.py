@@ -1,32 +1,44 @@
-"""Official SYS parsing and a bounded SQLite fact-index adapter.
+"""Explicit official Trace Streamer input export adapter."""
 
-No analysis decisions live here. SQLite row IDs are evidence references, not
-physical source-line numbers. Missing exported event payloads stay unavailable.
-"""
 import hashlib
+
 from collections import defaultdict
+
 from functools import lru_cache
+
 from contextlib import closing
+
 from bisect import bisect_right
+
 import json
+
 import math
+
 import os
+
 from pathlib import Path
+
 import sqlite3
+
 import subprocess
+
 import sys
+
 import time
+
 import uuid
+
 from .parse_admission import admit as admit_parser, settings as parser_admission_settings
 
-
 VERSION = 'official-sqlite/3-async-span-provenance'
+
 
 
 def _function_name(name):
     from .sys_trace import _semantic_marker
     marker=_semantic_marker('print','B|0|'+name)
     return marker['name'] if marker else name
+
 
 
 def _has_exported_events(database):
@@ -36,8 +48,10 @@ def _has_exported_events(database):
     return False
 
 
+
 class TraceStreamerError(ValueError):
     """Official execution/export failure eligible for the native reader."""
+
 
 
 def _execution_error(message,log,command,started,stage,exception):
@@ -59,6 +73,7 @@ def _execution_error(message,log,command,started,stage,exception):
     return error
 
 
+
 def validate_config(config=None):
     value=dict(config or {})
     value.setdefault('enabled', bool(value.get('executable')))
@@ -71,6 +86,7 @@ def validate_config(config=None):
         raise ValueError('trace_streamer.timeout_seconds must be positive and finite')
     executable(value)
     return value
+
 
 
 def executable(config=None):
@@ -89,6 +105,7 @@ def executable(config=None):
     return path if path.is_file() else None
 
 
+
 def identity(config=None):
     tool = executable(config)
     if tool is None:
@@ -97,6 +114,7 @@ def identity(config=None):
     stat=tool.stat(); config_stat=adjacent.stat() if adjacent.is_file() else None
     return _tool_identity(str(tool),stat.st_size,stat.st_mtime_ns,
                           (config_stat.st_size,config_stat.st_mtime_ns) if config_stat else None)
+
 
 
 @lru_cache(maxsize=8)
@@ -110,6 +128,7 @@ def _tool_identity(path, size, modified, configuration_stat):
     if adjacent.is_file():
         digest.update(adjacent.read_bytes())
     return [VERSION, str(tool), digest.hexdigest()]
+
 
 
 def prepare(source, digest, directory, config=None, max_bytes=None):
@@ -139,11 +158,13 @@ def prepare(source, digest, directory, config=None, max_bytes=None):
     return Path(result.value['path'])
 
 
+
 def _export(source, digest, directory, config=None, max_bytes=None):
     policy=parser_admission_settings(directory,config)
     if policy.get('_held'):return _export_admitted(source,digest,directory,config,max_bytes)
     with admit_parser(source,policy):
         return _export_admitted(source,digest,directory,config,max_bytes)
+
 
 
 def _export_admitted(source, digest, directory, config=None, max_bytes=None):
@@ -235,45 +256,6 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
         sidecar=Path(str(temporary)+'.ohos.ts')
         if sidecar.exists():sidecar.unlink()
 
-
-def open_fact_index(raw, windows=None, *, text_index_factory=None, reuse_supply=False):
-    if raw.get('_fact_index_kind') == 'trace_streamer':
-        if not cached_snapshot_valid(raw):
-            raise ValueError('official SQLite dependency is missing or changed')
-        columns=None
-        if reuse_supply:
-            path=Path(raw['_compact_index_path']).resolve();stat=path.stat()
-            identity=(str(path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
-            cached=raw.get('_official_supply_columns')
-            if cached is None or cached[0]!=identity:
-                cached=(identity,{})
-                raw['_official_supply_columns']=cached
-            columns=cached[1]
-        return TraceStreamerIndex(raw['_compact_index_path'], windows,supply_columns=columns)
-    from .native_trace import CompactTraceIndex
-    return (text_index_factory or CompactTraceIndex)(raw['_compact_index_path'])
-
-
-def cached_snapshot_valid(raw):
-    if isinstance(raw,dict) and raw.get('_native_fact_path'):
-        try:
-            stat=Path(raw['_native_fact_path']).stat()
-            return [stat.st_size,stat.st_mtime_ns]==raw.get('_native_fact_identity')
-        except OSError:return False
-    if not isinstance(raw,dict) or raw.get('_fact_index_kind')!='trace_streamer':
-        return True
-    try:
-        stat=Path(raw['_compact_index_path']).stat()
-        if [stat.st_size,stat.st_mtime_ns]!=raw.get('_fact_index_identity'):return False
-        return _valid_export_cached(str(Path(raw['_compact_index_path']).resolve()),stat.st_size,stat.st_mtime_ns)
-    except (OSError,KeyError,sqlite3.Error):
-        return False
-
-
-@lru_cache(maxsize=128)
-def _valid_export_cached(path,size,modified):
-    with closing(sqlite3.connect(Path(path).as_uri()+'?mode=ro',uri=True)) as db:
-        return _has_exported_events(db)
 
 
 class TraceStreamerIndex:
@@ -640,31 +622,3 @@ class TraceStreamerIndex:
                 selected.update(range(first,last))
             return [rows[i] for i in sorted(selected)]
         return {k:retained(v) for k,v in frequency.items()},{k:retained(v) for k,v in limits.items()}
-
-
-def discovery(path, candidate_policy=None):
-    from .trace_pipeline_vnext import compact_discovery_snapshot
-    with TraceStreamerIndex(path) as index:
-        raw=compact_discovery_snapshot(index,source_format='openharmony_sys',candidate_policy=candidate_policy)
-        raw['_thread_process_aliases']=index.thread_process_candidates()
-        raw['process_names']=index.process_names()
-        raw.update(first_ns=index.bounds[0],last_ns=index.bounds[1])
-        from .trace_streamer_io import capabilities
-        file_io_capabilities=capabilities(index)
-        filemap_available='perfsage_filemap' in index.tables
-        filemap_diagnostics=dict(index.db.execute('SELECT key,value FROM perfsage_filemap_meta')) if 'perfsage_filemap_meta' in index.tables else {}
-    raw.update(_fact_index_kind='trace_streamer',extractor_backend='official_trace_streamer',
-               scheduler_backend='official_sqlite_windowed',marker_backend='official_sqlite_windowed')
-    stat=Path(path).stat();raw['_fact_index_identity']=[stat.st_size,stat.st_mtime_ns]
-    raw['adapter_caveats'].extend(['evidence_references_are_sqlite_row_ids_not_source_lines',
-                                  'native_filemap_references_are_sys_byte_offsets' if filemap_available else 'filemap_payload_unavailable_in_official_export',
-                                  'event_budget_uses_official_received_event_count'])
-    raw['fact_capabilities']=dict(scheduler='available',functions='available',wakeup='available',
-                                 blocked_caller='available_when_exported',binder='available_when_exported',
-                                 filemap='available_when_recorded' if filemap_available else 'unavailable',interrupt_payload='unavailable',
-                                 async_finish_thread='unavailable',async_raw_endpoints='unavailable_from_callstack')
-    raw['filemap_diagnostics']=filemap_diagnostics
-    if int(filemap_diagnostics.get('malformed_events','0')):
-        raw['adapter_caveats'].append('native_filemap_malformed_records_skipped')
-    raw['fact_capabilities'].update(file_io_capabilities)
-    return raw

@@ -749,6 +749,8 @@ Value FrameResponsibilityPlan::project() const {
         {"total_owned_ns",main_owned_ns+render_owned_ns},{"ownership_intervals",std::move(rows)}};
 }
 
+I application_frame_identity(const std::string& name) {return app_frame_id(name);}
+
 RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,I identity,
         I start,I end) {
     RenderThreadAssociation result;

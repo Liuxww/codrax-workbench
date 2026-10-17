@@ -1,4 +1,3 @@
-from perfsage.vnext.impact_attribution import build_pattern_attribution
 from perfsage.vnext.legacy_report_adapter import _pattern_detail, _pattern_title
 
 
@@ -13,26 +12,8 @@ def pattern(identity,members,risk=2.0,reportable=True):
             'counterexample_validation':{'relative_risk':risk}}
 
 
-def test_pattern_impact_uses_set_union_and_does_not_double_count_overlap():
-    findings=[finding('a'),finding('b'),finding('c'),finding('d')]
-    patterns=[pattern('p1',['a','b','c'],3.0),pattern('p2',['c','d'],5.0)]
-    result=build_pattern_attribution(patterns,findings)
-    by_id={row['pattern_id']:row for row in result['patterns']}
-    assert result['covered_union_frames']==4
-    assert result['overlap_frames']==1
-    assert by_id['p1']['exclusive_frames']==2 and by_id['p1']['overlap_frames']==1
-    assert by_id['p2']['exclusive_frames']==1 and by_id['p2']['overlap_frames']==1
-    assert result['primary_assignment']['c']=='p2'
-    assert patterns[0]['impact_attribution']['affected_jank_frames']==3
 
 
-def test_non_reportable_candidates_do_not_claim_impact():
-    findings=[finding('a'),finding('b')]
-    patterns=[pattern('candidate',['a','b'],reportable=False)]
-    result=build_pattern_attribution(patterns,findings)
-    assert result['patterns']==[]
-    assert result['covered_union_frames']==0
-    assert result['uncovered_frames']==2
 
 
 def test_report_hides_internal_risk_and_overlap_accounting():

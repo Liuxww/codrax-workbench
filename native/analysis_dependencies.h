@@ -164,6 +164,9 @@ struct RenderThreadAssociation {
 };
 
 // Resolves a renderer only when the same process contains exactly one render callback
+// Reuse the existing application identity grammar; resync diagnostics are not frames.
+std::int64_t application_frame_identity(const std::string&);
+// Resolves a renderer only when the same process contains exactly one render callback
 // with the exact frame identity in the requested half-open interval.
 RenderThreadAssociation find_render_thread(const facts::Store&,std::int64_t main_tid,
     std::int64_t frame_identity,std::int64_t start_ns,std::int64_t end_ns);

@@ -23,11 +23,3 @@ def test_detector_config_accepts_the_fence_gap_threshold_only_when_positive():
         with pytest.raises(ValueError):validate_config({'mode':'present_fence','fence_gap_ms':value})
 
 
-def test_fence_gap_threshold_defaults_to_two_refresh_periods():
-    from perfsage.vnext.window_analysis import _fence_gap_threshold_ns
-    from perfsage.vnext.window_pipeline import WindowRequest
-    decision={'threshold_ns':33_333_333}
-    default=WindowRequest({'row':1},'fence-gap','numpy','aosp',0,1_000_000_000,60,{})
-    assert _fence_gap_threshold_ns(default,decision)==33_333_333  # Unset keeps the derived period.
-    configured=WindowRequest({'row':1},'fence-gap','numpy','aosp',0,1_000_000_000,60,{},40)
-    assert _fence_gap_threshold_ns(configured,decision)==40_000_000

@@ -159,8 +159,10 @@ def test_two_case_units_execute_on_actual_native_children_and_reclaim_storage(tm
     from perfsage.runtime.case_results import CommittedCaseResults
     derived=list(CommittedCaseResults(repository,objects).receipts(task.task_id))
     assert len(derived)==2
-    assert [{row['side'] for row in receipt['facts']['sources']} for receipt in derived]==[{'target','baseline'}]*2
-    assert [{row['scope']['test_case_name'] for row in receipt['investigation']['findings']} for receipt in derived]==[{'Case0'},{'Case1'}]
+    assert [{row['side'] for row in receipt['source_identities']} for receipt in derived]==[{'target','baseline'}]*2
+    assert [{row['source_id'] for row in receipt['source_identities']} for receipt in derived]==[
+        {'source-target-0','source-baseline-0'},{'source-target-1','source-baseline-1'}]
+    assert all(receipt['schema']=='native-analysis-unit-reference/1' and Path(receipt['path']).is_file() for receipt in derived)
     with repository.database.transaction() as db:
         assert db.execute("SELECT COUNT(*) FROM runtime_grant WHERE state!='released'").fetchone()[0]==0
     # Contrast against the ordinary whole-task facade using the same frozen

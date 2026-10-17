@@ -70,19 +70,6 @@ def test_sys_native_production_evidence_keeps_original_marker(tmp_path):
     assert stage['impact_ns'] == 98*MS and stage['markers'][0]['name'] == name
 
 
-def test_task_join_uses_same_view_without_turning_chain_ids_into_dependencies():
-    from perfsage.analysis.public_lifecycle import Source
-    from test_public_lifecycle import ffrt_source
-    raw = ffrt_source()
-    for rows in raw['functions'].values():
-        for row in rows:
-            row['name'] = 'H:[1,2,0]#'+row['name']+'|C38|custom=retained'
-    tasks = Source(raw).query(20, 0, 20*MS)['task_lifecycles']
-    assert len(tasks) == 2
-    assert tasks[0]['identity'] == tasks[1]['identity']
-    assert all(task['readiness'] == 'unobserved' and task['completion'] == 'unobserved' for task in tasks)
-    raw['thread_process_ids']['20'] = 20
-    assert Source(raw).query(20, 0, 20*MS)['task_lifecycles'] == []
 
 
 def test_complete_production_unit_keeps_primary_and_appends_enveloped_task(tmp_path):

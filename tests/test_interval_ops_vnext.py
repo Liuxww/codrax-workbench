@@ -91,26 +91,5 @@ def test_reversed_pairs_stay_invalid_even_alongside_empty_rows(backend):
         interval_pairs([(0,0)],[(0,0)],'invalid')
 
 
-@pytest.mark.parametrize('backend',['python']+BACKENDS)
-def test_causal_blocker_points_do_not_abort_or_become_positive_functions(backend):
-    from perfsage.trace_pipeline_vnext import _collect_causal_frame_functions,STATES
-    raw={'functions':{'2':[{'name':'point','start_ns':1,'end_ns':1},
-                           {'name':'work','start_ns':2,'end_ns':8}]}}
-    sleep={'blocker_ranking':[{'thread_id':2,'contribution_ns':3_000_000,
-                              'intervals':[{'start_ns':0,'end_ns':10}]}]}
-    operator=StateDurationOperator([(0,10,STATES[0])],STATES)
-    result=_collect_causal_frame_functions(raw,sleep,backend,lambda tid:operator)
-    assert [item['name'] for item in result[0]['functions']]==['work']
-    assert result[0]['functions'][0]['end_ns']-result[0]['functions'][0]['start_ns']==6
 
 
-@pytest.mark.parametrize('backend',['python']+BACKENDS)
-def test_linked_render_points_do_not_abort_or_become_function_evidence(backend):
-    from perfsage.trace_pipeline_vnext import _collect_linked_render_functions,STATES
-    raw={'thread_process_ids':{'1':17,'2':17},'thread_names':{'1':'UI','2':'RenderThread'},
-         'functions':{'2':[{'name':'DrawFrames 4','start_ns':0,'end_ns':10},
-                           {'name':'point','start_ns':2,'end_ns':2},
-                           {'name':'work','start_ns':3,'end_ns':8}]}}
-    operator=StateDurationOperator([(0,10,STATES[0])],STATES)
-    result=_collect_linked_render_functions(raw,'1',4,0,10,backend,lambda tid:operator)
-    assert [item['name'] for item in result]==['DrawFrames 4','work']

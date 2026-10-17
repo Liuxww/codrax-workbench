@@ -154,31 +154,6 @@ def test_version_source_identity_is_scoped_to_the_selection_group(environment):
     assert len(identities)==2
 
 
-def test_analysis_hashes_shared_maps_once_outside_catalog_connection(environment,monkeypatch):
-    from contextlib import contextmanager
-    from perfsage import trace_pipeline_vnext
-    from perfsage.workbench.prepared_metadata import for_analysis
-    store,root=environment;install_tools(store,root.parent/'tools');dataset=shared(store,root)
-    prepare_dataset(store,dataset)
-    original_db=store.db;original_digest=trace_pipeline_vnext.file_digest
-    active=[];calls=[]
-    @contextmanager
-    def tracked_db(*args,**kwargs):
-        with original_db(*args,**kwargs) as connection:
-            active.append(True)
-            try:yield connection
-            finally:active.pop()
-    def digest(path):
-        assert not active
-        calls.append(path)
-        return original_digest(path)
-    monkeypatch.setattr(store,'db',tracked_db)
-    monkeypatch.setattr(trace_pipeline_vnext,'file_digest',digest)
-    request=dict(dataset_ids=[dataset,dataset])
-    assert len(for_analysis(store,request)['scopes'])==2
-    assert len(calls)==1
-    for_analysis(store,request)
-    assert len(calls)==2  # No stale digest survives a subsequent submission.
 
 
 def test_cancel_prevents_auxiliary_publication(environment):

@@ -1,8 +1,7 @@
 """Public investigation-module checks, not retired Python-solver oracles."""
 from copy import deepcopy
 import pytest
-from perfsage.analysis import rules,frame_kernel
-from perfsage.analysis.paired import investigate_pair,investigate_pairs
+from perfsage.analysis import rules
 from perfsage.analysis.decision_kernel import supports
 
 
@@ -30,34 +29,8 @@ def test_native_decision_keeps_main_function_without_python_state_solver():
         '_analyze_runnable','_analyze_d','_analyze_io','_rank_running_functions','_select_running_function'))
 
 
-def test_wait_chain_decisions_are_native_and_projection_does_not_reenter(monkeypatch):
-    leaf=frame('leaf',50_000_000,tid=30)
-    middle=dict(states_ns={'sleep':50_000_000},functions=[],sleep_investigation=dict(
-        top_blocker=dict(thread_id=30,thread_name='worker',contribution_ns=50_000_000,result=leaf['result'])))
-    root=dict(observation_id='root',thread_id=10,start_ns=0,end_ns=50_000_000,result=dict(
-        states_ns={'sleep':50_000_000},functions=[],sleep_investigation=dict(top_blocker=dict(
-            thread_id=20,thread_name='RenderThread',contribution_ns=50_000_000,result=middle))))
-    original=frame_kernel.analyze_many;calls=[]
-    def tracked(*args,**kwargs):calls.append(1);return original(*args,**kwargs)
-    monkeypatch.setattr(frame_kernel,'analyze_many',tracked)
-    hypothesis=rules.analyze_observation(root,root)[0][0]
-    assert hypothesis['mechanism']=='sleep_dependency' and hypothesis['status']=='supported'
-    assert hypothesis['sleep_detail']['root_cause']['mechanism']=='sleep_dependency'
-    assert calls==[1]
 
 
-def test_native_pair_verdict_uses_raw_data_and_preserves_batch_order():
-    target=frame('target',100_000_000);baseline=frame('base',5_000_000)
-    target['comparison']=dict(status='paired',state_delta_ns={'running':-1},function_deltas=[])
-    before=deepcopy((target,baseline))
-    outcome=investigate_pair(target,baseline)
-    assert outcome['status']=='explained'
-    assert outcome['explained_ns']==95_000_000 and outcome['unexplained_ns']==0
-    assert outcome['causes'][0]['root_cause']=='work执行增加'
-    assert (target,baseline)==before
-    second=frame('second',120_000_000)
-    values=investigate_pairs([(target,baseline),(second,baseline)])
-    assert [row['duration_delta_ns'] for row in values]==[95_000_000,115_000_000]
 
 
 @pytest.mark.parametrize('state',['runnable','d','io'])

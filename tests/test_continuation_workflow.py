@@ -3,7 +3,6 @@ from copy import deepcopy
 
 import pytest
 
-from perfsage.synthetic_trace import write_trace
 from perfsage.vnext import engine
 
 

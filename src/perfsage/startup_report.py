@@ -247,7 +247,7 @@ def _stage_metrics(row):
 
 def _cause_panels(row):
     """Report-only projection of shared startup causes, one selectable panel per cause."""
-    from .startup_wait_analysis import wait_evidence_text
+    from .analysis.results import wait_evidence_text
     panels=[];seen=set()
     stages=[p for p in row.get('flow_analysis',{}).get('stages',[]) if p['group']!='首帧后观察']
     for part in stages:

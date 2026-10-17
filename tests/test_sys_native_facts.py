@@ -5,9 +5,7 @@ import struct
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from perfsage.native_facts import NativeFacts,snapshot
 from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,PAGE_SIZE
-from perfsage.trace_pipeline_vnext import snapshot as oracle_snapshot,query_snapshot
 
 
 def capture(path,events,names=None,processes=None):
@@ -85,53 +83,11 @@ def clean(raw):
             ('extractor_backend','scheduler_backend','marker_backend')}
 
 
-@pytest.mark.parametrize('damage',[False,True])
-def test_all_families_match_reference(tmp_path,damage):
-    rows=events()
-    if damage:
-        rows.extend([(37_000_000,'print',1,dict(buf='E')),(38_000_000,'print',1,dict(buf='B|1|unclosed')),
-                     (39_000_000,'irq_handler_exit',1,dict(irq=4)),(40_000_000,'cpu_idle',1,dict(cpu_id=0,state=2)),
-                     (41_000_000,'print',1,dict(buf='F|1|orphan|5'))])
-    path=capture(tmp_path/'all.sys',rows)
-    digest=hashlib.sha256(path.read_bytes()).hexdigest()
-    expected=oracle_snapshot(path,digest,dict(lexer_backend='python'))
-    actual=snapshot(path,digest,tmp_path/'facts',dict(max_events=1000))
-    assert clean(actual)==clean(expected)
-    with NativeFacts.open(actual['_native_fact_path']) as reopened:
-        assert clean(reopened.project())==clean(expected)
 
 
-def test_native_kernel_receives_parser_context_directly(tmp_path):
-    path=capture(tmp_path/'kernel.sys',events())
-    digest=hashlib.sha256(path.read_bytes()).hexdigest()
-    expected=oracle_snapshot(path,digest,dict(lexer_backend='python'))
-    actual=snapshot(path,digest,tmp_path/'facts',dict(max_events=1000))
-    queries=[dict(thread_id=1,start_time_us=1_000_000,end_time_us=1_036_000,analysis_depth='deep')]
-    reference=query_snapshot(expected,queries,'cpp')
-    with NativeFacts.open(actual['_native_fact_path']) as parsed:
-        measured=parsed.thread(1).query([(1_000_000_000,1_036_000_000)])
-        assert dict(zip(('running','runnable','sleep','d','io'),map(int,measured.totals[0,:5])))==reference[0]['states_ns']
 
 
-def test_budgets_cancel_and_owned_kernel_lifetime(tmp_path):
-    path=capture(tmp_path/'budget.sys',events())
-    with pytest.raises(ValueError,match='event budget'):NativeFacts.build(path,max_events=2)
-    with pytest.raises(ValueError,match='byte budget'):NativeFacts.build(path,max_bytes=1)
-    with pytest.raises(ValueError,match='cancelled'):NativeFacts.build(path,cancelled=ctypes.c_uint32(1))
-    with NativeFacts.build(path) as source:context=source.thread(1)
-    assert context.query([(1_000_000_000,1_036_000_000)]).totals[0,0]>0
 
 
-def test_present_adapter_and_concurrent_sources(tmp_path):
-    rows=events()+[(37_000_000,'present_event',1,dict(display_id='primary',active_sequence='one',slot_index=2,refresh_hz='119.5'))]
-    path=capture(tmp_path/'present.sys',rows);adapter=dict(event_names=['present_event'])
-    digest=hashlib.sha256(path.read_bytes()).hexdigest()
-    expected=oracle_snapshot(path,digest,dict(lexer_backend='python',present_fence_adapter=adapter))
-    def run(_):
-        with NativeFacts.build(path,present_fence_adapter=adapter) as source:return clean(source.project())
-    with ThreadPoolExecutor(2) as pool:assert list(pool.map(run,range(2)))==[clean(expected)]*2
 
 
-def test_corrupt_persistent_facts_are_rejected(tmp_path):
-    path=tmp_path/'broken.psfacts';path.write_bytes(b'PSFACT1')
-    with pytest.raises(ValueError):NativeFacts.open(path)

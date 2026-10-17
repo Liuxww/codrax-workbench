@@ -5,15 +5,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from perfsage.analysis import rules, frame_kernel
+from perfsage.analysis import rules
 
 
-def allocated_rows(requests):
-    result=dict(states_ns={'io':100},functions=[],kernel_wait_context={'io_requests':requests})
-    observation=dict(thread_id=10,start_ns=0,end_ns=100)
-    facts=frame_kernel.analyze_many([(observation,dict(result=result),{}, {}, None)],
-        lambda observation,facts,*args:facts)[0]
-    return facts['result']._frame_io
 
 
 
@@ -67,46 +61,10 @@ def test_complete_dependency_outputs_match_pre_refactor_baseline():
 
 
 
-def test_io_budget_counts_missing_identity_and_deduplicates_request_intervals():
-    args=input_cases()['io/weights/(2, 1, 1)']
-    requests=args[1]['kernel_wait_context']['io_requests']
-    original=deepcopy(requests)
-    allocation=rules._prepare_io_allocation(requests)
-    assert len(allocation.interval_members[(0,7)])==3
-    assert len(allocation.interval_members[(20,25)])==1
-    rows=allocated_rows(requests)
-    by_file={row['file']: row for row in rows}
-    # Seven units split as 3 + 2 + 2; the missing file retains its share.
-    assert by_file['dev 123:456 ino 0x123']['impact_duration_ns']==3+5
-    assert by_file['b.jpg']['impact_duration_ns']==2
-    assert sum(row['impact_duration_ns'] for row in rows)==10
-    assert all(row['count']==1 for row in rows)
-    assert requests==original
 
 
-def test_io_integer_rounding_conserves_all_identified_interval_budgets():
-    for duration in (1,2,3,7,101):
-        for weights in ((1,1,1),(3,1,2),(11,5,1)):
-            requests=[dict(dev='123:456',ino=str(index),page_count=weight,
-                io_state_intervals=[dict(start_ns=0,end_ns=duration)])
-                for index,weight in enumerate(weights)]
-            allocation=rules._prepare_io_allocation(requests)
-            rows=allocated_rows(requests)
-            assert sum(row['impact_duration_ns'] for row in rows)==duration
-            assert all(row['impact_duration_ns']>=0 for row in rows)
 
 
-def test_file_metadata_retains_first_identity_and_any_page_marker():
-    interval=[dict(start_ns=0,end_ns=7)]
-    raw=dict(dev='123:456',ino='0x123',io_state_intervals=interval)
-    mapped=dict(conversion=dict(status='mapped',mapped={'display_name': 'dev 123:456 ino 0x123'}),
-                page_count=True,io_state_intervals=interval)
-    for requests,identity in (([raw,mapped],'raw_dev_ino'),([mapped,raw],'converted_path')):
-        allocation=rules._prepare_io_allocation(requests)
-        row=allocated_rows(requests)[0]
-        assert row['file_identity_kind']==identity
-        assert row['count']==2 and row['impact_duration_ns']==7
-        assert row['estimation_method']=='io_interval_weighted_by_folio_pages'
 
 
 def test_detail_projection_does_not_decide_roots_or_query_facts():

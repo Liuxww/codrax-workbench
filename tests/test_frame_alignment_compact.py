@@ -4,7 +4,6 @@ import random
 
 import pytest
 
-from perfsage.frame_alignment import MonotoneFrameAligner
 
 
 def reference_alignment(n, m, pair_score, band_width=8, gap_penalty=-1.25):
@@ -45,37 +44,3 @@ def reference_alignment(n, m, pair_score, band_width=8, gap_penalty=-1.25):
     return list(reversed(pairs)), visits
 
 
-@pytest.mark.parametrize("n,m", [(0, 0), (0, 7), (7, 0), (1, 1), (3, 5),
-                                   (24, 24), (51, 48), (48, 51), (37, 5), (5, 37)])
-@pytest.mark.parametrize("kind", ["random", "tie", "forbidden"])
-def test_compact_dp_preserves_scores_tie_order_and_every_candidate(n, m, kind):
-    rng = random.Random(1234)
-    scores = [[rng.choice([-math.inf, -4, -2.5, -1.25, 0, .5, 1.5, 3, 8])
-               if kind == "random" else (-math.inf if kind == "forbidden" else 0)
-               for _ in range(m)] for _ in range(n)]
-    # Tie path includes the -2.5 score tied with two gap penalties.
-    if kind == "tie":
-        scores = [[-2.5 if (i + j) % 3 else 2.5 for j in range(m)] for i in range(n)]
-    expected, visits = reference_alignment(n, m, lambda i, j: scores[i][j])
-    actual_visits = []
-
-    def score_only(target, baseline, *_):
-        i, j = target["index"], baseline["index"]
-        actual_visits.append((i, j))
-        return scores[i][j]
-
-    def score(target, baseline, *_):
-        return scores[target["index"]][baseline["index"]], ["unchanged"]
-
-    def rows(size, side):
-        return [dict(index=i, trace_path_id=side, function_name=str(i),
-                     kernel_time=i * 16667, function_cost=10) for i in range(size)]
-
-    result = MonotoneFrameAligner(band_width=8, pair_scorer=score,
-        pair_score_only=score_only).align(rows(n, "target"), rows(m, "baseline"))
-    assert [(p["target_index"], p["baseline_index"]) for p in result["matches"]] == expected
-    assert actual_visits == visits
-    assert all(p["score"] == round(scores[p["target_index"]][p["baseline_index"]], 4)
-               and p["reasons"] == ["unchanged"] for p in result["matches"])
-    assert len(result["unmatched_target_frame_keys"]) == n - len(expected)
-    assert len(result["unmatched_baseline_frame_keys"]) == m - len(expected)

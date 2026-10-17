@@ -1,5 +1,4 @@
 from copy import deepcopy
-from perfsage.vnext.population_discovery import discover as population
 from perfsage.vnext.cross_frame import discover
 from perfsage.vnext.jank_detection import detect
 
@@ -14,30 +13,8 @@ def row(identity,operation,mechanism='function_load',kind='jank',source='trace-a
                 result={'states_ns':{'running':8_000_000},'functions':[{'id':1,'name':'draw'}]})
 
 
-def test_cross_operations_and_traces_preserve_mechanisms_labels_and_unknowns():
-    rows=[row('a','op1'),row('b','operation2',source='trace-b'),row('lock','op3','lock_contention')]
-    candidates=population(rows)['candidates']
-    assert len(candidates)==1 and candidates[0]['affected_frames']==3
-    assert candidates[0]['business_labels']['operation_id']==['op1','op3','operation2']
-    patterns=discover(rows+[deepcopy(rows[0])])
-    assert len(patterns)==1 and patterns[0]['affected_frames']==2
-    assert patterns[0]['unverified_observation_ids']==['lock']
-    normal=row('normal','normal',kind='jank_control')
-    normal['control_status']='normal_verified'
-    pattern=discover(rows+[normal])[0]
-    assert pattern['counterexample_observation_ids']==['normal'] and pattern['reportable'] is False
-    normal.pop('control_status')
-    unknown=discover(rows+[normal])[0]
-    assert unknown['counterexample_observation_ids']==[] and unknown['unverified_control_observation_ids']==['normal']
-    assert unknown['status']=='candidate'
 
 
-def test_missing_scope_does_not_auto_merge_other_sources_and_incremental_keys_stay_stable():
-    a,b=row('a','1'),row('b','2',source='trace-b')
-    key=population([a])['candidates'][0]['candidate_key']
-    assert population([a,b])['candidates'][0]['candidate_key']==key
-    a['scope']={};b['scope']={}
-    assert len(population([a,b])['candidates'])==2
 
 
 def signal(sequence,stamp,**extra):
@@ -79,12 +56,6 @@ def test_wait_return_is_only_a_candidate_timestamp():
 
 
 
-def test_requested_fence_keeps_observed_gap_without_application_frames():
-    from perfsage.vnext.window_analysis import _fence_frame_decision
-    raw={'present_signals':[signal(1,10_000_000),signal(2,50_000_000)]}
-    decision=dict(kind='short_frames',refresh_period_ns=10_000_000,threshold_ns=30_000_000)
-    result=_fence_frame_decision(raw,[],10_000_000,50_000_000,30_000_000,decision)
-    assert result['presentation_status']=='observed' and result['association_status']=='unattributed'
 
 
 def test_temporal_fence_candidate_cannot_claim_application_causal_coverage():

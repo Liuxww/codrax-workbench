@@ -188,15 +188,3 @@ def test_mixed_directory_skips_unrelated_files_before_path_checks(tmp_path,monke
 
 
 
-def test_changed_during_parse_is_not_cached(tmp_path,monkeypatch):
-    trace=tmp_path/'a.ftrace';trace.write_text(TRACE)
-    identity=immutable_identity(trace,['mount',1,'target'],fingerprint(trace.stat()))
-    from perfsage import trace_pipeline_vnext as pipeline
-    original=pipeline.native_trace.TextTraceSession
-    def changing(path,**limits):
-        session=original(path,**limits)
-        trace.write_text(TRACE+'changed')
-        return session
-    monkeypatch.setattr(pipeline.native_trace,'TextTraceSession',changing)
-    with pytest.raises(ValueError,match='attributes changed'):
-        pipeline.snapshot(trace,identity['key'],immutable_identity=identity)

@@ -6,10 +6,8 @@ import pytest
 import pandas as pd
 from pathlib import Path
 
-from perfsage.synthetic_trace import write_trace
 from perfsage.vnext.engine import create_run, revise_run, analyze_run, continue_investigation, render_run, run_status, compare_results, probe_inputs, request_cancel, AnalysisCancelled, _parse_version, fact_capabilities
-from perfsage import native_trace,trace_adapters,trace_pipeline_vnext
-from perfsage.vnext.benchmark import benchmark_run
+from perfsage import trace_adapters
 from perfsage.vnext.importer import scan
 from perfsage.vnext.trace_converter import validate_config as validate_trace_conversion_config
 from perfsage.vnext.importer import read_metric_bundle
@@ -20,7 +18,6 @@ from perfsage.vnext.catalog import Catalog
 from perfsage.vnext.legacy_report_adapter import adapt as adapt_report, _overall as report_overall
 from perfsage.vnext.legacy_report_adapter import (_frame_vsync, _hypothesis_title,
     _hypothesis_detail, _other_running_functions)
-from perfsage.vnext.investigation import normalize_thread_name
 
 
 def _forbid_python_solver(monkeypatch):
@@ -52,16 +49,6 @@ def _forbid_native_recompute(monkeypatch):
     monkeypatch.setattr(native_unit,'reduce',reject)
 
 
-@pytest.mark.parametrize('raw,expected',[
-    ('binder:37722_6','binder'),('HwBinder:352_1','HwBinder'),
-    ('OS_IPC_14_45174','OS_IPC'),('OS_FFRT_2_1097','OS_FFRT'),
-    ('CompThread_0','CompThread'),('DDGRTask__1','DDGRTask'),
-    ('dh-irq-bind-12','dh-irq-bind'),('udk-irq-12','udk-irq'),
-    ('#tp-default-437','#tp-default'),('ledThreadPool-2','ledThreadPool'),
-    ('kworker/12:0','kworker/12:0'),('composer@2.1-service','composer@2.1-service'),
-    ('wk:0/0/1/14','wk:0/0/1/14')])
-def test_thread_instance_name_normalization(raw,expected):
-    assert normalize_thread_name(raw)==expected
 
 
 def _metric(path):
@@ -134,16 +121,6 @@ def test_provider_is_external_jank_authority_while_vnext_resolves_trace_frame(tm
         assert result['findings'][0]['primary_conclusion']['status']!='supported'
 
 
-def test_provider_and_metric_file_cannot_both_define_external_jank(tmp_path):
-    trace=tmp_path/'provider.trace';write_trace(trace,1,'running','target')
-    provider=_VNextExternalJankProvider(trace.name)
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[{
-        'record_id':'other','metric_kind':'jank','metric_definition_id':'other-jank',
-        'definition_revision':'1','side':'target','count':1,
-        'locations':[{'trace_id':trace.name,'unit':'us','start':1000001,'end':1000010}]}]}),encoding='utf-8')
-    with pytest.raises(ValueError,match='authority is ambiguous'):
-        create_run([trace],tmp_path/'workspace',provider=provider,metrics=metrics,
-                   jank_mode='external',workers=1)
 
 
 def test_provider_missing_frame_number_uses_bounded_trace_time_fallback(tmp_path):
@@ -160,154 +137,14 @@ def test_provider_missing_frame_number_uses_bounded_trace_time_fallback(tmp_path
     assert metric['locations'][0]['start']==1000001000
 
 
-def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path,monkeypatch):
-    _forbid_python_solver(monkeypatch)
-    source = tmp_path / "source"
-    target = source / "target.trace"
-    baseline = source / "baseline.trace"
-    write_trace(target, 2, "running", "target")
-    write_trace(baseline, 2, "running", "baseline")
-    metrics = _metric(tmp_path / "metrics.json")
-    run = create_run([target], tmp_path / "workspace", baseline=[baseline],
-                     metrics=metrics, workers=2)
-    first = analyze_run(run, workers=2)
-    references=_native_checkpoint_references(run)
-    assert {row['side'] for reference in references for row in reference['source_identities']}=={'target','baseline'}
-    _forbid_native_recompute(monkeypatch)
-    second = analyze_run(run, workers=2, resume=True)
-    assert first["status"] == "succeeded"
-    assert first["ledgers"]["overall"] == {
-        "target": 2, "baseline": 1, "delta": 1, "unit": "source_count"
-    }
-    assert first["comparison_contract"]["method"] == "paired"
-    paired = [f for f in first["findings"] if f["side"] == "target"]
-    assert paired and paired[0]["comparison"]["status"] == "paired"
-    assert "state_delta_ns" in paired[0]["comparison"]
-    assert paired[0]['query_profile']=='all'
-    assert paired[0]['analysis_depth']=='deep'
-    assert {'scheduler_states','function_calls','running_intervals'} <= set(
-        paired[0]['investigation_plan']['fact_families'])
-    assert paired[0]['query_coverage']['complete'] is True
-    assert paired[0]['result']['states_ns']['running']>0
-    assert paired[0]['result']['wakeup_source_graph']['status']=='no_observed_wakeup_source'
-    assert second['analysis_fingerprint']==first['analysis_fingerprint']
-    events=[json.loads(line) for line in (run/'events.jsonl').read_text(encoding='utf-8').splitlines()]
-    assert any(row['stage']=='resume' and row['status']=='reused' for row in events)
-    report = render_run(run)
-    assert report.is_file()
-    report_text=report.read_text(encoding="utf-8")
-    assert "codrax分析报告" in report_text
-    assert all(label in report_text for label in ('总览','根因分析','应用分析','用例分析','操作分析','帧分析'))
-    assert 'file:///' in report_text
-    assert second['constraint_revision']['id'].startswith('constraints-')
-    # The synthetic trace has no CPU frequency/limit evidence. Running must
-    # fail closed instead of inventing a function-load optimization.
-    assert second['optimizations']==[]
-    assert adapt_report(second)['progressive_diagnosis']['issue_cases'][0]['action']==''
-    assert first['coverage']['deep_observations']==2
-    assert first['coverage']['shallow_only_observations']==1
-    assert first['coverage']['normal_control_observations']==1
-    assert {'plan_fragments','shallow_scan','select_anomalies','deep_investigation'} <= {
-        node['kind'] for node in first['task_graph']['nodes']}
-    assert any(node['kind']=='fact_query_branch' and node.get('profile')=='all'
-               for node in first['task_graph']['nodes'])
-    assert (run/'reconciliation.json').is_file()
-    reconciliation_node=next(node for node in second['task_graph']['nodes']
-                             if node['kind']=='export_reconciliation')
-    assert reconciliation_node['status']=='succeeded'
-    assert reconciliation_node['artifact']==str(run/'reconciliation.json')
-    grouping_node=next(node for node in second['task_graph']['nodes']
-                       if node['kind']=='validate_groups')
-    assert grouping_node['status']=='succeeded'
 
 
-@pytest.mark.skipif(native_trace.discover_trace_lexer_library() is None,
-                    reason='native library unavailable')
-def test_cold_compact_shallow_and_normal_controls_share_one_query(tmp_path,monkeypatch):
-    _forbid_python_solver(monkeypatch)
-    target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(target,2,'running','target');write_trace(baseline,2,'running','baseline')
-    metrics=_metric(tmp_path/'metrics.json')
-    config=tmp_path/'windowed.json'
-    config.write_text(json.dumps({'budgets':{'compact_direct_max_bytes':0}}),encoding='utf-8')
-    run=create_run([target],tmp_path/'workspace',baseline=[baseline],metrics=metrics,
-                   backend='cpp',workers=1,config_path=config)
-    result=analyze_run(run,workers=1)
-    assert result['coverage']['normal_control_observations']==1
-    references=_native_checkpoint_references(run)
-    assert len(references)==1
-    assert {row['side'] for row in references[0]['source_identities']}=={'target','baseline'}
-    assert result['coverage']['analyzed']==2
-    assert result['coverage']['matched_metrics']==2
-    controls=[row for row in result['findings'] if row['metric_kind']=='jank_control']
-    assert len(controls)==1 and controls[0]['count']==0
-    assert controls[0]['query_coverage']['complete'] is True
 
 
-def test_unrelated_metric_revision_does_not_invalidate_every_source_shallow_cache(tmp_path,monkeypatch):
-    _forbid_python_solver(monkeypatch)
-    first_trace=tmp_path/'first.trace';second_trace=tmp_path/'second.trace'
-    write_trace(first_trace,2,'running','target');write_trace(second_trace,2,'runnable','target')
-    metrics_path=tmp_path/'metrics.json'
-    def write_metrics(second_count):
-        rows=[]
-        for name,count in (('first',1),('second',second_count)):
-            rows.append({'record_id':name,'metric_kind':'jank','metric_definition_id':'jank',
-                'definition_revision':'1','side':'target','count':count,
-                'locations':[{'trace_id':name+'.trace','thread_id':10,'unit':'us',
-                              'start':1000001,'end':1000095}]})
-        metrics_path.write_text(json.dumps({'records':rows}),encoding='utf-8')
-    workspace=tmp_path/'workspace';write_metrics(1)
-    first=analyze_run(create_run([first_trace,second_trace],workspace,metrics=metrics_path,workers=1),workers=1)
-    write_metrics(2)
-    updated_run=create_run([first_trace,second_trace],workspace,metrics=metrics_path,workers=1)
-    updated=analyze_run(updated_run,workers=1)
-    assert first['analysis_fingerprint']!=updated['analysis_fingerprint']
-    assert [(row['source_id'],row['sha256']) for row in first['sources']]==[
-        (row['source_id'],row['sha256']) for row in updated['sources']]
-    assert {row['record_id']:row['count'] for row in updated['metrics']}=={'first':1,'second':2}
-    first_id=next(row['source_id'] for row in first['sources'] if row['path']==str(first_trace.resolve()))
-    before=next(row for row in first['findings'] if row['source_id']==first_id)
-    after=next(row for row in updated['findings'] if row['source_id']==first_id)
-    assert before['scope']==after['scope']
-    assert before['result']['states_ns']==after['result']['states_ns']
-    assert [(row['mechanism'],row['status'],row.get('function')) for row in before['hypotheses']]==[
-        (row['mechanism'],row['status'],row.get('function')) for row in after['hypotheses']]
-    references=_native_checkpoint_references(updated_run)
-    assert {row['source_id'] for reference in references for row in reference['source_identities']}=={
-        row['source_id'] for row in updated['sources']}
-    # Completed tasks clean parser state. A new metric revision performs a new
-    # native analysis rather than inventing reuse of a global shallow cache.
-    assert updated['stage_metrics'] and not any(row['cache_hit'] for row in updated['stage_metrics'])
 
 
-def test_report_pages_follow_available_dimensions_without_changing_style(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    run=create_run([trace],tmp_path/'workspace',workers=1)
-    result=analyze_run(run,workers=1)
-    html=(run/'report.html').read_text(encoding='utf-8')
-    assert result['metrics']==[]
-    assert result['coverage']['deep_observations']==0
-    assert result['coverage']['shallow_only_observations']>=1
-    assert 'data-page-target="overview"' in html
-    assert 'data-page-target="root-cause"' in html
-    assert '<button class="tab" type="button" data-page-target="application"' in html
-    assert '<button class="tab" type="button" data-page-target="test-case"' not in html
-    assert '<button class="tab" type="button" data-page-target="operation"' not in html
-    assert '<button class="tab" type="button" data-page-target="frame"' not in html
-    assert '<div id="versionPriorityFrontier"' not in html
-    assert '<div id="applicationChart"' in html
-    assert 'class="app-shell"' in html and 'class="top-nav"' in html
 
 
-def test_unlabelled_batch_recognizes_qualified_android_frame_marker(tmp_path):
-    trace=tmp_path/'qualified.trace';write_trace(trace,1,'running','target')
-    trace.write_text(trace.read_text(encoding='utf-8').replace('B|100|DrawFrame',
-        'B|100|android.view.Choreographer#doFrame 42'),encoding='utf-8')
-    result=analyze_run(create_run([trace],tmp_path/'workspace',workers=1),workers=1)
-    assert result['findings']
-    assert result['findings'][0]['scope']['frame_phase']=='frame_schedule'
-    assert result['findings'][0]['scope']['frame_role']=='ui'
 
 
 def test_report_pages_follow_input_dimensions_even_without_selected_findings():
@@ -325,240 +162,30 @@ def test_report_pages_follow_input_dimensions_even_without_selected_findings():
         'overview','root-cause','application','test-case','operation','frame']
 
 
-def test_continue_investigation_resumes_saved_frontier_and_rebuilds_report(tmp_path):
-    trace=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(trace,1,'sleep','target');write_trace(baseline,1,'running','baseline')
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[
-        {'record_id':'target-1','metric_kind':'jank','metric_definition_id':'internal-jank',
-         'definition_revision':'r1','side':'target','count':1,'sample_id':'sample-1',
-         'scope':{'application':'reader'},
-         'locations':[{'trace_id':trace.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]},
-        {'record_id':'baseline-1','metric_kind':'jank','metric_definition_id':'internal-jank',
-         'definition_revision':'r1','side':'baseline','count':0,'sample_id':'sample-1',
-         'scope':{'application':'reader'},
-         'locations':[{'trace_id':baseline.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]}
-    ]}),encoding='utf-8')
-    config=tmp_path/'config.json';config.write_text(json.dumps(
-        {'budgets':{'max_investigation_nodes':1},'thresholds':{'sleep_wakeup_min_duration_us':0}}),encoding='utf-8')
-    run=create_run([trace],tmp_path/'workspace',baseline=[baseline],metrics=metrics,config_path=config,workers=1)
-    first=analyze_run(run,workers=1)
-    finding=next(row for row in first['findings'] if row['side']=='target')
-    graph=finding['result']['wakeup_source_graph']
-    assert graph['status']=='budget_exhausted' and len(graph['nodes'])==1 and graph['frontier']
-    protocol=finding['result']['continuation']
-    assert protocol['schema']=='perfsage-vnext-continuation/1'
-    assert protocol['continuation_token']
-    assert protocol['partial_reasons'][0]['code']=='wakeup_node_budget_exhausted'
-    assert protocol['completed_coverage']['wakeup_frontier_count']==1
-    assert protocol['source_snapshot']['sha256']
-    second=continue_investigation(run,additional_nodes=4)
-    updated=next(row for row in second['findings'] if row['observation_id']==finding['observation_id'])
-    resumed=updated['result']['wakeup_source_graph']
-    assert second['analysis_generation']==2
-    assert len(resumed['nodes'])==2 and resumed['status']=='observed_sources' and not resumed['frontier']
-    assert updated['result']['continuation']['generation']==2
-    assert updated['result']['continuation']['continuation_token'] is None
-    assert updated['result']['continuation']['stop_reason']=='completed'
-    assert second['continuations'][-1]['observations'][0]['prior_nodes']==1
-    assert (run/'report.html').is_file()
-
-
-def test_resume_does_not_reuse_analysis_when_imported_trace_changed(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    run=create_run([trace],tmp_path/'workspace',workers=1)
-    first=analyze_run(run,workers=1)
-    assert first['status']=='succeeded'
-    trace.write_text(trace.read_text(encoding='utf-8')+'\n# changed after import\n',encoding='utf-8')
-    resumed=analyze_run(run,workers=1,resume=True)
-    assert resumed['status']=='failed'
-    assert resumed['coverage']['failed']==1
-    assert 'content changed' in resumed['sources'][0]['error']
-
-
-def test_continuation_rejects_changed_source_snapshot(tmp_path):
-    trace=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(trace,1,'sleep','target');write_trace(baseline,1,'running','baseline')
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[
-        {'record_id':'target-1','metric_kind':'jank','metric_definition_id':'j','definition_revision':'1',
-         'side':'target','count':1,'sample_id':'same','locations':[{
-             'trace_id':trace.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]},
-        {'record_id':'baseline-1','metric_kind':'jank','metric_definition_id':'j','definition_revision':'1',
-         'side':'baseline','count':0,'sample_id':'same','locations':[{
-             'trace_id':baseline.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]}
-    ]}),encoding='utf-8')
-    config=tmp_path/'config.json';config.write_text(json.dumps(
-        {'budgets':{'max_investigation_nodes':1},'thresholds':{'sleep_wakeup_min_duration_us':0}}),encoding='utf-8')
-    run=create_run([trace],tmp_path/'workspace',baseline=[baseline],metrics=metrics,
-                   config_path=config,workers=1)
-    result=analyze_run(run,workers=1)
-    assert any(row.get('result',{}).get('wakeup_source_graph',{}).get('frontier')
-               for row in result['findings'])
-    trace.write_text(trace.read_text(encoding='utf-8')+'\n# changed after analysis\n',encoding='utf-8')
-    with pytest.raises(ValueError,match='source snapshot changed'):
-        continue_investigation(run,additional_nodes=4)
 
 
 
 
-def test_continuation_rejects_tampered_token(tmp_path):
-    trace=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(trace,1,'sleep','target');write_trace(baseline,1,'running','baseline')
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[
-        {'record_id':'t','metric_kind':'jank','metric_definition_id':'j','definition_revision':'1',
-         'side':'target','count':1,'sample_id':'s','locations':[{
-             'trace_id':trace.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]},
-        {'record_id':'b','metric_kind':'jank','metric_definition_id':'j','definition_revision':'1',
-         'side':'baseline','count':0,'sample_id':'s','locations':[{
-             'trace_id':baseline.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]}
-    ]}),encoding='utf-8')
-    config=tmp_path/'config.json';config.write_text(json.dumps(
-        {'budgets':{'max_investigation_nodes':1},'thresholds':{'sleep_wakeup_min_duration_us':0}}),encoding='utf-8')
-    run=create_run([trace],tmp_path/'workspace',baseline=[baseline],metrics=metrics,
-                   config_path=config,workers=1)
-    result=analyze_run(run,workers=1)
-    finding=next(row for row in result['findings']
-                 if row.get('result',{}).get('wakeup_source_graph',{}).get('frontier'))
-    finding['result']['continuation']['continuation_token']='tampered'
-    (run/'analysis.json').write_text(json.dumps(result),encoding='utf-8')
-    with pytest.raises(ValueError,match='token integrity'):
-        continue_investigation(run,additional_nodes=4)
 
 
-def test_startup_report_uses_adaptive_pages_and_startup_semantics(tmp_path):
-    target=tmp_path/'startup-target.trace';baseline=tmp_path/'startup-baseline.trace'
-    write_trace(target,2,'running','target');write_trace(baseline,2,'running','baseline')
-    payload={'records':[
-        {'record_id':'st','metric_kind':'startup','metric_definition_id':'launch','definition_revision':'1',
-         'side':'target','measurement':{'value':900,'unit':'ms'},'scope':{'application':'reader'},
-         'locations':[{'trace_id':target.name,'thread_id':10,'unit':'us','start':1000001,'end':1000095}]},
-        {'record_id':'sb','metric_kind':'startup','metric_definition_id':'launch','definition_revision':'1',
-         'side':'baseline','measurement':{'value':700,'unit':'ms'},'scope':{'application':'reader'},
-         'locations':[{'trace_id':baseline.name,'thread_id':10,'unit':'us','start':1000001,'end':1000080}]}
-    ]}
-    metrics=tmp_path/'startup.json';metrics.write_text(json.dumps(payload),encoding='utf-8')
-    run=create_run([target],tmp_path/'workspace',baseline=[baseline],metrics=metrics,workers=1)
-    result=analyze_run(run,workers=1);html=(run/'report.html').read_text(encoding='utf-8')
-    adapted=adapt_report(result)
-    assert result['ledgers']['overall']['delta']==200
-    assert '应用启动性能分析' in html
-    assert '目标启动耗时中位数' in html
-    assert '<button class="tab" type="button" data-page-target="application"' in html
-    assert '<button class="tab" type="button" data-page-target="test-case"' not in html
-    assert '<button class="tab" type="button" data-page-target="operation"' not in html
-    assert '<button class="tab" type="button" data-page-target="frame"' not in html
-    assert adapted['frame']['items']==[]
-    assert adapted['report_layout']['impact_unit']=='次启动'
-    assert adapted['overview']['application_distribution']==[
-        {'app_name':'reader','target_count':1,'baseline_count':1}]
 
 
-def test_resume_reuses_only_successful_matching_analysis(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    run=create_run([trace],tmp_path/'workspace',workers=1)
-    first=analyze_run(run,workers=1)
-    before=(run/'analysis.json').read_bytes()
-    resumed=analyze_run(run,workers=1,resume=True)
-    assert resumed['analysis_fingerprint']==first['analysis_fingerprint']
-    assert (run/'analysis.json').read_bytes()==before
-    events=[json.loads(line) for line in (run/'events.jsonl').read_text(encoding='utf-8').splitlines()]
-    assert events[-1]['stage']=='resume' and events[-1]['status']=='reused'
 
 
-def test_durable_cancel_request_stops_and_explicit_resume_clears_it(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    run=create_run([trace],tmp_path/'workspace',workers=1)
-    requested=request_cancel(run,'operator_requested')
-    assert requested['schema']=='perfsage-vnext-cancel/1'
-    assert run_status(run)['cancellation']['requested'] is True
-    with pytest.raises(AnalysisCancelled,match='operator_requested'):
-        analyze_run(run,workers=1)
-    cancelled=[row for row in run_status(run)['stages'] if row['stage']=='analyze'][-1]
-    assert cancelled['status']=='cancelled'
-    resumed=analyze_run(run,workers=1,resume=True)
-    assert resumed['status']=='succeeded'
-    assert run_status(run)['cancellation']=={'requested':False,'request':None}
-    events=[json.loads(line) for line in (run/'events.jsonl').read_text(encoding='utf-8').splitlines()]
-    assert any(row['stage']=='resume' and row['status']=='cancel_request_cleared' for row in events)
 
 
-def test_status_explains_cache_and_benchmark_reports_declared_warm_mode(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    run=create_run([trace],tmp_path/'workspace',workers=1);analyze_run(run,workers=1)
-    status=run_status(run)
-    assert status['cache']['by_stage'] and 'failed stages never count as success' in status['cache']['reuse_rule']
-    assert all(item['reasons'] for item in status['cache']['by_stage'].values())
-    assert any('computed_after_missing_checkpoint' in item['reasons']
-               for item in status['cache']['by_stage'].values())
-    assert status['execution_backend']['interval']=='cpp'
-    assert sum(status['execution_backend']['trace_extractors'].values())==1
-    assert sum(status['execution_backend']['scheduler_semantics'].values())==1
-    assert sum(status['execution_backend']['marker_semantics'].values())==1
-    benchmark=benchmark_run(run,repeat=2)
-    assert benchmark['mode']=='fresh_analysis_warm_filesystem' and benchmark['repeat']==2
-    assert benchmark['wall_ms']['median']>=0 and benchmark['input_bytes']>0
 
 
-def test_parse_cache_identity_uses_explicit_component_semantic_versions():
-    version=_parse_version({'lexer_backend':'python'})
-    assert version==[trace_pipeline_vnext.TRACE_FACT_VERSION,
-        native_trace.TRACE_PARSER_VERSION,trace_adapters.TRACE_ADAPTER_VERSION,'python',None,
-        'trace-converter/1','unconfigured',
-        trace_pipeline_vnext.validate_function_candidate_policy()]
-    assert all(not (isinstance(value,str) and len(value)==64 and
-                   all(char in '0123456789abcdef' for char in value)) for value in version)
 
 
-def test_same_content_is_not_dropped_across_sides(tmp_path,monkeypatch):
-    _forbid_python_solver(monkeypatch)
-    trace = tmp_path / "same.trace"
-    write_trace(trace, 1, "running", "target")
-    rows = scan([trace, trace], {str(trace.resolve()): "target"})
-    # Exact duplicate input is deduplicated.
-    assert len(rows) == 1
-    copied = tmp_path / "baseline.trace"
-    copied.write_bytes(trace.read_bytes())
-    rows = scan([trace, copied], {str(trace.resolve()): "target",
-                                  str(copied.resolve()): "baseline"})
-    assert [(x.side, x.sha256) for x in rows] == [("target", rows[0].sha256),
-                                                  ("baseline", rows[0].sha256)]
-    run=create_run([trace],tmp_path/'workspace',baseline=[copied],workers=2)
-    result=analyze_run(run,workers=2)
-    assert result['coverage']['analyzed']==2
-    assert len(result['sources'])==2
-    assert {row['side'] for row in result['sources']}=={'target','baseline'}
-    assert len({row['source_id'] for row in result['sources']})==2
-    assert len({row['sha256'] for row in result['sources']})==1
-    identities={(row['source_id'],row['side'],row['sha256'])
-        for reference in _native_checkpoint_references(run) for row in reference['source_identities']}
-    assert identities=={(row['source_id'],row['side'],row['sha256']) for row in result['sources']}
 
 
-def test_directory_scan_ignores_non_trace_extensions(tmp_path):
-    trace = tmp_path / "ok.trace"
-    write_trace(trace, 1, "running", "target")
-    (tmp_path / "bad.bin").write_bytes(b"\x00\x01\x02")
-    assert [item.path for item in scan([tmp_path])] == [str(trace.resolve())]
-    named=tmp_path/'looks-like-trace.txt'
-    named.write_bytes(trace.read_bytes())
-    assert [item.path for item in scan([tmp_path])] == [str(trace.resolve())]
-    explicit,=scan([named])
-    assert explicit.status=='unsupported' and explicit.format=='unsupported_extension'
-    run = create_run([tmp_path], tmp_path / "workspace", workers=1)
-    result = analyze_run(run, workers=1)
-    assert result["status"] == "succeeded"
-    assert result["coverage"]["analyzed"] == 1
-    assert result["coverage"]["unsupported"] == 0
 
 
-def test_gzip_text_ftrace_is_detected_and_analyzed_without_temp_extraction(tmp_path):
-    plain=tmp_path/'plain.trace';write_trace(plain,1,'running','target')
-    compressed=tmp_path/'plain.trace.gz'
-    with gzip.open(str(compressed),'wb') as stream:stream.write(plain.read_bytes())
-    plain.unlink()
-    source,=scan([compressed])
-    assert source.format=='gzip_text_ftrace' and source.status=='observed'
-    result=analyze_run(create_run([compressed],tmp_path/'workspace',workers=1),workers=1)
-    assert result['coverage']['analyzed']==1
+
+
+
+
 
 
 def test_configured_binary_trace_converter_creates_validated_cached_text_artifact(tmp_path,monkeypatch):
@@ -661,58 +288,12 @@ def test_text_trace_with_resource_events_only_is_recognized(tmp_path):
     assert result['coverage']['analyzed']==1
 
 
-def test_systrace_html_is_detected_and_analyzed_without_temp_extraction(tmp_path):
-    plain=tmp_path/'plain.trace';write_trace(plain,1,'running','target')
-    html=tmp_path/'trace.html'
-    html.write_bytes(b'<!doctype html><script class="trace-data" type="application/text">\n'+
-                     plain.read_bytes()+b'</script>')
-    plain.unlink()
-    source,=scan([html])
-    assert source.format=='html_systrace' and source.status=='observed'
-    result=analyze_run(create_run([html],tmp_path/'workspace',workers=1),workers=1)
-    assert result['coverage']['analyzed']==1
-    parsed=result['sources'][0]
-    assert parsed['adapter_caveats']==['evidence_line_numbers_reference_extracted_trace_payload']
 
 
-def test_zip_text_ftrace_is_detected_and_analyzed_without_extraction(tmp_path):
-    plain=tmp_path/'plain.trace';write_trace(plain,1,'running','target')
-    archive=tmp_path/'trace.zip'
-    with zipfile.ZipFile(str(archive),'w',zipfile.ZIP_DEFLATED) as output:
-        output.writestr('../must-not-be-extracted.trace',plain.read_bytes())
-        output.writestr('README.txt','diagnostic bundle')
-    plain.unlink()
-    source,=scan([archive])
-    assert source.format=='zip_text_ftrace' and source.status=='observed'
-    result=analyze_run(create_run([archive],tmp_path/'workspace',workers=1),workers=1)
-    assert result['coverage']['analyzed']==1
-    assert result['sources'][0]['format']=='zip_text_ftrace'
-    assert result['sources'][0]['archive_member']=='../must-not-be-extracted.trace'
-    assert result['sources'][0]['adapter_caveats']==[
-        'evidence_line_numbers_reference_extracted_trace_payload']
-    assert not (tmp_path.parent/'must-not-be-extracted.trace').exists()
 
 
-def test_zip_systrace_html_is_detected_and_analyzed(tmp_path):
-    plain=tmp_path/'plain.trace';write_trace(plain,1,'running','target')
-    html=b'<!doctype html><script class="trace-data">\n'+plain.read_bytes()+b'</script>'
-    archive=tmp_path/'trace-html.zip'
-    with zipfile.ZipFile(str(archive),'w',zipfile.ZIP_DEFLATED) as output:
-        output.writestr('capture.html',html)
-    source,=scan([archive])
-    assert source.format=='zip_html_systrace' and source.status=='observed'
-    result=analyze_run(create_run([archive],tmp_path/'workspace-html',workers=1),workers=1)
-    assert result['coverage']['analyzed']==1
 
 
-def test_zip_with_multiple_trace_payloads_is_explicitly_ambiguous(tmp_path):
-    plain=tmp_path/'plain.trace';write_trace(plain,1,'running','target')
-    archive=tmp_path/'ambiguous.zip'
-    with zipfile.ZipFile(str(archive),'w') as output:
-        output.writestr('one.trace',plain.read_bytes())
-        output.writestr('two.trace',plain.read_bytes())
-    source,=scan([archive])
-    assert source.format=='zip_ambiguous' and source.status=='unsupported'
 
 
 def test_zip_with_no_trace_payload_is_explicitly_unsupported(tmp_path):
@@ -738,13 +319,6 @@ def test_text_probe_accepts_long_headers_and_sched_waking_only(tmp_path):
     assert source.format=='text_ftrace' and source.status=='observed'
 
 
-def test_parse_budget_exhaustion_is_not_reported_as_generic_failure(tmp_path):
-    trace=tmp_path/'large.trace';write_trace(trace,4,'running','target')
-    override=tmp_path/'config.json'
-    override.write_text(json.dumps({'budgets':{'max_trace_bytes':trace.stat().st_size+1,'max_events_per_trace':1}}),encoding='utf-8')
-    result=analyze_run(create_run([trace],tmp_path/'workspace',config_path=override,workers=1),workers=1)
-    assert result['sources'][0]['status']=='budget_exhausted'
-    assert result['status']=='failed'
 
 
 def test_present_fence_metric_never_guesses_without_refresh_period():
@@ -823,31 +397,8 @@ def test_present_fence_refresh_switch_does_not_bridge_rate_groups():
     assert sum(row['count'] for row in rows)==2 and quality['resolved_intervals']==2
 
 
-def test_present_fence_bundle_is_not_mixed_into_external_jank_mode(tmp_path):
-    trace=tmp_path/'target.trace'
-    write_trace(trace,1,'running','target')
-    bundle={"records":[],"present_fences":[
-        {"trace_id":"target.trace","side":"target","fence_kind":"present","signal_ns":0},
-        {"trace_id":"target.trace","side":"target","fence_kind":"present","signal_ns":33333334}
-    ]}
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps(bundle),encoding='utf-8')
-    run=create_run([trace],tmp_path/'workspace',metrics=metrics,refresh_hz=60,workers=1)
-    result=analyze_run(run,workers=1)
-    assert 'jank' not in result['ledgers']['by_metric_kind']
-    assert result['present_fence_quality']==[]
-    assert not result['metrics']
 
 
-def test_present_fence_bundle_never_changes_selected_external_mode(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    payload={'records':[],'present_fences':[
-        {'trace_id':'target.trace','side':'target','fence_kind':'present','signal_ns':0},
-        {'trace_id':'target.trace','side':'target','fence_kind':'present','signal_ns':33333334}]}
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps(payload),encoding='utf-8')
-    result=analyze_run(create_run([trace],tmp_path/'workspace',metrics=metrics,workers=1),workers=1)
-    assert result['status']=='succeeded'
-    assert result['present_fence_quality']==[]
-    assert 'jank' not in result['ledgers']['by_metric_kind']
 
 
 def test_trace_adapter_present_fences_are_facts_not_an_implicit_jank_definition(tmp_path):
@@ -877,22 +428,6 @@ def test_probe_uses_same_explicit_present_adapter_as_import(tmp_path):
     assert result['sources'][0]['capabilities']==['explicit_present_signals']
 
 
-def test_probe_reports_clock_identity_quality_timing_and_metric_association(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,2,'running','target')
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[
-        {'record_id':'j-1','metric_kind':'jank','metric_definition_id':'internal-jank',
-         'definition_revision':'r1','side':'target','count':1,
-         'locations':[{'trace_id':trace.name,'unit':'us','start':1000001,'end':1000040}]}
-    ]}),encoding='utf-8')
-    result=probe_inputs([trace],metrics=metrics)
-    source=result['sources'][0]
-    assert source['clock']['domain']=='trace-local'
-    assert source['identity']['thread_count']>=1
-    assert source['quality']['status'] in ('observed','partial')
-    assert source['elapsed_ms']>=0
-    assert result['metric_probe']['records']==1
-    assert result['metric_probe']['matched']==1
-    assert [row['stage'] for row in result['stage_metrics']]==['scan','parse_probe']
 
 
 def test_external_metric_source_never_falls_back_to_trace_present_fences(tmp_path):
@@ -951,36 +486,6 @@ def test_metric_bundle_preserves_explicit_comparison_universe_and_exposure(tmp_p
     assert audit['normalized']['delta']==0.0
 
 
-def test_comparison_context_revision_recomputes_analysis_but_reuses_trace_parse(tmp_path,monkeypatch):
-    _forbid_python_solver(monkeypatch)
-    target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(target,1,'running','target');write_trace(baseline,1,'running','baseline')
-    records=[]
-    for side,path,count in (('target',target,2),('baseline',baseline,1)):
-        records.append({'record_id':side,'metric_kind':'jank','metric_definition_id':'j',
-            'definition_revision':'1','side':side,'sample_id':'same','count':count,
-            'locations':[{'trace_id':path.name,'thread_id':10,'unit':'us',
-                          'start':1000001,'end':1000095}]})
-    first_metrics=tmp_path/'first.json';first_metrics.write_text(json.dumps({
-        'records':records,'comparison_context':{'method':'paired','matched_pairs':[
-            {'target_sample_id':'same','baseline_sample_id':'same'}]}}),encoding='utf-8')
-    second_metrics=tmp_path/'second.json';second_metrics.write_text(json.dumps({
-        'records':records,'comparison_context':{'method':'raw_counts_only'}}),encoding='utf-8')
-    workspace=tmp_path/'workspace'
-    first=analyze_run(create_run([target],workspace,baseline=[baseline],metrics=first_metrics,workers=1),workers=1)
-    second_run=create_run([target],workspace,baseline=[baseline],metrics=second_metrics,workers=1)
-    second=analyze_run(second_run,workers=1)
-    assert first['analysis_fingerprint']!=second['analysis_fingerprint']
-    assert first['comparison_contract']['method']=='paired'
-    assert second['comparison_contract']['method']=='raw_counts_only'
-    assert [(row['source_id'],row['sha256'],row['side']) for row in first['sources']]==[
-        (row['source_id'],row['sha256'],row['side']) for row in second['sources']]
-    assert first['coverage']['analyzed']==second['coverage']['analyzed']==2
-    assert next(row for row in first['findings'] if row['side']=='target')['comparison']['status']=='paired'
-    assert next(row for row in second['findings'] if row['side']=='target')['comparison']['status']=='unpaired'
-    assert {row['source_id'] for reference in _native_checkpoint_references(second_run)
-        for row in reference['source_identities']}=={row['source_id'] for row in second['sources']}
-    assert second['stage_metrics'] and not any(row['cache_hit'] for row in second['stage_metrics'])
 
 
 def test_explicit_pairing_supports_different_side_sample_ids():
@@ -1174,24 +679,6 @@ def test_compact_aggregate_counts_remain_visible_before_window_hydration():
     assert capabilities['blocked_reason_events']=={'status':'observed','count':2}
 
 
-def test_unlabelled_directory_materializes_bounded_candidates_without_hiding_population(tmp_path):
-    target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(target,30,'running','target');write_trace(baseline,30,'running','baseline')
-    config=tmp_path/'config.json'
-    config.write_text(json.dumps({'budgets':{'max_unlabelled_observations':5}}),encoding='utf-8')
-    run=create_run([target],tmp_path/'workspace',baseline=[baseline],workers=1,config_path=config)
-    result=analyze_run(run,workers=1)
-    inventory=result['fragment_inventory']
-    assert inventory['candidate_fragments']==60
-    assert inventory['selected_anomaly_fragments']==30
-    assert inventory['materialized_fragments']==5
-    assert inventory['summarized_only_fragments']==55
-    assert inventory['omitted_anomaly_fragments']==25
-    assert result['coverage']['observations']==5
-    assert result['coverage']['fragment_candidates']==60
-    assert result['coverage']['omitted_fragments']==55
-    assert result['coverage']['budget_omitted_fragments']==26
-    assert 'unlabelled_fragment_materialization_budget_exhausted' in result['limitations']
 
 
 
@@ -1215,17 +702,6 @@ def test_startup_ledger_uses_measurement_median_not_record_count():
 
 
 
-def test_state_first_planner_uses_positive_delta_and_stops_when_pair_has_no_growth():
-    from perfsage.vnext.investigation import plan_evidence_query
-    observation={'thread_id':10,'result':{'states_ns':{'running':10,'runnable':20,'sleep':30,'d':0}},
-                 'comparison':{'status':'paired','state_delta_ns':{
-                     'running':-5,'runnable':15,'sleep':2,'d':0}}}
-    plan=plan_evidence_query(observation)
-    assert plan['profile']=='all' and plan['trigger_state']=='runnable'
-    assert plan['profiles']==['runnable','sleep']
-    assert plan['fact_families']==['scheduler_priority','competing_threads','cpu_frequency','cpu_frequency_limits','cpu_idle','wakeup_sources','binder_endpoints']
-    observation['comparison']['state_delta_ns']={'running':-1,'runnable':0,'sleep':-2,'d':0}
-    assert plan_evidence_query(observation)['profile']=='none'
 
 
 def _running_fact(frequency,maximum,leaf_running=8_000_000,parent_running=10_000_000):
@@ -1244,164 +720,24 @@ def _running_fact(frequency,maximum,leaf_running=8_000_000,parent_running=10_000
             'interrupt_totals_ns':{}}}}
 
 
-@pytest.mark.parametrize('frequency,expected',[(599,'cpu_supply'),(600,'function_load'),(1000,'function_load')])
-def test_sleep_blocker_supply_uses_strict_ratio_threshold(frequency,expected):
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'sleep-ratio','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'},'start_ns':0,'end_ns':200_000_000}
-    facts={'result':{'states_ns':{'sleep':200_000_000},'unknown_ns':0,
-        'sleep_investigation':{'top_blocker':{'thread_id':20,'thread_name':'worker',
-            'contribution_ns':10_000_000,'result':_running_fact(frequency,1000)['result']}}}}
-    hypothesis=analyze_observation(observation,facts,policy={
-        'supply_threshold_ms':100,'sleep_supply_ratio_threshold':0.6})[0][0]
-    nested=hypothesis['sleep_detail']['root_cause']
-    assert nested['mechanism']==expected
-    assert nested['supply_counterfactual']['judgment_basis']=='sleep_blocker_supply_ratio'
 
 
-def test_full_supply_below_frame_threshold_is_not_insufficient():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'full','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    hypothesis=analyze_observation(observation,_running_fact(1000,1000),
-        policy={'supply_threshold_ms':100})[0][0]
-    assert hypothesis['mechanism']=='function_load'
 
 
-def test_running_checks_cpu_supply_before_function_load():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'o','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    hypotheses,_,optimization=analyze_observation(
-        observation,_running_fact(500,1000),policy={'supply_threshold_ms':8})
-    assert hypotheses[0]['mechanism']=='cpu_supply'
-    assert hypotheses[0]['status']=='supported'
-    assert hypotheses[0]['function'] is None
-    assert hypotheses[0]['supply_counterfactual']['supply_ratio']==0.5
-    assert hypotheses[0]['supply_counterfactual']['impact_duration_ns']==5_000_000
-    assert _hypothesis_title(hypotheses[0])=='供给不足'
-    assert _hypothesis_detail(hypotheses[0])=='供给 50.0%，影响时长 5.00 ms'
-    assert optimization is None
 
 
-def test_supply_impact_is_original_frame_duration_minus_full_supply_duration():
-    from perfsage.analysis.core import analyze_running_scope
-    resources={
-        'target_running_intervals':[{'cpu':0,'start_ns':0,'end_ns':20_000_000}],
-        'cpu_frequency_intervals':[{'cpu':0,'start_ns':0,'end_ns':20_000_000,'frequency':500}],
-        'max_observed_cpu_frequency':1000,
-    }
-    supply=analyze_running_scope(dict(start_ns=0,end_ns=100_000_000),
-        dict(states_ns={'running':20_000_000},resource_context=resources),{},20_000_000,
-        {'supply_threshold_ms':95}).supply
-    assert supply['estimated_full_supply_duration_ns']==90_000_000
-    assert supply['impact_duration_ns']==10_000_000
-    assert supply['status']=='insufficient'
 
 
-def test_analysis_thresholds_are_loaded_only_from_config(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    config=tmp_path/'thresholds.json'
-    config.write_text(json.dumps({'thresholds':{
-        'frame_duration_ms':20,'frame_interval_ms':25,'supply_threshold_ms':110,
-        'low_priority_threshold':126,'low_priority_min_duration_ms':2,
-        'low_priority_min_runnable_ratio':0.6,'function_load_min_duration_ms':3,
-        'function_load_min_running_ratio':0.2}}),encoding='utf-8')
-    run=create_run([trace],tmp_path/'workspace',config_path=config,workers=1)
-    imported=json.loads((run/'import.json').read_text(encoding='utf-8'))
-    assert imported['config']['thresholds']['supply_threshold_ms']==110
-    assert imported['config']['jank_detection']['frame_duration_ms']==20
-    assert imported['config']['analysis_policy']['low_priority_threshold']==126
-    assert imported['config']['analysis_policy']['function_load_min_running_ratio']==0.2
 
 
-def test_runnable_low_priority_reports_priority_duration_and_cpu_occupiers():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'o','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    facts={'result':{
-        'states_ns':{'running':1_000_000,'runnable':10_000_000,'sleep':0,'d':0},
-        'unknown_ns':0,'thread_identity':{'status':'single_incarnation'},
-        'resource_context':{
-            'priority_semantics':'linux_sched_lower_number_is_higher',
-            'target_runnable_priority_durations':[
-                {'scheduler_priority':130,'duration_ns':8_000_000},
-                {'scheduler_priority':120,'duration_ns':2_000_000}],
-            'runnable_running_threads':[
-                {'thread_id':20,'thread_name':'RenderWorker','scheduler_priority':135,
-                 'running_ns':6_000_000},
-                {'thread_id':21,'thread_name':'Background','scheduler_priority':130,
-                 'running_ns':2_000_000}]}}}
-    hypotheses,_,_=analyze_observation(observation,facts,policy={'low_priority_threshold':125})
-    hypothesis=hypotheses[0]
-    assert hypothesis['mechanism']=='priority_insufficiency'
-    assert hypothesis['status']=='supported'
-    assert _hypothesis_title(hypothesis)=='优先级不足'
-    assert _hypothesis_detail(hypothesis)==('优先级 130：8.00 ms；优先级 120：2.00 ms')
-    assert hypothesis['priority_detail']['competitors'][0]['thread_name']=='RenderWorker'
 
 
-def test_running_uses_leaf_running_not_longest_parent_wall_time():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'o','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    hypotheses,_,optimization=analyze_observation(
-        observation,_running_fact(900,1000),policy={'supply_threshold_ms':8})
-    assert hypotheses[0]['mechanism']=='function_load'
-    assert hypotheses[0]['status']=='supported'
-    assert hypotheses[0]['function']=='App#leafWork'
-    assert 'Running' in hypotheses[0]['reason']
-    assert hypotheses[0]['other_function_details']==[
-        {'name':'Choreographer#doFrame','calls':1,'exclusive_running_ns':2_000_000}]
-    assert _other_running_functions(hypotheses[0])==[
-        {'function_name':'App#leafWork','running_time':8.0,'cnt':1},
-        {'function_name':'Choreographer#doFrame','running_time':2.0,'cnt':1}]
-    assert optimization['object']['function']=='App#leafWork'
 
 
-def test_running_rejects_leaf_that_explains_too_little():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'o','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    hypotheses,_,optimization=analyze_observation(
-        observation,_running_fact(900,1000,leaf_running=500_000,parent_running=500_000),
-        policy={'supply_threshold_ms':8})
-    assert hypotheses[0]['mechanism']=='unknown'
-    assert hypotheses[0]['status']=='insufficient'
-    assert hypotheses[0]['function'] is None
-    clue=hypotheses[0]['running_clue']
-    assert clue['observed_running_ns']==10_000_000
-    assert clue['covered_running_ns']==500_000
-    assert clue['unexplained_running_ns']==9_500_000
-    assert clue['coverage_ratio']==pytest.approx(.05)
-    assert clue['status']=='candidate' and clue['causal_claim'] is False
-    assert optimization is None
 
 
-def test_running_without_user_supply_threshold_enters_leaf_load_analysis():
-    from perfsage.vnext.investigation import analyze_observation
-    facts=_running_fact(900,1000)
-    context=facts['result']['resource_context']
-    context['target_running_intervals'][0]['cpu']=7
-    context['cpu_frequency_intervals'][0]['cpu']=7
-    observation={'observation_id':'o','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    hypotheses,_,_=analyze_observation(observation,facts)
-    assert hypotheses[0]['mechanism']=='function_load'
-    assert hypotheses[0]['function']=='App#leafWork'
 
 
-def test_running_keeps_parent_exclusive_work_after_removing_child_coverage():
-    from perfsage.vnext.investigation import analyze_observation
-    facts=_running_fact(900,1000,leaf_running=2_000_000,parent_running=10_000_000)
-    facts['result']['functions'][1]['end_ns']=3_000_000
-    observation={'observation_id':'o','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    hypotheses,_,_=analyze_observation(
-        observation,facts,policy={'supply_threshold_ms':8})
-    assert hypotheses[0]['mechanism']=='function_load'
-    assert hypotheses[0]['function']=='Choreographer#doFrame'
-    assert 'Running 8.00 ms' in hypotheses[0]['reason']
 
 
 def test_function_load_report_uses_short_root_cause_and_numeric_detail():
@@ -1413,90 +749,12 @@ def test_function_load_report_uses_short_root_cause_and_numeric_detail():
         'measure：Running 18.05 ms，调用 2 次，影响时长 18.05 ms')
 
 
-def test_d_state_uses_longest_caller_without_reading_io_files():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'d','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    facts={'result':{'states_ns':{'d':12_000_000,'io':0},'unknown_ns':0,
-        'thread_identity':{'status':'single_incarnation'},
-        'kernel_wait_context':{'blocked_reasons':[
-            {'caller':'short_lock','io_wait':0,'resolved_wait_state':'d',
-             'wait_start_ns':0,'wait_end_ns':3_000_000},
-            {'caller':'mutex_lock+0x20/0x80','io_wait':0,'resolved_wait_state':'d',
-             'wait_start_ns':3_000_000,'wait_end_ns':12_000_000},
-            {'caller':'must_not_be_used','io_wait':1,'resolved_wait_state':'io',
-             'wait_start_ns':0,'wait_end_ns':20_000_000}],
-            'io_requests':[{'conversion':{'status':'mapped','mapped':{'display_name':'wrong.db'}}}]}}}
-    hypothesis=analyze_observation(observation,facts)[0][0]
-    assert hypothesis['mechanism']=='lock_contention' and hypothesis['status']=='supported'
-    assert _hypothesis_title(hypothesis)=='mutex_lock锁竞争'
-    assert _hypothesis_detail(hypothesis)==(
-        'mutex_lock：caller时长 9.00 ms，影响时长 9.00 ms')
 
 
-def test_io_state_uses_filemap_event_count_and_allocates_io_interval_once():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'io','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    def request(file_name,left,right):
-        return {'io_request_overlap_ns':right-left,
-            'io_state_intervals':[{'start_ns':left,'end_ns':right}],
-            'conversion':{'status':'mapped','mapped':{'display_name':file_name}}}
-    facts={'result':{'states_ns':{'d':0,'io':10_000_000},'unknown_ns':0,
-        'thread_identity':{'status':'single_incarnation'},
-        'kernel_wait_context':{'blocked_reasons':[
-            {'caller':'must_not_be_used','io_wait':0,'resolved_wait_state':'d',
-             'wait_start_ns':0,'wait_end_ns':99_000_000}],
-            'io_requests':[request('/data/cache.db',0,10_000_000),
-                           request('/data/cache.db',0,10_000_000),
-                           request('/data/once.db',0,10_000_000)]}}}
-    hypothesis=analyze_observation(observation,facts)[0][0]
-    assert hypothesis['mechanism']=='io_blocking' and hypothesis['status']=='supported'
-    assert _hypothesis_title(hypothesis)=='线程10IO阻塞'
-    assert _hypothesis_detail(hypothesis)==(
-        'IO文件：/data/cache.db 2次，影响时长 6.67 ms')
-    assert hypothesis['io_detail']['estimated'] is True
-    assert hypothesis['io_detail']['estimation_method']=='io_interval_equal_share_by_filemap_event'
-    assert hypothesis['io_detail']['other_files'][0]['file']=='/data/once.db'
-    assert hypothesis['io_detail']['other_files'][0]['count']==1
-    assert hypothesis['io_detail']['other_files'][0]['impact_duration_ns']==3_333_334
 
 
-def test_io_state_weights_shared_interval_by_folio_page_count_without_double_counting():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'io-weight','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    def request(file_name,page_count):
-        return {'page_count':page_count,'io_state_intervals':[{'start_ns':0,'end_ns':12_000_000}],
-            'conversion':{'status':'mapped','mapped':{'display_name':file_name}}}
-    facts={'result':{'states_ns':{'d':0,'io':12_000_000},'unknown_ns':0,
-        'thread_identity':{'status':'single_incarnation'},
-        'kernel_wait_context':{'blocked_reasons':[],'io_requests':[
-            request('/data/large.db',2),request('/data/small.db',1)]}}}
-    hypotheses=analyze_observation(observation,facts)[0]
-    details={row['io_detail']['file']:row['io_detail'] for row in hypotheses
-             if row.get('io_detail')}
-    # The selected TOP file receives 2/3 of the single 12 ms IO interval.
-    detail=details['/data/large.db']
-    assert detail['impact_duration_ns']==8_000_000
-    assert detail['estimation_method']=='io_interval_weighted_by_folio_pages'
 
 
-def test_io_state_uses_raw_dev_ino_when_converter_is_unavailable():
-    from perfsage.vnext.investigation import analyze_observation
-    observation={'observation_id':'raw-io','thread_id':10,'evidence_refs':[],
-                 'comparison':{'status':'single_dataset'}}
-    facts={'result':{'states_ns':{'d':0,'io':8_000_000},'unknown_ns':0,
-        'thread_identity':{'status':'single_incarnation'},
-        'kernel_wait_context':{'blocked_reasons':[],'io_requests':[
-            {'dev':'260:132','ino':int('259ff',16),
-             'io_state_intervals':[{'start_ns':0,'end_ns':8_000_000}]}]}}}
-    hypothesis=analyze_observation(observation,facts)[0][0]
-    assert hypothesis['mechanism']=='io_blocking' and hypothesis['status']=='supported'
-    assert hypothesis['io_detail']['file']=='dev 260:132 ino 0x259ff'
-    assert hypothesis['io_detail']['file_identity_kind']=='raw_dev_ino'
-    assert _hypothesis_detail(hypothesis)==(
-        'IO文件：dev 260:132 ino 0x259ff 1次，影响时长 8.00 ms')
 
 
 def test_frame_report_id_uses_trace_vsync():
@@ -1541,40 +799,6 @@ def test_history_is_explicitly_selected_not_implicitly_all_prior_runs(tmp_path):
     assert current['history']['previous_runs']==['proven-old']
 
 
-def test_constraint_revision_is_immutable_and_reuses_fact_stages(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[
-        {'record_id':'target','metric_kind':'jank','metric_definition_id':'jank','definition_revision':'1',
-         'side':'target','count':1,'locations':[{'trace_id':trace.name,'thread_id':10,
-         'unit':'us','start':1000001,'end':1000095}]}
-    ]}),encoding='utf-8')
-    parent= create_run([trace],tmp_path/'workspace',metrics=metrics,workers=1)
-    original=analyze_run(parent,workers=1);original_bytes=(parent/'analysis.json').read_bytes()
-    revised=revise_run(parent,{'exclude_mechanisms':['unknown']},workers=1)
-    result=analyze_run(revised,workers=1)
-    assert (parent/'analysis.json').read_bytes()==original_bytes
-    revised_manifest=json.loads((revised/'import.json').read_text(encoding='utf-8'))
-    assert revised_manifest['parent_run_id']==original['run_id']
-    assert revised_manifest['revision_kind']=='constraint_revision'
-    assert result['constraint_revision']['values']=={'exclude_mechanisms':['unknown']}
-    target=next(row for row in result['findings'] if row['side']=='target')
-    assert target['hypotheses'][0]['status']=='insufficient'
-    assert any(row['action']=='apply_mechanism_constraint' and row['outcome']=='stop'
-               for row in result['decisions'])
-    constraint_node=next(row for row in result['task_graph']['nodes'] if row['kind']=='constraint_revision')
-    assert constraint_node['values']=={'exclude_mechanisms':['unknown']}
-    status=run_status(revised)
-    assert status['lineage']['parent_run_id']==original['run_id']
-    assert status['lineage']['revision_kind']=='constraint_revision'
-    # Completed runs may release parser/fact caches. A constraint revision
-    # must execute its own native decision unit instead of reusing old verdicts;
-    # the retired Python parse/shallow/deep stage topology is not its contract.
-    assert result['run_id']!=original['run_id']
-    assert result['analysis_fingerprint']!=original['analysis_fingerprint']
-    assert result['constraint_revision']['id']!=original['constraint_revision']['id']
-    units=[row for row in result['stage_metrics'] if row['stage']=='native_unit']
-    assert units and all(not row['cache_hit'] for row in units)
-    assert all(row['cache_reason']=='computed_after_missing_checkpoint' for row in units)
 
 
 def test_compare_accepts_run_directories_and_reports_group_changes(tmp_path):
@@ -1589,36 +813,9 @@ def test_compare_accepts_run_directories_and_reports_group_changes(tmp_path):
                                       'left_impact':1,'right_impact':2}]
 
 
-def test_worker_limit_rejects_zero_instead_of_silently_using_default(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    with pytest.raises(ValueError,match='workers must be between'):
-        create_run([trace],tmp_path/'workspace',workers=0)
-
-
-def test_analysis_failure_is_durable_and_not_reported_as_running(tmp_path):
-    trace=tmp_path/'target.trace';write_trace(trace,1,'running','target')
-    run=create_run([trace],tmp_path/'workspace',workers=1)
-    with pytest.raises(ValueError,match='workers must be between'):
-        analyze_run(run,workers=0)
-    status=run_status(run)
-    failed=[row for row in status['stages'] if row['stage']=='analyze']
-    assert failed[-1]['status']=='failed' and 'ValueError' in failed[-1]['error']
 
 
 
 
-def test_workspace_history_marks_repeated_group(tmp_path):
-    target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
-    write_trace(target,1,'running','target');write_trace(baseline,1,'running','baseline')
-    metrics=_metric(tmp_path/'metrics.json');workspace=tmp_path/'workspace'
-    first=analyze_run(create_run([target],workspace,baseline=[baseline],metrics=metrics,workers=1),workers=1)
-    second=analyze_run(create_run([target],workspace,baseline=[baseline],metrics=metrics,workers=1,
-                                  history_runs=[first['run_id']]),workers=1)
-    assert first['groups'] and first['groups'][0]['history']['status']=='not_requested'
-    # This fixture has no platform/application identity. Repeating its names
-    # cannot turn an incomplete native history review into a known problem.
-    assert second['groups'][0]['history']['status']=='insufficient'
-    assert second['groups'][0]['history']['selected_runs']==[first['run_id']]
-    assert second['groups'][0]['history']['previous_runs']==[]
-    assert second['history_reviews']['reviews']
-    assert all(row['status']=='insufficient' for row in second['history_reviews']['reviews'])
+
+

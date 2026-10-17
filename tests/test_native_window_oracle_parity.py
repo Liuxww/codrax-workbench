@@ -152,22 +152,6 @@ def test_cancelled_window_does_not_invalidate_saved_source_recovery(tmp_path):
         first['continuation']['investigation']['dependency_queries']
 
 
-def _bounded_dependency_request(tmp_path, nodes=1):
-    from perfsage.synthetic_trace import write_trace
-    path = tmp_path / 'dependency.ftrace'
-    write_trace(path, 1, 'sleep', 'target')
-    source = _source_for(path)
-    config = _config()
-    config['budgets']['max_investigation_nodes'] = nodes
-    config['thresholds']['sleep_wakeup_min_duration_us'] = 0
-    manifest = dict(run_id='window-continuation', config=config, sources=[source],
-                    metrics=[], local_scopes=[], comparison_context={})
-    row = _row(start_us=1_000_001, end_us=1_000_095, thread_id=10)
-    del row['start_ms'], row['end_ms']
-    request = _request(manifest, 'window-continuation', 'window-continuation',
-                       native_unit.implementation_identity(), kind='fence-gap', rows=[row])
-    request['input_assets'] = [dict(source, cache_directory=str(tmp_path / 'facts'))]
-    return request
 
 
 def _continue_request(request, result, additional_nodes=4):
@@ -183,94 +167,12 @@ def _continue_request(request, result, additional_nodes=4):
     return request
 
 
-def test_native_continuation_restores_graph_facts_and_preserves_one_grant_per_generation(tmp_path):
-    request = _bounded_dependency_request(tmp_path)
-    first = native_unit.execute(request)
-    finding = first['analysis']['window_calculations'][0]['details'][0]
-    graph = finding['result']['wakeup_source_graph']
-    assert graph['status'] == 'budget_exhausted' and len(graph['nodes']) == 1 and graph['frontier']
-    protocol = finding['result']['continuation']
-    assert protocol['schema'] == 'perfsage-vnext-continuation/1'
-    assert protocol['source_snapshot']['sha256'] == request['manifest']['sources'][0]['sha256']
-    assert protocol['requested_scope']['start_ns'] == 1_000_001_000
-    assert protocol['requested_scope']['end_ns'] == 1_000_095_000
-    assert protocol['partial_reasons'][0]['code'] == 'wakeup_node_budget_exhausted'
-    resumed_request = _continue_request(request, first)
-    stopped = deepcopy(resumed_request)
-    with pytest.raises(native_unit.NativeUnitCancelled):
-        native_unit.execute(stopped, cancelled=lambda: True)
-    resumed = native_unit.execute(resumed_request)
-    repeated = native_unit.execute(resumed_request)
-    assert repeated['continuation']['investigation'] == resumed['continuation']['investigation']
-    assert repeated['continuation']['budget_receipt'] == resumed['continuation']['budget_receipt']
-    second_finding = resumed['analysis']['window_calculations'][0]['details'][0]
-    second_graph = second_finding['result']['wakeup_source_graph']
-    assert second_graph['status'] == 'observed_sources' and len(second_graph['nodes']) == 2
-    assert not second_graph['frontier']
-    assert second_finding['result']['continuation']['generation'] == 2
-    assert second_finding['result']['continuation']['stop_reason'] == 'completed'
-    assert second_finding['result']['continuation']['continuation_token'] is None
-    # An uninterrupted run has the same graph facts; budget receipts/tokens
-    # deliberately record a different execution history.
-    complete_request = _bounded_dependency_request(tmp_path, nodes=5)
-    complete = native_unit.execute(complete_request)
-    complete_graph = complete['analysis']['window_calculations'][0]['details'][0]['result']['wakeup_source_graph']
-    assert complete_graph == second_graph
 
 
-@pytest.mark.parametrize('field', ['token', 'budget', 'frontier', 'visited', 'scope'])
-def test_native_continuation_rejects_tampered_receipt_before_using_saved_facts(tmp_path, field):
-    request = _bounded_dependency_request(tmp_path)
-    first = native_unit.execute(request)
-    resumed = _continue_request(request, first)
-    query = next(iter(resumed['continuation']['previous']['investigation']['dependency_queries'].values()))
-    if field == 'token':
-        query['continuation_token'] = 'tampered'
-    elif field == 'budget':
-        query['effective_budget']['max_dependency_nodes'] += 20
-    elif field == 'frontier':
-        query['frontier'] = []
-    elif field == 'visited':
-        query['visited'] = []
-    else:
-        query['query_identity']['end_ns'] += 1
-    with pytest.raises(native_unit.NativeUnitRejected, match='continuation|identity|integrity'):
-        native_unit.execute(resumed)
 
 
-@pytest.mark.parametrize('generation,additional_nodes', [(1, 4), (3, 4), (2, 0), (2, 1_000_001)])
-def test_native_continuation_rejects_stale_skipped_or_invalid_grants(tmp_path, generation, additional_nodes):
-    request = _bounded_dependency_request(tmp_path)
-    resumed = _continue_request(request, native_unit.execute(request))
-    resumed['continuation_request'].update(generation=generation, additional_nodes=additional_nodes)
-    with pytest.raises(native_unit.NativeUnitRejected, match='generation|additional_nodes'):
-        native_unit.execute(resumed)
 
 
-@pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys', 'openharmony_sys_export'])
-def test_parser_event_budget_has_distinct_native_source_status(tmp_path, format):
-    from test_native_parallel_1_sources_scopes import _make_binary_sys, _make_official_export
-    if format == 'text_ftrace':
-        path = joint_trace(tmp_path / 'budget.ftrace')
-    elif format == 'openharmony_sys':
-        path = tmp_path / 'budget.sys'
-        _make_binary_sys(path)
-    else:
-        path = tmp_path / 'budget.db'
-        _make_official_export(path)
-    request = _bounded_dependency_request(tmp_path)
-    source = _source_for(path)
-    source['format'] = format
-    request['manifest']['sources'] = [source]
-    request['manifest']['config']['budgets']['max_events_per_trace'] = 1
-    request['input_assets'] = [dict(source, cache_directory=str(tmp_path / 'budget-facts'))]
-    analysis = native_unit.execute(request)['analysis']
-    actual = analysis['sources'][0]
-    assert actual['status'] == 'budget_exhausted'
-    assert actual['error_code'] == 'parse_budget_exhausted'
-    assert 'budget' in actual['error']
-    assert not actual.get('skipped_invalid')
-    assert not analysis['scope_findings']
 
 
 @pytest.mark.parametrize('callback_now', [True, False])
@@ -423,26 +325,6 @@ def test_native_short_window_preserves_empty_frames_before_the_first_owned_rende
     assert window['conclusion'] == '目标内容供给状态待确认' and not window['findings']
 
 
-def test_excel_short_fence_submission_observation_reaches_the_formal_native_report(tmp_path):
-    from test_vnext_window_inputs import _workbook
-    from perfsage.vnext.window_analysis import run_window_workbook
-    import json
-    path = _short_submission_trace(tmp_path / 'excel-short.ftrace')
-    workbook = tmp_path / 'short.xlsx'
-    _workbook(workbook, trace=str(path), start=100010, end=100060, include_application=False)
-    config = _config('present_fence');config['frame_platform'] = 'guest'
-    config_path = tmp_path / 'config.json'
-    config_path.write_text(json.dumps(config), encoding='utf8')
-    workspace = tmp_path / 'formal'
-    report = run_window_workbook(workbook, workspace, kind='fence-gap',
-                                 config_path=config_path, app_name='com.example.app',
-                                 frame_platform='guest', trace_workers=1, download_workers=1)
-    result = json.loads((workspace / 'result.json').read_text(encoding='utf8'))
-    assert result['windows'][0]['conclusion'] == '目标内容供给状态待确认'
-    assert result['windows'][0]['diagnostic_reason'] == 'target_supply_evidence_incomplete'
-    assert result['windows'][0]['frame_count'] == 2
-    assert result['windows'][0]['renderthread_submission']['attribution'] == 'same_process'
-    assert Path(report).is_file()
 
 
 def test_operation_catalogue_bounds_do_not_create_root_scopes_for_normal_frames(tmp_path):

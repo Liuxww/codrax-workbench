@@ -42,7 +42,7 @@ def test_multiple_ordered_receipts_assemble_after_node_cleanup(tmp_path,monkeypa
     assert manifest['case_receipts']==[] and manifest['case_receipts_ref']['schema_version']=='codrax-case-receipt-index/1'
     from perfsage.runtime.case_results import CommittedCaseResults
     receipts=list(CommittedCaseResults(repository,objects).receipts(task.task_id))
-    assert [[row['source_id'] for row in part['facts']['sources']] for part in receipts]==[[row['source_id']] for row in sources]
+    assert [[row['source_id'] for row in part['source_identities']] for part in receipts]==[[row['source_id']] for row in sources]
     with monkeypatch.context() as scoped:
         original_open=objects.open
         def small_only(ref,**options):

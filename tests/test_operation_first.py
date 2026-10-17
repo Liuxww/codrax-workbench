@@ -3,9 +3,6 @@ import logging
 
 from examples.progressive_trace_provider import DemoProgressiveTraceProvider
 from perfsage.analysis_state import AnalysisState
-from perfsage.diagnosis_orchestrator import _frame_key
-from perfsage.finding_links import organize_findings
-from perfsage.scoped_preview import evidence_tables
 
 
 def dataset(count=240, janks=12, baseline=True):
@@ -33,23 +30,9 @@ class Recording(DemoProgressiveTraceProvider):
         return super().query_batch(queries)
 
 
-def prepared(data):
-    from perfsage.active_diagnosis import ActiveDiagnosisOrchestrator
-    return ActiveDiagnosisOrchestrator()._prepare(data,align=False)
 
 
-def test_unmatched_reference_is_not_a_manual_review_issue():
-    problem=dict(problem_id='missing',observation_kind='unmatched_jank',scope={},title='no pair',
-                 impact=dict(affected_frames=1,affected_frame_keys=['t']))
-    assert organize_findings([problem])==dict(problems=[],pending=[])
 
 
-def test_target_wait_rendering_does_not_reintroduce_regression_or_preemption():
-    from perfsage.scoped_preview import display_problem
-    problem=dict(title='Worker等待CPU较长',evidence_basis='target_feature',
-        wait_cause_evidence={'code':'cpu_competition','threads':['Worker'],
-            'competitors':[dict(thread='Busy',cpu_load=20)]})
-    title=display_problem(problem)['title']
-    assert '增加' not in title and '抢占' not in title and 'Busy' in title
 
 

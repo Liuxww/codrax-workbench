@@ -7,19 +7,13 @@ import json
 import logging
 import os
 import uuid
-import sqlite3
 
-from perfsage.stage_cache_vnext import StageCache
 from perfsage.result_retention import clean_completed_run
-from perfsage.fact_record_store import SnapshotReference, write_snapshot
-from perfsage.trace_pipeline_vnext import file_digest, snapshot
-from perfsage.provider_v2 import ProviderSession
-from perfsage import trace_pipeline_vnext as trace_pipeline_module
-from perfsage import native_trace
+from .importer import digest as file_digest
 from perfsage.native_library import discover_native_library
-from perfsage import trace_adapters as trace_adapters_module
 from . import ENGINE_VERSION
-from . import investigation as investigation_module
+from ..trace_versions import TRACE_FACT_VERSION, TRACE_PARSER_VERSION, TRACE_ADAPTER_VERSION
+from ..analysis.rules import INVESTIGATION_VERSION
 from . import anomaly as anomaly_module
 from . import metrics as metrics_module
 from . import codrax_runner as codrax_runner_module
@@ -34,17 +28,13 @@ from .importer import scan,read_metric_bundle
 from .case_identity import from_trace_path,from_source
 from .phase_progress import PhaseProgress
 from .task_graph import build as build_task_graph
-from .metric_locations import MetricLocationIndex
 from .codrax_runner import validate_config as validate_codrax_config
 from .llm_runner import validate_config as validate_llm_config
 from .io_converter import validate_config as validate_io_conversion_config
 from .local_tools import collect as collect_local_tools, io_converter_config as local_io_converter_config
 from ..trace_clock import CLOCK_ALIGNMENT_VERSION
-from .fact_model import load_facts
-from .trace_converter import (convert as convert_trace,validate_config as validate_trace_conversion_config,
-                              TRACE_CONVERTER_VERSION)
+from .trace_converter import validate_config as validate_trace_conversion_config
 from .reconciliation import build_reconciliation
-from .provider_jank import metrics as provider_jank_metrics
 
 LOG=logging.getLogger('perfsage.vnext')
 CANCEL_FILE='cancel.request.json'
@@ -104,8 +94,6 @@ def _validated_source(source):
     if error is None:return source
     row=dict(source);row.update(status='failed',error=error,snapshot_validation='changed_or_missing')
     return row
-
-
 
 
 def append_event(run, **payload):
@@ -169,18 +157,18 @@ def _configuration(path=None):
     return load_configuration(path, module_path=__file__)
 
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
     if runtime_workers is not None and (type(runtime_workers) is not int or not 1<=runtime_workers<=64):
         raise ValueError('runtime_workers must be an integer in 1..64')
     with PhaseProgress('import_prepare',run_id=run_id or 'pending',message='初始化导入任务',
                        target_inputs=len(inputs),baseline_inputs=len(baseline or [])):
         return _create_run(inputs,workspace,baseline=baseline,metrics=metrics,refresh_hz=refresh_hz,
             run_id=run_id,backend=backend,workers=workers,config_path=config_path,source_index=source_index,
-            history_runs=history_runs,jank_mode=jank_mode,jank_marker=jank_marker,provider=provider,
+            history_runs=history_runs,jank_mode=jank_mode,jank_marker=jank_marker,
             tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources,runtime_workers=runtime_workers,source_bindings=source_bindings,acquisition_metadata=acquisition_metadata)
 
 
-def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
+def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     if resume_import and (analysis_config is None or run_id is None):
         raise ValueError('import resume requires an explicit run and frozen configuration')
@@ -354,22 +342,10 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             local['status']['external_jank']=dict(status='ignored_ambiguous',records=0)
         else:
             metric_bundle['records'].extend(local['jank'])
-    provider_session=ProviderSession(provider) if provider is not None else None
-    provider_events=provider_session.load_event_catalog() if provider_session is not None else []
-    provider_jank=[]
-    if provider_session is not None and config['jank_detection']['mode']=='external':
-        supplied=[row for row in metric_bundle['records'] if row.get('metric_kind')=='jank']
-        if supplied:
-            raise ValueError('external jank authority is ambiguous: use provider load_jank_frames '
-                             'or --metrics jank records, not both')
-        provider_rows=provider_session.load_jank_frame_catalog(
-            ('target','baseline') if baseline else ('target',))
-        provider_jank=provider_jank_metrics(provider_rows)
-        metric_bundle['records'].extend(provider_jank)
     manifest=dict(schema='perfsage-vnext-import/1',run_id=run_id,created=time(),sources=sources,cache_scope='run',
                    metrics=metric_bundle['records'],present_fences=metric_bundle['present_fences'],
                    comparison_context=metric_bundle['comparison_context'],
-                   provider_events=provider_events,provider_jank_count=len(provider_jank),
+                   provider_events=[],provider_jank_count=0,
                    local_scopes=local['scopes'],local_tool_status=local['status'],
                    config=config,capability_status='unverified_input')
     path=run/'import.json';write_json(path,manifest)
@@ -411,258 +387,6 @@ def revise_run(run_dir,constraints,*,run_id=None,workers=None,backend=None):
 def time_id():return datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]
 
 
-def probe_inputs(inputs, output=None, config_path=None, metrics=None):
-    """Read-only native capability probe; no Python parsing or root decisions."""
-    from .native_probe import probe_inputs as native_probe_inputs
-    return native_probe_inputs(inputs,output=output,config_path=config_path,metrics=metrics)
-
-
-def _parse_source(args):
-    source,cache,limits=args
-    limits=dict(limits);admission=limits.pop('_parse_admission',None)
-    started=perf_counter()
-    if source['status'] not in ('observed','discovered'):return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
-    try:
-        if source['status']=='discovered':
-            from ..source_identity import validate_identity
-            from .importer import detect,SUPPORTED_FORMATS
-            identity=source.get('local_copy_identity') or source['file_identity']
-            expected=identity['key'] if source.get('local_copy_identity') else source['sha256']
-            if validate_identity(source['path'],identity)!=expected:
-                raise ValueError('immutable identity key mismatch')
-            fmt=detect(source['path'],(limits.get('present_fence_adapter') or {}).get('event_names',[]),limits['max_bytes'])
-            if fmt in ('binary_unsupported','openharmony_sys_invalid','unknown_text','gzip_unsupported_payload','zip_unsupported_payload'):
-                from .trace_converter import supports
-                if supports(source['path'],limits.get('trace_conversion')):fmt='external_binary'
-            source=dict(source,format=fmt,status='observed')
-            if fmt not in SUPPORTED_FORMATS:
-                source.update(status='unsupported',error='unsupported trace format: '+fmt)
-                return source,None,dict(stage='parse',status='unsupported',elapsed_ms=round((perf_counter()-started)*1000,3))
-        from ..trace_streamer import cached_snapshot_valid
-        if source.get('format')!='openharmony_sys':
-            limits=dict(limits);limits.pop('trace_streamer',None)
-        validation=dict(value_validator=cached_snapshot_valid) if source.get('format')=='openharmony_sys' else {}
-        path=Path(source['path']);stage=StageCache(cache,**validation)
-        version=_parse_version(limits,source.get('format'))
-        progress=None
-        def snapshot():
-            options=limits
-            if admission and source.get('format')=='openharmony_sys':
-                from ..parse_admission import admit
-                if progress is not None:progress.update(step='parser_admission')
-                options=dict(limits,trace_streamer=dict(limits.get('trace_streamer') or {},
-                                                       _parse_admission=dict(admission,_held=True)))
-                with admit(source['path'],admission):
-                    if progress is not None:progress.update(step='snapshot')
-                    raw=_snapshot_source(source,cache,options)
-            else:
-                if progress is not None:progress.update(step='snapshot')
-                raw=_snapshot_source(source,cache,options)
-            if progress is not None:progress.update(step='cache_store')
-            return raw
-        telemetry=(PhaseProgress('sys_parse',current_file=path.name,worker_pid=os.getpid(),
-                   step='cache_lookup_or_lease') if source.get('format')=='openharmony_sys' else nullcontext())
-        with telemetry as progress:
-            fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),snapshot)
-        parsed_source=_source_with_conversion(source,fact.value)
-        fact.value['_evolution_source_key']=source['sha256']
-        return parsed_source,fact.value,dict(stage='parse',status='succeeded',cache_hit=fact.cache_hit,
-            cache_reason=fact.cache_reason,elapsed_ms=round((perf_counter()-started)*1000,3))
-    except Exception as exc:
-        from ..trace_validity import InvalidTraceError
-        invalid=isinstance(exc,InvalidTraceError)
-        status='unsupported' if invalid else 'budget_exhausted' if 'budget exceeded' in str(exc).lower() else 'failed'
-        failed=dict(source);failed.update(status=status,error=str(exc))
-        if invalid:failed['skipped_invalid']=True
-        return failed,None,dict(stage='parse',status=status,error_type=type(exc).__name__,error=str(exc),elapsed_ms=round((perf_counter()-started)*1000,3))
-
-
-def _parse_cache_hit(args):
-    source,cache,limits=args
-    limits=dict(limits);limits.pop('_parse_admission',None)
-    if source['status']=='discovered':return None
-    if source['status']!='observed':return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
-    from ..trace_streamer import cached_snapshot_valid
-    if source.get('format')!='openharmony_sys':
-        limits=dict(limits);limits.pop('trace_streamer',None)
-    validation=dict(value_validator=cached_snapshot_valid) if source.get('format')=='openharmony_sys' else {}
-    version=_parse_version(limits,source.get('format'))
-    hit=StageCache(cache,**validation).lookup('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits))
-    if hit is None:return None
-    hit.value['_evolution_source_key']=source['sha256']
-    result = (_source_with_conversion(source,hit.value,cache_hit=True),hit.value,
-              dict(stage='parse',status='succeeded',cache_hit=True,
-                   cache_reason=hit.cache_reason,elapsed_ms=round(hit.elapsed_ms,3)))
-    return result
-
-
-def _reference_parse_result(args, result):
-    """Compose a derived storage locator after the original cache verification."""
-    source, raw, measurement = result
-    if raw is None or source.get('format') != 'openharmony_sys' or raw.get('_fact_index_kind')=='trace_streamer':
-        return result
-    _, cache, limits = args
-    limits=dict(limits);limits.pop('_parse_admission',None)
-    try:
-        identity = StageCache(cache).stored_identity('parse', _parse_version(limits,source.get('format')),
-            dict(sha256=source['sha256'], format=source['format'], limits=limits))
-        if identity is None:
-            return result
-        key, checksum = identity
-        representation = 'warm' if measurement.get('cache_hit') else 'cold'
-        # The semantic key already includes source and budgets. Avoid nesting
-        # two full digests: SQLite on Windows cannot open long temp paths.
-        path = Path(cache).parent/'fact-records'/(key+'.'+representation+'.sqlite')
-        with PhaseProgress('fact_records',current_file=Path(source['path']).name,worker_pid=os.getpid()):
-            return source, write_snapshot(path, raw, checksum), measurement
-    except (OSError, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error) as exc:
-        LOG.warning('stage=fact_records status=fallback reason=%s', type(exc).__name__)
-        return result
-
-
-def _parse_source_for_worker(args):
-    return _reference_parse_result(args, _parse_source(args))
-
-
-def _open_parse_result(args, result):
-    source, raw, measurement = result
-    if not isinstance(raw, SnapshotReference):
-        return result
-    try:
-        return source, raw.open(), measurement
-    except (OSError, ValueError, sqlite3.Error):
-        # Derived storage is disposable. The original parse cache retains
-        # verification, budgets and recovery responsibility.
-        recovered_source, recovered, recovered_measurement = _parse_source(args)
-        if recovered is None:
-            return recovered_source, recovered, recovered_measurement
-        return recovered_source, recovered, measurement
-
-
-def _parse_version(limits=None,source_format=None):
-    lexer_backend=(limits or {}).get('lexer_backend','python')
-    native_identity=None
-    if lexer_backend=='cpp':
-        library=discover_native_library()
-        native_identity=file_digest(library) if library and Path(library).is_file() else 'missing'
-    conversion=(limits or {}).get('trace_conversion') or {}
-    candidate_policy=trace_pipeline_module.validate_function_candidate_policy(
-        (limits or {}).get('function_candidate_policy'))
-    version=[trace_pipeline_module.TRACE_FACT_VERSION,native_trace.TRACE_PARSER_VERSION,
-            trace_adapters_module.TRACE_ADAPTER_VERSION,lexer_backend,native_identity,
-            TRACE_CONVERTER_VERSION,conversion.get('semantic_version','unconfigured'),candidate_policy]
-    from ..trace_streamer import identity
-    official=identity((limits or {}).get('trace_streamer')) if source_format=='openharmony_sys' else None
-    return version+[official,'native-fallback/2-empty-export'] if official else version
-
-
-def _snapshot_source(source,cache,limits):
-    """Resolve an optional converted artifact and parse it with one fact model."""
-    identity=source.get('local_copy_identity') or source.get('file_identity')
-    if identity:
-        from ..source_identity import validate_identity
-        if validate_identity(source['path'],identity)!=(identity['key'] if source.get('local_copy_identity') else source['sha256']):
-            raise ValueError('immutable identity key mismatch')
-    parse_limits=dict(limits or {});conversion=parse_limits.pop('trace_conversion',None)
-    official_config=parse_limits.pop('trace_streamer',None)
-    compact_index_enabled=parse_limits.pop('compact_index',True)
-    compact_direct_max_bytes=parse_limits.pop('compact_direct_max_bytes',64*1024*1024)
-    compact_windowed_large=parse_limits.pop('compact_windowed_large',True)
-    candidate_policy=trace_pipeline_module.validate_function_candidate_policy(
-        parse_limits.pop('function_candidate_policy',None))
-    path=Path(source['path']);digest=source['sha256'];metadata=None
-    if source.get('format')=='openharmony_sys':
-        from ..trace_streamer import executable,prepare,discovery,TraceStreamerError
-        if executable(official_config) is not None:
-            try:
-                with PhaseProgress('official_prepare',current_file=path.name,worker_pid=os.getpid()):
-                    database=prepare(path,digest,Path(cache).resolve().parent/'official-traces',
-                                     official_config,parse_limits.get('max_bytes',256*1024*1024))
-                try:
-                    with PhaseProgress('official_discovery',current_file=path.name,worker_pid=os.getpid()):
-                        raw=discovery(database,candidate_policy)
-                except (ValueError, sqlite3.Error) as exc:
-                    raise TraceStreamerError('Trace Streamer fact discovery failed') from exc
-            except TraceStreamerError as exc:
-                LOG.warning('stage=parse backend=trace_streamer status=fallback next_backend=perfsage_native reason=%s',exc)
-            else:
-                if raw['event_count']>parse_limits.get('max_events',1000000):
-                    raise ValueError('trace event budget exceeded (official received events)')
-                if identity:validate_identity(source['path'],identity)
-                return raw
-    if source.get('format')=='openharmony_sys':
-        LOG.warning('stage=parse backend=perfsage_native status=running current_file=%s worker_pid=%d',path.name,os.getpid())
-    if source.get('format')=='external_binary':
-        root=Path(cache).resolve().parent/'converted-traces'
-        metadata=convert_trace(path,digest,conversion,root,parse_limits.get('max_bytes',256*1024*1024))
-        path=Path(metadata['path']);digest=metadata['sha256']
-    if metadata and metadata.get('output_format')=='normalized_facts_json':
-        raw=load_facts(path,parse_limits.get('max_bytes',256*1024*1024))
-    else:
-        compact=None
-        present_adapter=parse_limits.get('present_fence_adapter') or {}
-        compact_eligible=not present_adapter.get('event_names')
-        # Direct or converted plain-text sources transparently prepare the
-        # content/version-keyed sidecar. Container formats keep their existing
-        # adapter path until the extracted payload has a stable file identity.
-        if ((source.get('format')=='text_ftrace' or
-             (metadata and metadata.get('output_format')=='text_ftrace')) and
-                native_trace.discover_trace_lexer_library() is not None and
-                compact_index_enabled and compact_eligible):
-            max_bytes=parse_limits.get('max_bytes',256*1024*1024)
-            if path.stat().st_size>max_bytes:raise ValueError('trace byte budget exceeded')
-            compact=native_trace.ensure_compact_trace_index(path,
-                Path(cache).resolve().parent/'compact-indices',source_sha256=digest,
-                max_line_bytes=parse_limits.get('max_line_bytes',65536))
-        if compact is not None and (path.stat().st_size<=compact_direct_max_bytes or compact_windowed_large):
-            try:
-                max_events=parse_limits.get('max_events',1000000)
-                if compact.parsed_events>max_events:raise ValueError('trace event budget exceeded')
-                if path.stat().st_size<=compact_direct_max_bytes:
-                    raw=trace_pipeline_module.compact_snapshot(compact,source_format='text_ftrace')
-                else:
-                    raw=trace_pipeline_module.compact_discovery_snapshot(compact,source_format='text_ftrace',
-                        candidate_policy=candidate_policy)
-                raw['compact_index']=dict(path=str(compact.path),**compact.metadata)
-            finally:compact.close()
-        else:
-            compact_metadata=None
-            if compact is not None:
-                compact_metadata=dict(path=str(compact.path),**compact.metadata);compact.close()
-            if identity and metadata is None:
-                raw=snapshot(path,identity['key'],parse_limits,immutable_identity=identity)
-            else:raw=snapshot(path,digest,parse_limits)
-            if compact_metadata is not None:raw['compact_index']=compact_metadata
-    if metadata:
-        raw['source_conversion']=dict(metadata,original_path=source['path'],
-            original_sha256=source['sha256'],adapter=TRACE_CONVERTER_VERSION)
-    if identity:validate_identity(source['path'],identity)
-    from ..trace_validity import require_native_events
-    require_native_events(raw)
-    return raw
-
-
-def trace_snapshot_cache_version(limits=None,source_format=None):
-    """Public cache identity for consumers sharing the vNext Trace engine."""
-    return _parse_version(limits,source_format)
-
-
-def load_trace_snapshot(source,cache,limits):
-    """Public source-to-fact entry used by frame and startup workflows."""
-    raw=_snapshot_source(source,cache,limits)
-    raw['_evolution_source_key']=source['sha256']
-    return raw
-
-
-def _source_with_conversion(source,raw,cache_hit=None):
-    metadata=(raw or {}).get('source_conversion')
-    if not metadata:return source
-    row=dict(source);row['conversion']={key:metadata.get(key) for key in
-        ('adapter','semantic_version','output_format','sha256','size_bytes','cache_hit','elapsed_ms')}
-    if cache_hit is not None:row['conversion']['cache_hit']=bool(cache_hit)
-    return row
-
-
 def _analysis_fingerprint(manifest,backend):
     from ..evolution.runtime import analysis_identity
     evolution=analysis_identity()
@@ -683,111 +407,15 @@ def _analysis_fingerprint(manifest,backend):
             public_mechanisms=public_mechanism_baseline()['version'],
             fence_association=ASSOCIATION_VERSION,
             **({'capability_snapshot':evolution} if evolution is not None else {}),
-            trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
-            trace_parser=native_trace.TRACE_PARSER_VERSION,
-            trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,
-            investigation=investigation_module.INVESTIGATION_VERSION,
+            trace_facts=TRACE_FACT_VERSION,
+            trace_parser=TRACE_PARSER_VERSION,
+            trace_adapters=TRACE_ADAPTER_VERSION,
+            investigation=INVESTIGATION_VERSION,
             llm=llm_runner_module.LLM_INTEGRATION_VERSION,
             codrax=codrax_runner_module.CODRAX_INTEGRATION_VERSION,
             anomaly=anomaly_module.ANOMALY_VERSION,metrics=metrics_module.METRICS_VERSION,
             jank_detection=JANK_DETECTION_VERSION,
             **({'operation_display':'all-registered-executions/2'} if manifest.get('local_scopes') else {}))))
-
-
-def _locations_for(metrics,source):
-    return MetricLocationIndex(metrics).locations_for(source)
-
-
-
-
-def _window(location):
-    if location.get('start') is None or location.get('end') is None:return None
-    factor={'ns':1,'us':1000,'ms':1000000}.get(location.get('unit','us'))
-    if factor is None:return None
-    return int(location['start']*factor),int(location['end']*factor)
-
-
-def metric_associations(metrics,sources):
-    available={side:set() for side in ('target','baseline')}
-    for source in sources:
-        if source.get('status')!='observed':continue
-        path=Path(source['path'])
-        available.setdefault(source['side'],set()).update((source['source_id'],path.name,path.stem))
-    output=[]
-    for record in metrics:
-        locations=[]
-        for location in record.get('locations',[]):
-            trace_id=str(location.get('trace_id',''))
-            if trace_id not in available.get(record['side'],set()):status='missing_trace'
-            elif _window(location) is None:status='missing_range'
-            else:status='matched'
-            locations.append(dict(trace_id=trace_id,status=status))
-        if not locations:status='unlocalized_aggregate'
-        elif all(x['status']=='matched' for x in locations):status='matched'
-        elif any(x['status']=='matched' for x in locations):status='partial'
-        else:status=locations[0]['status']
-        output.append(dict(metric_id=record['metric_id'],side=record['side'],status=status,locations=locations))
-    return output
-
-
-
-
-
-
-
-
-
-
-
-
-def fact_capabilities(raw):
-    """Inventory extracted fact families without converting absence to zero evidence."""
-    aggregate=raw.get('aggregate_facts') or {}
-    indexed=raw.get('compact_index') or {}
-    event_counts=aggregate.get('resource_event_counts') or {}
-    families={
-        'scheduler_intervals':max(sum(len(rows) for rows in raw.get('states',{}).values()),
-                                  int(indexed.get('states') or 0),
-                                  sum(int(row.get('interval_count') or 0)
-                                      for row in aggregate.get('thread_states',[]))),
-        'function_intervals':max(sum(len(rows) for rows in raw.get('functions',{}).values()),
-                                 int(indexed.get('functions') or 0)),
-        'wakeup_events':max(sum(len(rows) for rows in raw.get('wakes',{}).values()),
-                            int(indexed.get('wakes') or 0)),
-        'priority_events':max(sum(len(rows) for rows in raw.get('priorities',{}).values()),
-                              int(event_counts.get('__sched_priority',0))+
-                              int(event_counts.get('sched_pi_setprio',0))),
-        'cpu_frequency_events':max(sum(len(rows) for rows in raw.get('cpu_frequencies',{}).values()),
-                                   int(event_counts.get('cpu_frequency',0))),
-        'cpu_frequency_limit_events':max(sum(len(rows) for rows in raw.get('cpu_frequency_limits',{}).values()),
-                                         int(event_counts.get('cpu_frequency_limits',0))),
-        'blocked_reason_events':max(sum(len(rows) for rows in raw.get('blocked_reasons',{}).values()),
-                                    int(event_counts.get('sched_blocked_reason',0))),
-        'binder_endpoint_pairs':len(raw.get('binder_pairs',{}).get('pairs',[])),
-        'block_io_intervals':len(raw.get('io_intervals',[])),
-        'interrupt_intervals':len(raw.get('interrupt_intervals',[])),
-        'cpu_idle_intervals':len(raw.get('cpu_idle_intervals',[])),
-        'present_signal_events':len(raw.get('present_signals',[])),
-        'binder_endpoint_events':int(event_counts.get('binder_transaction',0))+
-                                 int(event_counts.get('binder_transaction_received',0)),
-        'block_io_events':sum(int(event_counts.get(name,0)) for name in
-                              ('block_rq_issue','block_rq_insert','block_rq_complete')),
-        'interrupt_events':sum(int(event_counts.get(name,0)) for name in
-                               ('irq_handler_entry','irq_handler_exit','softirq_entry','softirq_exit',
-                                'ipi_entry','ipi_exit')),
-        'cpu_idle_events':int(event_counts.get('cpu_idle',0)),
-        'filemap_events':int(event_counts.get('mm_filemap_add_to_page_cache',0)),
-    }
-    return {name:dict(status='observed' if count else 'unavailable',count=count)
-            for name,count in families.items()}
-
-
-
-
-
-
-
-
 
 
 def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False):
@@ -863,11 +491,7 @@ def _has_single_case_receipt(run,fingerprint):
         return (header.get('schema')=='native-analysis-unit-order/1' and
                 header.get('analysis_fingerprint')==fingerprint and len(refs)==1 and
                 Path(refs[0]['path']).is_file())
-    from .case_checkpoint import read_checkpoint_header
-    paths=list((run/'case-checkpoints').glob('*.json'))
-    if len(paths)!=1:return False
-    header=read_checkpoint_header(paths[0],include_metadata=False)
-    return header.get('schema')=='case-checkpoint/1' and header.get('fingerprint')==fingerprint
+    return False
 
 
 def _case_memory_headroom(context):
@@ -877,71 +501,6 @@ def _case_memory_headroom(context):
     if budget is None:return True
     used,available=memory_sample(policy.get('root_pid'))
     return available>0 and used<budget
-
-
-def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
-    """Publication entry consumes derived data; all reduction is native."""
-    from .native_execution import publish_receipts
-    return publish_receipts(context,receipts,batch_count,excluded=excluded)
-
-
-def publish_derived_run(manifest,run,receipts,batch_count,*,workers):
-    """Application facade for committed immutable case shards only."""
-    run=Path(run).resolve();run.mkdir(parents=True,exist_ok=False)
-    config=manifest['config'];catalog=Catalog(run.parent/'catalog.sqlite')
-    catalog.create(manifest['run_id'],config,str(run/'import.json'))
-    write_json(run/'import.json',manifest)
-    context=AnalysisContext(run,manifest,config,workers,config.get('backend','numpy'),
-        _analysis_fingerprint(manifest,config.get('backend','numpy')),catalog,perf_counter())
-    return publish_case_receipts(context,receipts,batch_count)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -1007,16 +566,6 @@ def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gua
         raise
 
 
-
-
-
-
-
-
-
-
-
-
 def _continue_investigation(run_dir, *, additional_nodes=256, observation_ids=None):
     from .native_execution import continue_run
     from perfsage.native_unit import NativeUnitCancelled
@@ -1073,23 +622,6 @@ def render_run(run_dir):
     return path
 
 
-def compare_results(left,right):
-    def artifact(value):
-        path=Path(value)
-        return path/'analysis.json' if path.is_dir() else path
-    a,b=read_json(artifact(left)),read_json(artifact(right))
-    def summary(x):return dict(status=x['status'],sources=x['coverage'],groups=len(x['groups']),findings=len(x['findings']),ledger=x['ledgers']['overall'])
-    ga={g['id']:g for g in a['groups']};gb={g['id']:g for g in b['groups']}
-    common=sorted(set(ga)&set(gb))
-    changed=[dict(group_id=identity,left_status=ga[identity].get('status'),right_status=gb[identity].get('status'),
-                  left_impact=ga[identity].get('affected_metric_count'),right_impact=gb[identity].get('affected_metric_count'))
-             for identity in common if (ga[identity].get('status'),ga[identity].get('affected_metric_count'))!=
-                                         (gb[identity].get('status'),gb[identity].get('affected_metric_count'))]
-    return dict(left=summary(a),right=summary(b),group_ids_added=sorted(set(gb)-set(ga)),
-                group_ids_removed=sorted(set(ga)-set(gb)),group_changes=changed,
-                unchanged_group_count=len(common)-len(changed))
-
-
 def run_status(run_dir):
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     stages=Catalog(run.parent/'catalog.sqlite').stages(manifest['run_id'])
@@ -1136,3 +668,21 @@ def run_status(run_dir):
                    reuse_rule=('same source/config/kernel identity reuses native units on explicit resume; completed working facts are reclaimed; failed stages never count as success'
                        if native_mode else 'same content/parser version reuses parse, shallow and deep facts; same observation/constraints/rule digest reuses investigation; failed stages never count as success')),
         artifacts={name:str(run/name) for name in ('import.json','analysis.json','analysis-frame-explanations.json','reconciliation.json','report.html','events.jsonl') if (run/name).is_file()})
+
+
+def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
+    """Publication entry consumes derived data; all reduction is native."""
+    from .native_execution import publish_receipts
+    return publish_receipts(context,receipts,batch_count,excluded=excluded)
+
+
+def publish_derived_run(manifest,run,receipts,batch_count,*,workers):
+    """Application facade for committed immutable case shards only."""
+    run=Path(run).resolve();run.mkdir(parents=True,exist_ok=False)
+    config=manifest['config'];catalog=Catalog(run.parent/'catalog.sqlite')
+    catalog.create(manifest['run_id'],config,str(run/'import.json'))
+    write_json(run/'import.json',manifest)
+    context=AnalysisContext(run,manifest,config,workers,config.get('backend','numpy'),
+        _analysis_fingerprint(manifest,config.get('backend','numpy')),catalog,perf_counter())
+    return publish_case_receipts(context,receipts,batch_count)
+

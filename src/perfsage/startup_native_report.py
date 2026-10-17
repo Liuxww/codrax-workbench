@@ -32,10 +32,19 @@ def render(result):
         owned=[finding for finding in findings
                if finding.get('source_id')==row.get('source_id') and
                (finding.get('scope_identity') or {}).get('observation')==observation]
-        roots=table(['线程','结论','状态','证据'],[
+        root_rows=[
             [e(finding.get('thread_id')),e(hypothesis.get('cause') or hypothesis.get('reason') or hypothesis.get('mechanism')),
              e(hypothesis.get('status')),e(json.dumps(hypothesis.get('evidence'),ensure_ascii=False))]
-            for finding in owned for hypothesis in finding.get('hypotheses',[])])
+            for finding in owned for hypothesis in finding.get('hypotheses',[])]
+        for finding in owned:
+            seen={h.get('root_cause_id') or h.get('mechanism') for h in finding.get('hypotheses',[])}
+            for cause in finding.get('native_frame_explanations') or []:
+                identity=cause.get('root_cause_id')
+                if not identity or identity in seen:continue
+                seen.add(identity)
+                root_rows.append([e(cause.get('thread_id',finding.get('thread_id'))),
+                    e(cause.get('root_cause')),e(cause.get('status') or '补充结论'),e(cause.get('evidence') or '')])
+        roots=table(['线程','结论','状态','证据'],root_rows)
         tracks=[]
         colors={'running':'#628c69','runnable':'#c9984d','sleep':'#91a6bc','d':'#b78187','io':'#8c7cab'}
         for finding in owned:

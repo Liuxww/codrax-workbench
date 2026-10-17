@@ -4,7 +4,6 @@ from time import perf_counter
 
 import pytest
 
-from perfsage.synthetic_trace import write_trace
 from perfsage.vnext import engine
 from perfsage import native_unit
 from perfsage.vnext.run_pipeline import AnalysisContext, ValidatedAnalysis
@@ -14,94 +13,14 @@ STAGES = ((native_unit, 'execute'), (native_unit, 'reduce'), (engine, '_persist_
 
 
 
-def make_run(tmp_path):
-    trace = tmp_path / 'target.trace'
-    write_trace(trace, 2, 'running', 'target')
-    return engine.create_run([trace], tmp_path / 'workspace', workers=1)
 
 
-@pytest.mark.parametrize('owner,stage', STAGES)
-def test_stage_failure_is_durable_and_explicit_resume_retries(tmp_path, monkeypatch, owner, stage):
-    run = make_run(tmp_path)
-    original = getattr(owner, stage)
-
-    def fail(*args, **kwargs):
-        raise RuntimeError('injected stage failure: ' + stage)
-
-    monkeypatch.setattr(owner, stage, fail)
-    with pytest.raises(RuntimeError, match='injected stage failure'):
-        engine.analyze_run(run, workers=1)
-    terminal = [row for row in engine.run_status(run)['stages'] if row['stage'] == 'analyze'][-1]
-    assert terminal['status'] == 'failed'
-    assert stage in terminal['error']
-    assert not (run / 'analysis.json').exists()
-    monkeypatch.setattr(owner, stage, original)
-    recovered = engine.analyze_run(run, workers=1, resume=True)
-    assert recovered['status'] == 'succeeded'
-    assert (run / 'analysis.json').is_file()
-    assert (run / 'reconciliation.json').is_file()
-    assert (run / 'report.html').is_file()
 
 
-def test_cancel_after_native_execution_does_not_publish_analysis(tmp_path, monkeypatch):
-    run = make_run(tmp_path)
-    execute = native_unit.execute
-
-    def cancel_after_execute(*args, **kwargs):
-        outcome = execute(*args, **kwargs)
-        engine.request_cancel(run, 'after_native_execution')
-        return outcome
-
-    monkeypatch.setattr(native_unit, 'execute', cancel_after_execute)
-    with pytest.raises(engine.AnalysisCancelled):
-        engine.analyze_run(run, workers=1)
-    terminal = [row for row in engine.run_status(run)['stages'] if row['stage'] == 'analyze'][-1]
-    assert terminal['status'] == 'cancelled'
-    assert not (run / 'analysis.json').exists()
-    assert not (run / 'report.html').exists()
-    monkeypatch.setattr(native_unit, 'execute', execute)
-    assert engine.analyze_run(run, workers=1, resume=True)['status'] == 'succeeded'
 
 
-def test_completed_resume_skips_all_analysis_stages(tmp_path, monkeypatch):
-    run = make_run(tmp_path)
-    engine.analyze_run(run, workers=1)
-    before = engine.read_json(run / 'analysis.json')
-
-    def unexpected(*args):
-        pytest.fail('successful matching resume must not repeat a stage')
-
-    for owner,name in STAGES:
-        monkeypatch.setattr(owner, name, unexpected)
-    assert engine.analyze_run(run, workers=1, resume=True) == before
 
 
-def test_report_failure_keeps_completed_analysis_and_resume_repairs_report(tmp_path, monkeypatch):
-    run = make_run(tmp_path)
-    render = engine.render_run
-
-    def fail_report(*args):
-        raise RuntimeError('injected report failure')
-
-    monkeypatch.setattr(engine, 'render_run', fail_report)
-    with pytest.raises(RuntimeError, match='injected report failure'):
-        engine.analyze_run(run, workers=1)
-    # Persistence is intentionally not atomic with report generation. Preserve
-    # the established recovery contract rather than discarding completed facts.
-    assert engine.read_json(run / 'analysis.json')['status'] == 'succeeded'
-    assert (run / 'reconciliation.json').is_file()
-    assert not (run / 'report.html').exists()
-    terminal = [row for row in engine.run_status(run)['stages'] if row['stage'] == 'analyze'][-1]
-    assert terminal['status'] == 'failed'
-
-    def unexpected(*args):
-        pytest.fail('report repair must not repeat completed analysis stages')
-
-    monkeypatch.setattr(engine, 'render_run', render)
-    for owner,name in STAGES:
-        monkeypatch.setattr(owner, name, unexpected)
-    assert engine.analyze_run(run, workers=1, resume=True)['status'] == 'succeeded'
-    assert (run / 'report.html').is_file()
 
 
 @pytest.mark.parametrize('broken_at', [1, 2])

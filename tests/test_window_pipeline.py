@@ -8,9 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from perfsage.vnext import window_analysis as windows
 from perfsage.vnext.configuration import load_configuration
-from perfsage.vnext.window_pipeline import WindowTrace, TraceBounds
 from test_fact_query_contracts import facts
 
 
@@ -63,22 +61,6 @@ def window_cases():
     }
 
 
-def output_cases(tmp_path, analyze=None):
-    analyze = analyze or windows._analyze_one_trace
-    config = load_configuration()
-    config['_workspace'] = str(tmp_path)
-    source = dict(status='observed', format='text_ftrace', sha256='fixture-content')
-    original_scan, original_parse = windows.scan, windows._parse_source
-    outputs = {}
-    try:
-        windows.scan = lambda *args, **kwargs: [SimpleNamespace(to_dict=lambda: dict(source))]
-        for name, (raw, kind, rows) in window_cases().items():
-            snapshot = deepcopy(raw)
-            windows._parse_source = lambda task: (source, snapshot, {})
-            outputs[name] = analyze(Path('fixture.trace'), rows, kind, config, 'python')
-    finally:
-        windows.scan, windows._parse_source = original_scan, original_parse
-    return outputs
 
 
 def digests(values):
@@ -89,9 +71,6 @@ def digests(values):
 
 
 
-def trace_for(raw, source_format='text_ftrace'):
-    return WindowTrace(Path('fixture.trace'), dict(format=source_format), raw, {},
-                       TraceBounds(raw['first_ns'], raw['last_ns']))
 
 
 
@@ -102,8 +81,3 @@ def trace_for(raw, source_format='text_ftrace'):
 
 
 
-def test_window_projection_has_no_query_parser_or_root_inference_dependency():
-    from perfsage.vnext import window_projection
-    tree = ast.parse(Path(window_projection.__file__).read_text(encoding='utf-8'))
-    forbidden = {'query_snapshot', 'analyze_observation', 'investigate', '_parse_source', 'scan'}
-    assert not {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} & forbidden

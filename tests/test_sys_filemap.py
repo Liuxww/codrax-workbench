@@ -7,7 +7,6 @@ import pytest
 from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,PAGE_SIZE,SysTraceError
 from perfsage.sys_filemap import extract,write_database
 from perfsage.trace_streamer import TraceStreamerIndex,discovery
-from perfsage.trace_pipeline_vnext import _read_compact_query_facts
 from test_trace_streamer import database
 
 
@@ -70,17 +69,3 @@ def test_optional_failure_rolls_back_partial_supplement_not_official_facts(tmp_p
     assert 'filemap row budget exceeded' in caplog.text
 
 
-def test_official_query_hydrates_native_filemap_and_half_open_end(database,tmp_path):
-    path=capture(tmp_path/'x.sys')
-    with sqlite3.connect(str(database)) as db:write_database(path,db)
-    raw=discovery(database)
-    assert raw['fact_capabilities']['filemap']=='available_when_recorded'
-    with TraceStreamerIndex(database,[(150,160)]) as index:
-        events=[r for r in index.iter_fact_events() if r['event']=='__filemap']
-        assert len(events)==1 and events[0]['timestamp_ns']==150
-        assert not any(r['event']=='__filemap' for r in index.iter_resource_events())
-    facts=_read_compact_query_facts(raw,[(100,200)])
-    assert len(facts['filemap_events'])==2
-    assert facts['filemap_events'][0]['ino_text']=='0xfedcba9876543210'
-    assert facts['filemap_events'][0]['page_count']==4
-    assert facts['filemap_events'][0]['source_reference']=='sys_byte_offset'

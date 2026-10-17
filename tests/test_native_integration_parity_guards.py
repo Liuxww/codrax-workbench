@@ -49,23 +49,6 @@ def test_full_diff_counts_are_not_limited_to_first_hundred():
     assert not summary['equivalent']
 
 
-@pytest.mark.parametrize('with_decisions',[False,True])
-def test_native_report_projects_saved_explanations_without_python_decisions(monkeypatch,tmp_path,with_decisions):
-    from perfsage.analysis import pipeline,mechanisms
-    from perfsage.vnext import frame_explanation_assets,legacy_report_adapter
-    from perfsage.vnext.result_store import write_result,ResultReader
-    def forbidden(*args,**kwargs):raise AssertionError('native report entered old Python analysis')
-    monkeypatch.setattr(pipeline,'frame_mechanism_results',forbidden)
-    monkeypatch.setattr(mechanisms,'build_frame_mechanism_context',forbidden)
-    monkeypatch.setattr(legacy_report_adapter,'_project_frames',lambda *args,**kwargs:[])
-    explanations=[dict(root_cause='已保存的追加解释',root_cause_id='saved',rank=2)] if with_decisions else []
-    path=tmp_path/'analysis.json'
-    write_result(path,dict(analysis_execution_contract='native-complete-unit/1',sources=[],
-        groups=[dict(members=['obs'])],findings=[dict(observation_id='obs',side='target',metric_kind='jank',
-            thread_id=100,start_ns=1,end_ns=10,count=1,scope={},result={},
-            native_frame_explanations=explanations,native_frame_explanation_audit=[])]))
-    output=frame_explanation_assets.prepare(path)
-    assert list(ResultReader(output).iter_findings())[0]['causes']==explanations
 
 
 def test_public_resume_handle_cannot_differ_from_native_receipt(monkeypatch,tmp_path):

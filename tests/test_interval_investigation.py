@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 from perfsage.analysis_state import AnalysisState
-from perfsage.problem_impact import estimate_impact, restrict_to_target_janks
 
 
 def data(jank=True, count=1, delta=112):
@@ -29,26 +28,8 @@ class Provider:
                 duration_us=60000 if r['side']=='target' else 4000,children=[])])) for r in requests]
 
 
-def test_normal_members_have_explicit_mean_not_jank_count():
-    from perfsage.scoped_preview import impact_label,issues
-    p=dict(problem_id='x',title='decode',impact=estimate_impact(['a','b'],[]),action='generic advice')
-    p=restrict_to_target_janks([p],set(),{'a':20,'b':30})[0]
-    assert p['impact']['affected_frames']==0
-    assert '25' in impact_label(p) and '不影响丢帧' in impact_label(p)
-    html=issues([p],'difference')
-    assert 'generic advice' not in html and '处理方向' not in html
-    unknown=restrict_to_target_janks([dict(impact={'affected_frames':1000})],{'jank'})[0]
-    assert unknown['impact']['affected_frames'] is None
 
 
-def test_distribution_hides_normal_only_operations():
-    from perfsage.scoped_preview import scope_filters
-    quiet=('app','case','normal','quiet-operation')
-    jank=('app','case','jank','jank-operation')
-    groups={quiet:{'target':[dict(trace_id='t',frame_id='1',_jank=False)],'baseline':[]},
-            jank:{'target':[dict(trace_id='t',frame_id='2',_jank=True)],'baseline':[]}}
-    html=scope_filters([quiet,jank],groups,'difference','操作分析')
-    assert 'quiet-operation' not in html and 'jank-operation' in html
 
 
 class StateProvider(Provider):

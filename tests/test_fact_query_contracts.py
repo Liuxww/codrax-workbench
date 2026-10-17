@@ -6,31 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from perfsage import trace_pipeline_vnext as pipeline
 
 
-def test_function_state_details_read_one_window_and_keep_half_open_clipping(monkeypatch):
-    from types import SimpleNamespace
-    raw = {'states': {'10': [(0, 10, 'running', 1, 2, 0),
-                             (10, 20, 'runnable', 2, 3, None),
-                             (20, 30, 'sleep', 3, 4, None)]}}
-    function = dict(id=1, name='sqlite3_step', start_ns=0, end_ns=30)
-    thread = SimpleNamespace(tid='10', functions=[function], selected={0: [0]},
-                             values={(0, 0): [5, 10, 5, 0, 0, 0]}, native_batch=None)
-    window = SimpleNamespace(runtime=SimpleNamespace(raw=raw), thread=thread,
-                             local=0, start_ns=5, end_ns=25)
-    reads = []
-    original = pipeline.state_rows_in_window
-    def read(*args):
-        reads.append(args[2:])
-        return original(*args)
-    monkeypatch.setattr(pipeline, 'state_rows_in_window', read)
-    calls = pipeline._query_function_calls(window)
-    assert reads == [(5, 25)]
-    assert calls[0]['state_intervals_ns'] == {
-        'running': [[5, 10]], 'runnable': [[10, 20]], 'sleep': [[20, 25]],
-        'd': [], 'io': []}
-    assert calls[0]['start_ns'] == 5 and calls[0]['end_ns'] == 25
 
 
 def facts():
@@ -81,106 +58,16 @@ def requests():
     return queries
 
 
-def output_cases():
-    return {backend: pipeline.query_snapshot(facts(), requests(), backend)
-            for backend in ('python', 'numpy')}
 
 
-def digests():
-    return {name: hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
-                                            separators=(',', ':')).encode('utf-8')).hexdigest()
-            for name, value in output_cases().items()}
 
 
-def test_complete_query_results_match_before_refactor():
-    expected = json.loads(Path(__file__).with_name('fixtures').joinpath(
-        'fact_query_refactor_golden.json').read_text(encoding='utf-8'))
-    assert digests() == expected
 
 
-def test_timeline_and_render_indexes_match_retired_scan_semantics(monkeypatch):
-    from collections import defaultdict
-    from perfsage.fact_query_index import FactQueryIndex
-    from perfsage.frame_function_index import FrameFunctionIndex
-    from perfsage.aosp_frame_identity import frame_id
-    indexed=output_cases()
-    monkeypatch.setattr(FactQueryIndex,'timeline_rows',
-        lambda self,family,rows,a,b:[row for row in rows if a<=row[0]<b])
-    monkeypatch.setattr(FactQueryIndex,'timeline_prior',
-        lambda self,family,rows,bound:next((row for row in reversed(rows) if row[0]<=bound),None))
-    def scanned_draws(self,tid):
-        groups=defaultdict(list)
-        for row in self.functions.get(tid,[]):
-            identity=frame_id(row.get('name'),render=True)
-            if identity is not None:groups[identity].append(row)
-        return groups
-    monkeypatch.setattr(FrameFunctionIndex,'thread_draws',scanned_draws)
-    original=FactQueryIndex.span_rows
-    def span(self,family,rows,tid,a,b,**kwargs):
-        if family[0]=='render-functions':
-            return [row for row in rows if row['start_ns']<b and row['end_ns']>a]
-        return original(self,family,rows,tid,a,b,**kwargs)
-    monkeypatch.setattr(FactQueryIndex,'span_rows',span)
-    scanned=output_cases()
-    assert scanned==indexed
     # Frozen historic digests are deliberately not rewritten by this test.
 
 
-def test_new_collector_extends_results_without_changing_query_or_existing_facts(monkeypatch):
-    before = pipeline.query_snapshot(facts(), requests(), 'python')
-    seen = []
-
-    def collect(window, evidence):
-        seen.append(window.position)
-        evidence.additional['extension_evidence'] = dict(start_ns=window.start_ns,
-                                                        thread_id=int(window.thread.tid))
-
-    monkeypatch.setattr(pipeline, '_WINDOW_EVIDENCE_COLLECTORS',
-                        pipeline._WINDOW_EVIDENCE_COLLECTORS + (collect,))
-    after = pipeline.query_snapshot(facts(), requests(), 'python')
-    assert sorted(seen) == list(range(len(requests())))
-    for query, original, extended in zip(requests(), before, after):
-        assert extended.pop('extension_evidence') == dict(start_ns=query['start_time_us'] * 1000,
-                                                         thread_id=query['thread_id'])
-        assert extended == original
 
 
-def test_interval_operator_can_be_replaced_without_subclassing_and_is_reused(monkeypatch):
-    raw = facts()
-    queries = [dict(thread_id=10, start_time_us=left, end_time_us=right,
-                    analysis_depth='shallow') for left, right in [(0, 10000), (5000, 15000)]]
-    before = pipeline.query_snapshot(deepcopy(raw), queries, 'python')
-    original = pipeline.StateDurationOperator
-    created, batches = [], []
-
-    class Operator:
-        def __init__(self, rows, states):
-            self.delegate = original(rows, states)
-            created.append(self)
-
-        def query(self, windows, backend):
-            batches.append(list(windows))
-            return self.delegate.query(windows, backend)
-
-    monkeypatch.setattr(pipeline, 'StateDurationOperator', Operator)
-    assert pipeline.query_snapshot(raw, queries, 'python') == before
-    assert len(created) == 1
-    assert len(batches) == 2  # one batch for totals and one for intersecting calls
-    assert batches[0] == [(0, 10_000_000), (5_000_000, 15_000_000)]
 
 
-@pytest.mark.parametrize('change, message', [
-    ({'thread_id': True}, 'positive integer'),
-    ({'thread_id': 0}, 'positive integer'),
-    ({'end_time_us': 0}, 'end must exceed start'),
-    ({'max_wakeup_nodes': 0}, 'node budget positive'),
-    ({'max_wakeup_depth': -1}, 'depth must be nonnegative'),
-])
-def test_invalid_request_batch_fails_before_interval_work(monkeypatch, change, message):
-    def unexpected(*args):
-        pytest.fail('invalid batch must not query or collect partial evidence')
-
-    monkeypatch.setattr(pipeline, 'StateDurationOperator', unexpected)
-    valid = dict(thread_id=10, start_time_us=0, end_time_us=100000)
-    with pytest.raises(ValueError, match=message):
-        pipeline.query_snapshot(facts(), [valid, dict(valid, **change)], 'python')

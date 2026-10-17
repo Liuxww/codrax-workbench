@@ -4,7 +4,6 @@ import types
 import pytest
 from perfsage import sys_trace
 from perfsage.native_sys import decoder_library
-from perfsage.native_trace import TextTraceSession
 from test_sys_trace import write_sys
 
 
@@ -13,31 +12,8 @@ def require_decoder():
     if decoder_library() is None:pytest.skip('rebuild native SYS decoder first')
 
 
-def test_native_sys_scheduler_facts_match_reference(tmp_path):
-    path=write_sys(tmp_path/'sample.sys')
-    python_context={};cpp_context={}
-    expected=list(sys_trace.iter_event_records(path,identity_context=python_context))
-    actual=list(sys_trace.iter_event_records(path,backend='cpp',identity_context=cpp_context))
-    assert actual==expected
-    assert {key:cpp_context[key] for key in python_context}==python_context
-    assert cpp_context['sys_decoder_backend']=='cpp'
-    reference=TextTraceSession(path,lexer_backend='python')
-    native=TextTraceSession(path,lexer_backend='cpp')
-    assert native.names==reference.names
-    assert native.thread_process_ids==reference.thread_process_ids
-    assert {k:v.rows for k,v in native.states.items()}=={k:v.rows for k,v in reference.states.items()}
 
 
-def test_full_snapshot_substitution_keeps_analysis_facts(tmp_path):
-    from perfsage.trace_pipeline_vnext import snapshot, file_digest
-    path=write_sys(tmp_path/'snapshot.sys')
-    identity=file_digest(path)
-    expected=snapshot(path,identity,dict(lexer_backend='python'))
-    actual=snapshot(path,identity,dict(lexer_backend='cpp'))
-    for facts in (expected,actual):
-        for key in ('extractor_backend','scheduler_backend','marker_backend'):
-            facts.pop(key,None)
-    assert actual==expected
 
 
 def test_incompatible_binary_is_rejected_before_row_access(monkeypatch):

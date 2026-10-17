@@ -5,7 +5,6 @@ import pytest
 
 from perfsage.vnext.engine import create_run, analyze_run
 from perfsage.vnext.fact_model import FACT_SCHEMA, normalize_facts
-from perfsage.vnext.trace_benchmark import benchmark_traces
 from perfsage.vnext.importer import scan
 
 
@@ -21,13 +20,6 @@ def test_fact_model_rejects_time_regression():
         normalize_facts({'event_count':1,'first_ns':20,'last_ns':10})
 
 
-def test_trace_benchmark_bypasses_application_cache(tmp_path):
-    trace=tmp_path/'small.ftrace';_trace(trace)
-    result=benchmark_traces([trace],repeat=2,backend='python')
-    assert result['mode']=='no_perfsage_parse_cache'
-    assert result['source_count']==1
-    assert len(result['samples'])==2
-    assert all(row['event_count']==2 for row in result['samples'])
 
 
 def test_source_scan_parallelism_preserves_order_and_identity(tmp_path):

@@ -1,6 +1,5 @@
 from perfsage.frame_marker_statistics import FrameMarkerStatistics, rarity_weights
 from perfsage.frame_behavior_context import enrich_frames
-from perfsage.interaction_alignment import InteractionFrameMatcher
 
 
 def rows(n=40):
@@ -37,11 +36,3 @@ def test_translation_is_eligible_but_distant_marker_is_not():
     assert not any(n=='distant' for n,_ in frame['_behavior_anchors'])
 
 
-def test_single_sided_point_is_not_used_as_anchor(tmp_path):
-    from test_frame_behavior_matching import frame
-    a=frame('target',100000);b=frame('baseline',100000)
-    a['_behavior_anchors']=(('translationX',0),)
-    matcher=InteractionFrameMatcher(marker_statistics=FrameMarkerStatistics(tmp_path/'stats.sqlite'))
-    output=matcher.match_target_frames([a],[b],{'t::target'})
-    reasons=[r for c in output[0]['alignment']['candidates'] for item in c['candidates'] for r in item['reasons']]
-    assert not any('translationX' in r for r in reasons)

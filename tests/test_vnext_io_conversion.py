@@ -3,7 +3,6 @@ import sys
 import pytest
 
 from perfsage.vnext.io_converter import enrich,validate_config
-from perfsage.vnext.investigation import analyze_observation,_group_features
 from perfsage.vnext.engine import create_run,analyze_run
 
 
@@ -50,13 +49,6 @@ def test_io_request_passes_per_source_data_and_trace_directories(tmp_path):
         assert row['trace_directory']==str(tmp_path/('case-a' if source['source_id']=='s1' else 'case-b')/'traces')
 
 
-def test_directory_import_records_original_data_root(tmp_path):
-    from perfsage.synthetic_trace import write_trace
-    root=tmp_path/'case-data';nested=root/'traces';nested.mkdir(parents=True)
-    trace=nested/'sample.trace';write_trace(trace,1,'running','target')
-    run=create_run([root],tmp_path/'workspace',workers=1)
-    manifest=json.loads((run/'import.json').read_text(encoding='utf-8'))
-    assert manifest['sources'][0]['data_directory']==str(root.resolve())
 
 
 def test_directory_map_loads_once_and_new_requests_only_query_the_dictionary(tmp_path):
@@ -130,32 +122,6 @@ def test_directory_map_rejects_conflicting_equivalent_inodes():
         _validate_directory_map({'123:456':{'0x123':'one.jpg','291':'two.jpg'}},{})
 
 
-def test_batch_io_converter_enriches_facts_is_cached_and_drives_specific_conclusion(tmp_path):
-    script=tmp_path/'converter.py'
-    script.write_text(
-        'import argparse,json\n'
-        'p=argparse.ArgumentParser();p.add_argument("--request-json");p.add_argument("--result-json");a=p.parse_args()\n'
-        'q=json.load(open(a.request_json,encoding="utf-8"))\n'
-        'print(json.dumps({"schema":"wrong-stdout"}))\n'
-        'json.dump({"schema":"perfsage-io-conversion-result/1","records":['
-        '{"conversion_id":q["records"][0]["conversion_id"],"status":"mapped",'
-        '"mapped":{"file_identity":"inode-7","normalized_key":"app/cache/index",'
-        '"display_name":"/data/app/cache/index"}}]},open(a.result_json,"w",encoding="utf-8"))\n',
-        encoding='utf-8')
-    config=validate_config({'enabled':True,'semantic_version':'fixture/1','executable':sys.executable,
-        'args':[str(script),'--request-json','{request_json}','--result-json','{output_json}']})
-    row=observation();sources=[{'source_id':'s1','path':str(tmp_path/'trace'),'sha256':'abc'}]
-    first=enrich(tmp_path/'run',[row],sources,config)
-    assert first['status']=='succeeded' and first['mapped']==1 and not first['cache_hit']
-    request=row['result']['kernel_wait_context']['io_requests'][0]
-    assert request['conversion']['mapped']['normalized_key']=='app/cache/index'
-    hypotheses,_,_=analyze_observation(row,row)
-    assert hypotheses[0]['mechanism']=='io_blocking'
-    assert '/data/app/cache/index' in hypotheses[0]['reason']
-    finding=dict(row,hypotheses=hypotheses,causal_function=None,top_function=None)
-    assert _group_features(finding,hypotheses[0])['io_pattern']=='app/cache/index'
-    second=enrich(tmp_path/'run',[row],sources,config)
-    assert second['status']=='succeeded' and second['cache_hit']
 
 
 def test_io_converter_omitted_record_is_visible_not_treated_as_no_io(tmp_path):

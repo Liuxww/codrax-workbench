@@ -69,16 +69,6 @@ def test_native_constructor_preserves_error_precedence_and_integer_validation():
     with pytest.raises(ValueError,match='sorted and nonoverlapping'):StateDurationOperator(rows,['running'])
 
 
-def test_competitors_do_not_build_all_state_prefixes():
-    from perfsage.trace_pipeline_vnext import _measure_competitors,CompetitorWindows,STATES
-    rows=[(0,10,'running'),(10,20,'sleep'),(20,30,'running')]
-    operator=StateDurationOperator(rows,STATES)
-    raw=dict(states={'1':[],'2':rows},thread_names={'2':'worker'},priorities={})
-    plan=CompetitorWindows([0],[(0,30)],[(0,10),(20,30)],[0,0])
-    main,runnable=_measure_competitors(raw,'1',plan,[(0,30)],'numpy',lambda _:operator)
-    assert main[0][0]['running_ns']==runnable[0][2]['running_ns']==20
-    assert operator._arrays is None
-    assert list(operator._selected_arrays)==[0]
 def test_small_full_state_batches_keep_unknown_exit_and_boundaries():
     from perfsage.interval_ops import StateDurationOperator,LIMIT
     states=('running','runnable','sleep','d','io')

@@ -1,26 +1,8 @@
 """Demo data is synthetic; acceptance here is not real-device certification."""
 import pytest
 from examples.full_analysis_provider import FullAnalysisProvider
-from perfsage.provider_v2 import ProviderSession, validate_tree
 
 
-def test_public_tables_and_all_raw_trees_validate():
-    p=FullAnalysisProvider(); session=ProviderSession(p)
-    for _,case,_ in p.scenarios:
-        data=session.load_case(case,mode='difference')
-        for side,tables in data.items():
-            for row in tables['frames']:
-                facts=session.extract_frame(side=side,trace_id=row['trace_id'],frame_id=row['frame_id'])
-                validate_tree(facts['wakeup_trees'],'wakeup_trees',wakeup=True)
-                assert 'problems' not in facts and 'recommendations' not in facts
-                for role in ('main_thread','render_thread'):
-                    validate_tree(facts[role]['function_trees'],role)
-    assert len(p.tables['target']['frames'])>256
-    counts=p.tables['target']['jank'].groupby('application_name').size()
-    assert len(set(counts))==3
-    for _,group in p.tables['target']['jank'].groupby('application_name'):
-        assert group.groupby('operation_id').size().nunique()>1
-    assert all(count==1 for count in p.trace_opens.values())
 
 
 def test_raw_data_reproducibility_and_control():
