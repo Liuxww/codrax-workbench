@@ -1,5 +1,30 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-17 Fence 无关联时的时间回退与保存结论
+
+窗口范围规划先保留真实 Fence／Buffer 应用帧关联；没有可分析应用帧时，使用既有三个刷新
+周期回看及半开区间匹配。关联范围存在但无可查询帧也必须回退，不仅检查关联内核状态码。
+Buffer 后续命中应用帧时，尚未查询的其他时间候选退出，独立生产者保留；来源明确为
+fence_reverse／buffer_producer_reverse／fixed_lookback，显式线程窗口保留原约定。
+frame_decision 追加 matching_method、time_fallback_used、fallback_reason、matching_note；
+时间命中是找帧成功，不是逐 Buffer 送显或 Fence 因果证明，不改变阈值、预算和根因规则。
+Python 仅投影上述注记与代表帧已经保存的次要结论、补充结论和未准入证据，不重新分析。
+旧证据可能只保存 impact_duration_ms，缺失／非有限时长不得按零补齐或触发报告 KeyError。
+报告保持原模板；未准入证据只在原详情显示，不提升为确定根因。公开 C ABI／事实缓存不变。
+
+## 2026-10-17 两级研究与原生优化候选 OA1
+
+研究分两级：一级解释原因，二级给出具体解决方案，二级为目的、一级为资料不足退化。
+方案候选不是第三级；业务必要性、反例或实际代码位置未确认时仍属一级，不称最终方案。
+本轮新增可选 findings[].native_optimization_proposals／native_optimization_audit 和
+native_optimization_portfolio，均在C++完成；Python和前端只发布。沿用repair-proposal/1
+的设计语义，不改C ABI签名、解析事实缓存或根因ID／首条／统计／预算及恢复约定。
+候选引用已准入诊断；阶段、未知、估计／低贡献、模型候选和被排除机制不能通过它晋升。
+每条包含模式、具体前后行为、修改目标、逐项条件、反例、验证、风险、回退和上游来源；
+当前实际业务条件未适配，research_level=1、target_research_level=2，收益为null。
+portfolio只分组引用，不建立跨帧／应用／版本因果、不充当丢帧分母或加总收益。
+接口、20种配方和未完成项见 [原生优化记录](../native-optimization-advice.md)。
+
 ## 2026-10-17 优化模式的设计语义
 
 复用现有RepairProposal而非新增根因体系：目标→范式→模式→实施策略→代码变换→验证，

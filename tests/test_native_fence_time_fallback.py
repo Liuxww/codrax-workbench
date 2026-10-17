@@ -1,0 +1,104 @@
+"""Explicit user policy: proven frame associations first, temporal fallback second."""
+import hashlib
+import re
+from copy import deepcopy
+import pytest
+from test_native_parallel_1_sources_scopes import _execute,_source
+from test_native_frame_report_parity import joint_trace
+from test_native_content_paths import guest_fence_trace
+from perfsage.vnext.native_preview_projection import project_previews
+from perfsage.vnext.window_report import build_fence_window_payload
+
+
+def run(tmp_path,path,start=1180,end=1251,**extra):
+    source=_source('s',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    row=dict(row=2,source_id='s',kind='fence-gap',start_ms=start,end_ms=end,
+             application_name='com.example.app',platform='guest',refresh_hz=30,**extra)
+    return _execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
+
+
+def test_absent_fence_markers_use_original_time_matching_and_existing_report(tmp_path):
+    path=joint_trace(tmp_path/'no-fence.ftrace')
+    analysis=run(tmp_path,path,start=1095,end=1105)
+    window=project_previews(analysis['window_calculations'][0]);decision=window['frame_decision']
+    assert decision['frame_search_status']=='found'
+    assert decision['frame_search_source']=='fixed_lookback'
+    assert decision['matching_method']=='time_window' and decision['time_fallback_used'] is True
+    assert decision['association_status']=='unresolved'
+    assert decision['candidate_frames'][0]['frame_identity']==42
+    assert decision['candidate_frames'][0]['start_ns']==1000000000
+    assert not decision.get('content_paths')
+    payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
+    assert len(payload['frame']['items'])==1
+    assert any(c.get('status')=='supported' and c['root_cause'] not in ('原因未明确','原因待确认')
+               for c in payload['frame']['items'][0]['target']['analysis_results'])
+    assert any('时间匹配不证明' in c.get('evidence','')
+               for c in payload['frame']['items'][0]['target']['analysis_results'])
+
+
+def test_window_report_keeps_saved_secondary_causes_and_ms_only_rejected_evidence(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    path=joint_trace(tmp_path/'saved.ftrace')
+    analysis=run(tmp_path,path,start=1095,end=1105)
+    window=project_previews(analysis['window_calculations'][0])
+    detail=next(d for d in window['details'] if d['thread_id']==100)
+    primary=dict(mechanism='unknown',status='insufficient',reason='primary not confirmed')
+    detail['primary_conclusion']=primary
+    detail['hypotheses']=[primary,dict(mechanism='json_parse',status='supported',
+        supplementary=True,impact_duration_ns=20000000,evidence={})]
+    detail['native_frame_explanations']=[dict(root_cause='已保存的具体工作',root_cause_id='measure',
+        status='supported',impact_duration_ns=20000000,evidence='native saved detail')]
+    detail['native_frame_explanation_evidence']=[dict(root_cause_id='bufferqueue_wait',
+        blocking_status='blocker_unresolved',impact_admission='below_threshold',
+        impact_duration_ms=1,impact_threshold_ns=10000000,evidence='native rejected wait')]
+    window.pop('native_window_conclusion',None)
+    before=deepcopy(window)
+    def forbidden(*a,**k):raise AssertionError('report must not reanalyse')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
+    causes=payload['frame']['items'][0]['target']['analysis_results']
+    assert any(c['root_cause']=='已保存的具体工作' for c in causes)
+    assert any(c.get('root_cause_id')=='json_parse' for c in causes)
+    assert any('时间匹配不证明' in c.get('evidence','') for c in causes)
+    assert any('native rejected wait' in c.get('evidence','') and '1.00 ms' in c['evidence'] for c in causes)
+    assert window==before
+
+
+def test_incomplete_buffer_identity_falls_back_without_fabricating_association(tmp_path):
+    path=guest_fence_trace(tmp_path/'broken.ftrace')
+    text=path.read_text(encoding='utf8').replace('AcquireBuffer name: first queueId: 123',
+        'AcquireBuffer name: first queueId: 999').replace('AcquireBuffer name: second queueId: 124',
+        'AcquireBuffer name: second queueId: 998')
+    path.write_text(text,encoding='utf8')
+    decision=run(tmp_path,path)['window_calculations'][0]['frame_decision']
+    assert decision['time_fallback_used'] is True and decision['frame_search_status']=='found'
+    assert not decision.get('content_paths') and decision['association_status']=='unresolved'
+    assert decision['content_link_diagnostics']['presentation_claim'] is False
+
+
+def test_proven_application_association_excludes_unrelated_time_only_frames(tmp_path):
+    path=guest_fence_trace(tmp_path/'linked.ftrace')
+    lines=path.read_text(encoding='utf8').splitlines(keepends=True)+[
+        'other.app-400 (400) [003] .... 1.110000000: print: B|400|Choreographer#doFrame 77\n',
+        'other.app-400 (400) [003] .... 1.160000000: print: E\n']
+    path.write_text(''.join(sorted(lines,key=lambda line:float(re.search(r'(\d+\.\d+):',line)[1]))),encoding='utf8')
+    analysis=run(tmp_path,path);decision=analysis['window_calculations'][0]['frame_decision']
+    assert decision['matching_method']=='buffer_association'
+    assert decision['frame_search_source']=='buffer_producer_reverse' and decision['time_fallback_used'] is False
+    assert {f['thread_id'] for f in decision['candidate_frames']}=={100}
+    assert 400 not in {f['thread_id'] for f in analysis['scope_findings']}
+    assert any(f['thread_id']==102 for f in analysis['scope_findings'])
+
+
+@pytest.mark.parametrize('start,found',[(1159.999,True),(1160,False)])
+def test_original_three_period_lookback_is_half_open(tmp_path,start,found):
+    path=joint_trace(tmp_path/'bounds.ftrace')
+    path.write_text(path.read_text(encoding='utf8')+
+        'com.example.app-100 (100) [000] .... 1.200000000: print: C|100|end|1\n',encoding='utf8')
+    source=_source('s',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    row=dict(row=2,source_id='s',kind='fence-gap',start_ms=start,end_ms=1170,
+             application_name='com.example.app',platform='guest',refresh_hz=50)
+    decision=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']['window_calculations'][0]['frame_decision']
+    assert decision['time_fallback_used'] is True
+    assert (decision['frame_search_status']=='found') is found
+    if not found:assert decision['kind']=='no_frame'

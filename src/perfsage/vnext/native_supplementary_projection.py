@@ -83,11 +83,25 @@ def append_native_investigation_evidence(existing,finding):
     evidence=[row for row in finding.get('native_frame_explanation_evidence') or []
               if row.get('blocking_status') and isinstance(row.get('evidence'),str)]
     if not output or not evidence:return output
+    def duration_ms(row,stem):
+        for unit,scale in (('ns',1e6),('ms',1)):
+            value=row.get(stem+'_'+unit)
+            if isinstance(value,(int,float)) and not isinstance(value,bool):
+                try:measured=float(value)/scale
+                except OverflowError:continue
+                if math.isfinite(measured) and measured>=0:return measured
+        return None
     primary=dict(output[0]);notes=[]
     for row in evidence:
         note='未准入根因的调查证据：'+row['evidence']
         if row.get('impact_admission')=='below_threshold':
-            note+='；实测影响 %.2f ms，低于原生准入门槛 %.2f ms'%(row['impact_duration_ns']/1e6,row['impact_threshold_ns']/1e6)
+            impact=duration_ms(row,'impact_duration');threshold=duration_ms(row,'impact_threshold')
+            if impact is not None and threshold is not None:
+                note+='；实测影响 %.2f ms，低于原生准入门槛 %.2f ms'%(impact,threshold)
+            elif impact is not None:
+                note+='；实测影响 %.2f ms；原生判定低于准入门槛（门槛值未保存）'%impact
+            else:
+                note+='；原生判定低于准入门槛（影响时长未保存）'
         notes.append(note)
     primary['evidence']='；'.join(filter(None,[primary.get('evidence')]+notes))
     primary['native_investigation_evidence']=evidence

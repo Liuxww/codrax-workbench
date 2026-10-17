@@ -172,7 +172,10 @@ def _window_finding(row):
         # replacing that frame's scheduler evidence.  Short-frame cohorts have
         # no selected long frame and therefore no per-frame scheduler card.
         result=((selected_detail or {}).get('result') or {}),
-        hypotheses=[hypothesis],comparison=dict(status='single_dataset'),
+        hypotheses=[hypothesis]+[item for item in (selected_detail or {}).get('hypotheses') or []
+                                 if item!=native_primary and item!=hypothesis],
+        native_frame_explanation_evidence=(selected_detail or {}).get('native_frame_explanation_evidence') or [],
+        comparison=dict(status='single_dataset'),
         content_paths=decision.get('content_paths') or [],
         content_path_validation=decision.get('content_path_validation') or {},
         content_submission_summaries=decision.get('content_submission_summaries') or [],
@@ -184,6 +187,8 @@ def _window_finding(row):
         window_evidence=dict(status=row['status'],frame_count=(None if row['status'] in ('failed','cancelled','outside_trace')
                                                             else row.get('frame_count',0)),
             frame_search_status=decision.get('frame_search_status'),frame_search_source=decision.get('frame_search_source'),
+            matching_method=decision.get('matching_method'),time_fallback_used=decision.get('time_fallback_used'),
+            matching_note=decision.get('matching_note'),fallback_reason=decision.get('fallback_reason'),
             frame_location_source=decision.get('frame_location_source'),associated_chains=decision.get('associated_chains'),
             explanation_coverage=row.get('explanation_coverage'),selection_mode=decision.get('selection_mode'),
             composition_inventory=decision.get('composition_inventory'),
@@ -196,7 +201,8 @@ def _window_finding(row):
             analysis_interval=decision.get('analysis_interval'),
             delivery_cycles=decision.get('delivery_cycles'),
             interval_work=row.get('interval_work') or [],
-            explanations=row.get('explanations') or [],
+            explanations=list(row.get('explanations') or [])+list(
+                (selected_detail or {}).get('native_frame_explanations') or []),
             explanation_diagnostics=row.get('explanation_diagnostics') or [],
             frame_association=decision.get('association',decision.get('basis')),
             reverse_chains=decision.get('reverse_chains'),chain_diagnostics=decision.get('chain_diagnostics'),

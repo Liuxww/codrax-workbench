@@ -999,6 +999,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         Value quality=Object{{"source_index",std::int64_t(*source)},{"observed_start_ns",start},
             {"observed_end_ns",end},{"status",output[0]},{"threshold_ns",threshold},
             {"search_start_ns",search_start},{"search_end_ns",end}};
+        bool reverse_frames_available=false;
         if(output[0]==0) {
             const auto begin=output[3],finish=output[4];
             I selected_tid=0;
@@ -1018,6 +1019,8 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
             quality["range_start_ns"]=begin;quality["range_end_ns"]=finish;
             quality["gap_start_ns"]=output[9];quality["gap_end_ns"]=output[10];
             quality["application_frame_count"]=std::int64_t(linked);
+            reverse_frames_available=linked>0;
+            if(reverse_frames_available)quality["selection_method"]="fence_reverse";
             const char* status=linked?"resolved":"resolved_without_queryable_frame";
             quality["application_match_proof"]=Object{{"status",status},
                 {"method","reverse_rs_compthread_vsync_fence_to_application_frame"},
@@ -1034,7 +1037,8 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
                 {"frame_identity_authority","doframe_vsync_id_or_harmony_receive_vsync_id"}};
             plan.external_frame_resolution.push(Object{{"status",linked?"fence_reverse_range_resolved":"fence_range_without_queryable_frame"},
                 {"source_index",std::int64_t(*source)},{"range_start_ns",begin},{"range_end_ns",finish}});
-        } else {
+        }
+        if(!reverse_frames_available) {
             const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,detection)));
             const auto fallback_start=std::max<I>(0,start-lookback);
             std::size_t linked=0;
@@ -1050,8 +1054,10 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
             }
             quality["fallback_start_ns"]=fallback_start;quality["fallback_end_ns"]=end;
             quality["application_frame_count"]=std::int64_t(linked);
+            quality["selection_method"]="fixed_lookback";
             const char* reason="no_qualifying_composition_gap";
             switch(output[0]) {
+                case 0:reason="reverse_range_without_queryable_frame";break;
                 case 2:reason="no_presentation_anchor_before_window_endpoint";break;
                 case 3:reason="no_preceding_application_frame";break;
                 case 4:reason="ambiguous_presentation_anchor";break;
@@ -1213,6 +1219,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             if(existing!=plan.scopes.end()) {
                 if(existing->observation.at("content_paths").null())existing->observation["content_paths"]=Array{};
                 existing->observation["content_paths"].push(producer.evidence);
+                if(main&&existing->purpose=="fence_window_fallback_frame")
+                    existing->purpose="fence_application_frame";
             } else {
                 Value observation=Object{{"window",row},{"content_paths",Array{producer.evidence}},
                     {"frame_scope",range_record(a,b,"resolved","buffer_producer_reverse")}};
@@ -1221,6 +1229,17 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         }
         if(!content_paths.empty())plan.external_frame_resolution.push(Object{{"status","buffer_producers_resolved"},
             {"source_index",I(*source)},{"content_paths",Value(content_paths)}});
+    }
+    const bool content_frame_linked=std::any_of(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),
+        [](const auto& scope){const auto* paths=array(scope.observation.at("content_paths"));
+            return scope.purpose=="fence_application_frame"&&paths&&!paths->empty()&&!scope.frame_links.empty();});
+    if(content_frame_linked) {
+        // The old temporal candidates were staged for identity confirmation,
+        // not queried yet. Proven application associations take precedence;
+        // independent producers remain separate evidence, never UI substitutes.
+        plan.scopes.erase(std::remove_if(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),
+            [](const auto& scope){return scope.purpose=="fence_window_fallback_frame";}),plan.scopes.end());
+        for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].ordinal=i;
     }
     std::vector<I> columns;Array frames;
     std::set<std::tuple<I,I,I>> selected;
@@ -1249,8 +1268,18 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         {"representative",Value()},{"threshold_ns",threshold},{"candidate_frames",Value(frames)},
         {"refresh_period_ns",round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))))},
         {"frame_search_status",frames.empty()?"not_found":"found"},
-        {"frame_search_source",qualities<plan.fence_quality.items().size()&&
-            plan.fence_quality.items()[qualities].at("status").integer(-1)==0?"fence_reverse":"fixed_lookback"}};
+        {"frame_search_source",content_frame_linked?"buffer_producer_reverse":
+            qualities<plan.fence_quality.items().size()?
+                text(plan.fence_quality.items()[qualities].at("selection_method")):"explicit_thread_window"}};
+    const bool time_fallback=text(decision.at("frame_search_source"))=="fixed_lookback";
+    decision["matching_method"]=time_fallback?"time_window":content_frame_linked?"buffer_association":
+        text(decision.at("frame_search_source"))=="fence_reverse"?"fence_association":"explicit_thread_window";
+    decision["time_fallback_used"]=time_fallback;
+    if(time_fallback) {
+        decision["association_status"]="unresolved";
+        decision["fallback_reason"]=plan.fence_quality.items()[qualities].at("application_match_proof").at("reason");
+        decision["matching_note"]="未命中可分析的应用帧关联，按时间窗口（含前三个刷新周期）回退找帧；时间匹配不证明 Fence 到应用的因果关系或实际送显。";
+    }
     if(indices[0]>=0) {
         const auto& frame=frames.at(static_cast<std::size_t>(indices[0]));
         const I left=indices[3]>=0?frames.at(static_cast<std::size_t>(indices[3])).at("end_ns").integer():frame.at("start_ns").integer();

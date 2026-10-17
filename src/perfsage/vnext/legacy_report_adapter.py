@@ -981,6 +981,13 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         target['analysis_results']=append_content_submission_summaries(target['analysis_results'],finding)
         from .native_supplementary_projection import append_native_investigation_evidence
         target['analysis_results']=append_native_investigation_evidence(target['analysis_results'],finding)
+        if interval.get('matching_note'):
+            target['analysis_results'][0]['evidence']='；'.join(filter(None,[
+                target['analysis_results'][0].get('evidence'),interval['matching_note']]))
+        # Native proposal readiness and pattern matching are already decided;
+        # publication only carries the saved result alongside original roots.
+        if finding.get('native_optimization_proposals'):
+            target['optimization_proposals']=finding['native_optimization_proposals']
         baseline_data = None
         if baseline:
             baseline_result = baseline.get('result') or {}

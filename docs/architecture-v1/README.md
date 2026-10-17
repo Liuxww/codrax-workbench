@@ -15,6 +15,7 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 - [丢帧／启动源码与点位链路](public-execution-source-map.md)：固定公开源码、发射语义、控制流、现有实现与优化缺口。
 - [性能优化六层范式](optimization-patterns.md)：14类范式、86个具体模式，逐项列目标、实施策略、证据、排除条件、代码变换和验证；覆盖单帧到跨版本，仅设计。
 - [当前结论逐项映射](optimization-conclusion-mapping.md)：核对公共C++机制、别名、动态族、阶段／提交／未知出口，连接上述模式并标明实际能力缺口，不改变原根因和统计。
+- [卓易通／AOSP原生优化候选](../native-optimization-advice.md)：20种离线审查改法进入共用C++，一级解释／二级方案门禁、具体前后行为、报告投影及尚缺的业务证据；不是完整二级实现。
 - [AOSP 16 完整绘制链专项审查](aosp16-drawing-source-study.md)：当前研究最高优先级；输入与帧前、View／Compose／列表、HWUI／GPU、Buffer／SF／呈现及独立内容旁路，逐项区分已核源码、规则缺口和设备证据；本轮仅研究。
 - [AOSP 16 P1 资源、图形同步和合成事实](aosp16-p1-mechanisms.md)：后续源码核对、共用 C++ 工作解释及优化方向，区分已接通能力和仍待 flow／GPU／目标输出证据的缺口。
 - [AOSP／OH／卓易通帧分析流水线](render-pipeline-analysis-design.md)：设计稿；平台流水线、共用角色、阶段裁切与组合、统一根因及待实施验收，不代表已接通。

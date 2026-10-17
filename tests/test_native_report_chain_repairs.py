@@ -57,6 +57,24 @@ def test_rejected_wait_evidence_is_visible_without_promoting_a_cause():
     assert '低于原生准入门槛' in result[0]['evidence'] and first['evidence']==''
 
 
+@pytest.mark.parametrize('measurements,expected',[
+    (dict(impact_duration_ms=5,impact_threshold_ns=6000000),'实测影响 5.00 ms'),
+    (dict(impact_duration_ns=5000000),'门槛值未保存'),
+    ({},'影响时长未保存'),
+    (dict(impact_duration_ns=None,impact_duration_ms=float('nan')),'影响时长未保存'),
+    (dict(impact_duration_ns=True,impact_duration_ms=-1),'影响时长未保存'),
+])
+def test_rejected_wait_projection_handles_saved_ms_and_missing_measurements(measurements,expected):
+    from perfsage.vnext.native_supplementary_projection import append_native_investigation_evidence
+    row=dict(blocking_status='blocker_unresolved',evidence='原生等待证据',
+             impact_admission='below_threshold',**measurements)
+    first=dict(root_cause='原因待确认',status='insufficient',evidence='')
+    result=append_native_investigation_evidence([first],dict(native_frame_explanation_evidence=[row]))
+    assert expected in result[0]['evidence']
+    assert result[0]['status']=='insufficient' and result[0]['root_cause']=='原因待确认'
+    assert first['evidence']==''
+
+
 def test_frame_envelope_is_measured_but_never_becomes_a_specific_load_cause(tmp_path):
     path=joint_trace(tmp_path/'wrapper.ftrace')
     # Remove the concrete shader: the uninstrumented envelope must stay unknown,

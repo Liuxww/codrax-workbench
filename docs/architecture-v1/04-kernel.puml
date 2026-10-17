@@ -85,6 +85,7 @@ class ScopePlanner <<C++>> {
   +select_fence_window(raw frame bounds, endpoint gaps): WindowPlan
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
+  +Fence selection: proven queryable application association first, existing half-open three-period time fallback second; explicit provenance
   +select_legacy_fence(application frames, endpoint streams): WindowPlan
   +select_fence_application_range(marker catalogue, application frames): BoundedProducerRange
   +busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan
@@ -112,6 +113,16 @@ class BufferDependencyIndex <<C++>> {
   +investigate(scope, evidence, sleep_graphs, constraints, control): buffer-backpressure/1
   +queue identity + exact wake + release scope: resource relief witness, not entire-delay ownership
   +buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union
+}
+class OptimizationAdvisor <<C++>> {
+  +project_optimization_advice(findings, control): repair-proposal/1 candidates and level-1 fallback audit
+  +optimization_portfolio(analysis, control): unique opportunity references, no gain sums or cross-scope causality
+  +target research level 2; unknown business semantics / exclusions / actual location retain level 1
+}
+class OptimizationKnowledge <<C++>> {
+  +reviewed_recipes(): bounded const Recipe range
+  +knowledge_revision: optimization-knowledge/1-aosp-guest
+  +concrete before/after, semantic requirements, exclusions, verification, risk and primary references
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
@@ -284,6 +295,8 @@ LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
 KernelSession *-- ScopePlanner : 1 planner
 ScopePlanner ..> ContentPathIndex : bounded actual producer associations
+RuleEngine ..> OptimizationAdvisor : post-admission additive candidates; preserve roots and budgets
+OptimizationAdvisor ..> OptimizationKnowledge : reviewed solution recipes and counterexamples
 ScopePlanner ..> FramePresentationIndex : bounded actual producer associations
 ContentPathIndex ..> FactIndex : borrow immutable native facts
 DependencyInvestigator ..> BufferDependencyIndex : reuse existing graph budget and bounded producer evidence

@@ -3,6 +3,7 @@
 #include "unit_completion.h"
 #include "unit_finding_projection.h"
 #include "unit_business.h"
+#include "unit_optimization_advisor.h"
 #include "unit_investigation.h"
 #include "unit_frame_matching.h"
 #include "unit_fragments.h"
@@ -650,6 +651,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         if(trace_mode){project_business_result(analysis,manifest);project_native_frame_explanations(analysis,manifest,control);require_trace_fields(analysis);}
         else identity(analysis,"kind",request.at("kind"));
     }
+    analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
     text(field(analysis,"status"),"analysis.status");
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
         {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},

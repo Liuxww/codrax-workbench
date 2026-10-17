@@ -521,6 +521,24 @@
         "buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union"
       ]
     },
+    "OptimizationAdvisor": {
+      "kind": "cpp",
+      "implementation": "native/unit_optimization_advisor.h/.cpp; admitted diagnoses and existing bounded evidence only; no queries or root mutation",
+      "members": [
+        "project_optimization_advice(findings, control): repair-proposal/1 candidates and level-1 fallback audit",
+        "optimization_portfolio(analysis, control): unique opportunity references, no gain sums or cross-scope causality",
+        "target research level 2; unknown business semantics / exclusions / actual location retain level 1"
+      ]
+    },
+    "OptimizationKnowledge": {
+      "kind": "cpp",
+      "implementation": "native/unit_optimization_knowledge.h/.cpp; offline reviewed immutable recipes, not another root registry",
+      "members": [
+        "reviewed_recipes(): bounded const Recipe range",
+        "knowledge_revision: optimization-knowledge/1-aosp-guest",
+        "concrete before/after, semantic requirements, exclusions, verification, risk and primary references"
+      ]
+    },
     "FramePresentationIndex": {
       "kind": "cpp",
       "implementation": "native/unit_presentation.h/.cpp; borrowed compact Perfetto SQLite FrameTimeline facts; instance presentation validation, operation visibility unresolved",
@@ -544,6 +562,7 @@
         "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan",
         "select_fence_thread_intervals(previous/current markers): ThreadScopes",
         "select_application_window(raw frame markers): WindowPlan",
+        "Fence selection: proven queryable application association first, existing half-open three-period time fallback second; explicit provenance",
         "select_legacy_fence(application frames, endpoint streams): WindowPlan",
         "select_fence_application_range(marker catalogue, application frames): BoundedProducerRange",
         "busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan",
@@ -807,6 +826,7 @@
     },
     "RepairProposal": {
       "kind": "value",
+      "implementation": "OA1 repair-proposal/1 native candidates only; final actionable solution and validated device code mapping remain incomplete",
       "members": [
         "code_version: CodeVersion",
         "scope_refs: frame/startup/operation/case/application/version instances (target)",
@@ -1896,6 +1916,8 @@
         "ScopePlanner",
         "ContentPathIndex",
         "BufferDependencyIndex",
+        "OptimizationAdvisor",
+        "OptimizationKnowledge",
         "MatchingEngine",
         "RuleEngine",
         "DependencyInvestigator",
@@ -1946,6 +1968,18 @@
           "ContentPathIndex",
           "dependency",
           "bounded actual producer associations"
+        ],
+        [
+          "RuleEngine",
+          "OptimizationAdvisor",
+          "dependency",
+          "post-admission additive candidates; preserve roots and budgets"
+        ],
+        [
+          "OptimizationAdvisor",
+          "OptimizationKnowledge",
+          "dependency",
+          "reviewed solution recipes and counterexamples"
         ],
         [
           "ScopePlanner",

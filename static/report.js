@@ -243,6 +243,25 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }).join('')}</details>`;
   }
 
+  function optimizationProposalList(proposals){
+    const rows=Array.isArray(proposals)?proposals:[];
+    if(!rows.length)return '';
+    return `<div class="analysis-result-group"><div class="analysis-result-group-title">优化方案候选</div>${rows.map(p=>{
+      const behavior=p.before_after_behavior||{};
+      const conditions=(p.preconditions||[]).filter(c=>c.status==='unknown'&&c.required);
+      const locations=(p.component_locations||[]).filter(c=>/^https:\/\/(?:github\.com|android\.googlesource\.com|developer\.android\.com|source\.android\.com|www\.sqlite\.org)\//.test(c.url||''));
+      return `<details class="analysis-result-evidence"><summary>${esc(p.title||'方案候选')} · 条件待核实</summary>
+        <p>${esc(p.goal||'')}</p><p><strong>适用情形：</strong>${esc(behavior.before||'')}</p>
+        <p><strong>修改位置：</strong>${esc(p.change_target||'')}</p><p><strong>修改方向：</strong>${esc(behavior.after||'')}</p>
+        ${conditions.length?`<p><strong>实施前确认：</strong></p><ul>${conditions.map(c=>`<li>${esc(c.required)}</li>`).join('')}</ul>`:''}
+        ${(p.counterexamples||[]).map(c=>`<p><strong>不适用：</strong>${esc(c)}</p>`).join('')}
+        ${(p.verification_plan||[]).map(c=>`<p><strong>验证：</strong>${esc(c)}</p>`).join('')}
+        ${(p.risks||[]).map(c=>`<p><strong>代价与风险：</strong>${esc(c)}</p>`).join('')}
+        ${locations.map(c=>`<p><a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">上游参考依据</a>；尚未核验为当前业务修改位置。</p>`).join('')}
+        <p class="muted">已保留原始原因；方案条件尚未全部确认，未实施修改，也未验证优化收益。</p></details>`;
+    }).join('')}</div>`;
+  }
+
   function sourceCodeGuidance(cause){
     const guides=[cause,...(Array.isArray(cause?.merged_explanations)?cause.merged_explanations:[])]
       .map(row=>row?.code_guidance).filter(Boolean);
@@ -517,6 +536,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                       : '已比较两帧原始事实，但现有证据尚不能解释差异，以下按目标丢帧分析输出结论。')+'</p>'+analysisResultList(i.target?.analysis_results||[],"目标帧根因",i.key_evidence||[],false))
             +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
           : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
+          ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
