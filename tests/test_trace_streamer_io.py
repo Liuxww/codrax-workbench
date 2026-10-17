@@ -2,7 +2,7 @@
 import sqlite3
 import pytest
 from test_trace_streamer import database
-from perfsage.trace_streamer import discovery,TraceStreamerIndex
+from perfsage.trace_streamer import TraceStreamerIndex
 
 
 def filesystem(database,rows):
@@ -12,14 +12,6 @@ def filesystem(database,rows):
         db.executemany('INSERT INTO file_system_sample VALUES(?,?,?,?,?,?,?,?,?)',rows)
 
 
-
-
-
-
-
-
-
-
 def test_failed_close_and_open_completion_are_respected(database):
     filesystem(database,[(1,105,110,2,3,0,7,100,None),(2,120,125,2,3,1,7,None,'0x4'),
         (3,155,165,2,1,2,7,None,None),(4,140,190,2,3,0,8,101,None),(5,156,164,2,1,2,8,None,None)])
@@ -27,11 +19,3 @@ def test_failed_close_and_open_completion_are_respected(database):
         rows=[e['_file_io_row'] for e in index.iter_fact_events(kinds=['__file_io'])]
     assert next(e for e in rows if e['source_line']==3)['file_path']=='/data/a file.db'
     assert next(e for e in rows if e['source_line']==5)['file_path'] is None
-
-
-
-
-
-
-
-

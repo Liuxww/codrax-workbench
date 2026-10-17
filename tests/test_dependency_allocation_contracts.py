@@ -51,13 +51,6 @@ def digest(value):
         separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def test_complete_dependency_outputs_match_pre_refactor_baseline():
-    expected=json.loads(Path(__file__).with_name('fixtures').joinpath(
-        'dependency_allocation_refactor_golden.json').read_text(encoding='utf-8'))
-    cases=input_cases()
-    assert cases.keys()==expected.keys()
-    for name,args in cases.items():
-        assert digest(rules.analyze_observation(*args))==expected[name], name
 
 
 

@@ -19,21 +19,6 @@ def ipc(flags=None):
 
 
 
-
-
-
-
-
-
-def test_native_ipc_contract_failure_does_not_bypass_oneway_guard():
-    current=ipc(1)
-    current['result']['scenario_evidence']['records'][0]['relationship']['intervals'][0]['end_ns']=1<<54
-    with pytest.raises(ValueError,match='integer contract'):
-        explanations.investigate(current,include_existing=False)
-
-
-
-
 def test_ffrt_executor_measures_exact_running_not_wall_time():
     row=function('FFRTex_task|18446744073709551615')
     row['state_intervals_ns']={'running':[[0,4*MS],[10*MS,14*MS]],'sleep':[[4*MS,10*MS],[14*MS,20*MS]]}
@@ -56,13 +41,3 @@ def test_ffrt_executor_requires_complete_synchronous_same_thread_evidence():
                     {'state_intervals_ns':{'sleep':[[0,20*MS]]}}):
         row=function('H:FFRTex_task|1');row.update(changes)
         assert measure(finding([row]))==[]
-
-
-def test_ffrt_duplicate_intervals_permutation_and_shared_query_entry():
-    rows=[function('FFRTex_task|1',b=15*MS),function('FFRTex_task|2',a=10*MS)]
-    assert measure(finding(rows))==measure(finding(rows[::-1]))
-    assert measure(finding(rows))[0]['impact_duration_ms']==20
-    from test_deterministic_explanations import fixture,finding as queried
-    _,_,raw=fixture('FFRTex_task|1')
-    result=explanations.investigate(queried(raw))
-    assert not any(row['root_cause_id']=='oh_ffrt_executor_cpu' for row in result['causes'])

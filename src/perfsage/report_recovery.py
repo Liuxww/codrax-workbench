@@ -3,17 +3,19 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import logging
+import time
+
+LOGGER=logging.getLogger(__name__)
 
 
 def atomic_text(path, text):
     return _atomic_write(path,lambda stream:stream.write(text))
 
 
-
 def atomic_json(path, value, **options):
     """Keep formatted output without materializing a second full result string."""
     return _atomic_write(path,lambda stream:json.dump(value,stream,**options))
-
 
 
 def _atomic_write(path, write):

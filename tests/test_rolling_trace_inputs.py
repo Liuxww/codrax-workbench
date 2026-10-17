@@ -3,11 +3,7 @@ import pytest
 
 from perfsage.vnext import engine
 from perfsage.vnext.case_working_set import staged_trace
-from perfsage.vnext.run_pipeline import AnalysisContext,ParsedSources
-
-
-
-
+from perfsage.vnext.run_pipeline import AnalysisContext
 
 
 def test_window_copy_context_cleans_on_consumer_error(tmp_path):

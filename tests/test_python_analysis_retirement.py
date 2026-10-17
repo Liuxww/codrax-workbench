@@ -40,20 +40,8 @@ def test_retired_python_controller_is_not_shipped_as_a_callable(name):
     ('perfsage.vnext.window_analysis','_run_window_rows_oracle'),
 ])
 def test_retired_mode_controller_is_not_shipped_as_a_callable(module,name):
-    from importlib import import_module
-    assert not hasattr(import_module(module),name)
-
-
-def test_native_failure_is_durable_without_falling_back_to_python(tmp_path,monkeypatch):
-    from test_run_pipeline import make_run
-    run=make_run(tmp_path)
-    def fail(*args,**kwargs):raise native_unit.NativeUnitRejected('retirement-rejected')
-    monkeypatch.setattr(native_unit,'execute',fail)
-    with pytest.raises(native_unit.NativeUnitRejected,match='retirement-rejected'):
-        engine.analyze_run(run,workers=1)
-    assert not (run/'analysis.json').exists()
-    assert any(row['stage']=='analyze' and row['status']=='failed' and 'retirement-rejected' in row['error']
-               for row in engine.run_status(run)['stages'])
+    from importlib.util import find_spec
+    assert find_spec(module) is None
 
 
 def test_benchmark_runs_only_native_and_does_not_claim_unmeasured_equivalence(tmp_path):

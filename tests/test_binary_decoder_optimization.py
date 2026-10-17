@@ -5,7 +5,6 @@ import pytest
 from perfsage.sys_trace import Field, SysTraceError, _compile_field_value, _field_value, _integer
 from perfsage.stage_cache_vnext import StageCache
 from perfsage.analysis_state import fingerprint
-from perfsage.query_runtime import SourceQueryRuntime
 
 
 @pytest.mark.parametrize('size', [1,2,4,8])
@@ -55,21 +54,3 @@ def test_canonical_payload_checksum_and_old_cache_identity(tmp_path,inline,monke
     assert not calls and saved['checksum']==expected
     cache.state.put('a'*64,saved)
     assert cache._lookup_key('a'*64)[0]=={'unicode':'\u4e2d\u6587','nested':[[1,2],{'float':0.125,'null':None}]}
-
-
-def test_owned_noncompact_generation_reuses_and_evicts_numeric_indexes():
-    ids=[]
-    def query(raw,queries,backend):
-        ids.append(raw['_fact_query_index'])
-        return []
-    first={'_query_index_owned':True}
-    second={'_query_index_owned':True}
-    with SourceQueryRuntime(1,query) as runtime:
-        runtime.query(first,[],'numpy')
-        runtime.query(first,[],'numpy')
-        assert ids[0] is ids[1]
-        runtime.query(second,[],'numpy')
-        assert '_fact_query_index' not in first
-        runtime.query(first,[],'numpy')
-        assert ids[-1] is not ids[0]
-    assert '_fact_query_index' not in first

@@ -1,7 +1,7 @@
 import sqlite3
 import pytest
 
-from perfsage.trace_streamer import TraceStreamerIndex, discovery, executable, prepare
+from perfsage.trace_streamer import TraceStreamerIndex, executable, prepare
 
 
 @pytest.fixture
@@ -34,12 +34,6 @@ def database(tmp_path):
         INSERT INTO args VALUES(10,1,1,2);
         ''')
     return path
-
-
-
-
-
-
 
 
 def test_thread_identity_and_half_open_query(database):
@@ -116,38 +110,6 @@ def test_state_order_index_avoids_temporary_sort_and_keeps_records(database):
         assert list(index.iter_state_records())==before
 
 
-def test_empty_official_export_falls_back_and_empty_native_is_invalid(database,tmp_path,monkeypatch):
-    import perfsage.trace_streamer as module
-    from perfsage.vnext import engine
-    from perfsage.trace_validity import InvalidTraceError
-    with sqlite3.connect(str(database)) as db:
-        for table in ('thread_state','callstack','instant','sched_slice'):db.execute('DELETE FROM '+table)
-    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
-    monkeypatch.setattr(module,'prepare',lambda *a,**k:database)
-    calls=[]
-    monkeypatch.setattr(module,'identity',lambda config:['fixture'])
-    def native(*args,**kwargs):
-        calls.append(1)
-        return dict(event_count=2,functions={},states={})
-    monkeypatch.setattr(engine,'snapshot',native)
-    source=dict(format='openharmony_sys',path=str(database),sha256='fixture',status='observed')
-    assert engine.load_trace_snapshot(source,tmp_path/'cache',{})['event_count']==2
-    assert calls==[1]
-    monkeypatch.setattr(engine,'snapshot',lambda *a,**k:dict(event_count=0,functions={},states={}))
-    with pytest.raises(InvalidTraceError):engine.load_trace_snapshot(source,tmp_path/'cache',{})
-    parsed,raw,measurement=engine._parse_source((source,tmp_path/'parse.sqlite',{}))
-    assert raw is None and parsed['skipped_invalid'] and measurement['status']=='unsupported'
-
-
-def test_empty_export_dependency_is_not_reused(database):
-    from perfsage.trace_streamer import cached_snapshot_valid
-    raw=discovery(database)
-    with sqlite3.connect(str(database)) as db:
-        for table in ('thread_state','callstack','instant','sched_slice'):db.execute('DELETE FROM '+table)
-    stat=database.stat();raw['_fact_index_identity']=[stat.st_size,stat.st_mtime_ns]
-    assert not cached_snapshot_valid(raw)
-
-
 
 
 def test_all_invalid_trace_task_publishes_warning_and_succeeds(tmp_path,monkeypatch):
@@ -167,16 +129,6 @@ def test_all_invalid_trace_task_publishes_warning_and_succeeds(tmp_path,monkeypa
     assert result['coverage']['analyzed']==0 and result['coverage']['unsupported']==0
     from pathlib import Path
     assert '存在 1 份无效 Trace' in (Path(run)/'report.html').read_text(encoding='utf-8')
-
-
-
-
-
-
-
-
-
-
 
 
 def test_state_overlap_half_open_queries_and_equal_start_order(database):
@@ -232,35 +184,6 @@ def test_export_is_closed_atomic_and_reused(database,tmp_path,monkeypatch,platfo
         assert index.parsed_events==10
 
 
-def test_missing_database_dependency_invalidates_only_its_cache(database,tmp_path):
-    from perfsage.stage_cache_vnext import StageCache
-    from perfsage.trace_streamer import cached_snapshot_valid
-    raw=discovery(database)
-    cache=StageCache(tmp_path/'stages.db',value_validator=cached_snapshot_valid)
-    cache.run('parse','fixture',{},lambda:raw)
-    assert cache.lookup('parse','fixture',{}) is not None
-    database.unlink()
-    assert cache.lookup('parse','fixture',{}) is None
-    replacement=cache.run('parse','fixture',{},lambda:{'replacement':True})
-    assert not replacement.cache_hit and replacement.value=={'replacement':True}
-
-
-def test_formal_engine_selects_sqlite_without_python_sys_reparse(database,tmp_path,monkeypatch):
-    import perfsage.trace_streamer as module
-    from perfsage.vnext import engine
-    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
-    monkeypatch.setattr(module,'prepare',lambda *a,**k:database)
-    monkeypatch.setattr(engine,'snapshot',lambda *a,**k:pytest.fail('full SYS reparse'))
-    source={'format':'openharmony_sys','path':str(database),'sha256':'fixture'}
-    raw=engine.load_trace_snapshot(source,tmp_path/'cache.sqlite',{'max_events':100})
-    assert raw['_fact_index_kind']=='trace_streamer'
-    result=(source,raw,{'cache_hit':False})
-    monkeypatch.setattr(engine,'write_snapshot',lambda *a,**k:pytest.fail('duplicate full fact store'))
-    assert engine._reference_parse_result((source,tmp_path/'cache.sqlite',{}),result) is result
-
-
-
-
 
 
 def _supply_database(path):
@@ -273,8 +196,6 @@ def _supply_database(path):
         INSERT INTO measure VALUES(100,1,123.9,1),(120,1,234,1),(120,1,345,1),
           (200,1,456,1),(90,1,'100',2),(110,1,900,3),(180,1,800,3);
         ''')
-
-
 
 
 def test_unfinished_supply_reader_cannot_publish_partial_columns(database):
@@ -298,8 +219,6 @@ def test_cached_supply_keeps_sqlite_thread_and_closed_owner_validation(database)
         with pytest.raises(sqlite3.ProgrammingError):next(events)
 
 
-
-
 @pytest.mark.parametrize('value',[None,'123','bad'])
 def test_frequency_numeric_path_preserves_invalid_serializer_input(database,value):
     _supply_database(database)
@@ -308,8 +227,6 @@ def test_frequency_numeric_path_preserves_invalid_serializer_input(database,valu
         with pytest.raises(TypeError):list(index.iter_resource_events(['cpu_frequency']))
         with pytest.raises(TypeError):index.supply_context()
         assert 'cpu_frequency' not in index._supply_columns
-
-
 
 
 def test_equal_concurrent_exports_share_one_official_process(database,tmp_path,monkeypatch):
@@ -329,35 +246,8 @@ def test_equal_concurrent_exports_share_one_official_process(database,tmp_path,m
     assert paths[0]==paths[1] and len(calls)==1
 
 
-@pytest.mark.parametrize('failure',['execution','discovery'])
-def test_shared_loader_falls_back_to_native_only_for_official_failure(database,tmp_path,monkeypatch,failure):
-    import perfsage.trace_streamer as module
-    from perfsage.vnext import engine
-    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
-    def broken(*args,**kwargs):raise module.TraceStreamerError('official failed')
-    monkeypatch.setattr(module,'prepare',broken if failure=='execution' else lambda *a,**k:database)
-    if failure=='discovery':
-        def invalid(*args,**kwargs):raise ValueError('invalid schema')
-        monkeypatch.setattr(module,'discovery',invalid)
-    calls=[]
-    def native(path,digest,limits,**kwargs):
-        calls.append((path,digest,limits));return {'extractor_backend':'native','event_count':10}
-    monkeypatch.setattr(engine,'snapshot',native)
-    source={'format':'openharmony_sys','path':str(database),'sha256':'fixture'}
-    raw=engine.load_trace_snapshot(source,tmp_path/'cache.sqlite',{'max_events':100,'trace_streamer':{'enabled':True}})
-    assert raw['extractor_backend']=='native' and len(calls)==1
-    assert calls[0][1]=='fixture' and calls[0][2]['max_events']==100
-    assert 'trace_streamer' not in calls[0][2]
 
 
-def test_official_event_budget_is_not_bypassed_by_native(database,tmp_path,monkeypatch):
-    import perfsage.trace_streamer as module
-    from perfsage.vnext import engine
-    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
-    monkeypatch.setattr(module,'prepare',lambda *a,**k:database)
-    monkeypatch.setattr(engine,'snapshot',lambda *a,**k:pytest.fail('budget bypass'))
-    with pytest.raises(ValueError,match='event budget'):
-        engine.load_trace_snapshot({'format':'openharmony_sys','path':str(database),'sha256':'fixture'},tmp_path/'cache.sqlite',{'max_events':1})
 
 
 def test_failed_official_export_is_explicit_and_leaves_no_database(database,tmp_path,monkeypatch):
@@ -389,5 +279,3 @@ def test_official_failure_diagnostic_is_bounded_and_distinguishes_timeout(tmp_pa
     assert error.diagnostic['exit_code'] is None
     assert len(error.diagnostic['output_tail'])<=4096
     assert 'cannot create SQLite output' in str(error)
-
-

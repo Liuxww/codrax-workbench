@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def build(wheel,output):
     wheel=Path(wheel) if wheel else None
     directory=ROOT/'deploy'/'workbench-linux'
-    filenames=('install.sh','start.py','update.py','migrate.py','source_runtime.py','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
+    filenames=('install.sh','start.py','update.py','migrate.py','source_runtime.py','retired-source.json','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
     files={'README.md':(directory/'README.md').read_bytes()}
     # Exactly one deployment model: systemd supervises the loopback backend,
     # nginx is the external HTTP entry. Root wrappers delegate to these scripts.

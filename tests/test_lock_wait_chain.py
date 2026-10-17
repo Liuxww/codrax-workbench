@@ -1,7 +1,6 @@
 """Shared native owner dependencies, recursively reused by all scope types."""
 from copy import deepcopy
 import pytest
-from perfsage.analysis.explanations import investigate
 from test_deterministic_explanations import fixture
 from test_public_lifecycle import call
 
@@ -17,25 +16,3 @@ def raw_lock():
     raw['states']['20']=[[0,20*MS,'running',3,4,1]]
     raw['wakes']={'10':[dict(wait_start_ns=0,timestamp_ns=20*MS,waker_tid=20,exited_state='sleep',source_line=5)]}
     return raw
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

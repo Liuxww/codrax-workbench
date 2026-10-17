@@ -60,8 +60,6 @@ def test_cap_keeps_execution_inventory_even_when_no_display_slots(limit):
     if limit==0:assert '不能判断正常' in page
 
 
-
-
 def test_sampler_bounds_memory_and_prevents_early_large_source_monopoly():
     display=FrameDisplay(20)
     for group in range(12):
@@ -73,53 +71,3 @@ def test_sampler_bounds_memory_and_prevents_early_large_source_monopoly():
     assert sum(map(len,display.buckets.values()))==20
     assert len(display.heap)<=display.limit+2*len(display.groups)
     assert [r['position'] for r in rows if r['source_id']=='0']==list(range(sum(r['source_id']=='0' for r in rows)))
-
-
-def test_normal_targets_keep_operations_without_root_queries(tmp_path,monkeypatch):
-    from test_case_execution_pipeline import make_run
-    from test_target_admission import normal
-    from perfsage.vnext import engine
-    _,traces=make_run(tmp_path)
-    for path in traces:normal(path)
-    run=engine.create_run([tmp_path/'target'],tmp_path/'normal-ops',baseline=[tmp_path/'baseline'],
-        workers=1,backend='python',jank_mode='frame_duration')
-    manifest=engine.read_json(run/'import.json')
-    manifest['local_scopes']=[dict(source_id=s['source_id'],side=s['side'],test_case_name='启动',
-        test_case_execution_id=s['test_case_execution_id'],operation_index=1,operation_name='open',
-        start_us=0,end_us=10000000,time_domain='trace') for s in manifest['sources']]
-    engine.write_json(run/'import.json',manifest)
-    from perfsage.vnext import operation_report
-    project=operation_report.project_frames;calls=[]
-    def record_projection(raw,sources,*args,**kwargs):
-        calls.append(({s['source_id'] for s in sources},set(raw)))
-        return project(raw,sources,*args,**kwargs)
-    monkeypatch.setattr(operation_report,'project_frames',record_projection)
-    monkeypatch.setattr(engine,'query_snapshot',lambda *a,**k:pytest.fail('normal targets must not trigger root queries'))
-    result=engine.analyze_run(run,workers=1,backend='python')
-    rows=list(result['operation_frame_observations']['rows'])
-    assert {r['scope']['test_case_execution_id'] for r in rows}=={'101','102'}
-    assert {r['side'] for r in rows}=={'target','baseline'}
-    assert not list(result['findings'])
-    assert result['case_batch_execution']['completed']==2
-    # Frame construction is now native. The operation population still covers
-    # every source, including normal targets, without Python frame projection.
-    assert calls==[]
-    assert {row['source_id'] for row in rows}=={row['source_id'] for row in manifest['sources']}
-    assert result['operation_frame_observations']['unscoped']==0
-    assert len([row for row in result['stage_metrics'] if row['stage']=='native_unit'])==2
-
-
-def test_real_case_batches_match_janks_beyond_first_execution(tmp_path):
-    from test_case_execution_pipeline import make_run
-    from perfsage.vnext import engine
-    run,_=make_run(tmp_path)
-    manifest=engine.read_json(run/'import.json')
-    manifest['local_scopes']=[dict(source_id=s['source_id'],side=s['side'],test_case_name='启动',
-        test_case_execution_id=s['test_case_execution_id'],operation_index=1,operation_name='open',
-        start_us=0,end_us=10000000,time_domain='trace') for s in manifest['sources']]
-    engine.write_json(run/'import.json',manifest)
-    result=engine.analyze_run(run,workers=1,backend='python')
-    janks=[r for r in result['findings'] if r['side']=='target' and r.get('metric_kind')=='jank']
-    assert janks and {r['scope']['test_case_execution_id'] for r in janks}=={'101','102'}
-    assert all(r['scope']['operation_name']=='open' for r in janks)
-    assert {r['scope']['test_case_execution_id'] for r in result['operation_frame_observations']['rows']}=={'101','102'}

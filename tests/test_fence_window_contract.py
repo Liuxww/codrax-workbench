@@ -2,14 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 import pytest
 
-from perfsage.analysis.fence_chain import resolve,select_window,explanation_coverage
 from test_reverse_fence_chain import fixture
-
-
-
-
-
-
 
 
 def population(platform='guest',short=False):
@@ -38,132 +31,6 @@ def population(platform='guest',short=False):
         raw['functions'][tid].extend(rows)
     raw['_analysis_platform']=platform
     return raw
-
-
-@pytest.mark.parametrize('platform',['guest','harmony'])
-def test_cpp_inventory_uses_completion_and_retains_outside_predecessor(platform):
-    raw=population(platform)
-    result=resolve(raw,330_000_000,331_000_000,platform)
-    assert len(result['composition_inventory'])==1
-    assert result['chains'][0]['fence_gap']['start_ns']==250_000_000
-    assert result['chains'][0]['fence_gap']['end_ns']==350_000_000
-    assert not resolve(raw,320_000_000,330_000_000,platform)['composition_inventory']
-    assert not resolve(raw,331_000_000,360_000_000,platform)['composition_inventory']
-
-
-
-
-def test_missing_link_does_not_erase_anomalous_gap():
-    raw=population();raw['functions']['11'][-2]['name']='DrawFrames 777'
-    result=resolve(raw,330_000_000,331_000_000,'guest')
-    assert not result['chains'] and result['diagnostics']
-    plan=select_window(result,33_333_334)
-    assert plan['gap_duration_ns']==100_000_000 and plan['selection_mode']=='multi_frame'
-    assert plan['selected_chains']==[]
-
-
-
-
-def test_untyped_hop_lengths_preserve_all_anomalies_without_typical_frame_claim():
-    result=dict(chains=[dict(hops=[dict(start_ns=0,end_ns=70)]),
-        dict(hops=[dict(start_ns=110,end_ns=120)])],composition_inventory=[
-        dict(chain_index=0,fence_gap=dict(start_ns=0,end_ns=100)),
-        dict(chain_index=1,fence_gap=dict(start_ns=100,end_ns=200))])
-    plan=select_window(result,33)
-    assert plan['selection_mode']=='multi_frame'
-    assert plan['representative_chain']==-1
-    assert plan['anomalous_gap_count']==2 and plan['gap_duration_ns']==200
-    assert plan['selected_chains']==[0,1]
-
-
-def test_exact_threshold_and_missing_predecessor_are_not_proven_gaps():
-    threshold=33_333_334
-    def plan(start,end,frame_start,frame_end):
-        return select_window(dict(chains=[dict(hops=[dict(start_ns=frame_start,end_ns=frame_end)])],
-            composition_inventory=[dict(chain_index=0,fence_gap=dict(start_ns=start,end_ns=end))]),threshold)
-    assert plan(0,threshold,0,threshold)['selection_mode']=='unverified'
-    assert plan(-1,100_000_000,0,100_000_000)['gap_duration_ns']==0
-    assert plan(-1,100_000_000,0,100_000_000)['selected_chains']==[]
-    # A long application slice outside the delayed presentation gap is context,
-    # not proof that this is the typical long frame for that gap.
-    assert plan(100_000_000,200_000_000,0,90_000_000)['selection_mode']=='multi_frame'
-
-
-def test_missing_fence_sequence_keeps_window_unverified():
-    raw=population()
-    for tid in ('32','33'):
-        raw['functions'][tid][-1]['name']=raw['functions'][tid][-1]['name'].replace(' 51',' 57')
-    result=resolve(raw,330_000_000,331_000_000,'guest')
-    plan=select_window(result,33_333_334)
-    assert len(result['composition_inventory'])==1
-    assert result['chains'][0]['fence_gap']['start_ns']==-1
-    assert plan['selection_mode']=='unverified' and plan['selected_chains']==[]
-
-
-def test_coverage_excludes_unknown_duplicate_and_outside_gap_work():
-    gap=dict(start_ns=100,end_ns=200)
-    def detail(a,b,impact,status='supported'):
-        return dict(frame=dict(start_ns=a,end_ns=b,fence_gap=gap),impact_ms=impact/1e6,evidence_status=status)
-    details=[detail(0,100,100),detail(100,150,30),detail(100,150,50),detail(150,200,50,'insufficient')]
-    assert explanation_coverage(details,100)==dict(basis='anomalous_fence_gap_union',
-        total_ns=100,explained_ns=30,unexplained_ns=70,ratio=.3,status='measured')
-    assert explanation_coverage(details,0)['ratio'] is None
-
-
-def test_partial_scope_does_not_assign_outside_running_to_gap():
-    detail=dict(frame=dict(start_ns=0,end_ns=100,fence_gap=dict(start_ns=50,end_ns=100)),
-                evidence_status='supported',impact_ms=40/1e6)
-    assert explanation_coverage([detail],50)['explained_ns']==0
-    detail['impact_ms']=70/1e6
-    assert explanation_coverage([detail],50)['explained_ns']==20
-    detail['result']=dict(functions=[dict(thread_id=10),dict(thread_id=11)])
-    assert explanation_coverage([detail],50)['explained_ns']==0
-
-
-def test_proven_thread_endpoint_interval_is_not_clipped_to_fence_wall_times():
-    detail=dict(frame=dict(start_ns=80,end_ns=180,endpoint_interval=True,
-        fence_gap=dict(start_ns=250,end_ns=350)),evidence_status='supported',impact_ms=70/1e6)
-    assert explanation_coverage([detail],100)['explained_ns']==70
-    # Finding a frame alone does not supply endpoint association evidence.
-    detail['frame']['endpoint_interval']=False
-    assert explanation_coverage([detail],100)['explained_ns']==0
-
-
-def test_one_window_remains_one_report_entry_with_nested_frames():
-    from perfsage.vnext.window_report import _report_windows,_window_finding
-    raw=population(short=True);result=resolve(raw,0,500_000_000,'guest')
-    decision=dict(reverse_chains=result['chains'],kind='short_frames',representative=result['chains'][0]['application'],
-        selection_mode='multi_frame',composition_inventory=result['composition_inventory'],
-        explanation_coverage=dict(status='measured',ratio=0,total_ns=100,explained_ns=0,unexplained_ns=100))
-    row=dict(window=dict(row=2,start_ms=0,end_ms=500,application_name='app'),status='analyzed',
-        frame_decision=decision,details=[],frame_count=2,findings=[],renderthread_submission={})
-    rows=list(_report_windows([row]));assert len(rows)==1
-    finding,status=_window_finding(rows[0])
-    assert finding['observation_id']=='window-2' and finding['count']==1
-    assert finding['window_evidence']['frame_count']==2
-    assert status=='insufficient'
-
-
-def test_old_stage_support_without_gap_coverage_is_not_confirmed_window_impact():
-    from perfsage.vnext.window_report import _window_finding
-    chain=resolve(population(),0,500_000_000,'guest')['chains'][0]
-    detail=dict(frame=chain['stages'][0],evidence_status='supported',impact_ms=10,conclusion='work高负载',
-        hypothesis=dict(status='supported',mechanism='function_load',function='work'),result={})
-    row=dict(window=dict(row=2,start_ms=0,end_ms=500,application_name='app'),status='analyzed',frame_count=2,
-        frame_decision=dict(kind='fence_frame',reverse_chains=[chain],representative=chain['application']),details=[detail])
-    _,status=_window_finding(row)
-    assert status=='insufficient'
-
-
-@pytest.mark.parametrize('platform,expected',[
-    ('guest',['10','11','20','32','33']),('harmony',['10','30','31','32','33'])])
-def test_chart_lanes_follow_pipeline_not_root_ranking(platform,expected):
-    from perfsage.vnext.window_chain_projection import chart
-    chain=resolve(population(platform),0,500_000_000,platform)['chains'][0]
-    tracks=[dict(thread_key=tid,kind='slice',events=[]) for tid in reversed(expected)]
-    detail=dict(frame=dict(start_ns=chain['start_ns'],end_ns=chain['end_ns']),result={'frame_trace_window':dict(tracks=tracks)})
-    view=chart(chain,[detail])
-    assert [track['thread_key'] for track in view['tracks']]==expected
 
 
 @pytest.mark.parametrize('short',[False,True])
@@ -203,23 +70,3 @@ def test_actual_window_flow_and_single_report_entry(tmp_path,short):
     assert '30' not in chart.get('thread_order',[]) and '32' not in chart.get('thread_order',[])
     from perfsage.reporting import ReportRenderer
     assert 'html' in ReportRenderer().render(payload).lower()
-
-
-def test_unlinked_composition_remains_visible_without_claiming_an_app_root():
-    from perfsage.vnext.window_chain_projection import window_chart
-    from perfsage.vnext.window_report import _window_finding
-    result=resolve(population(),330_000_000,331_000_000,'harmony')
-    assert not result['chains'] and result['composition_inventory']
-    details=[]
-    for item in result['composition_inventory']:
-        for frame in item['observed_hops']:
-            frame=dict(frame,start_ns=0,end_ns=400_000_000,chain_index=-1)
-            details.append(dict(frame=frame,result=dict(frame_trace_window=dict(
-                tracks=[dict(thread_key=str(frame['thread_id']),kind='slice',events=[])]))))
-    chart=window_chart([],details)
-    assert chart is not None and chart['main_thread_key']==''
-    assert '32' in chart['thread_order'] and '33' in chart['thread_order']
-    row=dict(window=dict(row=2,start_ms=330,end_ms=331,application_name='app'),status='analyzed',frame_count=1,
-        frame_decision=dict(kind='no_frame',reverse_chains=[],composition_inventory=result['composition_inventory']),details=[])
-    finding,status=_window_finding(row)
-    assert status=='insufficient' and finding['count']==1

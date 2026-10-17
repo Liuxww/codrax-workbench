@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 import pytest
 
-from perfsage.report_recovery import ReportState, atomic_text
+from perfsage.report_recovery import atomic_text
 
 
 def plain(name):
@@ -29,20 +29,6 @@ class Workflow:
         return {"solutions": []}
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_atomic_write_failure_keeps_last_readable_report(tmp_path, monkeypatch):
     path = tmp_path / "report.html"
     atomic_text(path, "old report")
@@ -53,7 +39,3 @@ def test_atomic_write_failure_keeps_last_readable_report(tmp_path, monkeypatch):
         atomic_text(path, "new report")
     assert path.read_text(encoding="utf-8") == "old report"
     assert not list(tmp_path.glob("*.tmp"))
-
-
-
-

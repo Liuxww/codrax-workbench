@@ -29,8 +29,8 @@
       "id":"F03","priority":1,"topic":"FFRT、线程池、协程、依赖与任务排队","state":"partial_native_behavior_verified",
       "research_packets":["R03","R03-lifecycle-addendum","R03-endpoint-followup"],"candidate_pack":"public_ipc_ffrt_candidates.json",
       "additional_source_pack":"public_ffrt_wake_candidate.json",
-      "research_review":"luna-r03-ffrt-lifecycle-research/codex-implementation.json",
-      "endpoint_research_review":"luna-r03-ffrt-endpoint-followup/codex-implementation.json",
+      "research_review":"docs/research/luna/luna-r03-ffrt-lifecycle-research/codex-implementation.json",
+      "endpoint_research_review":"docs/research/luna/luna-r03-ffrt-endpoint-followup/codex-implementation.json",
       "native_deliveries":[
         "public ABI 2: complete same-thread FFRT task/executor measured Running union; submission/wakeup/absence is not execution evidence",
         "public-lifecycle ABI 1: uint64 gid plus process lifetime joins submission to cross-thread nonoverlapping execution segments",

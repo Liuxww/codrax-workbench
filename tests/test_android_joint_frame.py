@@ -2,7 +2,6 @@ from copy import deepcopy
 
 import pytest
 
-from perfsage.analysis.rules import analyze_observation, exclusive_function_load
 
 MS = 1_000_000
 
@@ -31,36 +30,6 @@ def raw_fixture():
         io_intervals=[],filemap_events=[],interrupt_intervals=[],thread_lifecycles={},quality=[],last_ns=80*MS)
 
 
-
-
-
-
-
-
-
-
-
-
-def test_call_trees_and_running_coverage_are_thread_local():
-    functions=[dict(function(1,'parent',0,50),thread_id=10,complete=True,states_ns={'running':50*MS}),
-        dict(function(2,'child',0,20,1),thread_id=10,complete=True,states_ns={'running':20*MS}),
-        dict(function(3,'render',0,50),thread_id=20,complete=True,states_ns={'running':10*MS}),
-        dict(function(4,'child',0,20,3),thread_id=20,complete=True,states_ns={'running':0})]
-    running=[dict(start_ns=0,end_ns=50*MS,thread_id=10),
-             dict(start_ns=40*MS,end_ns=50*MS,thread_id=20)]
-    loads={row['name']:row for row in exclusive_function_load(functions,running)}
-    assert loads['parent']['running_ns']==30*MS
-    assert loads['render']['running_ns']==10*MS  # main's Running must not subtract 20ms
-    assert loads['child']['running_ns']==20*MS
-    assert loads['child']['calls']==2
-
-
-
-
-
-
-
-
 def test_package_suffix_cut_at_dot_is_an_application_not_worker():
     from perfsage.aosp_frame_identity import application_frame_thread_name
     assert application_frame_thread_name('.ugc.aweme.lite')
@@ -68,5 +37,3 @@ def test_package_suffix_cut_at_dot_is_an_application_not_worker():
     assert not application_frame_thread_name('Lynx_TASM')
     assert not application_frame_thread_name('Animator-Render')
     assert not application_frame_thread_name('android.anim')
-
-

@@ -50,11 +50,3 @@ def test_subthreshold_and_invalid_intervals_are_not_claimed():
     assert measure(finding([function('RSMainThread::ProcessCommandUni',b=100)]))==[]
     bad=function('RSMainThread::ProcessCommandUni');bad['state_intervals_ns']={'running':[[10,5]]}
     with pytest.raises(ValueError):measure(finding([bad]))
-
-
-def test_shared_investigation_entry_uses_native_public_rules():
-    from test_deterministic_explanations import fixture,finding as queried
-    from perfsage.analysis.explanations import investigate
-    _,_,raw=fixture('RSMainThread::ProcessCommandUni [1,2]')
-    value=investigate(queried(raw))
-    assert not any(row['root_cause_id']=='oh_rs_command_execution' for row in value['causes'])

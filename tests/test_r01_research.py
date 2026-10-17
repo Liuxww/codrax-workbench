@@ -64,21 +64,3 @@ def test_code_guidance_survives_common_conclusion_projection():
     assert merged[0]['root_cause']=='既有根因'
     projected=_frame_summary(dict(target=dict(analysis_results=merged)))
     assert any(row.get('code_guidance') for row in projected['target']['analysis_results'])
-
-
-@pytest.mark.parametrize('flags',['[10,6] [7,','[10,6] [10,6]','[10,6] [8,18446744073709551616]'])
-def test_real_fence_entry_does_not_use_a_valid_prefix_of_bad_batch(flags):
-    from test_reverse_fence_chain import fixture
-    from perfsage.analysis.fence_chain import resolve
-    raw=fixture('harmony')
-    raw['functions']['30'][1]['name']='H:RSMainThread::ProcessCommandUni '+flags
-    assert resolve(raw,220,231,'harmony')['chains']==[]
-
-
-def test_real_fence_entry_supports_uint64_identity_without_overflow():
-    from test_reverse_fence_chain import fixture
-    from perfsage.analysis.fence_chain import resolve
-    raw=fixture('harmony');large='18446744073709551615'
-    raw['functions']['10'][1]['name']='H:MarshRSTransactionData transactionFlag:[10,'+large+']'
-    raw['functions']['30'][1]['name']='H:RSMainThread::ProcessCommandUni [10,'+large+']'
-    assert resolve(raw,220,231,'harmony')['chains'][0]['application']['frame_id']=='45'

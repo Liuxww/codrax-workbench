@@ -6,7 +6,7 @@ import pytest
 
 from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,PAGE_SIZE,SysTraceError
 from perfsage.sys_filemap import extract,write_database
-from perfsage.trace_streamer import TraceStreamerIndex,discovery
+from perfsage.trace_streamer import TraceStreamerIndex
 from test_trace_streamer import database
 
 
@@ -67,5 +67,3 @@ def test_optional_failure_rolls_back_partial_supplement_not_official_facts(tmp_p
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='perfsage_filemap'").fetchone()
         assert db.execute('SELECT value FROM perfsage_filemap_meta').fetchone()[0]=='filemap row budget exceeded'
     assert 'filemap row budget exceeded' in caplog.text
-
-

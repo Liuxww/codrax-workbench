@@ -29,6 +29,49 @@ def command(venv, *args):
     return [str(Path(venv)/'bin/python'),'-m','perfsage.workbench.cli',*map(str,args)]
 
 
+def retire_sources(project, stage):
+    """Archive exact retired source paths left by an overlaid source ZIP."""
+    project = Path(project).resolve()
+    manifest = project/'deploy/workbench-linux/retired-source.json'
+    if not manifest.is_file():
+        return []
+    value = json.loads(manifest.read_text(encoding='utf-8'))
+    if value.get('schema') != 'codrax-retired-source/1' or not isinstance(value.get('paths'), list):
+        raise ValueError('Invalid retired source manifest')
+    targets = []
+    for relative in value['paths']:
+        if not isinstance(relative, str) or '\\' in relative:
+            raise ValueError('Invalid retired source path')
+        path = Path(relative)
+        allowed = relative.startswith(('src/perfsage/', 'scripts/', 'docs/', 'contracts/', 'examples/')) or relative == 'run.py'
+        if not allowed or path.is_absolute() or '..' in path.parts or path.suffix not in ('.py', '.md', '.sh', '.html', '.json', '.java'):
+            raise ValueError('Retired source path outside code roots: '+relative)
+        source = project/path
+        if any(parent.is_symlink() for parent in (source, *source.parents) if parent != project):
+            raise ValueError('Retired source path contains a link: '+relative)
+        source.resolve().relative_to(project)
+        if source.exists():
+            if not source.is_file():
+                raise ValueError('Retired source is not a file: '+relative)
+            targets.append((relative, source))
+    saved = []
+    archive = Path(stage)/'retired-source'
+    for relative, source in targets:
+        content = source.read_bytes()
+        target = archive/relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as stream:
+            stream.write(content)
+        if target.read_bytes() != content or source.read_bytes() != content:
+            raise ValueError('Retired source changed while archiving: '+relative)
+        source.unlink()
+        saved.append(dict(path=relative, sha256=hashlib.sha256(content).hexdigest()))
+    if saved:
+        (archive/'manifest.json').write_text(json.dumps(saved, indent=2), encoding='utf-8')
+    print('Retired source files archived: '+str(len(saved)), flush=True)
+    return saved
+
+
 def requirements(project):
     # The project supports Python 3.10, whose stdlib has no tomllib. Read only
     # literal dependency arrays, rejecting unsupported metadata explicitly.

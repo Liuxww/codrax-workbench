@@ -321,10 +321,15 @@ Value source_identity(const Value& descriptor) {
 Value parser_identity(const Value& descriptor,const Value& policy) {
     const auto& override=descriptor.at("present_fence_adapter");
     const auto& configured=policy.at("present_fence_adapter");
-    return Object{{"schema","native-fact-parser/2"},{"parser_generation",5},{"fact_store_generation",4},
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",5},{"fact_store_generation",4},
         {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
         {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
         {"present_fence_adapter",override.null()?configured:override}};
+    const auto format=descriptor.at("format").text();
+    const auto extension=std::filesystem::path(descriptor.at("path").text()).extension().string();
+    if(format=="trace_streamer_db"||format=="openharmony_sys_export"||extension==".db"||extension==".sqlite")
+        identity["frame_timeline_fields"]="composition/1";
+    return identity;
 }
 Value input_identity(const Value& asset) {
     Object identity{{"schema","native-input-asset-identity/1"}};
@@ -833,7 +838,10 @@ std::uint64_t import_frame_timeline_rows(SqliteApi& api,SqliteDb& db,const std::
         if(!tables.count(table))continue;
         require_sqlite_columns(api,db,table,{"id","ts","dur","upid","surface_frame_token","display_frame_token","layer_name"});
         if(actual)require_sqlite_columns(api,db,table,{"present_type","on_time_finish","prediction_type","jank_type"});
-        const auto extra=actual?"f.present_type,f.on_time_finish,f.prediction_type,f.jank_type":"NULL,NULL,NULL,NULL";
+        const auto columns=sqlite_columns(api,db,table);
+        const auto optional=[&](const char* name) {return actual&&columns.count(name)?std::string("f.")+name:std::string("NULL");};
+        const std::string extra=std::string(actual?"f.present_type,f.on_time_finish,f.prediction_type,f.jank_type":"NULL,NULL,NULL,NULL")+
+            ","+optional("gpu_composition")+","+optional("is_buffer");
         SqliteStatement query(api,db,"SELECT f.id,f.ts,f.dur,f.upid,p.pid,f.surface_frame_token,f.display_frame_token,f.layer_name,"+
             std::string(extra)+" FROM "+table+" f LEFT JOIN main.process p ON p.upid=f.upid ORDER BY f.ts,f.id");
         while(query.next()) {
@@ -852,7 +860,13 @@ std::uint64_t import_frame_timeline_rows(SqliteApi& api,SqliteDb& db,const std::
                 {"present_type",query.text(8,"FrameTimeline present type",128)},
                 {"on_time_finish",query.is_null(9)?I(-1):query.integer(9,"FrameTimeline on time finish")},
                 {"prediction_type",query.text(10,"FrameTimeline prediction",128)},
-                {"jank_type",query.text(11,"FrameTimeline jank type",max_record)}});
+                {"jank_type",query.text(11,"FrameTimeline jank type",max_record)},
+                // Optional exporter flags stay unknown when absent or invalid;
+                // valid base timeline facts must not be discarded for them.
+                {"gpu_composition",query.type(12)==kSqliteInteger&&
+                    (query.integer(12,"gpu composition")==0||query.integer(12,"gpu composition")==1)?Value(query.integer(12,"gpu composition")):Value()},
+                {"is_buffer",query.type(13)==kSqliteInteger&&
+                    (query.integer(13,"buffer update")==0||query.integer(13,"buffer update")==1)?Value(query.integer(13,"buffer update")):Value()}});
         }
     }
     return count;

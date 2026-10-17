@@ -1,6 +1,6 @@
 from perfsage.vnext.case_batches import source_batches
 from perfsage.vnext import engine
-from perfsage.vnext.run_pipeline import AnalysisContext,ParsedSources
+from perfsage.vnext.run_pipeline import AnalysisContext
 
 
 def source(identity,root,side='target'):
@@ -26,14 +26,6 @@ def test_shared_trace_cases_are_connected_without_repeated_sources(tmp_path):
     batches=source_batches(rows,scopes)
     assert len(batches)==1 and batches[0]['cases']==['A','B']
     assert batches[0]['sources']==rows and batches[0]['ownership']=='shared_cases'
-
-
-
-
-
-
-
-
 
 
 def test_hitrace_directory_pairs_exact_case_execution_and_keeps_all_operations(tmp_path):
@@ -64,10 +56,6 @@ def test_directory_without_valid_separator_has_no_invented_case_identity(tmp_pat
     assert from_trace_path(tmp_path/'plain'/'hitrace'/'a.ftrace') is None
     assert from_trace_path(tmp_path/'case_'/'hitrace'/'a.ftrace') is None
     assert from_trace_path(tmp_path/'case_id'/'not-hitrace'/'a.ftrace') is None
-
-
-
-
 
 
 def test_broad_source_does_not_bridge_precise_case_batches(tmp_path):

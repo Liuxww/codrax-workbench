@@ -14,6 +14,7 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 - [接口契约与验收](contracts.md)：输入输出、身份、所有权、错误、性能和安全约束。
 - [丢帧／启动源码与点位链路](public-execution-source-map.md)：固定公开源码、发射语义、控制流、现有实现与优化缺口。
 - [AOSP 16 完整绘制链专项审查](aosp16-drawing-source-study.md)：当前研究最高优先级；输入与帧前、View／Compose／列表、HWUI／GPU、Buffer／SF／呈现及独立内容旁路，逐项区分已核源码、规则缺口和设备证据；本轮仅研究。
+- [AOSP 16 P1 资源、图形同步和合成事实](aosp16-p1-mechanisms.md)：后续源码核对、共用 C++ 工作解释及优化方向，区分已接通能力和仍待 flow／GPU／目标输出证据的缺口。
 - [AOSP／OH／卓易通帧分析流水线](render-pipeline-analysis-design.md)：设计稿；平台流水线、共用角色、阶段裁切与组合、统一根因及待实施验收，不代表已接通。
 - [OH 原生与卓易通优先链路](oh-guest-native-frame-chain.md)：OH／卓易通专项入口；OH 命令／直接 Surface 双入口、卓易通直接 Buffer 关联线索、RS 共用调查及窗口长帧策略，仅设计。
 - [按操作、目标内容与呈现判断丢帧](content-target-jank-design.md)：目标集合／需求／呈现准入；Fence 双生产者反查及雷达独立提交观测已局部接入，共用分类 ID；目标可见呈现及正向正常分类仍待完整事实适配，实施边界见 contracts.md。

@@ -34,25 +34,6 @@ def test_positive_lock_context_measures_real_segments_without_owner_or_wait_clai
     assert result['records']==[] and raw['functions']==before
 
 
-def test_positive_resumption_context_reaches_shared_analysis_without_changing_root_impact():
-    from perfsage.trace_pipeline_vnext import query_snapshot
-    from perfsage.analysis.public_mechanisms import measure
-    raw=raw_context();raw['states']['20']=[[2*MS,15*MS,'running',1,2,1]]
-    result=query_snapshot(raw,[dict(thread_id=20,start_time_us=10000,end_time_us=15000,analysis_depth='deep')],'cpp')[0]
-    causes=measure(dict(thread_id=20,start_ns=10*MS,end_ns=15*MS,result=result))
-    cause=next(c for c in causes if c['root_cause_id']=='oh_ffrt_executor_cpu')
-    assert cause['impact_duration_ms']==5
-    assert cause['investigation_detail']['task_lifecycles'][0]['lock_resumption_context']['observed_gap_ns']==5*MS
-    assert '不等于锁持有' in cause['evidence']
-    from perfsage.analysis.explanations import investigate
-    conclusions=investigate(dict(observation_id='oh-lock-context',thread_id=20,start_ns=10*MS,end_ns=15*MS,result=result))['causes']
-    assert not any(c['root_cause_id']=='oh_ffrt_executor_cpu' for c in conclusions)
-    base=deepcopy(raw);base.pop('_evolution_binding')
-    base_result=query_snapshot(base,[dict(thread_id=20,start_time_us=10000,end_time_us=15000,analysis_depth='deep')],'cpp')[0]
-    base_causes=measure(dict(thread_id=20,start_ns=10*MS,end_ns=15*MS,result=base_result))
-    assert [(c['root_cause_id'],c['impact_duration_ms']) for c in causes]==[(c['root_cause_id'],c['impact_duration_ms']) for c in base_causes]
-
-
 @pytest.mark.parametrize('invalid',['wrong_gid','foreign_process','missing_wake','multiple_wakes','missing_block',
     'multiple_blocks','non_lock_block','wake_inside_previous','wake_crosses_resume','block_crosses_previous',
     'different_worker_block','duplicate_submission','overlapping_runs','no_gap','incomplete','async','missing_lifetime'])

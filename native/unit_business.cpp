@@ -235,8 +235,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         f(manifest,"frame_marker_batches"),f(f(f(analysis,"comparison_contract"),"frame_matching"),"marker_profiles"));
     const auto work=frame_work_explanations(input,history,policy,control,&audits);
     for(auto& finding:analysis["findings"].items()){
-        if(f(finding,"side").text()!="target"||
-            (f(finding,"metric_kind").text()!="jank"&&f(finding,"metric_kind").text()!="startup"))continue;
+        if(!frame_explanation_target(finding))continue;
         const auto id=f(finding,"observation_id").text();
         Value causes=fallback(f(common,id),A{});
         if(const auto additions=work.find(id);additions!=work.end())

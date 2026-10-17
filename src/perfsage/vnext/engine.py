@@ -25,6 +25,8 @@ from typing import Any, Dict
 from .contracts import stable_id,validate_constraints
 from .jank_detection import validate_config as validate_jank_detection, JANK_DETECTION_VERSION
 from .importer import scan,read_metric_bundle
+from .function_candidate_policy import validate_function_candidate_policy
+from .fence_input_policy import validate_present_fence_adapter
 from .case_identity import from_trace_path,from_source
 from .phase_progress import PhaseProgress
 from .task_graph import build as build_task_graph
@@ -195,7 +197,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     config['trace_conversion']=validate_trace_conversion_config(config.get('trace_conversion'))
     from ..trace_streamer import validate_config as validate_streamer_config
     config['trace_streamer']=validate_streamer_config(config.get('trace_streamer'))
-    config['function_candidate_policy']=trace_pipeline_module.validate_function_candidate_policy(
+    config['function_candidate_policy']=validate_function_candidate_policy(
         config.get('function_candidate_policy'))
     thresholds=dict(config.get('thresholds') or {})
     jank_config=dict(config.get('jank_detection') or {})
@@ -214,7 +216,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     if jank_config['mode']=='trace_marker':
         policy=dict(config['function_candidate_policy'])
         policy['tokens']=list(policy['tokens'])+[config['jank_detection']['marker']['name'].lower()]
-        config['function_candidate_policy']=trace_pipeline_module.validate_function_candidate_policy(policy)
+        config['function_candidate_policy']=validate_function_candidate_policy(policy)
 
     policy=dict(config.get('analysis_policy') or {})
     from .platform_scope import validate_side_platforms
@@ -256,7 +258,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     config['thresholds']=dict(thresholds)
     config['analysis_policy']=policy
     fence_config=config.setdefault('present_fence',{})
-    fence_config['adapter']=native_trace.validate_present_fence_adapter(fence_config.get('adapter'))
+    fence_config['adapter']=validate_present_fence_adapter(fence_config.get('adapter'))
     if config['jank_detection']['mode']=='present_fence':
         config['jank_detection']['fence_refresh_hz']=fence_config.get('refresh_hz')
         config['jank_detection']['fence_period_tolerance']=fence_config.get('period_tolerance',.20)
@@ -503,10 +505,6 @@ def _case_memory_headroom(context):
     return available>0 and used<budget
 
 
-
-
-
-
 def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, finding_reader=None) -> Dict[str, Any]:
     """Persist terminal artifacts, reconciliation and report in the established order."""
     catalog = context.catalog
@@ -670,19 +668,29 @@ def run_status(run_dir):
         artifacts={name:str(run/name) for name in ('import.json','analysis.json','analysis-frame-explanations.json','reconciliation.json','report.html','events.jsonl') if (run/name).is_file()})
 
 
-def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
-    """Publication entry consumes derived data; all reduction is native."""
-    from .native_execution import publish_receipts
-    return publish_receipts(context,receipts,batch_count,excluded=excluded)
+def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
+
+    """Publication entry consumes derived data; all reduction is native."""
+
+    from .native_execution import publish_receipts
+
+    return publish_receipts(context,receipts,batch_count,excluded=excluded)
 
 
-def publish_derived_run(manifest,run,receipts,batch_count,*,workers):
-    """Application facade for committed immutable case shards only."""
-    run=Path(run).resolve();run.mkdir(parents=True,exist_ok=False)
-    config=manifest['config'];catalog=Catalog(run.parent/'catalog.sqlite')
-    catalog.create(manifest['run_id'],config,str(run/'import.json'))
-    write_json(run/'import.json',manifest)
-    context=AnalysisContext(run,manifest,config,workers,config.get('backend','numpy'),
-        _analysis_fingerprint(manifest,config.get('backend','numpy')),catalog,perf_counter())
-    return publish_case_receipts(context,receipts,batch_count)
+def publish_derived_run(manifest,run,receipts,batch_count,*,workers):
 
+    """Application facade for committed immutable case shards only."""
+
+    run=Path(run).resolve();run.mkdir(parents=True,exist_ok=False)
+
+    config=manifest['config'];catalog=Catalog(run.parent/'catalog.sqlite')
+
+    catalog.create(manifest['run_id'],config,str(run/'import.json'))
+
+    write_json(run/'import.json',manifest)
+
+    context=AnalysisContext(run,manifest,config,workers,config.get('backend','numpy'),
+
+        _analysis_fingerprint(manifest,config.get('backend','numpy')),catalog,perf_counter())
+
+    return publish_case_receipts(context,receipts,batch_count)

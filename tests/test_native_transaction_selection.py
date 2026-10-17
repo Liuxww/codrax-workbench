@@ -3,7 +3,6 @@ import hashlib
 import pytest
 from test_native_parallel_1_sources_scopes import _source, _execute
 from test_reverse_fence_chain import fixture
-from perfsage.analysis.fence_chain import resolve
 from perfsage.analysis.public_mechanisms import transaction_members
 
 
@@ -77,31 +76,3 @@ def test_transaction_beginning_at_frame_end_is_not_a_member(tmp_path):
         'MarshRSTransactionData cmdCount:1, transactionFlag:[100,8], timestamp:777')])
     scope=analyze(tmp_path,path)
     assert [r['transaction_flag'][1] for r in scope['transaction_associations']]==[6,7]
-
-
-@pytest.mark.parametrize('suffix',['cache [10,6]','cache (10,6)','skip to[10,6]','[10,6] [bad]'])
-def test_fence_and_compatibility_export_share_selection_semantics(suffix):
-    raw=fixture('harmony')
-    raw['functions']['30'][1]['name']='H:RSMainThread::ProcessCommandUni '+suffix
-    assert not resolve(raw,220,231,'harmony')['chains']
-    members=transaction_members([raw['functions']['30'][1]['name']])
-    assert not members[0]['members']
-
-
-@pytest.mark.parametrize('platform',['guest','harmony'])
-def test_fence_hitrace_envelopes_preserve_existing_pipeline(platform):
-    raw=fixture(platform)
-    for group in raw['functions'].values():
-        for call in group:
-            name=call['name'][2:] if call['name'].startswith('H:') else call['name']
-            call['name']='H:[a,b,c]#'+name+'|I62|custom=value'
-    chains=resolve(raw,220,231,platform)['chains']
-    assert len(chains)==1 and str(chains[0]['application']['frame_id'])=='45'
-
-
-def test_full_unsigned_transaction_fence_and_oversized_unrelated_marker():
-    raw=fixture('harmony')
-    for tid in ('10','30'):
-        raw['functions'][tid][1]['name']=raw['functions'][tid][1]['name'].replace('[10,6]',f'[10,{2**64-1}]')
-    raw['functions']['31'].append(dict(id=999,name='H:Render vsyncId:999999999999999999999999999999',start_ns=201,end_ns=202))
-    assert resolve(raw,220,231,'harmony')['chains'][0]['application']['frame_id']=='45'

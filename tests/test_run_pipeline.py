@@ -12,51 +12,6 @@ from perfsage.vnext.run_pipeline import AnalysisContext, ValidatedAnalysis
 STAGES = ((native_unit, 'execute'), (native_unit, 'reduce'), (engine, '_persist_run_analysis'))
 
 
-
-
-
-
-
-
-
-
-
-
-
-@pytest.mark.parametrize('broken_at', [1, 2])
-def test_failed_native_worker_resumes_only_uncommitted_cases(tmp_path, monkeypatch, broken_at):
-    from test_case_execution_pipeline import make_run as make_case_run
-    run,traces=make_case_run(tmp_path)
-    execute=native_unit.execute
-    calls=[];source_order=[]
-    def stopped(request, **options):
-        calls.append(request['unit_identity'])
-        source_order.extend(row['source_id'] for row in request['manifest']['sources'])
-        if len(calls)==broken_at:raise BrokenProcessPool('worker stopped')
-        return execute(request,**options)
-    monkeypatch.setattr(native_unit,'execute',stopped)
-    with pytest.raises(BrokenProcessPool,match='worker stopped'):
-        engine.analyze_run(run,workers=1)
-    assert not (run/'analysis.json').exists()
-    completed=calls[:-1];pending=calls[-1]
-    before=len(calls)
-    def continued(request,**options):
-        calls.append(request['unit_identity'])
-        source_order.extend(row['source_id'] for row in request['manifest']['sources'])
-        return execute(request,**options)
-    monkeypatch.setattr(native_unit,'execute',continued)
-    result=engine.analyze_run(run,workers=1,resume=True)
-    assert result['status']=='succeeded'
-    assert pending in calls[before:]
-    assert not set(completed)&set(calls[before:])
-    assert result['case_batch_execution']['completed']==2
-    assert all(path.is_file() for path in traces)
-    manifest=engine.read_json(run/'import.json')
-    actual=[row['source_id'] for row in result['sources']]
-    assert actual==list(dict.fromkeys(source_order))  # Ordered case receipts, including both roles.
-    assert set(actual)=={row['source_id'] for row in manifest['sources']}
-
-
 def test_persistence_accepts_catalog_contract_without_sqlite_or_inheritance(tmp_path, monkeypatch):
     events = []
 

@@ -1,10 +1,35 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-17 AOSP 16 P1 资源与合成证据
+
+在既有共用补充链新增源码点位工作选择，普通帧、Fence、启动共享根因 ID 和贡献准入。
+每机制／线程的完整 Running 或 Sleep/D/IO 并集分别计量；原首条与统计责任区间不改变。
+`code_guidance`／`code_provenance` 复用保存结果字段，附上游引用、优化方向和验证条件，
+不等于设备源码映射。`flush commands`、cache store、readback 等不推断 GPU 执行或成功。
+
+原生 FrameTimeline 可选 gpu_composition/is_buffer 只有明确整数 0/1 才保留，缺列／损坏为 null。
+presentation_validation 的 layer 增加 composition_observation：区分 client 标志、显示帧 GPU
+标志、Buffer/Bufferless 和上游 jank 分类；物理显示、目标可见性和每应用贡献仍可未知。
+不把 flags 当根因时长，不改变正常分类或丢帧检测。数据库解析身份增加
+frame_timeline_fields=composition/1；文本/SYS 身份和紧凑事实格式不变。
+详见 [源码、接线与边界](aosp16-p1-mechanisms.md)。
+
+## 2026-10-17 当前入口与退役边界
+
+产品入口只保留 Codrax 控制台，独立分析 CLI、旧 Provider V2 主控和已被原生单元替代的 Python 求解器退役，不再要求新实现兼容这些调用接口。当前控制台的数据接入、任务调度、原生执行、取消、恢复、历史与报告契约继续有效；保存数据的必要读端与旧求解器区分。
+
+最新架构的运行编排和 P5/P6 源码研究、提案核验、机制包、独立验收、审批与发布能力保留。未接入控制台不单独构成删除这些能力的理由，也不因此宣称阶段完成。研究原件统一存于 `docs/research/luna/`，运行时知识仍使用原有审核、版本与摘要门禁。
+
+配置候选策略和呈现信号映射由 `vnext/function_candidate_policy.py`、`fence_input_policy.py` 校验；它们不解析 Trace、不作根因判断。Python 不恢复已删除的分析模块来完成输入校验。
+
+压缩包覆盖更新通过明确的 `retired-source.json` 清单归档旧代码；只处理代码路径，保留配置、原始数据、结果、恢复状态及最新架构模块。冻结分析输出不因清理重建。
+
 ## 2026-10-17 AOSP 16 P0 共用点位与补充范围
 
 native/aosp_markers.h 提供借用名称视图和阶段分类，帧 ID 复用 analysis_dependencies 的既有解析；不修改原始事实、
 检测器身份或数量。组件新标签以完整调度覆盖的 Running 并集计量，缺证据不以墙钟补足；
-Compose animation 不归为重组，嵌套 measure/layout 不累计为多次 traversal。
+Compose animation 不归为重组，嵌套 measure/layout 不累计为多次 traversal；
+重复 traversal 必须落在同一个唯一可确认的应用帧中，不能跨普通帧累计。
 原旧标签仍按显式对照边界保留；新行为由原生生产调用链验证，不用 Python 决策或回退。
 
 RenderThreadAssociation 增加 C++ 内部 task_start_ns/task_end_ns，原 start/end 继续表示
@@ -17,7 +42,9 @@ native_frame_work_facts 的关联函数携 evidence_scope/context_start_ns/conte
 仅补充选择器按显式范围读取；原主线程/RT 责任分配、首条根因、调度统计和检测计数不延长。
 上下文子调查仍复用同根因内核，同 root ID 合并证据，不能把主线程等待和 RT 工作相加。
 普通帧、Fence 与 startup 的已调查 finding 共用保存的 native_frame_explanations；原首条不替换。
-Fence／启动在 population 复制窗口详情前调用同一生产器；启动报告仅展示已保存结论，
+Fence／启动在 population 复制窗口详情前调用同一生产器；原始范围没有 metric_kind 时，
+共用准入按明确的 fence_*／startup 调查目的识别，平台读取原始窗口／启动观测的显式字段，
+不为补充结论回填或修改原统计身份。启动报告仅展示已保存结论，
 不在 Python 重识别、取证或计算贡献。补充查询从原查询的 source_calls 定位，不逐帧重扫全 Trace；
 上下文子结论须满足父分析范围门限，未达到门限的证据仍留在组件详情中。
 未经调查或预算不足仍保留未知，不把没有点位视为正常。新原生源码摘要隔离分析结果身份，

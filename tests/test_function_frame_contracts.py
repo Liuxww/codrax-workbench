@@ -30,32 +30,3 @@ def load_cases():
 def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,
         separators=(',',':')).encode('utf-8')).hexdigest()
-
-
-def test_complete_exclusive_loads_match_pre_refactor_baseline():
-    expected=json.loads(Path(__file__).with_name('fixtures').joinpath(
-        'function_load_refactor_golden.json').read_text(encoding='utf-8'))
-    cases=load_cases()
-    assert cases.keys()==expected.keys()
-    for name,args in cases.items():
-        original=deepcopy(args)
-        assert digest(rules._exclusive_function_load(*args))==expected[name],name
-        assert args==original,name
-
-
-def test_incomplete_children_are_removed_from_complete_parent():
-    rows=rules._exclusive_function_load(*load_cases()['overlap'])
-    parent=next(row for row in rows if row['name']=='root')
-    # Fallback sums direct-child Running, while wall time uses the overlap union.
-    assert parent['running_ns']==5 and parent['wall_ns']==7
-    assert parent['calls']==1 and parent['leaf_calls']==0
-
-
-
-
-
-
-
-
-
-

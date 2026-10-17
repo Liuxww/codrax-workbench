@@ -4,7 +4,7 @@
 独立 traversal 判断和帧前／RT 尾部范围；startup 共用补充输出。研究内容保留为修改前证据，
 实现契约见 contracts.md，集中验证结果另列于本文末尾，不把下文研究探针当上线验收。
 
-状态：2026-10-17，源码研究与现有实现审查；本轮没有修改生产规则、接口、冻结基线或运行配置。
+研究阶段状态：2026-10-17，源码研究与现有实现审查；该阶段没有修改生产规则、接口、冻结基线或运行配置。
 用户将 AOSP 16 提为当前研究最高优先级。覆盖完整执行链及旁路，不以用户提供的 draw-VRI 为边界。
 “已核源码”只表示下列发射器／选定控制流读过，不代表文件所有分支、厂商设备或生产能力已验收。
 与 [共用流水线](render-pipeline-analysis-design.md)、[内容更新路径](aosp-content-update-paths.md)、
@@ -233,7 +233,7 @@ InputReader 本轮取得正文、核选定入口与追踪调用检索，尚未�
 本轮交付的是完整调查范围、固定源码中的已核事实、当前实现差距和可执行实施顺序。
 没有声称全面能力已经完成，也没有通过改成笼统“高负载”来降低未知率。
 
-## 8. 本轮校验结果
+## 8. 研究阶段校验结果（实施前）
 
 集中校验完成：71 份源码的 SHA256、Git blob 内容身份、UTF-8 通过；16 条精确源码行断言通过。
 使用当前 native/unit_supplementary_explanations.cpp 中原始 C++ regex 声明生成独立探针，
@@ -244,3 +244,35 @@ Recomposer:recompose 已匹配，同时确认 Recomposer:animation 的误匹配�
 本地文档链接和相关 diff 空白检查通过；输出为本轮目录的 verification.json。
 未构建生产内核、未运行实际 AOSP16 帧／全链行为或性能回归，未验证未知率改善；
 这些结果不能作为新增能力已经上线或用户问题已经修复的证据。
+
+## 9. P0 实施与集中验收
+
+2026-10-17，按第 6 节顺序落地共用原生链路：
+
+- `native/aosp_markers.h` 提供真实名称阶段视图，组件规则复用同根因 ID。
+  新 RV holder／inflate 标签按完整调度的 Running 并集计量；Compose 动画不再误当重组。
+  实际 traversal 只在同一唯一应用帧内计独立回调，嵌套 measure/layout、跨正常帧不能累计。
+- `analysis_dependencies` 暴露既有应用帧身份解析及原始 RT 任务边界，原交集边界不变。
+  `unit_investigation` 从有界查询引用找帧，复用同查询、控制、预算和调查内核，补前帧结束至
+  当前 doFrame 前的工作、唯一同进程同 ID 且有重叠的 RT 任务尾部；歧义保持未知。
+  无前帧不外推，启动不向启动起点之前扩展；不把主线程等待和 RT 工作相加。
+- `unit_supplementary_explanations`、`unit_business`、`analysis_unit` 共用结论生产与准入。
+  Fence／启动原范围未带 metric_kind 时按明确调查目的接入，不改统计身份，复制报告详情前完成投影。
+  `startup_native_report.py` 仅展示保存的补充结论，不在 Python 重判。
+  证据不足的 Running 不屏蔽已有 IO；文件无映射仍保留 dev/ino。
+
+集中验证使用 `outputs/aosp16-p0-20261017/perfsage.dll`，C++17／O3／Werror 构建通过，
+10 组原生烟测通过；新 DLL 的 111 项专项和相关回归通过（20.61s）。覆盖实际标签正负例、
+重同步诊断非帧、嵌套与跨帧遍历、低 CPU 高等待、RT 尾部／帧前、关联歧义、三入口、
+IO dev/ino、同 ID 去重、原生输入／取消／预算／续查及保存结果报告。
+源码摘要与产物 SHA256 核对通过；本次增量构建耗时 329.961s，不代表分析耗时。
+
+与修改前 DLL 对照同一合成输入：检测指标、分组、调度状态与原始首条字段／原有证据一致。
+首条对象只追加两项 thread_evidence，分别对应 RT 和帧前，不宣称整个对象逐字节相同。
+同一合成输入端到端调用为修改前 0.151s、修改后 0.175s；样本过小，不能外推批量性能。
+完整收据位于该输出目录的 verification.json、comparison.json、verified-tests.log，
+构建日志位于 outputs/aosp16-p0-verified-build.log；冻结输出基线未更新。
+
+未验证：真实设备 AOSP16 未知帧、实际未知率改善、批量吞吐，以及第 6 节 P1/P2 的
+GPU／SF／display 和目标内容实际呈现。旧 Python oracle 随其他 Agent 退役，本轮未恢复或
+依赖它；原生 ABI 测试通过不等于已经取得设备覆盖率或全链验收。

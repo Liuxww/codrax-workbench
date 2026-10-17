@@ -19,7 +19,8 @@ EXCLUDED = {'run_id', 'run_dir', 'output_dir', 'workspace', 'created', 'updated'
             'created_at', 'updated_at', 'generated_at', 'generation_time',
             'elapsed_seconds', 'elapsed_ms', 'duration_seconds', 'trace_url',
             'report_path', 'analysis_path', 'output_path', 'artifact_base_url',
-            'artifact', 'trace_cache'}
+            'artifact', 'trace_cache', '_codrax_index', '_codrax_index_start',
+            'analysis_fingerprint', 'analysis_unit_identity', 'unit_identity', '_workspace'}
 ACCESS_EXCLUDED={'evidence_refs','local_trace','trace_url','baseline_trace_url','file_url',
                  'source_path','trace_path','path','run_dir','workspace'}
 
@@ -34,12 +35,20 @@ def download_business(value):
 
 
 def semantic(value, identities=None):
-    if identities is None: identities = {}
+    if identities is None:
+        identities = {'current_run': value.get('run_id') if isinstance(value, dict) else None,
+                      'current_fingerprint': value.get('analysis_fingerprint') if isinstance(value, dict) else None}
     if isinstance(value, list): return [semantic(x, identities) for x in value]
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
             if key in EXCLUDED: continue
+            if key == 'history_dataset_id' and item and item == identities.get('current_run'):
+                result[key] = 'current_run'
+                continue
+            if key == 'history_evidence_snapshot' and item and item == identities.get('current_fingerprint'):
+                result[key] = 'current_analysis'
+                continue
             if key in ('problem_id', 'problem_revision_id') and item:
                 mapping = identities.setdefault(key, {})
                 result[key] = mapping.setdefault(item, key + '-' + str(len(mapping)))
@@ -111,7 +120,9 @@ def verify(workspace, output, timeout=600, crash=True):
     from perfsage.workbench.scheduler import Scheduler, TERMINAL
     from perfsage.workbench.contracts import API_PREFIX as API
     from perfsage.workbench.worker import execution_workspace
+    from perfsage.workbench.result_artifact_names import INTERNAL_NAMES
     from perfsage.vnext import tasks, configuration
+    from perfsage.vnext.result_store import read_result
     from perfsage import startup_report
     startup_source_assets=Path(startup_report.__file__).resolve().parents[2]/'static'
     assert not startup_source_assets.is_dir(), 'installed Startup must exercise prefix fallback'
@@ -176,23 +187,36 @@ def verify(workspace, output, timeout=600, crash=True):
                 jid,request,entry=admit(client,kind);job=poll(client,jid);assert job['status']=='completed',job['error_code']
                 actual_status=tasks.task_status(execution_workspace(store,job),job['engine_run_id'])
                 direct_root=workspace/('d'+kind)
-                if kind=='trace':direct=tasks.submit_trace_task(direct_root,'direct',[entry['path']],configuration=config)
+                # Compare the same admitted business input, including normalized
+                # intensity/budget and dataset role, rather than a raw profile.
+                admitted_request=json.loads(job['request'])
+                from perfsage.analysis_intensity import apply_intensity
+                admitted_config=apply_intensity(admitted_request['configuration'],
+                                                admitted_request.get('analysis_intensity','medium'))
+                allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
+                if allocation is not None:admitted_config['workers']=allocation
+                if 'frame_platform' in admitted_request:admitted_config['frame_platform']=admitted_request['frame_platform']
+                if kind=='trace':direct=tasks.submit_trace_task(direct_root,'direct',[entry['path']],configuration=admitted_config)
                 else:
-                    windows=[dict(w,trace=entry['path']) for w in request['windows']]
+                    windows=[dict(w,trace=entry['path'],side=entry.get('side','target')) for w in request['windows']]
                     for w in windows:w.pop('asset_id')
-                    direct=tasks.submit_window_task(direct_root,'direct',windows,kind=kind,configuration=config)
+                    direct=tasks.submit_window_task(direct_root,'direct',windows,kind=kind,configuration=admitted_config)
                 direct=tasks.execute_task(direct_root,direct['run_id']);assert direct['status']=='completed'
                 name='analysis.json' if kind=='trace' else 'result.json'
-                actual=json.loads(Path(actual_status['artifacts'][name]).read_text(encoding='utf-8'))
-                expected=json.loads(Path(direct['artifacts'][name]).read_text(encoding='utf-8'))
+                actual=read_result(Path(actual_status['artifacts'][name]))
+                expected=read_result(Path(direct['artifacts'][name]))
                 assert semantic(actual)==semantic(expected),kind+' business comparison'
                 artifacts=client.get(API+'/jobs/'+jid+'/artifacts');assert artifacts.status_code==200
                 with store.db() as db: published=[dict(r) for r in db.execute('SELECT * FROM artifacts WHERE job_id=?',(jid,))]
                 for artifact in published:
-                    download=client.get(API+'/artifacts/'+artifact['id']+'/download');assert download.status_code==200
+                    download=client.get(API+'/artifacts/'+artifact['id']+'/download')
+                    if artifact['name'] in INTERNAL_NAMES:
+                        assert download.status_code==404
+                        continue
+                    assert download.status_code==200
                     assert 'attachment' in download.headers['content-disposition']
                     if artifact['media_type']=='application/json':
-                        original=json.loads(Path(artifact['path']).read_text(encoding='utf-8'))
+                        original=read_result(Path(artifact['path']))
                         assert download_business(download.json())==download_business(original), 'download business projection'
                     else:assert hashlib.sha256(download.content).hexdigest()==artifact['sha256']
                     if artifact['name']=='report.html':

@@ -3,7 +3,6 @@ import hashlib
 
 import pytest
 
-from perfsage.analysis.rules import analyze_observation
 from test_sys_native_facts import capture,sw
 
 BASE=1_000_000_000
@@ -23,23 +22,3 @@ def source(tmp_path,kind):
         rows.append((91,'sched_switch',1,sw(0,1)))
     rows.extend([(99,'print',1,dict(buf='E')),(100,'sched_switch',1,sw(1,0))])
     return capture(tmp_path/(kind+'.sys'),[(t*1_000_000,k,tid,f) for t,k,tid,f in rows])
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

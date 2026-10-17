@@ -41,9 +41,6 @@ def child(args):
                  '_investigate_run_evidence','_validate_run_findings','_prepare_case_execution',
                  '_analyze_case_batches','_analyze_run_oracle_context'):
         if hasattr(engine,name):setattr(engine,name,forbidden)
-    from perfsage.analysis import pipeline,explanations
-    pipeline.frame_mechanism_results=forbidden
-    explanations.investigate_many=forbidden
     for name in ('execute','reduce'):
         original=getattr(native_unit,name)
         def wrapped(request,_name=name,_original=original,**kwargs):

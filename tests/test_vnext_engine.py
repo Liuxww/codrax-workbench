@@ -6,7 +6,7 @@ import pytest
 import pandas as pd
 from pathlib import Path
 
-from perfsage.vnext.engine import create_run, revise_run, analyze_run, continue_investigation, render_run, run_status, compare_results, probe_inputs, request_cancel, AnalysisCancelled, _parse_version, fact_capabilities
+from perfsage.vnext.engine import create_run, revise_run, analyze_run, continue_investigation, render_run, run_status, request_cancel, AnalysisCancelled
 from perfsage import trace_adapters
 from perfsage.vnext.importer import scan
 from perfsage.vnext.trace_converter import validate_config as validate_trace_conversion_config
@@ -47,8 +47,6 @@ def _forbid_native_recompute(monkeypatch):
         raise AssertionError('Explicit completed-task resume must reuse its saved result')
     monkeypatch.setattr(native_unit,'execute',reject)
     monkeypatch.setattr(native_unit,'reduce',reject)
-
-
 
 
 def _metric(path):
@@ -121,8 +119,6 @@ def test_provider_is_external_jank_authority_while_vnext_resolves_trace_frame(tm
         assert result['findings'][0]['primary_conclusion']['status']!='supported'
 
 
-
-
 def test_provider_missing_frame_number_uses_bounded_trace_time_fallback(tmp_path):
     trace=tmp_path/'provider.trace'
     trace.write_text(
@@ -135,16 +131,6 @@ def test_provider_missing_frame_number_uses_bounded_trace_time_fallback(tmp_path
     metric=next(row for row in result['metrics'] if row['metric_definition_id']=='provider_jank_frame')
     assert metric['locations'][0]['resolved_by']=='provider_time_nearest_within_1s'
     assert metric['locations'][0]['start']==1000001000
-
-
-
-
-
-
-
-
-
-
 
 
 def test_report_pages_follow_input_dimensions_even_without_selected_findings():
@@ -160,32 +146,6 @@ def test_report_pages_follow_input_dimensions_even_without_selected_findings():
     adapted=adapt_report(result)
     assert adapted['report_layout']['pages']==[
         'overview','root-cause','application','test-case','operation','frame']
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_configured_binary_trace_converter_creates_validated_cached_text_artifact(tmp_path,monkeypatch):
@@ -288,14 +248,6 @@ def test_text_trace_with_resource_events_only_is_recognized(tmp_path):
     assert result['coverage']['analyzed']==1
 
 
-
-
-
-
-
-
-
-
 def test_zip_with_no_trace_payload_is_explicitly_unsupported(tmp_path):
     archive=tmp_path/'documents.zip'
     with zipfile.ZipFile(str(archive),'w') as output:output.writestr('README.txt','hello')
@@ -317,8 +269,6 @@ def test_text_probe_accepts_long_headers_and_sched_waking_only(tmp_path):
         encoding='utf-8')
     source,=scan([trace])
     assert source.format=='text_ftrace' and source.status=='observed'
-
-
 
 
 def test_present_fence_metric_never_guesses_without_refresh_period():
@@ -397,10 +347,6 @@ def test_present_fence_refresh_switch_does_not_bridge_rate_groups():
     assert sum(row['count'] for row in rows)==2 and quality['resolved_intervals']==2
 
 
-
-
-
-
 def test_trace_adapter_present_fences_are_facts_not_an_implicit_jank_definition(tmp_path):
     trace=tmp_path/'target.trace'
     trace.write_text(
@@ -413,21 +359,6 @@ def test_trace_adapter_present_fences_are_facts_not_an_implicit_jank_definition(
     fence=[row for row in result['metrics'] if row['metric_definition_id']=='present_fence_gap']
     assert fence==[]
     assert result['present_fence_quality']==[]
-
-
-def test_probe_uses_same_explicit_present_adapter_as_import(tmp_path):
-    trace=tmp_path/'target.trace'
-    trace.write_text(
-        'main-10 ( 100) [000] .... 1.001000: display_present_signal: active_sequence=a slot_index=1\n',
-        encoding='utf-8')
-    override=tmp_path/'config.json'
-    override.write_text(json.dumps({'present_fence':{'adapter':{
-        'event_names':['display_present_signal']}}}),encoding='utf-8')
-    result=probe_inputs([trace],config_path=override)
-    assert result['summary']['supported']==1
-    assert result['sources'][0]['capabilities']==['explicit_present_signals']
-
-
 
 
 def test_external_metric_source_never_falls_back_to_trace_present_fences(tmp_path):
@@ -486,8 +417,6 @@ def test_metric_bundle_preserves_explicit_comparison_universe_and_exposure(tmp_p
     assert audit['normalized']['delta']==0.0
 
 
-
-
 def test_explicit_pairing_supports_different_side_sample_ids():
     rows=[]
     for record_id,side,sample,count in (('t','target','target-launch',3),('b','baseline','base-launch',1)):
@@ -503,8 +432,6 @@ def test_explicit_pairing_supports_different_side_sample_ids():
     assert books['transitions']['positive_change']==2
     assert books['transitions']['W'][0]['identity']=={
         'target_sample_id':'target-launch','baseline_sample_id':'base-launch'}
-
-
 
 
 def test_mechanism_ledger_preserves_transition_category_and_union_coverage():
@@ -663,28 +590,6 @@ def test_fragment_plan_preserves_aggregate_hint_without_promoting_it_to_cause():
     assert 'cause' not in plan['aggregate_signal']
 
 
-def test_compact_aggregate_counts_remain_visible_before_window_hydration():
-    raw={'states':{},'functions':{},'wakes':{},'priorities':{},'cpu_frequencies':{},
-         'cpu_frequency_limits':{},'blocked_reasons':{},'binder_pairs':{'pairs':[]},
-         'io_intervals':[],'interrupt_intervals':[],'cpu_idle_intervals':[],
-         'present_signals':[],'compact_index':{'states':9,'functions':4,'wakes':3},
-         'aggregate_facts':{'thread_states':[{'interval_count':9}],
-                            'resource_event_counts':{'cpu_frequency':7,
-                                                     'sched_blocked_reason':2}}}
-    capabilities=fact_capabilities(raw)
-    assert capabilities['scheduler_intervals']=={'status':'observed','count':9}
-    assert capabilities['function_intervals']=={'status':'observed','count':4}
-    assert capabilities['wakeup_events']=={'status':'observed','count':3}
-    assert capabilities['cpu_frequency_events']=={'status':'observed','count':7}
-    assert capabilities['blocked_reason_events']=={'status':'observed','count':2}
-
-
-
-
-
-
-
-
 def test_startup_ledger_uses_measurement_median_not_record_count():
     rows=[]
     for index,(side,value) in enumerate((("target", 850), ("target", 900),
@@ -698,10 +603,6 @@ def test_startup_ledger_uses_measurement_median_not_record_count():
     assert books["overall"]["delta"] == 165
     assert books["overall"]["statistic"] == "median"
     assert comparison_contract(rows)['method']=='raw_counts_only'
-
-
-
-
 
 
 def _running_fact(frequency,maximum,leaf_running=8_000_000,parent_running=10_000_000):
@@ -720,26 +621,6 @@ def _running_fact(frequency,maximum,leaf_running=8_000_000,parent_running=10_000
             'interrupt_totals_ns':{}}}}
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_function_load_report_uses_short_root_cause_and_numeric_detail():
     hypothesis={'status':'supported','mechanism':'function_load','function':'measure','reason':'旧的长句不应作为标题',
         'function_detail':{'name':'measure','calls':2,'exclusive_running_ns':18_045_000,
@@ -747,14 +628,6 @@ def test_function_load_report_uses_short_root_cause_and_numeric_detail():
     assert _hypothesis_title(hypothesis)=='measure高负载'
     assert _hypothesis_detail(hypothesis)==(
         'measure：Running 18.05 ms，调用 2 次，影响时长 18.05 ms')
-
-
-
-
-
-
-
-
 
 
 def test_frame_report_id_uses_trace_vsync():
@@ -771,8 +644,6 @@ def test_unresolved_internal_reason_never_becomes_report_conclusion():
                 'reason':'主线程函数被worker阻塞，但阻塞线程现有事实仍无法进入确定性根因分支'}
     assert _hypothesis_title(hypothesis)=='原因待确认'
     assert _hypothesis_detail(hypothesis)==''
-
-
 
 
 def test_history_is_explicitly_selected_not_implicitly_all_prior_runs(tmp_path):
@@ -797,25 +668,3 @@ def test_history_is_explicitly_selected_not_implicitly_all_prior_runs(tmp_path):
     catalog.annotate_history('new',[current],['proven-old'])
     assert current['history']['status']=='known'
     assert current['history']['previous_runs']==['proven-old']
-
-
-
-
-def test_compare_accepts_run_directories_and_reports_group_changes(tmp_path):
-    def payload(status,impact):
-        return {'status':'succeeded','coverage':{},'findings':[],
-                'ledgers':{'overall':{}},'groups':[{'id':'g','status':status,'affected_metric_count':impact}]}
-    left=tmp_path/'left';right=tmp_path/'right';left.mkdir();right.mkdir()
-    (left/'analysis.json').write_text(json.dumps(payload('candidate',1)),encoding='utf-8')
-    (right/'analysis.json').write_text(json.dumps(payload('supported',2)),encoding='utf-8')
-    result=compare_results(left,right)
-    assert result['group_changes']==[{'group_id':'g','left_status':'candidate','right_status':'supported',
-                                      'left_impact':1,'right_impact':2}]
-
-
-
-
-
-
-
-

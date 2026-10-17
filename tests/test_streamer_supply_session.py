@@ -1,19 +1,7 @@
 import sqlite3
 import pytest
-from perfsage.trace_streamer import TraceStreamerIndex,discovery,open_fact_index
-from perfsage.query_runtime import SourceQueryRuntime
+from perfsage.trace_streamer import TraceStreamerIndex
 from test_trace_streamer import database,_supply_database
-
-
-
-
-
-
-def test_snapshot_change_is_rejected_before_stale_rows_can_be_reused(database):
-    _supply_database(database);raw=discovery(database)
-    with open_fact_index(raw,reuse_supply=True) as index:index.supply_context()
-    with sqlite3.connect(str(database)) as db:db.execute('INSERT INTO measure VALUES(200,20,10,1)')
-    with pytest.raises(ValueError,match='dependency is missing or changed'):open_fact_index(raw,reuse_supply=True)
 
 
 def test_failed_generator_does_not_publish_partial_supply_rows(database):

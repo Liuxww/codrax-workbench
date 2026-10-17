@@ -96,27 +96,3 @@ def test_existing_mixed_supplementary_path_and_new_path_share_groups():
     assert len(output)==1 and len(output[0]['lock_groups'])==2
     assert len(output[0]['lock_events'])==2
     assert append_explanations(output,[extra],preserve_primary=False)==output
-
-
-def test_frame_mechanism_producer_and_primary_report_emit_group():
-    from test_vnext_frame_mechanisms import _finding, _function, _result
-    from perfsage.analysis.mechanisms import frame_mechanism_hypotheses
-    from perfsage.vnext.legacy_report_adapter import adapt
-    event=marker()
-    event['end_ns']=20_000_000
-    function=_function(event['name'],0,20_000_000,thread_id=7,
-                       states_ns={'sleep':20_000_000},
-                       state_intervals_ns={'sleep':[(0,20_000_000)]})
-    finding=_finding('android',[function])
-    finding['thread_id']=7
-    produced=frame_mechanism_hypotheses(finding)
-    assert produced[0]['root_cause_id']=='android_monitor_wait'
-    assert produced[0]['lock_group']==['art_runtime_lock','InternTable lock']
-    finding['hypotheses']=[dict(status='supported',mechanism='lock_contention',
-        wait_detail=dict(lock_kind='java_monitor',marker=event['name'],caller=event['name'],
-                         impact_duration_ns=20_000_000))]
-    roots=adapt(_result(finding))['frame']['items'][0]['target']['analysis_results']
-    assert len(roots)==1
-    assert roots[0]['root_cause_id']=='art_runtime_lock'
-    assert roots[0]['original_root_cause_id']=='lock_contention'
-    assert roots[0]['lock_group']==produced[0]['lock_group']

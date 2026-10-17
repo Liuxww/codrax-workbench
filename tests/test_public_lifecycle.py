@@ -1,7 +1,6 @@
 """Typed source facts through the actual public-lifecycle C++ source and query path."""
 from copy import deepcopy
 import pytest
-from perfsage.analysis.explanations import collect_evidence,investigate
 from test_deterministic_explanations import fixture
 from test_public_mechanisms import MS
 
@@ -38,24 +37,6 @@ def nested():
     return raw
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def ffrt_source():
     raw=raw_source();raw['binder_events']=[]
     raw['thread_process_ids']['20']=10
@@ -67,29 +48,9 @@ def ffrt_source():
     return raw
 
 
-
-
-
-
-
-
-
-
-
-
 def add_wake(raw,stamp=8*MS,name='FFWK|18446744073709551615',tid='10',**extra):
     raw['functions'].setdefault(tid,[]).append(dict(id=9,parent_id=None,name=name,start_ns=stamp,
         end_ns=stamp+1,marker_complete=True,source_lines=[9,10],**extra))
-
-
-
-
-
-
-
-
-
-
 
 
 def block_source(name='FFBKmtx|18446744073709551615',stamp=4*MS):
@@ -97,21 +58,3 @@ def block_source(name='FFBKmtx|18446744073709551615',stamp=4*MS):
     raw['functions']['20'].append(dict(id=7,parent_id=0,name=name,start_ns=stamp,end_ns=stamp+100,
         marker_complete=True,source_lines=[7,8]))
     return raw
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

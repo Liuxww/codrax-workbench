@@ -4,49 +4,8 @@ from time import sleep
 
 import pytest
 
-from perfsage.query_runtime import SourceQueryRuntime, SourceQueryJob, bounded_results
+from perfsage.query_runtime import bounded_results
 from perfsage.stage_cache_vnext import StageCache
-
-
-def test_deep_source_completions_refill_before_slow_first_source():
-    from threading import Event
-    release=Event();third_started=Event()
-    def slow():
-        assert release.wait(3)
-        return 'slow'
-    def third():
-        third_started.set()
-        return 'third'
-    with SourceQueryRuntime(2,lambda *args:None) as runtime:
-        completed=runtime.compute_completed([slow,lambda:'fast',third])
-        try:
-            assert next(completed)=='fast'
-            assert third_started.wait(3)
-            assert next(completed)=='third'
-        finally:
-            release.set()
-        assert list(completed)==['slow']
-
-
-def test_serial_source_completions_keep_order():
-    with SourceQueryRuntime(1,lambda *args:None) as runtime:
-        assert list(runtime.compute_completed([lambda:1,lambda:2]))==[1,2]
-
-
-def test_stage_boundary_releases_idle_generation_and_can_requery():
-    raw={'_compact_index_path':'unused'}
-    seen=[]
-    def query(facts,requests,backend):
-        seen.append(1)
-        facts['_query_hydration']={'facts':{'rows':[1,2]}}
-        return [{'evidence':[1,2]}]
-    with SourceQueryRuntime(2,query) as runtime:
-        result=runtime.query(raw,[{}],'python')
-        assert runtime.release_idle()==1
-        assert '_query_hydration' not in raw
-        assert result==[{'evidence':[1,2]}]
-        assert runtime.query(raw,[{}],'python')==result
-    assert seen==[1,1]
 
 
 def test_bounded_queue_preserves_order_and_cancels_on_failure():
@@ -69,59 +28,6 @@ def test_bounded_queue_preserves_order_and_cancels_on_failure():
     with pytest.raises(ValueError, match='failure'):
         next(results)
     assert all(future.done() or future.cancelled() for future in pool.futures)
-
-
-def test_independent_sources_overlap_but_aliases_never_race():
-    barrier = Barrier(2)
-    guard = Lock()
-    active, peaks = {}, {}
-    def query(raw, queries, backend):
-        key = id(raw)
-        with guard:
-            active[key] = active.get(key, 0)+1
-            peaks[key] = max(peaks.get(key, 0), active[key])
-        if queries == ['barrier']:
-            barrier.wait(timeout=3)
-        sleep(0.01)
-        with guard:
-            active[key] -= 1
-        raw['_query_hydration'] = {'facts': {}}
-        return queries
-    first, second = ({'_compact_index_path': name} for name in ('first', 'second'))
-    with SourceQueryRuntime(2, query) as runtime:
-        assert list(runtime.compute_many([
-            lambda raw=raw: runtime.query(raw, ['barrier'], 'numpy') for raw in (first, second)
-        ])) == [['barrier'], ['barrier']]
-        assert list(runtime.compute_many([
-            lambda i=i: runtime.query(first, [i], 'numpy') for i in range(8)
-        ])) == [[i] for i in range(8)]
-        assert len(runtime.resident) <= 2
-    assert max(peaks.values()) == 1
-    assert '_query_hydration' not in first and '_query_hydration' not in second
-
-
-def test_parallel_cache_retains_atomic_failure_duplicates_and_warm_hits(tmp_path):
-    calls = []
-    def job(i, fail=False):
-        def compute():
-            calls.append(i)
-            if fail:
-                raise ValueError('failed compute')
-            return {'value': i}
-        return compute
-    with SourceQueryRuntime(2, lambda *args: None) as runtime:
-        cache = StageCache(tmp_path/'cache.sqlite', compute_many=runtime.compute_many)
-        inputs = [{'id': i} for i in (2, 1, 2, 3)]
-        jobs = [(value, job(value['id'])) for value in inputs]
-        results = cache.run_many('test', '1', jobs)
-        assert [row.value for row in results] == [{'value': i} for i in (2, 1, 2, 3)]
-        assert sorted(calls) == [1, 2, 3]
-        results = cache.run_many('test', '1', jobs)
-        assert all(row.cache_hit for row in results) and len(calls) == 3
-        with pytest.raises(ValueError, match='failed compute'):
-            cache.run_many('failure', '1', [({'id': 4}, job(4)), ({'id': 5}, job(5, True))])
-        assert cache.lookup_many('failure', '1', [{'id': 4}, {'id': 5}]) == [None, None]
-        assert not list(cache.lease_dir.glob('*.lease'))
 
 
 def test_cache_artifact_publication_overlaps_next_compute_without_early_commit(tmp_path,monkeypatch):
@@ -162,46 +68,6 @@ def test_async_cache_publication_failure_does_not_commit_any_miss(tmp_path,monke
     assert not list(cache.lease_dir.glob('*.lease'))
 
 
-def test_alias_jobs_keep_prior_materialization_order_even_before_query():
-    # Source-local assembly can depend on the previously expanded coverage.
-    # A lock acquired only inside query() would not preserve scheduling order.
-    coverage = []
-    def compute(i):
-        if i == 0:
-            sleep(0.03)
-        coverage.append(i)
-        return list(coverage)
-    with SourceQueryRuntime(3, lambda *args: None) as runtime:
-        results = list(runtime.compute_many([
-            SourceQueryJob(7, lambda i=i: compute(i)) for i in range(6)]))
-    assert results == [list(range(i+1)) for i in range(6)]
-
-
-def test_waiting_alias_does_not_occupy_an_independent_worker():
-    from threading import Event, Thread
-    release=Event();independent=Event();calls=[]
-    def first():
-        assert release.wait(3)
-        calls.append(1)
-        return 1
-    def second():
-        calls.append(2)
-        return 2
-    def other():
-        independent.set()
-        release.set()
-        return 3
-    with SourceQueryRuntime(3,lambda *args:None) as runtime:
-        # Two actual execution slots, three accepted items: the alias must
-        # stay in the coordinator so the other source can release the first.
-        runtime.pool.shutdown()
-        from concurrent.futures import ThreadPoolExecutor
-        runtime.pool=ThreadPoolExecutor(max_workers=2)
-        values=list(runtime.compute_many([SourceQueryJob(1,first),
-            SourceQueryJob(1,second),SourceQueryJob(2,other)]))
-    assert independent.is_set() and calls==[1,2] and values==[1,2,3]
-
-
 @pytest.mark.parametrize('count', [0, 2])
 def test_invalid_batch_substitute_does_not_publish_partial_cache(tmp_path, count):
     cache = StageCache(tmp_path/'invalid.sqlite', compute_many=lambda computes: iter([{}]*count))
@@ -209,5 +75,3 @@ def test_invalid_batch_substitute_does_not_publish_partial_cache(tmp_path, count
         cache.run_many('test','1',[({'id': 1},lambda: {})])
     assert cache.lookup_many('test','1',[{'id': 1}]) == [None]
     assert not list(cache.lease_dir.glob('*.lease'))
-
-

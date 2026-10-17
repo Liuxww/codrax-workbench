@@ -2425,7 +2425,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             for(const auto& decision:extra.decisions.items()) {
                 I impact=value_int(decision.at("impact_duration_ns"),0);
                 if(impact==0)impact=value_int(decision.at("candidate_impact_ns"),0);
-                if(impact==0)impact=value_int(decision.at("function_detail").at("exclusive_running_ns"),0);
+                if(impact==0)impact=value_int(member(member(decision,"function_detail"),"exclusive_running_ns"),0);
                 if(value_text(decision.at("status"))=="supported"&&
                     impact>=perfsage::conclusion_impact_threshold(scope.start_ns,scope.end_ns))
                     append_frame_unique(frame_decisions,decision,part.thread_id,role,"thread_evidence");

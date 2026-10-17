@@ -35,34 +35,6 @@ def _execute(tmp_path, marker, *, waiting=False, extra=(), wakeup=True):
     return finding, config.get("analysis_policy",{})
 
 
-@pytest.mark.parametrize("marker,identity,waiting",[
-    ("glCompileShader", "shader_compile", False),
-    ("WaitForGcToComplete", "gc_pause", True),
-    ("JitCompile", "jit_compile", False),
-    ("SkCodec::getPixels", "image_decode", False),
-    ("Bitmap.compress", "image_encode", False),
-    ("glTexImage2D", "texture_upload", False),
-    ("handle_mm_fault", "memory_reclaim", False),
-    ("BinderProxy.transact", "binder_wait", True),
-    ("Compose:recompose", "compose_recomposition", False),
-    ("ClassLinker::FindClass", "class_loading", False),
-    ("RV OnBindView", "android_rv_bind", False),
-    ("RV CreateView", "android_rv_create", False),
-    ("dequeueBuffer", "bufferqueue_wait", True),
-])
-def test_explicit_platform_mechanism_uses_same_candidates_as_oracle(tmp_path,marker,identity,waiting):
-    from perfsage.analysis.mechanisms import frame_mechanism_hypotheses
-    finding,policy=_execute(tmp_path,marker,waiting=waiting)
-    oracle=deepcopy(finding);oracle["result"]=deepcopy(finding["native_frame_work_facts"])
-    expected=frame_mechanism_hypotheses(oracle,policy=policy)
-    expected=next(row for row in expected if row["root_cause_id"]==identity)
-    actual=next(row for row in finding["native_frame_explanations"] if row["root_cause_id"]==identity)
-    assert actual["root_cause"]==expected["root_cause"]
-    assert actual["impact_duration_ms"]==expected["impact_duration_ms"]
-    # Original root is retained; additions are a separate product.
-    assert finding["primary_conclusion"]==finding["hypotheses"][0]
-
-
 def test_generic_render_marker_is_not_platform_causal_proof(tmp_path):
     finding,_=_execute(tmp_path,"DrawFrame")
     assert not any(row["root_cause_id"] in {"shader_compile","harmony_dirty_layout","texture_upload"}
@@ -76,9 +48,6 @@ def test_async_and_counter_shader_labels_are_not_cpu_work(tmp_path):
         (1.08,"print: F|100|glCompileShader|7"),
     ])
     assert not any(row['root_cause_id']=='shader_compile' for row in finding['native_frame_explanations'])
-
-
-
 
 
 def test_missing_wait_endpoint_remains_unknown_not_completed_mechanism_check(tmp_path):

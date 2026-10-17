@@ -99,25 +99,6 @@ def test_failure_releases_slot_and_invalid_budget_is_explicit(tmp_path):
     with admit(source,dict(policy,memory_bytes=10),sample=lambda root:(0,100*1024**3)):pass
 
 
-def test_runtime_admission_does_not_change_parse_cache_identity(tmp_path,monkeypatch):
-    from perfsage.vnext import engine
-    source=dict(source_id='source',path=str(tmp_path/'trace.sys'),status='observed',
-                format='openharmony_sys',sha256='content')
-    Path(source['path']).write_bytes(b'trace')
-    limits=dict(max_bytes=100,max_events=100,lexer_backend='python',trace_streamer=None)
-    seen=[]
-    def snapshot(source,cache,options):
-        seen.append(options)
-        return dict(event_count=1,thread_names={})
-    monkeypatch.setattr(engine,'_snapshot_source',snapshot)
-    cache=str(tmp_path/'cache.sqlite')
-    first=engine._parse_source((source,cache,limits))
-    changed=dict(limits,_parse_admission=dict(directory=str(tmp_path/'gate'),slots=1))
-    warm=engine._parse_source((source,cache,changed))
-    assert first[2]['status']=='succeeded'
-    assert warm[2]['cache_hit']
-    assert engine._parse_cache_hit((source,cache,changed)) is not None
-    assert len(seen)==1 and '_parse_admission' not in seen[0]
 
 
 def _context(tmp_path):

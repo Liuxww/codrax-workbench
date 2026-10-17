@@ -1,6 +1,8 @@
 #pragma once
 #include "analysis_unit_contract.h"
 namespace perfsage::unit {
+// Ordinary metrics and raw Fence/startup scopes share one admission contract.
+bool frame_explanation_target(const Value &finding);
 // Scope-bounded facts only. Produces appended causes, never changes a primary.
 Value merge_frame_explanations(const Value &existing, const Value &causes,
                                const Value &context, const ControlView &);

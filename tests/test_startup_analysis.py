@@ -30,24 +30,6 @@ def facts(duration=20000,name='work'):
         process_id=10,thread_role='main',name=name,path=[name],start_us=2000,end_us=2000+duration,depth=0)])
 
 
-
-
-
-
-
-
-
-
-
-
-def test_startup_flow_names_follow_trace_markers():
-    from perfsage.startup_flow import lifecycle_label, flow_display_name
-    assert lifecycle_label('H:JsUIAbility::Init','harmony')=='JsUIAbility::Init'
-    assert lifecycle_label('bindApplication','aosp')=='bindApplication'
-    assert flow_display_name('启动事务分发','harmony')=='未识别'
-    assert flow_display_name('应用模块加载','harmony')=='JsAbilityStage::LoadModule'
-
-
 def test_adjacent_unknown_startup_flow_is_one_measured_range():
     from perfsage.startup_flow import official_flow_stages,flow_range_label
     parts=[dict(stage='未识别',group='启动过程',start_us=i*1000,end_us=(i+1)*1000,
@@ -59,8 +41,6 @@ def test_adjacent_unknown_startup_flow_is_one_measured_range():
     assert len(grouped[0]['causes'])==2
     assert flow_range_label(grouped[0],0)=='0.00ms～2.00ms'
     assert parts[0]['end_us']==1000
-
-
 
 
 def test_missing_response_and_completion_do_not_invent_phase_boundaries():
@@ -93,60 +73,10 @@ def test_official_startup_flow_groups_nested_work_and_gaps_without_changing_cost
     assert official_flow_stages([dict(parts[0],stage='未识别')],'harmony')[0]['stage']=='阶段边界未确认'
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def demo_provider(tmp_path):
     spec=importlib.util.spec_from_file_location('startup_demo',Path(__file__).resolve().parents[1]/'scripts/demo_startup_analysis.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module.DemoProvider(tmp_path/'inputs')
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_execution_segments_are_disjoint_and_not_milestone_divisions():
@@ -158,11 +88,3 @@ def test_execution_segments_are_disjoint_and_not_milestone_divisions():
     assert sum(s['end_us']-s['start_us'] for s in segments)==150000
     assert all(a['end_us']==b['start_us'] for a,b in zip(segments,segments[1:]))
     assert 100000 not in [s['start_us'] for s in segments] # first-frame milestone is not a work boundary
-
-
-
-
-
-
-
-

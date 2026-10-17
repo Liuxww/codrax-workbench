@@ -8,6 +8,22 @@ using facts::Object;using facts::Array;
 void check(const ControlView& c){if(c.cancelled&&*c.cancelled)throw std::runtime_error("presentation validation cancelled");}
 bool flag(const Value& value){const auto* p=std::get_if<bool>(&value.data);return p&&*p;}
 bool presented(const std::string& type){return type=="On-time Present"||type=="Early Present"||type=="Late Present";}
+Value composition(const Value& app,const Value& display) {
+    const I gpu=app.at("gpu_composition").integer(-1),buffer=app.at("is_buffer").integer(-1);
+    const I output=display.null()?-1:display.at("gpu_composition").integer(-1);
+    return Object{{"schema","aosp-composition-observation/1"},
+        {"layer_client_composition",gpu==0||gpu==1?Value(gpu==1):Value()},
+        {"display_gpu_composition",output==0||output==1?Value(output==1):Value()},
+        {"application_update_kind",buffer==1?"buffer":buffer==0?"bufferless":"unknown"},
+        {"layer_jank_type",app.at("jank_type")},
+        {"display_jank_type",display.null()?Value():display.at("jank_type")},
+        {"physical_display_identity","unavailable"},{"per_application_cpu_ns",Value()},
+        {"per_application_gpu_ns",Value()},{"normal_classification",false},
+        {"attribution_boundary","SurfaceFrame client-composition flag may cover any output; DisplayFrame token is not a physical display ID. Shared composition time is not divided among applications."},
+        {"optimization_direction",gpu==1?
+            "核对目标图层的 client composition 策略及实际特效变化；按同图层同内容验证，取得同 Fence 执行证据后再判断 GPU 成本":
+            "保留上游合成分类；缺少每层工作和输出身份时，不推定 device composition、正常呈现或应用贡献时长"}};
+}
 }
 FramePresentationIndex::FramePresentationIndex(const facts::Store& store,const ControlView& control):
     store_(&store),rows_(store.event_rows("frame_timeline")) {
@@ -40,6 +56,7 @@ Value FramePresentationIndex::validate(I pid,I token,I start,I end,const Control
             {"presentation_status","unresolved"},{"presentation_claim",false},
             {"target_validation","operation_target_visibility_unresolved"},
             {"visual_jank_disposition","unresolved"}};
+        row["composition_observation"]=composition(row.at("surface_frame"),Value());
         const auto type=app.at("present_type").text();
         if(type=="Dropped Frame") {row["presentation_status"]="dropped";layers.push_back(std::move(row));continue;}
         const auto display=displays_.find(app.at("display_token").integer(-1));
@@ -48,6 +65,7 @@ Value FramePresentationIndex::validate(I pid,I token,I start,I end,const Control
             row["reason"]="missing_or_ambiguous_display_frame";layers.push_back(std::move(row));continue;
         }
         const auto output=rows_[display->second[0]];row["display_frame"]=output.project();
+        row["composition_observation"]=composition(row.at("surface_frame"),row.at("display_frame"));
         const I signal=output.at("end_ns").integer(-1);
         const auto output_type=output.at("present_type").text();
         if(signal<b||signal<output.at("start_ns").integer()||signal>store_->last||!presented(output_type)) {

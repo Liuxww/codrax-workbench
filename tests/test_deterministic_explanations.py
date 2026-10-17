@@ -5,7 +5,7 @@ import runpy
 
 import pytest
 
-from perfsage.analysis.explanations import investigate, append_explanations, mark_explanations
+from perfsage.analysis.explanations import append_explanations, mark_explanations
 from perfsage.vnext.legacy_report_adapter import adapt
 
 MS=1_000_000
@@ -20,8 +20,6 @@ def fixture(name='JSON.parse',state='running'):
     return row,facts,raw
 
 
-
-
 def linked(family,identity='task-a',**fields):
     kinds={'task':'await_result','ipc':'await_result','presentation':'frame_submission',
         'input':'input_frame','runtime':'gc_pause','resource_limit':'resource_limit'}
@@ -30,47 +28,13 @@ def linked(family,identity='task-a',**fields):
             intervals=[dict(start_ns=0,end_ns=20*MS)]),**fields)
 
 
-def roots(f):
-    return {c['root_cause_id']:c for c in investigate(f)['causes']}
-
-
-
-
-
-
-
-
 def task():
     return linked('task',submitted_ns=0,ready_ns=3*MS,start_ns=8*MS,end_ns=20*MS,worker_tid=20)
-
-
-
-
-
-
-
-
-
-
 
 
 def ipc():
     return linked('ipc',identity='request-a',sent_ns=0,received_ns=2*MS,start_ns=5*MS,
         end_ns=15*MS,reply_received_ns=20*MS,reply_to='request-a',worker_tid=20)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_append_is_idempotent_and_preserves_original_object():
@@ -97,19 +61,3 @@ def test_supplements_replace_only_unknown_placeholder_without_mutation():
     assert [item['rank'] for item in result]==[1,2]
     assert first['rank']==1 and all('rank' not in item for item in causes)
     assert append_explanations(result,causes)==result
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

@@ -6,7 +6,7 @@ import pytest
 
 from perfsage.analysis.public_mechanisms import explain, needs_states
 from test_public_mechanisms import MS, finding, function
-from test_native_session_evidence import BASE, run
+from test_native_session_evidence import BASE
 from test_sys_native_facts import capture, sw
 
 JIT = 'JIT compiling void com.demo.App.draw() (kind=optimized) from /data/app/base.apk'
@@ -47,22 +47,6 @@ def test_unknown_foreign_thread_and_non_cpu_evidence_do_not_become_supported(nam
 def test_ambiguous_or_malformed_stage_names_are_not_execution(name):
     assert not needs_states(name)
     assert explain(finding([function(name)])) == []
-
-
-@pytest.mark.parametrize('name,identity', [(JIT, 'jit_compile'), (IMAGE, 'art_app_image_update_cpu')])
-def test_sys_parser_to_native_evidence_and_existing_root(name, identity, tmp_path):
-    rows = [(0, 'sched_switch', 1, sw(0, 1)),
-            (1, 'print', 1, dict(buf='B|1|work')),
-            (10, 'print', 1, dict(buf='B|1|'+name)),
-            (30, 'print', 1, dict(buf='E')),
-            (99, 'print', 1, dict(buf='E')),
-            (100, 'sched_switch', 1, sw(1, 0))]
-    path = capture(tmp_path/'art.sys', [(t*MS, kind, tid, fields) for t, kind, tid, fields in rows])
-    result = run(path)
-    row = next(row for row in result['evidence']['public_mechanisms'] if row['mechanism'] == identity)
-    assert row['impact_ns'] == 20*MS and row['supplementary']
-    assert row['markers'][0]['start_ns'] == BASE+10*MS
-    assert result['primary_conclusion']
 
 
 @pytest.mark.parametrize('name,identity', [(JIT, 'jit_compile'), (IMAGE, 'art_app_image_update_cpu')])

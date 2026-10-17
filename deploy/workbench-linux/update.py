@@ -12,7 +12,7 @@ import urllib.request
 import shlex
 import re
 import shutil
-from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command
+from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command, retire_sources
 
 HERE=Path(__file__).resolve().parent
 ACTIVE=('accepted','queued','ready','preparing','running','stopping')
@@ -128,6 +128,7 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
         with (stage/'update.log').open('a',encoding='utf-8') as log:log.write(message+'\n')
     (stage/'perfsage.service.before').write_text(original,encoding='utf8')
     shutil.copytree(repo/'runtime/config',stage/'config.before',symlinks=True)
+    retire_sources(repo,stage)
     ensure_dependencies(repo,venv,env,runner,wheelhouse)
     runner([python,'-c','import perfsage.workbench.cli'],env)
     build_native(repo,stage,python,env,runner)

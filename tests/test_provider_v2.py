@@ -14,8 +14,6 @@ def capture_pipeline_logs(monkeypatch):
     import logging
     monkeypatch.setattr(logging.getLogger('perfsage.pipeline'), 'propagate', True)
 
-from perfsage.progressive_facts import wakeup_tree_features
-
 
 def function(name='work', start=1000):
     return dict(function_name=name,start_time_us=start,duration_us=500,children=[],running_time_ms=.4)
@@ -61,76 +59,6 @@ class Provider:
                                  cgroup='background',priority=101,cpu_load=500.0)])
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def wakeup_example():
     import json
     return json.loads((Path(__file__).resolve().parents[1]/'examples/provider_wakeup_forest_example.json').read_text(encoding='utf-8'))['wakeup_trees']
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

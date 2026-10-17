@@ -16,7 +16,8 @@ def test_invalid_budget_does_not_parse_or_publish(tmp_path, monkeypatch, budget)
     engine.write_json(run / 'import.json', {'run_id': 'r'})
     engine.write_json(run / 'analysis.json', {'run_id': 'r', 'findings': []})
     before = (run / 'analysis.json').read_bytes()
-    monkeypatch.setattr(engine, '_parse_cache_hit', lambda *args: pytest.fail('must not parse'))
+    from perfsage import native_unit
+    monkeypatch.setattr(native_unit, 'execute', lambda *args, **kwargs: pytest.fail('must not parse'))
     with pytest.raises(ValueError, match='positive integer'):
         engine._continue_investigation(run, additional_nodes=budget)
     assert (run / 'analysis.json').read_bytes() == before

@@ -1,5 +1,6 @@
 #include "unit_supplementary_explanations.h"
 #include "aosp_markers.h"
+#include "analysis_dependencies.h"
 #include "public_mechanisms.h"
 #include "conclusion_impact.h"
 #include "kernel_api.h"
@@ -141,7 +142,9 @@ std::string normalized_thread(std::string name) {
 std::string platform(const V &finding) {
   const auto &scope = f(finding, "scope");
   auto value = text(scope, "platform");
-  if(value.empty())value=text(f(f(finding,"scope_identity"),"observation"),"startup_platform");
+  const auto &observation=f(f(finding,"scope_identity"),"observation");
+  if(value.empty())value=text(observation,"startup_platform");
+  if(value.empty())value=text(f(observation,"window"),"platform");
   if (value == "aosp" || value == "android")
     return "android";
   if (value == "harmony" || value == "openharmony")
@@ -157,6 +160,7 @@ struct Slice {
   std::string name;
   I start = 0, end = 0, tid = 0, wait = 0;
   std::vector<Span> running{};
+  std::vector<Span> waiting{};
 };
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
@@ -196,6 +200,12 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
         const I x=std::max(a,interval.items()[0].integer()),y=std::min(b,interval.items()[1].integer());
         if(x<y)out.back().running.emplace_back(x,y);
       }
+    for(const auto* state:{"sleep","d","io"})
+      for(const auto& interval:rows(f(f(row,"state_intervals_ns"),state)))
+        if(rows(interval).size()==2) {
+          const I x=std::max(a,interval.items()[0].integer()),y=std::min(b,interval.items()[1].integer());
+          if(x<y)out.back().waiting.emplace_back(x,y);
+        }
   }
   };
   append_rows(rows(f(facts(finding),render ? "associated_render_functions" : "functions")));
@@ -235,7 +245,26 @@ struct Candidate {
   std::string marker;
   A marks;
   A contribution_intervals;
+  std::string direction{},verification{},measurement{};
 };
+void annotate_work(V& cause,const Candidate& row) {
+  if(row.direction.empty())return;
+  cause["optimization_direction"]=row.direction;cause["verification"]=row.verification;
+  cause["impact_kind"]="measured";cause["scheduler_state"]=row.measurement;
+  cause["evidence"]=text(cause,"evidence")+"；优化方向："+row.direction+"；验证："+row.verification;
+  const auto commit=row.source.find("/+/"),line=row.source.rfind('#');
+  V location=O{{"url",row.source},{"applicability","upstream_reference_not_vendor_build_mapping"}};
+  if(commit!=std::string::npos&&line!=std::string::npos&&commit+44<line) {
+    location["commit"]=row.source.substr(commit+3,40);
+    location["path"]=row.source.substr(commit+44,line-commit-44);
+    location["line"]=I(std::stoll(row.source.substr(line+1)));
+  }
+  cause["code_provenance"]=location;
+  cause["code_guidance"]=O{{"status","investigation_direction"},
+    {"direction",row.direction},{"verification",row.verification},
+    {"implementation_locations",A{location}},{"code_change_approved",false},
+    {"device_source_location_verified",false}};
+}
 void candidate(std::vector<Candidate> &output, const std::string &id,
                const std::string &title, const std::vector<Slice> &value,
                I minimum, const std::string &source, const std::string &family,
@@ -398,6 +427,97 @@ const std::map<std::string, std::string> blocker_labels = {
     {"android_rv_bind", "RecyclerView 列表项绑定"},
     {"android_rv_create", "视图创建/布局膨胀"},
     {"harmony_page_load", "页面路由/代码加载"}};
+
+// CPU and waiting are separate witnesses; neither wall time nor parallel
+// thread time is assigned to a concrete mechanism. Keep existing first-root
+// rules untouched and let the common merger/admission apply to these additions.
+void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& path,
+                          const std::vector<Slice>& render,const V& finding) {
+  using W=perfsage::aosp::Work;
+  struct Definition {
+    W kind;const char* id;const char* title;const char* source;
+    const char* direction;const char* boundary;bool wait=false,render_only=false;
+  };
+  static const Definition definitions[]={
+    {W::image_decode,"image_decode","图片解码","libs/hwui/jni/ImageDecoder.cpp#258",
+      "复用已解码资源，按实际显示尺寸解码；非首屏必需的解码移出关键路径，并核对像素格式和后处理成本",
+      "包含分配和后处理，仅解释点位内实测 CPU，不等于纯 codec 时间或已确认图片文件"},
+    {W::bitmap_transfer,"texture_upload","纹理上传占用关键帧","libs/hwui/HardwareBitmapUploader.cpp#188",
+      "复用硬件 Bitmap，避免每帧重复创建和 CPU 到 gralloc 的传输；核对实际尺寸及上传线程依赖",
+      "此点包含跨线程同步；仅计算当前线程 Running，不把等待或整段墙钟视为 GPU 上传执行"},
+    {W::readback,"graphics_readback_cpu","图形读回占用关键帧","libs/hwui/Readback.cpp#58",
+      "避免在关键帧同步读取渲染结果，复用读回结果或延后非关键截图；核对拷贝区域及频率",
+      "仅计读回调用的 Running，不能从调用名认定成功、GPU 慢或对应某个可见 Surface"},
+    {W::readback,"graphics_readback_wait","图形读回同步等待","libs/hwui/renderthread/RenderProxy.cpp#475",
+      "将非必要的同步读回移出交互或首屏关键路径；沿 RenderThread 实际任务查 CPU、调度及依赖等待",
+      "仅计 RenderProxy 同步调用内的阻塞，不将此等待称为 GPU 执行时间",true},
+    {W::readback_fence,"graphics_readback_fence_wait","图形读回等待源 Buffer","libs/hwui/Readback.cpp#93",
+      "检查读回需求与源 Buffer 就绪时机，延后非关键读回；取得同一源 Fence 后再判断具体生产或 GPU 原因",
+      "必须处于同线程 copySurfaceInto 内；可能超时或源 Fence 无效，不证明 GPU 高负载或读回成功",true,true},
+    {W::gpu_completion,"gpu_completion_wait","强制等待 GPU 完成","libs/hwui/renderthread/EglManager.cpp#621",
+      "检查 HWUI waitForGpuCompletion 调试配置是否开启；关闭非必要强制同步后对照同工作量与实际呈现",
+      "GLES 等待 EGL fence，Vulkan 分支等待设备 idle；只量阻塞，不将其当 GPU 执行耗时或某个 shader 的成本",true,true},
+    {W::text_layout,"text_layout","文本排版占用关键帧","core/java/android/text/StaticLayout.java#734",
+      "复用内容与宽度不变的文本布局，减少关键帧文本重建；检查长文本、样式和排版参数变化",
+      "仅表示 StaticLayout 构建或动态布局生成，不能据此归因为字体下载、字形光栅化或 IO"},
+    {W::rv_prefetch,"android_rv_prefetch","列表预取占用关键帧","androidx:recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/GapWorker.java#284",
+      "检查同线程预取中的创建和绑定，减少非必要数据更新并复用 ViewHolder；forced 标签不能单独作为关闭预取的依据",
+      "只解释本次预取 Running，不推定预取失败、缓存未命中或后续帧已使用这些条目"},
+    {W::compose_layout,"compose_layout","Compose 测量布局占用关键帧","androidx:compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeView.android.kt#1523",
+      "核对导致重新测量的约束和布局阶段状态读取，复用不变约束；比较同内容更新的测量布局 CPU",
+      "含定位及互操作回调，不能从阶段名推定重组、重复测量或具体状态触发"},
+    {W::context_creation,"graphics_context_creation","图形上下文创建占用关键帧","libs/hwui/renderthread/EglManager.cpp#112",
+      "核对首次初始化或上下文重建来源，避免关键交互期间反复销毁和创建 EGLContext；预热须比较启动及内存成本",
+      "仅计当前任务的 EGLContext 创建 Running，不把驱动等待或邻近其他线程创建归入本帧",false,true},
+    {W::skia_capture,"graphics_capture","绘制调试捕获占用关键帧","libs/hwui/pipeline/skia/SkiaPipeline.cpp#303",
+      "检查 SKP 调试捕获配置及回调；性能测量关闭非必要捕获，避免关键帧序列化和图片编码",
+      "该点在 CaptureMode 非 None 后发出；仅量当前线程 CPU，不计算异步保存或后台线程的全部成本",false,true},
+    {W::input_handler,"input_input_handler","输入事件处理耗时","core/java/android/view/ViewRootImpl.java#10500",
+      "沿该事件 ID 的实际回调定位输入处理 CPU，将非必要的解析、布局更新和 IO 移出输入关键路径",
+      "只计同步 B/E 内实测 Running；事件时间不是排队起点，异步 deliverInputEvent 不能当调用栈或已确认输入到呈现延迟"},
+    {W::shader_cache,"shader_cache_cpu","Shader 缓存处理占用关键帧","libs/hwui/pipeline/skia/ShaderCache.cpp#107",
+      "区分缓存初始化、查找、存储和落盘，核对缓存重建与数据规模；复用有效缓存，不因阶段名直接清空缓存",
+      "只量缓存操作 CPU，锁与 IO 另按状态证据分析；load 可未命中或提前返回，store 不证明本帧发生 Shader 编译"}
+  };
+  std::set<I> render_tids;
+  if(text(facts(finding),"thread_name")=="RenderThread")render_tids.insert(integer(finding,"thread_id"));
+  for(const auto& row:render)render_tids.insert(row.tid);
+  const auto renderer=[&](I tid) {return render_tids.count(tid)!=0;};
+  for(const auto& spec:definitions) {
+    std::map<I,std::vector<Slice>> selected;
+    for(const auto& row:path) {
+      if(perfsage::aosp::work(row.name)!=spec.kind||(spec.render_only&&!renderer(row.tid)))continue;
+      if(spec.kind==W::readback) {
+        const bool proxy=perfsage::aosp::prefix(row.name,"RenderProxy#");
+        if(spec.wait?!proxy:(!proxy&&!renderer(row.tid)))continue;
+      }
+      if(spec.kind==W::readback_fence&&!std::any_of(path.begin(),path.end(),[&](const auto& parent){
+          return parent.tid==row.tid&&parent.name=="copySurfaceInto"&&
+            parent.start<=row.start&&parent.end>=row.end;}))continue;
+      selected[row.tid].push_back(row);
+    }
+    for(const auto& entry:selected) {
+      std::vector<Span> intervals;
+      for(const auto& row:entry.second) {
+        const auto& spans=spec.wait?row.waiting:row.running;
+        intervals.insert(intervals.end(),spans.begin(),spans.end());
+      }
+      intervals=unite(std::move(intervals));const I measured=duration(intervals);
+      if(!measured)continue;
+      std::string location=spec.source;
+      const bool androidx=perfsage::aosp::prefix(location,"androidx:");
+      if(androidx)location.erase(0,9);
+      const std::string source=(androidx?
+          "https://android.googlesource.com/platform/frameworks/support/+/edd8bafb328feda384a1048242a66d77f12b6699/":
+          "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/")+location;
+      candidate(out,spec.id,spec.title,entry.second,1,source,spec.id);
+      auto& result=out.back();result.impact=result.measured=measured;
+      result.contribution_intervals=span_rows(intervals);result.detail=spec.boundary;
+      result.direction=spec.direction;result.measurement=spec.wait?"blocking_wait":"running";
+      result.verification="按同操作、同内容和同尺寸比较该机制实测贡献及实际呈现；嵌套区间去重，不能与父调用或另一线程墙钟相加";
+    }
+  }
+}
 std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                                   bool common = false) {
   const auto kind = platform(finding);
@@ -407,6 +527,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
   auto path = own;
   path.insert(path.end(), render.begin(), render.end());
   std::vector<Candidate> out;
+  if(kind=="android")aosp_work_candidates(out,path,render,finding);
   for (const auto &rule : rules) {
     if ((rule.platform == 1 && kind != "android") ||
         (rule.platform == 2 && kind != "openharmony"))
@@ -503,14 +624,32 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                 traversals, 5000000, guide, "ui_layout", false,
                 std::to_string(triggers.size()) + " 次布局触发打点", &marks);
     }
-    std::vector<Slice> actual;
-    for(const auto& row:own)if(row.name=="traversal")actual.push_back(row);
-    std::sort(actual.begin(),actual.end(),[](const auto& a,const auto& b){
-      return a.start!=b.start?a.start<b.start:a.end>b.end;});
+    // Repeated callbacks must belong to the same unambiguous application
+    // frame. A window containing normal callbacks in several frames is not
+    // repeated layout; nested measure/layout is not a second callback either.
+    std::map<std::size_t,std::vector<Slice>> by_frame;
+    for(const auto& row:own)if(row.name=="traversal") {
+      std::size_t owner=0,count=0;
+      for(std::size_t i=0;i<own.size();++i) {
+        const auto& app=own[i];
+        if(app.tid==row.tid&&app.start<=row.start&&app.end>=row.end&&
+            perfsage::analysis::application_frame_identity(app.name)>=0) {
+          owner=i;++count;
+        }
+      }
+      if(count==1)by_frame[owner].push_back(row);
+    }
     std::vector<Slice> passes;
-    for(const auto& row:actual) {
-      if(!passes.empty()&&row.start<passes.back().end)continue;
-      passes.push_back(row);
+    for(auto& entry:by_frame) {
+      auto& actual=entry.second;
+      std::sort(actual.begin(),actual.end(),[](const auto& a,const auto& b){
+        return a.start!=b.start?a.start<b.start:a.end>b.end;});
+      std::vector<Slice> independent;
+      for(const auto& row:actual) {
+        if(!independent.empty()&&row.start<independent.back().end)continue;
+        independent.push_back(row);
+      }
+      if(independent.size()>1)passes.insert(passes.end(),independent.begin(),independent.end());
     }
     if(passes.size()>1) {
       std::vector<Span> spans;
@@ -1738,7 +1877,7 @@ const std::vector<std::string> record_details = {
     "priority_detail",      "running_clue",      "lock_wait_event_count",
     "wait_intervals_ns",    "markers_truncated", "investigation_parent",
     "code_guidance",        "code_provenance",   "transaction_batches",
-    "investigation_path"};
+    "investigation_path", "optimization_direction", "verification"};
 bool truth(const V &value) {
   if (value.null())
     return false;
@@ -2247,6 +2386,7 @@ A mechanism_causes(const V &finding, const V *baseline,
     if (!row.contribution_intervals.empty())
       out.back()["investigation_detail"] =
           O{{"intervals", row.contribution_intervals}};
+    annotate_work(out.back(),row);
     if (out.size() == 2)
       break;
   }
@@ -3286,6 +3426,7 @@ A investigated_causes(const V &finding, const V &policy,
       if (!row.contribution_intervals.empty())
         out.back()["investigation_detail"] =
             O{{"intervals", row.contribution_intervals}};
+      annotate_work(out.back(),row);
     }
   if (depth <
       std::max<I>(
@@ -3357,6 +3498,12 @@ A investigated_causes(const V &finding, const V &policy,
   return out;
 }
 } // namespace
+bool frame_explanation_target(const Value &finding) {
+  if(text(finding,"side")!="target")return false;
+  const auto kind=text(finding,"metric_kind"),purpose=text(finding,"analysis_purpose");
+  return kind=="jank"||kind=="startup"||purpose=="startup"||
+      purpose.rfind("fence_",0)==0;
+}
 Value supplementary_frame_explanations(const Value &findings,
                                        const Value &policy,
                                        const ControlView &control) {
@@ -3369,8 +3516,7 @@ Value supplementary_frame_explanations(const Value &findings,
     const auto id = text(finding, "observation_id");
     if (!id.empty())
       by_id[id] = &finding;
-    if (text(finding, "side") != "target" ||
-        (text(finding, "metric_kind") != "jank"&&text(finding,"metric_kind")!="startup"))
+    if (!frame_explanation_target(finding))
       continue;
     auto selected = candidates(finding);
     const auto key = cohort_key(finding);
@@ -3386,8 +3532,7 @@ Value supplementary_frame_explanations(const Value &findings,
     if (f(finding, "constraints").null() && !f(policy, "_constraints").null())
       finding["constraints"] = f(policy, "_constraints");
     operation_analysis::check_cancelled(control);
-    if (text(finding, "side") != "target" ||
-        (text(finding, "metric_kind") != "jank"&&text(finding,"metric_kind")!="startup"))
+    if (!frame_explanation_target(finding))
       continue;
     const auto id = text(finding, "observation_id");
     const V &local_policy = truth(f(finding, "supplementary_policy"))

@@ -146,24 +146,6 @@ def test_component_scope_never_assumes_latest_or_guest_tid_compatibility(variati
     assert not matches(scope,dict(schema='codrax-component-build/1',components=rows))['eligible']
 
 
-def test_actual_native_composition_respects_binding_and_generation():
-    from test_lock_wait_chain import raw_lock
-    from perfsage.analysis.public_lifecycle import context
-    from perfsage.fact_query_index import FactQueryIndex
-    from perfsage.interval_ops import native_library
-    raw=raw_lock();raw['_fact_query_index']=FactQueryIndex()
-    denied=CapabilityBinding('package',pipeline.HANDLER,'',False,'component_unknown',1)
-    raw['_evolution_binding']=denied
-    assert not context(raw).query(10,0,20_000_000)['records']
-    allowed=CapabilityBinding('package',pipeline.HANDLER,native_library()._codrax_artifact_digest,True,'exact_component_revision_and_capture',2)
-    raw['_evolution_binding']=allowed
-    assert context(raw).query(10,0,20_000_000)['records'][0]['family']=='lock'
-    raw['_evolution_binding']=CapabilityBinding('package',pipeline.HANDLER,'0'*64,True,'exact',3)
-    assert not context(raw).query(10,0,20_000_000)['records']
-    raw['_evolution_binding']={'eligible':True}
-    with pytest.raises(ValueError,match='trusted'):context(raw)
-
-
 def test_watch_cycle_consumes_frozen_model_proposal_without_second_manual_import(tmp_path,monkeypatch):
     store,settings,path,proposal,calls,_=setup(tmp_path,monkeypatch)
     proposal['schema']='codrax-mechanism-proposal/2'
@@ -211,18 +193,6 @@ def test_model_version_two_cannot_widen_host_scope():
     assert validate_proposal(proposal,change)==proposal
     for field,value in [('applicability',[]),('source_evidence',[]),('handler','execute_shell')]:
         with pytest.raises(ValueError):validate_proposal(dict(proposal,**{field:value}),change)
-
-
-def test_compact_hydration_preserves_and_removes_host_binding():
-    from perfsage.trace_pipeline_vnext import _hydrate_query_facts
-    raw={'_evolution_source_key':'a'*64,'_evolution_binding':CapabilityBinding('p',pipeline.HANDLER,'',False,'unknown',1)}
-    queries=[dict(thread_id=10,start_time_us=0,end_time_us=1)]
-    reader=lambda raw,coverage:dict(states={},functions={})
-    first=_hydrate_query_facts(raw,queries,reader=reader)
-    assert first['_evolution_source_key']=='a'*64 and first['_evolution_binding']==raw['_evolution_binding']
-    raw.pop('_evolution_binding');raw.pop('_evolution_source_key')
-    reused=_hydrate_query_facts(raw,queries,reader=reader)
-    assert '_evolution_binding' not in reused and '_evolution_source_key' not in reused
 
 
 def test_task_and_window_identities_include_frozen_view(tmp_path,monkeypatch):

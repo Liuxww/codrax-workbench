@@ -92,11 +92,11 @@ def from_environment():
     import os
     dsn=os.environ.get('PERFSAGE_CLUSTER_MONITOR_DSN')
     if not dsn:return None
-    from .database import PostgresDatabase
+    from .database import PostgreSQLDatabase
     from .repository import DurableTaskRepository
     def connection():
         import psycopg
         from psycopg.rows import dict_row
         return psycopg.connect(dsn,row_factory=dict_row,connect_timeout=3,
             options='-c statement_timeout=3000 -c default_transaction_read_only=on')
-    return ClusterMonitor(DurableTaskRepository(PostgresDatabase(connection)))
+    return ClusterMonitor(DurableTaskRepository(PostgreSQLDatabase(connection)))

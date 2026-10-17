@@ -3,30 +3,12 @@ import re
 import pytest
 from perfsage.vnext import engine
 from perfsage.vnext.target_admission import plan, enabled
-from test_case_execution_pipeline import make_run
 
 
 def normal(path):
     text=path.read_text(encoding='utf-8')
     text=re.sub(r'1\.(\d{6}):',lambda m:'1.%06d:'%(int(m.group(1))//1000),text)
     path.write_text(text,encoding='utf-8')
-
-
-
-
-def test_both_normal_sides_detect_without_fact_queries(tmp_path,monkeypatch):
-    _,traces=make_run(tmp_path)
-    for path in traces:normal(path)
-    run=engine.create_run([tmp_path/'target'],tmp_path/'both-normal',baseline=[tmp_path/'baseline'],
-        workers=1,backend='python',jank_mode='frame_duration')
-    def unexpected(*args,**kwargs):pytest.fail('normal frames need no root fact queries')
-    monkeypatch.setattr(engine,'query_snapshot',unexpected)
-    result=engine.analyze_run(run,workers=1,backend='python')
-    assert result['status']=='succeeded' and result['metrics']==[] and result['findings']==[]
-    assert all(source['status']=='observed' for source in result['sources'])
-    assert result['analysis_pruning']['baseline_traces_not_analyzed']==0
-
-
 
 
 def source(identity,side):
@@ -60,37 +42,6 @@ def test_partial_baseline_policy_checkpoint_is_not_reused(monkeypatch):
     assert engine._analysis_fingerprint(manifest,'python')!=current
 
 
-def test_baseline_metrics_outside_target_problem_operation_are_retained(tmp_path):
-    _,traces=make_run(tmp_path)
-    for path in traces:
-        if 'target' not in path.parts:continue
-        def shorten_second(match):
-            stamp=int(match.group(1))*1000000+int(match.group(2))
-            if stamp>=1100000:stamp=1100000+(stamp-1100000)//1000
-            return '%d.%06d:'%divmod(stamp,1000000)
-        path.write_text(re.sub(r'(\d+)\.(\d{6}):',shorten_second,path.read_text(encoding='utf-8')),encoding='utf-8')
-    run=engine.create_run([tmp_path/'target'],tmp_path/'op',baseline=[tmp_path/'baseline'],
-        run_id='op',workers=1,backend='python',jank_mode='frame_duration')
-    manifest=engine.read_json(run/'import.json')
-    manifest['local_scopes']=[dict(source_id=source['source_id'],side=source['side'],
-        test_case_name='启动',test_case_execution_id=source['test_case_execution_id'],
-        operation_index=index,operation_name=name,start_us=start,end_us=end,time_domain='trace')
-        for source in manifest['sources']
-        for index,name,start,end in ((1,'first',1000000,1100000),(2,'second',1100000,1200000))]
-    engine.write_json(run/'import.json',manifest)
-    result=engine.analyze_run(run,workers=1,backend='python')
-    assert len([row for row in result['metrics'] if row['side']=='target'])==2
-    assert len([row for row in result['metrics'] if row['side']=='baseline'])==4
-    second=[row for row in result['findings'] if row.get('scope',{}).get('operation_name')=='second']
-    assert len(second)==2 and all(row['side']=='baseline' for row in second)
-    assert all(not row['hypotheses'] for row in second)
-    assert result['analysis_pruning']['baseline_statistics_scope']=='complete'
-    assert result['ledgers']['overall']['delta']==sum(row['count']*(1 if row['side']=='target' else -1) for row in result['metrics'])
-    from perfsage.vnext.legacy_report_adapter import adapt
-    report=adapt(result)
-    assert sum(row['baseline_count'] for row in report['overview']['application_distribution'])==sum(row['count'] for row in result['metrics'] if row['side']=='baseline')
-
-
 def test_missing_clock_or_unscoped_jank_retains_baseline_and_external_startup_is_unchanged():
     target=source('t','target');baseline=source('b','baseline')
     metric=dict(source_id='t',side='target',metric_kind='jank',scope={},
@@ -99,33 +50,6 @@ def test_missing_clock_or_unscoped_jank_retains_baseline_and_external_startup_is
     assert result['needed_baselines']==[baseline]
     assert not enabled(dict(jank_detection=dict(mode='external')),[])
     assert not enabled(dict(jank_detection=dict(mode='frame_duration')),[dict(metric_kind='startup')])
-
-
-def test_baseline_is_support_not_an_independent_root_investigation(tmp_path):
-    run,_=make_run(tmp_path)
-    result=engine.analyze_run(run,workers=2,backend='python')
-    baseline=[row for row in result['findings'] if row.get('side')=='baseline']
-    target=[row for row in result['findings'] if row.get('side')=='target' and row.get('metric_kind')=='jank']
-    assert target and baseline
-    assert all(not row['hypotheses'] and row['analysis_purpose']=='baseline_frame_reference' for row in baseline)
-    assert any(row['hypotheses'] for row in target)
-
-
-def test_target_first_root_preserved_against_unpruned_pipeline(tmp_path,monkeypatch):
-    from perfsage.vnext import target_admission
-    run,_=make_run(tmp_path)
-    enabled_before=target_admission.enabled
-    monkeypatch.setattr(target_admission,'enabled',lambda *args:False)
-    before=engine.analyze_run(run,workers=1,backend='python')
-    # The second run replaces the same durable result generation. Capture the
-    # reference rows before replacement instead of reading a stale lazy view.
-    before['findings']=list(before['findings'])
-    monkeypatch.setattr(target_admission,'enabled',enabled_before)
-    after=engine.analyze_run(run,workers=1,backend='python')
-    def first_roots(result):
-        return {row['observation_id']:(row.get('top_function'),row.get('hypotheses',[])[:1])
-                for row in result['findings'] if row.get('side')=='target' and row.get('metric_kind')=='jank'}
-    assert first_roots(after)==first_roots(before)
 
 
 def test_malformed_radar_and_platform_mismatch_are_not_proven_empty():
@@ -141,29 +65,6 @@ def test_malformed_radar_and_platform_mismatch_are_not_proven_empty():
     target['analysis_platform']='aosp';target['jank_detection']=dict(detected_frames=1)
     raw['functions']['10'][0]['marker_complete']=False
     assert not detection_complete(target,raw,'frame_duration')
-
-
-def test_problem_operation_can_match_normal_baseline_frames(tmp_path):
-    _,traces=make_run(tmp_path)
-    for path in traces:
-        if 'baseline' in path.parts:normal(path)
-        # A shared frame-entry name is only a locator. Supply actual business
-        # evidence for this positive normal-baseline correspondence fixture.
-        prefix=('com.example.app-10 ( 100) [000] .... 0.999000: tracing_mark_write: B|100|OperationCheckpoint\n'
-                'com.example.app-10 ( 100) [000] .... 0.999500: tracing_mark_write: E\n')
-        path.write_text(prefix+path.read_text(encoding='utf-8'),encoding='utf-8')
-    run=engine.create_run([tmp_path/'target'],tmp_path/'nb',baseline=[tmp_path/'baseline'],
-        workers=2,backend='python',jank_mode='frame_duration')
-    manifest=engine.read_json(run/'import.json')
-    manifest['local_scopes']=[dict(source_id=s['source_id'],side=s['side'],
-        test_case_name='启动',test_case_execution_id=s['test_case_execution_id'],operation_index=1,
-        operation_name='open',start_us=0,end_us=10000000,time_domain='trace') for s in manifest['sources']]
-    engine.write_json(run/'import.json',manifest)
-    result=engine.analyze_run(run,workers=2,backend='python')
-    references=[f for f in result['findings'] if f.get('metric_kind')=='jank_reference']
-    assert references, result['case_comparison_contracts']
-    assert all(f['match_status']=='baseline_normal' for f in references)
-    assert all(f['scope']['operation_name']=='open' for f in references)
 
 
 def test_operation_projection_keeps_operations_outside_root_investigation():

@@ -57,21 +57,6 @@ def test_envelope_is_not_a_substitute_for_execution_evidence(change):
     assert measure(finding([row])) == []
 
 
-def test_sys_native_production_evidence_keeps_original_marker(tmp_path):
-    from test_native_session_evidence import run
-    from test_sys_native_facts import capture, sw
-    name = 'H:[1,2,0]#FFRTex_task|1|C38'
-    rows = [(0,'sched_switch',1,sw(0,1)), (1,'print',1,dict(buf='B|1|'+name)),
-            (99,'print',1,dict(buf='E|1|C38')), (100,'sched_switch',1,sw(1,0))]
-    path = capture(tmp_path/'envelope.sys', [(t*MS,k,tid,f) for t,k,tid,f in rows])
-    result = run(path)
-    stage = result['evidence']['public_mechanisms'][0]
-    assert stage['mechanism'] == 'oh_ffrt_executor_cpu'
-    assert stage['impact_ns'] == 98*MS and stage['markers'][0]['name'] == name
-
-
-
-
 def test_complete_production_unit_keeps_primary_and_appends_enveloped_task(tmp_path):
     import hashlib
     from pathlib import Path
