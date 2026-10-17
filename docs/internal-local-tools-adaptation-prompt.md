@@ -1,8 +1,8 @@
 # 内部本地脚本适配提示词
 
 请在内部环境为 PerfSage 实现两个独立 Python 脚本，并放在项目根目录的
-`local_tools/`；也可以放在其他目录，运行 `run`／`import` 时用 `--tool-dir`
-指定。`local_tools/` 已被 Git 忽略。内部原始操作表、IO 映射文件可以保留在
+`local_tools/`；也可以在工作台分析请求的 `configuration.local_tool_directory` 中
+指定目录。`local_tools/` 已被 Git 忽略。内部原始操作表、IO 映射文件可以保留在
 内部任意可读路径，由脚本读取；PerfSage 不直接读取这些文件。不要提交内部
 数据、凭证或真实路径。
 
@@ -53,13 +53,11 @@ dev/ino、未知映射、歧义映射和 UTF-8 文件名的测试。
 
 ## 验收与入口边界
 
-使用小批量真实 Trace 运行 `python scripts/run_trace_vnext.py run ...
---tool-dir /path/to/local_tools`，核对运行目录中的
+通过工作台创建小批量 Trace 分析任务，核对运行目录中的
 `local-tools/*.json`、`import.json.local_tool_status` 以及 IO 转换汇总。
 脚本缺失、失败或超时不应阻塞 Trace 主分析；`external_jank.py` 是另一个
 独立脚本，不属于本次两项适配。
 
-注意：目前 `run-windows --kind fence-gap/startup` **不会调用**
-`scope_catalog.py` 或 `io_file_map.py`。它直接从 Excel 的“用例”“操作”列
-读取区间维度；IO 映射在该入口尚未贯通。因此不能用 `run-windows` 验收
-这两个脚本，也不能宣称其 IO 文件名已被转换。
+Excel 窗口任务直接保留表内的用例、操作及窗口，不以工具返回范围替换用户窗口。
+工具适配必须使用实际会产生调用的 Trace 数据任务验收，并检查每项工具状态和产物；
+不能仅凭最终生成报告，就宣称操作目录或 IO 文件名已经成功接入。

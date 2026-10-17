@@ -4,6 +4,48 @@
 环境的模型研究脚本和 Agent 交接不属于此流程。每轮记录实际审查范围，不以镜像
 数量、文件扫描数或提案数量替代已实现能力。开发测试不等于独立评测或生产批准。
 
+## 2026-10-17：六层优化范式与现有结论映射（仅设计）
+
+盘点当前C++核心状态、网络、supplementary、public阶段、Running家族、绘制／Buffer、
+别名／动态包装及提交／未知出口。形成 [14类／86个模式](architecture-v1/optimization-patterns.md)
+与 [逐项对应](architecture-v1/optimization-conclusion-mapping.md)，逐项补适用证据、排除、
+代码变换和验证，统一单帧到跨版本的身份／分母／去重／收益口径。
+仅修改文档并进行覆盖／链接核验；未构建或运行分析测试，未实现新建议、改代码／配置或部署。
+不增加根因ID，不替换原第一根因，现有未知／阶段／提交不被强制包装为可实施方案。
+本轮无运行时类和ABI变化，因此不改UML类型模型；设计不视为86项能力已实现。
+
+## 2026-10-17：卓易通／AOSP Buffer 背压责任链
+
+继续复读固定 BufferQueueProducer／Consumer、Surface、OH Request／Release 及硬件提交源码。
+明确没有独立发射的函数名、不含队列身份的 slot、释放与呈现边界；共用 C++ 复用既有预算图，
+补原始唤醒核验、同队列释放、子调查引用和实测等待并集。公共 bufferqueue_wait ID 不按平台拆分，
+原首条和统计保持；建议指向消费持有周期、释放后移工作及归还路径，缺证据不承诺收益。
+修改后集中构建／真实 ABI 验收和剩余 GPU／资源代次边界见 [实施记录](native-buffer-backpressure.md)。
+
+## 2026-10-17：卓易通 Buffer 消费关联续补
+
+由 donghu_tieba_frame 的 76795 暴露的单链依赖继续审查固定 OH 源码：
+BufferQueue 的成功取出序号、DoFlush 与 Release 通知、硬件线程 CommitLayers／ReleaseLayers。
+已在共用 ContentPathIndex 补入两类提交／消费见证、精确 Fence 嵌套的硬件上下文，
+修复 Binder 多中转截断并保存原生断点诊断；保留缺失未知与原始根因统计。
+尚未完成资源释放与特定阻塞等待的因果准入、旧式 Present Fence 数字身份及逐 Buffer 可见呈现。
+集中构建、行为对照与样例结果见 [关联审查](native-guest-rs-link-audit.md)。
+没有内部模型研究流程，没有将两份真实样例推广成所有设备已覆盖。
+
+## 2026-10-17：AOSP 16 P1 资源、图形同步与合成观测
+
+继续核对 P0 已固定的 AOSP／AndroidX 正文，并从官方 Gitiles 取得固定 ShaderCache 与
+Perfetto 表定义，记录 SHA256／Git blob；先核真实发射、同步／异步、等待和成功分支。
+补具体本地工作与优化方向，不把 flush 当 GPU 执行、cache store 当编译、async 输入当栈。
+FrameTimeline 的 client／GPU／Bufferless 元数据只作有界观测，不均摊应用成本。
+实现位于同一 C++ 补充链，保留原首条与统计；剩余 flow／GPU job／物理显示和目标可见性
+明确单列，未宣称 P1 全量完成。详见 [本轮记录](architecture-v1/aosp16-p1-mechanisms.md)。
+完成全部修改后集中构建、三入口回归和旧 DLL 对照，不恢复正在退役的 Python 决策代码。
+验收已完成：73 份来源身份、17 条精确发射断言，C++ 构建与 10 组原生烟测、170 项回归通过。
+首次集中回归发现旧解码后缀把已排除的等待墙钟重新计入；修复为 typed 点位独占 CPU 计量，
+保留失败日志并增加门槛负例。P0 对照的原始首条完整对象、指标、统计账本和状态一致。
+没有更新冻结基线，未宣称真实设备未知率或批量性能已经改善；剩余 P1 仍单列。
+
 ## 2026-10-17：AOSP 16 P0 共用原生链落地
 
 按上一轮固定公开源码的优先级实现，无内部研究脚本或 Agent 交接：真实 RV／inflate 标签、

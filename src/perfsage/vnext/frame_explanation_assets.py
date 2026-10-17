@@ -91,7 +91,8 @@ def prepare(path,*,frame_rows=None):
     name_positions={}
     def collect_name_refs(position,row,baseline_rows,stored):
         identity=row['observation_id'];pair={identity:row}
-        baseline=(row.get('comparison') or {}).get('baseline_observation_id')
+        from .paired_frame_report import frame_comparison
+        baseline=frame_comparison(row.get('comparison')).get('baseline_observation_id')
         if baseline in baseline_rows:pair[baseline]=baseline_rows[baseline]
         pair={key:dict(value,scope=display_by_id[key].get('scope') or {}) for key,value in pair.items()}
         frames=_project_frames([dict(row,scope=display_summaries[position].get('scope') or {})],pair,members,profile,
@@ -106,7 +107,8 @@ def prepare(path,*,frame_rows=None):
             findings={};ids=set();baseline_rows={}
             for row in batch:
                 identity=row['observation_id'];ids.add(identity);findings[identity]=row
-                baseline=(row.get('comparison') or {}).get('baseline_observation_id')
+                from .paired_frame_report import frame_comparison
+                baseline=frame_comparison(row.get('comparison')).get('baseline_observation_id')
                 if baseline in positions:
                     baseline_rows[baseline]=separate_llm_candidates(reader.finding_at(positions[baseline]))
                     findings[baseline]=baseline_rows[baseline]
@@ -145,7 +147,8 @@ def prepare(path,*,frame_rows=None):
                 # Only earlier duplicate identities were not in the decision
                 # batch. Their distinct display facts must still be preserved.
                 row=separate_llm_candidates(reader.finding_at(position));baseline_rows={}
-                baseline=(row.get('comparison') or {}).get('baseline_observation_id')
+                from .paired_frame_report import frame_comparison
+                baseline=frame_comparison(row.get('comparison')).get('baseline_observation_id')
                 if baseline in positions:baseline_rows[baseline]=separate_llm_candidates(reader.finding_at(positions[baseline]))
                 collect_name_refs(position,row,baseline_rows,decisions[decision_positions[identity]])
             for source_path,tids in name_records[name_positions[position]]:

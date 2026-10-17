@@ -79,13 +79,9 @@ PerfSage 使用 `[start_us,end_us)` 区间匹配；当前数据有结束时间�
   用例/操作范围缺失时报告按
   Trace 可识别的维度组织；IO 映射失败时保留 dev/ino。
 
-例如：
-
-```bash
-python scripts/run_trace_vnext.py run /data/traces \
-  --jank-mode frame_duration --tool-dir /opt/perfsage-local-tools \
-  --workspace outputs/real-run
-```
+当前产品入口为工作台。在任务的 `configuration.local_tool_directory` 指定脚本目录，
+通过工作台提交小批量数据，检查本轮 `import.json.local_tool_status` 和工具结果。
+独立分析 CLI 已退役；不再使用 `run` 或 `--tool-dir` 作为部署接口。
 
 内部数据路径、字段映射和文件名解析逻辑都留在这些本地脚本里，PerfSage
 只接收以上脱敏后的结果。应用启动的时间点文件沿用独立的启动入口，不应

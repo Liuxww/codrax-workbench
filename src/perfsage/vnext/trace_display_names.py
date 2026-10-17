@@ -51,7 +51,8 @@ def pending_name_refs(frames,findings,sources):
             window = evidence.get(side) or {}
             finding = findings.get(frame.get('frame_key')) or {}
             if side == 'baseline':
-                finding = findings.get((finding.get('comparison') or {}).get('baseline_observation_id')) or {}
+                from .paired_frame_report import frame_comparison
+                finding = findings.get(frame_comparison(finding.get('comparison')).get('baseline_observation_id')) or {}
             path = paths.get(finding.get('source_id'))
             for cause in (frame.get(side) or {}).get('analysis_results') or []:
                 for owner in cause.get('lock_owners') or []:
@@ -116,8 +117,9 @@ def resolve_frame_trace_names(frames, findings, sources, name_cache=None,*,allow
                     relation['label'] = '%s 唤醒 %s' % (
                         names.get(str(relation.get('source_thread')), relation.get('source_thread')),
                         names.get(str(relation.get('target_thread')), relation.get('target_thread')))
+            from .paired_frame_report import frame_comparison
             own_finding = finding if side == 'target' else findings.get(
-                (finding.get('comparison') or {}).get('baseline_observation_id')) or {}
+                frame_comparison(finding.get('comparison')).get('baseline_observation_id')) or {}
             mark_lock_owner_relations(window,own_finding.get('start_ns',0),
                                       (frame.get(side) or {}).get('analysis_results') or [])
             for hypothesis in own_finding.get('hypotheses') or []:

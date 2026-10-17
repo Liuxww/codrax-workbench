@@ -19,9 +19,10 @@ def _native(action,outcome,cancelled,**fields):
 
 
 class ToolSession:
-    def __init__(self,run,config,cancelled,guard=nullcontext):
+    def __init__(self,run,*,codrax,io_conversion,cancelled,guard=nullcontext):
         self.root=Path(run)/'native-tool-checkpoints'
-        self.config=config;self.cancelled=cancelled;self.guard=guard
+        self.codrax=codrax;self.io_conversion=io_conversion
+        self.cancelled=cancelled;self.guard=guard
         self.condition=Condition();self.next=0
         self.state={}
         self.admission=Path(run)/'native-tool-admission.json'
@@ -71,9 +72,9 @@ class ToolSession:
                         trace_asset=asset.get('source_supplement') or asset
                         request['trace']['path']=trace_asset['path']
                         request['trace']['binary']=trace_asset.get('format')=='openharmony_sys'
-                    endpoint=self.config['codrax']['executables'][ordinal%len(self.config['codrax']['executables'])]
+                    endpoint=self.codrax['executables'][ordinal%len(self.codrax['executables'])]
                     value=codrax_runner._execute(endpoint,folder/'codrax',request,
-                        float(self.config['codrax']['timeout_seconds']),self.cancelled)
+                        float(self.codrax['timeout_seconds']),self.cancelled)
                     reply=dict(observation_id=item['id'],status='succeeded',**value)
                 except codrax_runner.CodraxCancelled as exc:
                     raise native_unit.NativeUnitCancelled(str(exc)) from exc
@@ -84,13 +85,13 @@ class ToolSession:
                     self._check();atomic_json(saved,reply,ensure_ascii=False)
             replies['codrax'].append(reply)
         request=json.loads(json.dumps(plan['io']))
-        if self.config.get('io_conversion',{}).get('enabled') and request['records']:
+        if self.io_conversion.get('enabled') and request['records']:
             self._check();saved=folder/'io.json'
             converted=json.loads(saved.read_text(encoding='utf8')) if saved.is_file() else {}
             pending=[row for row in request['records'] if converted.get(row['conversion_id'],{}).get('status')!='mapped']
             if pending:
                 request['records']=pending
-                config=self.config['io_conversion']
+                config=self.io_conversion
                 try:
                     for record in request['records']:
                         asset=route(record['source_id'])

@@ -43,7 +43,9 @@ def test_automatic_startup_runs_native_and_recovers_without_reanalysis(tmp_path,
     assert result['status']=='PARTIAL'
     report=Path(first['artifacts']['report.html']).read_text(encoding='utf8')
     assert '首帧绘制完成' in report
-    assert '阶段对比' in report and '根因详情' in report
+    assert '启动流程统计' in report and '根因详情' in report
+    assert '<body class="startup-report">' in report
+    assert all('data-page-target="'+page+'"' in report for page in ('overview','issues','details'))
     assert result['native_startup_schema']=='native-startup-calculations/1'
     assert result['startups'][0]['first_frame_endpoint']['presentation_claim'] is False
 

@@ -90,7 +90,12 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const in
             if(!same&&!coarse)continue;
             selected[i]=static_cast<int64_t>(j);decisions[i]=same?1:2;
             if(coarse&&!same&&mechanisms[j]=="function_load"&&!mechanisms[i].empty()){
-                mechanisms[j]=mechanisms[i];canonical[j]=static_cast<int64_t>(i);decisions[i]=1;
+                // Rarity describes these calls' investigation priority, not a
+                // new mechanism. Keep the original root and its accounting.
+                if(mechanisms[i]!="rare_function_load"){
+                    mechanisms[j]=mechanisms[i];canonical[j]=static_cast<int64_t>(i);
+                }
+                decisions[i]=1;
             }
             if(same){evidence[j].insert(b.begin(),b.end());causal[j].insert(causal[i].begin(),causal[i].end());}
             break;

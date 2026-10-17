@@ -172,7 +172,9 @@ struct ScopePacket {
         if(original<0||std::size_t(original)>=functions.size())throw std::runtime_error("invalid source call identity");
         // Endpoint completeness and scheduler completeness are independent.
         calls[i*9+8]=calls[i*9+8]&&functions[std::size_t(original)].closed;
-        if(calls[i*9+6]>=0&&std::size_t(calls[i*9+6])<names.size()&&perfsage::binder_transport_wrapper(names[std::size_t(calls[i*9+6])]))calls[i*9+7]=2;
+        if(calls[i*9+6]>=0&&std::size_t(calls[i*9+6])<names.size()&&
+            (perfsage::binder_transport_wrapper(names[std::size_t(calls[i*9+6])])||
+             perfsage::frame_envelope_wrapper(names[std::size_t(calls[i*9+6])])))calls[i*9+7]=2;
     }
     evidence=std::make_unique<perfsage::analysis::EvidencePacket>(store,window.tid,window.start_ns,window.end_ns,calls,names,call_states,totals[1],columns.scopes,dependency!=nullptr);
     const auto priority_domain=platform==1?1:platform>=2?2:0;

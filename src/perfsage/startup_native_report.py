@@ -1,76 +1,101 @@
-"""Render the native startup calculation contract without legacy recomputation.
+"""Adapt saved native facts to the unchanged startup report template.
 
-Milestones, stages, comparisons and verdicts are supplied by C++. Missing
-milestones stay missing; a drawing endpoint is never presented as presentation.
+No queries, statistical aggregation, milestone inference or root decisions.
+Whole-scope impacts stay whole when native sub-stage attribution is absent.
 """
-from html import escape
+from .vnext.native_preview_projection import preview_window
+from .analysis.results import _hypothesis_title
+from .vnext.native_supplementary_projection import append_native_supplementary
 import json
-from .output_branding import watermark_html
+
+
+def _scope_key(source, observation):
+    return source,json.dumps(observation,sort_keys=True,separators=(',',':'))
+
+
+def _boundary(name):
+    return {'application_start':'应用启动','application_lifecycle':'应用生命周期',
+        'application_frame_endpoint':'应用首帧边界',
+        'launcher_DispatchTouchEvent_UP_bundle_link':'桌面点击抬手',
+        'launcher_UP':'桌面点击抬手'}.get(name,name)
+
+
+def project(result):
+    findings={}
+    for finding in result['findings']:
+        key=_scope_key(finding.get('source_id'),(finding.get('scope_identity') or {}).get('observation'))
+        findings.setdefault(key,[]).append(finding)
+    rows=[]
+    for row in result['startups']:
+        observation=row['observation']
+        start=row['start_ns'];end=row['end_ns']
+        owned=findings.get(_scope_key(row.get('source_id'),observation),[])
+        costs=[];supplements=[]
+        for finding in owned:
+            primary=finding.get('primary_conclusion') or {}
+            if primary.get('status')=='supported' and primary.get('impact_duration_ns') is not None:
+                detail=primary.get('function_detail') or {}
+                name=primary.get('function') or detail.get('name') or _hypothesis_title(primary)
+                costs.append(dict(cause_id=primary.get('id') or finding['observation_id'],
+                    title=_hypothesis_title(primary),function_name=name,path=[name],
+                    thread_name='主线程' if finding.get('thread_id')==observation.get('main_thread_id',observation.get('thread_id'))
+                        else finding.get('thread_name') or str(finding.get('thread_id')),
+                    state=primary.get('scheduler_state') or primary.get('state') or '未确认',
+                    duration_ms=primary['impact_duration_ns']/1e6,impact_ms=primary['impact_duration_ns']/1e6,
+                    count=detail.get('calls','—'),intervals_us=[[finding['start_ns']/1000,finding['end_ns']/1000]],
+                    wait_root_causes=[primary],function_load_projection='exclusive_running/1'))
+            supplements.extend(finding.get('native_frame_explanations') or [])
+            seed=([dict(root_cause_id=primary.get('root_cause_id') or primary.get('mechanism'),
+                root_cause=_hypothesis_title(primary),thread_id=finding.get('thread_id'))]
+                if primary.get('status')=='supported' else [])
+            supplements.extend(append_native_supplementary(seed,finding)[len(seed):])
+        stages=[dict(group='启动过程',stage=_boundary(stage['start_boundary'])+' → '+_boundary(stage['end_boundary']),
+            start_us=stage['start_ns']/1000,end_us=stage['end_ns']/1000,
+            duration_ms=stage['duration_ns']/1e6,causes=[],render_work=[])
+            for stage in row['stages'] if 'start_ns' in stage and 'end_ns' in stage]
+        if costs:
+            stages.append(dict(group='启动过程',stage='启动区间整体取证（未按阶段分摊）',
+                start_us=start/1000,end_us=end/1000,duration_ms=(end-start)/1e6,
+                causes=costs,render_work=[]))
+        endpoint=row.get('first_frame_endpoint') or {}
+        first=endpoint.get('timestamp_ns') if endpoint.get('status')=='observed' else None
+        durations={key:value/1e6 for key,value in (row.get('report_measurements') or {}).items()}
+        # Older saved native results have an explicit endpoint but no report
+        # measurements. Converting its coordinate does not discover a boundary.
+        if first is not None:durations.setdefault('first_frame',(first-start)/1e6)
+        complete=observation.get('complete_ns')
+        if complete is None and row.get('complete_basis')=='external_Excel_interval_end':complete=end
+        views=[preview_window(f['frame_trace_window']) for f in owned if f.get('frame_trace_window')]
+        if len(views)>1:raise ValueError('startup report requires a composed native preview')
+        view=views[0] if views else None
+        if view is not None:
+            view=dict(view,overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
+                end_ms=(p['end_us']-start/1000)/1000) for p in stages if not p['causes']])
+        converted=dict(row,trace_id=observation.get('trace_id') or row.get('source_id'),
+            trace_path=observation.get('trace_path',''),platform=row.get('startup_platform') or 'aosp',
+            process_id=observation.get('main_thread_id',observation.get('thread_id')),
+            thread_id=observation.get('main_thread_id',observation.get('thread_id')),
+            startup_type=observation.get('startup_type') or 'unknown',
+            start_us=start/1000,evidence_end_us=end/1000,first_frame_us=None if first is None else first/1000,
+            response_us=None if observation.get('response_ns') is None else observation['response_ns']/1000,
+            complete_us=None if complete is None else complete/1000,durations_ms=durations,
+            milestone_evidence=dict(start=row.get('start_evidence'),response=row.get('response_evidence','not_observed'),
+                first_frame=endpoint.get('kind') if first is not None else 'not_observed',
+                complete=row.get('completion_evidence','not_observed')),
+            flow_analysis=dict(stages=stages,completion_observed='content' in durations),
+            startup_causes=costs,supplementary_explanations=supplements,trace_view=view,
+            slices=[],execution_tracks=[],startup_comparison=dict(status=row.get('comparison_status','unpaired')))
+        rows.append(converted)
+    applications=[]
+    for app in result['applications']:
+        applications.append(dict(application_name=(app.get('business_identity') or {}).get('application_name','未知应用'),
+            target_count=app['target_startup_count'],baseline_count=app['baseline_startup_count'],
+            types=app.get('report_types') or {side:dict(cold=0,warm=0,hot=0,unknown=app[side+'_startup_count']) for side in ('target','baseline')},
+            metrics=app.get('report_metrics') or {metric:dict(target=None,baseline=None) for metric in ('response','present','content','first_frame','complete')}))
+    return dict(result,startups=rows,applications=applications,findings=[],
+        errors=[dict(item,error=item.get('error') or item.get('reason') or '分析证据未完整') for item in result.get('errors',[])])
 
 
 def render(result):
-    from .startup_report import table,fmt
-    e=lambda value:escape(str(value),quote=True)
-    findings=result['findings']
-    summaries=[];details=[]
-    for index,row in enumerate(result['startups']):
-        observation=row['observation'];start=row['start_ns'];end=row['end_ns']
-        endpoint=row.get('first_frame_endpoint') or {}
-        label={'application_draw_completed_fallback':'首帧绘制完成',
-               'application_QueuedBuffer_not_present_fence':'首帧提交',
-               'application_RS_transaction_not_present_fence':'首帧提交'}.get(endpoint.get('kind'),'首帧送显')
-        # Formatting already computed timestamps is presentation, not milestone
-        # inference or latency statistics. Do not substitute observation end.
-        endpoint_text=(label+' · '+fmt((endpoint['timestamp_ns']-start)/1e6,' ms')
-                       if endpoint.get('status')=='observed' else '首帧未观测')
-        anchor='startup-'+str(index)
-        summaries.append([e(row['application_name']),e(row['side']),endpoint_text,
-                          '<a href="#'+anchor+'">查看启动过程</a>'])
-        stages=table(['开始边界','结束边界','Trace 起点（ms）','Trace 终点（ms）','耗时（ms）'],[
-            [e(stage['start_boundary']),e(stage['end_boundary']),fmt(stage['start_ns']/1e6),
-             fmt(stage['end_ns']/1e6),fmt(stage['duration_ns']/1e6)] for stage in row['stages']])
-        owned=[finding for finding in findings
-               if finding.get('source_id')==row.get('source_id') and
-               (finding.get('scope_identity') or {}).get('observation')==observation]
-        root_rows=[
-            [e(finding.get('thread_id')),e(hypothesis.get('cause') or hypothesis.get('reason') or hypothesis.get('mechanism')),
-             e(hypothesis.get('status')),e(json.dumps(hypothesis.get('evidence'),ensure_ascii=False))]
-            for finding in owned for hypothesis in finding.get('hypotheses',[])]
-        for finding in owned:
-            seen={h.get('root_cause_id') or h.get('mechanism') for h in finding.get('hypotheses',[])}
-            for cause in finding.get('native_frame_explanations') or []:
-                identity=cause.get('root_cause_id')
-                if not identity or identity in seen:continue
-                seen.add(identity)
-                root_rows.append([e(cause.get('thread_id',finding.get('thread_id'))),
-                    e(cause.get('root_cause')),e(cause.get('status') or '补充结论'),e(cause.get('evidence') or '')])
-        roots=table(['线程','结论','状态','证据'],root_rows)
-        tracks=[]
-        colors={'running':'#628c69','runnable':'#c9984d','sleep':'#91a6bc','d':'#b78187','io':'#8c7cab'}
-        for finding in owned:
-            for track in (finding.get('frame_trace_window') or {}).get('tracks',[]):
-                bars=[]
-                for state in track.get('states',[]):
-                    # The native track already contains exact clipped scopes.
-                    left=100*(state['start_ns']-start)/(end-start)
-                    width=100*(state['end_ns']-state['start_ns'])/(end-start)
-                    bars.append('<span style="left:%.5f%%;width:%.5f%%;background:%s" title="%s"></span>'%
-                        (left,width,colors.get(state['state'],'#aaa'),e(state['state'])))
-                tracks.append('<p>'+e(track.get('thread_name') or track['thread_id'])+'</p><div class="track">'+''.join(bars)+'</div>')
-        details.append('<article id="'+anchor+'"><h2>'+e(row['application_name'])+' · '+e(row['startup_id'])+
-            '</h2><p>'+endpoint_text+'</p><p>Trace 区间 '+fmt(start/1e6)+'～'+fmt(end/1e6,' ms')+
-            '</p><h3>启动阶段统计</h3>'+stages+'<h3>关键线程时序</h3>'+''.join(tracks)+
-            '<h3>根因详情</h3>'+roots+'</article>')
-    statistics=table(['业务范围','阶段','目标中位数（ms）','基线中位数（ms）','差值（ms）','覆盖状态'],[
-        [e(json.dumps(row['business_identity'],ensure_ascii=False)),
-         e(row['stage']['start_boundary']+' → '+row['stage']['end_boundary']),
-         fmt(row['target_median_duration_ns']/1e6 if row['target_median_duration_ns'] is not None else None),
-         fmt(row['baseline_median_duration_ns']/1e6 if row['baseline_median_duration_ns'] is not None else None),
-         fmt(row['duration_delta_ns']/1e6 if row['duration_delta_ns'] is not None else None),e(row['status'])]
-        for row in result['stage_statistics']])
-    errors=table(['未完成分析'],[[e(json.dumps(row,ensure_ascii=False))] for row in result.get('errors',[])])
-    return watermark_html('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Codrax · 启动分析</title>'+
-        '<style>body{font:14px system-ui;margin:32px;background:#f5f6f8;color:#27313d}article{background:white;padding:20px;margin:16px 0;border:1px solid #dde2e8;border-radius:6px}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:8px;border-bottom:1px solid #e5e8ed}a{color:#3764a0}.table-wrap{overflow:auto}.track{height:18px;position:relative;background:#eee;overflow:hidden}.track span{position:absolute;height:100%}</style>'+
-        '<h1>启动分析</h1><p>分析状态：'+e(result['status'])+'。阶段耗时与根因覆盖分别展示；缺少基线或证据不会按零计算。</p>'+
-        '<article>'+table(['应用','数据用途','首帧边界','详情'],summaries)+'</article><article><h2>阶段对比</h2>'+statistics+'</article>'+
-        ''.join(details)+(errors if result.get('errors') else '')+'</html>')
+    from .startup_report import render_startup_report
+    return render_startup_report(dict(result,native_startup_schema='native-startup-calculations/1'))

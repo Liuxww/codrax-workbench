@@ -34,9 +34,11 @@ def test_rule_bodies_are_only_defined_in_shared_analysis_modules():
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8-sig'))):
             if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name in guarded:
                 definitions[node.name].append(path.relative_to(root).as_posix())
+    migrated={'analyze_observation','frame_mechanism_hypotheses','interval_image_work_hypotheses',
+              '_image_codec_candidate','_wait_explanation','analyze_dependency_states','collect_evidence'}
     for name,paths in definitions.items():
-        if name=='analyze_observation':
-            assert set(paths)=={'analysis/rules.py','analysis/pipeline.py'}
+        if name in migrated:
+            assert paths==[], (name,paths)
         elif name=='mechanism_label':
             # Hypothesis and canonical-ID labels are distinct display adapters.
             assert set(paths)=={'analysis/labels.py','analysis/mechanisms.py'}

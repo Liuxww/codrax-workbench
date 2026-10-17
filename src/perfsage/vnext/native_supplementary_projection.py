@@ -75,3 +75,21 @@ def append_content_submission_summaries(existing,finding):
     for summary in finding.get('content_submission_summaries') or []:
         output.append(dict(summary,rank=len(output)+1,high_load_threads=[],priority_competitors=[]))
     return output
+
+
+def append_native_investigation_evidence(existing,finding):
+    """Keep rejected native wait evidence in details, never promote a root."""
+    output=list(existing)
+    evidence=[row for row in finding.get('native_frame_explanation_evidence') or []
+              if row.get('blocking_status') and isinstance(row.get('evidence'),str)]
+    if not output or not evidence:return output
+    primary=dict(output[0]);notes=[]
+    for row in evidence:
+        note='未准入根因的调查证据：'+row['evidence']
+        if row.get('impact_admission')=='below_threshold':
+            note+='；实测影响 %.2f ms，低于原生准入门槛 %.2f ms'%(row['impact_duration_ns']/1e6,row['impact_threshold_ns']/1e6)
+        notes.append(note)
+    primary['evidence']='；'.join(filter(None,[primary.get('evidence')]+notes))
+    primary['native_investigation_evidence']=evidence
+    output[0]=primary
+    return output

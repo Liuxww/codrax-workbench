@@ -1,5 +1,4 @@
 from perfsage.frame_marker_statistics import FrameMarkerStatistics, rarity_weights
-from perfsage.frame_behavior_context import enrich_frames
 
 
 def rows(n=40):
@@ -25,14 +24,3 @@ def test_history_suppresses_common_marker_in_small_new_population(tmp_path):
     store=FrameMarkerStatistics(tmp_path/'stats.sqlite')
     store.observe(rows())
     assert rarity_weights(rows(2),store.snapshot(rows(2)))[('app','main')]['draw']==0
-
-
-def test_translation_is_eligible_but_distant_marker_is_not():
-    frame=dict(thread_id=1,kernel_time=300000,_vnext_start_ns=300000000,
-               _vnext_end_ns=310000000,_vnext_row_id=1)
-    enrich_frames([frame],{'1':[dict(id=2,name='animator:translationX',start_ns=301000000,end_ns=302000000),
-                               dict(id=3,name='distant',start_ns=1000000,end_ns=2000000)]})
-    assert ('animator:translationX',-1000) in frame['_behavior_anchors']
-    assert not any(n=='distant' for n,_ in frame['_behavior_anchors'])
-
-

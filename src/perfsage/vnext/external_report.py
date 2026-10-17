@@ -72,7 +72,8 @@ def project_report(path,*,frame_rows=None):
                     if batch:flush()
                     for item in prepared:raw_frames.append_row(item)
                     continue
-                baseline_id=(summary.get('comparison') or {}).get('baseline_observation_id')
+                from .paired_frame_report import frame_comparison
+                baseline_id=frame_comparison(summary.get('comparison')).get('baseline_observation_id')
                 target=separate_llm_candidates(reader.finding_at(position));pair={identity:target}
                 if baseline_id in positions:pair[baseline_id]=separate_llm_candidates(reader.finding_at(positions[baseline_id]))
                 display_target=dict(target,scope=summary.get('scope') or {})

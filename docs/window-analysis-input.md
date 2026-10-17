@@ -37,7 +37,7 @@ Excel 结束时间仅作为观察区间结束，不冒充应用启动完成。�
 | 操作（可选） | 操作名称，进入报告的操作维度 |
 | url（可选） | 报告“打开 Trace”使用的原始链接；可与下载用的 Trace 路径不同 |
 
-若 Excel 没有「应用名」列，通过命令的 `--app-name` 给整批区间指定应用名。
+若 Excel 没有「应用名」列，工作台请求通过 `application_name` 指定整批默认应用名。
 也可使用 `开始时间(ms)`／`结束时间(ms)` 或 `start_ms`／`end_ms` 作为列名。
 二进制 `.sys` 内部为纳秒时间轴，PerfSage 会将 Excel 毫秒值乘以 1,000,000
 后再匹配，不要求用户预先换算。
@@ -48,20 +48,12 @@ Excel 结束时间仅作为观察区间结束，不冒充应用启动完成。�
 充当帧 ID。一个 Trace 可以有多行。若单元格既有显示文字
 又有超链接，以超链接地址为准。
 
-Linux 运行示例：
-
-```bash
-python scripts/run_trace_vnext.py run-windows fence_windows.xlsx \
-  --kind fence-gap --app-name '阅读器' --workspace outputs/fence-windows --backend cpp \
-  --download-workers 4 --workers 2
-
-python scripts/run_trace_vnext.py run-windows startup_windows.xlsx \
-  --kind startup --app-name '阅读器' --workspace outputs/startup-windows --backend cpp
-```
+通过工作台“数据接入”上传 Excel，再创建 Fence 时间窗或应用启动任务。
+窗口来自表内开始、结束时间；不另填一份分析窗口。独立 `run-windows` CLI 已退役。
 
 结果位于指定 workspace 的 `report.html` 和 `result.json`。下载缓存放在
 `trace-downloads/`，同一 URL 在一次运行中只请求一次，后续运行复用已完成的文件。
-`--kind fence-gap` 的命令行输出包含 `diagnostic_reasons` 计数，`result.json`
+Fence 窗口任务的保存结果包含 `diagnostic_reasons` 计数，`result.json`
 每个区间包含 `diagnostic_reason`。例如 `scheduler_evidence_missing` 是选到
 长帧但没有调度状态，`frame_cause_not_supported` 是取得状态后未满足确定性根因
 证据条件，`application_renderthread_unmatched` 是短帧组无法确认同进程渲染线程，
@@ -80,7 +72,7 @@ python scripts/run_trace_vnext.py run-windows startup_windows.xlsx \
 SHA-256 合并存储。
 
 原生 `.sys` 使用现有解析器。其他二进制 Trace 格式沿用 vNext 的
-`trace_conversion` 配置：需要在 `--config` 指定转换器及其版本，不会
+`trace_conversion` 配置：在工作台使用的分析配置文件中指定转换器及其版本，不会
 假定未知二进制格式可直接解析。
 
 Fence 区间是外部观测到的时间窗，不一定覆盖造成该间隔的整帧。分析范围

@@ -119,12 +119,17 @@ def test_all_invalid_trace_task_publishes_warning_and_succeeds(tmp_path,monkeypa
     # A recognizable text container with no physical events. The actual native
     # reader must establish emptiness; patching a retired Python parser cannot.
     trace.write_text('# tracing_mark_write: capture contains no events\n')
-    def forbidden(*args,**kwargs):raise AssertionError('production entered Python parser')
-    monkeypatch.setattr(engine,'_snapshot_source',forbidden)
+    from perfsage import native_unit
+    execute=native_unit.execute;calls=[]
+    def observed(request,**kwargs):
+        calls.append(request['unit_identity'])
+        return execute(request,**kwargs)
+    monkeypatch.setattr(native_unit,'execute',observed)
     config=engine._configuration(None);config['workers']=1
     created=engine.create_run([str(trace)],tmp_path/'workspace',analysis_config=config)
     run=created
     result=engine.analyze_run(run)
+    assert calls
     assert result['status']=='succeeded' and result['coverage']['invalid_traces']==1
     assert result['coverage']['analyzed']==0 and result['coverage']['unsupported']==0
     from pathlib import Path

@@ -266,8 +266,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="analysis-result-index">${idx+1}</div>
           <div class="analysis-result-body">
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
-            ${r.scheduler_state?`<small class="muted">${esc(({running:'Running · CPU 执行',runnable:'Runnable · 等待调度',sleep:'Sleep · 依赖等待',d:'D · 不可中断等待',io:'IO · 存储等待',mixed:'多个调度状态',unclassified:'调度归属未确认'})[r.scheduler_state]||r.scheduler_state)}</small>`:''}
-            ${Number.isFinite(r.impact_duration_ns)?`<div class="muted">影响时长 ${esc(displayNumber(r.impact_duration_ns/1e6))} ms${Number.isFinite(r.impact_threshold_ns)?` · 门槛 ${esc(displayNumber(r.impact_threshold_ns/1e6))} ms`:''}</div>`:Number.isFinite(r.impact_duration_ms)?`<div class="muted">影响时长 ${esc(displayNumber(r.impact_duration_ms))} ms</div>`:''}
               ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
             ${mergedConclusionDetails(r)}
             ${sourceCodeGuidance(r)}

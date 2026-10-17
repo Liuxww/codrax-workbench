@@ -221,7 +221,7 @@ def cancel_window_task(workspace,run_id):
             db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
         execution=Path(workspace).resolve()/'e'/run_id
         if request['kind']=='trace' and (execution/'import.json').is_file():
-            from .engine import request_cancel
+            from perfsage.vnext.run_control import request_cancel
             request_cancel(execution)
     return window_task_status(workspace,run_id)
 
@@ -249,7 +249,7 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
         with catalog.db() as db:
             db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,time()+120,run_id))
     stop=Event();run=Path(workspace).resolve()/run_id
-    from .engine import append_event
+    from perfsage.vnext.run_store import append_event
     completed_sources=set()
     def heartbeat():
         while not stop.wait(20):
@@ -316,7 +316,7 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
                 if capture_case_receipt:options['capture_case_receipt']=True
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,**options)
         else:
-            from .native_execution import run_rows,run_startup_inputs
+            from .mode_execution import run_rows,run_startup_inputs
             config=request['configuration']
             runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
             if request['kind']=='startup' and 'inputs' in request:

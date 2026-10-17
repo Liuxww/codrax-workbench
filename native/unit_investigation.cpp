@@ -9,7 +9,6 @@
 #include "analysis_evidence.h"
 #include "analysis_unit_contract.h"
 #include "marker_semantics.h"
-#include "aosp_markers.h"
 #include "conclusion_impact.h"
 #include "state_source.h"
 #include "state_queries.h"
@@ -17,6 +16,7 @@
 #include "unit_continuation.h"
 #include "unit_verdict_projection.h"
 #include "unit_frame_work_facts.h"
+#include "unit_buffer_dependencies.h"
 #include "unit_constraint_facts.h"
 #include "unit_lifecycle_facts.h"
 
@@ -288,7 +288,7 @@ struct SourceQueryGeneration {
             const I node=I(i)+1;
             const I parent=row.parent<0?0:row.parent+1;
             const I work=row.asynchronous||perfsage::non_stack_marker(row.name,row.asynchronous)?0:
-                perfsage::binder_transport_wrapper(row.name)?2:1;
+                (perfsage::binder_transport_wrapper(row.name)||perfsage::frame_envelope_wrapper(row.name))?2:1;
             calls.insert(calls.end(),{row.start,row.end,node,parent,identity,name.first->second,work,I(row.closed)});
         }
         next->source_names.resize(name_codes.size());
@@ -326,6 +326,7 @@ public:
         (void)budget;
         generations_.reserve(sources.entries.size());
         dependencies_.resize(sources.entries.size());
+        buffer_dependencies_.resize(sources.entries.size());
         for(const auto& entry:sources.entries) {
             check_cancel(control_);
             generations_.push_back(std::make_unique<SourceQueryGeneration>(entry,control_));
@@ -353,6 +354,14 @@ public:
         return *entry;
     }
     const SourceEntry& source(std::size_t index)const{return sources_->entries.at(index);}
+    const BufferDependencyIndex& buffer_dependencies(std::size_t index) {
+        if(index>=sources_->entries.size()||!sources_->entries[index].store)
+            throw std::invalid_argument("buffer dependency source is unavailable");
+        std::lock_guard<std::mutex> lock(dependency_mutex_);
+        auto& entry=buffer_dependencies_[index];
+        if(!entry)entry=std::make_unique<BufferDependencyIndex>(*sources_->entries[index].store,control_);
+        return *entry;
+    }
     const perfsage::analysis::IoSourceIndex* io_index(std::size_t index)const {
         if(index>=generations_.size())return nullptr;
         return generations_[index]->io_index.get();
@@ -366,12 +375,22 @@ private:
     Value explanation_policy_;
     std::vector<std::unique_ptr<SourceQueryGeneration>> generations_;
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
+    std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;
     std::mutex dependency_mutex_;
 };
 
 const perfsage::analysis::IoSourceIndex* io_source_index(ScopeQueryPort& query,std::size_t source_index) {
     const auto* native=dynamic_cast<const UnitQueryPort*>(&query);
     return native?native->io_index(source_index):nullptr;
+}
+
+void append_buffer_dependencies(Value& work,const ScopeDescriptor& scope,const ScopeEvidence& evidence,
+        const Value& sleep,ScopeQueryPort& query,const Value& policy,const ControlView& control) {
+    auto* native=dynamic_cast<UnitQueryPort*>(&query);
+    if(!native||!buffer_dependency_candidate(evidence))return;
+    const auto packet=native->buffer_dependencies(scope.source_index).investigate(scope,evidence,sleep,
+        constraint_policy(policy),control);
+    if(!packet.null())work["buffer_backpressure"]=packet;
 }
 
 std::vector<I> view_column(const void* result,I column) {
@@ -1603,6 +1622,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>> baseline_views;
         for(const auto& item:comparison.items)if(item.target_scope==i){
             const auto status=value_text(item.comparison.at("status"));
+            // A target-only run has no delta to validate. Missing optional
+            // comparison data must not downgrade complete local measurement.
+            if(status=="single_dataset")break;
             const auto measurement_status=value_text(item.comparison.at("measurement_status"));
             const auto measurement_coverage=value_text(item.comparison.at("measurement_coverage"));
             const auto& baseline_ids=value_array(item.comparison.at("baseline_observation_ids"));
@@ -2138,13 +2160,15 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     child->packet->priority_flags[2]=blocker->priority_flags&&
                         blocker->priority_flags[3]==child->packet->priority_flags[3];
                 };
-                prepared.project=[child,analysis_policy,store,control](const perfsage::analysis::DependencyNodeFacts&,
+                prepared.project=[child,analysis_policy,store,control,&query](const perfsage::analysis::DependencyNodeFacts& dependency_facts,
                         const PerfsageFrameOutput& output) {
                     if(!child->evidence||!child->packet)return Value(Object{{"status","unknown"},
                         {"causal_claim",false},{"reason","blocker_scope_evidence_unavailable"}});
                     auto result=project_frame(child->scope,*child->evidence,*child->packet,output,
                         child->node,&child->running_result,child->evidence->metadata,analysis_policy);
                     auto facts=frame_work_facts(*store,child->scope,*child->evidence,control);
+                    append_buffer_dependencies(facts,child->scope,*child->evidence,dependency_facts.sleep_evidence,
+                        query,analysis_policy,control);
                     for(const auto& field:std::get<Object>(facts.data))result.finding[field.first]=field.second;
                     result.finding["thread_identity"]=child->thread_identity;
                     result.finding["supply_counterfactual"]=member(result.finding.at("primary_conclusion"),"supply_counterfactual");
@@ -2204,6 +2228,17 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 if(budget_status!="completed")receipt["gaps"].items().push_back("dependency_investigation_incomplete");
             }
             projected=std::move(root_projection);
+            const auto& dependency_primary=dependency_result.primary_conclusion.at("primary_conclusion");
+            if(!dependency_primary.at("sleep_detail").null()) {
+                const auto bind=[&](Value& row) {
+                    const auto mechanism=value_text(row.at("mechanism"));
+                    if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait")
+                        row["sleep_detail"]=dependency_primary.at("sleep_detail");
+                };
+                bind(projected.finding["primary_conclusion"]);
+                for(auto& row:projected.finding["hypotheses"].items())bind(row);
+                for(auto& row:projected.decisions.items())bind(row);
+            }
             projected.finding["sleep_investigation"]=std::move(dependency_result.investigation);
             projected.finding["dependency_remaining_nodes"]=dependency_result.remaining_nodes;
             if(!dependency_execution.continuation.null()) {
@@ -2400,6 +2435,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         projected.finding["native_frame_work_facts"]=frame_work_facts(*store,scope,*measured,control);
         projected.finding["scheduler_transitions"]=projected.finding.at("native_frame_work_facts").at("scheduler_transitions");
         auto& frame_work=projected.finding["native_frame_work_facts"];
+        append_buffer_dependencies(frame_work,scope,*measured,projected.finding.at("sleep_investigation"),
+            query,analysis_policy,control);
         for(const auto* key:{"sleep_investigation","thread_identity","android_frame_scope","frame_components","states_ns","unknown_ns"})
             if(!projected.finding.at(key).null())frame_work[key]=projected.finding.at(key);
         if(const auto* name=store->thread_name(scope.tid))frame_work["thread_name"]=*name;

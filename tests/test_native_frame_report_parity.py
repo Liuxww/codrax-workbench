@@ -101,7 +101,8 @@ def test_joint_thread_facts_and_trace_preview_reach_actual_html(tmp_path,post_wa
     assert renderer['available'] and renderer['metrics']
     chart=frame['trace_evidence']['target']
     assert chart['duration_ms']==100 and chart['event_count']>0
-    assert {track['kind'] for track in chart['tracks']}=={'state','slice'}
+    assert {'state','slice'}.issubset({track['kind'] for track in chart['tracks']})
+    assert all(track['kind'] in {'state','slice','wakeup'} for track in chart['tracks'])
     assert {track['thread_key'] for track in chart['tracks']}=={'100','101'}
     assert all(track['events'] for track in chart['tracks'])
     assert any(event['name']=='shader_compile' for track in chart['tracks'] for event in track['events'])
@@ -189,7 +190,7 @@ def test_fence_dependency_observations_survive_recovery_and_separate_windows(tmp
 def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_path,monkeypatch):
     from test_vnext_window_inputs import _workbook
     from perfsage.vnext.window_inputs import read_windows
-    from perfsage.vnext.native_execution import run_rows
+    from perfsage.vnext.mode_execution import run_rows
     from perfsage.vnext import legacy_report_adapter
     def forbidden(*args,**kwargs):
         pytest.fail('completed native windows must not reenter Python supplementary investigation')

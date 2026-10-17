@@ -13,4 +13,10 @@ inline bool binder_transport_wrapper(const std::string& name){
     static const std::regex pattern(R"(^\s*(?:H:\s*)?binder[ _]+transaction(?:$|[\s_(]))",std::regex::icase);
     return std::regex_search(name,pattern);
 }
+// Frame envelopes are accounting scopes, not concrete CPU work. Retain their
+// graph nodes and scheduler facts, but never select their residual as a cause.
+inline bool frame_envelope_wrapper(const std::string& name){
+    static const std::regex pattern(R"(^\s*(?:H:\s*)?(?:Choreographer[.#]doFrame|doFrame|DrawFrames?|syncAndDrawFrame)(?:$|\s+[0-9]+\s*$|\s*\([^)]*\)\s*$))");
+    return std::regex_match(name,pattern);
+}
 }

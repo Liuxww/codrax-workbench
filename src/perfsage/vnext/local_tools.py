@@ -1,27 +1,34 @@
-"""Best-effort local data tools for provider-free Trace analysis.
+"""Shared input or saved-result helpers; native units own analysis decisions."""
 
-Tools are deliberately separate processes.  They receive only a request file
-and return a result file; a missing, timed-out or malformed tool never changes
-the selected jank detection mode or aborts Trace analysis.
-"""
 import json
+
 import logging
+
 from pathlib import Path
+
 import subprocess
+
 import sys
+
 import hashlib
+
 import math
-from bisect import bisect_right
+
 from collections import Counter
+
 from time import perf_counter
+
 from concurrent.futures import ThreadPoolExecutor
 
 from .provider_jank import metrics as jank_metrics
-from ..trace_clock import UNIX_MIN_US, epoch_bounds
+
+from ..trace_clock import UNIX_MIN_US
+
 from .case_identity import from_source
 
-
 LOG = logging.getLogger(__name__)
+
+
 SCHEMA = 'perfsage-local-tool/1'
 
 
@@ -313,189 +320,3 @@ def _index_scope_records(by_id, records):
             if _source_matches(record,by_id[key],identity=identities[key],root=roots.get(key)):
                 output[key].append(record)
     return output,identities
-
-
-def _disjoint_scope_index(rows):
-    """Fast path for validated, single-clock, non-overlapping operations only."""
-    if len(rows)<8:return None
-    entries=[];domains=set()
-    for row in rows:
-        try:
-            start,end=float(row['start_us']),float(row['end_us'])
-            domain=row.get('time_domain','unix' if start>=UNIX_MIN_US else 'trace')
-        except (KeyError,TypeError,ValueError):return None
-        if domain not in ('trace','unix') or not math.isfinite(start) or not math.isfinite(end) or end<=start:
-            return None
-        entries.append((start,end,row));domains.add(domain)
-    if len(domains)!=1:return None
-    entries.sort(key=lambda item:item[0])
-    if any(left[1]>right[0] for left,right in zip(entries,entries[1:])):return None
-    return domains.pop(),[item[0] for item in entries],entries
-
-
-def _scope_rows_near(index,rows,left,right):
-    if not math.isfinite(left) or not math.isfinite(right):return rows
-    domain,starts,entries=index
-    position=bisect_right(starts,left)-1
-    candidate=entries[position][2] if position>=0 and left<entries[position][1] else None
-    # Even an unmatched Unix catalog must retain clock/estimate diagnostics.
-    if domain=='unix':
-        return [rows[0]] if candidate is None or candidate is rows[0] else [rows[0],candidate]
-    return [candidate] if candidate is not None else []
-
-
-def apply_scopes(observations, sources, records, *, include_bounds=False):
-    """Attach the narrowest covering operation/case interval to observations."""
-    by_id = {row['source_id']: row for row in sources}
-    by_source,identities = _index_scope_records(by_id,records)
-    interval_indexes={key:_disjoint_scope_index(rows) for key,rows in by_source.items()}
-    fields = ('application_name', 'test_case_name', 'test_case_execution_id',
-              'operation_name', 'operation_index', 'operation_type')
-    counts=Counter();source_counts={};source_times={};source_wall_times={}
-    diagnose=any(row.get('business_identity_required') or row.get('operation_files') for row in sources)
-    def diagnostic(observation,reason,**detail):
-        counts[reason]+=1
-        key=observation.get('source_id')
-        source_counts.setdefault(key,Counter())[reason]+=1
-        if observation.get('start_ns') is not None:
-            source_times.setdefault(key,(observation['start_ns'],observation.get('end_ns',observation['start_ns'])))
-        if diagnose:
-            observation['operation_alignment']=dict(status='matched' if reason=='matched' else 'unmatched',
-                                                    reason=reason,**detail)
-    for observation in observations:
-        source = by_id.get(observation.get('source_id'))
-        if source is None:
-            diagnostic(observation,'source_unavailable')
-            continue
-        if source.get('business_identity_required'):
-            identity=identities[source['source_id']]
-            scope=observation.setdefault('scope',{})
-            for field in ('test_case_name','test_case_execution_id','operation_name','operation_index','operation_type',
-                          'operation_start_us','operation_end_us'):
-                scope.pop(field,None)
-            if identity:
-                scope.update({key:identity[key] for key in ('test_case_name','test_case_execution_id')})
-            else:
-                diagnostic(observation,'case_identity_unavailable')
-                continue
-        start = observation.get('start_ns')
-        if start is None:
-            diagnostic(observation,'frame_time_unavailable')
-            continue
-        timestamp_us = float(start) / 1000
-        end_us=float(observation.get('end_ns',start))/1000
-        candidates = []
-        absolute_bounds=None
-        clock_checked=False
-        estimated=None
-        alignment=source.get('clock_alignment') or {}
-        scope_rows=by_source.get(observation.get('source_id'), ())
-        if not scope_rows:
-            diagnostic(observation,'operation_catalog_empty' if not records else 'operation_source_mismatch')
-            continue
-        missing_reason='frame_outside_operation_intervals'
-        interval_index=interval_indexes.get(observation.get('source_id'))
-        if interval_index:
-            left,right=timestamp_us,end_us
-            if interval_index[0]=='unix':
-                try:
-                    absolute_bounds=epoch_bounds(start,observation.get('end_ns',start),alignment)
-                    if absolute_bounds is None:
-                        missing_reason='clock_anchor_unavailable'
-                        estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
-                    clock_checked=True
-                    bounds=absolute_bounds if absolute_bounds is not None else estimated
-                    if bounds is not None:left,right=bounds[0]//1000,(bounds[1]+999)//1000
-                    else:left=right=float('nan')
-                except (KeyError,TypeError,ValueError):
-                    interval_index=None
-            if interval_index:scope_rows=_scope_rows_near(interval_index,scope_rows,left,right)
-        for row in scope_rows:
-            try:
-                domain=row.get('time_domain','unix' if float(row['start_us'])>=UNIX_MIN_US else 'trace')
-                if domain not in ('unix','trace'):continue
-                left,right=timestamp_us,end_us
-                if domain=='unix':
-                    if not clock_checked:
-                        absolute_bounds=epoch_bounds(start,observation.get('end_ns',start),alignment)
-                        if absolute_bounds is None:
-                            estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
-                        clock_checked=True
-                    if absolute_bounds is None:
-                        missing_reason='clock_anchor_unavailable'
-                        observation['scope_alignment']=dict(status=alignment.get('status','wall_clock_anchor_missing'),
-                            origin=alignment.get('origin'),capture_start_delay_ns=alignment.get('capture_start_delay_ns'))
-                        if estimated is not None:
-                            left_ns,right_ns=estimated
-                            observation['estimated_unix_start_us']=left_ns//1000
-                            observation['estimated_unix_end_us']=(right_ns+999)//1000
-                            if (float(row['start_us'])<=left_ns//1000<float(row['end_us']) and
-                                    (right_ns+999)//1000<=float(row['end_us'])):
-                                candidate={field:row[field] for field in fields if row.get(field) not in (None,'')}
-                                candidate['status']='estimated_first_event'
-                                if candidate not in observation.setdefault('scope_candidates',[]):
-                                    observation['scope_candidates'].append(candidate)
-                        continue
-                    left,right=absolute_bounds[0]//1000,(absolute_bounds[1]+999)//1000
-                    observation['scope_alignment']=dict(status='aligned',origin=alignment.get('origin'),
-                        uncertainty_us=alignment.get('uncertainty_ns',0)/1000)
-                if float(row['start_us']) <= left < float(row['end_us']) and right<=float(row['end_us']):
-                    candidates.append(row)
-                elif float(row['start_us'])<=left<float(row['end_us']) and right>float(row['end_us']):
-                    missing_reason='frame_crosses_operation_boundary'
-                    if domain=='unix' and alignment.get('uncertainty_ns',0)>0:
-                        exact_end=(int(observation.get('end_ns',start))+int(alignment['offset_ns']))/1000
-                        if exact_end<=float(row['end_us']):missing_reason='clock_uncertainty_exceeds_operation'
-            except (KeyError, TypeError, ValueError):
-                missing_reason='invalid_clock_or_operation'
-                continue
-        if absolute_bounds is not None:source_wall_times.setdefault(source['source_id'],absolute_bounds)
-        if not candidates:
-            diagnostic(observation,missing_reason,clock_status=alignment.get('status','wall_clock_anchor_missing'))
-            continue
-        candidates.sort(key=lambda row: (float(row['end_us']) - float(row['start_us']),
-                                         -float(row['start_us'])))
-        best=candidates[0]
-        ties=[row for row in candidates if (row['start_us'],row['end_us'])==(best['start_us'],best['end_us'])]
-        if len({tuple(row.get(field) for field in fields) for row in ties})>1:
-            diagnostic(observation,'ambiguous_operation',candidates=len(ties))
-            continue
-        scope = observation.setdefault('scope', {})
-        if include_bounds:
-            # Keep the chart in Trace coordinates even for wall-clock catalogs.
-            domain=best.get('time_domain','unix' if float(best['start_us'])>=UNIX_MIN_US else 'trace')
-            offset=timestamp_us-absolute_bounds[0]/1000 if domain=='unix' and absolute_bounds else 0
-            scope['operation_start_us']=float(best['start_us'])+offset
-            scope['operation_end_us']=float(best['end_us'])+offset
-        for field in fields:
-            value = candidates[0].get(field)
-            if value not in (None, ''):
-                scope[field] = value
-        if scope.get('application_name') and not scope.get('application'):
-            scope['application'] = scope['application_name']
-        diagnostic(observation,'matched' if scope.get('operation_name') else 'operation_name_unavailable',
-                   time_domain=best.get('time_domain','unix' if float(best['start_us'])>=UNIX_MIN_US else 'trace'))
-    LOG.warning('stage=operation_alignment observations=%d sources=%d catalog_records=%d sources_with_scopes=%d '
-                'matched=%d unmatched=%d reasons=%s',len(observations),len(sources),len(records),
-                sum(bool(rows) for rows in by_source.values()),counts['matched'],
-                len(observations)-counts['matched'],json.dumps(dict(counts),sort_keys=True))
-    for key,reasons in source_counts.items():
-        source=by_id.get(key) or {};identity=identities.get(key) or {}
-        alignment=source.get('clock_alignment') or {};rows=by_source.get(key,[])
-        preview=source_wall_times.get(key)
-        ranges={}
-        for row in rows:
-            try:
-                left,right=float(row['start_us']),float(row['end_us'])
-                if not math.isfinite(left) or not math.isfinite(right) or right<=left:continue
-                domain=row.get('time_domain','unix' if left>=UNIX_MIN_US else 'trace')
-                old=ranges.get(domain,[left,right]);ranges[domain]=[min(left,old[0]),max(right,old[1])]
-            except (KeyError,TypeError,ValueError):continue
-        LOG.warning('stage=operation_alignment_execution source_id=%s side=%s case=%s execution=%s '
-            'observations=%d matched=%d catalog_records=%d reasons=%s clock_status=%s clock_origin=%s '
-            'first_observation_trace_ns=%s first_observation_unix_ns=%s operation_ranges=%s',
-            key,source.get('side'),identity.get('test_case_name'),identity.get('test_case_execution_id'),
-            sum(reasons.values()),reasons['matched'],len(rows),json.dumps(dict(reasons),sort_keys=True),
-            alignment.get('status'),alignment.get('origin'),source_times.get(key),preview,
-            json.dumps(ranges,sort_keys=True))
-    return observations

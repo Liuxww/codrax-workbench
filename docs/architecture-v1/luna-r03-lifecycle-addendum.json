@@ -15,8 +15,11 @@
     "native/public_lifecycle.cpp",
     "src/perfsage/analysis/public_lifecycle.py",
     "src/perfsage/trace_markers.py",
-    "src/perfsage/native_trace.py",
-    "src/perfsage/trace_pipeline_vnext.py",
+    "native/trace_lexer.cpp",
+    "native/sys_decoder.cpp",
+    "native/fact_store.cpp",
+    "native/analysis_unit.cpp",
+    "src/perfsage/vnext/native_execution.py",
     "src/perfsage/trace_streamer.py",
     "tests/test_public_lifecycle.py"
   ],

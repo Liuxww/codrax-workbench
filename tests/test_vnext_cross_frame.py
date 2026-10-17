@@ -1,4 +1,3 @@
-from perfsage.vnext.cross_frame import discover,attach_explanations
 from perfsage.vnext.hypothesis_validation import validate as validate_hypotheses
 
 
@@ -11,40 +10,14 @@ def _observation(identity,start,state='running',function='measure',side='target'
                   'states_ns':{'running':4_000_000}}]}}
 
 
-def test_cross_frame_carries_concrete_cause_across_frames_and_rejects_state_clues():
-    rows=[_observation('a',1),_observation('b',20_000_000),_observation('c',40_000_000,'sleep','draw')]
-    for row in rows[:2]:
-        row['hypotheses']=[{'mechanism':'function_load','status':'supported','function':'measure',
-                            'function_detail':{'name':'measure','exclusive_running_ns':4_000_000}}]
-    rows[2]['hypotheses']=[]
-    patterns=discover(rows)
-    assert len(patterns)==1
-    pattern=patterns[0]
-    assert pattern['kind']=='repeated_root_cause'
-    assert pattern['title']=='measure高负载'
-    assert pattern['affected_observation_ids']==['a','b']
-    assert pattern['explanation']['supported_frames']==2
-    assert all('state' not in item['kind'] for item in patterns)
 
 
 
 
 
 
-def test_cross_frame_does_not_publish_duration_or_state_shift_without_root_cause():
-    rows=[_observation('a',1),_observation('b',20_000_000)]
-    for row in rows:
-        row['comparison']={'status':'paired','duration_delta_ns':5_000_000,
-                           'state_delta_ns':{'runnable':3_000_000}}
-    assert discover(rows,has_baseline=True)==[]
 
 
-def test_cross_frame_requires_reproduction_in_more_than_one_frame():
-    rows=[_observation('a',1),_observation('b',20_000_000)]
-    rows[0]['hypotheses']=[{'mechanism':'lock_contention','status':'supported',
-                            'wait_detail':{'caller':'mutex_lock+0x10','impact_duration_ns':5_000_000}}]
-    rows[1]['hypotheses']=[]
-    assert discover(rows)==[]
 
 
 

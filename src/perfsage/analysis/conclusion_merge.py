@@ -8,7 +8,7 @@ _IP=ctypes.POINTER(ctypes.c_int64)
 _DETAILS=('network_detail','gc_detail','wait_detail','investigation_detail','state_hypothesis')
 _RECORD_DETAILS=_DETAILS+('phase_work_detail','sparse_function_clue','function_detail','io_detail','priority_detail','running_clue',
     'lock_wait_event_count','wait_intervals_ns','markers_truncated','investigation_parent',
-    'code_guidance','code_provenance','transaction_batches','investigation_path')
+    'code_guidance','code_provenance','transaction_batches','investigation_path','blocking_chain','blocking_status')
 _CAUSAL=('network_detail','gc_detail','wait_detail','state_hypothesis','explanation_of_primary')
 _SCOPES=('unresolved','frame_thread','blocking_dependency')
 

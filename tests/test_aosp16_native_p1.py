@@ -20,7 +20,7 @@ def execute(tmp_path, path, kind='trace', rows=(), startup=None):
     return native_unit.execute(request)['analysis']
 
 
-def trace(tmp_path,marker,*,render=False,waiting=False,parent=None,extra=(),async_marker=False):
+def trace(tmp_path,marker,*,render=False,waiting=False,parent=None,extra=(),async_marker=False,wait_edge=.01):
     events=[]
     def emit(t,tid,body):
         name='RenderThread' if tid==101 else 'com.example.app'
@@ -35,9 +35,9 @@ def trace(tmp_path,marker,*,render=False,waiting=False,parent=None,extra=(),asyn
     if parent:emit(begin-.001,tid,'print: B|100|'+parent)
     emit(begin,tid,('print: S|100|'+marker+'|5') if async_marker else 'print: B|100|'+marker)
     if waiting:
-        emit(begin+.01,tid,f'sched_switch: prev_pid={tid} prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
-        emit(end-.01,tid,f'sched_wakeup: comm=thread pid={tid} prio=120 target_cpu={int(render)}')
-        emit(end-.01,tid,f'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid={tid} next_prio=120')
+        emit(begin+wait_edge,tid,f'sched_switch: prev_pid={tid} prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
+        emit(end-wait_edge,tid,f'sched_wakeup: comm=thread pid={tid} prio=120 target_cpu={int(render)}')
+        emit(end-wait_edge,tid,f'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid={tid} next_prio=120')
     for stamp,body in extra:emit(stamp,tid,body)
     emit(end,tid,'print: F|100|'+marker+'|5' if async_marker else 'print: E')
     if parent:emit(end+.001,tid,'print: E')
@@ -98,6 +98,11 @@ def test_long_wall_time_with_little_cpu_does_not_become_decode_work(tmp_path):
     row=finding(execute(tmp_path,trace(tmp_path,'ImageDecoder_nDecodeBitmap',waiting=True)))
     matched=[c for c in causes(row) if c['root_cause_id']=='image_decode']
     assert matched and matched[0]['impact_duration_ns']==20_000_000
+
+
+def test_decode_below_cpu_threshold_cannot_borrow_waiting_wall(tmp_path):
+    row=finding(execute(tmp_path,trace(tmp_path,'ImageDecoder_nDecodeBitmap',waiting=True,wait_edge=.001)))
+    assert not any(c['root_cause_id']=='image_decode' for c in causes(row))
 
 
 @pytest.mark.parametrize('marker',[

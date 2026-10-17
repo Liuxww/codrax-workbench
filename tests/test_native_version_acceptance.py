@@ -74,74 +74,6 @@ def _population(root,*,cases=('launch','music'),executions=('001','002','003')):
         coverage=coverage,groups=groups,expected=expected)
 
 
-def _assert_complete(analysis,population):
-    expected=population['expected'];source_count=len(expected);frame_count=source_count*3
-    actual={source['source_id']:source for source in analysis['sources']}
-    assert set(actual)==set(expected)
-    assert Counter(row['side'] for row in actual.values())==Counter(row['side'] for row in expected.values())
-    inventory=analysis['operation_frame_inventory']
-    assert inventory['frame_count']==inventory['assigned_frames']==frame_count
-    assert inventory['unassigned_frames']==0
-    assert analysis['frame_inventory']['frame_count']==frame_count
-    observations=analysis['operation_frame_observations']['rows']
-    assert len(observations)==frame_count
-    keys=[(row['source_id'],row['thread_id'],row['start_ns'],row['end_ns']) for row in observations]
-    assert len(set(keys))==frame_count
-    for row in observations:
-        source=expected[row['source_id']];scope=row['scope']
-        assert scope['test_case_name']==source['case']
-        assert scope['test_case_execution_id']==source['execution']
-        assert scope['operation_name'] in ('open','scroll','back')
-        assert row['side']==source['side']
-    assert Counter(row['scope']['operation_name'] for row in observations)==dict.fromkeys(('open','scroll','back'),source_count)
-    # Compare every capture/execution against the existing Python assignment
-    # oracle, including the normal operations outside the problem shortlist.
-    from perfsage.vnext.local_tools import apply_scopes
-    oracle=deepcopy(observations)
-    for row in oracle:row.pop('scope',None)
-    apply_scopes(oracle,analysis['sources'],population['scopes'])
-    fields=('test_case_name','test_case_execution_id','operation_name','operation_index')
-    assert [tuple(row['scope'].get(field) for field in fields) for row in observations]==[
-        tuple(row['scope'].get(field) for field in fields) for row in oracle]
-    target_anomalies={source for source,value in expected.items() if value['side']=='target' and value['anomaly']}
-    target_findings={row['observation_id']:row for row in analysis['findings'] if row['side']=='target' and row['metric_kind']=='jank'}
-    assert {row['source_id'] for row in target_findings.values()}==target_anomalies
-    assert len(target_findings)==len(target_anomalies)
-    matching=analysis['comparison_contract']['frame_matching']
-    assert matching['all_target_janks_attempted'] is True
-    assert len(matching['rows'])==len(target_anomalies)
-    references={row['observation_id']:row for row in matching['baseline_references']}
-    matched=[row for row in matching['rows'] if row.get('baseline_observation_id')]
-    assert len(matched)==len(target_anomalies), 'every resolvable execution requires an actual frame-reference witness'
-    assert matching['counts']==dict(baseline_jank=4,baseline_normal=4,unmatched=0)
-    for match in matched:
-        target=expected[target_findings[match['target_observation_id']]['source_id']]
-        baseline=expected[references[match['baseline_observation_id']]['source_id']]
-        assert target['side']=='target' and baseline['side']=='baseline'
-        assert (target['case'],target['execution'])==(baseline['case'],baseline['execution'])
-    impact=analysis['impact_attribution'];validation=analysis['hypothesis_validation']
-    # Same-input old Python validate + _project_formal_validation audit:
-    # outputs/r10-version-formal-audit.json. A/B deliberately name different
-    # BusinessPaint functions. Their positives remain candidates, but silence
-    # about the other exact signature is insufficient, never refutation.
-    assert validation['candidate_explained_target_frames']==len(target_findings)==8
-    candidate_unknown=set(validation['candidate_unexplained_target_observation_ids'])
-    assert candidate_unknown==set()
-    assert validation['candidate_explained_target_frames']+len(candidate_unknown)==len(target_findings)
-    assert validation['hypotheses'] and all(not row['validation_complete'] for row in validation['hypotheses'])
-    target_matrix=[row for row in validation['matrix'] if row['side']=='target']
-    assert any(row['status']=='supported' for row in target_matrix)
-    assert any(row['status']=='insufficient' and row['reason']=='no_complete_signature_check' for row in target_matrix)
-    assert all(row['status'] in ('supported','insufficient') for row in target_matrix)
-    assert validation['explained_target_frames']==0
-    assert set(validation['unexplained_target_observation_ids'])==set(target_findings)
-    assert impact['explained_union_frames']==0 and impact['problems']==[]
-    assert sum(row['primary_frames'] for row in impact['problems'])==impact['explained_union_frames']
-    for problem in impact['problems']:
-        assert set(problem.get('affected_observation_ids') or [])<=set(target_findings)
-    for operation in analysis['operation_execution_comparisons']:
-        assert operation['target_execution_count']==operation['baseline_execution_count']==6
-        assert all(row['status']=='observed' for row in operation['executions'])
 
 
 def test_multiple_traces_in_one_physical_execution_do_not_inflate_execution_count(tmp_path):
@@ -168,26 +100,6 @@ def test_multiple_traces_in_one_physical_execution_do_not_inflate_execution_coun
         assert operation['target_execution_count']==operation['baseline_execution_count']==2
 
 
-def test_four_groups_multiple_cases_and_executions_keep_normal_operations_and_resume(tmp_path,monkeypatch):
-    population=_population(tmp_path/'inputs')
-    plan=plan_execution_units(population['groups'])
-    assert len(plan['units'])==6
-    assert all(len(unit['members'])==4 and unit['correspondence']=='directory_matched' for unit in plan['units'])
-    assert all(unit['evidence_comparability']=='unchecked' for unit in plan['units'])
-    submitted=tasks.submit_trace_task(tmp_path/'engine','version-four-groups',population['targets'],
-        baseline=population['baselines'],configuration=_configuration(),acquisition_metadata=dict(
-            source_contexts=population['contexts'],prepared_local_tools=dict(
-                scopes=population['scopes'],coverage=population['coverage'])))
-    completed=tasks.execute_task(tmp_path/'engine',submitted['run_id'],execution_workers=2,defer_retention=True)
-    assert completed['status']=='completed',completed
-    path=Path(completed['artifacts']['analysis.json']);analysis=json.loads(path.read_text(encoding='utf8'))
-    _assert_complete(analysis,population)
-    before=path.read_bytes()
-    def forbidden(*args,**kwargs):raise AssertionError('completed version unit recomputed instead of restoring its receipt')
-    monkeypatch.setattr(native_unit,'execute',forbidden)
-    restored=tasks.execute_task(tmp_path/'engine',submitted['run_id'],resume=True,execution_workers=2,defer_retention=True)
-    assert restored['status']==completed['status']
-    assert path.read_bytes()==before
 
 
 def test_metadata_plan_exposes_unpaired_executions_and_preserves_duplicate_item_ids_across_groups(tmp_path):

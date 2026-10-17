@@ -6,7 +6,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from perfsage.vnext.local_tools import apply_scopes,collect
+from perfsage.vnext.local_tools import collect
 from perfsage.trace_clock import source_clock_alignment
 from perfsage.workbench.version_units import capture_name
 from test_workbench_version_paths import local_tool,download_server,configure_paths
@@ -27,28 +27,6 @@ def operation(**extra):
                 operation_name='scroll',start_us=1_000_000,end_us=1_100_000,**extra)
 
 
-@pytest.mark.parametrize('reason',['operation_catalog_empty','operation_source_mismatch',
-    'clock_anchor_unavailable','frame_outside_operation_intervals','frame_crosses_operation_boundary',
-    'clock_uncertainty_exceeds_operation','ambiguous_operation','matched','case_identity_unavailable'])
-def test_diagnostics_preserve_scope_decisions_and_report_reason(tmp_path,caplog,reason):
-    s=source(tmp_path);rows=[operation()]
-    obs=dict(source_id='s',start_ns=1_010_000_000,end_ns=1_080_000_000,scope={})
-    if reason=='operation_catalog_empty':rows=[]
-    elif reason=='operation_source_mismatch':rows[0]['test_case_execution_id']='02'
-    elif reason in ('clock_anchor_unavailable','clock_uncertainty_exceeds_operation'):
-        rows[0].update(start_us=WALL,end_us=WALL+100_000,time_domain='unix')
-        if reason=='clock_uncertainty_exceeds_operation':
-            s['clock_alignment']=dict(status='aligned',offset_ns=WALL*1000-1_000_000_000,uncertainty_ns=99_999_999)
-    elif reason=='frame_outside_operation_intervals':rows[0].update(start_us=2_000_000,end_us=2_100_000)
-    elif reason=='frame_crosses_operation_boundary':rows[0]['end_us']=1_050_000
-    elif reason=='ambiguous_operation':rows.append(dict(rows[0],operation_name='tap'))
-    elif reason=='case_identity_unavailable':s['path']=str(tmp_path/'capture'/'trace.ftrace')
-    apply_scopes([obs],[s],rows)
-    assert obs['operation_alignment']['reason']==reason
-    assert bool(obs['scope'].get('operation_name'))==(reason=='matched')
-    assert obs['start_ns']==1_010_000_000 and obs['end_ns']==1_080_000_000
-    messages=[row.getMessage() for row in caplog.records if 'stage=operation_alignment ' in row.getMessage()]
-    assert len(messages)==1 and reason in messages[0]
 
 
 def test_capture_name_comes_from_database_path_not_display_label():

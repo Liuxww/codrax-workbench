@@ -2,6 +2,22 @@
 from ..trace_marker_projection import marker_events
 
 
+def frame_comparison(comparison):
+    """Project a single native correspondence, never choose a cohort member."""
+    view=dict(comparison or {})
+    match=view.get('frame_match') or {}
+    identity=match.get('baseline_observation_id')
+    if identity and match.get('status') in ('baseline_jank','baseline_normal'):
+        declared=view.get('baseline_observation_id')
+        members=view.get('baseline_observation_ids')
+        if (declared is not None and declared!=identity) or (members is not None and members!=[identity]):
+            raise ValueError('conflicting native frame correspondence identity')
+        view.update(baseline_observation_id=identity,frame_match_status=match['status'],
+            frame_match_score=match.get('score'),frame_match_reasons=match.get('reasons') or [],
+            frame_match_reason_summary=match.get('reason_summary'))
+    return view
+
+
 def conclusion_mode(differences):
     """Measured changes alone cannot explain a regression causally."""
     return ('difference' if any(row.get('status') == 'supported'

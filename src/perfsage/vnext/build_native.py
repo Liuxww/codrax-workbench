@@ -104,7 +104,7 @@ def main(argv=None):
                     'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
                     'unit_window_submission.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_frame_work_facts.cpp',
                     'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',
-                    'unit_lifecycle_facts.cpp','unit_constraint_facts.cpp')
+                    'unit_lifecycle_facts.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp')
         missing=[name for name in unit_names if not (native/name).is_file()]
         if missing:raise FileNotFoundError('complete native unit modules not delivered: '+', '.join(missing))
         sources.extend(native/name for name in unit_names)
@@ -165,7 +165,7 @@ def main(argv=None):
                    'native_main_source_adaptation','native_parallel_2_investigation',
                    'native_parallel_3_continuation','native_parallel_4_population_history',
                    'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
-                   'native_content_paths')
+                   'native_content_paths','native_analysis_dependencies_smoke')
             test_sources=[tests/(name+'.cpp') for name in names]
             for source in test_sources:
                 if not source.is_file():raise FileNotFoundError('native smoke source unavailable: '+str(source))

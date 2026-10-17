@@ -1193,12 +1193,16 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const auto& store=*sources.entries[*source].store;
     const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
     const auto threshold=threshold_from_rate(row,policy.at("jank_detection"),platform=="harmony"||platform=="openharmony");
-    Array content_paths;
+    Array content_paths;Value content_link_diagnostics;
+    std::set<I> confirmed_application_pids;
+    for(std::size_t i=begin;i<plan.scopes.size();++i)
+        if(plan.scopes[i].source_index==*source)
+            if(const auto* pid=store.process_id(plan.scopes[i].tid);pid&&*pid>0)confirmed_application_pids.insert(*pid);
     if(content_indices) {
         auto& index=(*content_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
-        for(const auto& producer:index->reverse_fence(start,end,lookback,text(row.at("application_name")),control)) {
+        for(const auto& producer:index->reverse_fence(start,end,lookback,text(row.at("application_name")),control,&content_link_diagnostics,confirmed_application_pids)) {
             content_paths.push_back(producer.evidence);
             const bool main=producer.application_tid>0;
             const I tid=main?producer.application_tid:producer.tid;
@@ -1269,6 +1273,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             if(!proof.at(key).null())markers.push_back(proof.at(key));
     }
     decision["fence_markers"]=Value(markers);
+    if(!content_link_diagnostics.null())decision["content_link_diagnostics"]=content_link_diagnostics;
     if(!content_paths.empty())decision["content_paths"]=Value(content_paths);
     if(content_indices) {
         auto& index=(*content_indices)[*source];
@@ -1281,7 +1286,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             const auto observed=index->observe(pid,start,end,control);
             for(const auto& path:observed.at("paths").items())submissions.push_back(path);
         }
-        decision["content_submission_summaries"]=perfsage::unit::summarize_content_submissions(Value(std::move(submissions)),start,end,control);
+        decision["content_submission_summaries"]=perfsage::unit::summarize_content_submissions(Value(submissions),start,end,control);
+        decision["observed_content_paths"]=Value(std::move(submissions));
     }
     Value submission;
     if(text(decision.at("kind"))=="short_frames"&&submission_indices) {

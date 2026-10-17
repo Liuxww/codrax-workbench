@@ -241,7 +241,7 @@ def _stage_metrics(row):
             [first_frame_label(row),'首帧未观测' if row.get('first_frame_us') is None else
              fmt(row['durations_ms'].get('present'),' ms') if response_observed(row) else
              fmt(row['durations_ms'].get('first_frame'),' ms')+'（自启动开始）'
-             if (row.get('milestone_evidence') or {}).get('first_frame')=='application_draw_completed_fallback' else '未观测'],
+             if row.get('first_frame_us') is not None else '未观测'],
             ['完成',fmt(row['durations_ms'].get('content'),' ms') if flow.get('completion_observed') else '未观测']]
 
 
@@ -319,17 +319,19 @@ def _single_report(result):
 
 
 def render_startup_report(result):
-    if result.get('native_startup_schema')=='native-startup-calculations/1':
-        from .startup_native_report import render
-        return render(result)
-    from .startup_function_load import project_startup_function_loads
-    result=dict(result,startups=[project_startup_function_loads(r) for r in result['startups']])
+    native = result.get('native_startup_schema')=='native-startup-calculations/1'
+    if native:
+        from .startup_native_report import project
+        result=project(result)
+    else:
+        from .startup_function_load import project_startup_function_loads
+        result=dict(result,startups=[project_startup_function_loads(r) for r in result['startups']])
     # Naming-only projection for saved results; do not rewrite findings or times.
     launches=[]
     for row in result['startups']:
         flow=row.get('flow_analysis')
         view=row.get('trace_view')
-        stages=official_flow_stages(flow['stages'],row.get('platform','aosp')) if flow else []
+        stages=(flow['stages'] if native else official_flow_stages(flow['stages'],row.get('platform','aosp'))) if flow else []
         stop=startup_display_end(row)
         stages=[dict(p,end_us=min(p['end_us'],stop),
             duration_ms=(min(p['end_us'],stop)-p['start_us'])/1000)

@@ -1,5 +1,89 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-17 优化模式的设计语义
+
+复用现有RepairProposal而非新增根因体系：目标→范式→模式→实施策略→代码变换→验证，
+以公共根因ID和实际诊断引用为入口，逐项核验适用证据与排除条件。模式编号不参与根因
+去重或丢帧统计，建议排序不替换原第一根因。缺失条件形成调查，阶段／提交不升级因果。
+单帧到跨版本复用同一模式，身份、人口分母、半开区间并集、预算／取消／恢复及结果
+留存边界继续生效。详见 [六层范式](optimization-patterns.md) 和 [逐项映射](optimization-conclusion-mapping.md)。
+本次只细化文档；没有新增JSON／C ABI字段、运行时类或修改当前输出，不声称模式自动匹配已实现。
+
+## 2026-10-17 帧根因、阻塞贡献与完整报告绑定
+
+用户明确要求的业务修正：已知 AOSP 帧封套 doFrame／DrawFrame(s)／syncAndDrawFrame
+不再以容器剩余 Running 冒充具体高负载根因；调用图、计量及未知 CPU 时间保留。
+所有生产输入与 AnalysisSession 使用共用 marker_semantics 分类，既有具体工作优先级不变。
+这不是冻结基线重生成，也不通过报告过滤标题隐藏原生决定。
+
+SleepExecution 贡献线程的根因按精确不相交贡献范围由原生共用帧内核取得。
+优先复用完全相同线程／范围的既有调查；补查使用原有剩余节点额度、深度、最小贡献及取消。
+借用事实必须有真实 native query owner／index，不能造空句柄绕过其他 builder 的契约。
+完整的阻塞线程结果传入 sleep_detail 与解释环节；blocking_chain 保存等待片段、线程、
+根因与状态。唤醒依赖贡献不等于锁／Buffer 资源持有者，缺身份或预算时明确未知。
+各补充生产器归并后由 project_blocking_evidence 一次附加已有依赖结果，不重开调查。
+未达原生准入门槛的等待仍保存在 native_frame_explanation_evidence；报告仅将其证据和
+未准入原因接到原结论详情，不新增根因、改变状态或放宽门槛。
+首条具体根因及原影响不因新增调查被替换，新增解释不得把并行工作累加为新的影响。
+
+报告读取 frame_match 的原生单帧身份、状态、理由与评分，核对 baseline_observation_ids；
+兼容原单 ID，冲突报错，不把 cohort 的第一条当配对。普通投影、保存预览资产和线程名解析
+共用该绑定，不重新匹配、不放宽阈值、不把评分当准确率。
+
+窗口 analysis_frame_range 来自确实测量的应用帧边界；输入窗口另列为观测区间。
+frame_identity 是已观测应用帧号；observed_content_paths 保留独立提交的原生时间片。
+显示名可以使用本窗口已选应用帧唯一的记录进程作为限定；明确包名、其他进程、歧义进程
+不能借此绕过身份。只有通过 queue／sequence／周期／Binder／批次门禁的 content_paths
+才能画相应关联，独立观测无 UI 连线，PresentFence 批次关系不提升为逐 Buffer 及时送显。
+原报告 HTML、CSS 与布局不改，仅接回已有字段并投影新增原生证据；解析缓存与公开 C ABI 不变。
+
+## 2026-10-17 共用 Buffer 背压取证
+
+`BufferDependencyIndex` 借用一个不可变 Store，由原生 UnitQueryPort 按 Source 惰性持有；
+只接受既有范围查询的生产调用与实测等待，并复用现有预算内 Sleep 图和原始唤醒边。
+不新增递归调度、Python 事实、C ABI 参数或 parser/cache 身份。
+可选 `native_frame_work_facts.buffer_backpressure` 保存 `buffer-backpressure/1`：
+等待并集、完整中转边、同队列释放或仅释放调用观测、子调查结论引用和未知缺口。
+只有唯一宿主进程＋完整 uint64 queueId、RequestBuffer 等待和释放内实际唤醒一致时才标记
+queue_identity_confirmed；AOSP slot／bare releaseBuffer 不提供这个证明。
+预算前沿、缺失、异步、不完整点位、身份冲突与多生命周期不得升级为确定性资源边。
+`delay_owner_claim=false`，不能将释放线程工作再加到 RT 等待；呈现仍未知。
+补充解释共用 bufferqueue_wait ID、现有贡献门槛与归并；普通帧、Fence、启动共用。
+原首条及统计字段不变。源码、字段、建议和验收见 [背压记录](../native-buffer-backpressure.md)。
+
+## 2026-10-17 退役引用与交付文件检查
+
+旧帧行为索引、候选分桶和操作展示采样的 Python 副本不再提供调用接口；实际帧匹配、
+操作覆盖和分组继续由原生单元交付。知识演进的 lifecycle 绑定、列所有权及 runtime
+端口保留，不因控制台暂无调用而退役。无原生 ABI、事实格式、预算或分析缓存版本变化。
+
+构建入口收敛到 build_native 与 update，早期不完整的 CMake 清单及误入库对象文件退役。
+压缩包覆盖升级仍先归档明确清单中的旧文件；对 native 目录仅允许清理该确切 CMake
+文件，不允许根据清单删除其他内核源码。分析输出冻结文件保留原字节。
+
+回归增加包内全部模块的真实导入、延迟导入符号、模块属性、未定义全局名及子进程模块
+入口检查。可选 cluster SDK 未安装时显式跳过其两个适配模块，不伪造 SDK 通过验收。
+
+## 2026-10-17 启动原生结果沿用原报告模板
+
+startup_native_report 仅作原生保存数据到原 startup_report 模板的数据适配；原三页 HTML、
+CSS、导航、时序查看器不另建替代模板，不直接把底层证据对象序列化成用户结论。
+startup_calculations.startups[].report_measurements 保存内核计算的可观测纳秒指标；
+applications[].report_metrics/report_types 为同业务身份、去重启动样本的原生统计投影，
+Python 不重新统计、不回调旧启动求解器。旧保存结果缺统计保持未知，不能按零补基线。
+完整启动范围的原主结论及影响量只显示一次，缺少阶段归属时明确整段取证，不按阶段分摊。
+无基线 single_dataset 不进入差值完整性检查；实际调度测量或调查缺口继续 PARTIAL。
+ABI 与 schema 名称不变，仅追加报告指标字段；既有原始结论、阶段、统计字段不改写。
+
+## 2026-10-17 结论展示与同调用低频证据归并
+
+结论主展示保留标题、证据及其中的影响解释，不另增调度状态与影响／门槛行；保存字段不删除。
+保存结果的 grouped functions 不充当调用事实，投影从 native_frame_work_facts.functions
+读取已有完整调用并按既有半开责任区间裁剪；旧原始调用输入仍按原约定读取，不重新分析 Trace。
+共用 C++ 归并在完整同线程／函数／调用区间证据满足既有包含规则时，将低频调查并入
+原 function_load 的补充证据，不替换原结论 ID、标题、顺序或影响计量；独立机制仍保留。
+无跨语言签名、ABI 或类关系变化。
+
 ## 2026-10-17 AOSP 16 P1 资源与合成证据
 
 在既有共用补充链新增源码点位工作选择，普通帧、Fence、启动共享根因 ID 和贡献准入。
@@ -120,6 +204,14 @@ AOSP／guest 增加 path=native_egl：非主线程 queueBuffer 实际嵌套于�
 `native/unit_content_paths.h` 的 `ContentPathIndex` 借用一个 source 的不可变 Store，
 保存函数引用和紧凑 Binder service／queue／seq／cycle 索引。`reverse_fence` 返回真实生产任务，
 有确切 DrawFrames／doFrame 身份时携带主线程链接，否则不创建虚构应用帧。
+可选 `Value* diagnostics` 输出 `guest-rs-link-audit/1`，由 ScopePlanner 保存在
+`window_calculations[].frame_decision.content_link_diagnostics`；只包含断点与候选失败计数，
+不是根因或未提交证明。完整同步 Binder 服务链不再按固定中转跳数截断，仍检查循环与取消。
+消费见证可来自同一 AcquireBuffer queueId 调用内部的成功序号；与 RS debug 去重，
+同调用序号冲突保持未知。DoFlushBuffer 的 seq 作为替代入口，与外层 Flush 合并代次。
+CommitLayers 按语义识别；无 ProcessComposerFrame 时仅接受精确 Fence 身份嵌套于唯一
+CommitLayers 调用的替代上下文，不按线程名或时间最近匹配，不提升为呈现证明。
+多路径关联边界及真实样例限制见 [关联审查](../native-guest-rs-link-audit.md)。
 Fence 和 radar 共用这个关联器，实际根因仍由已有 `investigate_scopes` 决策；不新增 Python 调度。
 
 新增可选结果 `content_paths`、`content_path_validation`，schema 为 content-path-validation/1。

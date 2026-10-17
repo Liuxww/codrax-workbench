@@ -53,6 +53,45 @@ void check_cancel(const DependencyRequest& request) {
 }
 bool valid_span(I a,I b) {return a>=0&&b>a&&b<=kMaxExact;}
 
+void bind_dependency_evidence(Value& finding,const Value& record) {
+    if(!std::holds_alternative<Object>(finding.data)||!std::holds_alternative<Object>(record.data))return;
+    const auto& blocker=record.at("top_blocker");
+    if(!std::holds_alternative<Object>(blocker.data))return;
+    if(blocker.at("thread_id").integer()<=0||blocker.at("contribution_ns").integer()<=0)return;
+    const auto& worker=blocker.at("result");
+    const auto bind=[&](Value& hypothesis) {
+        if(!std::holds_alternative<Object>(hypothesis.data))return;
+        const auto mechanism=hypothesis.at("mechanism").text();
+        if(mechanism!="sleep_dependency"&&mechanism!="synchronous_wait")return;
+        Value root;
+        if(std::holds_alternative<Object>(worker.data))
+            root=worker.at("primary_conclusion").null()?worker:worker.at("primary_conclusion");
+        if(!std::holds_alternative<Object>(root.data)||root.at("mechanism").null())root=Value();
+        if(root.null())root=Object{{"mechanism","unknown"},{"status","insufficient"},
+            {"reason","blocker_root_not_confirmed"}};
+        Value detail=hypothesis.at("sleep_detail");
+        if(!std::holds_alternative<Object>(detail.data))detail=Object{};
+        const I impact=hypothesis.at("impact_duration_ns").integer(-1),observed=blocker.at("contribution_ns").integer();
+        if(detail.at("blocked_function").null())
+            detail["blocked_function"]=finding.at("thread_name").null()?Value("线程"):finding.at("thread_name");
+        if(root.at("status").text()=="supported"||!std::holds_alternative<Object>(detail.at("root_cause").data)||
+                detail.at("blocker_thread_id").integer(-1)!=blocker.at("thread_id").integer())
+            detail["root_cause"]=std::move(root);
+        detail["blocker_thread_id"]=blocker.at("thread_id");detail["blocker_thread_name"]=blocker.at("thread_name");
+        detail["observed_dependency_contribution_ns"]=observed;
+        detail["contribution_ns"]=impact>=0?std::min(impact,observed):observed;
+        const auto* segments=std::get_if<Array>(&blocker.at("segment_contributions").data);
+        detail["sleep_segment_count"]=I(segments?segments->size():0);
+        detail["status"]=detail.at("root_cause").at("status").text()=="supported"?"supported":"insufficient";
+        detail["reason"]="native_scoped_dependency_investigation";
+        hypothesis["sleep_detail"]=std::move(detail);
+    };
+    if(!finding.at("primary_conclusion").null())bind(finding["primary_conclusion"]);
+    else if(!finding.at("mechanism").null())bind(finding);
+    if(std::holds_alternative<Array>(finding.at("hypotheses").data))
+        for(auto& row:finding["hypotheses"].items())bind(row);
+}
+
 std::vector<I> column(const void* owner,I index) {
     const I* values=nullptr;std::size_t count=0;
     require(perfsage_trace_result_view(owner,index,&values,&count),"native query result view");
@@ -110,6 +149,7 @@ struct NativeWorld {
     std::vector<WakeSourceRow> wakes;
     std::vector<std::array<I,6>> packed_wakes;
     std::vector<std::array<I,2>> wake_flags;
+    std::map<I,I> query_positions,state_positions;
 };
 
 void register_world(const facts::Store& store,NativeWorld& world,const DependencyRequest& request,const DependencyThreadLookup& lookup) {
@@ -181,7 +221,8 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
             for(std::size_t i=0;i<functions.size();++i) {
                 const auto& row=functions[i];auto inserted=names.emplace(row.name,I(names.size()));
                 const I columns[]={row.start,row.end,I(i+1),row.parent<0?0:row.parent+1,I(i),
-                    inserted.first->second,I(!perfsage::non_stack_marker(row.name,row.asynchronous)),I(row.closed)};
+                    inserted.first->second,perfsage::non_stack_marker(row.name,row.asynchronous)?I(0):
+                        (perfsage::binder_transport_wrapper(row.name)||perfsage::frame_envelope_wrapper(row.name))?I(2):I(1),I(row.closed)};
                 calls.insert(calls.end(),std::begin(columns),std::end(columns));
             }
             auto handle=Owned(perfsage_trace_thread_free);
@@ -196,6 +237,7 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
     }
     require(perfsage_query_session_open(query_handles.data(),query_handles.size(),&world.query.value),
         "query session registration");
+    world.query_positions=query_positions;world.state_positions=state_positions;
     mapping.reserve(tids.size()*3);
     for(I tid:tids) {
         const auto q=query_positions.find(tid),s=state_positions.find(tid);
@@ -673,7 +715,7 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
             if(frames[i].project)conclusions[i]=frames[i].project(i?frame_facts[i-1]:root_facts,outputs[i]);
             else conclusions[i]=Object{{"status","unknown"},{"causal_claim",false}};
         }
-        Array records(count);
+        Array records(count);I contributor_nodes=0;bool contributor_gap=false;
         for(std::size_t rev=count;rev>0;--rev) {
             const auto i=rev-1;Value record=data.projected[i];
             const I first=data.ranges[i*2],scope_count=data.ranges[i*2+1];
@@ -687,14 +729,95 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
                     Value child=conclusions[frame_index];
                     const I child_id=data.nodes[i*6+5];
                     if(std::holds_alternative<Object>(child.data)&&child_id>=0&&std::size_t(child_id)<records.size())
+                    {
                         child["sleep_investigation"]=records[std::size_t(child_id)];
+                        bind_dependency_evidence(child,records[std::size_t(child_id)]);
+                    }
                     else if(child.null())child=Object{{"status","unknown"},{"causal_claim",false}};
                     record["top_blocker"]["result"]=std::move(child);
                 }
             }
+            // The graph already proved and bounded these contributors. The
+            // former top-only projection discarded their root evidence. Use
+            // the same frame kernel on their exact disjoint contribution spans,
+            // spending the remaining node allowance (never a fresh budget).
+            for(auto& blocker:record["blocker_ranking"].items()) {
+                const auto tid=blocker.at("thread_id").integer();
+                if(tid==record.at("top_blocker").at("thread_id").integer())continue;
+                if(blocker.at("contribution_ns").integer()<budget.minimum_sleep_ns) {
+                    blocker["root_status"]="below_investigation_minimum";continue;
+                }
+                bool reused=false;
+                for(std::size_t frame=1;frame<frames.size();++frame) {
+                    const auto& known=frame_facts[frame-1];const auto& spans=blocker.at("intervals").items();
+                    if(known.thread_id!=tid||known.scopes.size()!=spans.size())continue;
+                    bool same=true;
+                    for(std::size_t span=0;span<spans.size();++span)
+                        same= same&&known.scopes[span].start_ns==spans[span].at("start_ns").integer(-1)&&
+                            known.scopes[span].end_ns==spans[span].at("end_ns").integer(-1);
+                    if(!same)continue;
+                    auto worker=conclusions[frame];
+                    if(known.plan_node>I(i)&&std::size_t(known.plan_node)<records.size()) {
+                        worker["sleep_investigation"]=records[std::size_t(known.plan_node)];
+                        bind_dependency_evidence(worker,records[std::size_t(known.plan_node)]);
+                    }
+                    blocker["result"]=std::move(worker);reused=true;break;
+                }
+                if(reused)continue;
+                if(tid<=0||data.left[0]<=0||blocker.at("depth").integer()>budget.max_depth) {
+                    blocker["root_status"]="not_checked_budget_or_depth";contributor_gap=true;continue;
+                }
+                DependencyNodeFacts facts;facts.thread_id=tid;facts.evidence_available=true;
+                facts.start_ns=kMaxExact;facts.end_ns=0;
+                I requested=0;std::vector<I> scopes;
+                for(const auto& span:blocker.at("intervals").items()) {
+                    const I a=span.at("start_ns").integer(-1),b=span.at("end_ns").integer(-1);
+                    if(!valid_span(a,b))throw NativeFailure("invalid contributor interval");
+                    // SourceQuery's third column is a boolean competitor flag,
+                    // not SleepExecution's all-states profile code (5).
+                    scopes.insert(scopes.end(),{a,b,1});
+                    facts.start_ns=std::min(facts.start_ns,a);facts.end_ns=std::max(facts.end_ns,b);
+                    add_checked(requested,b-a);
+                }
+                if(scopes.empty())continue;
+                const auto query_position=world.query_positions.find(tid),state_position=world.state_positions.find(tid);
+                if(query_position==world.query_positions.end()||state_position==world.state_positions.end()) {
+                    blocker["root_status"]="blocker_function_facts_unavailable";continue;
+                }
+                check_cancel(request);--data.left[0];++contributor_nodes;
+                Owned queried(perfsage_trace_result_free);
+                PerfsageSourceQuery query{std::size_t(query_position->second),world.running_source.value,
+                    state_position->second,scopes.data(),scopes.size()/3};
+                require(perfsage_query_session_execute(world.query.value,&query,1,&queried.value),"contributor exact facts");
+                const auto totals=column(queried.value,0);
+                if(totals.size()!=scopes.size()/3*6)throw NativeFailure("contributor state shape mismatch");
+                for(std::size_t span=0;span<scopes.size()/3;++span) {
+                    facts.scopes.push_back({scopes[span*3],scopes[span*3+1],queried.value,span,5});
+                    for(std::size_t state=0;state<5;++state)add_checked(facts.states_ns[state],totals[span*6+state]);
+                }
+                facts.frame_states_ns=facts.states_ns;facts.frame_states_ns[2]=0;
+                facts.unknown_ns=std::max<I>(0,requested-std::accumulate(facts.states_ns.begin(),facts.states_ns.end(),I(0)));
+                facts.sleep_evidence=Object{{"status","not_checked_contributor_scope"},
+                    {"segments",Array{}},{"blocker_ranking",Array{}},{"top_blocker",Value()}};
+                auto contributor=builder?builder(facts):unknown_frame(tid,budget.max_depth);
+                PerfsageFrameNode node=contributor.node;node.child=-1;node.tid=tid;node.waiting_tid=tid;
+                // Builders supply scope facts, not dependency adapter buffers.
+                // Initialize the same wait contract as selected chain frames;
+                // this contributor must not recursively re-count delegated Sleep.
+                std::array<I,7> contributor_wait{};
+                set_wait_facts(node,contributor_wait,&facts,false,false,budget.max_depth);
+                I order_value=0;std::size_t order_size=0;Owned owner(perfsage_frames_result_free);
+                PerfsageFrameOutput output=contributor.output;
+                PerfsageFrameRequest one{&node,1,request.ancestry,request.ancestry_count,&output,&order_value,&order_size};
+                require(perfsage_analyze_frames(&one,1,&owner.value),"contributor root kernel");
+                if(contributor.project)blocker["result"]=contributor.project(facts,output);
+            }
             records[i]=std::move(record);
         }
+        if(!records.empty())bind_dependency_evidence(conclusions[0],records[0]);
         DependencyResult result;result.status=DependencyStatus::ready;result.remaining_nodes=data.left[0];
+        result.investigated_nodes=contributor_nodes;
+        if(contributor_gap)result.status=DependencyStatus::unresolved;
         for(std::size_t node=0;node<count;++node)if(data.nodes[node*6+4]==0)++result.investigated_nodes;
         result.quality_gaps.reserve(quality_gaps.size());
         for(auto& gap:quality_gaps)result.quality_gaps.push_back(std::move(gap));

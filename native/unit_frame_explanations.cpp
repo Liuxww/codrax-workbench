@@ -29,7 +29,7 @@ bool non_stack(const V& f) {
         str(f,"marker_type")=="S"||str(f,"marker_type")=="F"||str(f,"ph")=="C"||str(f,"ph")=="S"||str(f,"ph")=="F";
 }
 bool work(const V& f) {
-    return !non_stack(f)&&!binder_transport_wrapper(str(f,"name"));
+    return !non_stack(f)&&!binder_transport_wrapper(str(f,"name"))&&!frame_envelope_wrapper(str(f,"name"));
 }
 bool common_phase(const std::string& name) {
     static const std::regex pattern("^(?:H:)?(?:Choreographer#doFrame|ReceiveVsync|doFrame|inflate|measure|layout|draw|traversal|animation|dispatch|performTraversals|Record View#|ViewRootImpl)",std::regex::icase);
@@ -163,7 +163,8 @@ A rare_work(const V& finding,const V& history,const V& policy,const ControlView&
     const auto minimum=threshold(finding,policy);std::vector<std::pair<double,V>> candidates;
     const auto measured_work=exclusive_frame_work(selected_functions,running(finding),control);
     for(const auto& load:rows(measured_work)) {
-        const auto name=str(load,"name"),pattern=frame_marker_template(name);if(!has(counts,pattern))continue;
+        const auto name=str(load,"name"),pattern=frame_marker_template(name);
+        if(perfsage::frame_envelope_wrapper(name)||!has(counts,pattern))continue;
         const auto seen=integer_or(field(counts,pattern));
         if(seen<0||seen>total)throw std::invalid_argument("invalid frozen marker presence counts");
         const auto prevalence=double(seen)/total;

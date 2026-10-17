@@ -29,7 +29,8 @@ I capture(std::string_view text,const char* expression) {
     static const std::map<std::string,std::regex> patterns=[] {
         std::map<std::string,std::regex> out;
         for(const auto* pattern:{R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))",R"(doFrame\s+([0-9]+))",
-            R"(queueId:\s*([0-9]+))",R"(sequence:\s*([0-9]+))",R"(now:\s*([0-9]+))",
+            R"(queueId:\s*([0-9]+))",R"(sequence:\s*([0-9]+))",R"(seq:\s*([0-9]+))",
+            R"(acquire buffer sequence:\s*([0-9]+))",R"(now:\s*([0-9]+))",
             R"(seq\s*=\s*([0-9]+))",R"(acquireTimeStamp\s*=\s*([0-9]+))",
             R"(PresentFence_([0-9]+))",R"(PresentFence_[0-9]+\s+([0-9]+))"})out.emplace(pattern,std::regex(pattern));
         return out;
@@ -73,7 +74,8 @@ std::string node_identity(const Function& f,bool parent=false,bool draw=false) {
     const auto parsed=std::from_chars(first,last,id);
     return parsed.ec==std::errc{}&&parsed.ptr==last?std::to_string(id):std::string();
 }
-struct Acquired {const Function* call;I queue,sequence,cycle;std::string node,parent;};
+struct Acquired {const Function* call;I queue,sequence,cycle;std::string node,parent;
+    const Function* queue_call=nullptr;};
 struct FunctionIndex {
     std::vector<const Function*> rows;std::vector<I> prefix_end;
     void push_back(const Function* call){rows.push_back(call);}
@@ -112,14 +114,20 @@ struct ContentPathIndex::Data {
         }
         return selected;
     }
-    const Function* producer(I tid,I stamp,Array& edges,const ControlView& control) const {
+    const Function* producer(I tid,I stamp,Array& edges,const ControlView& control,
+                             std::string* failure=nullptr) const {
         std::set<std::pair<I,I>> visited;
-        // This adapter follows synchronous Binder service spans, never wakeups
-        // or the nearest IPC thread. Depth is the finite guest bridge topology.
-        for(int depth=0;depth<3;++depth) {
-            check(control);if(!visited.emplace(tid,stamp).second)return nullptr;
+        const auto missing=[&](const char* reason)->const Function* {
+            if(failure)*failure=reason;return nullptr;
+        };
+        // The observed service graph is finite. A broker can add another real
+        // hop; do not truncate it at the topology of one device sample. Each
+        // edge goes to an observed request at or before the current timestamp,
+        // with a cycle guard and cancellation, never a nearest-thread fallback.
+        for(;;) {
+            check(control);if(!visited.emplace(tid,stamp).second)return missing("binder_service_cycle");
             if(const auto* p=enclosing(producers,tid,stamp))return p;
-            const auto group=services.find(tid);if(group==services.end())return nullptr;
+            const auto group=services.find(tid);if(group==services.end())return missing("synchronous_binder_service_unavailable");
             const Pair* selected=nullptr;
             const auto& ends=service_prefix_end.at(tid);
             const auto first=std::upper_bound(ends.begin(),ends.end(),stamp);
@@ -127,13 +135,12 @@ struct ContentPathIndex::Data {
                 const auto& service=group->second[i];if(service.received>stamp)break;
                 if(stamp<service.end&&(!selected||service.received>selected->received))selected=&service;
             }
-            if(!selected)return nullptr;
+            if(!selected)return missing("flush_outside_complete_binder_service");
             edges.emplace_back(Object{{"kind","typed_binder_service"},{"sender_tid",selected->sender},
                 {"receiver_tid",selected->receiver},{"send_ns",selected->start},
                 {"receive_ns",selected->received},{"reply_ns",selected->end}});
             tid=selected->sender;stamp=selected->start;
         }
-        return nullptr;
     }
     ContentProducer describe(const Function& source,Array edges) const {
         ContentProducer out;out.tid=source.tid;out.pid=pid(out.tid);
@@ -178,7 +185,7 @@ struct ContentPathIndex::Data {
 ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control) {
     auto data=std::make_shared<Data>();data->store=&store;std::size_t visited=0;
     for(const auto& thread:store.function_threads()) {
-        I last_queue=-1,last_cycle=-1;const auto* name=store.thread_name(thread.first);
+        I last_queue=-1,last_cycle=-1;const Function* last_acquire=nullptr;
         for(const auto& f:thread.second) {
             if((visited++&1023u)==0)check(control);
             if(!f.closed||f.end<f.start)continue;
@@ -209,17 +216,30 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 const auto id=node_identity(f,false,true);
                 if(!id.empty())data->node_draws[{data->pid(thread.first),id}].push_back(&f);
             }
-            if(name&&name->rfind("CompThread_",0)==0&&has(f,"CommitLayers "))data->commits[thread.first].push_back(&f);
-            if(has(f,"FlushBuffer name:")&&!has(f,"DoFlushBuffer")) {
-                const I queue=capture(f.name,R"(queueId:\s*([0-9]+))"),seq=capture(f.name,R"(sequence:\s*([0-9]+))");
+            // CommitLayers is emitted by the hardware task as well as device
+            // composer adapters; the kernel comm is not its identity.
+            if(semantic.rfind("CommitLayers ",0)==0)data->commits[thread.first].push_back(&f);
+            if(semantic.rfind("FlushBuffer name:",0)==0||semantic.rfind("DoFlushBuffer name:",0)==0) {
+                const I queue=capture(f.name,R"(queueId:\s*([0-9]+))"),
+                    seq=capture(f.name,semantic.rfind("DoFlushBuffer",0)==0?R"(seq:\s*([0-9]+))":R"(sequence:\s*([0-9]+))");
                 if(queue>=0&&seq>=0)data->flushes.push_back({&f,queue,seq,surface(f)});
             }
-            if(has(f,"ReceiveVsync name:rs ")){last_cycle=capture(f.name,R"(now:\s*([0-9]+))");last_queue=-1;}
-            if(has(f,"AcquireBuffer name:"))last_queue=capture(f.name,R"(queueId:\s*([0-9]+))");
+            if(has(f,"ReceiveVsync name:rs ")){last_cycle=capture(f.name,R"(now:\s*([0-9]+))");last_queue=-1;last_acquire=nullptr;}
+            if(semantic.rfind("AcquireBuffer name:",0)==0) {
+                last_queue=capture(f.name,R"(queueId:\s*([0-9]+))");last_acquire=&f;
+            }
+            // BufferQueue emits this only after a successful dirty-list pop.
+            // Unlike the optional RS debug point, the selected sequence is
+            // inside the queue's own scope. Preserve that exact queue context.
+            if(semantic.rfind("acquire buffer sequence:",0)==0&&last_acquire&&last_queue>=0&&last_cycle>=0&&
+                contains(*last_acquire,f.start)&&f.end<=last_acquire->end) {
+                const I seq=capture(f.name,R"(acquire buffer sequence:\s*([0-9]+))");
+                if(seq>=0)data->acquired.push_back({&f,last_queue,seq,last_cycle,{},{},last_acquire});
+            }
             if(has(f,"AcquireBuffer success")&&last_queue>=0&&last_cycle>=0) {
                 const I seq=capture(f.name,R"(seq\s*=\s*([0-9]+))");
                 const I cycle=capture(f.name,R"(acquireTimeStamp\s*=\s*([0-9]+))");
-                if(seq>=0&&cycle==last_cycle)data->acquired.push_back({&f,last_queue,seq,cycle,node_identity(f),node_identity(f,true)});
+                if(seq>=0&&cycle==last_cycle)data->acquired.push_back({&f,last_queue,seq,cycle,node_identity(f),node_identity(f,true),last_acquire});
                 last_queue=-1;
             }
         }
@@ -236,6 +256,36 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
         if(display>=0&&serial>=0)data->fence_keys[{data->pid(fence->tid),display,serial}].push_back(fence);
     }
     std::stable_sort(data->flushes.begin(),data->flushes.end(),[](const auto& a,const auto& b){return a.call->start<b.call->start;});
+    // Nested FlushBuffer/DoFlushBuffer are one submission generation. Prefer
+    // the outer public call; standalone DoFlushBuffer remains a typed witness.
+    std::map<std::tuple<I,I,I>,const Function*> outer_flush;
+    data->flushes.erase(std::remove_if(data->flushes.begin(),data->flushes.end(),[&](const auto& flush) {
+        if((visited++&1023u)==0)check(control);
+        const auto key=std::make_tuple(flush.call->tid,flush.queue,flush.sequence);
+        const auto prior=outer_flush.find(key);
+        if(prior!=outer_flush.end()&&contains(*prior->second,flush.call->start)&&flush.call->end<=prior->second->end)return true;
+        outer_flush[key]=flush.call;return false;
+    }),data->flushes.end());
+    // The queue success and RS debug success may describe the same acquisition.
+    // Retain the latter's node detail without duplicating the submission count.
+    std::map<std::tuple<I,I,I,I>,std::size_t> acquisition_instances;
+    std::set<std::size_t> conflicting_acquisitions;
+    std::vector<Acquired> unique_acquired;unique_acquired.reserve(data->acquired.size());
+    for(auto& row:data->acquired) {
+        if((visited++&1023u)==0)check(control);
+        const auto key=std::make_tuple(row.call->tid,row.queue,row.cycle,
+            row.queue_call?row.queue_call->start:row.call->start);
+        const auto inserted=acquisition_instances.emplace(key,unique_acquired.size());
+        if(inserted.second)unique_acquired.push_back(std::move(row));
+        else if(unique_acquired[inserted.first->second].sequence!=row.sequence)
+            conflicting_acquisitions.insert(inserted.first->second);
+        else if(!row.node.empty())unique_acquired[inserted.first->second]=std::move(row);
+    }
+    std::size_t acquisition_ordinal=0;
+    unique_acquired.erase(std::remove_if(unique_acquired.begin(),unique_acquired.end(),[&](const auto&) {
+        return conflicting_acquisitions.count(acquisition_ordinal++)!=0;
+    }),unique_acquired.end());
+    data->acquired=std::move(unique_acquired);
     for(const auto& flush:data->flushes)data->flush_ids[{data->pid(flush.call->tid),flush.queue,flush.sequence}].push_back(&flush);
     for(const auto& acquired:data->acquired)data->acquisition_cycles[acquired.cycle].push_back(&acquired);
     // Pair service entries with their stack-matching synchronous replies.
@@ -275,8 +325,23 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
 }
 
 std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I lookback,
-        const std::string& application,const ControlView& control) const {
-    check(control);std::vector<ContentProducer> result;if(start<0||end<=start||lookback<0)return result;
+        const std::string& application,const ControlView& control,Value* diagnostics,
+        const std::set<I>& confirmed_application_pids) const {
+    check(control);std::vector<ContentProducer> result;
+    std::map<std::string,I> rejected;
+    const auto finish=[&](const char* reason) {
+        if(diagnostics) {
+            Object counts;for(const auto& row:rejected)counts[row.first]=row.second;
+            *diagnostics=Object{{"schema","guest-rs-link-audit/1"},
+                {"status",result.empty()?"unresolved":"linked"},{"reason",reason},
+                {"linked_producer_count",I(result.size())},{"rejected_candidates",std::move(counts)},
+                {"start_ns",start},{"end_ns",end},{"lookback_ns",lookback},
+                {"application_filter",application},{"presentation_claim",false},
+                {"absence_proven",false}};
+        }
+        return std::move(result);
+    };
+    if(start<0||end<=start||lookback<0)return finish("invalid_analysis_range");
     const auto& d=*data_;const I lower=start>lookback?start-lookback:0;
     const Function* wait=nullptr;
     I display_domain=-1;
@@ -284,34 +349,49 @@ std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I loo
     for(std::size_t i=std::size_t(first_wait-d.wait_prefix_end.begin());i<d.waits.size();++i) {
         const auto* row=d.waits[i];if(row->start>=end)break;if(row->end<=start)continue;
         const I domain=capture(row->name,R"(PresentFence_([0-9]+))");
-        if(display_domain>=0&&domain!=display_domain)return result;
+        if(display_domain>=0&&domain!=display_domain)return finish("multiple_present_fence_domains");
         display_domain=domain;
         if(!wait||row->start>wait->start)wait=row;
     }
-    if(!wait||d.pid(wait->tid)<=0)return result;
+    if(!wait)return finish("present_fence_wait_not_observed_in_window");
+    if(d.pid(wait->tid)<=0)return finish("present_fence_process_identity_unavailable");
     const I display=capture(wait->name,R"(PresentFence_([0-9]+))"),serial=capture(wait->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
-    if(display<0||serial<0)return result;
+    if(display<0||serial<0)return finish("present_fence_key_unavailable");
     const Function* composition=nullptr;
-    const auto fences=d.fence_keys.find({d.pid(wait->tid),display,serial});if(fences==d.fence_keys.end())return result;
+    const auto fences=d.fence_keys.find({d.pid(wait->tid),display,serial});
+    if(fences==d.fence_keys.end())return finish("submission_present_fence_key_unmatched");
     for(const auto* fence:fences->second)if(fence->start>=lower&&fence->start<end) {
         const auto* task=d.enclosing(d.compositions,fence->tid,fence->start,true);
-        if(!task||task->start<lower)continue;
-        if(composition&&composition!=task)return result;composition=task;
+        // The public hardware-thread CommitLayers scope covers Repaint. An
+        // exact typed fence marker nested there supplies the batch context
+        // even when this implementation emits no ProcessComposerFrame scope.
+        if(!task&&!d.enclosing(d.compositions,fence->tid,fence->start))
+            task=d.enclosing(d.commits,fence->tid,fence->start,true);
+        if(!task){++rejected["composition_call_context_unavailable"];continue;}
+        if(task->start<lower){++rejected["composition_outside_lookback"];continue;}
+        if(composition&&composition!=task)return finish("composition_call_context_ambiguous");composition=task;
     }
-    if(!composition)return result;
+    if(!composition)return finish("composition_for_selected_fence_unresolved");
     const Function* commit=nullptr;
-    const auto commits=d.commits.find(composition->tid);if(commits==d.commits.end())return result;
+    const auto commits=d.commits.find(composition->tid);
+    if(commits==d.commits.end())return finish("commit_layers_not_observed_on_composition_thread");
     auto commit_row=std::lower_bound(commits->second.rows.begin(),commits->second.rows.end(),composition->start,
         [](const auto* row,I stamp){return row->start<stamp;});
     for(;commit_row!=commits->second.rows.end()&&(*commit_row)->start<composition->end;++commit_row) {
-        if(commit)return result;commit=*commit_row;
+        if(commit)return finish("commit_layers_context_ambiguous");commit=*commit_row;
     }
-    if(!commit)return result;const I cycle=capture(commit->name,R"(now:\s*([0-9]+))");
+    if(!commit)return finish("commit_layers_not_observed_in_composition");
+    const I cycle=capture(commit->name,R"(now:\s*([0-9]+))");
+    if(cycle<0)return finish("commit_cycle_identity_unavailable");
     std::set<std::tuple<I,I,I,I,I,I>> seen;
-    const auto acquisitions=d.acquisition_cycles.find(cycle);if(acquisitions==d.acquisition_cycles.end())return result;
+    const auto acquisitions=d.acquisition_cycles.find(cycle);
+    if(acquisitions==d.acquisition_cycles.end())return finish("rs_acquisition_for_commit_cycle_unavailable");
     for(const auto* acquired:acquisitions->second) {
         const auto& acquisition=*acquired;
-        check(control);if(acquisition.cycle!=cycle||d.pid(acquisition.call->tid)!=d.pid(commit->tid)||acquisition.call->start>=commit->start)continue;
+        check(control);
+        if(acquisition.cycle!=cycle||d.pid(acquisition.call->tid)!=d.pid(commit->tid)||acquisition.call->start>=commit->start) {
+            ++rejected["acquisition_process_or_cycle_context_mismatch"];continue;
+        }
         const Flush* selected=nullptr;
         const auto flushes=d.flush_ids.find({d.pid(acquisition.call->tid),acquisition.queue,acquisition.sequence});
         if(flushes!=d.flush_ids.end()) {
@@ -320,27 +400,38 @@ std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I loo
             if(cursor!=flushes->second.begin()){--cursor;if((*cursor)->call->start>=lower)selected=*cursor;}
         }
         const auto commit_name=perfsage::hitrace_name(commit->name);
-        if(!selected||selected->name.empty()||
-            (commit_name.find("Names:"+selected->name+",zorder:")==std::string_view::npos&&
-             commit_name.find(","+selected->name+",zorder:")==std::string_view::npos))continue;
-        Array edges;const auto* producer=d.producer(selected->call->tid,selected->call->start,edges,control);
-        if(!producer||producer->start<lower||producer->start>=end)continue;
+        if(!selected){++rejected["queue_sequence_flush_generation_unavailable_in_lookback"];continue;}
+        if(selected->name.empty()){++rejected["flush_surface_identity_unavailable"];continue;}
+        if(commit_name.find("Names:"+selected->name+",zorder:")==std::string_view::npos&&
+             commit_name.find(","+selected->name+",zorder:")==std::string_view::npos) {
+            ++rejected["surface_not_confirmed_in_commit_batch"];continue;
+        }
+        Array edges;std::string failure;
+        const auto* producer=d.producer(selected->call->tid,selected->call->start,edges,control,&failure);
+        if(!producer){++rejected[failure];continue;}
+        if(producer->start<lower||producer->start>=end){++rejected["producer_outside_analysis_lookback"];continue;}
         auto linked=d.describe(*producer,std::move(edges));
-        if(linked.pid<=0)continue;
+        if(linked.pid<=0){++rejected["producer_process_identity_unavailable"];continue;}
         const auto* callback=d.enclosing(d.callbacks,producer->tid,producer->start);
         const auto* app=d.store->thread_name(linked.pid);
         const auto packages=d.application_packages.find(linked.pid);
         const bool exact_package=packages!=d.application_packages.end()&&packages->second.size()==1&&packages->second.count(application);
-        if(!application.empty()&&(!callback||callback_package(*callback)!=application)&&
-            (!app||*app!=application)&&!exact_package)continue;
+        const bool package_filter=application.find('.')!=std::string::npos&&
+            std::all_of(application.begin(),application.end(),[](unsigned char c){return std::isalnum(c)||c=='.'||c=='_';});
+        const bool confirmed_process=!package_filter&&confirmed_application_pids.size()==1&&confirmed_application_pids.count(linked.pid);
+        if(!application.empty()&&!confirmed_process&&(!callback||callback_package(*callback)!=application)&&
+            (!app||*app!=application)&&!exact_package){++rejected["application_identity_not_confirmed"];continue;}
         if(!seen.emplace(linked.tid,linked.start_ns,linked.end_ns,selected->queue,
             selected->sequence,selected->call->start).second)continue;
         linked.evidence["flush"]=proof(*selected->call);linked.evidence["acquire"]=proof(*acquisition.call);
+        if(acquisition.queue_call)linked.evidence["acquire_queue"]=proof(*acquisition.queue_call);
         linked.evidence["queue_id"]=selected->queue;linked.evidence["buffer_sequence"]=selected->sequence;
         linked.evidence["submission_generation_ns"]=selected->call->start;
         linked.evidence["composition"]=proof(*composition);linked.evidence["commit"]=proof(*commit);
+        linked.evidence["composition_context"]=has(*composition,"CommitLayers ")?"commit_layers_scope":"process_composer_scope";
         linked.evidence["present_fence"]=proof(*wait);linked.evidence["surface_name"]=selected->name;
         linked.evidence["association"]="binder_queue_sequence_cycle_batch";
+        linked.evidence["application_identity_basis"]=confirmed_process?"selected_frame_recorded_process":"recorded_package_or_process_name";
         linked.evidence["submission_witness"]="consumer_acquired";
         if(!acquisition.node.empty()) {
             linked.evidence["consumer_node"]=Object{{"node_id",acquisition.node},{"parent_node_id",acquisition.parent},
@@ -366,7 +457,7 @@ std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I loo
         result.push_back(std::move(linked));
     }
     std::stable_sort(result.begin(),result.end(),[](const auto& a,const auto& b){return std::tie(a.start_ns,a.tid)<std::tie(b.start_ns,b.tid);});
-    return result;
+    return finish(result.empty()?"no_proven_producer_for_selected_batch":"buffer_producers_linked");
 }
 
 Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) const {

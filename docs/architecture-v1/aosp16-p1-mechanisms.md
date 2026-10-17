@@ -70,6 +70,8 @@ RT 自驱、BLAST／独立 Surface 继续沿已有内容链选择事实，不能
   本轮只补实测缓存 CPU／已知强制同步，不从 flush 或 cache store 猜 GPU 执行。
 - SF 每层执行与物理 display、client/device 合成的完整关联和共享成本分离；目前的 flags
   只提供上游观测，不能替代 per-layer 工作与目标可见性。
+- BufferQueue 的 WithDamage／Vulkan 提交等待细分仍需核真实发射与队列／Fence 端点；
+  本轮没有因为源码调用某 API 就为它伪造同名 Trace 点位或扩大旧 swap 等待规则。
 - Compose Snapshot／composable 独立发射和按版本细分 apply；文本字体的 Minikin／HarfBuzz
   深层，以及媒体／相机／WebView 每帧旁路。仍需继续固定源码审查与设备输入证明。
 
@@ -77,4 +79,28 @@ RT 自驱、BLAST／独立 Surface 继续沿已有内容链选择事实，不能
 
 ## 集中验证
 
-待本轮所有修改完成后集中运行；源码材料及收据保存在 `outputs/aosp16-p1-20261017/`。
+集中修改后构建 C++17／O3／Werror 内核与 10 组原生烟测通过，产物为
+`outputs/aosp16-p1-20261017/perfsage.dll`。最终增量构建耗时 190.994s，
+只重编一个修复模块；完整首轮增量构建为 303.516s。两者不是分析耗时。
+最终 170 项专项／相关回归通过（113.90s），使用新 DLL 的实际完整单元 ABI，覆盖：
+
+- 真实标签、格式负例、异步非栈、嵌套去重、CPU 与等待区间计量及优化引用。
+- 普通帧、Fence、启动保存快照和报告；同任务 RT 尾部、readback 父作用域与责任线程门禁。
+- 可选合成字段的有值／缺列／损坏／缓存往返，保留目标验证未知与正常分类约束。
+- P0、原生输入、取消、预算、续查、根因去重、架构契约和现有报告投影回归。
+
+首次集中测试为 168 通过、1 失败：旧 decodeBitmap 后缀规则对真实 native 点位再次按墙钟
+产出贡献，掩盖了新规则排除等待的结果。修复为该已核实拼写由 typed Running 规则独占，
+旧别名行为保留；再增加 CPU 不足门槛不能借等待墙钟的负例。首次日志保留为
+`initial-tests.log`，没有更新冻结输出基线来消除失败。
+
+同一合成输入对照 P0 DLL：原始首条完整对象、metrics、groups、formal_groups、frame_inventory、
+jank_detection、ledgers、impact_attribution 及调度状态完全一致；新建议只进补充字段。
+单个合成调用实测 P0 0.165s、P1 0.147s，样本太小，不宣称吞吐加速或真实未知率改善。
+设备 AOSP16 未知帧和批量吞吐未验证，上一节剩余 P1 也未因本次验收宣告完成。
+
+源码身份校验通过 73 份内容的 SHA256／Git blob，17 个精确发射点断言通过；这是来源收据，
+不代表全面审完 73 个文件。历史 MessageQueue.java 404 记录保留且未计为成功。
+源码、源码校验、构建日志、最终测试及新旧对照收据均保存在
+`outputs/aosp16-p1-20261017/`，汇总为 `verification.json`。
+对照没有恢复旧 Python 决策路径；旧 P0 DLL 仅作显式行为对照，生产源码不新增回退。

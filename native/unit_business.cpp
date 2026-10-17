@@ -4,6 +4,7 @@
 #include "unit_grouping.h"
 #include "unit_frame_explanations.h"
 #include "unit_supplementary_explanations.h"
+#include "unit_buffer_dependencies.h"
 #include "conclusion_impact.h"
 #include <algorithm>
 #include <array>
@@ -238,8 +239,12 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         if(!frame_explanation_target(finding))continue;
         const auto id=f(finding,"observation_id").text();
         Value causes=fallback(f(common,id),A{});
+        // Typed producer-wait intervals own this supplementary ID; retain old
+        // point explanations as merged evidence without using their wall time.
+        causes=merge_frame_explanations(buffer_dependency_explanations(finding,control),causes,finding,control);
         if(const auto additions=work.find(id);additions!=work.end())
             causes=merge_frame_explanations(causes,additions->second,finding,control);
+        project_blocking_evidence(causes,finding,control);
         const auto minimum=perfsage::conclusion_impact_threshold(
             f(finding,"start_ns").integer(),f(finding,"end_ns").integer());
         A admitted,rejected;

@@ -42,6 +42,27 @@ class AnalysisContext:
     publication_guard: Callable = nullcontext
     source_lifecycle: Optional['BatchSourceLifecycle'] = None
 
+    def execution_input(self):
+        """Borrow frozen input and execution resources, without exposing Catalog."""
+        return NativeRun(self.run,self.manifest,self.workers,self.analysis_fingerprint,
+                         self.started,self.publication_guard,self.source_lifecycle)
+
+
+@dataclass(frozen=True)
+class NativeRun:
+    """Native scheduling input; no history repository or report publisher."""
+    run: Path
+    manifest: Dict[str, Any]
+    workers: int
+    analysis_fingerprint: str
+    started: float
+    publication_guard: Callable = nullcontext
+    source_lifecycle: Optional['BatchSourceLifecycle'] = None
+
+    @property
+    def config(self):
+        return self.manifest['config']
+
 
 
 @dataclass(frozen=True)

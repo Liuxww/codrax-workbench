@@ -25,10 +25,11 @@ def test_versions_and_task_graph_are_python_presentation(monkeypatch):
     result=trace_result(native,manifest())
     assert native==before
     assert result['task_graph']=={'audit':True}
-    assert result['findings'] is native['findings']
+    # Published DTO wrappers may differ; the receipt and business values must not.
+    assert result['findings']==native['findings']
     assert result['coverage']=={'unexplained_target_frames':1}
     assert result['findings'][0]['hypotheses'][0]['status']=='insufficient'
-    assert calls[0][0][1] is native['findings']
+    assert calls[0][0][1]==result['findings']
     assert result['report_contract']=='vnext-report/1'
 
 

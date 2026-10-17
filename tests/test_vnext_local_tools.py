@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from perfsage.vnext.local_tools import collect, apply_scopes, io_converter_config
+from perfsage.vnext.local_tools import collect, io_converter_config
 from perfsage.vnext.engine import create_run, analyze_run
 
 
@@ -15,21 +15,6 @@ def test_repeated_operation_names_keep_execution_order_and_duplicate_identity():
     assert [r['operation_index'] for r in rows]==[3,1,2,2,1]
 
 
-def test_exact_case_scope_identity_precedes_directory_and_source_id(tmp_path):
-    from perfsage.vnext.local_tools import _source_matches
-    root=tmp_path/'version'
-    source=dict(source_id='one',side='target',path=str(root/'browse_123'/'hitrace'/'a.sys'),
-                case_directory=str(root/'browse_123'),data_directory=str(root))
-    scope=dict(source_id='one',side='target',data_directory=str(root),
-               test_case_name='browse',test_case_execution_id='123',start_us=0,end_us=20)
-    assert _source_matches(scope,source)
-    for changed in (dict(test_case_name='other'),dict(test_case_execution_id='456'),
-                    dict(side='baseline'),dict(source_id='other')):
-        wrong=dict(scope,**changed)
-        assert not _source_matches(wrong,source)
-        observations=[dict(source_id='one',start_ns=1000,end_ns=2000,scope={})]
-        apply_scopes(observations,[source],[wrong])
-        assert observations[0]['scope']=={}
 
 
 def test_scope_rows_preserve_explicit_source_id(tmp_path):
@@ -84,69 +69,10 @@ def test_broken_tool_is_isolated_from_successful_tool(tmp_path):
     assert result['jank'][0]['metric_kind'] == 'jank'
 
 
-def test_scope_attaches_only_within_trace_interval(tmp_path):
-    source = _source(tmp_path)
-    observations = [dict(source_id='source-1', start_ns=12_000, scope={}),
-                    dict(source_id='source-1', start_ns=32_000, scope={})]
-    rows = [dict(source_id='source-1', side='target', start_us=10, end_us=20,
-                 test_case_name='browse',test_case_execution_id='trial1',
-                 operation_name='scroll', operation_index=2)]
-    apply_scopes(observations, [source], rows)
-    assert observations[0]['scope']['test_case_execution_id'] == 'trial1'
-    assert observations[0]['scope']['operation_name'] == 'scroll'
-    assert observations[1]['scope'] == {}
 
 
-def test_scope_script_runs_once_per_directory_and_side_is_injected(tmp_path,caplog):
-    directory=tmp_path/'tools';directory.mkdir()
-    (directory/'scope_catalog.py').write_text(
-        'import argparse,json\n'
-        'p=argparse.ArgumentParser();p.add_argument("--request-json");'
-        'p.add_argument("--result-json");a=p.parse_args()\n'
-        'request=json.load(open(a.request_json,encoding="utf-8"))\n'
-        'assert request["data_directory"]\n'
-        'json.dump(dict(schema="perfsage-local-tool/1",records=['
-        'dict(test_case_name="case",execution_id="1",operation_name="open",'
-        'start_us=10,end_us=20)]),open(a.result_json,"w",encoding="utf-8"))\n',
-        encoding='utf-8')
-    target=_source(tmp_path)
-    second=dict(target,source_id='source-3',path=str(tmp_path/'c.ftrace'))
-    baseline=dict(target,source_id='source-2',side='baseline',path=str(tmp_path/'b.ftrace'))
-    result=collect(tmp_path/'run',[target,second,baseline],'frame_duration',directory)
-    assert result['status']['scope_catalog']['status']=='succeeded'
-    assert {row['side'] for row in result['scopes']}=={'target','baseline'}
-    assert len(result['scopes'])==2
-    assert len(result['status']['scope_catalog']['sources'])==2
-    logs=[record.getMessage() for record in caplog.records if 'stage=operation_sequence' in record.getMessage()]
-    assert len(logs)==2 and 'jobs=2' in logs[0]
-    assert 'operations=2 target_operations=1 baseline_operations=1' in logs[1]
-    assert all('test_case_name=' not in line and 'test_case_execution_id=' not in line for line in logs)
-    observations=[dict(source_id=source['source_id'],start_ns=12_000,end_ns=15_000,scope={})
-                  for source in (target,second,baseline)]
-    apply_scopes(observations,[target,second,baseline],result['scopes'])
-    assert all(row['scope']['operation_name']=='open' for row in observations)
-    assert all(row['operation_index']==1 for row in result['scopes'])
 
 
-def test_execution_sequence_matches_current_data_and_does_not_cross_directories(tmp_path):
-    directory=tmp_path/'tools';directory.mkdir()
-    (directory/'scope_catalog.py').write_text(
-        'import argparse,json\n'
-        'p=argparse.ArgumentParser();p.add_argument("--request-json");p.add_argument("--result-json");a=p.parse_args()\n'
-        'json.dump([dict(test_case_name="case",execution_id="1",operation_name=name,start_us=left,end_us=right)'
-        ' for name,left,right in [("open",10,20),("scroll",20,40)]],open(a.result_json,"w",encoding="utf-8"))\n',encoding='utf-8')
-    source=_source(tmp_path)
-    result=collect(tmp_path/'run',[source],'frame_duration',directory)
-    other=dict(source,source_id='other',path=str(tmp_path/'other'/'trace'))
-    observations=[dict(source_id='source-1',start_ns=12_000,end_ns=18_000,scope={}),
-                  dict(source_id='source-1',start_ns=20_000,end_ns=25_000,scope={}),
-                  dict(source_id='source-1',start_ns=18_000,end_ns=25_000,scope={}),
-                  dict(source_id='other',start_ns=12_000,end_ns=18_000,scope={})]
-    apply_scopes(observations,[source,other],result['scopes'])
-    assert observations[0]['scope']['operation_name']=='open'
-    assert observations[1]['scope']['operation_name']=='scroll'
-    assert observations[1]['scope']['operation_index']==2
-    assert observations[2]['scope']=={} and observations[3]['scope']=={}
 
 
 def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path,caplog):

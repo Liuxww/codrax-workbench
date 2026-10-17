@@ -1,4 +1,5 @@
 from copy import deepcopy
+import pytest
 from perfsage.analysis.evidence_dedup import primary_function_evidence
 from perfsage.analysis.explanations import append_explanations
 
@@ -46,3 +47,49 @@ def test_child_decode_is_not_duplicate_of_parent_createview():
     extra=dict(supplemental([dict(name='doDecode',thread_id=7,start_ns=0,end_ns=20_000_000)]),
                root_cause='图片解码',root_cause_id='image_decode')
     assert len(append_explanations([first],[extra]))==2
+
+
+def test_native_call_facts_restore_provenance_from_grouped_report():
+    calls = primary()['primary_function_markers']
+    finding = dict(thread_id=7, start_ns=10_000_000, end_ns=60_000_000,
+        result=dict(functions=[dict(name='RV CreateView', calls=2)]),
+        native_frame_work_facts=dict(functions=calls))
+    before = deepcopy(finding)
+    evidence = primary_function_evidence(finding, dict(mechanism='function_load', function='RV CreateView'))
+    assert evidence['primary_function_markers'] == [
+        dict(calls[0], start_ns=10_000_000), dict(calls[1], end_ns=60_000_000)]
+    assert finding == before
+    finding['native_frame_work_facts']['functions'] = []
+    finding['result']['functions'] = calls
+    assert primary_function_evidence(finding, dict(mechanism='function_load',
+        function='RV CreateView'))['primary_function_markers'] == []
+
+
+def test_same_call_rarity_merges_evidence_without_reclassifying_primary():
+    first = primary()
+    first.update(impact_duration_ns=23_340_000, evidence='本帧 Running 23.34 ms')
+    extra = dict(supplemental(first['primary_function_markers']),
+        root_cause_id='rare_work_saved', root_cause=first['root_cause'],
+        evidence='历史 1521 帧出现 325 帧', impact_duration_ms=60)
+    before = deepcopy([first, extra])
+    output = append_explanations([first], [extra])
+    assert len(output) == 1
+    for key in ('root_cause', 'root_cause_id', 'rank', 'impact_duration_ns', 'impact_duration_ms'):
+        assert output[0][key] == first[key]
+    assert extra['evidence'] in output[0]['evidence']
+    assert append_explanations(output, [extra]) == output
+    assert [first, extra] == before
+
+
+@pytest.mark.parametrize('change', [
+    dict(trace_markers=[dict(name='RV CreateView', thread_id=8, start_ns=0, end_ns=30_000_000)]),
+    dict(trace_markers=[dict(name='RV CreateView', thread_id=7, start_ns=75_000_000, end_ns=80_000_000)]),
+    dict(trace_markers=[dict(name='doDecode', thread_id=7, start_ns=0, end_ns=30_000_000)]),
+    dict(trace_markers=[]), dict(status='candidate'),
+    dict(wait_detail=dict(owner_tid=8)),
+])
+def test_rarity_is_not_deduplicated_without_same_complete_call_proof(change):
+    first = primary()
+    extra = dict(supplemental(first['primary_function_markers']), root_cause_id='rare_work_saved')
+    extra.update(change)
+    assert len(append_explanations([first], [extra])) == 2

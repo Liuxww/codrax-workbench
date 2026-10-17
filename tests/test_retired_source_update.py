@@ -33,6 +33,7 @@ def test_overlay_update_archives_only_explicit_retired_code_and_is_repeatable(tm
 @pytest.mark.parametrize('path', [
     '../outside.py', '/absolute.py', 'runtime/data/trace.py',
     'src/perfsage/../../private.py', 'src\\perfsage\\old.py',
+    'native/analysis_unit.cpp', 'native/other.obj', 'private.obj',
 ])
 def test_retirement_manifest_cannot_delete_data_or_escape_code_roots(tmp_path, path):
     write_manifest(tmp_path, [path])
@@ -46,3 +47,18 @@ def test_release_manifest_protects_latest_evolution_and_runtime_modules():
     assert not any(path.startswith(('src/perfsage/evolution/', 'src/perfsage/runtime/'))
                    for path in value['paths'])
     assert all(not (root/path).exists() for path in value['paths'])
+
+
+@pytest.mark.parametrize('relative', ['native/CMakeLists.txt', 'clang_wrapper.obj'])
+def test_exact_obsolete_build_files_are_archived_without_touching_the_kernel(tmp_path, relative):
+    old=tmp_path/relative
+    old.parent.mkdir(parents=True,exist_ok=True)
+    old.write_bytes(b'obsolete build entry or object')
+    kernel=tmp_path/'native/analysis_unit.cpp'
+    kernel.parent.mkdir(parents=True,exist_ok=True)
+    kernel.write_bytes(b'current kernel')
+    write_manifest(tmp_path,[relative])
+    retire_sources(tmp_path,tmp_path/'stage')
+    assert not old.exists()
+    assert (tmp_path/'stage/retired-source'/relative).read_bytes()==b'obsolete build entry or object'
+    assert kernel.read_bytes()==b'current kernel'

@@ -1,0 +1,41 @@
+"""Frozen semantic analysis identity; independent of controllers, storage and reports."""
+from . import ENGINE_VERSION
+from ..trace_versions import TRACE_FACT_VERSION, TRACE_PARSER_VERSION, TRACE_ADAPTER_VERSION
+from ..analysis.rules import INVESTIGATION_VERSION
+from . import anomaly as anomaly_module
+from . import metrics as metrics_module
+from . import codrax_runner as codrax_runner_module
+from . import llm_runner as llm_runner_module
+from .contracts import stable_id
+from .jank_detection import JANK_DETECTION_VERSION
+from ..trace_clock import CLOCK_ALIGNMENT_VERSION
+
+def _analysis_fingerprint(manifest,backend):
+    from ..evolution.runtime import analysis_identity
+    evolution=analysis_identity()
+    from .target_admission import VERSION as target_admission_version
+    from ..analysis.public_mechanisms import baseline as public_mechanism_baseline
+    from ..analysis.fence_chain import ASSOCIATION_VERSION
+    return stable_id('analysis-fingerprint',dict(engine=ENGINE_VERSION,backend=backend,
+        sources=[(row.get('source_id'),row.get('sha256'),row.get('side'),row.get('status')) for row in manifest['sources']],
+        metrics=manifest.get('metrics',[]),present_fences=manifest.get('present_fences',[]),
+        provider_events=manifest.get('provider_events',[]),
+        local_scopes=manifest.get('local_scopes',[]),
+        comparison_context=manifest.get('comparison_context',{}),config=manifest.get('config',{}),
+        implementation=dict(engine=ENGINE_VERSION,
+            clock_alignment=CLOCK_ALIGNMENT_VERSION,
+            frame_comparison_scope='exact-operation-population/3',
+            case_execution_pipeline='local-working-set/1',
+            target_admission=target_admission_version,
+            public_mechanisms=public_mechanism_baseline()['version'],
+            fence_association=ASSOCIATION_VERSION,
+            **({'capability_snapshot':evolution} if evolution is not None else {}),
+            trace_facts=TRACE_FACT_VERSION,
+            trace_parser=TRACE_PARSER_VERSION,
+            trace_adapters=TRACE_ADAPTER_VERSION,
+            investigation=INVESTIGATION_VERSION,
+            llm=llm_runner_module.LLM_INTEGRATION_VERSION,
+            codrax=codrax_runner_module.CODRAX_INTEGRATION_VERSION,
+            anomaly=anomaly_module.ANOMALY_VERSION,metrics=metrics_module.METRICS_VERSION,
+            jank_detection=JANK_DETECTION_VERSION,
+            **({'operation_display':'all-registered-executions/2'} if manifest.get('local_scopes') else {}))))

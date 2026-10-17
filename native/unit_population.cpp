@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -1064,6 +1065,8 @@ struct StartupStageAggregate {
     std::map<std::string,std::map<std::string,std::int64_t>> target;
     std::map<std::string,std::map<std::string,std::int64_t>> baseline;
     std::map<std::string,V> stage_identity;
+    std::map<std::string,std::map<std::string,std::vector<I>>> report_samples;
+    std::map<std::string,std::map<std::string,I>> report_types;
 };
 std::pair<A,A> aggregate_startup_stages(const std::vector<V>& startup_rows) {
     std::map<std::string,StartupStageAggregate> cohorts;
@@ -1078,6 +1081,13 @@ std::pair<A,A> aggregate_startup_stages(const std::vector<V>& startup_rows) {
         auto& ids=side=="target"?cohort.target_ids:cohort.baseline_ids;
         auto& values=side=="target"?cohort.target:cohort.baseline;
         if(!ids.insert(id).second)continue;
+        const auto* observation=get(startup,"observation");
+        auto kind=observation?first_string(*observation,{"startup_type"}):std::string();
+        if(kind!="cold"&&kind!="warm"&&kind!="hot")kind="unknown";
+        ++cohort.report_types[side][kind];
+        if(const auto* measured=get(startup,"report_measurements"))
+            for(const auto* metric:{"response","present","content","first_frame","complete"})
+                if(const auto value=int_at(*measured,metric))cohort.report_samples[side][metric].push_back(*value);
         const auto* stages=array(get(startup,"stages"));if(!stages)continue;
         for(const auto& stage:*stages) {
             const auto from=first_string(stage,{"start_boundary"}),to=first_string(stage,{"end_boundary"});
@@ -1093,7 +1103,28 @@ std::pair<A,A> aggregate_startup_stages(const std::vector<V>& startup_rows) {
         A target_ids,baseline_ids;
         for(const auto& id:cohort.target_ids)target_ids.emplace_back(id);
         for(const auto& id:cohort.baseline_ids)baseline_ids.emplace_back(id);
+        O report_metrics,report_types;
+        for(const auto* side:{"target","baseline"}) {
+            O types{{"cold",0},{"warm",0},{"hot",0},{"unknown",0}};
+            const auto found=cohort.report_types.find(side);
+            if(found!=cohort.report_types.end())for(const auto& type:found->second)types[type.first]=type.second;
+            report_types[side]=std::move(types);
+        }
+        for(const auto* metric:{"response","present","content","first_frame","complete"}) {
+            O sides;
+            for(const auto* side:{"target","baseline"}) {
+                std::vector<I> samples;
+                const auto found=cohort.report_samples.find(side);
+                if(found!=cohort.report_samples.end()) {
+                    const auto values=found->second.find(metric);
+                    if(values!=found->second.end())samples=values->second;
+                }
+                sides[side]=samples.empty()?V():V(O{{"median",double(median(samples))/1000000.}});
+            }
+            report_metrics[metric]=std::move(sides);
+        }
         applications.emplace_back(O{{"business_identity",cohort.identity},
+            {"report_metrics",std::move(report_metrics)},{"report_types",std::move(report_types)},
             {"target_startup_count",static_cast<std::int64_t>(cohort.target_ids.size())},
             {"baseline_startup_count",static_cast<std::int64_t>(cohort.baseline_ids.size())},
             {"target_startup_ids",V(std::move(target_ids))},
@@ -1425,6 +1456,21 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
         auto explanation=calculate_window_explanation(&coverage_inputs,row_number);
         auto frame_decision=copy(decision);
         if(object(&frame_decision))frame_decision["explanation_coverage"]=explanation;
+        if(object(&frame_decision)) {
+            A analyzed_frames;I left=(std::numeric_limits<I>::max)(),right=0;
+            if(const auto* frames=array(get(frame_decision,"candidate_frames")))for(const auto& frame:*frames) {
+                const I tid=int_at(frame,"thread_id").value_or(-1),a=int_at(frame,"start_ns").value_or(-1),b=int_at(frame,"end_ns").value_or(-1);
+                const bool measured=std::any_of(observations.begin(),observations.end(),[&](const V& observed) {
+                    return str(observed,"measurement_status")!="unavailable"&&int_at(observed,"thread_id").value_or(-2)==tid&&
+                        int_at(observed,"start_ns").value_or((std::numeric_limits<I>::max)())<=a&&int_at(observed,"end_ns").value_or(-1)>=b;
+                });
+                if(!measured||a<0||b<=a)continue;
+                analyzed_frames.push_back(frame);left=std::min(left,a);right=std::max(right,b);
+            }
+            if(!analyzed_frames.empty())frame_decision["analysis_frame_range"]=O{
+                {"start_ns",left},{"end_ns",right},{"frames",std::move(analyzed_frames)},
+                {"basis","measured_application_frame_envelope"}};
+        }
         const bool supported_window=!findings.empty();
         const bool short_observation=str(frame_decision,"kind")=="short_frames"&&object(&window.submission);
         if(short_observation) {
@@ -2085,6 +2131,21 @@ V build_startup_calculations(const ScopePlan& scopes,const ComparisonPlan& compa
             {"milestones",get(scope.observation,"startup_milestones")?
                 copy(get(scope.observation,"startup_milestones")):copy(get(payload,"startup_milestones"))},
             {"stages",V(std::move(stage_rows))},{"observation",scope.observation}};
+        // Additive report measurements, never inferred response/completion.
+        O report_measurements;
+        const auto* endpoint=get(row,"first_frame_endpoint");
+        const auto first=endpoint&&str(*endpoint,"status")=="observed"?int_at(*endpoint,"timestamp_ns"):std::nullopt;
+        const auto response=int_at(scope.observation,"response_ns");
+        if(first&&*first>=start)report_measurements["first_frame"]=*first-start;
+        if(response&&*response>=start)report_measurements["response"]=*response-start;
+        if(first&&response&&*first>=*response)report_measurements["present"]=*first-*response;
+        const auto completion=first_string(scope.observation,{"completion_evidence"});
+        const auto complete=int_at(scope.observation,"complete_ns");
+        if(complete&&*complete>=start&&completion!="not_observed"&&completion!="startup_observation_end") {
+            report_measurements["complete"]=*complete-start;
+            if(first&&*complete>=*first)report_measurements["content"]=*complete-*first;
+        }
+        row["report_measurements"]=std::move(report_measurements);
         // Legacy window fields describe the supplied analysis endpoint, not
         // physical presentation. Compute them here, never in Python/reporting.
         if(const auto* window=get(scope.observation,"window");window&&object(window)) {

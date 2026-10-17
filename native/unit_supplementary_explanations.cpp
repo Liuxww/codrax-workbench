@@ -533,6 +533,13 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         (rule.platform == 2 && kind != "openharmony"))
       continue;
     auto selected = matching(rule.render ? path : own, rule.pattern);
+    // Reviewed source spellings own their measured CPU witness. In particular,
+    // the legacy decodeBitmap suffix must not re-add the same native decoder
+    // as wall time after the typed rule excluded Sleep/D/IO.
+    if(kind=="android"&&std::string(rule.id)=="image_decode")
+      selected.erase(std::remove_if(selected.begin(),selected.end(),[](const auto& row){
+        return perfsage::aosp::work(row.name)==perfsage::aosp::Work::image_decode;
+      }),selected.end());
     bool measured_aosp=false;
     if(kind=="android"&&(std::string(rule.id)=="compose_recomposition"||
         std::string(rule.id)=="android_rv_bind"||std::string(rule.id)=="android_rv_create")) {
@@ -1877,7 +1884,8 @@ const std::vector<std::string> record_details = {
     "priority_detail",      "running_clue",      "lock_wait_event_count",
     "wait_intervals_ns",    "markers_truncated", "investigation_parent",
     "code_guidance",        "code_provenance",   "transaction_batches",
-    "investigation_path", "optimization_direction", "verification"};
+    "investigation_path", "optimization_direction", "verification",
+    "blocking_chain", "blocking_status"};
 bool truth(const V &value) {
   if (value.null())
     return false;
@@ -3305,6 +3313,49 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
   return out;
 }
 
+void blocking_evidence(V& cause,const V& finding) {
+  const auto state=text(cause,"scheduler_state"),id=text(cause,"root_cause_id");
+  if(state!="sleep"&&state!="d"&&state!="io"&&id!="bufferqueue_wait"&&id!="lock_contention")return;
+  const auto& marks=rows(f(cause,"trace_markers"));
+  if(marks.empty())return;
+  const I tid=integer(marks.front(),"thread_id",integer(finding,"thread_id"));
+  const V* owner=&finding;
+  for(const auto& component:rows(f(finding,"frame_components")))
+    if(integer(component,"thread_id")==tid)owner=&f(component,"finding");
+  const auto& investigation=f(facts(*owner),"sleep_investigation");
+  A chain;std::set<I> seen;
+  for(const auto& segment:rows(f(investigation,"segments"))) {
+    const bool intersects=std::any_of(marks.begin(),marks.end(),[&](const V& mark) {
+      return integer(mark,"thread_id",tid)==tid&&integer(mark,"start_ns")<integer(segment,"end_ns")&&
+        integer(segment,"start_ns")<integer(mark,"end_ns");
+    });
+    if(!intersects)continue;
+    for(const auto& ranked:rows(f(segment,"blocker_ranking"))) {
+      const I worker=integer(ranked,"thread_id");
+      if(worker<=0||worker==tid||chain.size()>=8||!seen.insert(worker).second)continue;
+      const V* evidence=nullptr;
+      for(const auto& aggregate:rows(f(investigation,"blocker_ranking")))
+        if(integer(aggregate,"thread_id")==worker)evidence=&f(aggregate,"result");
+      if((!evidence||evidence->null())&&integer(f(investigation,"top_blocker"),"thread_id")==worker)
+        evidence=&f(f(investigation,"top_blocker"),"result");
+      const auto& root=evidence?f(*evidence,"primary_conclusion"):f(V(),"missing");
+      const bool supported=text(root,"status")=="supported";
+      chain.emplace_back(O{{"thread_id",worker},{"thread_name",f(ranked,"thread_name")},
+        {"depth",f(ranked,"depth")},{"root_status",supported?"supported":"insufficient"},
+        {"root_cause",root},{"relation","scoped_wakeup_dependency_contribution"},
+        {"wait_start_ns",f(segment,"start_ns")},{"wait_end_ns",f(segment,"end_ns")}});
+      auto name=text(ranked,"thread_name");if(name.empty())name="线程";
+      cause["evidence"]=text(cause,"evidence")+"；等待依赖贡献线程 "+name+"（TID "+std::to_string(worker)+"）："+
+        (supported?hypothesis_title(root)+"；"+wait_evidence(root):"阻塞线程根因未确认");
+    }
+  }
+  cause["blocking_chain"]=std::move(chain);
+  cause["blocking_status"]=rows(f(cause,"blocking_chain")).empty()?"blocker_unresolved":"dependency_observed";
+  if(rows(f(cause,"blocking_chain")).empty())
+    cause["evidence"]=text(cause,"evidence")+"；阻塞线程及其根因尚未确认，不能仅凭等待点位推断消费者或GPU繁忙";
+  else cause["evidence"]=text(cause,"evidence")+"；上述为该等待片段的唤醒依赖贡献，资源持有者身份仍须同一资源证据确认";
+}
+
 A investigated_causes(const V &finding, const V &policy,
                       const ControlView &control, I depth) {
   A out;
@@ -3436,7 +3487,9 @@ A investigated_causes(const V &finding, const V &policy,
     for (std::size_t i = 0; i < std::min<std::size_t>(8, blockers.size());
          ++i) {
       const auto &blocker = blockers[i];
-      const auto &worker = f(blocker, "result");
+      const auto &top=f(f(facts(finding),"sleep_investigation"),"top_blocker");
+      const auto &worker = f(blocker,"result").null()&&integer(blocker,"thread_id")==integer(top,"thread_id")
+          ?f(top,"result"):f(blocker,"result");
       const I contribution = integer(blocker, "contribution_ns");
       if (worker.null() ||
           contribution <
@@ -3498,6 +3551,12 @@ A investigated_causes(const V &finding, const V &policy,
   return out;
 }
 } // namespace
+void project_blocking_evidence(Value& causes,const Value& finding,const ControlView& control) {
+  for(auto& cause:causes.items()) {
+    operation_analysis::check_cancelled(control);
+    blocking_evidence(cause,finding);
+  }
+}
 bool frame_explanation_target(const Value &finding) {
   if(text(finding,"side")!="target")return false;
   const auto kind=text(finding,"metric_kind"),purpose=text(finding,"analysis_purpose");

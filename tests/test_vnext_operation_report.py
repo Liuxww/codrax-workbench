@@ -1,5 +1,5 @@
 import copy
-from perfsage.vnext.operation_report import project_frames,previews
+from perfsage.vnext.operation_report import previews
 from perfsage.vnext.legacy_report_adapter import _scope
 
 
@@ -15,62 +15,12 @@ def fixture():
     return raw,sources,scopes,metrics
 
 
-def test_complete_operation_chart_pairs_all_fragments_with_normal_frames():
-    raw,sources,scopes,metrics=fixture();original=copy.deepcopy(raw)
-    facts=project_frames(raw,sources,scopes,metrics,'frame_duration')
-    assert len(facts['rows'])==6 and sum(row['is_jank'] for row in facts['rows'])==1
-    assert all(row['scope']['operation_start_us']==990000 for row in facts['rows'])
-    page=previews(dict(operation_frame_observations=facts,sources=sources))['pages']['operation']
-    assert page.count('class="timeline-overview"')==1
-    assert '<div class="frame-timeline scope-comparison">' in page
-    assert '<section class="timeline-trial operation-execution" data-operation-capture="01"><h3>' in page
-    assert '<details class="timeline-trial"' not in page
-    assert 'id="application-filter"' in page and 'id="case-filter"' in page
-    assert 'scope-shell' not in page
-    assert 'case&lt;1&gt;' in page and 'case<1>' not in page
-    assert '不代表已确认逐帧对应' in page and raw==original
-    assert '目标 <strong>4</strong> 帧' in page and '基线 <strong>2</strong> 帧' in page
-    assert 'target-A' in page and 'target-B' in page and 'baseline-A' in page
 
 
-def test_all_executions_are_visible_under_one_operation():
-    raw,sources,scopes,metrics=fixture()
-    facts=project_frames(raw,sources,scopes,metrics,'frame_duration')
-    second=copy.deepcopy(facts['rows'][0]);second['scope']['test_case_execution_id']='02'
-    facts['rows'].append(second)
-    page=previews(dict(operation_frame_observations=facts,sources=sources))['pages']['operation']
-    assert 'data-operation-execution' not in page
-    assert 'data-operation-capture="02" hidden' not in page
-    assert 'data-operation-capture="01" hidden' not in page
-    assert page.count('<article ')==1
-    assert '<h3>执行 01</h3>' in page and '<h3>执行 02</h3>' in page
-    assert page.count('class="timeline-overview"')==2
 
 
-def test_focus_is_local_deduplicated_and_candidates_stay_unconfirmed():
-    raw,sources,scopes,metrics=fixture()
-    facts=project_frames(raw,sources,scopes,metrics,'frame_duration')
-    findings=[dict(observation_id=identity,physical_execution_identity='physical-'+identity,scope=dict(test_case_execution_id=execution),hypotheses=[
-        dict(mechanism='function_load',status='supported'),
-        dict(mechanism='candidate',status='supported',source='llm')]) for identity,execution in [('one','01'),('two','02')]]
-    def frame(identity,case='case<1>'):
-        return dict(frame_key=identity,app_name='应用未确认',test_scene_name=case,operation_ordinal=1,atom_scene_operation='scroll',target=dict(analysis_results=[
-            dict(root_cause='measure高负载',root_cause_id='function_load',evidence='Running 88ms'),
-            dict(root_cause='模型候选',root_cause_id='candidate',evidence='<候选>')]))
-    result=dict(operation_frame_observations=facts,sources=sources,findings=findings)
-    page=previews(result,frame_items=[frame('one'),frame('one'),frame('two'),frame('else','other-case')])['pages']['operation']
-    assert page.count('measure高负载 <small>已取证问题')==1
-    assert '2 个目标帧观测 · 2 次执行' in page
-    assert '模型候选 <small>待确认结论 / 候选' in page
-    assert '&lt;候选&gt;' in page
-    assert '3 个目标帧观测' not in page
 
 
-def test_missing_metric_in_other_detection_mode_stays_unknown():
-    raw,sources,scopes,metrics=fixture()
-    facts=project_frames(raw,sources,scopes,metrics,'present_fence')
-    assert sum(row['is_jank'] is None for row in facts['rows'])==5
-    assert '#d6a545' in previews(dict(operation_frame_observations=facts,sources=sources))['pages']['operation']
 
 
 def test_focus_counts_physical_executions_across_groups_and_traces():
@@ -94,11 +44,6 @@ def test_focus_legacy_execution_label_does_not_prove_physical_count():
     assert '1 次执行' not in page
 
 
-def test_missing_scope_and_cap_do_not_claim_full_coverage():
-    raw,sources,scopes,metrics=fixture()
-    assert project_frames(raw,sources,[],metrics,'frame_duration') is None
-    facts=project_frames(raw,sources,scopes[:1],metrics,'frame_duration',limit=3)
-    assert facts['omitted']==0 and facts['unscoped']==4 and len(facts['rows'])==2
 
 
 def test_local_catalog_aliases_reach_report_scope():

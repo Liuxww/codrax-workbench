@@ -504,11 +504,21 @@
       "implementation": "native/unit_content_paths.h/.cpp; shared guest/OH NativeWindow Fence and AOSP EGL/BLAST scope associations; presentation validation remains unresolved without target and visibility witnesses",
       "members": [
         "borrow(Store, ControlView): immutable compact source index",
-        "reverse_fence(start, end, lookback, application): ContentProducer[]",
+        "reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only",
         "observe(pid, start, end): ContentPathValidation",
         "summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches",
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",
         "classification identity: target_content_presented; submission is not presentation"
+      ]
+    },
+    "BufferDependencyIndex": {
+      "kind": "cpp",
+      "implementation": "native/unit_buffer_dependencies.h/.cpp; source-local borrowed resource markers owned by UnitQueryPort, reuses existing budgeted dependency graphs",
+      "members": [
+        "buffer_dependency_candidate(ScopeEvidence): typed wait admission",
+        "investigate(scope, evidence, sleep_graphs, constraints, control): buffer-backpressure/1",
+        "queue identity + exact wake + release scope: resource relief witness, not entire-delay ownership",
+        "buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union"
       ]
     },
     "FramePresentationIndex": {
@@ -1265,6 +1275,8 @@
       "members": [
         "native-analysis-unit-result/1 [ABI 1; acceptance pending]",
         "analysis: complete computational conclusions and bounded evidence",
+        "startup report_measurements / report_metrics / report_types: native values adapted to existing report template",
+        "blocking_chain / analysis_frame_range / observed_content_paths: bounded native evidence; existing report template and verified correspondence bindings",
         "frame_inventory.source_counts: deduplicated source contributions; conflicting counts rejected",
         "selected_for_explanation: distinguish checks from new business conclusions",
         "execution_status independent of mechanism / evidence status",
@@ -1288,6 +1300,7 @@
         "supplementary_frame_explanations(cohort, policy): ordered additions",
         "AOSP source work: CPU / blocking unions by participant; pinned guidance; no stage-wall GPU claims",
         "merge_frame_explanations(existing, causes, context): shared numeric merger",
+        "project_blocking_evidence(merged causes, finding): existing scoped worker results; no new query",
         "admit(measured impact >= ceil(scope duration / 10)): retain rejected evidence and unknown duration"
       ]
     },
@@ -1882,6 +1895,7 @@
         "FactIndex",
         "ScopePlanner",
         "ContentPathIndex",
+        "BufferDependencyIndex",
         "MatchingEngine",
         "RuleEngine",
         "DependencyInvestigator",
@@ -1944,6 +1958,18 @@
           "FactIndex",
           "dependency",
           "borrow immutable native facts"
+        ],
+        [
+          "DependencyInvestigator",
+          "BufferDependencyIndex",
+          "dependency",
+          "reuse existing graph budget and bounded producer evidence"
+        ],
+        [
+          "BufferDependencyIndex",
+          "FactIndex",
+          "dependency",
+          "borrow compact source resource markers"
         ],
         [
           "ScopePlanner",

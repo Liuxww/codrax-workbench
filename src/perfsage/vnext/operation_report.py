@@ -1,85 +1,8 @@
-"""Compact operation frame facts and paired logical-operation timelines."""
-from collections import defaultdict,Counter
+"""Shared input or saved-result helpers; native units own analysis decisions."""
+
+from collections import defaultdict
+
 from html import escape
-import logging
-
-from .jank_detection import frame_markers, excluded_jank_thread
-from .local_tools import apply_scopes,_index_scope_records
-from .operation_display import FrameDisplay
-
-
-def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000, *, problem_operations=None):
-    """Reuse parsed facts. Legacy problem_operations never restricts report coverage."""
-    if not scopes:return None
-    marked={(row['source_id'],int(loc['thread_id']),int(loc['start']))
-            for row in metrics if row.get('metric_kind')=='jank'
-            for loc in row.get('locations',[]) if loc.get('thread_id') is not None and loc.get('start') is not None}
-    display=FrameDisplay(limit);unscoped=0;alignment=[]
-    catalog,_=_index_scope_records({s['source_id']:s for s in sources},scopes)
-    for source in sources:
-        for scope in catalog[source['source_id']]:
-            display.register(dict(source_id=source['source_id'],side=source['side'],scope=scope))
-    for source in sources:
-        raw=raw_by_source.get(source['source_id']) or {}
-        from ..frame_behavior_context import enrich_frames
-        markers=list(frame_markers(raw))
-        prepared=[]
-        for tid, frame in markers:
-            prepared.append(dict(thread_id=int(tid),kernel_time=frame['start_ns']/1000,
-                function_name=frame['name'],function_cost=(frame['end_ns']-frame['start_ns'])/1e6,
-                source_id=source['source_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'],
-                _vnext_start_ns=frame['start_ns'],_vnext_end_ns=frame['end_ns'],_vnext_row_id=frame.get('id')))
-        prepared=[r for r in prepared if r['end_ns']>r['start_ns'] and not excluded_jank_thread(
-            (raw.get('thread_names') or {}).get(str(r['thread_id'])))]
-        apply_scopes(prepared,sources,scopes,include_bounds=True)
-        reasons=Counter()
-        for row in prepared:
-            if not row.get('scope',{}).get('operation_name'):
-                unscoped+=1;reasons[(row.get('operation_alignment') or {}).get('reason','unmatched')]+=1
-                continue
-            display.add(dict(source_id=source['source_id'],side=source['side'],thread_id=row['thread_id'],
-                start_ns=row['start_ns'],end_ns=row['end_ns'],name=row['function_name'],scope=row['scope'],
-                _vnext_row_id=row.get('_vnext_row_id'),
-                is_jank=True if (source['source_id'],row['thread_id'],row['start_ns']) in marked else False if mode=='frame_duration' else None))
-        alignment.append(dict(source_id=source['source_id'],observed=len(prepared),unmatched=sum(reasons.values()),
-            reasons=dict(reasons),raw_available=source['source_id'] in raw_by_source))
-    scoped,coverage=display.finish()
-    from .case_identity import from_source
-    for source,diagnostic in zip(sources,alignment):
-        identity=from_source(source) or {}
-        logging.getLogger(__name__).warning('stage=operation_execution source_id=%s side=%s case=%s execution=%s '
-            'raw_available=%s observed=%d unmatched=%d reasons=%s',source['source_id'],source['side'],
-            identity.get('test_case_name'),identity.get('test_case_execution_id'),diagnostic['raw_available'],
-            diagnostic['observed'],diagnostic['unmatched'],diagnostic['reasons'])
-    # Enrich only retained display rows, after operation matching and sampling.
-    retained=defaultdict(list)
-    for row in scoped:retained[row['source_id']].append(row)
-    for source in sources:
-        selected=[dict(row,function_name=row['name'],kernel_time=row['start_ns']/1000,
-            function_cost=(row['end_ns']-row['start_ns'])/1e6,_vnext_start_ns=row['start_ns'],_vnext_end_ns=row['end_ns'])
-            for row in retained[source['source_id']]]
-        raw=raw_by_source.get(source['source_id']) or {}
-        enrich_frames(selected,raw.get('functions') or {})
-        for row,prepared_row in zip(retained[source['source_id']],selected):
-            row['behavior_profile']=prepared_row.get('_behavior_profile') or {}
-            row.pop('_vnext_row_id',None)
-    from ..frame_behavior_context import compare_behavior
-    populations=defaultdict(lambda: {'target':[], 'baseline':[]})
-    scope_rows={}
-    for row in scoped:
-        s=row['scope']
-        key=tuple(s.get(k) for k in ('application_name','application','test_case_name','test_case_execution_id','operation_index','operation_name'))
-        scope_rows[key]=s
-        populations[key][row['side']].append(dict(function_name=row['name'],
-            function_cost=(row['end_ns']-row['start_ns'])/1e6,_behavior_profile=row.get('behavior_profile') or {}))
-    sampled={tuple(c['scope'].get(k) for k in ('application_name','application','test_case_name','test_case_execution_id','operation_index','operation_name'))
-             for c in coverage if c['omitted']}
-    behavior_findings=[dict(f,scope=scope_rows[key]) for key,sides in populations.items()
-                      if sides['baseline'] and key not in sampled for f in compare_behavior(sides['target'],sides['baseline'])]
-    return dict(rows=scoped,behavior_findings=behavior_findings,omitted=sum(c['omitted'] for c in coverage),
-                coverage=coverage,alignment=alignment,display_sampling='balanced-source-operation/1',
-                unscoped=unscoped,basis='observed_frame_markers',mode=mode)
-
 
 def _focus(frames,findings):
     """Summarize displayed frame conclusions using local observation identities."""

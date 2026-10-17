@@ -13,7 +13,7 @@ from perfsage.stage_cache_vnext import _native_path
 def staged_trace(run,path,config,cancelled):
     """A window/startup worker owns one raw copy for its actual parse lifetime."""
     from .importer import scan
-    from .engine import _source_snapshot_error
+    from perfsage.vnext.source_snapshot import _source_snapshot_error
     from perfsage.startup_checkpoint import check_cancelled
     batch_id='window-'+hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:16]
     sources=scan([path],workers=1,max_bytes=int(config['budgets']['max_trace_bytes']),

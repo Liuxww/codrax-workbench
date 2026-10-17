@@ -73,6 +73,12 @@ def fixture(kind='trace', frames=1):
             (42,42,'app',1.45,1.50,'contentDone')]:
             marker(tid,pid,name,begin,'B',label);marker(tid,pid,name,end,'E','')
         marker(44,42,'RenderThread',1.4,'C','QueuedBuffer - com.example.app/Main#0|1')
+        # A positive startup fixture needs measured RT scheduler coverage;
+        # a swapBuffers slice alone cannot prove its execution state.
+        events.extend([
+            (1.389,'idle-0 ( 0) [001] .... 1.389000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=RenderThread next_pid=44 next_prio=120\n'),
+            (1.401,'RenderThread-44 ( 42) [001] .... 1.401000: sched_switch: prev_comm=RenderThread prev_pid=44 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120\n'),
+        ])
         finish = 1.51
     else:
         for number in range(frames):

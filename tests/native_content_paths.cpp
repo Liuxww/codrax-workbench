@@ -52,6 +52,10 @@ void reverse_paths() {
     require(paths[1].evidence.at("buffer_sequence").integer()==8,"buffer identity must be retained");
     require(paths[1].evidence.at("edges").items().size()==2,"guest bridge must retain both Binder requests");
     require(index.reverse_fence(210,251,150,"unrelated.app",{}).empty(),"another window must not clear this target");
+    require(index.reverse_fence(210,251,150,"应用显示名",{},nullptr,{100}).size()==2,"unique selected-frame process resolves a display-name alias");
+    require(index.reverse_fence(210,251,150,"应用显示名",{},nullptr,{999}).empty(),"foreign process is not an alias");
+    require(index.reverse_fence(210,251,150,"应用显示名",{},nullptr,{100,999}).empty(),"ambiguous selected processes cannot bypass ownership");
+    require(index.reverse_fence(210,251,150,"unrelated.app",{},nullptr,{100}).empty(),"an explicit foreign package cannot be treated as a display alias");
     require(index.reverse_fence(210,251,20,"com.example.app",{}).empty(),"bounded context must not reach earlier work");
     require(index.reverse_fence(250,251,150,"com.example.app",{}).empty(),"fence end is exclusive");
     // One task can submit multiple targets. Preserve both associations while

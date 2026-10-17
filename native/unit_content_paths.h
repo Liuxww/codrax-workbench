@@ -1,5 +1,6 @@
 #pragma once
 #include "analysis_unit_contract.h"
+#include <set>
 
 namespace perfsage::unit {
 // Borrow source facts once. Neither a thread name nor a queue callback is a
@@ -15,8 +16,11 @@ struct ContentProducer {
 class ContentPathIndex {
 public:
     explicit ContentPathIndex(const facts::Store&,const ControlView&);
+    // Optional bounded receipt of failed association gates, never an absence
+    // or presentation verdict. Missing evidence remains unresolved.
     std::vector<ContentProducer> reverse_fence(I start_ns,I end_ns,I lookback_ns,
-        const std::string& application,const ControlView&) const;
+        const std::string& application,const ControlView&,Value* diagnostics=nullptr,
+        const std::set<I>& confirmed_application_pids={}) const;
     Value observe(I pid,I start_ns,I end_ns,const ControlView&) const;
 private:
     struct Data;

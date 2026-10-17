@@ -16,7 +16,13 @@ def primary_function_evidence(finding, hypothesis):
     markers = []
     if not name or finding.get('start_ns') is None or finding.get('end_ns') is None:
         return dict(primary_function=name, primary_function_markers=markers)
-    for function in (finding.get('result') or {}).get('functions') or []:
+    # Native report functions are grouped measurements, not call provenance.
+    # Prefer the saved bounded facts; an explicitly empty call list is final.
+    native_facts = finding.get('native_frame_work_facts')
+    functions = (native_facts.get('functions') if isinstance(native_facts, dict)
+                 and isinstance(native_facts.get('functions'), list)
+                 else result.get('functions'))
+    for function in functions or []:
         if function.get('name') != name or (not joint and str(function.get('thread_id', tid)) != str(tid)):
             continue
         if function.get('start_ns') is None or function.get('end_ns') is None:

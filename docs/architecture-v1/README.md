@@ -13,10 +13,14 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 - [离线 UML 图册](index.html)：模块总览及七个领域类图，可打开 SVG 放大。
 - [接口契约与验收](contracts.md)：输入输出、身份、所有权、错误、性能和安全约束。
 - [丢帧／启动源码与点位链路](public-execution-source-map.md)：固定公开源码、发射语义、控制流、现有实现与优化缺口。
+- [性能优化六层范式](optimization-patterns.md)：14类范式、86个具体模式，逐项列目标、实施策略、证据、排除条件、代码变换和验证；覆盖单帧到跨版本，仅设计。
+- [当前结论逐项映射](optimization-conclusion-mapping.md)：核对公共C++机制、别名、动态族、阶段／提交／未知出口，连接上述模式并标明实际能力缺口，不改变原根因和统计。
 - [AOSP 16 完整绘制链专项审查](aosp16-drawing-source-study.md)：当前研究最高优先级；输入与帧前、View／Compose／列表、HWUI／GPU、Buffer／SF／呈现及独立内容旁路，逐项区分已核源码、规则缺口和设备证据；本轮仅研究。
 - [AOSP 16 P1 资源、图形同步和合成事实](aosp16-p1-mechanisms.md)：后续源码核对、共用 C++ 工作解释及优化方向，区分已接通能力和仍待 flow／GPU／目标输出证据的缺口。
 - [AOSP／OH／卓易通帧分析流水线](render-pipeline-analysis-design.md)：设计稿；平台流水线、共用角色、阶段裁切与组合、统一根因及待实施验收，不代表已接通。
 - [OH 原生与卓易通优先链路](oh-guest-native-frame-chain.md)：OH／卓易通专项入口；OH 命令／直接 Surface 双入口、卓易通直接 Buffer 关联线索、RS 共用调查及窗口长帧策略，仅设计。
+- [卓易通 RS 多路径关联审查](../native-guest-rs-link-audit.md)：BufferQueue 成功消费替代点位、DoFlush、硬件提交上下文、Binder 多中转及断点诊断；区分资源释放依赖与逐 Buffer 呈现的剩余缺口。
+- [卓易通／AOSP Buffer 背压责任链](../native-buffer-backpressure.md)：共用原生资源等待取证、既有递归子调查、队列释放关联与贡献并集；不把释放线程自动视作整段延迟责任者。
 - [按操作、目标内容与呈现判断丢帧](content-target-jank-design.md)：目标集合／需求／呈现准入；Fence 双生产者反查及雷达独立提交观测已局部接入，共用分类 ID；目标可见呈现及正向正常分类仍待完整事实适配，实施边界见 contracts.md。
 - [AOSP 内容更新路径](aosp-content-update-paths.md)：RT 自驱动画／动态图像、GL／Canvas／Vulkan、媒体／相机、属性事务／系统动画、sideband／shared、远程内容及 TextureView 输入输出边界；仅设计，列明源码审查深度与待补来源。
 - [共同 RS 事务选择续补](../native-rs-transaction-selection.md)：普通 OH 帧、Fence 与补充证据共用 C++ 选择语法；cache／skip 区分、完整 unsigned 索引、一帧多事务与提交代次；实现及集中验收边界。

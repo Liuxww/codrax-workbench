@@ -1,0 +1,316 @@
+#include "unit_buffer_dependencies.h"
+#include "hitrace_name.h"
+#include "marker_semantics.h"
+#include <algorithm>
+#include <charconv>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+
+namespace perfsage::unit {
+namespace {
+using facts::Array;using facts::Object;using facts::Function;
+using Span=std::pair<I,I>;
+const Value& get(const Value& v,const char* key) {
+    static const Value empty;
+    return std::holds_alternative<Object>(v.data)?v.at(key):empty;
+}
+const Array& rows(const Value& v) {
+    static const Array empty;const auto* p=std::get_if<Array>(&v.data);return p?*p:empty;
+}
+void poll(const ControlView& c) {if(c.cancelled&&*c.cancelled)throw std::runtime_error("buffer dependency cancelled");}
+bool flag(const Value& v) {const auto* p=std::get_if<bool>(&v.data);return p&&*p;}
+bool prefix(std::string_view name,std::string_view token) {
+    return name.substr(0,token.size())==token&&(name.size()==token.size()||
+        name[token.size()]==' '||name[token.size()]==':'||name[token.size()]=='(');
+}
+enum class Kind {other,producer,request,release};
+Kind kind(std::string_view name) {
+    if(prefix(name,"ReleaseBuffer name:")||name=="releaseBuffer")return Kind::release;
+    if(prefix(name,"RequestBuffer name:"))return Kind::request;
+    for(const auto* word:{"ProducerSurfaceDelegator::QueueBuffer","ProducerSurfaceDelegator::DequeueBuffer",
+            "ProducerDelegator::QueueBuffer","ProducerDelegator::DequeueBuffer","queueBuffer","dequeueBuffer",
+            "eglSwapBuffers","eglSwapBuffersWithDamageKHR","NativeWindowRequestBuffer","NativeWindowFlushBuffer"})
+        if(prefix(name,word))return Kind::producer;
+    return Kind::other;
+}
+// Queue identities are uint64 in OH; never narrow to signed measurements or
+// compare with a guest PID, Android slot or doFrame identity.
+std::string number(std::string_view name,std::string_view key) {
+    const auto pos=name.find(key);if(pos==std::string_view::npos||name.find(key,pos+key.size())!=std::string_view::npos)return {};
+    auto start=pos+key.size();while(start<name.size()&&name[start]==' ')++start;
+    auto end=start;while(end<name.size()&&name[end]>='0'&&name[end]<='9')++end;
+    if(end==start||(end<name.size()&&name[end]!=' '&&name[end]!=','&&name[end]!='|'))return {};
+    std::uint64_t value=0;const auto result=std::from_chars(name.data()+start,name.data()+end,value);
+    return result.ec==std::errc{}&&result.ptr==name.data()+end?std::to_string(value):std::string();
+}
+std::vector<Span> unite(std::vector<Span> value) {
+    std::sort(value.begin(),value.end());std::vector<Span> result;
+    for(const auto& s:value)if(s.first<s.second) {
+        if(!result.empty()&&s.first<=result.back().second)result.back().second=std::max(result.back().second,s.second);
+        else result.push_back(s);
+    }
+    return result;
+}
+I duration(const std::vector<Span>& v) {I n=0;for(const auto& s:v)n+=s.second-s.first;return n;}
+Array span_rows(const std::vector<Span>& v) {Array out;for(const auto& s:v)out.emplace_back(Array{s.first,s.second});return out;}
+Value proof(const Function& f) {return Object{{"thread_id",f.tid},{"start_ns",f.start},{"end_ns",f.end},
+    {"name",f.name},{"source_lines",Array{f.line,f.end_line}}};}
+bool permitted(const Value& constraints,I tid) {
+    const auto& allowed=get(constraints,"allowed_thread_ids");
+    if(allowed.null())return true;
+    for(const auto& id:rows(allowed))if(id.integer(-1)==tid)return true;
+    return false;
+}
+struct Marker {const Function* call;Kind type;std::string queue,sequence;};
+struct Index {
+    std::vector<Marker> markers;std::vector<I> prefix_end;
+    void finish() {I end=-1;for(const auto& m:markers){end=std::max(end,m.call->end);prefix_end.push_back(end);}}
+};
+constexpr const char* oh_source="https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/buffer_queue.cpp#L1118";
+constexpr const char* android_source="https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueProducer.cpp#342";
+}
+struct BufferDependencyIndex::Data {
+    const facts::Store* store;
+    std::map<I,Index> threads;
+    bool starts_before(const Function& f,I stamp,I line) const {
+        if(f.start<stamp)return true;
+        if(f.start!=stamp||get(store->metadata,"source_ref_kind").text()=="sqlite_row_id")return false;
+        // Raw line/event order resolves equal timestamps on the same thread;
+        // row IDs in different official database tables do not provide order.
+        return f.line>0&&line>f.line;
+    }
+    bool incarnation(I tid,I start,I end) const {
+        const auto* family=store->metadata_family("thread_lifecycles");if(!family)return true;
+        const auto& lives=get(*family,std::to_string(tid).c_str());if(rows(lives).empty())return true;
+        std::size_t count=0;
+        for(const auto& life:rows(lives)) {
+            const I a=get(life,"start_ns").integer(-1),b=get(life,"end_ns").null()?store->last:get(life,"end_ns").integer(-1);
+            if(a>=0&&a<=end&&b>start)++count;
+        }
+        return count==1;
+    }
+    std::vector<const Marker*> containing(I tid,I stamp,Kind type) const {
+        std::vector<const Marker*> out;const auto group=threads.find(tid);if(group==threads.end())return out;
+        const auto& index=group->second;
+        auto i=std::size_t(std::upper_bound(index.prefix_end.begin(),index.prefix_end.end(),stamp)-index.prefix_end.begin());
+        for(;i<index.markers.size()&&index.markers[i].call->start<=stamp;++i) {
+            const auto& m=index.markers[i];if(m.type==type&&stamp<m.call->end)out.push_back(&m);
+        }
+        return out;
+    }
+};
+bool buffer_dependency_candidate(const ScopeEvidence& evidence) {
+    if(evidence.calls.size%9||evidence.call_states.size!=evidence.calls.size/9*6)
+        throw std::runtime_error("invalid buffer wait candidate columns");
+    for(std::size_t i=0;i<evidence.calls.size/9;++i) {
+        const I code=evidence.calls.data[i*9+6];
+        if(code<0||std::size_t(code)>=evidence.names.size)throw std::runtime_error("invalid buffer marker name");
+        const auto type=kind(perfsage::hitrace_name(evidence.names.data[std::size_t(code)]));
+        const I* states=evidence.call_states.data+i*6;
+        if((type==Kind::producer||type==Kind::request)&&(states[2]>0||states[3]>0||states[4]>0))return true;
+    }
+    return false;
+}
+BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const ControlView& c) {
+    auto d=std::make_shared<Data>();d->store=&store;std::size_t n=0;
+    for(const auto& group:store.function_threads())for(const auto& f:group.second) {
+        if((n++&1023u)==0)poll(c);
+        if(!f.closed||f.end<=f.start||f.asynchronous||perfsage::non_stack_marker(f.name,f.asynchronous))continue;
+        const auto name=perfsage::hitrace_name(f.name);const auto type=kind(name);
+        if(type!=Kind::other) {
+            auto sequence=number(name,"seq:");
+            if(sequence.size()>10||(sequence.size()==10&&sequence>"4294967295"))sequence.clear();
+            d->threads[group.first].markers.push_back({&f,type,number(name,"queueId:"),std::move(sequence)});
+        }
+    }
+    for(auto& group:d->threads){poll(c);group.second.finish();}
+    poll(c);data_=std::move(d);
+}
+Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const ScopeEvidence& evidence,
+        const Value& sleep,const Value& constraints,const ControlView& c) const {
+    poll(c);const auto& d=*data_;Array markers,episodes;std::vector<Span> waits;
+    if(!permitted(constraints,scope.tid))return Value();
+    std::vector<Span> ranges;
+    for(const auto& row:rows(get(evidence.metadata,"ranges"))) {
+        const I a=get(row,"start_ns").integer(-1),b=get(row,"end_ns").integer(-1);
+        if(a<0||a>=b||(!ranges.empty()&&a<ranges.back().second))
+            throw std::runtime_error("invalid buffer contribution range");
+        ranges.emplace_back(a,b);
+    }
+    if(ranges.empty())ranges.emplace_back(scope.start_ns,scope.end_ns);
+    if(evidence.calls.size%9||evidence.source_calls.size!=evidence.calls.size/9*2)
+        throw std::runtime_error("invalid buffer evidence columns");
+    const auto& calls=d.store->function_rows(scope.tid);const auto& states=d.store->state_rows(scope.tid);
+    std::set<I> visited;
+    for(std::size_t i=0;i<evidence.calls.size/9;++i) {
+        poll(c);const I source=evidence.source_calls.data[i*2+1];
+        if(source<0||std::size_t(source)>=calls.size())throw std::runtime_error("invalid buffer source call");
+        const auto& call=calls[std::size_t(source)];const auto type=kind(perfsage::hitrace_name(call.name));
+        if((type!=Kind::producer&&type!=Kind::request)||!call.closed||call.asynchronous||
+            perfsage::non_stack_marker(call.name,call.asynchronous)||!visited.insert(source).second)continue;
+        bool waited=false;
+        for(const auto& range:ranges) {
+            const I a=std::max(call.start,range.first),b=std::min(call.end,range.second);
+            auto s=std::lower_bound(states.begin(),states.end(),a,[](const auto& row,I t){return row.end<=t;});
+            for(;s!=states.end()&&s->start<b;++s)if(s->kind>=3&&s->kind<=5) {
+                const I x=std::max(a,s->start),y=std::min(b,s->end);
+                if(x<y){waits.emplace_back(x,y);waited=true;}
+            }
+        }
+        if(waited)markers.push_back(proof(call));
+    }
+    waits=unite(std::move(waits));
+    if(waits.empty())return Value();
+    bool truncated=false;I supported=0;
+    for(const auto& segment:rows(get(sleep,"segments"))) {
+        poll(c);const I a=get(segment,"start_ns").integer(-1),b=get(segment,"end_ns").integer(-1);
+        std::vector<Span> overlap;for(const auto& w:waits)if(std::max(a,w.first)<std::min(b,w.second))overlap.emplace_back(std::max(a,w.first),std::min(b,w.second));
+        if(overlap.empty())continue;
+        const auto& graph=get(segment,"wakeup_source_graph");truncated|=flag(get(graph,"truncated"));
+        const auto& edges=rows(get(graph,"edges"));Array path,release_links,gaps,worker_states,worker_conclusions;
+        std::set<I> reached{scope.tid};std::set<std::size_t> accepted;
+        std::set<I> admitted,frontier;
+        for(const auto& node:rows(get(graph,"nodes")))admitted.insert(get(node,"thread_id").integer(-1));
+        for(const auto& node:rows(get(graph,"frontier")))frontier.insert(get(node,"thread_id").integer(-1));
+        bool changed=true;
+        while(changed) {
+            changed=false;
+            for(std::size_t i=0;i<edges.size();++i) {
+                poll(c);const auto& edge=edges[i];
+                const I wakee=get(edge,"wakee_tid").integer(-1),waker=get(edge,"waker_tid").integer(-1);
+                if(accepted.count(i)||!reached.count(wakee)||waker<=0||!admitted.count(waker)||
+                    frontier.count(waker)||!permitted(constraints,waker))continue;
+                const auto& wakes=d.store->wake_rows(wakee);const facts::Wake* actual=nullptr;
+                const auto& lines=rows(get(edge,"source_lines"));
+                if(lines.size()<2)continue;
+                auto cursor=std::lower_bound(wakes.begin(),wakes.end(),get(edge,"start_ns").integer(a),
+                    [](const auto& row,I t){return row.stamp<t;});
+                for(;cursor!=wakes.end()&&cursor->stamp<=b;++cursor)
+                    if(cursor->waker==waker&&cursor->line==lines.back().integer(-1)&&
+                        cursor->stamp<=get(edge,"end_ns").integer(b)) {actual=&*cursor;break;}
+                if(!actual)continue;
+                if(!d.incarnation(wakee,actual->wait_start,actual->stamp)||
+                    !d.incarnation(waker,actual->wait_start,actual->stamp)) {
+                    gaps.emplace_back("thread_incarnation_ambiguous");continue;
+                }
+                accepted.insert(i);reached.insert(waker);changed=true;path.push_back(edge);
+                for(const auto* release:d.containing(waker,actual->stamp,Kind::release)) {
+                    if(!d.starts_before(*release->call,actual->stamp,actual->line))continue;
+                    Array requests;std::set<std::pair<I,std::string>> keys;
+                    for(const auto* request:d.containing(wakee,actual->wait_start,Kind::request))
+                        if(actual->stamp<request->call->end&&!request->queue.empty()&&
+                            d.starts_before(*request->call,actual->wait_start,actual->wait_line)) {
+                            const auto* pid=d.store->process_id(wakee);
+                            if(pid&&*pid>0){keys.emplace(*pid,request->queue);requests.push_back(proof(*request->call));}
+                        }
+                    const auto* release_pid=d.store->process_id(waker);
+                    const bool same_key=release_pid&&*release_pid>0&&!release->queue.empty()&&keys.size()==1&&
+                        *keys.begin()==std::make_pair(*release_pid,release->queue);
+                    const bool same=same_key&&!release->sequence.empty();
+                    const bool mismatch=!release->queue.empty()&&!keys.empty()&&!same_key;
+                    if(mismatch){gaps.emplace_back("request_release_queue_identity_conflict");continue;}
+                    if(same)++supported;
+                    const auto* release_name=d.store->thread_name(waker);
+                    release_links.emplace_back(Object{{"relationship",same?"same_queue_release_wakeup":"observed_release_wakeup"},
+                        {"release_thread_name",release_name?Value(*release_name):Value()},
+                        {"queue_identity_confirmed",same},{"delay_cause_proven",false},
+                        {"queue_id",release->queue.empty()?Value():Value(release->queue)},
+                        {"buffer_sequence",release->sequence.empty()?Value():Value(release->sequence)},
+                        {"release",proof(*release->call)},{"requests",std::move(requests)},
+                        {"wake",Object{{"waker_tid",waker},{"wakee_tid",wakee},{"timestamp_ns",actual->stamp},
+                            {"source_line",actual->line}}}});
+                    if(!same)gaps.emplace_back("queue_identity_unavailable");
+                    if(same_key&&release->sequence.empty())gaps.emplace_back("release_sequence_unavailable_or_invalid");
+                }
+            }
+        }
+        for(const auto& node:rows(get(graph,"nodes")))if(reached.count(get(node,"thread_id").integer(-1))&&
+            get(node,"thread_id").integer()!=scope.tid)worker_states.push_back(node);
+        for(const auto& worker:rows(get(sleep,"blocker_ranking"))) {
+            poll(c);const I tid=get(worker,"thread_id").integer(-1);if(!reached.count(tid)||tid==scope.tid)continue;
+            const auto& primary=get(get(worker,"result"),"primary_conclusion");
+            Object detail{{"thread_id",tid},{"thread_name",get(worker,"thread_name")},
+                {"contribution_ns",get(worker,"contribution_ns")},{"intervals",get(worker,"intervals")},
+                {"status",primary.null()?"not_investigated":"existing_dependency_result"},
+                {"accounting","reference_only_not_added_to_producer_wait"}};
+            Object conclusion;for(const auto* field:{"root_cause_id","mechanism","status","state","reason","function","impact_ns"})
+                if(!get(primary,field).null())conclusion[field]=get(primary,field);
+            detail["conclusion"]=std::move(conclusion);worker_conclusions.emplace_back(std::move(detail));
+        }
+        if(path.empty())gaps.emplace_back("dependency_path_unavailable");
+        if(release_links.empty())gaps.emplace_back("release_endpoint_unresolved");
+        if(flag(get(graph,"truncated")))gaps.emplace_back("existing_dependency_budget_exhausted");
+        gaps.emplace_back("release_notification_does_not_assign_entire_wait_to_releaser");
+        episodes.emplace_back(Object{{"start_ns",a},{"end_ns",b},{"wait_intervals_ns",span_rows(unite(std::move(overlap)))},
+            {"path",std::move(path)},{"release_links",std::move(release_links)},
+            {"worker_states",std::move(worker_states)},{"worker_conclusions",std::move(worker_conclusions)},
+            {"gaps",std::move(gaps)}});
+    }
+    return Object{{"schema","buffer-backpressure/1"},{"thread_id",scope.tid},
+        {"status",supported?"release_link_observed":episodes.empty()?"dependency_unavailable":"wait_observed"},
+        {"wait_ns",duration(waits)},{"wait_intervals_ns",span_rows(waits)},
+        {"producer_markers",std::move(markers)},{"episodes",std::move(episodes)},
+        {"dependency_budget_truncated",truncated},{"accounting","producer_wait_union"},
+        {"presentation_claim",false},{"delay_owner_claim",false}};
+}
+
+namespace {
+void explanations(const Value& finding,const Value& constraints,const ControlView& c,Array& out,bool components) {
+    poll(c);const auto& raw=get(finding,"native_frame_work_facts");
+    const auto& hypotheses=rows(get(finding,"hypotheses"));
+    if(!hypotheses.empty()&&get(hypotheses.front(),"mechanism").text()=="excluded_by_constraint")return;
+    const auto& packet=get(raw,"buffer_backpressure");
+    const I tid=get(packet,"thread_id").integer(-1),impact=get(packet,"wait_ns").integer();
+    const I a=get(finding,"start_ns").integer(),b=get(finding,"end_ns").integer();
+    bool excluded=false;
+    for(const auto& id:rows(get(constraints,"exclude_mechanisms")))
+        excluded|=id.text()=="bufferqueue_wait"||id.text()=="buffer_wait";
+    if(!packet.null()&&get(get(finding,"thread_identity"),"status").text()!="multiple_incarnations"&&
+        tid>0&&impact>0&&
+        !excluded&&permitted(constraints,tid)) {
+        std::string evidence="Buffer 提交／请求调用内实测等待 "+std::to_string(impact/1000000.0)+
+            " ms；按生产者等待区间并集计量，不叠加下游线程工作";
+        Array marks=rows(get(packet,"producer_markers"));bool linked=false;
+        for(const auto& episode:rows(get(packet,"episodes")))for(const auto& link:rows(get(episode,"release_links"))) {
+            linked|=flag(get(link,"queue_identity_confirmed"));marks.push_back(get(link,"release"));
+        }
+        evidence+=linked?"；已观测同队列释放唤醒链，释放线程不是整段等待的自动责任者":
+            "；队列容量／释放端点证据仍不完整，不能仅凭调用名确定 Buffer 不足或 GPU 慢";
+        const Value guidance=Object{{"direction",linked?
+            "缩短同队列消费到释放的持有周期，将不依赖 Buffer 的工作移到释放之后，并检查异常路径是否及时归还；按已有子调查优化释放链上的 CPU、IO 或锁等待":
+            "核对队列占用、请求阻塞分支与释放 Fence；区分容量等待、分配、锁竞争及 GPU 同步后再调整"},
+            {"verification","对照同操作等待区间和实际消费／释放，不盲目增加 Buffer 数，不将其他 Surface 更新当作目标正常呈现"},
+            {"implementation_locations",Array{
+                Object{{"url",oh_source},{"symbol","BufferQueue::ReleaseBufferLocked"},
+                    {"path","surface/src/buffer_queue.cpp"},{"line",1118},
+                    {"commit","173b05e1bd01657f1743e97bf24427a3855e7e15"}},
+                Object{{"url",android_source},{"symbol","BufferQueueProducer::waitForFreeSlotThenRelock"},
+                    {"path","libs/gui/BufferQueueProducer.cpp"},{"line",342},
+                    {"commit","2827a4a16b0340ecd07c2d5a6c89991799b362bb"}}}}};
+        out.emplace_back(Object{{"root_cause_id","bufferqueue_wait"},{"root_cause","BufferQueue 等待阻塞提交"},
+            {"source","deterministic_explanation"},{"supplementary",true},{"status","supported"},
+            {"thread_id",tid},{"start_ns",a},{"end_ns",b},{"impact_duration_ns",impact},
+            {"impact_duration_ms",double(impact)/1e6},{"impact_kind","measured"},
+            {"evidence",std::move(evidence)},{"trace_markers",std::move(marks)},
+            {"investigation_detail",packet},{"code_guidance",guidance},
+            {"code_provenance",Array{Object{{"source",oh_source}},Object{{"source",android_source}}}}});
+    }
+    if(components)for(const auto* family:{"frame_components","aosp_frame_context_components"})
+        for(const auto& part:rows(get(finding,family))) {
+            const auto& child=get(part,"finding");if(child.null())continue;
+            explanations(child,constraints,c,out,false);
+        }
+}
+}
+Value buffer_dependency_explanations(const Value& finding,const ControlView& c) {
+    Array out;explanations(finding,get(finding,"constraints"),c,out,true);
+    // The common ID merger retains the first owner. A small main-thread wait
+    // must not hide a larger RT wait; other scopes remain merged evidence.
+    std::stable_sort(out.begin(),out.end(),[](const auto& a,const auto& b) {
+        return get(a,"impact_duration_ns").integer()>get(b,"impact_duration_ns").integer();
+    });
+    return out;
+}
+}

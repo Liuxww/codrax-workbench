@@ -101,11 +101,17 @@ class ScopePlanner <<C++>> {
 }
 class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
-  +reverse_fence(start, end, lookback, application): ContentProducer[]
+  +reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only
   +observe(pid, start, end): ContentPathValidation
   +summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches
   +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero
   +classification identity: target_content_presented; submission is not presentation
+}
+class BufferDependencyIndex <<C++>> {
+  +buffer_dependency_candidate(ScopeEvidence): typed wait admission
+  +investigate(scope, evidence, sleep_graphs, constraints, control): buffer-backpressure/1
+  +queue identity + exact wake + release scope: resource relief witness, not entire-delay ownership
+  +buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
@@ -237,6 +243,8 @@ class NativeUnitRequest <<value>> {
 class NativeUnitOutcome <<value>> {
   +native-analysis-unit-result/1 [ABI 1; acceptance pending]
   +analysis: complete computational conclusions and bounded evidence
+  +startup report_measurements / report_metrics / report_types: native values adapted to existing report template
+  +blocking_chain / analysis_frame_range / observed_content_paths: bounded native evidence; existing report template and verified correspondence bindings
   +frame_inventory.source_counts: deduplicated source contributions; conflicting counts rejected
   +selected_for_explanation: distinguish checks from new business conclusions
   +execution_status independent of mechanism / evidence status
@@ -252,7 +260,9 @@ class NativeFrameWorkFacts <<C++>> {
 }
 class NativeFrameSupplementary <<C++>> {
   +supplementary_frame_explanations(cohort, policy): ordered additions
+  +AOSP source work: CPU / blocking unions by participant; pinned guidance; no stage-wall GPU claims
   +merge_frame_explanations(existing, causes, context): shared numeric merger
+  +project_blocking_evidence(merged causes, finding): existing scoped worker results; no new query
   +admit(measured impact >= ceil(scope duration / 10)): retain rejected evidence and unknown duration
 }
 class NativeFrameWorkExplanation <<C++>> {
@@ -266,6 +276,7 @@ class FramePresentationIndex <<C++>> {
   +FramePresentationIndex(Store, ControlView): source-local token indices
   +validate(pid, surface_token, start, end, control): FramePresentationValidation
   +preserve application ready / display actual end / expected work boundaries
+  +observe optional per-layer client composition / bufferless flags; never split shared display cost
   +ambiguous, dropped, incomplete, unknown predictions: no normal classification
 }
 LocalKernelClient ..|> KernelClientPort : implements
@@ -275,6 +286,8 @@ KernelSession *-- ScopePlanner : 1 planner
 ScopePlanner ..> ContentPathIndex : bounded actual producer associations
 ScopePlanner ..> FramePresentationIndex : bounded actual producer associations
 ContentPathIndex ..> FactIndex : borrow immutable native facts
+DependencyInvestigator ..> BufferDependencyIndex : reuse existing graph budget and bounded producer evidence
+BufferDependencyIndex ..> FactIndex : borrow compact source resource markers
 ScopePlanner ..> FramePresentationIndex : validate existing frame identity without replacing root decisions
 FramePresentationIndex ..> FactIndex : borrow compact frame_timeline rows and common trace clock
 KernelSession *-- MatchingEngine : 1 matcher

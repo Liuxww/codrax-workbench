@@ -9,8 +9,11 @@
     "docs/research/luna/luna-r03-ffrt-lifecycle-research/native-test-vectors.json",
     "docs/research/luna/luna-r03-ffrt-lifecycle-research/handoff.txt",
     "src/perfsage/knowledge/public_mechanism_baseline.json",
-    "src/perfsage/native_trace.py",
-    "src/perfsage/trace_pipeline_vnext.py",
+    "native/trace_lexer.cpp",
+    "native/sys_decoder.cpp",
+    "native/fact_store.cpp",
+    "native/analysis_unit.cpp",
+    "src/perfsage/vnext/native_execution.py",
     "src/perfsage/trace_streamer.py",
     "native/public_lifecycle.h",
     "src/perfsage/evolution/contracts/analysis-ir.schema.json"

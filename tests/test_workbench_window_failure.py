@@ -16,14 +16,18 @@ def test_missing_window_reference_has_actionable_public_error(service,monkeypatc
 
 def test_invalid_trace_task_completes_with_public_notice(service,monkeypatch):
     import json
-    from perfsage.vnext import engine
+    from perfsage import native_unit
     import test_workbench_execution as fixtures
     monkeypatch.setattr(fixtures,'synthetic_trace',lambda kind:b'# tracing_mark_write: no captured events\n')
     request,_=prepared_request(service,'trace')
     job=create_job(service,'invalid-trace',request)
-    def forbidden(*args,**kwargs):raise AssertionError('production entered retired Python parser')
-    monkeypatch.setattr(engine,'_snapshot_source',forbidden)
+    execute=native_unit.execute;calls=[]
+    def observed(request,**kwargs):
+        calls.append(request['unit_identity'])
+        return execute(request,**kwargs)
+    monkeypatch.setattr(native_unit,'execute',observed)
     worker.execute_job(service,job['id'],1)
+    assert calls
     with service.db() as db:
         row=db.execute('SELECT status,error_code,projection FROM jobs WHERE id=?',(job['id'],)).fetchone()
         reports=db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id=? AND name='report.html'",(job['id'],)).fetchone()[0]

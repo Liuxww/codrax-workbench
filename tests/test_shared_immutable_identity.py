@@ -32,7 +32,7 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     from perfsage.vnext.importer import digest as original_digest
     monkeypatch.setattr('perfsage.workbench.inputs._hash',lambda *args:pytest.fail('shared preparation hashed content'))
     for module,name in [('perfsage.vnext.importer','digest'),('perfsage.vnext.window_tasks','digest'),
-                        ('perfsage.vnext.engine','file_digest'),('perfsage.trace_pipeline_vnext','file_digest')]:
+                        ('perfsage.vnext.engine','file_digest')]:
         monkeypatch.setattr(module+'.'+name,forbidden)
     manifest=prepare_dataset(store,'data');entry=manifest['entries'][0]
     assert entry['file_identity']['kind']=='immutable_shared/1'
@@ -40,6 +40,12 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     assert validate_manifest_entry(store,mount['project_id'],entry)==trace
     monkeypatch.setattr(Path,'open',original_open)
     from perfsage.vnext.importer import detect as original_detect
+    from perfsage import native_unit
+    execute=native_unit.execute;native_calls=[]
+    def observed(request,**kwargs):
+        native_calls.append(request['unit_identity'])
+        return execute(request,**kwargs)
+    monkeypatch.setattr(native_unit,'execute',observed)
     detected=[]
     def record_detect(*args,**kwargs):
         detected.append(args[0]);return original_detect(*args,**kwargs)
@@ -63,7 +69,8 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     imported=json.loads((workspace/'e'/submitted['run_id']/'import.json').read_text())
     assert imported['sources'][0]['file_identity']==entry['file_identity']
     assert imported['sources'][0]['status']=='discovered'
-    assert detected
+    assert native_calls
+    assert detected==[]  # Native input probing does not repeat Python format reads.
     trace.write_text(TRACE+'changed')
     from perfsage.workbench.contracts import WorkbenchError
     with pytest.raises(WorkbenchError,match='input_changed'):validate_manifest_entry(store,mount['project_id'],entry)

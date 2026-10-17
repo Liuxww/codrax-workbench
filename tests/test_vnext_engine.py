@@ -3,7 +3,6 @@ import gzip
 import zipfile
 import sys
 import pytest
-import pandas as pd
 from pathlib import Path
 
 from perfsage.vnext.engine import create_run, revise_run, analyze_run, continue_investigation, render_run, run_status, request_cancel, AnalysisCancelled
@@ -13,7 +12,6 @@ from perfsage.vnext.trace_converter import validate_config as validate_trace_con
 from perfsage.vnext.importer import read_metric_bundle
 from perfsage.vnext.metrics import present_fence_metrics, comparison_contract, ledgers, mechanism_ledger
 from perfsage.vnext.contracts import validate_metric
-from perfsage.vnext.anomaly import select,plan_unlabelled_fragments
 from perfsage.vnext.catalog import Catalog
 from perfsage.vnext.legacy_report_adapter import adapt as adapt_report, _overall as report_overall
 from perfsage.vnext.legacy_report_adapter import (_frame_vsync, _hypothesis_title,
@@ -68,69 +66,10 @@ def _metric(path):
     return path
 
 
-class _VNextExternalJankProvider:
-    def __init__(self,trace_name='provider.trace',frame_id='100'):
-        self.trace_name=trace_name;self.frame_id=frame_id;self.calls=[]
-        self.operations=pd.DataFrame([dict(test_case_name='case',test_case_execution_id='one',
-            operation_id='op',operation_name='open',operation_index=1,operation_type='click',
-            operation_start_time_us=0,operation_duration_s=2)])
-    def list_operations(self):return {'target':self.operations}
-    def load_jank_frames(self,**kwargs):
-        self.calls.append('load_jank_frames')
-        return pd.DataFrame([dict(trace_id=self.trace_name,frame_id=self.frame_id,application_name='reader',
-            test_case_name='case',test_case_execution_id='one',operation_id='op',process_name='reader',
-            thread_id=10,frame_start_time_us=1000001,frame_duration_ms=120)])
-    def load_events(self,**kwargs):
-        self.calls.append('load_events')
-        return pd.DataFrame(columns=['test_case_name','test_case_execution_id','operation_id',
-            'thread_name','thread_id','event_type','event_start_time_us'])
-    def load_frames(self,**kwargs):
-        raise AssertionError('vNext provider mode must not load full frame tables')
 
 
-def test_provider_is_external_jank_authority_while_vnext_resolves_trace_frame(tmp_path):
-    trace=tmp_path/'provider.trace'
-    trace.write_text(
-        'main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'
-        'main-10 ( 100) [000] .... 1.000001: tracing_mark_write: B|10|Choreographer#doFrame 100\n'
-        'main-10 ( 100) [000] .... 1.120001: tracing_mark_write: E\n',encoding='utf-8')
-    provider=_VNextExternalJankProvider(trace.name)
-    run=create_run([trace],tmp_path/'workspace',provider=provider,jank_mode='external',workers=1)
-    imported=json.loads((run/'import.json').read_text(encoding='utf-8'))
-    assert imported['provider_jank_count']==1
-    assert imported['metrics'][0]['metric_definition_id']=='provider_jank_frame'
-    assert provider.calls==['load_events','load_jank_frames']
-    result=analyze_run(run,workers=1)
-    metric=next(row for row in result['metrics'] if row['metric_definition_id']=='provider_jank_frame')
-    assert metric['locations'][0]['resolved_by']=='perfsage_trace_frame_index'
-    assert metric['locations'][0]['start']==1000001000
-    assert result['findings'] and result['findings'][0]['scope']['test_case_name']=='case'
-    frame=next(row for row in adapt_report(result)['frame']['items']
-               if row['frame_key']==result['findings'][0]['observation_id'])
-    # The marker resolves the provider's frame even if this tiny Trace lacks
-    # enough complete scheduler evidence for a supported causal conclusion.
-    assert result['findings'][0]['result']['frame_trace_window']['duration_ms']>0
-    assert any(track['kind']=='slice' for track in
-               result['findings'][0]['result']['frame_trace_window']['tracks'])
-    if frame['target']['root_cause']=='原因待确认':
-        # The observed marker preview remains useful for an unknown cause;
-        # displaying it must not turn missing scheduler coverage into support.
-        assert frame['trace_evidence']['target']['duration_ms']==120.0
-        assert result['findings'][0]['primary_conclusion']['status']!='supported'
 
 
-def test_provider_missing_frame_number_uses_bounded_trace_time_fallback(tmp_path):
-    trace=tmp_path/'provider.trace'
-    trace.write_text(
-        'main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'
-        'main-10 ( 100) [000] .... 1.000001: tracing_mark_write: B|10|Choreographer#doFrame 100\n'
-        'main-10 ( 100) [000] .... 1.120001: tracing_mark_write: E\n',encoding='utf-8')
-    provider=_VNextExternalJankProvider(trace.name,frame_id=-1)
-    result=analyze_run(create_run([trace],tmp_path/'workspace',provider=provider,
-        jank_mode='external',workers=1),workers=1)
-    metric=next(row for row in result['metrics'] if row['metric_definition_id']=='provider_jank_frame')
-    assert metric['locations'][0]['resolved_by']=='provider_time_nearest_within_1s'
-    assert metric['locations'][0]['start']==1000001000
 
 
 def test_report_pages_follow_input_dimensions_even_without_selected_findings():
@@ -547,47 +486,10 @@ def test_mixed_startup_and_jank_keep_separate_comparison_contracts():
     assert report_overall({'ledgers':books},'startup')==(100,0)
 
 
-def test_unlabelled_anomaly_selection_uses_robust_reference_not_all_rows():
-    def row(side, duration):
-        return {"side": side, "start_ns": 0, "end_ns": duration,
-                "metric_id": None, "result": {"functions": [
-                    {"name": "prepare source 300", "start_ns": 0, "end_ns": duration}
-                ]}}
-    observations = [row("baseline", x) for x in (100_000, 101_000, 99_000)]
-    observations += [row("target", 102_000), row("target", 180_000)]
-    select(observations)
-    target = [x for x in observations if x["side"] == "target"]
-    assert [x["selection"]["selected"] for x in target] == [False, True]
-    assert all(x["normalized_function"] == "prepare source {n}" for x in observations)
 
 
-def test_unlabelled_fragment_plan_is_bounded_deterministic_and_auditable():
-    rows=[]
-    for index,duration in enumerate((100_000,101_000,99_000,100_500)):
-        rows.append({'source_id':'baseline','side':'baseline','key':'1:%d' % index,
-                     'name':'DrawFrame 1','duration_ns':duration})
-    for index,duration in enumerate((100_000,180_000,190_000,200_000)):
-        rows.append({'source_id':'target','side':'target','key':'1:%d' % index,
-                     'name':'DrawFrame 2','duration_ns':duration})
-    first=plan_unlabelled_fragments(rows,max_observations=3)
-    second=plan_unlabelled_fragments(list(reversed(rows)),max_observations=3)
-    assert first==second
-    inventory=first['inventory']
-    assert inventory['candidate_fragments']==8
-    assert inventory['materialized_fragments']==3
-    assert inventory['selected_anomaly_fragments']==3
-    assert inventory['omitted_anomaly_fragments']==0
-    assert inventory['status']=='budget_exhausted'
 
 
-def test_fragment_plan_preserves_aggregate_hint_without_promoting_it_to_cause():
-    signal={'dominant_state':'runnable','pressure_time_ms':12.5,
-            'scope':'whole_trace_non_causal_hint'}
-    rows=[{'source_id':'target','side':'target','key':'1:1','name':'DrawFrame',
-           'duration_ns':100_000,'aggregate_signal':signal}]
-    plan=plan_unlabelled_fragments(rows,max_observations=1)['by_source']['target']['1:1']
-    assert plan['aggregate_signal']==signal
-    assert 'cause' not in plan['aggregate_signal']
 
 
 def test_startup_ledger_uses_measurement_median_not_record_count():

@@ -849,7 +849,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             continue
         hypothesis = _display_hypothesis(finding)
         scope = _scope(finding)
-        comparison = finding.get('comparison', {})
+        from .paired_frame_report import frame_comparison
+        comparison = frame_comparison(finding.get('comparison'))
         baseline = by_id.get(comparison.get('baseline_observation_id'))
         cause = _hypothesis_title(hypothesis)
         cause_detail = _hypothesis_detail(hypothesis)
@@ -978,6 +979,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         from .native_supplementary_projection import append_native_supplementary,append_content_submission_summaries
         target['analysis_results']=append_native_supplementary(target['analysis_results'],finding)
         target['analysis_results']=append_content_submission_summaries(target['analysis_results'],finding)
+        from .native_supplementary_projection import append_native_investigation_evidence
+        target['analysis_results']=append_native_investigation_evidence(target['analysis_results'],finding)
         baseline_data = None
         if baseline:
             baseline_result = baseline.get('result') or {}

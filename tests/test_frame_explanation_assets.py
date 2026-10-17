@@ -7,6 +7,19 @@ from perfsage.vnext.external_report import project_report
 from test_report_adapter_contracts import input_cases
 
 
+def test_prepared_report_does_not_call_analysis_or_history(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    from perfsage.frame_marker_statistics import FrameMarkerStatistics
+    value=deepcopy(input_cases()['chart/aosp']);path=tmp_path/'analysis.json'
+    write_result(path,value);original=path.read_bytes();prepare(path)
+    def forbidden(*args,**kwargs):raise AssertionError('rendering invoked analysis')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    monkeypatch.setattr(native_unit,'reduce',forbidden)
+    monkeypatch.setattr(FrameMarkerStatistics,'snapshot_applications',forbidden)
+    prepare(path) # Same generation must also avoid analysis.
+    for _ in range(2):
+        with project_report(path) as (data,_):assert list(data['frame']['items'])
+    assert path.read_bytes()==original
 
 
 def test_changed_results_are_rejected_until_application_prepares(tmp_path):
@@ -21,6 +34,16 @@ def test_changed_results_are_rejected_until_application_prepares(tmp_path):
     assert open_asset(ResultReader(path)) is not None
 
 
+def test_content_bound_snapshot_can_be_relocated_without_investigation(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    path=tmp_path/'analysis.json';write_result(path,input_cases()['comparison']);prepare(path)
+    destination=tmp_path/'archive';destination.mkdir()
+    shutil.copyfile(path,destination/path.name)
+    shutil.copyfile(asset_path(path),asset_path(destination/path.name))
+    def forbidden(*args,**kwargs):raise AssertionError('relocated result was investigated again')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    assert open_asset(ResultReader(destination/path.name)) is not None
+    prepare(destination/path.name)
 
 
 def test_atomic_failure_preserves_previous_snapshot(tmp_path,monkeypatch):
@@ -57,6 +80,21 @@ def test_prepared_names_survive_unavailable_raw_trace(tmp_path,monkeypatch):
         assert items and items[0]['app_name'].startswith('com.example.thread')
 
 
+def test_v1_snapshot_upgrade_preserves_decisions_without_analysis(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    from perfsage.frame_marker_statistics import FrameMarkerStatistics
+    path=tmp_path/'analysis.json';write_result(path,input_cases()['chart/aosp']);prepare(path)
+    current=ResultReader(asset_path(path));header=current.read_metadata();rows=list(current.iter_findings())
+    write_result(asset_path(path),dict(schema='codrax-frame-explanations/1',source_identity=header['source_identity'],
+        source_sha256=header['source_sha256'],findings=rows))
+    def forbidden(*args,**kwargs):raise AssertionError('name upgrade repeated analysis or history query')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    monkeypatch.setattr(native_unit,'reduce',forbidden)
+    monkeypatch.setattr(FrameMarkerStatistics,'snapshot_applications',forbidden)
+    prepare(path)
+    upgraded=ResultReader(asset_path(path))
+    assert list(upgraded.iter_findings())==rows
+    assert upgraded.read_metadata()['schema']=='codrax-frame-explanations/2'
 
 
 def test_pending_names_cannot_redirect_snapshot_to_trace_directory(tmp_path,monkeypatch):
@@ -123,7 +161,7 @@ def test_name_projection_failure_preserves_previous_asset_and_cleans_scratch(tmp
 
 @pytest.mark.parametrize('case',['chart/aosp','comparison'])
 def test_cohort_projection_reads_display_fields_without_mechanism_analysis(tmp_path,monkeypatch,case):
-    from perfsage.analysis import mechanisms
+    from perfsage import native_unit
     from perfsage.vnext import frame_explanation_assets as module
     value=deepcopy(input_cases()[case]);path=tmp_path/'analysis.json'
     for row in value['findings']:
@@ -135,6 +173,6 @@ def test_cohort_projection_reads_display_fields_without_mechanism_analysis(tmp_p
         return iterate(reader,*args,**kwargs)
     monkeypatch.setattr(ResultReader,'iter_findings',tracked)
     def forbidden(*args,**kwargs):raise AssertionError('saved display preparation investigated facts')
-    monkeypatch.setattr(mechanisms,'build_frame_mechanism_context',forbidden)
+    monkeypatch.setattr(native_unit,'reduce',forbidden)
     prepare(path)
     assert fields and fields[0]==module._DISPLAY_FIELDS

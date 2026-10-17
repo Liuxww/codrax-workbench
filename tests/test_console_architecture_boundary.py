@@ -16,6 +16,9 @@ from perfsage.vnext.fence_input_policy import validate_present_fence_adapter
     'perfsage.cli', 'perfsage.provider_v2', 'perfsage.diagnosis_orchestrator',
     'perfsage.solution_mining', 'perfsage.vnext.cli', 'perfsage.vnext.window_analysis',
     'perfsage.trace_pipeline_vnext', 'perfsage.analysis.pipeline',
+    'perfsage.frame_behavior_context', 'perfsage.frame_function_index',
+    'perfsage.progressive_facts', 'perfsage.vnext.cohort_identity',
+    'perfsage.vnext.operation_display',
 ])
 def test_retired_analysis_entry_is_absent(module):
     assert importlib.util.find_spec(module) is None
@@ -49,7 +52,8 @@ def test_production_functions_have_no_dangling_global_names():
     missing = []
     for path in root.rglob('*.py'):
         table = symtable.symtable(path.read_text(encoding='utf-8-sig'), str(path), 'exec')
-        known = set(table.get_identifiers()) | set(dir(builtins)) | {
+        known = {symbol.get_name() for symbol in table.get_symbols()
+                 if symbol.is_assigned() or symbol.is_imported() or symbol.is_namespace()} | set(dir(builtins)) | {
             '__file__', '__name__', '__package__', '__spec__', '__builtins__'}
         def visit(scope):
             for symbol in scope.get_symbols():

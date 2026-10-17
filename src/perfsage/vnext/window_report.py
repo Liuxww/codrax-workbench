@@ -163,7 +163,7 @@ def _window_finding(row):
                    test_case=window.get('test_case_name') or '',
                    operation=window.get('operation_name') or '',
                    platform=(representative or {}).get('platform'),
-                   do_frame_vsync_id=(representative or {}).get('do_frame_vsync_id'),
+                   do_frame_vsync_id=(representative or {}).get('do_frame_vsync_id',(representative or {}).get('frame_identity')),
                    observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
             '观测区间 '+_interval_label(window)),
@@ -187,7 +187,9 @@ def _window_finding(row):
             frame_location_source=decision.get('frame_location_source'),associated_chains=decision.get('associated_chains'),
             explanation_coverage=row.get('explanation_coverage'),selection_mode=decision.get('selection_mode'),
             composition_inventory=decision.get('composition_inventory'),
-            interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
+            interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or list(dict.fromkeys(
+                f.get('frame_identity',f.get('do_frame_vsync_id')) for f in decision.get('candidate_frames') or []
+                if f.get('frame_identity',f.get('do_frame_vsync_id')) is not None)),
             interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
@@ -210,7 +212,7 @@ def _window_finding(row):
             **({'drawing_duration_ms':decision['drawing_duration_ns']/1e6} if decision.get('gap_scope') else {}))),status
 
 
-def _report_windows(windows):
+def _raw_report_windows(windows):
     """One observation window owns one report entry, with nested frame evidence."""
     from .window_chain_projection import window_chart,causes
     for row in windows:
@@ -279,6 +281,16 @@ def _report_windows(windows):
             trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
         yield dict(row,explanations=causes(details),explanation_coverage=coverage,
             interval_trace_evidence=dict(title='应用至Fence完整链路',target=trace_chart) if trace_chart else None)
+
+
+def _report_windows(windows):
+    from .window_preview import project_window_preview
+    for row in _raw_report_windows(windows):
+        current=(row.get('interval_trace_evidence') or {}).get('target')
+        chart=project_window_preview(row,current)
+        if chart:
+            yield dict(row,interval_trace_evidence=dict(title=chart.get('title') or '应用帧及关联线程',target=chart))
+        else:yield row
 
 
 def build_fence_window_payload(result):
