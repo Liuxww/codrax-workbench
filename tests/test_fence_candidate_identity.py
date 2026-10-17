@@ -15,20 +15,6 @@ def raw_frames():
     return raw
 
 
-@pytest.mark.parametrize('kind',['fence_frame','short_frames'])
-def test_decision_candidates_have_priority_and_receive_deep_queries(kind):
-    raw=raw_frames();trace=trace_for(raw)
-    frames,_=windows._relevant_frames(raw,0,80_000_000,lookback_ns=50_000_000,frame_platform='aosp')
-    preferred=frames[0]
-    decision=dict(kind=kind,representative=preferred if kind=='fence_frame' else None,
-        candidate_frames=[preferred],threshold_ns=33_333_334,refresh_period_ns=16_666_667,
-        interval=dict(start_ns=preferred['start_ns'],end_ns=preferred['end_ns'],interval_ns=2_000_000))
-    request=WindowRequest(row(0,80),'fence-gap','python','aosp',0,80_000_000,60,{})
-    selected=windows._select_window_scope(request,trace,(frames,False,None),decision_override=decision)
-    assert selected.candidates==[preferred]
-    assert selected.ownership_frames==[preferred]
-    assert selected.queries[0]['analysis_depth']=='deep'
-    assert selected.queries[0]['frame_vsync_id']==1
 
 
 def test_same_tid_recorded_process_alias_requires_exact_render_frame_id():

@@ -103,26 +103,3 @@ def test_query_cancellation_is_not_converted_into_unpaired_result():
     rows,facts=setup()
     def cancelled(*args):raise CancelledError('cancel query')
     with pytest.raises(CancelledError):investigate_startup_pairs(rows,facts,query=cancelled)
-
-
-def test_production_startup_pipeline_publishes_raw_difference(tmp_path):
-    import json
-    from perfsage.startup_pipeline import run_startup_analysis
-    rows=[]
-    for side,duration in [('target',.1),('baseline',.02)]:
-        path=tmp_path/(side+'.ftrace')
-        path.write_text('test.app-7 ( 7) [000] .... 1.000000: sched_switch: prev_pid=0 prev_state=R ==> next_pid=7\n'
-            'test.app-7 ( 7) [000] .... 1.001000: print: B|7|inflate\n'+
-            'test.app-7 ( 7) [000] .... %.6f: print: E\n' % (1.+duration)+
-            'test.app-7 ( 7) [000] .... %.6f: sched_switch: prev_pid=7 prev_state=S ==> next_pid=0\n' % (1.+duration+.001),encoding='utf-8')
-        rows.append(dict(side=side,trace_id=side,startup_id='launch',trace_path=str(path),platform='aosp',
-            application_name='test.app',thread_id=7,start_us=1000000,response_us=1001000,
-            first_frame_us=1000000+duration*1e6,complete_us=1000000+duration*1e6))
-    class Provider:
-        def scan_startups(self):return rows
-    outcome=run_startup_analysis(Provider(),tmp_path/'output',workers=2,analysis_config=dict(backend='python'))
-    result=json.loads(Path(outcome['result_path']).read_text(encoding='utf-8'))
-    target=next(r for r in result['startups'] if r['side']=='target')
-    assert target['startup_comparison']['investigation']['status']=='explained'
-    assert target['startup_comparison']['causes'][0]['impact_duration_ms']==80
-    assert 'inflate执行增加' in Path(outcome['report_path']).read_text(encoding='utf-8')

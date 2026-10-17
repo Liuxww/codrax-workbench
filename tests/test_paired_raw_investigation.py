@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from perfsage.vnext.engine import _attach_pair_comparison as attach_measurements
+from perfsage.analysis.paired_facts import _attach_pair_comparison as attach_measurements
 from perfsage.analysis.paired import investigate_pair, attach_pair_investigations
 from perfsage.vnext.paired_frame_report import project_causes, conclusion_mode
 
@@ -195,16 +195,11 @@ def test_unselected_pair_is_not_promoted_and_cancellation_propagates():
 def test_production_engine_joint_investigation_reaches_report(tmp_path,monkeypatch):
     from perfsage.vnext.engine import create_run,analyze_run
     from perfsage.vnext.legacy_report_adapter import adapt
-    from perfsage.vnext import legacy_frame_matching
-    monkeypatch.setenv('PERFSAGE_DISABLE_NATIVE','1')
-    def match(self,target,baseline,selected,*events):
-        return [dict(alignment=dict(matches=[dict(
-            target_frame_key=target[0]['trace_path_id']+'::'+target[0]['function_name'],
-            baseline_frame_key=baseline[0]['trace_path_id']+'::'+baseline[0]['function_name'],score=.9,quality='high')]))]
-    monkeypatch.setattr(legacy_frame_matching.InteractionFrameMatcher,'match_target_frames',match)
     def trace(path,duration,frame):
         path.write_text('test.app-10 ( 10) [000] .... 1.000000: sched_switch: prev_pid=0 prev_state=R ==> next_pid=10\n'
             'test.app-10 ( 10) [000] .... 1.010000: print: B|10|Choreographer#doFrame %d\n' % frame+
+            'test.app-10 ( 10) [000] .... 1.010100: print: B|10|BusinessPaint\n'+
+            'test.app-10 ( 10) [000] .... 1.010200: print: E\n'+
             'test.app-10 ( 10) [000] .... 1.011000: print: B|10|RV OnLayout\n'+
             'test.app-10 ( 10) [000] .... %.6f: print: E\n' % (1.01+duration-.001)+
             'test.app-10 ( 10) [000] .... %.6f: print: E\n' % (1.01+duration)+

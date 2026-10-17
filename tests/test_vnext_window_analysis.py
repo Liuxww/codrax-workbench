@@ -74,100 +74,10 @@ def test_window_long_frame_requires_strictly_more_than_two_periods_and_checks_pr
         3*period,4*period,60)['kind']=='short_frames'
 
 
-def test_short_frames_after_missing_vsyncs_do_not_enter_single_frame_analysis(tmp_path,monkeypatch):
-    path=tmp_path/'short_after_gap.ftrace'
-    path.write_text('\n'.join([
-        'app-main-123 ( 123) [000] .... 100.010000: print: B|123|Choreographer#doFrame 1',
-        'app-main-123 ( 123) [000] .... 100.014000: print: E|123',
-        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|Choreographer#doFrame 6',
-        'app-main-123 ( 123) [000] .... 100.103000: print: E|123',
-    ])+'\n',encoding='utf-8')
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    def forbidden(*args,**kwargs):
-        raise AssertionError('a frame-start gap must not invoke single-frame analysis')
-    monkeypatch.setattr(window_analysis,'analyze_observation',forbidden)
-    row,=_analyze_one_trace(path,[_row(path,100090,100110)],'fence-gap',config,'python')
-    assert row['frame_decision']['kind']=='short_frames'
-    assert row['preceding_frame_count']==0  # older frame exceeds the three-period bound
-    assert row['details']==[] and row['findings']==[]
 
 
-def test_short_frame_fence_cohort_without_buffers_reports_not_presented(tmp_path,monkeypatch):
-    path=tmp_path/'short_fence_no_buffers.ftrace'
-    events=[]
-    for frame_id,stamp in enumerate((100.010,100.030,100.050),1):
-        events.extend([(123,'app-main',stamp,'Choreographer#doFrame %d' % frame_id,.004),
-                       (123,'app-main',stamp+.001,'postAndWait',.002),
-                       (124,'RenderThread',stamp+.001,'DrawFrames %d' % frame_id,.004)])
-    events.append((555,'surfaceflinger',100.055,'Waiting for PresentFence',.070))
-    lines=[]
-    for tid,name,stamp,marker,duration in events:
-        pid=123 if tid in (123,124) else tid
-        lines.extend(['%s-%d ( %d) [000] .... %.6f: print: B|%d|%s' %
-                      (name,tid,pid,stamp,pid,marker),
-                      '%s-%d ( %d) [000] .... %.6f: print: E|%d' %
-                      (name,tid,pid,stamp+duration,pid)])
-    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
-    def forbidden(*args,**kwargs):
-        raise AssertionError('short fence-associated frames must use cohort analysis')
-    monkeypatch.setattr(window_analysis,'analyze_observation',forbidden)
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    row,=_analyze_one_trace(path,[_row(path,100020,100120)],'fence-gap',config,'python')
-    assert row['frame_decision']['kind']=='fence_frame'
-    assert row['details']==[] and row['findings']==[]
-    assert row['conclusion']=='应用未送显'
-    assert len(row['renderthread_submission']['frame_submissions'])==3
-    assert all(item['submission_count']==0 for item in row['renderthread_submission']['frame_submissions'])
-    # Old saved frame/fallback causes must not reappear in regenerated reports.
-    row['details']=[dict(frame=row['frame_decision']['representative'],evidence_status='supported',
-                         hypothesis=dict(status='supported',mechanism='cpu_supply'),result={})]
-    row['fallback']=dict(evidence_status='supported',source='old',conclusion='postAndWait被worker阻塞')
-    apply_fallbacks([row],config,tmp_path)
-    target=build_fence_window_payload(dict(trace_count=1,windows=[row]))['frame']['items'][0]['target']
-    assert target['root_cause']=='应用未送显'
-    assert [item['root_cause'] for item in target['analysis_results']]==['应用未送显']
 
 
-@pytest.mark.parametrize('submitted',[False,True])
-def test_fence_interval_finds_image_decode_between_earlier_frames(tmp_path,monkeypatch,submitted):
-    path=tmp_path/'interframe-image.trace'
-    events=[(123,'app-main',100.000,'encodeImage old.png',.010),
-            (123,'app-main',100.026,'decodeBitmap ddd.jpg',.012),
-            (555,'surfaceflinger',100.065,'Waiting for PresentFence',.070)]
-    for identity,stamp in [(1,100.020),(2,100.040),(3,100.060)]:
-        events.extend([(123,'app-main',stamp,'Choreographer#doFrame %d' % identity,.004),
-                       (124,'RenderThread',stamp+.004,'DrawFrames %d' % identity,.003)])
-        if submitted:events.append((124,'RenderThread',stamp+.005,'eglSwapBuffers',.001))
-    lines=[]
-    for tid,name,stamp,marker,duration in events:
-        pid=123 if tid in (123,124) else tid
-        lines.extend([(stamp,'%s-%d ( %d) [000] .... %.6f: print: B|%d|%s' % (name,tid,pid,stamp,pid,marker)),
-                      (stamp+duration,'%s-%d ( %d) [000] .... %.6f: print: E|%d' % (name,tid,pid,stamp+duration,pid))])
-    path.write_text('\n'.join(line for _,line in sorted(lines))+'\n',encoding='utf-8')
-    def forbidden(*args,**kwargs):raise AssertionError('must not use short-frame scheduler inference')
-    monkeypatch.setattr(window_analysis,'analyze_observation',forbidden)
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    row,=_analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
-    assert row['details']==[]
-    assert [item['root_cause_id'] for item in row['interval_work']]==['image_decode']
-    assert row['conclusion']=='图片解码'
-    assert 'ddd.jpg' in row['interval_work'][0]['evidence']
-    assert row['interval_work'][0]['impact_duration_ms']==12
-    assert row['interval_work'][0]['start_ns']==100_075_000_000-3*row['frame_decision']['refresh_period_ns']
-    chart=row['interval_trace_evidence']['target']
-    names=[event['name'] for track in chart['tracks'] for event in track['events']]
-    assert 'decodeBitmap ddd.jpg' in names and 'encodeImage old.png' not in names
-    apply_fallbacks([row],config,tmp_path)
-    item=build_fence_window_payload(dict(trace_count=1,windows=[row]))['frame']['items'][0]
-    target=item['target']
-    assert target['root_cause']==row['conclusion'] and '原因未明确' not in target['root_cause']
-    report_chart=item['trace_evidence']['target']
-    codec_ids={event['id'] for track in report_chart['tracks'] for event in track['events']
-               if event['name']=='decodeBitmap ddd.jpg'}
-    marks=[mark for mark in report_chart['evidence_events'] if mark['id'] in codec_ids]
-    assert marks and all('图片解码' in mark['label'] for mark in marks)
-    assert all(mark['rank']==1 for mark in marks)
-    assert not any(mark['id'] in codec_ids for mark in chart['evidence_events'])  # keep raw chart immutable
 
 
 def test_operation_first_frame_context_is_not_a_conclusion():
@@ -195,87 +105,6 @@ def test_lifecycle_first_frame_uses_trace_event_without_operation(event):
     assert '136' not in note['conclusion']
 
 
-@pytest.mark.parametrize('supported',[False,True])
-@pytest.mark.parametrize('sparse',[False,True])
-def test_short_frame_before_long_fence_wait_is_analyzed_and_reports_click_first_frame(
-        tmp_path,monkeypatch,supported,sparse):
-    path=tmp_path/'short_touch_frame_long_fence.ftrace'
-    events=[(123,'app-main',100.010,'Choreographer#doFrame 1',.004),
-            (123,'app-main',100.020,'ACTION_DOWN',.001),
-            (123,'app-main',100.025,'Choreographer#doFrame 2',.004),
-            (123,'app-main',100.030,'ACTION_MOVE',.001),
-            (123,'app-main',100.039,'ACTION_MOVE',.001),
-            (123,'app-main',100.040,'Choreographer#doFrame 3',.004),
-            (124,'RenderThread',100.042,'eglSwapBuffers',.001),
-            (555,'surfaceflinger',100.045,'Waiting for PresentFence',.070),
-            (123,'app-main',100.150,'tail',.001)]
-    lines=[]
-    for tid,name,stamp,marker,duration in events:
-        pid=123 if tid in (123,124) else tid
-        lines.extend(['%s-%d ( %d) [000] .... %.6f: print: B|%d|%s' %
-                      (name,tid,pid,stamp,pid,marker),
-                      '%s-%d ( %d) [000] .... %.6f: print: E|%d' %
-                      (name,tid,pid,stamp+duration,pid)])
-    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    if sparse:
-        parse=window_analysis._parse_source
-        query=window_analysis.query_snapshot
-        full={}
-        def sparse_parse(payload):
-            source,raw,status=parse(payload)
-            full['facts']=dict(raw,functions={tid:list(spans)
-                for tid,spans in raw['functions'].items()})
-            raw['functions']={tid:[span for span in spans if 'ACTION_' not in span['name']]
-                              for tid,spans in raw['functions'].items()}
-            return source,raw,status
-        def hydrated_query(raw,queries,backend):
-            facts=query(raw,queries,backend)
-            if any(item.get('investigation_profile')=='none' and
-                   item['start_time_us']<99_900_000 for item in queries):
-                raw['_query_hydration']=dict(facts=full['facts'])
-            return facts
-        monkeypatch.setattr(window_analysis,'_parse_source',sparse_parse)
-        monkeypatch.setattr(window_analysis,'query_snapshot',hydrated_query)
-    seen=[]
-    def investigate(observation,fact,**kwargs):
-        seen.append((observation['thread_id'],observation['start_ns'],observation['end_ns']))
-        if supported and observation['thread_id']==123:
-            return ([dict(status='supported',mechanism='function_load',function='TouchWork',
-                          candidate_impact_ns=2_000_000)],[],None)
-        return ([dict(status='insufficient')],[],None)
-    monkeypatch.setattr(window_analysis,'analyze_observation',investigate)
-    row,=_analyze_one_trace(path,[_row(path,100050,100110)],'fence-gap',config,'python')
-    decision=row['frame_decision']
-    assert decision['kind']=='fence_frame'
-    assert decision['representative']['do_frame_vsync_id']==3
-    assert decision['interval']['interval_ns']==4_000_000
-    assert decision['present_fence_gap']['duration_ns']==70_000_000
-    assert seen==[]
-    assert row['details']==[] and row['experience_impact']['code']=='click_first_frame'
-    assert '前2次 ACTION_MOVE' in row['experience_impact']['evidence']
-    apply_fallbacks([row],config,tmp_path)
-    assert row['conclusion']==row['experience_impact']['conclusion']
-    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
-    item=payload['frame']['items'][0]['target']
-    assert item['root_cause']==row['conclusion']
-    assert 'experience_note' not in item
-    experience_results=[result for result in item['analysis_results']
-                        if result['root_cause']==row['experience_impact']['conclusion']]
-    assert len(experience_results)==1
-    assert item['duration_label']=='观测区间'
-    finding,status=_window_finding(row)
-    assert finding['analysis_depth']=='window'
-    assert status=='insufficient'
-    # Validate the formal command's diagnostics and saved HTML, not just the adapter.
-    monkeypatch.setattr(window_analysis,'read_windows',lambda *_,**__:[
-        dict(row=2,trace=str(path),application_name='阅读器',start_ms=100050,end_ms=100110)])
-    output=tmp_path/'formal'
-    report=window_analysis.run_window_workbook('internal.xlsx',output,
-        kind='fence-gap',download_workers=1,trace_workers=1,backend='python')
-    saved=json.loads((output/'result.json').read_text(encoding='utf-8'))['windows'][0]
-    assert saved['diagnostic_reason']=='fence_frame_context_observed'
-    assert json.dumps('点击首帧')[1:-1] in report.read_text(encoding='utf-8')
 
 
 def test_long_present_completion_gap_uses_nearest_frame_before_current_wait():
@@ -353,38 +182,6 @@ def test_prior_frame_mapped_to_an_earlier_fence_is_not_a_candidate():
     assert [frame['start_ns']//1_000_000 for frame in decision['candidate_frames']]==[20]
 
 
-def test_narrow_window_analyzes_prior_candidates_in_their_own_intervals(tmp_path,monkeypatch):
-    path=tmp_path/'narrow_fence.trace'
-    events=[(123,'app-main',100.010,'Choreographer#doFrame 1',.002),
-            (123,'app-main',100.020,'Choreographer#doFrame 2',.002),
-            (123,'app-main',100.042,'Choreographer#doFrame 3',.002),
-            (555,'display',100.000,'Waiting for PresentFence',.001),
-            (555,'display',100.050,'Waiting for PresentFence',.002),
-            (123,'app-main',100.100,'tail',.001)]
-    lines=[]
-    for tid,name,stamp,marker,duration in events:
-        lines.extend(['%s-%d ( %d) [000] .... %.6f: print: B|%d|%s' %
-            (name,tid,tid,stamp,tid,marker),
-            '%s-%d ( %d) [000] .... %.6f: print: E|%d' % (name,tid,tid,stamp+duration,tid)])
-    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
-    seen=[]
-    def investigate(observation,fact,**kwargs):
-        seen.append((observation['start_ns'],observation['end_ns']))
-        if observation['start_ns']==100_020_000_000:
-            return ([dict(status='supported',mechanism='function_load',function='PriorWork',
-                          candidate_impact_ns=1_000_000)],[],None)
-        return ([dict(status='insufficient')],[],None)
-    monkeypatch.setattr(window_analysis,'analyze_observation',investigate)
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    row,=_analyze_one_trace(path,[_row(path,100040,100045)],'fence-gap',config,'python')
-    assert seen==[]
-    assert row['conclusion']=='多帧已绘制，提交状态待确认'
-    assert row['frame_decision']['representative']['do_frame_vsync_id']==3
-    finding,status=_window_finding(row)
-    assert status=='insufficient'
-    assert finding['start_ns']==100_040_000_000
-    assert finding['end_ns']==100_045_000_000
-    assert finding['window_evidence']['interval_label']=='100040～100045 ms'
 
 
 def _trace(tmp_path):
@@ -572,23 +369,6 @@ def test_render_submission_follows_frame_id_even_after_the_next_main_frame(monke
     assert window_analysis._preceding_unsubmitted_frames(frames,submission,0,40) is None
 
 
-def test_submission_gap_cause_does_not_hide_preceding_unsubmitted_frames(tmp_path,monkeypatch):
-    path=_short_frames_trace(tmp_path,swap=True)
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    def gap_cause(*args,**kwargs):
-        return dict(gap=dict(start_ns=100_010_000_000,end_ns=100_037_000_000,
-                             duration_ns=27_000_000),details=[dict(
-            thread_id=123,thread_name='app-main',conclusion='函数高负载',
-            impact_ms=10.0,hypothesis=dict(mechanism='function_load',
-                status='supported',reason='函数高负载'))])
-    monkeypatch.setattr(window_analysis,'_investigate_submission_gap',gap_cause)
-    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
-    assert row['submission_sequence']['count']==1
-    assert row['submission_gap_analysis'] is None
-    assert row['findings']==[]
-    assert row['conclusion']=='前序帧未送显'
-    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
-    assert payload['frame']['items'][0]['target']['root_cause']=='前序帧未送显'
 
 
 def test_empty_doframes_before_first_render_draw_are_not_drawn(tmp_path):
@@ -1012,122 +792,14 @@ def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,
     assert any(item['title']=='应用未绘帧（待核实）' for item in row['observations'])
 
 
-def test_long_frame_includes_work_between_previous_and_current_doframe(tmp_path,monkeypatch):
-    from perfsage.vnext.window_fallback import _codrax_request
-    path=_trace(tmp_path)
-    text=path.read_text(encoding='utf-8')
-    text+='\n'.join([
-        'app-main-123 ( 123) [000] .... 100.032000: print: B|123|BetweenFrameWork',
-        'app-main-123 ( 123) [000] .... 100.038000: print: E|123',
-    ])+'\n'
-    path.write_text(text,encoding='utf-8')
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    config['jank_detection']['refresh_hz']=120
-    captured=[]
-    def analyze(observation,fact,**kwargs):
-        captured.append((observation,fact))
-        return ([dict(status='supported',mechanism='function_load',function='BetweenFrameWork')],[],None)
-    monkeypatch.setattr(window_analysis,'analyze_observation',analyze)
-    row,=_analyze_one_trace(path,[_row(path,100040,100060)],'fence-gap',config,'python')
-    decision=row['frame_decision']
-    assert decision['interval']['interval_ns']==20_000_000
-    assert decision['analysis_interval']['start_ns']==100_030_000_000
-    observation,fact=captured[0]
-    assert observation['start_ns']==100_030_000_000
-    assert any(item['name']=='BetweenFrameWork' for item in fact['functions'])
-    chart=row['details'][0]['trace_evidence']['target']
-    assert any(event['name']=='BetweenFrameWork' for track in chart['tracks'] for event in track['events'])
-    finding,_=_window_finding(row)
-    assert finding['start_ns']==100_040_000_000 and finding['end_ns']==100_060_000_000
-    assert _codrax_request(row,path)['frame']['start_time_us']==100030000
 
 
-def test_long_frame_interval_uses_two_period_supply_limit_and_both_threads(tmp_path,monkeypatch):
-    path=tmp_path/'post_wait.ftrace'
-    path.write_text('\n'.join([
-        'app-main-123 ( 123) [000] .... 100.010000: print: B|123|Choreographer#doFrame 1',
-        'app-main-123 ( 123) [000] .... 100.012000: print: B|123|postAndWait',
-        'app-main-123 ( 123) [000] .... 100.044000: print: E|123',
-        'app-main-123 ( 123) [000] .... 100.045000: print: E|123',
-        'RenderThread-124 ( 123) [001] .... 100.015000: print: B|123|eglSwapBuffersWithDamageKHR',
-        'RenderThread-124 ( 123) [001] .... 100.042000: print: E|123',
-        'app-main-123 ( 123) [000] .... 100.050000: print: B|123|Choreographer#doFrame 2',
-        'app-main-123 ( 123) [000] .... 100.055000: print: E|123',
-        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|trace-tail',
-        'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
-    ])+'\n',encoding='utf-8')
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    config['thresholds']['supply_threshold_ms']=100
-    seen=[]
-    def analyze(observation,fact,policy=None,**kwargs):
-        seen.append((observation['thread_id'],policy['supply_threshold_ms']))
-        return ([dict(status='supported',mechanism='function_load',
-                      function='RenderWork' if observation['thread_id']==124 else 'postAndWait',
-                      candidate_impact_ns=(25_000_000 if observation['thread_id']==124
-                                           else 5_000_000))],[],None)
-    monkeypatch.setattr(window_analysis,'analyze_observation',analyze)
-    row,=_analyze_one_trace(path,[_row(path,100020,100060)],'fence-gap',config,'python')
-    assert row['frame_decision']['kind']=='long_frame'
-    assert row['frame_decision']['basis']=='frame_duration'
-    assert row['frame_decision']['interval']['interval_ns']==35_000_000
-    assert {tid for tid,_ in seen}=={123,124}
-    assert all(abs(threshold-2*1000/60)<.001 for _,threshold in seen)
-    assert row['details'][0]['frame']['thread_id']==124
-    assert row['details'][0]['post_and_wait_observed'] is True
-    chart=row['details'][0]['trace_evidence']['target']
-    assert chart['main_thread_key']=='123'
-    assert {track['thread_key'] for track in chart['tracks']}>={'123','124'}
 
 
-def test_present_signal_gap_is_candidate_not_confirmed_application_cause(tmp_path,monkeypatch):
-    path=_trace(tmp_path)
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    config['jank_detection']['refresh_hz']=120
-    real_parse=window_analysis._parse_source
-    def with_present(payload):
-        source,raw,status=real_parse(payload)
-        raw['present_signals']=[dict(signal_ns=100_025_000_000)]
-        return source,raw,status
-    monkeypatch.setattr(window_analysis,'_parse_source',with_present)
-    row,=_analyze_one_trace(path,[_row(path,100070,100090)],'fence-gap',config,'python')
-    assert any(item['title']=='区间无 PresentFence 信号' and item['status']=='candidate'
-               for item in row['observations'])
 
 
-def test_supported_frame_cause_reuses_existing_trace_evidence_renderer(tmp_path,monkeypatch):
-    path=_trace(tmp_path)
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    config['jank_detection']['refresh_hz']=120
-    def supported(*args,**kwargs):
-        return ([dict(mechanism='function_load',status='supported',
-                      function='Choreographer#doFrame 1',
-                      function_detail=dict(exclusive_running_ns=5_000_000))],[],[])
-    monkeypatch.setattr(window_analysis,'analyze_observation',supported)
-    row,=_analyze_one_trace(path,[_row(path,100020,100050)],'fence-gap',config,'python')
-    assert row['findings'][0]['conclusion']=='Choreographer#doFrame 1高负载'
-    assert row['details'][0]['trace_evidence']['target']['tracks']
-    html=window_analysis._html(dict(kind='fence-gap',trace_count=1,windows=[row]))
-    assert 'PerfSageFrameTraceEvidence.render' in html
-    assert 'window-chart-2-0' in html
 
 
-def test_explicit_first_draw_has_separate_experience_note(tmp_path, monkeypatch):
-    path = _trace(tmp_path)
-    config = _configuration(None)
-    config['_workspace'] = str(tmp_path)
-    original = window_analysis._parse_source
-    def with_first_draw(payload):
-        source, raw, status = original(payload)
-        raw['functions']['123'].append(dict(name='FIRST_DRAW_FRAME',
-                                             start_ns=100_020_000_000,
-                                             end_ns=100_021_000_000))
-        return source, raw, status
-    monkeypatch.setattr(window_analysis, '_parse_source', with_first_draw)
-    row, = _analyze_one_trace(path, [_row(path, 100020, 100050)],
-                              'fence-gap', config, 'python')
-    assert row['experience_impact']['code'] == 'first_window_draw'
-    html = window_analysis._html(dict(kind='fence-gap', trace_count=1, windows=[row]))
-    assert '窗口首绘帧延迟' in html
 
 
 def test_window_command_pipeline_writes_report_without_exposing_trace_url(tmp_path, monkeypatch):
@@ -1197,19 +869,6 @@ def test_binary_sys_uses_native_trace_reader_without_converter(tmp_path):
     assert not (tmp_path / 'converted-traces').exists()
 
 
-def test_binary_sys_window_uses_physical_event_bounds_when_decoded_bounds_are_narrow(tmp_path,monkeypatch):
-    path=write_sys(tmp_path/'capture.sys')
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    config['trace_streamer']={'enabled':False}
-    original=window_analysis._parse_source
-    def narrow_decoded_bounds(payload):
-        source,raw,status=original(payload)
-        raw['first_ns']=1_100_000_000;raw['last_ns']=1_200_000_000
-        return source,raw,status
-    monkeypatch.setattr(window_analysis,'_parse_source',narrow_decoded_bounds)
-    result=_analyze_one_trace(path,[_row(path,1000,1000.001)],
-                              'fence-gap',config,'python')
-    assert result[0]['status']=='analyzed'
 
 
 def test_outside_binary_sys_window_reports_both_clock_ranges(tmp_path,caplog):

@@ -1,22 +1,6 @@
 from perfsage.startup_auto import scan_startups
 
 
-def test_first_frame_auto_loads_all_resolver_windows_once(monkeypatch,tmp_path):
-    from perfsage import startup_auto, startup_pipeline, startup_presentation
-    source=tmp_path/'large.ftrace'
-    rows=[dict(trace_path=str(source),side='target',start_us=a,first_frame_us=b)
-          for a,b in [(100,200),(3_000_000,3_200_000)]]
-    monkeypatch.setattr(startup_auto,'scan_startups',lambda *args:rows)
-    monkeypatch.setattr(startup_presentation,'resolve_startup_presentation',lambda row,facts:dict(row))
-    calls=[]
-    def parse(path,cache,windows=None,**options):
-        assert options.get('retain_resource_context') is True
-        calls.append((path,windows));return ({},False)
-    monkeypatch.setattr(startup_pipeline,'_parse_cached',parse)
-    monkeypatch.setattr(startup_auto,'run_startup_analysis',lambda *args,**kwargs:dict(status='completed'))
-    monkeypatch.setattr('perfsage.result_retention.clean_completed_run',lambda *args:None)
-    startup_auto.run_startup_traces([source],tmp_path/'out',stop_at_first_frame=True)
-    assert calls==[(str(source.resolve()),[(100,2_000_200),(3_000_000,5_200_000)])]
 
 
 def _line(tid, process, second, tag, marker):

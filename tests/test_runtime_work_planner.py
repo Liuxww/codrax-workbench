@@ -1,3 +1,4 @@
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from io import BytesIO
@@ -55,7 +56,7 @@ def registered(tmp_path,*,cases=2,model=False,baseline_only=False,managed=False)
 
 
 def test_managed_sources_reclaimed_before_report_assembly_preserving_result(tmp_path,monkeypatch):
-    native=Path('build/perfsage-result-assembly-20261015.dll').resolve()
+    native=Path(os.environ.get('PERFSAGE_TEST_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_NATIVE_LIBRARY') or 'build/perfsage-result-assembly-20261015.dll').resolve()
     monkeypatch.setenv('PERFSAGE_NATIVE_LIBRARY',str(native));monkeypatch.setenv('PERFSAGE_INTERVAL_LIBRARY',str(native))
     monkeypatch.setenv('PYTHONPATH',str(Path('src').resolve()))
     objects,planner,repository,task,publication,_=registered(tmp_path,managed=True)
@@ -117,7 +118,7 @@ def test_baseline_only_scope_is_not_silently_discarded(tmp_path):
 
 
 def test_two_case_units_execute_on_actual_native_children_and_reclaim_storage(tmp_path,monkeypatch):
-    native=Path('build/perfsage-result-assembly-20261015.dll').resolve()
+    native=Path(os.environ.get('PERFSAGE_TEST_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_NATIVE_LIBRARY') or 'build/perfsage-result-assembly-20261015.dll').resolve()
     monkeypatch.setenv('PERFSAGE_NATIVE_LIBRARY',str(native));monkeypatch.setenv('PERFSAGE_INTERVAL_LIBRARY',str(native))
     monkeypatch.setenv('PYTHONPATH',str(Path('src').resolve()))
     objects,planner,repository,task,publication,_=registered(tmp_path)

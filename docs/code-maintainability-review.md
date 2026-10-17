@@ -1,5 +1,66 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-17 内容提交改为范围补充结论
+
+按用户要求移除前端独立“内容更新通路”区域，不再逐提交重复展示路径名称。
+ContentPathIndex 的提交事实查询与 `summarize_content_submissions` 统计投影分离；
+普通雷达和 Fence 的实际 C++ 调用链均发布 `content_submission_summaries`，Python
+只追加保存的结论到 analysis_results 末尾。标题保留实际线程和路径，范围提交数、
+PresentFence 批次关联数放在详情；原始首根因、顺序和故障影响统计不变。
+相同回调内多次 Buffer 提交分别计数，正反向别名按提交调用去重；保留半开范围和取消。
+契约、迁移记录、UML 权威模型及 04-kernel 的 PlantUML／DOT／SVG 已同步。
+
+本次没有完成正向“未丢帧”分类：现有 queue／seq／RS 批次关联不能证明逐 Buffer
+及时呈现和完整目标覆盖，输出仍为 presentation_claim=false、unresolved。
+不能把等待 PresentFence 返回或一次送显直接改写为未丢帧；此项保持明确未完成，
+不在报告层增加规则或伪造已呈现收据。内部样本未提供，未声称真实内部数据已验收。
+
+全部实现和用例完成后集中验收：完整 Clang C++17／O3／Werror 构建成功，57 个生产
+对象及 10 个 smoke 对象共 67 个，10 组原生 smoke 通过。候选库为
+outputs/content-submission-summary-20261017/perfsage.dll，SHA-256 为
+dc591def416911aedf267faf85809cda39b705bdefc9b3fface6ea44117634e1；核对构建后
+全部原生源码／头文件摘要未变化，未切换服务使用的库。
+
+七个生产 ABI／窗口／报告模块集中回归最终 120 passed、3 failed（35.29 s）。
+三项均在旧 Python window solver 注入入口即被已退役边界拒绝，与前次记录相同，
+未修改旧断言或重新生成冻结输出。新增 Fence 用例最初跳过发布预览转换导致 start_ms
+缺失，修正为通过生产 mode_result 发布链后完整复测通过，不改变业务实现掩盖问题。
+前端脚本语法检查、UML 模型及单视图生成、差异空白检查通过。pytest 退出清理旧的
+系统临时目录 pytest-3278 仍出现 WinError 5，保留环境问题，不删除该目录。
+
+小合成样本的旧／新库调用耗时参考：guest Fence 1.04／0.46 s，OH 0.18／0.20 s，
+OpenHarmony 0.19／0.21 s；每项仅单次，旧库测量还与构建重叠，不据此宣称优化收益
+或显著回退，也不是 4000 Trace／大范围吞吐验收。未打开报告、重跑真实任务、
+覆盖历史报告或重启／部署服务；旧结果不在 Python 补算统计，统一部署新库并重跑后生效。
+
+## 2026-10-17 窗口报告漏投影原生首结论（05759da8）
+
+`window_report` 原先只识别旧 `frame/hypothesis/evidence_status` 明细，原生扁平
+finding 的 `primary_conclusion` 和已保存调度结果未进入窗口帧卡。本次仅修复 Python
+发布适配：按原生代表帧的 thread_id、start_ns、end_ns 精确关联保存明细，原样投影
+首结论和 result，不重新调查、不计算影响量、不选取另一帧的 supported 结论。
+旧明细兼容、原生窗口结论优先、执行失败及短帧门禁保持；帧结论不能确证 Fence gap。
+未变更跨语言接口、内核规则、UML 类关系、预算或缓存版本。
+
+代码与用例全部完成后集中验证：保存结果投影用例 20/20 通过；扩展四模块回归
+56 通过、5 失败。将报告模块在测试进程内替换为 HEAD 修改前源码后，同一 5 项仍失败：
+3 项依赖已退役的 Python window solver 注入，另 2 项为 Sleep 诊断文本／优先级反转
+分析断言，与本次报告映射无关；未改写旧预期以掩盖失败。
+测试使用 workbench-local venv 与服务既有 R11 原生库，未重构或部署 C++。
+
+只读回放任务 05759da8：单窗口仍为一条报告，首结论为 measure高负载，保存的
+exclusive Running 为 18.045 ms、帧 Running 为 32.566 ms，HTML 保留 Fence 间隔覆盖
+证据不足提示。禁止 native_unit.execute 后仍可生成 payload／HTML；原始结论、
+result.json 及两份历史 HTML 的 SHA-256 均不变。未覆盖线上报告、重跑任务或重启服务。
+
+## 2026-10-17 Python 剩余阶段求解路径退役
+
+删除旧事实／根因／验证／续查阶段组合、Python 窗口阶段和 provider-only 启动执行。
+窗口兼容入口只委托完整原生单元；保存 HTML、输入、检查点、取消与发布保留。
+旧阶段注入测试按接口清单退役，原生业务冻结检查继续运行；不改冻结文件。
+全部开发结束后统一验收，结果、测试迁移清单与限制见
+[第三批退役说明](python-analysis-retirement.md)。
+
 ## 2026-10-17 图层与呈现事实分离
 
 新增 FramePresentationIndex 专责身份／呈现验证，ScopePlanner 组合，原有根因引擎继续决策。

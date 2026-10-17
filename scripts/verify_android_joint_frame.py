@@ -9,8 +9,6 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from perfsage.trace_pipeline_vnext import snapshot, file_digest, query_snapshot
 from perfsage.aosp_frame_identity import frame_id
 from perfsage.interval_ops import StateDurationOperator
-from perfsage.analysis.pipeline import analyze_observation
-from perfsage.analysis.results import _hypothesis_title
 from perfsage.vnext import window_analysis
 from perfsage.vnext.engine import _configuration
 
@@ -50,15 +48,12 @@ def main():
                                     if row['thread_id']==tid) for state in expected}
             for index,state in enumerate(expected):
                 assert retained_main[state]==int(measured[index])-(scope['excluded_main_render_wait_ns'] if state=='sleep' else 0)
-            observation=dict(observation_id='verify',thread_id=tid,start_ns=start,end_ns=end,result=fact)
-            hypotheses=analyze_observation(observation,observation)[0]
             cached=json.loads(json.dumps(fact))
-            cached_observation=dict(observation,result=cached)
-            assert analyze_observation(cached_observation,cached_observation)[0]==hypotheses
+            assert cached==fact
             validated.append(dict(frame=frame['name'],main_thread_id=tid,render_thread_id=scope['render_thread_id'],
                 duration_ms=(end-start)/1e6,excluded_wait_ms=scope['excluded_main_render_wait_ns']/1e6,
                 states_ms={state:value/1e6 for state,value in expected.items()},
-                conclusions=[_hypothesis_title(row) for row in hypotheses],
+                causal_analysis='native_window_only',
                 pre_frame_calls=sum(row['start_ns']<frame['start_ns'] and row.get('thread_id')==tid
                                     for row in fact['functions'])))
         assert validated, 'No exact-ID main/render pair verified: '+str(path)
@@ -79,7 +74,7 @@ def main():
         assert not any(item.get('frame',{}).get('role')=='render_thread' for item in candidates)
         results.append(dict(trace=path.name,elapsed_seconds=round(perf_counter()-started,3),
                             checked=len(validated),frames=validated,
-                            window_results=len(windows),window_candidates=len(candidates),
+                            window_results=len(windows),window_conclusions=[row.get('conclusion') for row in windows],window_candidates=len(candidates),
                             joint_window_candidates=len(joint_candidates)))
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding='utf8')

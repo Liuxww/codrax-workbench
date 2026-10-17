@@ -43,6 +43,13 @@ def test_radar_independent_submission_is_shared_and_cannot_clear_unverified_jank
     manifest=dict(run_id='content-report',config=_config('jank_event_sync'),sources=[source])
     payload=adapt(trace_result(analysis,manifest),explanation_source=lambda *a,**k:{})
     assert payload['frame']['items'][0]['content_path_validation']==classification
+    summary=findings[0]['content_submission_summaries']
+    assert len(summary)==1 and summary[0]['submitted_frame_count']==1
+    target=payload['frame']['items'][0]['target']
+    assert target['analysis_results'][-1]['root_cause']==classification['paths'][0]['description']
+    assert target['analysis_results'][-1]['submitted_frame_count']==1
+    assert target['analysis_results'][-1]['causal_claim'] is False
+    assert '未丢帧' not in target['analysis_results'][-1]['root_cause']
     before = findings[0]['primary_conclusion']
     content_trace(path, independent=False)
     source['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -157,3 +164,41 @@ def test_egl_native_radar_path_does_not_claim_glsurfaceview_or_presentation(tmp_
     assert validation['visual_jank_disposition']=='unresolved'
     assert validation['presentation_claim'] is False
     assert result['findings'][0]['primary_conclusion']['root_cause_id']!='target_content_presented'
+
+
+def test_multiple_submissions_in_one_callback_are_one_native_range_conclusion(tmp_path):
+    path=content_trace(tmp_path/'two.ftrace')
+    text=path.read_text(encoding='utf8').replace('1.023000000: print: E',
+        '1.022100000: print: B|100|ProducerSurfaceDelegator::QueueBuffer mSurfaceViewId: 2\n'
+        'VideoOutput-102 (100) [000] .... 1.022900000: print: E\n'
+        'VideoOutput-102 (100) [000] .... 1.023000000: print: E')
+    path.write_text(text,encoding='utf8')
+    source=_source('content',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    result=_execute(tmp_path,[source],mode='jank_event_sync')['analysis']
+    summaries=result['findings'][0]['content_submission_summaries']
+    assert len(summaries)==1
+    assert summaries[0]['submitted_frame_count']==2
+    assert summaries[0]['start_ns']==result['findings'][0]['start_ns']
+    assert summaries[0]['end_ns']==result['findings'][0]['end_ns']
+
+
+def test_fence_range_has_one_saved_submission_summary_and_keeps_original_primary(tmp_path):
+    path=guest_fence_trace(tmp_path/'fence-summary.ftrace')
+    source=_source('content',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    row=dict(row=2,source_id='content',kind='fence-gap',start_ms=1150,end_ms=1251,
+             platform='guest',application_name='com.example.app',refresh_hz=30)
+    analysis=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
+    calculation=analysis['window_calculations'][0]
+    summaries=calculation['frame_decision']['content_submission_summaries']
+    assert len(summaries)==1
+    assert summaries[0]['submitted_frame_count']==1
+    assert summaries[0]['fence_linked_frame_count']==1
+    assert summaries[0]['presentation_claim'] is False
+    from perfsage.vnext.window_report import build_fence_window_payload
+    from perfsage.vnext.native_result_projection import mode_result
+    published=mode_result(analysis,dict(window_rows=[calculation['window']]),'fence-gap')
+    payload=build_fence_window_payload(dict(published,trace_count=1))
+    results=payload['frame']['items'][0]['target']['analysis_results']
+    assert results[-1]['root_cause']==summaries[0]['root_cause']
+    assert results[-1]['submitted_frame_count']==1
+    assert results[0]['root_cause_id']!='content_submission_observed'

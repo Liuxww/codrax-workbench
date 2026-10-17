@@ -26,6 +26,8 @@ class LocalKernelClient <<adapter>> {
   +ToolSession: ordered durable admission journal and cancellable transport; replay successful replies
   +tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]
   +production dispatch has no Python analysis-controller fallback; recorded oracle artifacts are read-only
+  +retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units
+  +Python owns input acquisition, durable recovery and report presentation only
 }
 class KernelSession <<C++>> {
   +query(request): FactView
@@ -87,6 +89,7 @@ class ScopePlanner <<C++>> {
   +busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan
   +window_submissions(ordered frame submissions, ownership): PresentationCase
   +delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan
+  +rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar
   +match_application_frames(selected frames, optional chains): Associations
   +register_frame_compositions(marker catalogue, platform): CompositionIndex
   +match_frame_compositions(index, exact frames): OptionalThreadScopes
@@ -99,6 +102,7 @@ class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
   +reverse_fence(start, end, lookback, application): ContentProducer[]
   +observe(pid, start, end): ContentPathValidation
+  +summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches
   +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero
   +classification identity: target_content_presented; submission is not presentation
 }
@@ -256,12 +260,21 @@ class NativeFrameWorkExplanation <<C++>> {
 class NativeExplanationProjection <<C++>> {
   +project_native_frame_explanations(result, manifest): saved report decisions
 }
+class FramePresentationIndex <<C++>> {
+  +FramePresentationIndex(Store, ControlView): source-local token indices
+  +validate(pid, surface_token, start, end, control): FramePresentationValidation
+  +preserve application ready / display actual end / expected work boundaries
+  +ambiguous, dropped, incomplete, unknown predictions: no normal classification
+}
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
 KernelSession *-- ScopePlanner : 1 planner
 ScopePlanner ..> ContentPathIndex : bounded actual producer associations
+ScopePlanner ..> FramePresentationIndex : bounded actual producer associations
 ContentPathIndex ..> FactIndex : borrow immutable native facts
+ScopePlanner ..> FramePresentationIndex : validate existing frame identity without replacing root decisions
+FramePresentationIndex ..> FactIndex : borrow compact frame_timeline rows and common trace clock
 KernelSession *-- MatchingEngine : 1 matcher
 KernelSession *-- RuleEngine : 1 rules
 KernelSession *-- DependencyInvestigator : 1 investigator

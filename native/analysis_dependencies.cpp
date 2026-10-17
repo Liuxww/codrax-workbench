@@ -765,6 +765,7 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
         for(const auto& row:functions)if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity) {
             candidates.push_back(tid);
             result.start_ns=std::max(start,row.start);result.end_ns=std::min(end,row.end);
+            result.task_start_ns=row.start;result.task_end_ns=row.end;
         }
     }
     if(candidates.empty()){result.status="render_frame_unavailable";return result;}

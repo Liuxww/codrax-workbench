@@ -117,23 +117,6 @@ def test_unknown_baseline_does_not_claim_baseline_validation_complete():
     assert not result['hypotheses'][0]['baseline_validation_complete']
 
 
-def test_formal_coverage_and_completion_use_selected_target_jank_only():
-    rows=[finding('a',[LOAD]),finding('b'),finding('control',[LOAD]),finding('extra',[LOAD])]
-    rows[2]['metric_kind']='jank_control';rows[3]['selection']['selected']=False
-    result=validate_rows(rows)
-    complete_h,ids,_=engine._complete_validation_hypotheses(result)
-    formal=engine._project_formal_validation(rows,result,complete_h,ids)
-    assert result['candidate_explained_target_frames']==1
-    assert formal['coverage_ratio']==0
-    assert build(rows,formal)['unexplained_frames']==2
-    negative(complete(rows[1]))
-    rows[2]['hypotheses']=[];rows[3]['hypotheses']=[]
-    result=validate_rows(rows)
-    assert result['hypotheses'][0]['validation_complete']
-    complete_h,ids,_=engine._complete_validation_hypotheses(result)
-    formal=engine._project_formal_validation(rows,result,complete_h,ids)
-    assert formal['coverage_ratio']==0.5
-    assert build(rows,formal)['accounting_complete']
 
 
 @pytest.mark.parametrize('status',['unassessed','insufficient',None,'refuted','not_applicable'])

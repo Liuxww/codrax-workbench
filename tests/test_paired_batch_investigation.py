@@ -19,15 +19,10 @@ def pairs(count):
 
 
 def serial(values,constraints=None,policy=None):
-    from perfsage.analysis.paired_kernel import decide_many
-    results=[]
-    for t,b in values:
-        packet=paired._prepare_pairs([(t,b)],constraints=constraints,policy=policy)[0]
-        if isinstance(packet,dict):results.append(packet);continue
-        groups=paired._collect_pair_candidates(packet,constraints=constraints,policy=policy)
-        decision=decide_many([paired._decision_request(packet,groups)])[0]
-        results.append(paired._project_pair_candidates(packet,groups,decision))
-    return results
+    # Independent invocations verify batching, ordering and isolation. Native
+    # decision correctness is covered by the paired semantic/ABI tests.
+    return [paired.investigate_pair(t,b,constraints=constraints,policy=policy)
+            for t,b in values]
 
 
 def record(monkeypatch):
@@ -66,10 +61,18 @@ def test_pair_consumes_original_root_projection_without_reentering_analysis(monk
     values=pairs(3)
     for target,_ in values:target['result']['states_ns']={'running':100_000_000};target['end_ns']=100_000_000
     before=deepcopy(values);expected=serial(values)
-    if not combined:monkeypatch.setattr(paired_frame_kernel,'available',lambda:False)
-    def forbidden(*args,**kwargs):raise AssertionError('pair root projection repeated')
-    monkeypatch.setattr(paired,'analyze_observation',forbidden)
-    assert paired.investigate_pairs(values)==expected
+    calls=record(monkeypatch)
+    if not combined:
+        monkeypatch.setattr(paired_frame_kernel,'available',lambda:False)
+        def forbidden(*args,**kwargs):raise AssertionError('unsupported native pair must not use Python roots')
+        monkeypatch.setattr(paired,'analyze_observation',forbidden)
+        result=paired.investigate_pairs(values)
+        assert not calls
+        assert all(not row['causes'] and row['status']=='unexplained' and
+                   row['diagnostics']==[dict(reason='native_pair_scope_unsupported')] for row in result)
+    else:
+        assert paired.investigate_pairs(values)==expected
+        assert calls==[3]  # Label projection must not submit a second root call.
     assert values==before
 
 
@@ -80,18 +83,18 @@ def test_pair_projection_keeps_other_delta_branches_and_invocations_independent(
         calls.append(kwargs['selected_state']);return original(*args,**kwargs)
     monkeypatch.setattr(paired,'analyze_observation',observe)
     assert paired.investigate_pairs(values)==expected
-    assert calls==['running']  # Sleep was projected by the original root batch.
+    assert calls==['sleep','running']  # Both native branch labels are projected.
     values[0][0]['result']['states_ns']={'running':100_000_000}
     calls.clear();expected=serial(values);calls.clear()
-    assert paired.investigate_pairs(values)==expected and calls==[]
+    assert paired.investigate_pairs(values)==expected and calls==['running']
 
 
 def test_pair_root_projection_does_not_bypass_changed_constraints():
     values=pairs(1)
     values[0][0]['result']['states_ns']={'running':100_000_000}
-    packet=paired._prepare_pairs(values,prepare_roots=True)[0]
-    groups=paired._collect_pair_candidates(packet,constraints={'allowed_thread_ids':[99]})
-    assert all(not candidates for _,_,candidates,_ in groups)
+    result=paired.investigate_pairs(values,constraints={'allowed_thread_ids':[99]})
+    assert all(not row['causes'] and row['diagnostics']==[
+        dict(reason='thread_excluded_by_constraint')] for row in result)
 
 
 def test_early_gates_do_not_enter_root_batch_and_duplicates_remain_independent(monkeypatch):
@@ -162,7 +165,7 @@ def test_combined_batch_projects_complete_resources_only_after_native_execution(
     assert len(summaries)==0  # Direct native resource differences need no side dictionaries.
 
 
-def test_native_batch_admission_matches_independent_reference_plans(monkeypatch):
+def test_native_batch_admission_matches_serial_in_input_order(monkeypatch):
     from perfsage.analysis import paired_kernel
     from perfsage.analysis.paired_facts import pair_metadata
     if not supports('perfsage_pair_admission_abi'):pytest.skip('native admission unavailable')
@@ -173,8 +176,9 @@ def test_native_batch_admission_matches_independent_reference_plans(monkeypatch)
     values[3][0]['thread_id']=99
     values[4][0]['result']['android_frame_scope']={'total_thread_duration_ns':200_000_000}
     constraints={'allowed_thread_ids':[7]};policy={'mechanism_min_impact_ratio':.2}
+    serial_admissions=[paired_kernel.plan_many([(t,b)],constraints,policy)[0] for t,b in values]
     expected=[paired._plan_pair(t,b,t,dict(pair_metadata(t,b),function_deltas=[],resource_delta={}),
-        constraints=constraints,policy=policy) for t,b in values]
+        constraints=constraints,policy=policy,admission=plan) for (t,b),plan in zip(values,serial_admissions)]
     bound=paired_kernel._bound;calls=[]
     def binding(library,name,signature):
         function=bound(library,name,signature)
@@ -188,6 +192,8 @@ def test_native_batch_admission_matches_independent_reference_plans(monkeypatch)
     for (t,b),packet in zip(values,actual):
         if not isinstance(packet,dict):
             assert packet[2].pop('_pair_durations')==(t['end_ns']-t['start_ns'],b['end_ns']-b['start_ns'])
+    for packet in expected:
+        if not isinstance(packet,dict):packet[2].pop('_pair_durations')
     assert calls==[8] and actual==expected
 
 
@@ -340,7 +346,7 @@ def test_network_wait_in_blocker_is_decided_inside_original_pair_call(monkeypatc
         assert expected[0]['causes'] and 'DNS' in expected[0]['causes'][0]['evidence']
     def forbidden(*args):raise AssertionError('network witness must not require another native decision')
     monkeypatch.setattr(paired_kernel,'decide_many',forbidden)
-    monkeypatch.setattr(paired,'wait_impact_ns',forbidden)
+    monkeypatch.setattr(paired,'wait_impact_ns',forbidden,raising=False)
     assert paired.investigate_pairs(values,constraints=constraints)==expected
 
 
@@ -349,7 +355,7 @@ def test_native_candidate_slots_do_not_require_numeric_repacking(monkeypatch):
     if not paired_frame_kernel.available():pytest.skip('native candidate provenance unavailable')
     values=pairs(3);expected=serial(values)
     def forbidden(*args,**kwargs):raise AssertionError('candidate contribution repacked or resubmitted')
-    monkeypatch.setattr(paired,'_decision_request',forbidden)
+    monkeypatch.setattr(paired,'_decision_request',forbidden,raising=False)
     monkeypatch.setattr(paired_kernel,'decide_many',forbidden)
     assert paired.investigate_pairs(values)==expected
 
@@ -392,7 +398,7 @@ def test_direct_native_dependency_slots_keep_original_boundary_impacts(zero_cont
     assert bool(expected[0]['causes'])==zero_contribution
 
 
-def test_inconsistent_candidate_provenance_retains_complete_reference_projection(monkeypatch):
+def test_inconsistent_candidate_provenance_stays_unknown_without_python_recompute(monkeypatch):
     from perfsage.analysis import paired_frame_kernel
     if not paired_frame_kernel.available():pytest.skip('native candidate provenance unavailable')
     values=pairs(1);expected=serial(values);execute=paired_frame_kernel.execute
@@ -404,7 +410,10 @@ def test_inconsistent_candidate_provenance_retains_complete_reference_projection
                 if native is not None:native['rows_by_state']['running']=native['rows_by_state']['running'][:0]
         return packets
     monkeypatch.setattr(paired_frame_kernel,'execute',partial)
-    assert paired.investigate_pairs(values)==expected
+    result=paired.investigate_pairs(values)
+    assert result[0]['status']=='unexplained' and not result[0]['causes']
+    assert dict(reason='native_pair_evidence_projection_incomplete') in result[0]['diagnostics']
+    assert result[0]['unexplained_ns']==expected[0]['duration_delta_ns']
 
 
 def test_measurement_batch_preserves_pair_side_order_and_independent_outputs():
@@ -446,7 +455,7 @@ def test_interrupt_delta_is_bound_from_measured_slots_without_python_precomputat
     target['result']['resource_context']['interrupt_totals_ns']={'irq':60_000_000}
     baseline['result']['resource_context']['interrupt_totals_ns']={'irq':baseline_irq}
     expected=serial(values)
-    serial_packet=paired._prepare_pairs(values)[0]
+    serial_packet=paired._prepare_pairs(values,prepare_roots=True)[0]
     reference=rules.analyze_observation(serial_packet[2],serial_packet[2],{}, {},'running')[0][0]
     original=core.prepare_running_scope;seen=[]
     def prepare(observation,result,comparison,*args,**kwargs):

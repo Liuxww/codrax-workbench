@@ -8,23 +8,6 @@ from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
 from test_reverse_fence_chain import fixture
 
 
-@pytest.mark.parametrize('duration,kind',[(70_000_000,'long_frame'),(10_000_000,'short_frames')])
-def test_original_finder_is_a_successful_window_scope(duration,kind):
-    from perfsage.vnext.window_analysis import _select_window_scope
-    raw=dict(thread_names={'10':'com.example.app'},thread_process_ids={'10':10},functions={'10':[
-        dict(id=1,name='Choreographer#doFrame 45',start_ns=10_000_000,end_ns=10_000_000+duration)]})
-    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,100_000_000))
-    request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',0,100_000_000,60,{})
-    selection=_select_window_scope(request,trace)
-    assert selection.frame_decision['frame_search_status']=='found'
-    assert selection.frame_decision['frame_search_source']=='application_frames'
-    assert selection.frame_decision['frame_location_source']=='application_markers'
-    assert selection.frame_decision['kind']==kind
-    assert selection.frames
-    assert selection.candidates and selection.queries
-    assert all(q['analysis_depth']==('deep' if kind=='long_frame' else 'shallow') for q in selection.queries)
-    assert 'reverse_chains' not in selection.frame_decision
-    assert 'explanation_coverage' not in selection.frame_decision
 
 
 def test_fallback_supported_root_is_not_downgraded_in_report():
@@ -50,21 +33,6 @@ def test_fallback_supported_root_is_not_downgraded_in_report():
     assert finding['window_evidence']['frame_search_status']=='found'
 
 
-def test_native_original_finder_matches_existing_oracle():
-    import random
-    from perfsage.vnext.window_analysis import _window_frame_decision,_window_frame_decision_oracle
-    rng=random.Random(91)
-    for _ in range(100):
-        frames=[]
-        for tid in range(3):
-            for i in range(5):
-                start=i*40_000_000+tid*123+rng.randrange(5_000_000)
-                end=start+rng.randrange(1,90_000_000)
-                frames.append(dict(thread_id=tid,start_ns=start,end_ns=end,marker_complete=i%4!=0,
-                    relation='prior' if end<=100_000_000 else 'overlap',
-                    overlap_ns=max(0,min(end,220_000_000)-max(start,100_000_000))))
-        assert _window_frame_decision(frames,100_000_000,220_000_000,60)==_window_frame_decision_oracle(
-            frames,100_000_000,220_000_000,60)
 
 
 def population(platform='guest',short=False):

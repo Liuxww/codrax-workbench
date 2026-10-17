@@ -4,6 +4,47 @@
 环境的模型研究脚本和 Agent 交接不属于此流程。每轮记录实际审查范围，不以镜像
 数量、文件扫描数或提案数量替代已实现能力。开发测试不等于独立评测或生产批准。
 
+## 2026-10-17：AOSP 16 完整绘制链与现有归因差距
+
+按用户最高优先级请求，范围覆盖输入／帧前、View／Compose／列表、HWUI／资源／GPU、
+BufferQueue／BLAST／SF／HWC／呈现及独立更新，不以 draw-VRI 或用户列出的点位为边界。
+固定 Android 16 r1 base／native，取得并校验 67 份源码材料；另固定 support 提交核对四份组件源码，
+不把 AndroidX 与系统版本混同。材料数仅为来源收据，不代表全文件或全链验收。
+结果见 [专项审查](architecture-v1/aosp16-drawing-source-study.md)：确认 measure／layout／traversal、
+新 RV holder 标签的匹配缺口及 Compose 动画被宽前缀误当重组；同时确认 draw-VRI 的通用
+阶段识别和 frameTimelineInfo 已局部存在，避免重复造轮子或误报完全缺失。
+记录 UI 提前解除等待后的 RT 尾部、同 VSync 多窗口、跳绘制、追踪库双后端与非主线程输出边界。
+补核输入派发 channel／event ID 与队列计数、NDK callback、StaticLayout、资源文件标签与 native
+ImageDecoder 的真实点位及作用域，分清计数、资源标签、实际 IO 文件和部分函数区间。
+本轮只修改研究文档，未改生产代码、根因 ID／顺序、ABI、冻结基线；不宣称用户未知帧已复现或修复。
+集中校验：71 份内容身份／UTF-8、16 条精确源码行和当前 C++ regex 的 12 条探针行为通过；
+探针确认六个对应规则未识别标签及 Compose 动画误分类，也纠正了最初对 Compose 漏匹配的假设。
+未构建生产内核，未运行真实 AOSP16、全链行为或性能回归，未宣称未知率已经改善。
+
+## 2026-10-17：ArkUI／RS 点位负载与责任主体续查
+
+继续研究，未改生产实现。新增固定源码 11 份，连同主链 51 份共 62 份 Git blob／SHA256
+与引用校验，另检查 31 个点位／字段的精确源码行。细节合入
+[研究文档第 9 节](architecture-v1/arkui-rs-source-study.md#9-点位细节如何表征业务负载与责任主体)。
+核对宏词法作用域：函数中段、if 内参数点与尾计数不能冒充完整工作区间。
+明确文本 size／id 在不同点位的不同变量、列表索引与预构建上下文、动画数量／PID 汇总的不完整性。
+追通 ImagePattern→ImageDfxConfig→Provider 与 Rosen GetNodeId 的特定 FrameNode／RS node 显式桥；
+该发现补充上一轮通用映射缺口，默认 ID／截断 src／共享任务仍保留未知。
+确认 StartDecoding 不保证实际解码、waitForCache 分支没有真实阻塞、图片请求可去重共享。
+负载分工作量、排他 CPU、可比单价与关键路径影响，责任分对象、触发、执行、阻塞与共享服务；
+未根据名称或比例强分未知成本。来源和文档校验通过；未构建、未跑分析回归、未做设备覆盖验收。
+
+## 2026-10-17：ArkUI 与 RS 内部机制专项研究
+
+按用户要求先研究，不扩充生产规则。固定 ArkUI 36e5648、graphic 0fa4396，
+取得并核对 51 个相关文件的 Git blob／SHA256，具体审查入口和未审分支在
+[源码机制记录](architecture-v1/arkui-rs-source-study.md) 中逐项列明。
+区分状态元素、布局／渲染队列根、实际节点访问、RS 主窗口／UiFirst 子任务计数；
+核对 FrameNode→RS node 仅客户端保存的映射、标准 node 创建 PID、事务／Prepare／Sync／Draw／
+缓存／直接合成／硬件提交分支，定义排他 CPU、等待、共享成本及关键路径影响的不同口径。
+记录现有点位分类、空格解析及共用节点索引的优先缺口，不将静态风险当已复现故障。
+只做来源、引用和文档校验，未改原生实现，未构建或跑分析回归；没有新增生产能力或设备验收声明。
+
 ## 2026-10-17：图层节点与 FrameTimeline 呈现验证
 
 核对 OH payload Process／PrintType 与 Acquire／OnDraw，AOSP FrameTimeline 发射端点，

@@ -1,5 +1,12 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-17 内容提交范围汇总接入
+
+提交计数和路径分组由既有 C++ ContentPathIndex 组合点完成，普通雷达与 Fence
+都走实际原生范围装配；Python 仅追加保存的补充结论，前端不再单列内容更新通路。
+不从“提交／合成批次关联”推断“未丢帧”，完整逐 Buffer 及时呈现验证仍待接通。
+字段与边界见 contracts.md；不恢复无关迁移，不重生成冻结基线。
+
 ## 2026-10-17 FrameTimeline 与消费节点
 
 新增原生 FramePresentationIndex，标准 Perfetto SQLite 数据库入口与共用 ScopePlanner 实际接线；
@@ -942,3 +949,9 @@ oracle 作为验收输入；在原生构建、真实 ABI、业务输出及资源
 逐项按当前执行策略、原生结果和实际恢复边界复核；禁止将缺调度事实、未观测呈现
 或来源解析失败更改为充分检查来通过测试。详见 python-analysis-retirement.md 的
 15 项复核表。Python 继续负责输入、运行配额、受控工具、发布与报告。
+
+第三批移除旧 Python 分阶段求解、窗口阶段注入和 provider-only 启动执行；
+兼容窗口入口委托 native_execution，报告 HTML 与求解模块分离。
+旧阶段专用测试按明确接口清单退役，保留原生业务冻结对照，并在全部修改结束后
+执行完整 tests 收集与回归、报告 JavaScript、UML 和安装态检查。不能用历史定向
+通过数替代本批完整结果。详见 python-analysis-retirement.md 第三批记录。

@@ -975,8 +975,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 normalize_supplementary(target['analysis_results']),target['problem_causes'])
         # Native verdicts are already computed. Project missing supplementary
         # rows after overview accounting, without another causal investigation.
-        from .native_supplementary_projection import append_native_supplementary
+        from .native_supplementary_projection import append_native_supplementary,append_content_submission_summaries
         target['analysis_results']=append_native_supplementary(target['analysis_results'],finding)
+        target['analysis_results']=append_content_submission_summaries(target['analysis_results'],finding)
         baseline_data = None
         if baseline:
             baseline_result = baseline.get('result') or {}

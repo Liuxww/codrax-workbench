@@ -1,4 +1,5 @@
 #include "unit_supplementary_explanations.h"
+#include "aosp_markers.h"
 #include "public_mechanisms.h"
 #include "conclusion_impact.h"
 #include "kernel_api.h"
@@ -154,15 +155,15 @@ std::string platform(const V &finding) {
 struct Slice {
   std::string name;
   I start = 0, end = 0, tid = 0, wait = 0;
+  std::vector<Span> running;
 };
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
   const auto tid = integer(finding, "thread_id", -1),
              start = integer(finding, "start_ns"),
              end = integer(finding, "end_ns");
-  for (const auto &row :
-       rows(f(facts(finding),
-              render ? "associated_render_functions" : "functions"))) {
+  const auto append_rows=[&](const A& selected_rows) {
+  for (const auto &row : selected_rows) {
     if (!flag(f(row, "complete"), true) ||
         !flag(f(row, "marker_complete"), true) ||
         perfsage::non_stack_marker(text(row, "name"),
@@ -173,8 +174,11 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
     if (!render && !f(row, "thread_id").null() &&
         integer(row, "thread_id") != tid)
       continue;
-    const I a = std::max(start, integer(row, "start_ns")),
-            b = std::min(end, integer(row, "end_ns"));
+    const bool context=text(row,"evidence_scope")=="aosp_frame_context";
+    const I left=context?integer(row,"context_start_ns",start):start;
+    const I right=context?integer(row,"context_end_ns",end):end;
+    const I a = std::max(left, integer(row, "start_ns")),
+            b = std::min(right, integer(row, "end_ns"));
     if (b <= a)
       continue;
     auto name = text(row, "name");
@@ -185,8 +189,16 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
     const auto &states = f(row, "states_ns");
     out.push_back({name, a, b, integer(row, "thread_id", tid),
                    integer(states, "sleep") + integer(states, "io") +
-                       integer(states, "d")});
+                       integer(states, "d"),{}});
+    for(const auto& interval:rows(f(f(row,"state_intervals_ns"),"running")))
+      if(rows(interval).size()==2) {
+        const I x=std::max(a,interval.items()[0].integer()),y=std::min(b,interval.items()[1].integer());
+        if(x<y)out.back().running.emplace_back(x,y);
+      }
   }
+  };
+  append_rows(rows(f(facts(finding),render ? "associated_render_functions" : "functions")));
+  if(!render)append_rows(rows(f(facts(finding),"associated_pre_frame_functions")));
   return out;
 }
 std::vector<Slice> matching(const std::vector<Slice> &value,
@@ -305,7 +317,7 @@ const Rule rules[] = {
      "^(?:monitor contention|Lock contention|art::Monitor::Enter)(?:\\b|[ (])",
      2000000, "lock_wait", 1, false, true},
     {"compose_recomposition", "Compose 重组占用关键帧",
-     "^(?:Compose[: ]recompose|recompose|Recomposer\\.runRecompose)", 5000000,
+     "^(?:Compose[: ]recompose|recompose|Recomposer\\.runRecompose)(?:\\b|[ (])", 5000000,
      "ui_layout", 1, false, false},
     {"class_loading", "类加载占用关键帧",
      "^(?:ClassLinker::FindClass|ClassLoader\\.loadClass|dex2oat)(?:\\b|[ (])",
@@ -399,6 +411,25 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         (rule.platform == 2 && kind != "openharmony"))
       continue;
     auto selected = matching(rule.render ? path : own, rule.pattern);
+    bool measured_aosp=false;
+    if(kind=="android"&&(std::string(rule.id)=="compose_recomposition"||
+        std::string(rule.id)=="android_rv_bind"||std::string(rule.id)=="android_rv_create")) {
+      for(const auto& row:own) {
+        const auto phase=perfsage::aosp::phase(row.name);
+        const bool matches=std::string(rule.id)=="compose_recomposition"?
+            phase==perfsage::aosp::Phase::compose_recompose:
+            std::string(rule.id)=="android_rv_bind"?phase==perfsage::aosp::Phase::rv_bind:
+            phase==perfsage::aosp::Phase::rv_create||phase==perfsage::aosp::Phase::inflate;
+        if(!matches)continue;
+        if(std::none_of(selected.begin(),selected.end(),[&](const auto& other){
+            return other.tid==row.tid&&other.start==row.start&&other.end==row.end&&other.name==row.name;}))
+          selected.push_back(row);
+        // Preserve old oracle labels while new source-backed spellings require
+        // measured CPU, never allocate their waiting wall time to execution.
+        measured_aosp=measured_aosp||row.name=="inflate"||
+            perfsage::aosp::prefix(row.name,"RV on")||perfsage::aosp::prefix(row.name,"Recomposer:");
+      }
+    }
     std::string source = rule.platform == 2 ? harmony : guide;
     const std::string id = rule.id;
     if (id == "shader_compile")
@@ -413,6 +444,15 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                "application-dev/dfx/hitrace.md";
     candidate(out, rule.id, rule.title, selected, rule.minimum, source,
               rule.family, rule.wait);
+    if(measured_aosp&&!out.empty()&&out.back().id==rule.id) {
+      std::vector<Span> spans;
+      for(const auto& row:selected)spans.insert(spans.end(),row.running.begin(),row.running.end());
+      spans=unite(spans);const auto work=duration(spans);
+      if(work<rule.minimum){out.pop_back();continue;}
+      out.back().impact=out.back().measured=work;
+      out.back().contribution_intervals=span_rows(spans);
+      out.back().detail="点位内实测 Running 并集，排除等待和未覆盖时间";
+    }
     if (!out.empty() && out.back().id == rule.id &&
         (std::string(rule.id) == "image_decode" ||
          std::string(rule.id) == "image_encode")) {
@@ -461,6 +501,27 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                                       : "布局请求引发长时间遍历",
                 traversals, 5000000, guide, "ui_layout", false,
                 std::to_string(triggers.size()) + " 次布局触发打点", &marks);
+    }
+    std::vector<Slice> actual;
+    for(const auto& row:own)if(row.name=="traversal")actual.push_back(row);
+    std::sort(actual.begin(),actual.end(),[](const auto& a,const auto& b){
+      return a.start!=b.start?a.start<b.start:a.end>b.end;});
+    std::vector<Slice> passes;
+    for(const auto& row:actual) {
+      if(!passes.empty()&&row.start<passes.back().end)continue;
+      passes.push_back(row);
+    }
+    if(passes.size()>1) {
+      std::vector<Span> spans;
+      for(const auto& row:passes)spans.insert(spans.end(),row.running.begin(),row.running.end());
+      spans=unite(spans);const I work=duration(spans);
+      if(work>=std::max<I>(5000000,frame/6)) {
+        candidate(out,"android_repeated_traversal","重复遍历占用关键帧",passes,
+            5000000,guide,"ui_layout");
+        out.back().impact=out.back().measured=work;
+        out.back().contribution_intervals=span_rows(spans);
+        out.back().detail="独立 traversal 回调阶段的实测 Running；嵌套 measure/layout 不计重复遍历";
+      }
     }
   } else if (kind == "openharmony") {
     auto flush = matching(own, OH_DIRTY_FLUSH),
@@ -3304,7 +3365,7 @@ Value supplementary_frame_explanations(const Value &findings,
     if (!id.empty())
       by_id[id] = &finding;
     if (text(finding, "side") != "target" ||
-        text(finding, "metric_kind") != "jank")
+        (text(finding, "metric_kind") != "jank"&&text(finding,"metric_kind")!="startup"))
       continue;
     auto selected = candidates(finding);
     const auto key = cohort_key(finding);
@@ -3321,7 +3382,7 @@ Value supplementary_frame_explanations(const Value &findings,
       finding["constraints"] = f(policy, "_constraints");
     operation_analysis::check_cancelled(control);
     if (text(finding, "side") != "target" ||
-        text(finding, "metric_kind") != "jank")
+        (text(finding, "metric_kind") != "jank"&&text(finding,"metric_kind")!="startup"))
       continue;
     const auto id = text(finding, "observation_id");
     const V &local_policy = truth(f(finding, "supplementary_policy"))

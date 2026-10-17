@@ -7,9 +7,7 @@ import pandas as pd
 from pathlib import Path
 
 from perfsage.synthetic_trace import write_trace
-from perfsage.vnext.engine import (create_run, revise_run, analyze_run, continue_investigation,
-    render_run, attach_comparisons,derive_observations,run_status,compare_results,probe_inputs,
-    request_cancel,AnalysisCancelled,_parse_version,fact_capabilities)
+from perfsage.vnext.engine import create_run, revise_run, analyze_run, continue_investigation, render_run, run_status, compare_results, probe_inputs, request_cancel, AnalysisCancelled, _parse_version, fact_capabilities
 from perfsage import native_trace,trace_adapters,trace_pipeline_vnext
 from perfsage.vnext.benchmark import benchmark_run
 from perfsage.vnext.importer import scan
@@ -400,23 +398,6 @@ def test_continuation_rejects_changed_source_snapshot(tmp_path):
         continue_investigation(run,additional_nodes=4)
 
 
-def test_continuation_protocol_keeps_budget_and_source_gaps_separate():
-    from perfsage.vnext.engine import _continuation_protocol
-    observation={'observation_id':'o','metric_id':'m','sample_id':'s',
-                 'investigation_plan':{'fact_families':['wakeup']}}
-    source={'source_id':'trace','sha256':'abc'}
-    query={'thread_id':10,'start_time_us':1,'end_time_us':9,
-           'investigation_profile':'sleep','max_wakeup_nodes':1,'max_wakeup_depth':8}
-    result={'quality':[{'line':7,'reason':'malformed_sched_switch'}],
-            'unknown_ns':2000,'wakeup_source_graph':{
-                'status':'budget_exhausted','nodes':[{'thread_id':10}],
-                'edges':[],'frontier':[{'thread_id':20,'start_ns':1000,'end_ns':9000,'depth':1}]}}
-    protocol=_continuation_protocol(observation,source,query,result)
-    assert [row['code'] for row in protocol['partial_reasons']]==[
-        'wakeup_node_budget_exhausted','source_quality_gap','source_quality_gap']
-    assert {row['code'] for row in protocol['quality_gaps']}=={
-        'malformed_sched_switch','scheduler_coverage_incomplete'}
-    assert protocol['completed_coverage']['event_families_complete'] is False
 
 
 def test_continuation_rejects_tampered_token(tmp_path):
@@ -1019,25 +1000,6 @@ def test_explicit_pairing_supports_different_side_sample_ids():
         'target_sample_id':'target-launch','baseline_sample_id':'base-launch'}
 
 
-def test_explicit_cross_side_pair_drives_observation_evidence_comparison():
-    rows=[]
-    for record_id,side,sample,count in (('t','target','target-launch',3),('b','baseline','base-launch',1)):
-        rows.append(validate_metric({'record_id':record_id,'metric_kind':'jank',
-            'metric_definition_id':'internal-jank','definition_revision':'r1','side':side,
-            'sample_id':sample,'count':count}))
-    from perfsage.vnext.contracts import validate_comparison_context
-    contract=comparison_contract(rows,validate_comparison_context({'method':'paired',
-        'matching_rule_version':'declared-v1','matched_pairs':[
-            {'target_sample_id':'target-launch','baseline_sample_id':'base-launch'}]}))
-    observations=[]
-    for metric,duration in zip(rows,(300,100)):
-        observations.append({'observation_id':metric['side'],'side':metric['side'],
-            'metric_id':metric['metric_id'],'metric_kind':'jank','metric_definition_id':'internal-jank',
-            'sample_id':metric['sample_id'],'thread_id':10,'start_ns':0,'end_ns':duration,
-            'count':metric['count'],'scope':{},'result':{'states_ns':{'running':duration},'functions':[]}})
-    attach_comparisons(observations,contract)
-    assert observations[0]['comparison']['baseline_observation_id']=='baseline'
-    assert observations[0]['comparison']['duration_delta_ns']==200
 
 
 def test_mechanism_ledger_preserves_transition_category_and_union_coverage():
@@ -1232,33 +1194,8 @@ def test_unlabelled_directory_materializes_bounded_candidates_without_hiding_pop
     assert 'unlabelled_fragment_materialization_budget_exhausted' in result['limitations']
 
 
-def test_unlocalized_thread_metric_uses_bounded_top_coverage_threads():
-    raw={'states':{str(tid):[[0,100+tid,'running',1,2]] for tid in range(1,6)},'functions':{},
-         'thread_names':{},'priorities':{},'cpu_frequencies':{},'blocked_reasons':{},'binder_events':[],
-         'binder_pairs':{},'io_intervals':[],'wakes':{},'quality':[]}
-    metric=validate_metric({'record_id':'x','metric_kind':'jank','metric_definition_id':'x','definition_revision':'1',
-        'side':'target','locations':[{'trace_id':'x.trace','unit':'ns','start':0,'end':1000}]})
-    source={'source_id':'s','path':'x.trace','side':'target'}
-    rows=derive_observations(source,raw,[metric],'python',max_threads=2)
-    assert len(rows)==2
-    assert rows[0]['thread_selection']=={'total':5,'selected':2,'truncated':True,'reason':'top_observed_coverage'}
 
 
-def test_startup_phase_locations_create_distinct_observations(tmp_path):
-    trace=tmp_path/'launch.trace';write_trace(trace,2,'running','target')
-    from perfsage.trace_pipeline_vnext import snapshot,file_digest
-    raw=snapshot(trace,file_digest(trace))
-    metric=validate_metric({'record_id':'launch','metric_kind':'startup','metric_definition_id':'launch',
-        'definition_revision':'1','side':'target','startup_type':'cold','measurement':{'value':900,'unit':'ms'},
-        'scope':{'application':'reader'},'locations':[
-            {'trace_id':trace.name,'thread_id':10,'unit':'us','start':1000001,'end':1000040,'phase':'response'},
-            {'trace_id':trace.name,'thread_id':10,'unit':'us','start':1000040,'end':1000095,'phase':'first_frame'}]})
-    source={'source_id':'source','path':str(trace),'side':'target'}
-    rows=derive_observations(source,raw,[metric],'python')
-    assert len(rows)==2 and len({row['observation_id'] for row in rows})==2
-    assert [row['startup_phase'] for row in rows]==['response','first_frame']
-    assert all(row['startup_type']=='cold' for row in rows)
-    assert {row['scope']['startup_phase'] for row in rows}=={'response','first_frame'}
 
 
 def test_startup_ledger_uses_measurement_median_not_record_count():
@@ -1276,17 +1213,6 @@ def test_startup_ledger_uses_measurement_median_not_record_count():
     assert comparison_contract(rows)['method']=='raw_counts_only'
 
 
-def test_unpaired_startup_samples_use_labeled_cohort_medians_not_fake_pairs():
-    rows=[]
-    for index,(side,running) in enumerate((('target',30),('target',50),('baseline',10),('baseline',20))):
-        rows.append({'observation_id':str(index),'side':side,'metric_kind':'startup','metric_definition_id':'launch',
-                     'scope':{'app':'x'},'start_ns':0,'end_ns':100+running,'result':{'states_ns':{'running':running},'functions':[]}})
-    attach_comparisons(rows)
-    targets=[row for row in rows if row['side']=='target']
-    assert all(row['comparison']['status']=='cohort' for row in targets)
-    assert all(row['comparison']['basis']=='median_unpaired_startup_samples' for row in targets)
-    assert targets[0]['comparison']['state_delta_ns']['running']==25
-    assert 'baseline_observation_id' not in targets[0]['comparison']
 
 
 def test_state_first_planner_uses_positive_delta_and_stops_when_pair_has_no_growth():
@@ -1589,16 +1515,6 @@ def test_unresolved_internal_reason_never_becomes_report_conclusion():
     assert _hypothesis_detail(hypothesis)==''
 
 
-def test_startup_selector_does_not_report_target_samples_faster_than_baseline():
-    def row(identity,side,value):
-        return {'observation_id':identity,'side':side,'metric_id':identity,'metric_kind':'startup',
-                'metric_definition_id':'launch','scope':{'app':'x'},'start_ns':0,'end_ns':100,
-                'measurement':{'value':value,'unit':'ms'},'count':1,
-                'result':{'states_ns':{'running':100},'functions':[]}}
-    rows=[row('t','target',600),row('b','baseline',700)]
-    attach_comparisons(rows);select(rows)
-    assert rows[0]['comparison']['metric_delta']==-100
-    assert rows[0]['selection']['selected'] is False
 
 
 def test_history_is_explicitly_selected_not_implicitly_all_prior_runs(tmp_path):
@@ -1689,22 +1605,6 @@ def test_analysis_failure_is_durable_and_not_reported_as_running(tmp_path):
     assert failed[-1]['status']=='failed' and 'ValueError' in failed[-1]['error']
 
 
-def test_paired_observations_compare_resource_facts_not_only_frame_duration():
-    def row(side,frequency,competitor,io_end):
-        return {'observation_id':side,'side':side,'metric_kind':'jank','metric_definition_id':'jank',
-            'sample_id':'same','scope':{'operation':'scroll'},'start_ns':0,'end_ns':20_000_000,
-            'result':{'states_ns':{'runnable':5_000_000},'functions':[],
-                'resource_context':{'cpu_frequency_points':[{'frequency':frequency}],
-                    'top_running_threads':[{'thread_name':'RenderWorker','thread_id':8,'running_ns':competitor}],
-                    'interrupt_totals_ns':{}},
-                'kernel_wait_context':{'io_requests':[{'start_ns':0,'end_ns':io_end}],
-                    'blocked_reasons':[]},'binder_context':{'pairs':[]}}}
-    rows=[row('target',1000,8_000_000,4_000_000),row('baseline',1500,2_000_000,1_000_000)]
-    attach_comparisons(rows)
-    delta=rows[0]['comparison']['resource_delta']
-    assert delta['median_cpu_frequency_delta']==-500
-    assert delta['competing_running_delta_ns']['RenderWorker']==6_000_000
-    assert delta['io_duration_delta_ns']==3_000_000
 
 
 def test_workspace_history_marks_repeated_group(tmp_path):

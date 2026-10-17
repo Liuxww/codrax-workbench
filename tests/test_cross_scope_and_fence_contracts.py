@@ -75,36 +75,8 @@ def test_wait_return_is_only_a_candidate_timestamp():
     assert records[0]['scope']['timestamp_semantics']=='wait_return_upper_bound'
 
 
-def test_aosp_requested_fence_queries_app_and_service_only_for_fence():
-    from pathlib import Path
-    from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
-    from perfsage.vnext.window_analysis import _select_window_scope
-    raw=dict(thread_names={'10':'com.example.app','20':'RSMainThread','30':'harmony'},functions={
-        '10':[dict(name='Choreographer#doFrame 1',start_ns=0,end_ns=80_000_000)],
-        '30':[dict(name='H:OnVsyncEvent now:1|I39',start_ns=0,end_ns=80_000_000)]})
-    trace=WindowTrace(Path('synthetic.trace'),{},raw,{},TraceBounds(0,100_000_000))
-    def select(kind,platform):
-        return _select_window_scope(WindowRequest({'row':1},kind,'numpy',platform,1,90_000_000,60,{}),trace)
-    fence=select('fence-gap','aosp')
-    assert {q['thread_id'] for q in fence.queries}=={10,20}
-    ordinary=select('startup','aosp')
-    assert {q['thread_id'] for q in ordinary.queries}=={10}
-    raw['functions'].pop('10')
-    raw['states']={'20':[(0,100_000_000,'running')]}
-    assert select('startup','aosp').queries==[]
-    native=select('fence-gap','openharmony')
-    assert 10 not in {q['thread_id'] for q in native.queries}
 
 
-def test_presentation_service_is_separate_from_application_influence():
-    from types import SimpleNamespace
-    from perfsage.vnext.window_analysis import _group_window_findings
-    app=dict(frame={'role':'application'},conclusion='app work',impact_ms=2)
-    service=dict(frame={'role':'presentation_service'},conclusion='service work',impact_ms=90)
-    selection=SimpleNamespace(frame_decision={'kind':'long_frame'},frames=[{}])
-    result=_group_window_findings(SimpleNamespace(details=[service,app]),selection,
-                                  SimpleNamespace(kind='fence-gap'))
-    assert result==[dict(conclusion='app work',affected_frames=1,impact_ms=2)]
 
 
 def test_requested_fence_keeps_observed_gap_without_application_frames():

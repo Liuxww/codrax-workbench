@@ -5,6 +5,8 @@
 本设计从属于 README、contracts、migration 和 public-execution-source-map；不替代现有契约。
 
 整体核对及优先级见 [流水线源码与 Trace 完整性审查](render-pipeline-source-audit.md)。
+ArkUI 更新／节点工作与 RS 多应用归属的机制及计量设计见
+[ArkUI 与 RS 源码研究](arkui-rs-source-study.md)，不将节点个数折算为应用耗时。
 该审查补充 RS 同步交接、硬件任务／Fence、AOSP FrameTimeline、ArkWeb 聚合输出与启动端点，
 并区分源码已证实、未发射身份和设备待验证；不代表这些能力已经实现。
 继续补核的 VSync 交付／模拟恢复、UiFirst 缓存、session 首内容通知、框架发射和

@@ -1,3 +1,4 @@
+import os
 """Real native delivery for ordinary captures without formal case metadata."""
 from dataclasses import asdict
 from io import BytesIO
@@ -16,7 +17,7 @@ from test_runtime_work_planner import registered
 
 @pytest.mark.parametrize('invalid',[False,'empty','unsupported'],ids=('ordinary-capture','empty-capture','unsupported-input'))
 def test_unassigned_capture_delivers_self_contained_receipt_and_report(tmp_path,monkeypatch,invalid):
-    native=Path('build/perfsage-result-assembly-20261015.dll').resolve()
+    native=Path(os.environ.get('PERFSAGE_TEST_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_NATIVE_LIBRARY') or 'build/perfsage-result-assembly-20261015.dll').resolve()
     monkeypatch.setenv('PERFSAGE_NATIVE_LIBRARY',str(native));monkeypatch.setenv('PERFSAGE_INTERVAL_LIBRARY',str(native))
     monkeypatch.setenv('PYTHONPATH',str(Path('src').resolve()))
     objects,planner,repository,original,publication,_=registered(tmp_path,cases=1)

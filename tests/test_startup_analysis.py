@@ -340,86 +340,16 @@ def demo_provider(tmp_path):
     return module.DemoProvider(tmp_path/'inputs')
 
 
-def test_ftrace_real_parser_and_reuse(tmp_path):
-    provider=demo_provider(tmp_path)
-    result=run_startup_analysis(provider,tmp_path/'out',workers=1,synthetic=True)
-    assert result['status']=='PASS'
-    assert result['startup_count']==24
-    assert result['finding_count']>0
-    assert result['cache_hits']==0
-    retry=run_startup_analysis(provider,tmp_path/'out',workers=1,synthetic=True)
-    assert retry['cache_hits']==12
-    html=Path(result['report_path']).read_text(encoding='utf-8')
-    assert len(re.findall(r'id="startup-\d+"',html))==12
 
 
-def test_invalid_record_does_not_drop_valid_siblings(tmp_path):
-    records=demo_provider(tmp_path).scan_startups()
-    records[0]['response_us']=None
-    class Provider:
-        def scan_startups(self):return records
-    result=run_startup_analysis(Provider(),tmp_path/'out',workers=1)
-    assert result['status']=='PARTIAL'
-    assert result['startup_count']==23
-    assert 'response_us' in result['errors'][0]['error']
 
 
-def test_startup_ignores_provider_trace_facts_and_parses_trace_itself(tmp_path):
-    source=demo_provider(tmp_path).scan_startups()[0]
-    source.pop('application_name')
-    class Provider:
-        calls=0
-        def scan_startups(self):return [source]
-        def extract_thread_interval_facts_batch(self,**request):
-            self.calls+=1
-            raise AssertionError('startup analysis must extract Trace facts itself')
-    provider=Provider()
-    result=run_startup_analysis(provider,tmp_path/'out',workers=1)
-    assert result['status']=='PASS' and result['startup_count']==1
-    assert provider.calls==0
-    data=json.loads(Path(result['result_path']).read_text(encoding='utf-8'))
-    assert data['startups'][0]['application_name']=='阅读器'
-    assert data['startups'][0]['has_function_evidence']
 
 
-def test_missing_trace_fails_without_using_provider_facts(tmp_path):
-    class Provider:
-        def scan_startups(self):return [row(trace_path=str(tmp_path/'missing.ftrace'))]
-        def extract_thread_interval_facts_batch(self,**kwargs):
-            raise AssertionError('must not be called')
-    result=run_startup_analysis(Provider(),tmp_path/'out',workers=1)
-    assert result['status']=='FAIL' and result['startup_count']==0
-    assert result['finding_count']==0
-    assert 'No such file' in result['errors'][0]['error']
 
 
-@pytest.mark.parametrize('workers',[1,2])
-def test_invalid_startup_inputs_are_successfully_skipped(tmp_path,monkeypatch,workers):
-    from perfsage import startup_pipeline
-    from perfsage.trace_validity import InvalidTraceError
-    class Provider:
-        def scan_startups(self):return [row(trace_path=str(tmp_path/'a.sys')),
-                                       row(sid='2',trace_path=str(tmp_path/'b.sys'))]
-    def empty(*a,**kw):raise InvalidTraceError('empty input')
-    monkeypatch.setattr(startup_pipeline,'_parse_cached',empty)
-    result=run_startup_analysis(Provider(),tmp_path/'out',workers=workers)
-    assert result['status']=='PASS' and result['errors']==[] and result['startup_count']==0
-    data=json.loads(Path(result['result_path']).read_text(encoding='utf-8'))
-    assert data['invalid_traces']==2
-    assert '存在 2 份无效 Trace' in Path(result['report_path']).read_text(encoding='utf-8')
 
 
-def test_trace_is_parsed_once_for_multiple_startups_and_cache_is_reused(tmp_path):
-    records=demo_provider(tmp_path).scan_startups()
-    selected=records[:2]
-    assert selected[0]['trace_path']==selected[1]['trace_path']
-    class Provider:
-        def scan_startups(self):return selected
-    p=Provider()
-    first=run_startup_analysis(p,tmp_path/'out',workers=2)
-    assert first['status']=='PASS' and first['startup_count']==2 and first['cache_hits']==0
-    second=run_startup_analysis(p,tmp_path/'out',workers=2)
-    assert second['status']=='PASS' and second['startup_count']==2 and second['cache_hits']==1
 
 
 def test_cold_warm_hot_identification_uses_combinations():
@@ -495,5 +425,3 @@ def test_startup_legend_does_not_inherit_shared_swatch_dimensions():
     assert 'flex-wrap:wrap' in rule
     assert 'width:100%' in rule and 'height:auto' in rule
     assert '.startup-report .startup-timeline-legend>span:before' in html
-
-

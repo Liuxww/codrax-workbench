@@ -214,33 +214,6 @@ def test_network_function_marks_frame_report_without_an_async_stack():
     assert ids and any(mark['id'] in ids for mark in chart['evidence_events'])
 
 
-def test_missing_composition_cannot_infer_window_frames_from_nearby_network_work(tmp_path,monkeypatch):
-    from perfsage.vnext import window_analysis
-    from perfsage.vnext.engine import _configuration
-    from test_vnext_window_analysis import _row
-    events=[(123,'app-main',100.030,'getaddrinfo',.009),
-        (555,'surfaceflinger',100.065,'Waiting for PresentFence',.070)]
-    for identity,stamp in [(1,100.020),(2,100.040),(3,100.060)]:
-        events.append((123,'app-main',stamp,'Choreographer#doFrame %d'%identity,.004))
-    lines=[]
-    for tid,name,stamp,marker,duration in events:
-        lines.extend([(stamp,'%s-%d ( %d) [000] .... %.6f: print: B|%d|%s'%(name,tid,tid,stamp,tid,marker)),
-            (stamp+duration,'%s-%d ( %d) [000] .... %.6f: print: E|%d'%(name,tid,tid,stamp+duration,tid))])
-    for stamp,prev,next_tid,state in [(100.020,0,123,'R'),(100.030,123,0,'S'),
-        (100.039,0,123,'R'),(100.150,123,0,'S')]:
-        lines.append((stamp,'app-main-123 ( 123) [000] .... %.6f: sched_switch: prev_comm=app-main prev_pid=%d prev_prio=120 prev_state=%s ==> next_comm=app-main next_pid=%d next_prio=120'%(stamp,prev,state,next_tid)))
-    path=tmp_path/'interframe-network.trace'
-    lines.append((100.039,'worker-456 ( 456) [000] .... 100.039000: sched_wakeup: comm=app-main pid=123 prio=120 target_cpu=000'))
-    lines.sort(key=lambda row:(row[0],0 if 'sched_wakeup:' in row[1] else 1))
-    path.write_text('\n'.join(line for _,line in lines)+'\n',encoding='utf-8')
-    def forbidden(*args,**kwargs):raise AssertionError('short frames must not use single-frame inference')
-    monkeypatch.setattr(window_analysis,'analyze_observation',forbidden)
-    config=_configuration(None);config['_workspace']=str(tmp_path)
-    row,=window_analysis._analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
-    assert row['details']==[]
-    assert row['conclusion']=='未找到可关联的合成帧'
-    assert row['frame_ids']==[] and row['frame_decision']['composition_inventory']==[]
-    assert row['explanations']==[]
 
 
 def test_network_impact_ratio_filters_measured_work_without_manufacturing_fence_coverage():

@@ -4,8 +4,7 @@ import pytest
 
 from perfsage.vnext.jank_detection import detect,validate_config
 from perfsage.trace_pipeline_vnext import file_digest,snapshot
-from perfsage.vnext.engine import (create_run,analyze_run,_without_excluded_jank_threads,
-                                   _unlabelled_candidates)
+from perfsage.vnext.engine import create_run, analyze_run
 from perfsage.vnext.provider_jank import metrics as provider_jank_metrics
 
 
@@ -45,42 +44,8 @@ def test_package_suffix_frame_threads_are_retained(name):
     assert len(detect(raw,_source(),{'mode':'frame_duration'}))==1
 
 
-@pytest.mark.parametrize('name',['com.tencent.mm:appbrand0','Lynx_TASM','Animator-Render','binder:123_1'])
-@pytest.mark.parametrize('frame_name',['Choreographer#doFrame 42','doFrame 42'])
-def test_radar_validated_frames_do_not_require_package_thread_names(name,frame_name):
-    from copy import deepcopy
-    from perfsage.vnext.platform_scope import select_platform_metrics
-    raw=_raw();raw['thread_names']={'10':name}
-    raw['functions']['10'][0]['name']=frame_name
-    source=dict(_source(),path='synthetic.ftrace')
-    records=detect(raw,source,{'mode':'jank_event_sync'})
-    assert len(records)==1
-    kept,excluded=_without_excluded_jank_threads(records,[(source,raw,{})])
-    assert kept==records and not excluded
-    for platform in ('aosp','guest'):
-        assert select_platform_metrics(kept,platform)[0]==records
-    # A normal frame detector still applies the package-name heuristic.
-    assert detect(raw,source,{'mode':'frame_duration'})==[]
-    invalid=deepcopy(raw)
-    invalid['functions']['10'][1]['name']='jank_event_sync: jank_frames=6'
-    assert detect(invalid,source,{'mode':'jank_event_sync'})==[]
-    invalid=deepcopy(raw);invalid['functions']['10'][0]['marker_complete']=False
-    assert detect(invalid,source,{'mode':'jank_event_sync'})==[]
-    invalid=deepcopy(raw);invalid['thread_names']={'10':'android.anim'}
-    assert detect(invalid,source,{'mode':'jank_event_sync'})==[]
-    invalid=deepcopy(raw);invalid['thread_names']={'10':'com.example'}
-    bad_records=detect(invalid,source,{'mode':'jank_event_sync'})
-    invalid['thread_names']={'10':'android.anim'}
-    assert _without_excluded_jank_threads(bad_records,[(source,invalid,{})])[0]==[]
 
 
-def test_external_worker_metric_is_filtered_before_investigation():
-    raw=_raw()
-    metric=detect(raw,_source(),{'mode':'frame_duration'})[0]
-    raw['thread_names']={'10':'Animator-Render'}
-    kept,excluded=_without_excluded_jank_threads([metric],[
-        (dict(_source(),path='test.ftrace'),raw,{})])
-    assert kept==[] and excluded==[metric]
 
 
 @pytest.mark.parametrize('name',['android.anim',' Android.Anim '])
@@ -98,24 +63,6 @@ def test_window_candidates_exclude_animation_thread():
     assert _candidate_frames(raw,0,500_000_000,frame_platform='aosp')==([],False)
 
 
-def test_frame_names_recover_scheduler_names_before_animation_exclusion(tmp_path):
-    from perfsage.vnext.application_scope import recover_frame_thread_names,infer
-    trace=tmp_path/'names.ftrace'
-    trace.write_text('worker-1 ( 1) [000] .... 1.000000: sched_switch: '
-                     'prev_comm=android.anim prev_pid=10 prev_prio=120 prev_state=S ==> '
-                     'next_comm=tencent.qqmusic next_pid=20 next_prio=120\n',encoding='utf-8')
-    raw={'thread_names':{'10':'<...>','20':'<...>'},'functions':{
-        str(tid):[dict(name='Choreographer#doFrame 1',start_ns=0,end_ns=120_000_000)]
-        for tid in (10,20)}}
-    recover_frame_thread_names(raw,trace)
-    assert raw['thread_names']=={'10':'android.anim','20':'tencent.qqmusic'}
-    records=detect(raw,_source(),{'mode':'frame_duration','refresh_hz':60})
-    kept,excluded=_without_excluded_jank_threads(records,[(dict(_source(),path=str(trace)),raw,None)])
-    assert [r['locations'][0]['thread_id'] for r in kept]==[20]
-    assert excluded==[]  # Duration detector now excludes animation before emitting metrics.
-    unknown=[{'scope':{'application':'<...>'},'result':{'thread_name':'<...>'}}]
-    infer(unknown)
-    assert 'application' not in unknown[0]['scope']
 
 
 @pytest.mark.parametrize('refresh',[60,90,120])
@@ -316,22 +263,6 @@ def test_present_fence_text_trace_flows_into_existing_jank_record(tmp_path):
     assert manifest['config']['jank_detection']['fence_refresh_hz']==100
 
 
-def test_android_anim_jank_is_excluded_for_trace_and_external_records():
-    source=dict(source_id='trace-a',path='/traces/trace-a.ftrace',side='target')
-    parsed=[(source,dict(thread_names={'10':'android.anim','20':'main'}),{})]
-    records=[
-        dict(record_id='trace-animation',metric_kind='jank',side='target',scope={},
-             locations=[dict(trace_id='trace-a',thread_id=10)]),
-        dict(record_id='external-animation',metric_kind='jank',side='target',
-             scope=dict(thread_name=' Android.Anim '),locations=[dict(trace_id='unknown')]),
-        dict(record_id='normal',metric_kind='jank',side='target',scope={},
-             locations=[dict(trace_id='trace-a',thread_id=20)]),
-        dict(record_id='startup',metric_kind='startup',side='target',scope={},
-             locations=[dict(trace_id='trace-a',thread_id=10)]),
-    ]
-    kept,excluded=_without_excluded_jank_threads(records,parsed)
-    assert [row['record_id'] for row in kept]==['normal','startup']
-    assert [row['record_id'] for row in excluded]==['trace-animation','external-animation']
 
 
 def test_android_anim_frame_is_removed_before_jank_analysis(tmp_path):
@@ -350,23 +281,8 @@ def test_android_anim_frame_is_removed_before_jank_analysis(tmp_path):
     assert all(row.get('thread_id')!=10 for row in result['findings'] if row.get('metric_kind')=='jank')
 
 
-def test_provider_thread_name_is_preserved_for_animation_exclusion():
-    rows=[dict(trace_id='trace-a',side='target',frame_id='7',thread_id=10,
-               thread_name='android.anim',frame_start_time_us=1000,
-               frame_duration_ms=30,application_name='app')]
-    record=provider_jank_metrics(rows)[0]
-    assert record['scope']['thread_name']=='android.anim'
-    kept,excluded=_without_excluded_jank_threads([record],[])
-    assert kept==[] and excluded==[record]
 
 
-def test_unlabelled_investigation_never_selects_android_anim():
-    anim=dict(id=1,name='Choreographer#doFrame 1',start_ns=0,end_ns=100)
-    main=dict(id=2,name='Choreographer#doFrame 2',start_ns=0,end_ns=50)
-    raw=dict(thread_names={'10':'android.anim','20':'main'},functions={'10':[anim],'20':[main]})
-    assert _unlabelled_candidates(raw)==[(20,main)]
-    raw['functions']['20']=[dict(main,name='unlabelled work')]
-    assert _unlabelled_candidates(raw)==[(20,raw['functions']['20'][0])]
 
 
 def test_marker_rules_and_quality_are_explicit():

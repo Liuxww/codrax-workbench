@@ -45,14 +45,16 @@ def test_rounding_is_task_wide_across_batches(tmp_path,monkeypatch):
 @pytest.mark.parametrize('level,ratio',[('low',0),('medium',.1),('high',.3)])
 def test_frozen_task_override_reaches_worker(monkeypatch,tmp_path,level,ratio):
     from perfsage.workbench import worker
+    from perfsage.workbench.storage import Store
+    store=Store(tmp_path/'store').initialize()
     monkeypatch.setattr(worker,'execution_workspace',lambda *args:tmp_path)
     monkeypatch.setattr(worker,'frozen_inputs',lambda *args:[])
     monkeypatch.setattr(worker,'save_projection',lambda *args,**kwargs:None)
     monkeypatch.setattr(worker,'cancellation_requested',lambda *args:False)
     monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *args,**kwargs:kwargs['configuration'])
     profile={'workers':2,'codrax':{'enabled':True}}
-    config=worker.submit_analysis(None,{'id':'job-test','attempt':1,'engine_request_id':'test','projection':'{}'},
-        dict(configuration=profile,kind='trace',analysis_intensity=level))
+    config=worker.submit_analysis(store,{'id':'job-test','attempt':1,'engine_request_id':'test','projection':'{}'},
+        dict(dataset_ids=[],configuration=profile,kind='trace',analysis_intensity=level))
     assert config['codrax']['max_delegation_ratio']==ratio
     assert profile=={'workers':2,'codrax':{'enabled':True}}
 

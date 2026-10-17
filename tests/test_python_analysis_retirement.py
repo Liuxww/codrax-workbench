@@ -16,6 +16,16 @@ RETIRED=(
     '_analyze_case_batches','_publish_case_receipts_oracle','_plan_deep_investigation',
     '_extract_run_evidence','_assemble_run_analysis','_validate_run_findings',
     '_persist_continuation','_continue_investigation_oracle',
+    '_parse_run_sources','_parse_problem_sources','_parse_pipelined_sources',
+    '_parse_source_batch','_parse_staged_source_batch','_resolve_run_metric_authority',
+    '_prepare_source_fact_inventory','_plan_run_fragments','_plan_shallow_query_jobs',
+    '_coalesce_compact_query_jobs','_query_run_shallow_facts','_attach_baseline_frame_references',
+    '_prepare_run_facts','_query_deep_source','_expand_deep_investigation',
+    '_calculate_run_roots','_investigate_run_evidence','_validate_population_findings',
+    '_group_validated_findings','_assess_run_status','_project_run_coverage',
+    '_select_continuation_candidates','_resume_investigation_frontiers',
+    '_apply_investigation_decisions','_recompute_continuation_findings',
+    '_rebuild_continuation_aggregates',
 )
 
 

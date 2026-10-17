@@ -20,11 +20,11 @@ from perfsage.analysis import explanations, startup_explanations
 def test_input_and_compatibility_entries_share_the_same_implementation():
     # Production engine dispatches complete native units, not this old solver.
     assert not hasattr(engine,'analyze_observation')
-    assert window_analysis.analyze_observation is pipeline.analyze_observation
+    assert not hasattr(window_analysis,'analyze_observation')
     assert pipeline._analyze_observation is rules.analyze_observation
     assert investigation.analyze_observation is pipeline.analyze_observation
     assert frame_mechanisms.frame_mechanism_hypotheses is mechanisms.frame_mechanism_hypotheses
-    assert window_analysis.interval_image_work_hypotheses is mechanisms.interval_image_work_hypotheses
+    assert not hasattr(window_analysis,'interval_image_work_hypotheses')
     assert startup_flow._title is mechanisms.startup_cost_title
     assert legacy_report_adapter._hypothesis_title is results._hypothesis_title
     assert startup_wait_analysis.wait_impact_ns is results.wait_impact_ns

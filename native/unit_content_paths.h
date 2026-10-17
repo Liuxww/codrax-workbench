@@ -22,6 +22,9 @@ private:
     struct Data;
     std::shared_ptr<const Data> data_;
 };
+// Aggregate native submission witnesses in [start,end), not displayed frames
+// or jank counts. A Fence batch association alone cannot establish no drops.
+Value summarize_content_submissions(const Value& paths,I start_ns,I end_ns,const ControlView&);
 // A shared classification identity, separate from the original anomaly/root.
 inline constexpr const char* content_presented_id="target_content_presented";
 // These are native evidence witnesses, not flags accepted from a report or

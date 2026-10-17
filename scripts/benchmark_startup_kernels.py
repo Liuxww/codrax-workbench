@@ -21,7 +21,7 @@ def main():
     parser.add_argument('--native-library',type=Path)
     parser.add_argument('--reference-library',type=Path)
     parser.add_argument('--child',action='store_true')
-    parser.add_argument('--profile',action='store_true',help='Profile each launch investigation in its worker thread')
+    parser.add_argument('--profile',action='store_true',help='Profile complete native-unit orchestration (C++ internals require a native profiler)')
     args=parser.parse_args()
     if args.workspace.exists():parser.error('choose a fresh workspace')
     if args.child:
@@ -29,26 +29,17 @@ def main():
         if args.profile:
             import cProfile
             import hashlib
-            from perfsage import startup_pipeline
-            original=startup_pipeline.describe_startup
+            from perfsage import native_unit
+            original=native_unit.execute
             profiles=args.workspace/'profiles';profiles.mkdir(parents=True)
-            def describe(row,facts):
+            def execute(request,**options):
                 profile=cProfile.Profile();profile.enable()
-                try:return original(row,facts)
+                try:return original(request,**options)
                 finally:
                     profile.disable()
-                    name=hashlib.sha256(str(row.get('startup_id')).encode('utf8')).hexdigest()[:16]
+                    name=hashlib.sha256(request['unit_identity'].encode('utf8')).hexdigest()[:16]
                     profile.dump_stats(str(profiles/(name+'.prof')))
-            startup_pipeline.describe_startup=describe
-            parse_original=startup_pipeline._parse_cached
-            def parse(path,*arguments,**options):
-                profile=cProfile.Profile();profile.enable()
-                try:return parse_original(path,*arguments,**options)
-                finally:
-                    profile.disable()
-                    name=hashlib.sha256(str(path).encode('utf8')).hexdigest()[:16]
-                    profile.dump_stats(str(profiles/('parse-'+name+'.prof')))
-            startup_pipeline._parse_cached=parse
+            native_unit.execute=execute
         config=json.loads(args.config.read_text(encoding='utf8'))
         config['frame_platform']='aosp';config['workers']=2
         import psutil

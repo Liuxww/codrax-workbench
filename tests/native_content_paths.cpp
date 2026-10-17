@@ -202,5 +202,31 @@ void node_and_display_evidence() {
     require(stopped,"presentation cancellation must propagate");
 }
 }
-int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();
+void submission_summaries() {
+    auto s=fixture();
+    // Two QueueBuffer calls in ONE enclosing callback are two submissions.
+    s.functions[102][1].end=160;
+    call(s,102,170,175,"ProducerSurfaceDelegator::QueueBuffer mSurfaceViewId: 2");
+    ContentPathIndex index(s,{});
+    const auto observed=index.observe(100,153,175,{});
+    const auto& summaries=observed.at("submission_summaries").items();
+    require(summaries.size()==1,"one producer/path must produce one range conclusion");
+    require(summaries[0].at("submitted_frame_count").integer()==2,"count submissions, not callback tasks");
+    require(summaries[0].at("root_cause").text().find("未丢帧")==std::string::npos,"submission alone is not no-drop proof");
+    Array aliases=observed.at("paths").items();
+    auto linked=aliases[0];linked["present_fence"]=Object{{"thread_id",303},{"start_ns",222},{"end_ns",250}};
+    aliases.push_back(linked);
+    const auto merged=summarize_content_submissions(Value(aliases),153,175,{});
+    require(merged.items()[0].at("submitted_frame_count").integer()==2,"forward/reverse aliases must not double count");
+    require(merged.items()[0].at("fence_linked_frame_count").integer()==1,"retain Fence association separately");
+    require(!std::get<bool>(merged.items()[0].at("presentation_claim").data),"Fence batch is not timely per-buffer presentation");
+    require(summarize_content_submissions(Value(aliases),154,170,{}).items().empty(),"half-open bounds exclude earlier and end-point submissions");
+    auto other=aliases[0];other["producer"]["thread_id"]=103;other["producer_tid"]=103;
+    aliases.push_back(other);
+    require(summarize_content_submissions(Value(aliases),153,175,{}).items().size()==2,"different producer threads cannot be merged");
+    std::uint32_t cancelled=1;ControlView control;control.cancelled=&cancelled;bool rejected=false;
+    try{summarize_content_submissions(Value(aliases),153,175,control);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected,"summary must honor cancellation");
+}
+int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();
     std::cout<<"content paths: dual producer, Binder, identity, bounds, missing evidence and cancellation passed\n";}

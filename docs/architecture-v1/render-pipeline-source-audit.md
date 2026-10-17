@@ -1,9 +1,21 @@
 # 帧流水线源码与 Trace 完整性审查
 
+2026-10-17 当前研究顺序调整：按用户要求最高优先级核对
+[AOSP 16 完整绘制链](aosp16-drawing-source-study.md)，覆盖帧前／输入、View／Compose／列表、
+HWUI／GPU、Buffer／SF／呈现与独立更新旁路。已发现真名与补充规则不匹配、RT 范围裁切等缺口；
+不把源码阶段、生产支持和设备采集能力混为一谈，也不只补 draw-VRI 名称。本轮没有修改生产规则。
+
 实施续补见 [NativeWindow／EGL 入口提案](../native-content-entry-proposals.md)：
 共享原生关联器继续接通 OH 自绘提交和 AOSP 实际 EGL 交换子树，不改变下文未证实的呈现边界。
 事务选择进一步接入 [共同选择语义与多事务详情](../native-rs-transaction-selection.md)，
 cache／skip 不再被裸方括号误当普通消费身份；真实执行和图层呈现仍另需证据。
+
+ArkUI 与 RS 内部的进一步研究见 [源码机制与应用贡献](arkui-rs-source-study.md)：
+明确队列根节点、实际任务／节点访问、主窗口与子任务计数的不同口径；
+核对 node 创建 PID 与 FrameNode 映射的可观测性、RS 交接／缓存／直接合成和排他 CPU 贡献。
+同时列出现有启动／Fence 绘制点位分类与空格匹配的静态风险，仅记录，尚未修改生产代码。
+该研究第 9 节继续细化点位字段、词法计时范围与业务责任，补核图片 DFX 的特定节点桥，
+明确列表／文本／动画计数不能互换、waitForCache 不等于线程阻塞；未接入生产规则。
 
 状态：2026-10-17，仅源码研究与设计修订，未修改生产实现、ABI 或统计口径，未做设备验收。
 从属于 [流水线设计](render-pipeline-analysis-design.md)；不是新建一套关联／根因规则。
@@ -13,7 +25,7 @@ cache／skip 不再被裸方括号误当普通消费身份；真实执行和图�
 下表已吸收本次推进；“仍需补齐”不再把已取得的公开发射器或通知路径写成未研究。
 DVSync 来源检索、Flutter 混合绘制／输出、缓存离线和 OH／AOSP 多显示的进一步核对见
 [混合绘制与多显示续查](render-pipeline-mixed-display.md)。
-当前优先级已收敛到 [OH 原生与卓易通帧](oh-guest-native-frame-chain.md)：
+此前 OH／卓易通专项已收敛到 [OH 原生与卓易通帧](oh-guest-native-frame-chain.md)：
 先核应用生产与 RS 消费身份，再共用 RS／输出阶段调查；第三方框架全覆盖后置。
 直接 Buffer 的 Flush queueId／sequence、Acquire 与 RS node／seq 是可用公开线索，
 已在 donghu 的帧 641527 核实两跳 Binder 与 Queue／Flush／Acquire 的局部实例关系；

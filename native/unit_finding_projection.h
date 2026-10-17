@@ -73,7 +73,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
                 "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
                 "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                 "validation_hypotheses","source_status","continuation","analysis_purpose","metric_kind",
-                "metric_id","count","scope","physical_execution_identity","content_paths","content_path_validation","presentation_validation"})
+                "metric_id","count","scope","physical_execution_identity","content_paths","content_path_validation","presentation_validation","content_submission_summaries"})
             copy_present(result,finding,key);
         finding["result"]=std::move(result);
         finding["comparison_contract_id"]=member(comparisons.contract,"id");

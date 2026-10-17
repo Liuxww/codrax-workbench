@@ -15,30 +15,8 @@ def test_checkpoint_replay_preserves_aggregation():
     assert json.dumps(analyze_startups(decisions),sort_keys=True)==json.dumps(analyze_startups(restored),sort_keys=True)
 
 
-def test_success_replayed_failure_retried(monkeypatch,tmp_path):
-    records=[dict(trace_path=str(tmp_path/'trace'),startup_id=name) for name in ('done','retry')]
-    completed={startup_identity(records[0]):dict(startup_id='done')}
-    calls=[];commits=[]
-    def describe(record,facts):
-        calls.append(record['startup_id'])
-        return dict(startup_id=record['startup_id'])
-    monkeypatch.setattr(pipeline,'describe_startup',describe)
-    output=list(pipeline._describe_records(records,{str((tmp_path/'trace').resolve()):{}},1,
-        completed_records=completed,on_record=lambda r,d:commits.append(r['startup_id'])))
-    assert calls==commits==['retry']
-    assert [item['startup_id'] for _,item,_ in output]==['done','retry']
 
 
-def test_cancel_between_instances_retains_only_finished_checkpoint(monkeypatch,tmp_path):
-    records=[dict(trace_path=str(tmp_path/'trace'),startup_id=name) for name in ('one','two')]
-    completed=[];cancel=[False]
-    monkeypatch.setattr(pipeline,'describe_startup',lambda r,f:r)
-    def commit(record,decision):
-        completed.append(record['startup_id']);cancel[0]=True
-    with pytest.raises(CancelledError):
-        list(pipeline._describe_records(records,{str((tmp_path/'trace').resolve()):{}},1,
-            on_record=commit,cancelled=lambda:cancel[0]))
-    assert completed==['one']
 
 
 def test_task_retries_after_crash_with_checkpoint(tmp_path,monkeypatch):

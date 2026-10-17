@@ -442,7 +442,9 @@
         "freeze explicit historical revisions once; resume uses the same snapshot",
         "ToolSession: ordered durable admission journal and cancellable transport; replay successful replies",
         "tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]",
-        "production dispatch has no Python analysis-controller fallback; recorded oracle artifacts are read-only"
+        "production dispatch has no Python analysis-controller fallback; recorded oracle artifacts are read-only",
+        "retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units",
+        "Python owns input acquisition, durable recovery and report presentation only"
       ]
     },
     "KernelSession": {
@@ -499,26 +501,27 @@
     },
     "ContentPathIndex": {
       "kind": "cpp",
-        "implementation": "native/unit_content_paths.h/.cpp; shared guest/OH NativeWindow Fence and AOSP EGL/BLAST scope associations; presentation validation remains unresolved without target and visibility witnesses",
+      "implementation": "native/unit_content_paths.h/.cpp; shared guest/OH NativeWindow Fence and AOSP EGL/BLAST scope associations; presentation validation remains unresolved without target and visibility witnesses",
       "members": [
         "borrow(Store, ControlView): immutable compact source index",
         "reverse_fence(start, end, lookback, application): ContentProducer[]",
         "observe(pid, start, end): ContentPathValidation",
+        "summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches",
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",
         "classification identity: target_content_presented; submission is not presentation"
       ]
     },
-      "FramePresentationIndex": {
-        "kind": "cpp",
-        "implementation": "native/unit_presentation.h/.cpp; borrowed compact Perfetto SQLite FrameTimeline facts; instance presentation validation, operation visibility unresolved",
-        "members": [
-          "FramePresentationIndex(Store, ControlView): source-local token indices",
-          "validate(pid, surface_token, start, end, control): FramePresentationValidation",
-          "preserve application ready / display actual end / expected work boundaries",
-          "ambiguous, dropped, incomplete, unknown predictions: no normal classification"
-        ]
-      },
-      "ScopePlanner": {
+    "FramePresentationIndex": {
+      "kind": "cpp",
+      "implementation": "native/unit_presentation.h/.cpp; borrowed compact Perfetto SQLite FrameTimeline facts; instance presentation validation, operation visibility unresolved",
+      "members": [
+        "FramePresentationIndex(Store, ControlView): source-local token indices",
+        "validate(pid, surface_token, start, end, control): FramePresentationValidation",
+        "preserve application ready / display actual end / expected work boundaries",
+        "ambiguous, dropped, incomplete, unknown predictions: no normal classification"
+      ]
+    },
+    "ScopePlanner": {
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
@@ -533,8 +536,8 @@
         "select_fence_application_range(marker catalogue, application frames): BoundedProducerRange",
         "busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan",
         "window_submissions(ordered frame submissions, ownership): PresentationCase",
-          "delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan",
-          "rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar",
+        "delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan",
+        "rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar",
         "match_application_frames(selected frames, optional chains): Associations",
         "register_frame_compositions(marker catalogue, platform): CompositionIndex",
         "match_frame_compositions(index, exact frames): OptionalThreadScopes",
@@ -1892,7 +1895,8 @@
         "NativeFrameWorkFacts",
         "NativeFrameSupplementary",
         "NativeFrameWorkExplanation",
-        "NativeExplanationProjection"
+        "NativeExplanationProjection",
+        "FramePresentationIndex"
       ],
       "edges": [
         [
@@ -1922,6 +1926,11 @@
         [
           "ScopePlanner",
           "ContentPathIndex",
+          "dependency",
+          "bounded actual producer associations"
+        ],
+        [
+          "ScopePlanner",
           "FramePresentationIndex",
           "dependency",
           "bounded actual producer associations"
@@ -1932,18 +1941,18 @@
           "dependency",
           "borrow immutable native facts"
         ],
-          [
-            "ScopePlanner",
-            "FramePresentationIndex",
-            "dependency",
-            "validate existing frame identity without replacing root decisions"
-          ],
-          [
-            "FramePresentationIndex",
-            "FactIndex",
-            "dependency",
-            "borrow compact frame_timeline rows and common trace clock"
-          ],
+        [
+          "ScopePlanner",
+          "FramePresentationIndex",
+          "dependency",
+          "validate existing frame identity without replacing root decisions"
+        ],
+        [
+          "FramePresentationIndex",
+          "FactIndex",
+          "dependency",
+          "borrow compact frame_timeline rows and common trace clock"
+        ],
         [
           "KernelSession",
           "MatchingEngine",

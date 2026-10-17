@@ -55,38 +55,3 @@ def test_borrowed_rows_do_not_bypass_closed_index_validation(database):
     index.supply_context();index.close()
     assert shared
     with pytest.raises(sqlite3.ProgrammingError):list(index._supply_rows('cpu_frequency'))
-
-
-@pytest.mark.parametrize('workers',[1,2])
-def test_independent_startups_borrow_buffers_but_keep_private_query_state(database,monkeypatch,workers):
-    from pathlib import Path
-    from perfsage import startup_pipeline
-    _supply_database(database);raw=discovery(database)
-    with open_fact_index(raw,reuse_supply=True) as index:
-        expected=index.supply_context()
-    original_cache=raw['_official_supply_columns']
-    raw['_query_hydration']={'sentinel':True}
-    queries=[];investigations=[]
-    original_query=TraceStreamerIndex._supply_query
-    def query(index,sql,values=()):
-        queries.append(sql);return original_query(index,sql,values)
-    monkeypatch.setattr(TraceStreamerIndex,'_supply_query',query)
-    def describe(row,facts):
-        private=facts['_trace_snapshot'];investigations.append(private)
-        assert '_query_hydration' not in private
-        assert private['_official_supply_columns'][1] is not original_cache[1]
-        for kind,rows in original_cache[1].items():
-            assert private['_official_supply_columns'][1][kind] is rows
-        with open_fact_index(private,reuse_supply=True) as index:
-            assert index.supply_context()==expected
-        private['_official_supply_columns'][1]['local_only']=()
-        return {'wait_analysis':{}}
-    monkeypatch.setattr(startup_pipeline,'describe_startup',describe)
-    path=str(Path(database).resolve())
-    records=[dict(trace_path=path,startup_id=str(i)) for i in range(2)]
-    result=list(startup_pipeline._describe_records(records,{path:{'_trace_snapshot':raw}},workers))
-    assert len(result)==2 and not queries
-    assert investigations[0]['_fact_query_index'] is not investigations[1]['_fact_query_index']
-    assert investigations[0]['_official_supply_columns'][1] is not investigations[1]['_official_supply_columns'][1]
-    assert 'local_only' not in original_cache[1]
-    assert raw['_query_hydration']=={'sentinel':True}

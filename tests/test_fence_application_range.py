@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from perfsage.analysis.fence_chain import catalogue, fence_application_range
-from perfsage.vnext.window_analysis import _select_window_scope
 from perfsage.vnext.window_pipeline import TraceBounds, WindowRequest, WindowTrace
 
 _M = 1_000_000
@@ -282,36 +281,10 @@ def test_openharmony_uses_the_same_measurement_without_platform_branches():
     assert (scope['range_start_ns'], scope['range_end_ns']) == (60 * _M, 190 * _M)
 
 
-def selection(raw, start_ms=100, end_ms=300):
-    request = WindowRequest(dict(row=2, start_ms=start_ms, end_ms=end_ms, local_trace='fixture.trace'),
-                            'fence-gap', 'python', 'aosp', start_ms * _M, end_ms * _M, 60, {})
-    trace = WindowTrace(Path('fixture.trace'), dict(format='text_ftrace'), raw, {},
-                        TraceBounds(0, 400 * _M))
-    return _select_window_scope(request, trace)
 
 
-def test_located_range_replaces_the_fixed_lookback_as_the_scope_source():
-    raw = build([(100, 110, 100, 111, 1, 100, 120), (200, 210, 200, 211, 2, 200, 240)])
-    raw['functions']['10'] = [dict(id=900 + index, parent_id=None,
-        name='Choreographer#doFrame %d' % index, start_ns=start * _M, end_ns=end * _M,
-        marker_complete=True) for index, (start, end) in enumerate([(60, 95), (150, 190)])]
-    decision = selection(raw).frame_decision
-    assert decision['frame_scope_source'] == 'fence_reverse_range'
-    assert decision['frame_scope']['status'] == 0
-    assert (decision['frame_scope']['range_start_ns'], decision['frame_scope']['range_end_ns']) == \
-        (60 * _M, 190 * _M)
 
 
-def test_without_composition_markers_the_established_lookback_stands():
-    raw = build([(100, 110, 100, 111, 1, 100, 120), (200, 210, 200, 211, 2, 200, 240)],
-                thread_name='RenderThread')
-    raw['functions']['10'] = [dict(id=900 + index, parent_id=None,
-        name='Choreographer#doFrame %d' % index, start_ns=start * _M, end_ns=end * _M,
-        marker_complete=True) for index, (start, end) in enumerate([(60, 95), (150, 190)])]
-    decision = selection(raw).frame_decision
-    assert decision['frame_scope_source'] == 'fixed_lookback_fallback'
-    assert decision['frame_scope']['status'] == 6
-    assert decision['threshold_ns'] == _THRESHOLD
 
 
 def bounded_fixture(spans=((0,5),(60,85))):
@@ -349,24 +322,6 @@ def test_commit_signal_time_locates_frame_even_when_callbacks_overlap_drawing():
     assert scope['frame_b']==frames[-1] and scope['range_start_ns']==15*_M
 
 
-@pytest.mark.parametrize('state,kind',[('running','long_frame'),('sleep','short_frames')])
-def test_guest_busy_preframe_survives_missing_render_and_missing_initial_application(state,kind):
-    raw,_=bounded_fixture();raw['_analysis_platform']='guest'
-    seen=[]
-    def query(raw,requests,backend):
-        seen.extend(requests)
-        return [dict(states_ns={state:r['frame_end_ns']-r['frame_start_ns']},functions=[]) for r in requests]
-    request=WindowRequest(dict(row=2),'fence-gap','numpy','guest',35*_M,95*_M,60,{})
-    trace=WindowTrace(Path('fixture.trace'),{},raw,{},TraceBounds(0,100*_M))
-    selected=_select_window_scope(request,trace,facts_query=query)
-    assert selected.frame_decision['kind']==kind
-    assert len(selected.frames)==1 and selected.frames[0]['start_ns']==60*_M
-    assert seen[0]['frame_start_ns']==15*_M
-    assert selected.queries[0]['_single_thread_scope']
-    assert '_frame_composition_scopes' not in selected.queries[0]
-    if kind=='long_frame':
-        assert selected.bounds==[(15*_M,85*_M)]
-        assert selected.submission_sequence is None
 
 
 @pytest.mark.parametrize('states,expected',[

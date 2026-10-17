@@ -12,48 +12,6 @@ def normal(path):
     path.write_text(text,encoding='utf-8')
 
 
-def test_empty_target_still_detects_all_baselines_and_reports_improvement(tmp_path,monkeypatch):
-    run,traces=make_run(tmp_path)
-    for path in traces:
-        if 'target' in path.parts:normal(path)
-    # Reimport changed fixture bytes, rather than bypassing immutable identity.
-    run=engine.create_run([tmp_path/'target'],tmp_path/'empty-workspace',baseline=[tmp_path/'baseline'],
-        workers=2,backend='python',jank_mode='frame_duration')
-    original=engine._parse_source_batch;parsed=[]
-    def record(context,*args,**kwargs):
-        parsed.extend(row['side'] for row in context.manifest['sources'])
-        return original(context,*args,**kwargs)
-    monkeypatch.setattr(engine,'_parse_source_batch',record)
-    roots=[];calculate=engine._calculate_run_roots
-    def record_roots(context,facts):
-        result=calculate(context,facts)
-        roots.extend(result.observations)
-        return result
-    monkeypatch.setattr(engine,'_calculate_run_roots',record_roots)
-    result=engine.analyze_run(run,workers=2,backend='python')
-    assert parsed.count('target')==2 and parsed.count('baseline')==2
-    assert result['status']=='succeeded'
-    assert len(result['metrics'])==4 and all(row['side']=='baseline' for row in result['metrics'])
-    assert not roots
-    assert all(not row['hypotheses'] for row in result['findings'])
-    assert result['analysis_pruning']['baseline_traces_not_analyzed']==0
-    assert result['analysis_pruning']['target_traces_without_jank']==2
-    assert all(s['status']=='observed' and not s.get('analysis_skipped') for s in result['sources'] if s['side']=='baseline')
-    assert result['coverage']['baseline_not_analyzed']==0
-    baseline=sum(row['count'] for row in result['metrics'])
-    assert baseline>0 and result['ledgers']['overall']['baseline']==baseline
-    assert result['ledgers']['overall']['target']==0 and result['ledgers']['overall']['delta']==-baseline
-    assert result['analysis_pruning']['baseline_statistics_scope']=='complete'
-    assert all(path.is_file() for path in traces)
-    assert not (run/'case-caches').exists()
-    report=(run/'codrax-report.html').read_text(encoding='utf-8')
-    assert '未分析的基线范围不代表零丢帧' not in report
-    assert '检测证据不足，不能据此判定无丢帧' not in report
-    from perfsage.vnext.legacy_report_adapter import adapt
-    overview=adapt(result)['overview']['version_comparison']
-    assert overview.get('baseline_analyzed',True) is True and overview['frame_count_delta']==-baseline
-    from perfsage.vnext.result_store import read_result
-    assert read_result(run/'analysis.json',('metrics',))['metrics']==list(result['metrics'])
 
 
 def test_both_normal_sides_detect_without_fact_queries(tmp_path,monkeypatch):
@@ -69,22 +27,6 @@ def test_both_normal_sides_detect_without_fact_queries(tmp_path,monkeypatch):
     assert result['analysis_pruning']['baseline_traces_not_analyzed']==0
 
 
-def test_unknown_target_does_not_skip_baseline(tmp_path,monkeypatch):
-    run,traces=make_run(tmp_path)
-    for path in traces:
-        if 'target' in path.parts:
-            path.write_text(path.read_text(encoding='utf-8').replace('Choreographer#doFrame','unknownFrame'),encoding='utf-8')
-    run=engine.create_run([tmp_path/'target'],tmp_path/'unknown-workspace',baseline=[tmp_path/'baseline'],
-        workers=1,backend='python',jank_mode='frame_duration')
-    original=engine._parse_source_batch;parsed=[]
-    def record(context,*args,**kwargs):
-        parsed.extend(row['side'] for row in context.manifest['sources'])
-        return original(context,*args,**kwargs)
-    monkeypatch.setattr(engine,'_parse_source_batch',record)
-    result=engine.analyze_run(run,workers=1,backend='python')
-    assert parsed.count('baseline')==2
-    assert result['analysis_pruning']['baseline_traces_not_analyzed']==0
-    assert result['analysis_pruning']['targets_detection_unconfirmed']==2
 
 
 def source(identity,side):

@@ -1270,6 +1270,19 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     }
     decision["fence_markers"]=Value(markers);
     if(!content_paths.empty())decision["content_paths"]=Value(content_paths);
+    if(content_indices) {
+        auto& index=(*content_indices)[*source];
+        if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
+        std::set<I> pids;
+        for(const auto& frame:frames)if(const auto* owner=store.process_id(frame.at("thread_id").integer(-1)))pids.insert(*owner);
+        for(const auto& path:content_paths)if(path.at("process_id").integer(-1)>0)pids.insert(path.at("process_id").integer());
+        Array submissions=content_paths;
+        for(const auto pid:pids) {
+            const auto observed=index->observe(pid,start,end,control);
+            for(const auto& path:observed.at("paths").items())submissions.push_back(path);
+        }
+        decision["content_submission_summaries"]=perfsage::unit::summarize_content_submissions(Value(std::move(submissions)),start,end,control);
+    }
     Value submission;
     if(text(decision.at("kind"))=="short_frames"&&submission_indices) {
         auto& index=(*submission_indices)[*source];
@@ -3209,7 +3222,10 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control);
         const auto* pid=source.store->process_id(scope.tid);
         const auto validation=index->observe(pid?*pid:-1,scope.start_ns,scope.end_ns,control);
-        if(!validation.at("paths").items().empty())scope.observation["content_path_validation"]=validation;
+        if(!validation.at("paths").items().empty()) {
+            scope.observation["content_path_validation"]=validation;
+            scope.observation["content_submission_summaries"]=validation.at("submission_summaries");
+        }
     }
     std::map<std::size_t,std::shared_ptr<perfsage::unit::FramePresentationIndex>> presentation_indices;
     for(auto& scope:plan.scopes) {

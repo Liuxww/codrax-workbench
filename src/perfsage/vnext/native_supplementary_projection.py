@@ -67,3 +67,11 @@ def append_native_supplementary(existing,finding):
         seen.add(identity)
         output.append(dict(row,rank=len(output)+1))
     return output
+
+
+def append_content_submission_summaries(existing,finding):
+    """Publish native range summaries without recounting paths or judging display."""
+    output=list(existing)
+    for summary in finding.get('content_submission_summaries') or []:
+        output.append(dict(summary,rank=len(output)+1,high_load_threads=[],priority_competitors=[]))
+    return output

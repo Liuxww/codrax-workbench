@@ -15,7 +15,7 @@ from test_runtime_work_planner import registered
 
 
 def test_multiple_ordered_receipts_assemble_after_node_cleanup(tmp_path,monkeypatch):
-    native=Path(os.environ.get('PERFSAGE_TEST_NATIVE_LIBRARY','build/perfsage-result-assembly-20261015.dll')).resolve()
+    native=Path(os.environ.get('PERFSAGE_TEST_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_NATIVE_LIBRARY') or 'build/perfsage-result-assembly-20261015.dll').resolve()
     monkeypatch.setenv('PERFSAGE_NATIVE_LIBRARY',str(native));monkeypatch.setenv('PERFSAGE_INTERVAL_LIBRARY',str(native))
     monkeypatch.setenv('PYTHONPATH',str(Path('src').resolve()))
     objects,planner,repository,original,publication,_=registered(tmp_path,cases=2)

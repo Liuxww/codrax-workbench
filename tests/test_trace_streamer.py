@@ -189,14 +189,6 @@ def test_empty_export_dependency_is_not_reused(database):
     assert not cached_snapshot_valid(raw)
 
 
-def test_invalid_trace_is_successful_skip_not_execution_failure():
-    from perfsage.vnext.engine import _assess_run_status
-    def status(sources):return _assess_run_status(sources,[],[],dict(method='single_dataset'),[],dict(enabled=False))
-    skipped=dict(status='unsupported',skipped_invalid=True)
-    assert status([dict(status='observed'),skipped]).run_status=='succeeded'
-    assert status([skipped]).run_status=='succeeded'
-    assert status([dict(status='observed'),dict(status='failed')]).run_status=='partial'
-    assert status([dict(status='budget_exhausted')]).run_status=='failed'
 
 
 def test_all_invalid_trace_task_publishes_warning_and_succeeds(tmp_path,monkeypatch):

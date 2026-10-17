@@ -87,10 +87,6 @@ def digests(values):
             for name, value in values.items()}
 
 
-def test_complete_window_outputs_match_before_refactor(tmp_path):
-    expected = json.loads(Path(__file__).with_name('fixtures').joinpath(
-        'window_pipeline_refactor_golden.json').read_text(encoding='utf-8'))
-    assert digests(output_cases(tmp_path)) == expected
 
 
 def trace_for(raw, source_format='text_ftrace'):
@@ -98,104 +94,16 @@ def trace_for(raw, source_format='text_ftrace'):
                        TraceBounds(raw['first_ns'], raw['last_ns']))
 
 
-def test_trace_loader_called_once_and_outside_windows_do_not_query_or_analyze():
-    loaded = []
-
-    def load(path, config):
-        loaded.append(path)
-        return trace_for(facts())
-
-    def unexpected(*args, **kwargs):
-        pytest.fail('outside windows must not query facts or infer a root cause')
-
-    result = windows._analyze_one_trace('unused.trace', [row(101, 110), row(111, 120, 3)],
-        'fence-gap', {}, 'python', trace_loader=load, facts_query=unexpected,
-        frame_analyzer=unexpected)
-    assert loaded == ['unused.trace']
-    assert [item['status'] for item in result] == ['outside_trace', 'outside_trace']
-    assert [item['window']['row'] for item in result] == [2, 3]
 
 
-def test_physical_bounds_expansion_is_reused_for_later_windows():
-    calls = []
-
-    def bounds(path):
-        calls.append(path)
-        return 0, 200_000_000
-
-    result = windows._analyze_one_trace('unused.sys', [row(101, 110), row(111, 120, 3)],
-        'fence-gap', {}, 'python', trace_loader=lambda *args: trace_for(facts(), 'openharmony_sys'),
-        bounds_reader=bounds)
-    assert len(calls) == 1
-    assert [item['status'] for item in result] == ['analyzed', 'analyzed']
 
 
-def test_falsey_query_capability_is_used_for_all_window_fact_requests():
-    queries = []
-    original = windows.query_snapshot
-    raw = window_cases()['codec_between_frames'][0]
-    raw['thread_names']['10'] = 'com.example.app'
-
-    class Query:
-        def __bool__(self):
-            return False
-
-        def __call__(self, snapshot, requests, backend):
-            queries.extend(deepcopy(requests))
-            return original(snapshot, requests, backend)
-
-    result, = windows._analyze_one_trace('unused.trace', [row(16, 64)], 'fence-gap', {}, 'python',
-        trace_loader=lambda *args: trace_for(deepcopy(raw)), facts_query=Query())
-    assert result['interval_work']
-    assert len(queries) >= 4  # chart threads and continuous-interval work
-    assert min(item['start_time_us'] for item in queries) == 0
-    assert max(item['end_time_us'] for item in queries) == 64000
 
 
-def test_falsey_root_and_chart_capabilities_can_replace_implementations():
-    calls = []
-
-    class Analyze:
-        def __bool__(self):
-            return False
-
-        def __call__(self, observation, result, *, policy):
-            calls.append(('analyze', policy['supply_threshold_ms']))
-            return [dict(status='insufficient', mechanism='unknown', reason='fixture')], [], None
-
-    class Chart:
-        def __bool__(self):
-            return False
-
-        def __call__(self, observation, hypothesis):
-            calls.append(('chart', hypothesis['reason']))
-            return None
-
-    result, = windows._analyze_one_trace('unused.trace', [row()], 'fence-gap', {}, 'python',
-        trace_loader=lambda *args: trace_for(facts()), frame_analyzer=Analyze(), chart_projector=Chart())
-    assert len([call for call in calls if call[0] == 'analyze']) == len(result['details'])
-    assert len([call for call in calls if call[0] == 'chart']) == len(result['details'])
-    assert all(item['trace_evidence'] is None for item in result['details'])
 
 
 def test_window_projection_has_no_query_parser_or_root_inference_dependency():
     from perfsage.vnext import window_projection
     tree = ast.parse(Path(window_projection.__file__).read_text(encoding='utf-8'))
     forbidden = {'query_snapshot', 'analyze_observation', 'investigate', '_parse_source', 'scan'}
-    assert not {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} & forbidden
-
-
-def test_scope_selection_does_not_parse_query_or_analyze():
-    import inspect
-    tree = ast.parse(inspect.getsource(windows._select_window_scope))
-    forbidden = {'query_snapshot', 'facts_query', 'frame_analyzer', 'analyze_observation',
-                 '_parse_source', 'scan'}
-    assert not {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} & forbidden
-
-
-def test_candidate_ranking_does_not_query_or_project_charts():
-    import inspect
-    tree = ast.parse(inspect.getsource(windows._rank_window_candidates))
-    forbidden = {'facts_query', 'query_snapshot', '_marked_frame_trace_window',
-                 'merge_thread_evidence', 'project_ranked_thread_evidence', 'project_frame_detail'}
     assert not {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} & forbidden

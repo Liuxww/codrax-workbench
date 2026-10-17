@@ -7,7 +7,6 @@ from pathlib import Path
 import hashlib
 import re
 
-from .startup_pipeline import run_startup_analysis
 from .startup_association import associate_desktop_clicks,load_association_config
 
 
@@ -134,9 +133,6 @@ def scan_startups(path, side='target', application=None,association_config=None)
     return [r for r in records if not application or application.lower() in r['application_name'].lower()]
 
 
-class _AutoProvider:
-    def __init__(self,records):self.records=records
-    def scan_startups(self):return self.records
 
 
 def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,synthetic=False,trace_cache=None,association_config=None,

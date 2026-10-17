@@ -186,25 +186,6 @@ def test_mixed_directory_skips_unrelated_files_before_path_checks(tmp_path,monke
     (tmp_path/'discovery-result.json').write_text(json.dumps(dict(trace_files=4000,unrelated_files=6001,elapsed_seconds=elapsed)),encoding='utf-8')
 
 
-def test_window_and_startup_parsing_use_fast_identity(tmp_path,monkeypatch):
-    trace=tmp_path/'a.ftrace';trace.write_text(TRACE)
-    identity=immutable_identity(trace,['mount',1,'target'],fingerprint(trace.stat()))
-    config=load_configuration();config['_workspace']=str(tmp_path/'windows')
-    config['source_contexts']={str(trace.resolve()):dict(file_identity=identity)}
-    original_digest=__import__('perfsage.vnext.importer',fromlist=['digest']).digest
-    def forbidden(path,*args,**kwargs):
-        if Path(path).resolve()==trace.resolve():pytest.fail('Trace was fully hashed')
-        return original_digest(path,*args,**kwargs)
-    for module,name in [('perfsage.vnext.importer','digest'),('perfsage.vnext.engine','file_digest'),
-                        ('perfsage.trace_pipeline_vnext','file_digest')]:
-        monkeypatch.setattr(module+'.'+name,forbidden)
-    from perfsage.vnext.window_analysis import _load_window_trace
-    _load_window_trace(trace,config)
-    from perfsage.startup_pipeline import _parse_cached
-    first,hit=_parse_cached(trace,tmp_path/'startup',immutable_identity=identity)
-    second,warm=_parse_cached(trace,tmp_path/'startup',immutable_identity=identity)
-    assert not hit and warm
-    assert first['_trace_snapshot']['functions']==second['_trace_snapshot']['functions']
 
 
 def test_changed_during_parse_is_not_cached(tmp_path,monkeypatch):

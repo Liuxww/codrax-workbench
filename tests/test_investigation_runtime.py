@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 
 from perfsage.vnext.investigation_runtime import InvestigationJob, InvestigationRuntime, window_input
-from perfsage.vnext.engine import _attach_pair_comparison
+from perfsage.analysis.paired_facts import _attach_pair_comparison
 from test_paired_raw_investigation import finding
 
 

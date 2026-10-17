@@ -1,7 +1,6 @@
 from copy import deepcopy
 import pytest
 from perfsage.vnext.population_evidence import PopulationEvidence
-from perfsage.vnext.engine import _validate_population_findings,_group_validated_findings
 from perfsage.vnext.application_scope import build_resource_lenses
 from perfsage.vnext.behavior_patterns import retrieve
 from test_report_adapter_contracts import input_cases
@@ -32,20 +31,6 @@ def test_owned_population_file_is_removed_on_failure(tmp_path):
     assert list(tmp_path.iterdir())==[]
 
 
-@pytest.mark.parametrize('name',list(input_cases()))
-def test_population_decisions_do_not_depend_on_publication_facts(tmp_path,name):
-    result=input_cases()[name];original=deepcopy(result.get('findings') or [])
-    expected_rows=deepcopy(original)
-    expected=_validate_population_findings(expected_rows,result.get('representative_plan') or {},{},False)
-    with PopulationEvidence(tmp_path) as storage:
-        views=[storage.add(row) for row in deepcopy(original)]
-        actual=_validate_population_findings(views,result.get('representative_plan') or {},{},False)
-        assert actual==expected
-        assert build_resource_lenses(views)==build_resource_lenses(expected_rows)
-        assert retrieve(views)==retrieve(expected_rows)
-        assert _group_validated_findings(views,actual.validated_signatures,{},[])==_group_validated_findings(
-            expected_rows,expected.validated_signatures,{},[])
-        assert list(storage.iter_expanded())==expected_rows
 
 
 def test_group_repeated_coverage_retains_original_frequency_semantics():

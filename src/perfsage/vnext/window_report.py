@@ -12,6 +12,25 @@ def _interval_label(window):
     return '%s～%s ms' % (number(window['start_ms']),number(window['end_ms']))
 
 
+def _selected_frame_detail(details, frame, reverse_chain):
+    """Locate saved evidence for the selected frame, without choosing a cause."""
+    if not frame:return None
+    for item in details:
+        saved_frame=item.get('frame')
+        if saved_frame is not None:
+            # Keep the established stage-envelope compatibility path.
+            if (saved_frame is frame or
+                (reverse_chain and saved_frame.get('role')=='application') or
+                (saved_frame.get('thread_id')==frame.get('thread_id') and
+                 saved_frame.get('start_ns')==frame.get('start_ns'))):
+                return item
+        elif all(frame.get(key) is not None and item.get(key)==frame[key]
+                 for key in ('thread_id','start_ns','end_ns')):
+            # Native findings carry the selected half-open scope directly.
+            return item
+    return None
+
+
 def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
@@ -27,11 +46,8 @@ def _window_finding(row):
                  ('reverse_chains' not in decision or item.get('impact_ms',0)>0)),
                  next(iter(details),None)) if long_frame else None)
     selected_frame=decision.get('representative') if long_frame else None
-    selected_detail=next((item for item in row.get('details') or []
-        if item.get('frame') is selected_frame or
-        (reverse_chain and item.get('frame',{}).get('role')=='application') or
-        (selected_frame and item.get('frame',{}).get('thread_id')==selected_frame.get('thread_id')
-         and item.get('frame',{}).get('start_ns')==selected_frame.get('start_ns'))),None)
+    selected_detail=_selected_frame_detail(details,selected_frame,reverse_chain)
+    native_primary=(selected_detail or {}).get('primary_conclusion') or {}
     # Ordinary short-frame windows cannot inherit single-frame causes from
     # older gap investigations or external fallback results.
     fallback=(row.get('fallback') or {}) if decision.get('kind') not in ('short_frames','fence_frame') else {}
@@ -57,6 +73,11 @@ def _window_finding(row):
             reason='CompThread_、同 vsync 的 RS 链或应用关联证据缺失；不能判定为无丢帧。')
     elif row.get('native_window_conclusion'):
         hypothesis=dict(row['native_window_conclusion'])
+        status=hypothesis['status']
+    elif native_primary.get('status') and 'reverse_chains' not in decision:
+        # The kernel has already decided this selected long frame.  Project its
+        # first conclusion unchanged; this is not evidence for a Fence gap.
+        hypothesis=dict(native_primary)
         status=hypothesis['status']
     elif detail and gap_supported and detail.get('evidence_status')=='supported' and ('reverse_chains' not in decision or detail.get('impact_ms',0)>0):
         hypothesis=(dict(detail['hypothesis'],candidate_impact_ns=int(round(detail['impact_ms']*1e6)))
@@ -150,10 +171,11 @@ def _window_finding(row):
         # interval only.  A RenderThread hypothesis can be the cause without
         # replacing that frame's scheduler evidence.  Short-frame cohorts have
         # no selected long frame and therefore no per-frame scheduler card.
-        result=(selected_detail['result'] if selected_detail else {}),
+        result=((selected_detail or {}).get('result') or {}),
         hypotheses=[hypothesis],comparison=dict(status='single_dataset'),
         content_paths=decision.get('content_paths') or [],
         content_path_validation=decision.get('content_path_validation') or {},
+        content_submission_summaries=decision.get('content_submission_summaries') or [],
         presentation_validation=((selected_detail or {}).get('presentation_validation') or
                                  ((selected_detail or {}).get('result') or {}).get('presentation_validation') or {}),
         evidence_refs=[window.get('trace_url') or window.get('local_trace'),

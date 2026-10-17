@@ -158,6 +158,9 @@ struct RenderThreadAssociation {
     std::string status="unavailable";
     std::int64_t thread_id=0;
     std::int64_t start_ns=0,end_ns=0;
+    // Complete task endpoints for supplementary evidence; the responsibility
+    // partition above still uses only start_ns/end_ns inside the caller window.
+    std::int64_t task_start_ns=0,task_end_ns=0;
 };
 
 // Resolves a renderer only when the same process contains exactly one render callback

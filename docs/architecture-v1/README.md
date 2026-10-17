@@ -13,12 +13,14 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 - [离线 UML 图册](index.html)：模块总览及七个领域类图，可打开 SVG 放大。
 - [接口契约与验收](contracts.md)：输入输出、身份、所有权、错误、性能和安全约束。
 - [丢帧／启动源码与点位链路](public-execution-source-map.md)：固定公开源码、发射语义、控制流、现有实现与优化缺口。
+- [AOSP 16 完整绘制链专项审查](aosp16-drawing-source-study.md)：当前研究最高优先级；输入与帧前、View／Compose／列表、HWUI／GPU、Buffer／SF／呈现及独立内容旁路，逐项区分已核源码、规则缺口和设备证据；本轮仅研究。
 - [AOSP／OH／卓易通帧分析流水线](render-pipeline-analysis-design.md)：设计稿；平台流水线、共用角色、阶段裁切与组合、统一根因及待实施验收，不代表已接通。
-- [OH 原生与卓易通优先链路](oh-guest-native-frame-chain.md)：当前最高优先级；OH 命令／直接 Surface 双入口、卓易通直接 Buffer 关联线索、RS 共用调查及窗口长帧策略，仅设计。
+- [OH 原生与卓易通优先链路](oh-guest-native-frame-chain.md)：OH／卓易通专项入口；OH 命令／直接 Surface 双入口、卓易通直接 Buffer 关联线索、RS 共用调查及窗口长帧策略，仅设计。
 - [按操作、目标内容与呈现判断丢帧](content-target-jank-design.md)：目标集合／需求／呈现准入；Fence 双生产者反查及雷达独立提交观测已局部接入，共用分类 ID；目标可见呈现及正向正常分类仍待完整事实适配，实施边界见 contracts.md。
 - [AOSP 内容更新路径](aosp-content-update-paths.md)：RT 自驱动画／动态图像、GL／Canvas／Vulkan、媒体／相机、属性事务／系统动画、sideband／shared、远程内容及 TextureView 输入输出边界；仅设计，列明源码审查深度与待补来源。
 - [共同 RS 事务选择续补](../native-rs-transaction-selection.md)：普通 OH 帧、Fence 与补充证据共用 C++ 选择语法；cache／skip 区分、完整 unsigned 索引、一帧多事务与提交代次；实现及集中验收边界。
 - [图层与呈现实施记录](../native-layer-presentation.md)：OH Buffer 消费节点、标准 Perfetto SQLite FrameTimeline 和显示侧端点验证；普通命令事务缺 node 点位、原始 protobuf 与操作可见性仍未完成。
+- [ArkUI 与 RS 源码机制研究](arkui-rs-source-study.md)：状态更新、标脏／布局、绘制命令、RS 场景准备、同步／缓存／合成、节点计数与多应用贡献口径；固定源码、现有实现缺口和后续优先级，仅研究。
 - [流水线源码与 Trace 完整性审查](render-pipeline-source-audit.md)：所有宿主／框架的缺口与优先级、已补核的共同身份链和呈现边界，区分源码与实际采集能力；仅设计。
 - [流水线续查与设备证据清单](render-pipeline-source-continuation.md)：VSync 交付／模拟恢复、UiFirst、session 首内容、RN marker、Flutter 输入和 Blink 发射；单独列出设备需求与公开研究未完成项，仅设计。
 - [DVSync 来源、混合绘制与多显示续查](render-pipeline-mixed-display.md)：扩展检索记录、Flutter PlatformView／Software／Vulkan、UiFirst 消费与离线回退、OH／AOSP 多输出分支与剩余缺口；仅设计。

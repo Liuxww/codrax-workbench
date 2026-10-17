@@ -66,24 +66,6 @@ def test_harmony_command_uses_all_flags_not_just_the_first():
     assert resolve(raw,220,231,'harmony')['chains'][0]['application']['frame_id']=='45'
 
 
-def test_kernel_batch_roots_and_report_keep_application_id(monkeypatch):
-    from perfsage.vnext import window_analysis
-    from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
-    from perfsage.vnext.window_fence_chain import select
-    from perfsage.vnext.window_report import _window_finding
-    from perfsage.analysis import pipeline
-    raw=fixture();raw['_analysis_platform']='guest'
-    request=WindowRequest(dict(row=1),'fence-gap','numpy','aosp',220,231,60,{})
-    trace=WindowTrace('unused',{},raw,{},TraceBounds(0,1000))
-    selection=select(request,trace,dict(refresh_period_ns=16,threshold_ns=32),100,[],lambda *a,**kw:{})
-    batches=[]
-    def analyze(inputs):
-        batches.append(len(inputs))
-        return [dict(hypotheses=[dict(status='insufficient',mechanism='unknown')]) for item in inputs]
-    monkeypatch.setattr(pipeline,'observation_hypotheses_many',analyze)
-    analyzed=window_analysis._analyze_window_candidates(request,selection,
-        lambda raw,queries,backend:[{} for query in queries],window_analysis.analyze_observation,trace,lambda *args:None)
-    assert batches==[3] and len(analyzed.details)==3
 
 
 def test_guest_comp_does_not_depend_on_rs_render_vsync():

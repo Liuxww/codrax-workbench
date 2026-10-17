@@ -1,7 +1,7 @@
 import json
 import struct
 
-from perfsage.vnext.startup_windows import _discover_in_window, _match_launch, run_startup_workbook
+from perfsage.vnext.startup_windows import run_startup_workbook
 from perfsage.sys_trace import FILE_HEADER, SEGMENT_HEADER, PAGE_HEADER, EVENT_HEADER, PAGE_SIZE
 from test_vnext_window_inputs import _workbook
 
@@ -11,19 +11,6 @@ def _line(tid, process, second, tag, marker):
             (tid, process, second, tag, process, marker))
 
 
-def test_empty_startup_window_trace_is_successful_skip(tmp_path,monkeypatch):
-    from perfsage.vnext import startup_windows
-    from perfsage.vnext.engine import _configuration
-    from perfsage.trace_validity import InvalidTraceError
-    trace=tmp_path/'empty.sys';trace.write_bytes(b'placeholder')
-    monkeypatch.setattr(startup_windows,'_prepare_source',lambda path,*args:
-                        (path,None,[],[],InvalidTraceError('no events')))
-    output=tmp_path/'out'
-    startup_windows.run_startup_rows([dict(trace=str(trace),start_ms=1000,end_ms=2000,application_name='app')],
-                                    output,analysis_config=_configuration(None),trace_workers=1)
-    result=json.loads((output/'result.json').read_text(encoding='utf-8'))
-    assert result['status']=='PASS' and result['invalid_traces']==1 and result['errors']==[]
-    assert result['windows'][0]['status']=='skipped_invalid'
 
 
 def test_first_draw_fallback_is_shared_by_excel_and_automatic_startup(tmp_path):
@@ -79,20 +66,6 @@ def test_excel_fallback_retains_desktop_response_before_application_work(tmp_pat
     assert json.loads((report.parent/'result-retention.json').read_text())['status']=='completed'
 
 
-def test_excel_focus_does_not_hide_first_draw_before_focus():
-    from perfsage.startup_presentation import resolve_startup_presentation
-    window=dict(row=2,start_ms=1000,end_ms=3100,application_name='音乐')
-    facts=dict(end_us=3100000,thread_names={42:'app',44:'RenderThread'},
-        thread_process_ids={42:40,44:40},slices=[
-            dict(id='frame',thread_id=42,name='Choreographer#doFrame 123',start_us=1100000,end_us=1200000),
-            dict(id='draw',thread_id=44,name='DrawFrame 123',start_us=1120000,end_us=1250000),
-            dict(id='focus',thread_id=42,name='MSG_WINDOW_FOCUS_CHANGED',start_us=1300000,end_us=1310000)])
-    row,error=_discover_in_window(window,facts,'capture.sys')
-    assert error is None
-    resolved=resolve_startup_presentation(row,facts)
-    assert resolved['first_frame_us']==1250000
-    assert resolved['first_frame_evidence']['event_id']=='draw'
-    assert resolved['response_us'] is None  # Never fabricate a desktop frame.
 
 
 def test_startup_excel_uses_existing_startup_report_not_frame_report(tmp_path):
@@ -178,64 +151,12 @@ def test_unmatched_startup_window_is_not_reinterpreted_as_a_frame(tmp_path):
     assert '候选绘帧' not in report.read_text(encoding='utf-8')
 
 
-def test_window_matching_requires_all_milestones_inside_interval():
-    launch = dict(start_us=1_000_000, response_us=1_050_000,
-                  first_frame_us=1_400_000)
-    assert _match_launch(dict(start_ms=1000, end_ms=1500), [launch]) == launch
-    assert _match_launch(dict(start_ms=1000, end_ms=1300), [launch]) is None
 
 
-def test_window_locates_application_without_launcher_input():
-    window=dict(row=2,start_ms=1000,end_ms=1600,application_name='音乐')
-    facts=dict(thread_names={42:'com.example.music',44:'RenderThread',30:'system_server'},
-        thread_process_ids={42:42,44:42,30:30},slices=[
-            dict(thread_id=30,name='startActivityInner',start_us=1_030_000,end_us=1_040_000),
-            dict(thread_id=42,name='bindApplication',start_us=1_100_000,end_us=1_150_000),
-            dict(thread_id=42,name='activityResume',start_us=1_220_000,end_us=1_240_000),
-            dict(thread_id=42,name='Choreographer#doFrame 1',start_us=1_300_000,end_us=1_350_000),
-            dict(thread_id=44,name='eglSwapBuffers',start_us=1_390_000,end_us=1_400_000)])
-    record,error=_discover_in_window(window,facts,'music.ftrace')
-    assert error is None
-    assert record['thread_id']==42 and record['application_name']=='音乐'
-    assert record['response_us'] is None
-    assert record['response_anchor_us']==1_030_000
-    assert record['first_frame_us']==1_400_000
-    assert record['complete_us']==1_600_000
 
 
-def test_harmony_ui_frame_and_transaction_locate_process():
-    window=dict(row=3,start_ms=1000,end_ms=1700,application_name='应用')
-    facts=dict(thread_names={100:'sample.app',101:'RenderThread'},
-        thread_process_ids={100:100,101:100},slices=[
-            dict(thread_id=100,name='AbilityOnStart',start_us=1_050_000,end_us=1_080_000),
-            dict(thread_id=100,name='H:OnVsyncEvent now:123',start_us=1_210_000,
-                 end_us=1_260_000),
-            dict(thread_id=101,name='MarshRSTransactionData',start_us=1_300_000,
-                 end_us=1_320_000)])
-    record,error=_discover_in_window(window,facts,'capture.sys')
-    assert error is None
-    assert record['thread_id']==100
-    assert record['first_frame_us']==1_320_000
 
 
-def test_excel_fallback_prefers_actual_focus_thread_not_binder_process_leader():
-    window=dict(row=3,start_ms=1000,end_ms=1700,application_name='应用')
-    facts=dict(thread_names={100:'Binder:100_1',101:'com.example.app',102:'RenderThread',
-                              103:'com.android.launcher3'},
-        thread_process_ids={100:100,101:100,102:100,103:200},slices=[
-            dict(thread_id=100,name='activityResume',start_us=1_050_000,end_us=1_100_000),
-            dict(thread_id=100,name='Choreographer#doFrame 2',start_us=1_110_000,end_us=1_120_000),
-            dict(thread_id=101,name='MSG_WINDOW_FOCUS_CHANGED',start_us=1_200_000,end_us=1_220_000),
-            dict(thread_id=102,name='eglSwapBuffers',start_us=1_300_000,end_us=1_320_000),
-            dict(thread_id=103,name='MSG_WINDOW_FOCUS_CHANGED',start_us=1_190_000,end_us=1_195_000)])
-    record,error=_discover_in_window(window,facts,'capture.sys')
-    assert error is None
-    assert record['thread_id']==101 and record['application_process_id']==100
-    assert record['platform']=='aosp' and record['render_thread_ids']==[102]
-    assert record['main_thread_evidence']['method']=='MSG_WINDOW_FOCUS_CHANGED'
-    facts['slices']=[s for s in facts['slices'] if s['thread_id']!=101]
-    record,error=_discover_in_window(window,facts,'capture.sys')
-    assert record is None and error
 
 
 def test_excel_startup_without_launcher_marker_still_analyzes(tmp_path):

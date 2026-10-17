@@ -379,13 +379,47 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
             check(control);auto producer=d.describe(**cursor,{});
             const auto path=field(producer.evidence,"path").text();
             if(path!="surfaceview_blast"&&path!="renderthread_self_driven"&&path!="native_egl")continue;
-            if(!seen.emplace(producer.tid,producer.start_ns,producer.end_ns,path).second)continue;
+            if(!seen.emplace(producer.tid,(*cursor)->start,(*cursor)->end,path).second)continue;
             paths.push_back(std::move(producer.evidence));
         }
     }
+    const auto summaries=summarize_content_submissions(Value(paths),start,end,control);
     return Object{{"schema","content-path-validation/1"},{"classification_id",content_presented_id},
+        {"submission_summaries",summaries},
         {"status",paths.empty()?"not_observed":"independent_submission_observed"},
         {"paths",std::move(paths)},{"visual_jank_disposition","unresolved"},{"presentation_claim",false},
         {"gaps",Array{"operation_target_set_unresolved","visible_timely_presentation_unresolved"}}};
+}
+
+Value summarize_content_submissions(const Value& paths,I start,I end,const ControlView& control) {
+    check(control);Array out;if(start<0||end<=start)return out;
+    struct Submission {bool fence=false;};
+    struct Group {Value sample;std::map<std::tuple<I,I,I>,Submission> submissions;};
+    std::map<std::tuple<I,I,std::string>,Group> groups;
+    for(const auto& path:paths.items()) {
+        check(control);const auto& producer=path.at("producer");
+        const I tid=producer.at("thread_id").integer(-1),a=producer.at("start_ns").integer(-1),b=producer.at("end_ns").integer(-1);
+        if(tid<=0||a<start||a>=end||b<=a||path.at("description").text().empty())continue;
+        auto& group=groups[{path.at("process_id").integer(-1),tid,path.at("path").text()}];
+        if(group.sample.null())group.sample=path;
+        auto& submission=group.submissions[{tid,a,b}];
+        submission.fence|=!path.at("present_fence").null();
+    }
+    for(const auto& entry:groups) {
+        check(control);const auto& group=entry.second;I linked=0;
+        for(const auto& submission:group.submissions){check(control);if(submission.second.fence)++linked;}
+        const I count=I(group.submissions.size());
+        out.emplace_back(Object{{"schema","content-submission-summary/1"},
+            {"root_cause_id","content_submission_observed"},{"root_cause",group.sample.at("description")},
+            {"status","supported"},{"source","native_content_submission"},{"supplementary",true},
+            {"causal_claim",false},{"presentation_claim",false},{"visual_jank_disposition","unresolved"},
+            {"thread_id",std::get<1>(entry.first)},{"process_id",std::get<0>(entry.first)},
+            {"path",std::get<2>(entry.first)},{"start_ns",start},{"end_ns",end},
+            {"submitted_frame_count",count},{"fence_linked_frame_count",linked},
+            {"count_basis","unique_producer_submission_in_half_open_range"},
+            {"evidence","观测范围内提交 "+std::to_string(count)+" 帧（按独立 Buffer 提交调用去重）；其中 "+
+                std::to_string(linked)+" 帧已关联 PresentFence 合成批次。逐 Buffer 及时呈现尚未完整验证，不据此排除丢帧。"}});
+    }
+    return out;
 }
 }

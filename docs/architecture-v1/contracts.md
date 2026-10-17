@@ -1,5 +1,26 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-17 内容提交的范围补充结论
+
+移除报告独立“内容更新通路”区域，C++ ContentPathIndex 在既有索引上统计并发布
+可选 `content_submission_summaries`，普通 finding 与 result、Fence frame_decision 共用
+`content-submission-summary/1` 行。Python 只在 analysis_results 末尾投影这些行，
+不从原始 paths 重算、不重判根因、不覆写首结论；未带新字段的旧结果须重跑才能得到汇总。
+
+行含 root_cause_id=content_submission_observed、root_cause、evidence、thread_id、
+process_id、path、start_ns/end_ns、submitted_frame_count、fence_linked_frame_count。
+范围是本次分析的半开区间；提交时刻为 producer.start_ns，同源同进程／线程／通路
+按 producer 的 thread_id/start_ns/end_ns 去重，正反向别名不重复计数；同一回调内多次
+QueueBuffer 分别计数，不能以回调数代替帧数。标题无次数，数量只在详情；按提交调用计数
+不等于物理显示帧数、原始 jank_frames 或已确认影响量。
+
+此为用户要求的补充分析结论，supplementary=true、causal_claim=false，不加入原故障
+影响统计。仅关联 PresentFence 合成批次仍保持 presentation_claim=false、
+visual_jank_disposition=unresolved；不能追加“未丢帧”。当前 guest queue／seq／批次
+缺逐 Buffer 及时呈现端点及完整目标覆盖适配，不能声称已支持该正向正常判断。
+后续只有同一目标／范围的完整及时呈现验证才能追加用户要求的“，未丢帧”，不能仅凭
+wait 返回、同批次 Fence 或一次送显替代。C ABI 不变，原生实现摘要隔离新旧分析缓存。
+
 ## 2026-10-17 图层与 FrameTimeline 呈现证据
 
 SQLite 数据库入口原生识别标准 Perfetto 导出表，连接内 TEMP VIEW 适配已有事实构建，不写源库。
@@ -1837,3 +1858,9 @@ C++ 统一以半开分析范围时长的 10%（纳秒向上取整）检查结论
 仍委托同一原生单元协议。已知原始文件驻留容量在全局片段取证前按实际执行批次
 预检，复用运行调度的容量函数；不改变取证选择、结论或预算。终态发布、工作进程
 退出、后台清理是三个不同边界，监控指标属于保留结果而非可再生缓存。
+
+第三批删除旧 Python parse/fact/query/root/validation/continuation 阶段组合；
+窗口单 Trace 兼容入口只可委托完整原生单元，不能接受 Python 解析／求解端口。
+provider-only 启动求解入口退役并明确拒绝执行，不能忽略它的范围而改走自动启动。
+保存的报告、旧解析缓存读端、检查点身份与取消／恢复协议继续保留。
+原生业务冻结测试继续运行，旧私有阶段对象摘要作为历史产物保留且字节不可变。

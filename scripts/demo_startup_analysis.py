@@ -6,7 +6,8 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
-from perfsage.startup_pipeline import run_startup_analysis
+from perfsage.vnext import tasks
+from perfsage.vnext.configuration import load_configuration
 from perfsage.diagnostics import configure_debug_logging
 
 
@@ -108,9 +109,17 @@ def main():
     parser.add_argument('--workers',type=int,default=4)
     args=parser.parse_args()
     configure_debug_logging()
-    result=run_startup_analysis(DemoProvider(args.output/'inputs'),args.output,workers=args.workers,synthetic=True)
+    records=DemoProvider(args.output/'inputs').scan_startups()
+    rows=[dict(row=index,trace=record['trace_path'],side=record['side'],
+               application_name=record['application_name'],start_ms=record['start_us']/1000,
+               end_ms=record['complete_us']/1000)
+          for index,record in enumerate(records,1)]
+    config=load_configuration();config['workers']=args.workers
+    task=tasks.submit_window_task(args.output/'tasks','startup-window-demo',rows,
+                                  kind='startup',configuration=config)
+    result=tasks.execute_task(args.output/'tasks',task['run_id'])
     print(json.dumps(result,ensure_ascii=False,indent=2))
-    return 0 if result['status']=='PASS' else 1
+    return 0 if result['status'] in ('completed','partial') else 1
 
 
 if __name__=='__main__':
