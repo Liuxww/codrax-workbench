@@ -78,7 +78,9 @@ def test_supplementary_layout_decisions_satisfy_workbench_result_contract(tmp_pa
     ]),encoding='utf-8')
     analysis=_execute(tmp_path,[_source('layout',path,platform='harmony')])['analysis']
     decisions=[r for r in analysis['decisions'] if r['root_cause_id']=='oh_ui_layout_execution']
-    assert decisions and all(r['reason'] and r['supplementary'] for r in decisions)
+    assert decisions==[]
+    assert any(row['mechanism']=='oh_ui_layout_execution' and row['evidence_kind']=='stage_measurement'
+               for finding in analysis['findings'] for row in finding['evidence']['public_mechanisms'])
     projected=trace_result(analysis,dict(run_id='native-parallel-1',config=_config()))
     assert projected['decisions']==analysis['decisions']
     assert [row['primary_conclusion'] for row in projected['findings']]==[row['primary_conclusion'] for row in analysis['findings']]

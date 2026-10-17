@@ -4,8 +4,7 @@ import math
 
 def conclusion_impact_ms(cause):
     """Unknown impact is not zero; never infer impact from formatted text."""
-    for field, scale in (('impact_duration_ms', 1), ('impact_duration_ns', 1e6),
-                         ('candidate_impact_ns', 1e6)):
+    for field, scale in (('impact_duration_ms', 1), ('impact_duration_ns', 1e6)):
         value = cause.get(field)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             return max(0, value / scale)
@@ -61,6 +60,13 @@ def measured_impact_order(causes, impact=None):
 
 
 def mechanism_impact_threshold(start,end,policy=None):
-    policy=policy or {}
-    return max(1,int(float(policy.get('mechanism_min_impact_ms',1))*1e6),
-               int(max(0,end-start)*float(policy.get('mechanism_min_impact_ratio',.10))))
+    # Compatibility callers borrow the same C++ admission policy as production.
+    import ctypes
+    from ..interval_ops import native_library
+    from .decision_kernel import _bound
+    result=ctypes.c_int64()
+    call=_bound(native_library(),'perfsage_conclusion_impact_threshold',
+                (ctypes.c_int64,ctypes.c_int64,ctypes.POINTER(ctypes.c_int64)))
+    if call(start,end,ctypes.byref(result)):
+        raise ValueError('Invalid conclusion impact scope')
+    return result.value

@@ -6,12 +6,12 @@ namespace perfsage::facts {
 // Single registration point for raw event payloads consumed by analysis.
 // New consumers must register their events here, including supplemental needs.
 // Unregistered records still contribute validated headers, identities and clocks.
-enum EventUse : unsigned {analysis_payload=1,export_supplement=2,marker_payload=4};
+enum EventUse : unsigned {analysis_payload=1,export_supplement=2,marker_payload=4,text_body_payload=8};
 struct EventSpec {std::string_view name;unsigned uses;};
 inline constexpr EventSpec analysis_events[]={
     {"sched_switch",analysis_payload},
     {"sched_wakeup",analysis_payload},{"sched_wakeup_new",analysis_payload},{"sched_waking",analysis_payload},
-    {"sched_blocked_reason",analysis_payload},{"sched_pi_setprio",analysis_payload},
+    {"sched_blocked_reason",analysis_payload|text_body_payload},{"sched_pi_setprio",analysis_payload},
     {"cpu_frequency",analysis_payload},{"cpu_frequency_limits",analysis_payload},
     {"cpu_idle",analysis_payload|export_supplement},
     {"sched_process_fork",analysis_payload|export_supplement},
@@ -21,11 +21,12 @@ inline constexpr EventSpec analysis_events[]={
     {"block_rq_issue",analysis_payload|export_supplement},
     {"block_rq_insert",analysis_payload|export_supplement},
     {"block_rq_complete",analysis_payload|export_supplement},
-    {"mm_filemap_add_to_page_cache",analysis_payload|export_supplement},
+    {"mm_filemap_add_to_page_cache",analysis_payload|export_supplement|text_body_payload},
     {"irq_handler_entry",analysis_payload|export_supplement},{"irq_handler_exit",analysis_payload|export_supplement},
     {"softirq_entry",analysis_payload|export_supplement},{"softirq_exit",analysis_payload|export_supplement},
-    {"ipi_entry",analysis_payload|export_supplement},{"ipi_exit",analysis_payload|export_supplement},
-    {"trace_event_clock_sync",analysis_payload|export_supplement},
+    {"ipi_entry",analysis_payload|export_supplement|text_body_payload},
+    {"ipi_exit",analysis_payload|export_supplement|text_body_payload},
+    {"trace_event_clock_sync",analysis_payload|export_supplement|text_body_payload},
     {"print",analysis_payload|export_supplement|marker_payload},
     {"trace_marker",analysis_payload|export_supplement|marker_payload},
     {"tracing_mark_write",analysis_payload|export_supplement|marker_payload},

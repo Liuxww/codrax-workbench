@@ -5,6 +5,16 @@ from threading import Condition, Thread
 from .source_lifecycle import SourceCapacityError
 
 
+def resident_batch_bytes(sources, byte_capacity):
+    """Check known case residency before any acquisition or inventory pass."""
+    owned=[row for row in sources if row.get('acquisition_ref')]
+    if byte_capacity is None or not owned:return 0
+    weight=sum(int(row.get('size_bytes') or row.get('max_size_bytes') or byte_capacity) for row in owned)
+    if any(not row.get('size_bytes') for row in owned):weight=min(byte_capacity,weight)
+    if weight>byte_capacity:raise SourceCapacityError('case raw inputs exceed resident storage budget')
+    return weight
+
+
 @contextmanager
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True):
@@ -14,9 +24,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         def serial():
             for job in jobs:
                 check()
-                owned=[row for row in job['batch']['sources'] if row.get('acquisition_ref')]
-                if byte_capacity is not None and owned and all(row.get('size_bytes') for row in owned) and sum(int(row['size_bytes']) for row in owned)>byte_capacity:
-                    raise SourceCapacityError('case raw inputs exceed resident storage budget')
+                resident_batch_bytes(job['batch']['sources'],byte_capacity)
                 result=prepare(job,capacity)
                 try:
                     check();yield job,result
@@ -40,12 +48,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         check()
                         if not can_admit():break
                         job=jobs[cursor]
-                        owned=[row for row in job['batch']['sources'] if row.get('acquisition_ref')]
-                        weight=0
-                        if byte_capacity is not None and owned:
-                            weight=sum(int(row.get('size_bytes') or row.get('max_size_bytes') or byte_capacity) for row in owned)
-                            if any(not row.get('size_bytes') for row in owned):weight=min(byte_capacity,weight)
-                            if weight>byte_capacity:raise SourceCapacityError('case raw inputs exceed resident storage budget')
+                        weight=resident_batch_bytes(job['batch']['sources'],byte_capacity)
+                        if byte_capacity is not None:
                             if resident_bytes+weight>byte_capacity:break
                         slots=min(capacity-reserved,max(1,len(job['batch']['sources'])))
                         future=pool.submit(prepare,job,slots)

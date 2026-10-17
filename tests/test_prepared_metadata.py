@@ -84,6 +84,50 @@ def test_missing_operation_adapter_degrades_to_case_without_inventing_operations
     with store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(dataset,)).fetchone()[0]=='ready'
 
 
+def test_partial_catalog_warns_for_later_execution_before_analysis_and_survives_reuse(environment):
+    store,root=environment;tools=install_tools(store,root.parent/'tools')
+    later=root/'music_2'
+    for folder in ('hitrace','stepinfo','inode'):(later/folder).mkdir(parents=True)
+    (later/'hitrace'/'two.ftrace').write_bytes(TRACE)
+    (later/'stepinfo'/'actions.json').write_text('[]')
+    (later/'inode'/'map.json').write_text(json.dumps({'8:1':{'42':'/data/music'}}))
+    dataset=shared(store,root)
+    prepared=prepare_dataset(store,dataset)
+    metadata=prepared['prepared_metadata'];coverage=metadata['operation_execution_coverage']
+    assert coverage['status']=='partial'
+    assert coverage['known_case_executions']==2 and coverage['with_operation_catalog']==1
+    assert coverage['unidentified_sources']==0 and coverage['frame_alignment']=='not_checked'
+    warning=next(row for row in metadata['warnings'] if row['code']=='operation_execution_coverage_incomplete')
+    assert warning['missing_case_executions']==[dict(side='target',test_case_name='music',test_case_execution_id='2')]
+    calls=(tools/'scope_catalog.calls').read_text()
+    assert prepare_dataset(store,dataset)==prepared
+    assert (tools/'scope_catalog.calls').read_text()==calls
+    with store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(dataset,)).fetchone()[0]=='ready'
+
+
+def test_catalog_presence_deduplicates_sources_and_keeps_unknown_identity_explicit(tmp_path):
+    from copy import deepcopy
+    from perfsage.workbench.prepared_metadata import _annotate_operation_coverage
+    directory=str(tmp_path/'operations')
+    source=dict(source_id='one',selection_id='target-1',side='target',data_directory=directory,
+                test_case_name='music',test_case_execution_id='1',path=str(tmp_path/'music_1'/'hitrace'/'one.ftrace'))
+    sources=[source,dict(source),dict(source,source_id='two'),dict(source,source_id='later',test_case_execution_id='2',
+        path=str(tmp_path/'music_2'/'hitrace'/'two.ftrace')),
+        dict(source_id='unknown',side='target',data_directory=directory,path=str(tmp_path/'plain'/'hitrace'/'trace.ftrace'))]
+    scope=dict(source_id='one',side='target',data_directory=directory,test_case_name='music',
+               test_case_execution_id='1',operation_name='scroll',start_us=1000000,end_us=1100000)
+    old=dict(scopes=[scope],comparison_capabilities=dict(sources=5,operations=1),warnings=[])
+    before=deepcopy(old)
+    result=_annotate_operation_coverage(old,sources)
+    assert old==before
+    coverage=result['operation_execution_coverage']
+    assert coverage['known_case_executions']==2 and coverage['with_operation_catalog']==1
+    assert coverage['unidentified_sources']==1
+    assert result['comparison_capabilities']['formal_version_data'] is False
+    assert {row['code'] for row in result['warnings']}=={'operation_execution_coverage_incomplete','case_identity_unavailable'}
+    assert _annotate_operation_coverage(result,sources)==result
+
+
 def test_corrupt_derived_map_is_detected_and_reprepared(environment):
     store,root=environment;tools=install_tools(store,root.parent/'tools');dataset=shared(store,root)
     manifest=prepare_dataset(store,dataset)

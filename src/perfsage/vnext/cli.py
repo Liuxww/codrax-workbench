@@ -327,7 +327,9 @@ def main(argv=None):
     )
     args.trace_root = _normalize_request(args, parser)
     result = execute_command(args, _command_context(args, parser))
-    if 'summary' in result:
+    # Probe/diagnostic inventories also have summaries, but do not describe
+    # analysed frames/windows and must not be formatted as analysis outcomes.
+    if isinstance(result.get('summary'),dict) and result['summary'].get('unit'):
         print(completion_message(result['summary']), file=sys.stderr)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if args.command in ('doctor', 'verify') and not result['ok'] else 0

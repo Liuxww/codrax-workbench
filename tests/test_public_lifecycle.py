@@ -248,13 +248,13 @@ def test_wake_never_creates_execution_or_wait_dependency_by_itself():
 
 
 def test_wake_context_survives_actual_common_query_and_public_explanation_path():
-    from perfsage.analysis.public_mechanisms import explain
+    from perfsage.analysis.public_mechanisms import measure
     raw=ffrt_source();add_wake(raw,name='H:FFWK|18446744073709551615')
     raw['states']['20']=[[2*MS,15*MS,'running',1,2,1]]
     result=query_snapshot(raw,[dict(thread_id=20,start_time_us=10_000,end_time_us=15_000,analysis_depth='deep')],'python')[0]
     tasks=result['scenario_evidence']['task_lifecycles']
     assert tasks[0]['wake_observation']['timestamp_ns']==8*MS
-    causes=explain(dict(thread_id=20,start_ns=10*MS,end_ns=15*MS,result=result))
+    causes=measure(dict(thread_id=20,start_ns=10*MS,end_ns=15*MS,result=result))
     cause=next(row for row in causes if row['root_cause_id']=='oh_ffrt_executor_cpu')
     assert cause['investigation_detail']['task_lifecycles']==tasks
     assert cause['impact_duration_ms']==5
@@ -330,22 +330,22 @@ def test_r03_block_site_without_observed_actor_lifetime_is_not_admitted():
 
 
 def test_r03_actual_query_retains_block_only_evidence_without_new_root_or_query_cost():
-    from perfsage.analysis.public_mechanisms import explain
+    from perfsage.analysis.public_mechanisms import measure
     raw=block_source('FFBKdep|71');raw['functions']['10']=[]
     raw['functions']['20']=raw['functions']['20'][-1:]
     result=query_snapshot(raw,[dict(thread_id=20,start_time_us=0,end_time_us=20_000,analysis_depth='deep')],'python')[0]
     evidence=result['scenario_evidence']
     assert evidence['task_block_observations'][0]['tag']=='dep'
     assert evidence['queries']==0 and evidence['records']==[]
-    assert explain(dict(thread_id=20,start_ns=0,end_ns=20*MS,result=result))==[]
+    assert measure(dict(thread_id=20,start_ns=0,end_ns=20*MS,result=result))==[]
 
 
 def test_r03_block_context_survives_public_cpu_explanation_without_changing_measured_cpu():
-    from perfsage.analysis.public_mechanisms import explain
+    from perfsage.analysis.public_mechanisms import measure
     raw=block_source();raw['states']['20']=[[2*MS,15*MS,'running',1,2,1]]
     result=query_snapshot(raw,[dict(thread_id=20,start_time_us=2_000,end_time_us=5_000,analysis_depth='deep')],'python')[0]
-    cause=next(row for row in explain(dict(thread_id=20,start_ns=2*MS,end_ns=5*MS,result=result))
+    cause=next(row for row in measure(dict(thread_id=20,start_ns=2*MS,end_ns=5*MS,result=result))
         if row['root_cause_id']=='oh_ffrt_executor_cpu')
     assert cause['impact_duration_ms']==3
     assert cause['investigation_detail']['task_block_observations'][0]['tag']=='mtx'
-    assert not any('lock' in row.get('root_cause_id','') for row in explain(dict(thread_id=20,start_ns=2*MS,end_ns=5*MS,result=result)))
+    assert not any('lock' in row.get('root_cause_id','') for row in measure(dict(thread_id=20,start_ns=2*MS,end_ns=5*MS,result=result)))

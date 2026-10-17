@@ -112,6 +112,11 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
             with path.open('rb') as stream:sample=stream.read(min(path.stat().st_size,32*1024*1024))
         return 'html_systrace' if looks_like_systrace_html(sample,event_names) else 'html_unsupported'
     if any(token in head for token in FTRACE_TOKENS+declared):return 'text_ftrace'
+    # A declared plain ftrace can be empty or contain only capture headers.
+    # Let the parser classify that input as invalid/empty, rather than dropping
+    # its explicit windows as an unsupported source before validation runs.
+    # Binary and container checks above remain authoritative.
+    if path.suffix.lower() in ('.ftrace','.systrace'):return 'text_ftrace'
     return 'unknown_text'
 
 

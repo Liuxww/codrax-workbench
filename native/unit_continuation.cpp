@@ -212,10 +212,12 @@ std::string analysis_fingerprint(const V& identity,const V& unit_identity,
 }
 
 std::string receipt_fingerprint(const V& identity,const std::string& query_json,
-        const std::string& analysis_hash,I generation,const V& graphs,const V& completed,const V& gaps) {
+        const std::string& analysis_hash,I generation,const V& graphs,const V& completed,const V& gaps,
+        const V& effective_budget,const V& visited,const V& frontier) {
     const V signature=O{{"identity",identity},{"query_json",query_json},
         {"analysis_fingerprint",analysis_hash},{"generation",generation},
-        {"wait_graphs",graphs},{"completed",completed},{"quality_gaps",gaps}};
+        {"wait_graphs",graphs},{"completed",completed},{"quality_gaps",gaps},
+        {"effective_budget",effective_budget},{"visited",visited},{"frontier",frontier}};
     return short_hash(signature.json());
 }
 
@@ -230,16 +232,17 @@ Value make_receipt(const V& identity,const std::string& query_json,const std::st
     const char* status=result.status==analysis::DependencyStatus::ready?"ready":
         result.status==analysis::DependencyStatus::cancelled?"cancelled":"unresolved";
     auto completed=serialize_result(result);
+    const V effective_budget=O{{"max_dependency_nodes",effective_limit},
+        {"remaining_dependency_nodes",result.remaining_nodes},
+        {"investigated_dependency_nodes",result.investigated_nodes},
+        {"graph_node_allowance",graph_allowance}};
     const auto integrity=receipt_fingerprint(identity,query_json,analysis_hash,generation,
-        graphs,completed,V(gaps));
+        graphs,completed,V(gaps),effective_budget,visited,frontier);
     const V token=resumable?V("native-dependency/1/"+integrity):V();
     return O{{"schema","native-dependency-continuation/1"},{"query_identity",identity},
         {"query_fingerprint",short_hash(query_json)},{"generation",generation},
         {"analysis_fingerprint",analysis_hash},{"receipt_fingerprint",integrity},
-        {"effective_budget",O{{"max_dependency_nodes",effective_limit},
-            {"remaining_dependency_nodes",result.remaining_nodes},
-            {"investigated_dependency_nodes",result.investigated_nodes},
-            {"graph_node_allowance",graph_allowance}}},
+        {"effective_budget",effective_budget},
         {"wait_graphs",graphs},{"visited",visited},{"frontier",frontier},
         {"completed",std::move(completed)},{"quality_gaps",std::move(gaps)},
         {"status",status},{"continuation_token",token},
@@ -280,7 +283,7 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
             throw std::invalid_argument("dependency continuation rejected because query identity changed");
         const auto expected=receipt_fingerprint(get(*prior,"query_identity"),query_json,analysis_hash,
             get(*prior,"generation").integer(),get(*prior,"wait_graphs"),get(*prior,"completed"),
-            get(*prior,"quality_gaps"));
+            get(*prior,"quality_gaps"),get(*prior,"effective_budget"),get(*prior,"visited"),get(*prior,"frontier"));
         if(text(get(*prior,"receipt_fingerprint"))!=expected)
             throw std::invalid_argument("dependency continuation receipt integrity check failed");
         const auto token=text(get(*prior,"continuation_token"));

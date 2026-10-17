@@ -1,5 +1,299 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-17 图层与呈现事实分离
+
+新增 FramePresentationIndex 专责身份／呈现验证，ScopePlanner 组合，原有根因引擎继续决策。
+标准 Perfetto SQLite 用连接内视图委托原事实构建，FrameTimeline 紧凑存储／原生索引不经过 Python。
+报告只投影可选字段；OH 普通事务未发 node 身份不从邻近时间补造，直接 Buffer 消费节点单独保真。
+旧统计、首条根因、持久格式和冻结输出保持，源码依据及集中验收见
+[图层与呈现实施记录](native-layer-presentation.md)。
+
+## 2026-10-17 Python 控制器第二批退役与 15 项失败复核
+
+继续删除窗口、自动启动及 Excel 启动的三个旧执行函数，共 299 行；保留公开原生
+适配入口、检查点读端和报告。修复 Agent 指标误清理、已知批次容量在片段取证后
+才检查的问题；基准改为在终态进程退出与真实清理后采样。旧测试按当前
+deterministic-native/1、结构化失败、原生检查点和窗口边界核对，不改冻结基线、
+缓存版本或根因规则。逐项依据与集中验收产物见
+[Python 路径退役记录](python-analysis-retirement.md)。
+
+## 2026-10-17 事务选择规则收敛
+
+普通 OH 帧、Fence、原生补充与兼容导出共用 transaction_identity.h 的
+RsTransactionSelection；不按括号存在推断消费。查询保存实际来源引用，输出只为被分析的
+长帧装配同帧事务详情，不为所有短帧分配 JSON 证据；非 OH 来源跳过无关事务扫描。
+完整 uint64、提交代次、半开区间、损坏未知与取消语义见
+[实施与集中验收](native-rs-transaction-selection.md)。不另建平台根因决策、Python 回退或服务容器。
+
+## 2026-10-17 Python 旧完整控制器首批退役
+
+按用户真实验证后的授权，删除 engine 的普通运行、分批汇总、续查三个 oracle 入口
+及八个专用辅助函数，函数体 555 行、模块净减 588 行（3404 → 2816）。保留输入、
+调度、历史／检查点存储、受控模型调用及保存报告投影；不把旧求解器搬到其他包。
+实际生产入口继续委托 native_execution；根因、缓存版本、预算与冻结输出未修改。
+
+故障注入与恢复测试接到 execute/reduce／投影／发布真实边界；基准只执行原生，
+历史 oracle 仅通过保存审计读取。安装清单补齐三个漏列的原生文件，隔离 wheel 的
+真实非零帧分析和报告生成通过。200 Trace、10 用例、600 操作的四组版本对比通过。
+定向复测 86 passed；广义首轮 1446 passed、22 failed、3 skipped，其中 7 项已关闭，
+其余 15 项单列，不声明全套通过，不重生成冻结 JSON，不恢复旧 Python 路径。
+未继续删除仍有窗口／启动兼容消费者的模块；这是首批退役，不是删除整个 analysis 包。
+
+详情与全部未关闭项见 docs/python-analysis-retirement.md；产物与精确命令在
+outputs/python-controller-retirement/。本轮只复用 R13 库；外部 unit_content_paths.cpp
+修改未据此宣称已构建，Linux 和新增 C++ 变更另验。人工服务未重启。
+
+
+## 2026-10-17 内容入口共用关联器续补
+
+NativeWindow 与非主线程 EGL 提交接入已有 ContentPathIndex，继续将范围选择与根因决策分开。
+Harmony Fence 不另建业务实现；合法 HiTrace 名称借用共享语义视图，不修改原始事实。
+未根据相邻 onDrawFrame 猜任务，未把调用出现或消费当作呈现。实现、集中验证与设备边界见
+[本轮提案](native-content-entry-proposals.md)，不改 Python 分析规则、ABI 或冻结输出。
+
+## 2026-10-17 根因阶段证据与帧内影响准入（R13 候选）
+
+按用户确认统一为当前分析范围时长 10%（纳秒上取整），不采用固定 10ms 下限。
+C++ 共用 conclusion_impact.h，Python 兼容入口通过窄 ABI 委托；确定性分类保留原始
+TOP 状态顺序和名称，低贡献输出不足状态；补充解释在最终合并后再次准入，保留拒绝
+证据。宽泛流水线／执行器阶段只提供测量证据，不重复充当具体根因；相同证据去重，
+不同机制允许并存。报告投影影响时长、门槛及调度归属，粗分类维持首位。
+
+验收：原生构建与全部启用的 smoke 成功；349 passed（22.93s），4 项报告 Node
+行为检查通过，UML 模型校验通过，相关 diff --check 通过。旧 2ms/100ms 根因预期
+按新业务改为仅保留事实，冻结输出基线未重生成。其余失败分别为新增审计字段、首位
+显示契约和合成事件同时间戳乱序；保留业务字段对照与非空多机制断言。
+产物：outputs/conclusion-orthogonality-r13-final（DLL、来源快照、构建清单、测试命令），
+构建日志 outputs/conclusion-orthogonality-r13-final-build.log，回归日志
+outputs/conclusion-orthogonality-r13-tests.log。DLL SHA256:
+f7b766963c3ec38df474dac88630a7eef9c2f846fb13737e41556af04b3765af。
+未自动切换本机 R11 服务；真实设备效果和本轮真实 .sys 性能未重新验收。
+详见 docs/conclusion-impact-admission.md。
+
+
+## 2026-10-17 内容生产通路与供给准入
+
+ContentPathIndex 只负责源事实索引和关联，不决定 CPU／调度／IO／锁根因；ScopePlanner 将
+UI 或独立生产任务交给原调查器。观察、关联、供给准入与报告投影分开，radar／Fence 共用实现。
+新增函数索引前缀终点和 Binder service 索引，查询不从 Trace 起点线性回扫所有历史调用。
+单源索引借用原始函数，按 queue／seq／cycle 和提交代次保留身份，不经 Python 复制大事实。
+
+应用未送显的目标、需求、全生产者覆盖和截止机会在共用原生门禁判断；缺证据不作为未供给。
+旧 UI 候选序列保留为观测，native_window_conclusion 避免兼容报告再次依空 swap 判应用未送显。
+这是用户明确同意的业务纠错，非冻结行为断言按新准入验证，冻结基线不重录。
+正向目标可见呈现、正常分类和完整供给见证适配未完成，不将局部接入标为完整能力。
+集中构建／生产 ABI／真实 Trace 验证记录见 docs/external-knowledge-iterations.md 本轮条目。
+
+## 2026-10-17 文本事件分隔符与 PMU 列表解析兼容
+
+07fd1b51、d6ec19fa、51b6f93a 的来源失败分别暴露 binder_set_priority 的独立
+`=>` 分隔符和 print_phase_delta 的重复 `event_id/delta` 计数对。既有 C++
+unit_sources 的字段装配现兼容 `=>`；PMU 计数列表不再错误进入唯一标量字段索引，
+原始 Event.body 保留，不从重复列表伪造首项／末项标量，也不宣称新增 PMU 分析能力。
+其他事件及 PMU 标量头部仍拒绝重复键，未闭合引号、空键仍显式失败。
+解析、事实构建职责留在 C++，Python 仅新增实际 ABI 回归；不改 Fields、公开 ABI、
+缓存版本、根因规则或 UML。原始 Trace、历史失败结果与冻结输出不覆盖。
+
+两处实现、正常／异常用例全部完成后集中构建与生产 ABI 回归。
+71253654 的 engine_changed 属于快照失配，稳定版本后创建新任务而非篡改旧快照。
+
+全文件检查进一步发现基线第 16375 行的 F2FS 字段使用 `dev = ...`，原解析器
+只接受等号紧邻键名。共享 C++ 字段解析现以前瞻定位赋值符，兼容等号两侧空白；
+不吞掉下一项自由文本，空键／重复标量仍失败。不修改 F2FS 根因或宣称新增文件系统
+分析能力。该格式与箭头、PMU 的正反例共 14 项通过，不用 Python 重解析或兜底。
+
+共享原生头文件两次在构建期间发生并行修改，构建器正确中止而未发布混代库。
+改用固定源码快照集中构建；初次快照漏复制既有 population_groups 合成 fixture，
+补齐原文件后重跑，不修改冻结预期。最终候选为
+`outputs/text-field-fix-20261017/spaced-fields.dll`，10 组 C++ smoke 全通过；
+Python 扩展回归为 67 passed / 19 failed，耗时 173.30 秒，不能声明整体验收通过。
+13 项失败来自固定候选库与并行新增的 `perfsage_conclusion_impact_threshold`
+接口不一致；另外 6 项窗口测试仍模拟旧调用入口，发生 budgets 缺失／状态预期不符。
+未借本修复补写另一套阈值规则，也未改测试预期掩盖失败。
+
+两个原始失败输入合计 667630063 字节，完整 C++ source_probe 均为 observed，
+零 failed／unsupported／budget_exhausted；全流程 94.783 秒，进程峰值 RSS
+1318834176 字节。两份采集质量仍为 partial，不因此宣称所有事实完整或四个任务
+已经分析成功；原始文件 SHA256 均未改变。证据见同目录
+`validation-final.xml`、`real-input-probe-final.json`，及
+`outputs/text-field-fix-20261017-{baseline,spaced-build,tests-final,real-probe-final}.log`。
+
+用户最后明确“先不部署，等其他的改完一起”：未重启／替换当前服务，未提交新任务，
+未恢复旧快照。后续需在其他改动稳定后统一构建、解决接口／回归问题并验收部署；
+用户已选择届时手动点击四个旧任务的“重新运行”，不是“恢复”。
+
+## 2026-10-17 R11 后续版本与操作一致性复核
+
+人工服务已按用户要求切到 R11，本次开发未再次重启。复现并在共用 C++ 操作库存
+修复三处问题：冲突 operation_type 被目录去重吞掉；完整业务身份被工具记录编号
+operation_id 切分；操作未匹配时基础帧投影丢失已知用例与执行 ID。没有在 Python
+重实现匹配，没有改冻结输出或统计口径。9 组原生 smoke、97 个专项通过，2 个 Windows
+链接权限用例跳过；中间失败记录保留。四组数据 72 帧逐条对照旧操作匹配，另验证后续
+执行缺目录时保留未知。24 份无缺陷合成 Trace 三次进程对照的七个业务投影精确一致。
+详见 `native-parity-r12-followup.md` 的实际命令、产物、耗时与进程树内存边界。
+真实非零根因及 Linux 版本验证仍待完成，不能据此删除旧 Python oracle。
+
+## 2026-10-17 原生迁移 90 项输出差异复核（R11 验收）
+
+已逐项记录 R8 两份 SYS 的全部严格差异，见 `native-r8-difference-review.md`。
+不能把新增审计字段直接视为正确，也不能因两份样本零丢帧就宣称根因一致。
+已修复实际深查预算准入、授权浅转深及关联候选／展示投影、末轮物化与真实轮次、
+候选支持混入正式解释统计、混合业务身份兜底匹配、来源摘要和操作物理执行计数。
+来源摘要复用 C++ 紧凑库存；采集建议与报告发布保留 Python，不重算内核决策。
+输入 probe 迁入原生事实摘要，Python 仅逐来源资产编排，避免大量 Store 同时驻留。
+
+报告重放仅消费已保存解释。固定历史源码按既有收益专项的内存对账已匹配 11/11 原始
+冻结摘要，并导出仅含保存解释的固定测试数据；原 golden 未更新。详见
+`native-report-golden-provenance.md`。候选使用独立源码快照构建，人工验证服务仍固定 R8。
+R11 集中 444 passed / 1 failed / 2 skipped；唯一剩余测试将分组投影的已验证输入与
+全量验证混为一层，拆分后人口专项 21 passed，并以新增 C++ smoke 完整核原冻结期望。
+合计 445 个不同回归用例通过、2 个 Windows 目录符号链接用例跳过；不是再次全量
+零失败重跑的虚构计数。9 组原生 smoke、3 项版本 HTTP 流程（含 100 对 100 Trace）、
+标准虚拟环境安装及报告均通过，原冻结文件未改。
+
+已恢复全部旧字段遗漏。两份 SYS 的共享业务／身份／既有覆盖字段相同，严格 JSON
+仍有 143 个新增审计、实际后端／能力、限制说明和已说明事实修复差异，完整记录未截断
+保存在 `outputs/parity-integration-20261017-r9/real-sys-r11/complete-differences.json`。
+新链路 77.945 秒、进程树峰值 1,330,098,176 字节；复用旧 341.313 秒／2,472,300,544
+字节记录，未重跑。Windows 单次、未清 OS 文件缓存，不能作为 Linux 规模结论。
+真实两 SYS 均零检出丢帧，尚不能证明非零真实根因完全一致，故旧 Python oracle 保留；
+当前人工验证服务仍固定 R8。命令、产物、失败修正和待验收边界见
+`native-parity-r11-acceptance.md`。
+
+## 2026-10-17 脏节点布局等待误归因修正
+
+用户复核任务 10457a52 后确认只有 2858、2874 属于脏节点刷新；下节此前的
+四帧／三标签验证仅证明保存标签到前端筛选一致，不能证明三条归因均成立。
+2854 的 FlushLayoutTask 墙钟 179.132812 ms 中有 146.227 ms Sleep，实际
+Running 29.188544 ms；旧机制把墙钟直接当布局工作，导致额外命中。
+
+在既有 C++ supplementary_frame_explanations 组合点修正，不在 Python 覆盖内核。
+脏节点机制仍要求刷新、标脏和布局调用顺序，门槛仍为 max(8 ms, 帧长/6)，
+但量值改为同线程完整布局标记与实测 Running 的半开交集并集。无 Running 证据
+不回退墙钟；嵌套布局不重复累计。影响量与调查贡献区间使用同一 Running 并集，
+原始 trace_markers 保留完整调用作为证据。原始第一条根因、其他机制、预算、
+ABI 和缓存版本不变；这是有意的业务纠错，不要求旧 Python 显式 oracle 在此
+错误上继续一致，也不重生成冻结基线。未改变跨模块接口／类关系，无 UML 变更。
+
+新增生产对象链接的 C++ smoke，覆盖有效执行、等待主导、缺证据、异线程、
+重复布局、半开边界、不完整调用及输入不变；只读重放工具从保存结果取有界事实，
+不重解析 Trace、不更新历史结果或替换已运行服务的 DLL。
+
+集中验收：本次规则模块编译通过；共享目录的其他原生修改先触发源码代际变化
+中止，重试又在 analysis_unit.cpp 的 string → const char* 赋值处失败，不能宣称
+最新工作区整库已构建通过。随后按 R8 固定构建清单核对缓存对象源码、头文件及
+对象 SHA，仅替换本次规则对象，链接独立 r8-plus-dirty-layout-fix.dll 候选库；
+没有撤销并行修改，也没有用 Python 回退代替内核。
+
+该候选库的 C++ smoke 通过；首轮 smoke 的数值断言误用 JSON 字符串（20.0 与
+20），改为数值比较后通过。五组 Python 实际原生／机制／概览／报告／工作台
+回归 55 项通过（81.73 秒），前端四个脚本通过。真实四帧事实 C++ 只读重放
+约 0.22–0.30 秒，仅 2858、2874 命中，贡献 59.74、10.80 ms；同一原生结果
+投影概览为两帧，成员准确。历史 analysis.json SHA256 仍为
+64bab022f731b0f25321d29161f8e61f7d39c50b0864970f6b456881a42162fc。
+证据见 outputs/dirty-layout-20261017/{validation.xml,dirty-layout-replay.exe}、
+outputs/dirty-layout-20261017-{tests,smoke,replay,build-retry}.log。
+最新共享工作区整库验收与运行服务替换未完成；历史任务需要新内核显式重跑，
+不能因候选库验证通过就宣称线上旧结果已经更新。
+
+## 2026-10-17 概览机制到帧页筛选一致性
+
+已保存报告有四条帧记录，统一的脏节点布局机制关联其中三帧。首帧保留具体节点名称，
+其他帧的补充结论已标准化；旧根因下拉只列主结论，概览统一标签无法选中时退回文本
+搜索，因搜索遗漏 problem_causes.label 而只显示两帧。报告 JS 现在从已有主结论、
+补充结论及机制标签装配选项，并把机制标签纳入搜索；概览跳转先清除上一轮筛选。
+Python/C++ 分析、帧成员、统计口径、持久结果及缓存版本均未改变，无接口/UML 变化。
+使用合成四帧进行 DOM 事件与真实筛选函数回归；实际任务通过保存结果投影复核，
+不重新解析真实 Trace，也不修改已发布报告或私有配置。
+
+集中验证：四个 Node 报告脚本通过；Python 根因身份、问题概览与工作台产物三组共
+30 项通过。初轮默认 DLL 缺少整单元接口导致 11 个工作台 fixture 初始化错误，
+显式使用现有完整候选库重跑工作台 15 项全部通过；未替换默认库。日志汇总见
+outputs/core-drilldown-20261017-validation.xml 和 core-drilldown-20261017-artifacts.xml。
+实际任务保存结果投影后执行同一 JS 交互回归，确认总数 4、所选机制 3；在线报告
+渲染包含更新后的筛选脚本，analysis.json、解释收据及已发布 HTML 的 SHA256 均未变。
+
+## 2026-10-17 版本级原生对比门禁
+
+四组、多用例、多执行的真实生产单元验收发现并修正跨单元操作占位污染与同执行多
+Trace 重复计次。Python 冻结数据集／选择组 provenance，C++ 按可信业务组汇总执行，
+仍按观测来源去重帧。缺源与不可比状态不由汇总消除。长路径缺陷在输入复制、安全
+清理及原生 OS 打开边界修正，不改变逻辑路径身份或缩短测试目录。
+R8 固定库构建及 7 组 smoke 通过；主生产回归 311 项、帧约束 35 项、总体／事实
+111 项、版本专项 32 项及安装态生产验证已通过（套件有交集，不累加覆盖量）。
+版本 HTTP 全流程三项通过，含四组 100 目标／100 基线、600 操作帧、报告下载、
+幂等与下载原始数据清理。两 SYS 仅重跑原生：70.74 秒、进程树峰值 1.24 GiB，
+相对原记录 341.31 秒／2.30 GiB 分别降低 79.27%／46.16%；不是 Linux／4000 份
+Trace 的规模保证。两份样本均零 jank，不能据此称真实逐帧原因一致；完整 JSON
+仍有 90 处差异，原始审计保留，旧诊断字段兼容及 oracle 删除尚未完成。
+未删除显式 Python oracle、未重生成冻结输出、未替换已运行服务的原生库。
+最终结果跟进 [集成验收记录](native-parity-integration-20261016.md)。
+
+## 2026-10-16 原生／旧路径一致性集成（集中验收中）
+
+按授权三路并行补齐逐帧参考、全局片段规划、窗口／恢复，主控制器接通真实查询、
+单次分析、全局reduce与Python发布。首次主回归229通过、50失败，已定位共用续查
+空字段、参考请求装配顺序、报告二次求解及剩余事实／追加解释缺口，未归为环境问题。
+补齐正常对照准入、原始调用祖先及状态事实、短帧提交、应用资源lens、转换provenance；
+追加机制复用原生数值内核，按全cohort与冻结历史加本轮去重观测产生，Python报告只读取
+保存结果。源generation缓存CPU占用及生命周期索引，保留半开离散范围、marker闭合与
+调度覆盖区别、默认core ART门槛、预算与取消，不从缩略图或聚合名字反推事实。
+
+新构建仍在集中验收。源稳定性保护曾拒绝发布构建期间发生修改的候选库；尚未替换服务、
+删除Python oracle或重生成冻结输出。细节及最终验证产物更新于
+[native-parity-integration-20261016.md](native-parity-integration-20261016.md)。
+
+## 2026-10-16 E02 公开源码执行链与发射语义
+
+先核对 Trace／ACE／RS 宏、真实调用与分支，再整理丢帧和启动执行链。已确认
+postAndWait 可能早于绘制结束解除、Schedule 是任务投递、launch 异步结束可含取消，
+以及已有 traversal／脏节点去重不能重复建议。详见
+[源码与点位链路](architecture-v1/public-execution-source-map.md)。
+公共机制与 FFRT 的 HiTrace 封套处理提为一个无分配借用视图，保留原始事实与引用；
+不以链路 ID 造依赖，不在 Python 复制规则。新合法格式能力与旧格式兼容分别验证。
+尚未交付通用优化建议或全部执行链，阶段证据不是可落地建议。集中验证记入外部迭代记录。
+
+## 2026-10-16 Trace Streamer 对照性能优化
+
+当前普通 Trace/卓易通雷达的性能排查以实际原生事实和生产入口为准，旧 Python
+逐事件桥接审计不作为当前耗时归因。SYS 字段-only 事件省去未消费的 body 副本，
+函数收尾在原行数组重排，PID 候选只保留唯一/歧义判定所需状态；事实恢复改为
+有界顺序读取，保留原完整性校验和 generation。资源竞争 Running 统计复用已验证
+有序调度轴做窗口二分定位，雷达正则增加必要前缀过滤。没有改变根因优先级、范围、
+预算或冻结输出。源码依据、真实样本计时、内存、事实字节与生产验证结果见
+[专项记录](native-streamer-performance.md)。
+
+## 2026-10-16 P5/P6 外部直接知识迭代 E01
+
+按用户授权直接研究固定公开 ART 源码，核对现有能力后在共享 public_mechanisms
+补齐实际 JIT compiling 与 AppImage:Updating 的 Running 阶段证据。复用既有区间
+并集、EvidencePacket、整单元追加判定及保存结论投影，不新增 Python 根因规则、
+内部模型调用或 Agent 交接。首条根因和冻结基线不改；知识摘要与原生库绑定。
+设计、来源、范围、集中验证及未完成项见 [外部迭代记录](external-knowledge-iterations.md)。
+本轮无公共结构或跨语言函数签名变更，已有类关系保持；不将局部机制交付称为 P5/P6 完成。
+
+## 2026-10-16 Fence 窗口报告重复调查修复
+
+Excel 窗口/Fence/卓易通入口在 native_unit completed 后生成报告时，曾再次调用
+frame_mechanism_results；旧调查把原生 thread_identity 字符串当作字典，触发
+explanations.py:286 的 AttributeError。window_report 现在通过现有 explanation_source
+组合点对 native-analysis-unit-analysis/1 仅消费已保存的主结论、窗口 explanations
+与 explanation_diagnostics；旧窗口结果继续使用原补充调查入口。
+这属于报告接线修复，不新增 Python 根因规则、不更改原生结果格式或冻结输出。
+回归覆盖实际 Excel guest Fence 原生执行到 HTML，以及保存解释、质量缺口和输入不变性。
+
+本次验证：新增报告回归 5 项通过；合并主结果投影测试共 15 通过、1 失败
+（test_versions_and_task_graph_are_python_presentation 的 findings 对象引用身份断言，
+对应投影实现未在本次修改，详见 outputs/fence-report-fix-20261016-focused.xml）。
+使用实际 C++ analysis_session 对合成 SYS 返回的 single_incarnation 字符串包进行
+修复前后对照：旧接线复现 AttributeError: 'str' object has no attribute 'get'，
+新接线生成 276903 字符 HTML。没有打开报告。
+
+完整 Excel/guest/Fence 入口尚未通过：本地旧候选库的 reducer 状态不符合当前
+mode_result 契约；独立构建当前源码又在已有修改的 native/unit_investigation.cpp
+失败（1080/1082 的 stable_identity 未声明、2216 的 value_int 缺少 fallback 参数）。
+本次未更改这些 C++ 文件，也未替换默认 DLL；不能将报告阶段验证称为完整入口验收。
+
 ## 2026-10-16 Linux C++ 驱动软链接修复
 
 用户 Linux LLVM 10 的 clang++ 最终指向 /usr/lib/llvm-10/bin/clang。构建入口和对象

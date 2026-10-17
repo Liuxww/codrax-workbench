@@ -21,7 +21,7 @@ facts::Value resource_measurements(const facts::Store&,std::int64_t thread_id,
 struct IoSourceIndex {
     struct EventRef {
         std::int64_t timestamp=0;
-        const facts::Value* metadata=nullptr;
+        facts::MetadataRow metadata;
     };
     struct ThreadEvents {
         std::vector<EventRef> rows;

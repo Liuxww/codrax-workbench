@@ -1,4 +1,5 @@
 #pragma once
+#include "native_io_path.h"
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
@@ -16,6 +17,8 @@
 #endif
 
 namespace perfsage {
+struct InputSizeLimitExceeded:std::runtime_error {using std::runtime_error::runtime_error;};
+struct EmptyInputError:std::runtime_error {using std::runtime_error::runtime_error;};
 class MappedInput {
 public:
     const unsigned char* data=nullptr;std::uint64_t size=0;
@@ -23,7 +26,7 @@ public:
         if(!path)throw std::runtime_error("missing source path");
         try{
 #ifdef _WIN32
-            file=CreateFileW(std::filesystem::u8path(path).c_str(),GENERIC_READ,
+            file=CreateFileW(native_io_path(path).c_str(),GENERIC_READ,
                 FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
             if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("source open failed");
             LARGE_INTEGER length;if(!GetFileSizeEx(file,&length)||length.QuadPart<0)throw std::runtime_error("source size unavailable");
@@ -32,8 +35,8 @@ public:
             file=::open(path,O_RDONLY);if(file<0)throw std::runtime_error("source open failed");
             struct stat info{};if(fstat(file,&info)||!S_ISREG(info.st_mode)||info.st_size<0)throw std::runtime_error("source size unavailable");size=std::uint64_t(info.st_size);
 #endif
-            if(size>maximum)throw std::runtime_error("trace byte budget exceeded");
-            if(!size)throw std::runtime_error("empty source");
+            if(size>maximum)throw InputSizeLimitExceeded("trace byte budget exceeded");
+            if(!size)throw EmptyInputError("empty source");
 #ifdef _WIN32
             mapping=CreateFileMappingW(file,nullptr,PAGE_READONLY,0,0,nullptr);
             if(!mapping)throw std::runtime_error("source mapping failed");

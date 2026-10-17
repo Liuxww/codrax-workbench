@@ -86,18 +86,12 @@ def primary_problem(causes):
 
 
 def order_frame_conclusions(results,problems):
-    """Order a frame's conclusions by its problems and renumber ranks.
-
-    Admitted mechanisms follow measured impact; explanations that are not
-    confirmed problems (placeholders, association-only or unmeasured) keep
-    their relative order after them. Also reports the deterministic primary's
-    new rank so charts stay numbered like the list.
-    """
+    """Keep the deterministic coarse classification first; rank refinements."""
     if not results:return [],1
     positions={cause['source_rank']:index for index,cause in enumerate(measured_first(problems))
                if cause.get('source_rank') is not None}
     tail=len(positions)
-    ordered=[cause for _,cause in sorted(enumerate(results),
+    ordered=[results[0]]+[cause for _,cause in sorted(enumerate(results[1:]),
         key=lambda pair:positions.get(pair[1].get('rank'),tail))]
     primary_rank=next((index+1 for index,cause in enumerate(ordered) if cause is results[0]),1)
     return [dict(cause,rank=index+1) for index,cause in enumerate(ordered)],primary_rank

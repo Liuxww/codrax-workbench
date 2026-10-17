@@ -224,6 +224,10 @@ int main() {
         Object{{"scope_identity",identity(plan.scopes[0])},
             {"hypotheses",Array{function_hypothesis,shared_mechanism}}},
         Object{{"scope_identity",identity(plan.scopes[1])},
+            {"analysis_depth","deep"},{"result",Object{{"unknown_ns",0},
+                {"states_ns",Object{{"running",220},{"runnable",20},{"sleep",0},{"d",0},{"io",0}}},
+                {"continuation",Object{{"completed_coverage",Object{{"time_range_complete",true},
+                    {"thread_scope_complete",true},{"event_families_complete",true}}}}}}},
             {"hypotheses",Array{shared_mechanism}}}};
     investigation.explanation_receipts=Array{
         Object{{"scope",identity(plan.scopes[1])},{"id","function_load"},{"status","refuted"},
@@ -232,15 +236,41 @@ int main() {
         Object{{"scope",identity(plan.scopes[1])},{"id","function_load"},{"status","refuted"},
             {"coverage",Object{{"complete",true}}}}};
     Value validation_policy=policy;validation_policy["_native_execution"]=Object{{"round",2},{"last_round",true}};
-    EmptyQuery query;auto population=validate_population(plan,evidence,comparisons,
+    EmptyQuery query;
+    // The last extraction round still produces requests for the controller to
+    // execute. Only its subsequent finalize-only pass publishes terminal state.
+    const auto last_round_population=validate_population(plan,evidence,comparisons,
+        investigation,query,validation_policy,budget,control);
+    assert(!last_round_population.complete);
+    assert(!last_round_population.next_requests.empty());
+    validation_policy["_native_execution"]["finalize_only"]=true;
+    // A signature-specific negative receipt alone is not proof that its trace,
+    // thread and event families were completely checked.
+    for(const auto* missing:{"time_range_complete","thread_scope_complete","event_families_complete"}) {
+        auto incomplete_investigation=investigation;
+        auto& proof=incomplete_investigation.findings.items()[1]["result"]["continuation"]["completed_coverage"];
+        std::get<Object>(proof.data).erase(missing);
+        const auto incomplete_population=validate_population(plan,evidence,comparisons,
+            incomplete_investigation,query,validation_policy,budget,control);
+        bool missing_coverage_insufficient=false;
+        for(const auto& row:incomplete_population.analysis_fields.at("hypothesis_validation").at("matrix").items())
+            if(row.at("observation_id").text()=="source:target-b|metric:metric-b#location:0"&&
+               row.at("hypothesis_key").text().find("render-load:leaf")!=std::string::npos) {
+                assert(row.at("status").text()=="insufficient");
+                missing_coverage_insufficient=true;
+            }
+        assert(missing_coverage_insufficient);
+    }
+    auto population=validate_population(plan,evidence,comparisons,
         investigation,query,validation_policy,budget,control);
     assert(population.complete);
+    assert(population.next_requests.empty());
     const auto& validation=population.analysis_fields.at("hypothesis_validation");
     assert(validation.at("hypotheses").items().size()==2); // Same display name, distinct mechanisms.
     bool supported=false,refuted=false,unassessed=false,unkeyed=false;
     for(const auto& row:validation.at("matrix").items()) {
         if(row.at("status").text()=="supported"&&row.at("observation_id").text().find("metric-a")!=std::string::npos)supported=true;
-        if(row.at("status").text()=="refuted"&&row.at("observation_id").text().find("metric-b")!=std::string::npos)refuted=true;
+        if(row.at("status").text()=="refuted"&&row.at("observation_id").text()=="source:target-b|metric:metric-b#location:0")refuted=true;
         if(row.at("status").text()=="unassessed"&&row.at("side").text()=="baseline")unassessed=true;
     }
     for(const auto& row:validation.at("unkeyed_receipts").items())

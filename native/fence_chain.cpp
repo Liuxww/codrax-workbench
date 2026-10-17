@@ -27,13 +27,16 @@ struct Marker {
 };
 int64_t number(const std::string& s,const std::regex& pattern) {
     std::smatch match;
-    return std::regex_search(s,match,pattern)?std::stoll(match[1].str()):-1;
+    if(!std::regex_search(s,match,pattern))return -1;
+    const auto token=match[1].str();int64_t value=-1;
+    const auto parsed=std::from_chars(token.data(),token.data()+token.size(),value);
+    return parsed.ec==std::errc{}&&parsed.ptr==token.data()+token.size()?value:-1;
 }
 // One rule set for marker roles. Both fence kernels classify through here so a
 // naming rule cannot drift between the reverse chain and application-range paths.
 Marker classify_marker(const FenceMarker& x,const std::regex& vsync,const std::regex& frame,
         const std::regex& fence_key) {
-    Marker p;std::string name(x.name),thread(x.thread);
+    Marker p;std::string name(perfsage::hitrace_name(x.name)),thread(x.thread);
     p.vsync=number(name,vsync);p.frame=number(name,frame);
     // Refresh rate is optional descriptive metadata, not composition identity.
     // Older/device emitters can retain only CommitLayers + exact vsyncId.
@@ -49,10 +52,16 @@ Marker classify_marker(const FenceMarker& x,const std::regex& vsync,const std::r
          name.find("commit")!=std::string::npos || name.find("onMessageRefresh")!=std::string::npos || name.find("postComposition")!=std::string::npos);
     p.swap=name.find("swapBuffers")!=std::string::npos || name.find("SwapBuffers")!=std::string::npos;
     p.wait=name.find("Waiting for PresentFence_")!=std::string::npos;
-    std::smatch key;if(std::regex_search(name,key,fence_key)) {p.fence_key=key[1].str()+":"+key[2].str();p.fence_display=std::stoll(key[1].str());p.fence_sequence=std::stoll(key[2].str());}
+    std::smatch key;if(std::regex_search(name,key,fence_key)) {
+        static const std::regex display("PresentFence_([0-9]+)"),serial("PresentFence_[0-9]+ +([0-9]+)");
+        p.fence_display=number(name,display);p.fence_sequence=number(name,serial);
+        if(p.fence_display>=0&&p.fence_sequence>=0)p.fence_key=key[1].str()+":"+key[2].str();
+    }
     p.transaction=name.find("MarshRSTransactionData")!=std::string::npos;
-    p.command=name.find("RSMainThread::ProcessCommand")!=std::string::npos;
-    if(p.transaction || p.command) {
+    perfsage::RsTransactionSelection selection;
+    p.command=perfsage::rs_transaction_selection(name,selection);
+    if(p.command)p.flags=std::move(selection.selected);
+    if(p.transaction) {
         if(!perfsage::transaction_identities(name,p.flags))p.flags.clear();
         if(p.transaction && p.flags.size()==1){p.flag_pid=p.flags[0].first;p.flag_seq=p.flags[0].second;}
     }
@@ -113,7 +122,7 @@ PERFSAGE_KERNEL int perfsage_delivery_cycles(const int64_t* rows,const char* con
     std::map<Stream,std::map<int64_t,Tick>> streams;std::set<Stream> conflicting;
     for(size_t i=0;i<m;++i){const auto& marker=markers[i];
         if(!marker.name||!marker.thread||marker.end<marker.start)return 2;
-        const std::string name(marker.name);
+        const std::string name(perfsage::hitrace_name(marker.name));
         if(name.find("ReceiveVsync name:rs")==std::string::npos)continue;
         auto id=number(name,vsync),stamp=number(name,now);
         if(id<0||stamp>marker.start)continue; // missing identity or mismatched time domain
@@ -128,13 +137,14 @@ PERFSAGE_KERNEL int perfsage_delivery_cycles(const int64_t* rows,const char* con
     for(size_t i=0;i<n;++i){const auto r=rows+10*i;
         if(!names[i]||r[0]<0||r[1]<r[0]||r[7]<=0||r[8]<0||r[8]>1)return 2;
         auto out=result.data()+1+6*i;int64_t period=r[7];std::cmatch match;
-        if(std::regex_search(names[i],match,rate)){
-            const auto hz=std::stoll(match[1].str());if(hz>0&&hz<=1000)period=1000000000/hz;
+        const std::string semantic(perfsage::hitrace_name(names[i]));
+        if(std::regex_search(semantic.c_str(),match,rate)){
+            const auto hz=number(semantic,rate);if(hz>0&&hz<=1000)period=1000000000/hz;
         }
         out[3]=period;
         if(!r[8]||r[9]<0||r[5]<0||r[6]<=r[5]||r[3]<0||r[4]<r[3]||r[4]<std::max(r[1],r[2])||
             r[4]>r[6]||r[1]>r[6]||r[2]>r[6])continue;
-        const auto id=number(std::string(names[i]),vsync);
+        const auto id=number(semantic,vsync);
         const std::map<int64_t,Tick>* chosen=nullptr;bool ambiguous=false;
         for(const auto& stream:streams)if(stream.first.first==r[9])
             if(stream.second.count(id)&&id>=0){
@@ -306,7 +316,7 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
             if(found!=previous_fence.end() && row[8]>found->second[0]) {
                 const auto& prior=found->second;
                 if(current.fence_sequence<0 || prior[2]<0 ||
-                   (current.fence_display==prior[1] && current.fence_sequence==prior[2]+1))row[22]=prior[0];
+                   (prior[2]<INT64_MAX&&current.fence_display==prior[1] && current.fence_sequence==prior[2]+1))row[22]=prior[0];
             }
             row[23]=row[8];previous_fence[tid]={row[8],current.fence_display,current.fence_sequence};
             auto prior=previous_chain.find(tid);

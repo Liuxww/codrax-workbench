@@ -7,6 +7,7 @@ skinparam defaultFontName Microsoft YaHei
 left to right direction
 class CodeKnowledgeService <<service>> {
   +lookup_marker(marker, version, actor): CodeEvidenceRef
+  +trace_execution_path(frame_or_startup, components): versioned production/consumption/wait graph (target)
   +retrieve(query, actor, code_version): KnowledgeBundleRef
   +inventory_changed_blobs(repository, commit, access_domain): SourceInventory
   +inventory_initial_lock_sources(pinned_components, explicit_paths): FullLineCoverageManifest
@@ -37,13 +38,22 @@ class CodeEvidence <<value>> {
 }
 class RepairAdvisor <<service>> {
   +suggest(validated_claims, code): RepairProposal?
+  +require_actionability(causal_path, scope_population, version_mapping, change_conditions): proposal or directed evidence gap (target)
 }
 class RepairProposal <<value>> {
   +code_version: CodeVersion
+  +scope_refs: frame/startup/operation/case/application/version instances (target)
+  +population_ref / comparison_ref: frozen denominators and comparability (target)
+  +diagnosis_refs / evidence_refs / causal_path: supported dependency and code path (target)
+  +kind / status: code/config/resource/capture; candidate/actionable/validated/rejected (target)
   +component_locations: ComponentSourceLocations
+  +location_roles: emitter/upstream_reference/verified_change_location (target)
   +change_direction: Text
+  +before_after_behavior / preconditions / counterexamples / unresolved_gaps (target)
+  +impact_basis / expected_effect: measured contribution != optimization space != validated gain (target)
   +risks: RiskSet
   +verification_plan: TestPlan
+  +rollback_plan / validation_refs: comparable correctness/performance proof (target)
 }
 class EvolutionWorkflow <<service>> {
   +propose(change, counterexamples): StrategyCandidate
@@ -61,6 +71,7 @@ class EvolutionWorkflow <<service>> {
   +materialize_selected_source_blobs(frozen_commits, explicit_network_permission): SourceCacheReceipt
   +resume_whole_source_research(frozen_commits, coverage_ledger): VerifiedProposalAndAgentTasks
   +advance_after_complete_baseline(git_diff, deletions): IncrementalResearchGeneration
+  +external_direct_iteration(pinned_frame_and_startup_paths, evidence_gaps): Codex native changes and centralized verification (target)
   +research_pinned_context(baseline, source_packet_refs, question): SourceVerifiedFollowup
   +record_external_agent_delivery(baseline, research_candidate, evaluated_native_package): BoundDeliveryReceipt
   +check_private_implementation(task): OperatorCheckReport

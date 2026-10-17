@@ -25,6 +25,35 @@ from perfsage.vnext.legacy_report_adapter import (_frame_vsync, _hypothesis_titl
 from perfsage.vnext.investigation import normalize_thread_name
 
 
+def _forbid_python_solver(monkeypatch):
+    from perfsage.vnext import engine
+    def reject(*args, **kwargs):
+        raise AssertionError('Production analysis must use the complete native unit')
+    for name in ('query_snapshot','snapshot','plan_frame_matches','analyze_observation',
+                 '_analyze_run_oracle_context'):
+        if hasattr(engine,name):monkeypatch.setattr(engine,name,reject)
+
+
+def _native_checkpoint_references(run):
+    order=json.loads((run/'native-unit-order.json').read_text(encoding='utf-8'))
+    references=order['receipts']
+    assert references
+    for reference in references:
+        assert Path(reference['path']).is_file()
+        assert reference['implementation']['abi']==1
+        assert len(reference['implementation']['artifact_sha256'])==64
+        assert reference['source_identities']
+    return references
+
+
+def _forbid_native_recompute(monkeypatch):
+    from perfsage import native_unit
+    def reject(*args, **kwargs):
+        raise AssertionError('Explicit completed-task resume must reuse its saved result')
+    monkeypatch.setattr(native_unit,'execute',reject)
+    monkeypatch.setattr(native_unit,'reduce',reject)
+
+
 @pytest.mark.parametrize('raw,expected',[
     ('binder:37722_6','binder'),('HwBinder:352_1','HwBinder'),
     ('OS_IPC_14_45174','OS_IPC'),('OS_FFRT_2_1097','OS_FFRT'),
@@ -101,7 +130,10 @@ def test_provider_is_external_jank_authority_while_vnext_resolves_trace_frame(tm
     assert any(track['kind']=='slice' for track in
                result['findings'][0]['result']['frame_trace_window']['tracks'])
     if frame['target']['root_cause']=='原因待确认':
-        assert frame['trace_evidence'] is None
+        # The observed marker preview remains useful for an unknown cause;
+        # displaying it must not turn missing scheduler coverage into support.
+        assert frame['trace_evidence']['target']['duration_ms']==120.0
+        assert result['findings'][0]['primary_conclusion']['status']!='supported'
 
 
 def test_provider_and_metric_file_cannot_both_define_external_jank(tmp_path):
@@ -130,7 +162,8 @@ def test_provider_missing_frame_number_uses_bounded_trace_time_fallback(tmp_path
     assert metric['locations'][0]['start']==1000001000
 
 
-def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path):
+def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path,monkeypatch):
+    _forbid_python_solver(monkeypatch)
     source = tmp_path / "source"
     target = source / "target.trace"
     baseline = source / "baseline.trace"
@@ -140,7 +173,10 @@ def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path):
     run = create_run([target], tmp_path / "workspace", baseline=[baseline],
                      metrics=metrics, workers=2)
     first = analyze_run(run, workers=2)
-    second = analyze_run(run, workers=2)
+    references=_native_checkpoint_references(run)
+    assert {row['side'] for reference in references for row in reference['source_identities']}=={'target','baseline'}
+    _forbid_native_recompute(monkeypatch)
+    second = analyze_run(run, workers=2, resume=True)
     assert first["status"] == "succeeded"
     assert first["ledgers"]["overall"] == {
         "target": 2, "baseline": 1, "delta": 1, "unit": "source_count"
@@ -149,12 +185,16 @@ def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path):
     paired = [f for f in first["findings"] if f["side"] == "target"]
     assert paired and paired[0]["comparison"]["status"] == "paired"
     assert "state_delta_ns" in paired[0]["comparison"]
-    assert paired[0]['investigation_plan']['profile']=='running'
-    assert paired[0]['result']['investigation_profile']=='running'
-    assert paired[0]['result']['wakeup_source_graph']['status']=='not_requested_running'
-    assert second["stage_metrics"] and all(x.get("cache_hit") for x in second["stage_metrics"])
-    assert {'shallow_observations','deep_query','investigate'} <= {
-        row['stage'] for row in second['stage_metrics']}
+    assert paired[0]['query_profile']=='all'
+    assert paired[0]['analysis_depth']=='deep'
+    assert {'scheduler_states','function_calls','running_intervals'} <= set(
+        paired[0]['investigation_plan']['fact_families'])
+    assert paired[0]['query_coverage']['complete'] is True
+    assert paired[0]['result']['states_ns']['running']>0
+    assert paired[0]['result']['wakeup_source_graph']['status']=='no_observed_wakeup_source'
+    assert second['analysis_fingerprint']==first['analysis_fingerprint']
+    events=[json.loads(line) for line in (run/'events.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert any(row['stage']=='resume' and row['status']=='reused' for row in events)
     report = render_run(run)
     assert report.is_file()
     report_text=report.read_text(encoding="utf-8")
@@ -171,7 +211,7 @@ def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path):
     assert first['coverage']['normal_control_observations']==1
     assert {'plan_fragments','shallow_scan','select_anomalies','deep_investigation'} <= {
         node['kind'] for node in first['task_graph']['nodes']}
-    assert any(node['kind']=='fact_query_branch' and node.get('profile')=='running'
+    assert any(node['kind']=='fact_query_branch' and node.get('profile')=='all'
                for node in first['task_graph']['nodes'])
     assert (run/'reconciliation.json').is_file()
     reconciliation_node=next(node for node in second['task_graph']['nodes']
@@ -186,28 +226,28 @@ def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path):
 @pytest.mark.skipif(native_trace.discover_trace_lexer_library() is None,
                     reason='native library unavailable')
 def test_cold_compact_shallow_and_normal_controls_share_one_query(tmp_path,monkeypatch):
-    from perfsage.vnext import engine as engine_module
+    _forbid_python_solver(monkeypatch)
     target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
     write_trace(target,2,'running','target');write_trace(baseline,2,'running','baseline')
     metrics=_metric(tmp_path/'metrics.json')
-    original=engine_module.query_snapshot
-    calls=[]
-    def recorded(raw,queries,backend):
-        calls.append((raw.get('_compact_index_path'),len(queries),
-                      [query.get('analysis_depth') for query in queries]))
-        return original(raw,queries,backend)
-    monkeypatch.setattr(engine_module,'query_snapshot',recorded)
     config=tmp_path/'windowed.json'
     config.write_text(json.dumps({'budgets':{'compact_direct_max_bytes':0}}),encoding='utf-8')
     run=create_run([target],tmp_path/'workspace',baseline=[baseline],metrics=metrics,
                    backend='cpp',workers=1,config_path=config)
     result=analyze_run(run,workers=1)
     assert result['coverage']['normal_control_observations']==1
-    assert any(path and count==2 and depths==['shallow','shallow']
-               for path,count,depths in calls)
+    references=_native_checkpoint_references(run)
+    assert len(references)==1
+    assert {row['side'] for row in references[0]['source_identities']}=={'target','baseline'}
+    assert result['coverage']['analyzed']==2
+    assert result['coverage']['matched_metrics']==2
+    controls=[row for row in result['findings'] if row['metric_kind']=='jank_control']
+    assert len(controls)==1 and controls[0]['count']==0
+    assert controls[0]['query_coverage']['complete'] is True
 
 
-def test_unrelated_metric_revision_does_not_invalidate_every_source_shallow_cache(tmp_path):
+def test_unrelated_metric_revision_does_not_invalidate_every_source_shallow_cache(tmp_path,monkeypatch):
+    _forbid_python_solver(monkeypatch)
     first_trace=tmp_path/'first.trace';second_trace=tmp_path/'second.trace'
     write_trace(first_trace,2,'running','target');write_trace(second_trace,2,'runnable','target')
     metrics_path=tmp_path/'metrics.json'
@@ -220,12 +260,27 @@ def test_unrelated_metric_revision_does_not_invalidate_every_source_shallow_cach
                               'start':1000001,'end':1000095}]})
         metrics_path.write_text(json.dumps({'records':rows}),encoding='utf-8')
     workspace=tmp_path/'workspace';write_metrics(1)
-    analyze_run(create_run([first_trace,second_trace],workspace,metrics=metrics_path,workers=1),workers=1)
+    first=analyze_run(create_run([first_trace,second_trace],workspace,metrics=metrics_path,workers=1),workers=1)
     write_metrics(2)
-    updated=analyze_run(create_run([first_trace,second_trace],workspace,metrics=metrics_path,workers=1),workers=1)
-    shallow=[row for row in updated['stage_metrics'] if row['stage']=='shallow_observations']
-    assert len(shallow)==2
-    assert sorted(row['cache_hit'] for row in shallow)==[False,True]
+    updated_run=create_run([first_trace,second_trace],workspace,metrics=metrics_path,workers=1)
+    updated=analyze_run(updated_run,workers=1)
+    assert first['analysis_fingerprint']!=updated['analysis_fingerprint']
+    assert [(row['source_id'],row['sha256']) for row in first['sources']]==[
+        (row['source_id'],row['sha256']) for row in updated['sources']]
+    assert {row['record_id']:row['count'] for row in updated['metrics']}=={'first':1,'second':2}
+    first_id=next(row['source_id'] for row in first['sources'] if row['path']==str(first_trace.resolve()))
+    before=next(row for row in first['findings'] if row['source_id']==first_id)
+    after=next(row for row in updated['findings'] if row['source_id']==first_id)
+    assert before['scope']==after['scope']
+    assert before['result']['states_ns']==after['result']['states_ns']
+    assert [(row['mechanism'],row['status'],row.get('function')) for row in before['hypotheses']]==[
+        (row['mechanism'],row['status'],row.get('function')) for row in after['hypotheses']]
+    references=_native_checkpoint_references(updated_run)
+    assert {row['source_id'] for reference in references for row in reference['source_identities']}=={
+        row['source_id'] for row in updated['sources']}
+    # Completed tasks clean parser state. A new metric revision performs a new
+    # native analysis rather than inventing reuse of a global shallow cache.
+    assert updated['stage_metrics'] and not any(row['cache_hit'] for row in updated['stage_metrics'])
 
 
 def test_report_pages_follow_available_dimensions_without_changing_style(tmp_path):
@@ -451,14 +506,14 @@ def test_status_explains_cache_and_benchmark_reports_declared_warm_mode(tmp_path
     status=run_status(run)
     assert status['cache']['by_stage'] and 'failed stages never count as success' in status['cache']['reuse_rule']
     assert all(item['reasons'] for item in status['cache']['by_stage'].values())
-    assert any('computed_after_cache_entry_absent' in item['reasons']
+    assert any('computed_after_missing_checkpoint' in item['reasons']
                for item in status['cache']['by_stage'].values())
-    assert status['execution_backend']['interval']=='numpy'
+    assert status['execution_backend']['interval']=='cpp'
     assert sum(status['execution_backend']['trace_extractors'].values())==1
     assert sum(status['execution_backend']['scheduler_semantics'].values())==1
     assert sum(status['execution_backend']['marker_semantics'].values())==1
     benchmark=benchmark_run(run,repeat=2)
-    assert benchmark['mode']=='application_cache_warm' and benchmark['repeat']==2
+    assert benchmark['mode']=='fresh_analysis_warm_filesystem' and benchmark['repeat']==2
     assert benchmark['wall_ms']['median']>=0 and benchmark['input_bytes']>0
 
 
@@ -472,7 +527,8 @@ def test_parse_cache_identity_uses_explicit_component_semantic_versions():
                    all(char in '0123456789abcdef' for char in value)) for value in version)
 
 
-def test_same_content_is_not_dropped_across_sides(tmp_path):
+def test_same_content_is_not_dropped_across_sides(tmp_path,monkeypatch):
+    _forbid_python_solver(monkeypatch)
     trace = tmp_path / "same.trace"
     write_trace(trace, 1, "running", "target")
     rows = scan([trace, trace], {str(trace.resolve()): "target"})
@@ -487,7 +543,13 @@ def test_same_content_is_not_dropped_across_sides(tmp_path):
     run=create_run([trace],tmp_path/'workspace',baseline=[copied],workers=2)
     result=analyze_run(run,workers=2)
     assert result['coverage']['analyzed']==2
-    assert sum(bool(x.get('shared_content')) for x in result['stage_metrics'])==1
+    assert len(result['sources'])==2
+    assert {row['side'] for row in result['sources']}=={'target','baseline'}
+    assert len({row['source_id'] for row in result['sources']})==2
+    assert len({row['sha256'] for row in result['sources']})==1
+    identities={(row['source_id'],row['side'],row['sha256'])
+        for reference in _native_checkpoint_references(run) for row in reference['source_identities']}
+    assert identities=={(row['source_id'],row['side'],row['sha256']) for row in result['sources']}
 
 
 def test_directory_scan_ignores_non_trace_extensions(tmp_path):
@@ -518,7 +580,18 @@ def test_gzip_text_ftrace_is_detected_and_analyzed_without_temp_extraction(tmp_p
     assert result['coverage']['analyzed']==1
 
 
-def test_configured_binary_trace_converter_creates_validated_cached_text_artifact(tmp_path):
+def test_configured_binary_trace_converter_creates_validated_cached_text_artifact(tmp_path,monkeypatch):
+    _forbid_python_solver(monkeypatch)
+    from perfsage.vnext import trace_converter
+    conversion_artifacts=[]
+    original_conversion=trace_converter.convert
+    def observe_conversion(*args,**kwargs):
+        artifact=original_conversion(*args,**kwargs)
+        path=Path(artifact['path'])
+        assert path.is_file() and 'B|10|Frame' in path.read_text(encoding='utf-8')
+        conversion_artifacts.append(path)
+        return artifact
+    monkeypatch.setattr(trace_converter,'convert',observe_conversion)
     binary=tmp_path/'capture.pftrace';binary.write_bytes(b'\x00perfetto-binary-fixture')
     calls=tmp_path/'calls.txt';script=tmp_path/'convert.py'
     script.write_text(
@@ -538,9 +611,16 @@ def test_configured_binary_trace_converter_creates_validated_cached_text_artifac
     assert imported['sources'][0]['format']=='external_binary'
     first=analyze_run(run,workers=1)
     assert first['coverage']['analyzed']==1
-    converted=list((tmp_path/'workspace'/'stage-cache'/'converted-traces').glob('*.trace'))
-    assert len(converted)==1 and calls.read_text()=='1'
-    analyze_run(run,workers=1)
+    assert conversion_artifacts and calls.read_text()=='1'
+    for path in conversion_artifacts:
+        path.relative_to(run/'converted-traces')
+        assert not path.exists()  # Completed-task cleanup keeps reports, not parser inputs.
+    assert first['sources'][0]['conversion']['semantic_version']=='fake/1'
+    assert binary.read_bytes()==b'\x00perfetto-binary-fixture'
+    _native_checkpoint_references(run)
+    _forbid_native_recompute(monkeypatch)
+    resumed=analyze_run(run,workers=1,resume=True)
+    assert resumed['analysis_fingerprint']==first['analysis_fingerprint']
     assert calls.read_text()=='1'
 
 
@@ -890,7 +970,8 @@ def test_metric_bundle_preserves_explicit_comparison_universe_and_exposure(tmp_p
     assert audit['normalized']['delta']==0.0
 
 
-def test_comparison_context_revision_recomputes_analysis_but_reuses_trace_parse(tmp_path):
+def test_comparison_context_revision_recomputes_analysis_but_reuses_trace_parse(tmp_path,monkeypatch):
+    _forbid_python_solver(monkeypatch)
     target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
     write_trace(target,1,'running','target');write_trace(baseline,1,'running','baseline')
     records=[]
@@ -906,12 +987,19 @@ def test_comparison_context_revision_recomputes_analysis_but_reuses_trace_parse(
         'records':records,'comparison_context':{'method':'raw_counts_only'}}),encoding='utf-8')
     workspace=tmp_path/'workspace'
     first=analyze_run(create_run([target],workspace,baseline=[baseline],metrics=first_metrics,workers=1),workers=1)
-    second=analyze_run(create_run([target],workspace,baseline=[baseline],metrics=second_metrics,workers=1),workers=1)
+    second_run=create_run([target],workspace,baseline=[baseline],metrics=second_metrics,workers=1)
+    second=analyze_run(second_run,workers=1)
     assert first['analysis_fingerprint']!=second['analysis_fingerprint']
     assert first['comparison_contract']['method']=='paired'
     assert second['comparison_contract']['method']=='raw_counts_only'
-    parse_rows=[row for row in second['stage_metrics'] if row.get('stage')=='parse']
-    assert len(parse_rows)==2 and all(row.get('cache_hit') for row in parse_rows)
+    assert [(row['source_id'],row['sha256'],row['side']) for row in first['sources']]==[
+        (row['source_id'],row['sha256'],row['side']) for row in second['sources']]
+    assert first['coverage']['analyzed']==second['coverage']['analyzed']==2
+    assert next(row for row in first['findings'] if row['side']=='target')['comparison']['status']=='paired'
+    assert next(row for row in second['findings'] if row['side']=='target')['comparison']['status']=='unpaired'
+    assert {row['source_id'] for reference in _native_checkpoint_references(second_run)
+        for row in reference['source_identities']}=={row['source_id'] for row in second['sources']}
+    assert second['stage_metrics'] and not any(row['cache_hit'] for row in second['stage_metrics'])
 
 
 def test_explicit_pairing_supports_different_side_sample_ids():
@@ -1355,7 +1443,12 @@ def test_running_rejects_leaf_that_explains_too_little():
     assert hypotheses[0]['mechanism']=='unknown'
     assert hypotheses[0]['status']=='insufficient'
     assert hypotheses[0]['function'] is None
-    assert '不足以认定为根因' in hypotheses[0]['reason']
+    clue=hypotheses[0]['running_clue']
+    assert clue['observed_running_ns']==10_000_000
+    assert clue['covered_running_ns']==500_000
+    assert clue['unexplained_running_ns']==9_500_000
+    assert clue['coverage_ratio']==pytest.approx(.05)
+    assert clue['status']=='candidate' and clue['causal_claim'] is False
     assert optimization is None
 
 
@@ -1517,7 +1610,19 @@ def test_history_is_explicitly_selected_not_implicitly_all_prior_runs(tmp_path):
     assert unrelated['history']['status']=='not_requested'
     selected=dict(unrelated,id='g')
     catalog.annotate_history('new',[selected],['old'])
-    assert selected['history']['status']=='known' and selected['history']['previous_runs']==['old']
+    # A display name and function do not prove a durable historical identity.
+    assert selected['history']['status']=='insufficient'
+    assert selected['history']['selected_runs']==['old']
+    assert selected['history']['previous_runs']==[]
+    assert selected['history']['candidates'][0]['status']=='insufficient'
+    identity=dict(platform='aosp',application='app',metric_definition={'id':'jank','revision':'1'},
+                  object='f',rule_version='rule/1')
+    proven=dict(old,id='proven',history_identity=identity)
+    catalog.save_groups('proven-old',[proven])
+    current=dict(proven)
+    catalog.annotate_history('new',[current],['proven-old'])
+    assert current['history']['status']=='known'
+    assert current['history']['previous_runs']==['proven-old']
 
 
 def test_constraint_revision_is_immutable_and_reuses_fact_stages(tmp_path):
@@ -1545,10 +1650,15 @@ def test_constraint_revision_is_immutable_and_reuses_fact_stages(tmp_path):
     status=run_status(revised)
     assert status['lineage']['parent_run_id']==original['run_id']
     assert status['lineage']['revision_kind']=='constraint_revision'
-    by_stage={}
-    for row in result['stage_metrics']:by_stage.setdefault(row['stage'],[]).append(row)
-    assert all(row['cache_hit'] for stage in ('parse','shallow_observations','deep_query') for row in by_stage[stage])
-    assert any(not row['cache_hit'] for row in by_stage['investigate'])
+    # Completed runs may release parser/fact caches. A constraint revision
+    # must execute its own native decision unit instead of reusing old verdicts;
+    # the retired Python parse/shallow/deep stage topology is not its contract.
+    assert result['run_id']!=original['run_id']
+    assert result['analysis_fingerprint']!=original['analysis_fingerprint']
+    assert result['constraint_revision']['id']!=original['constraint_revision']['id']
+    units=[row for row in result['stage_metrics'] if row['stage']=='native_unit']
+    assert units and all(not row['cache_hit'] for row in units)
+    assert all(row['cache_reason']=='computed_after_missing_checkpoint' for row in units)
 
 
 def test_compare_accepts_run_directories_and_reports_group_changes(tmp_path):
@@ -1605,5 +1715,10 @@ def test_workspace_history_marks_repeated_group(tmp_path):
     second=analyze_run(create_run([target],workspace,baseline=[baseline],metrics=metrics,workers=1,
                                   history_runs=[first['run_id']]),workers=1)
     assert first['groups'] and first['groups'][0]['history']['status']=='not_requested'
-    assert second['groups'][0]['history']['status']=='known'
-    assert second['groups'][0]['history']['previous_runs']==[first['run_id']]
+    # This fixture has no platform/application identity. Repeating its names
+    # cannot turn an incomplete native history review into a known problem.
+    assert second['groups'][0]['history']['status']=='insufficient'
+    assert second['groups'][0]['history']['selected_runs']==[first['run_id']]
+    assert second['groups'][0]['history']['previous_runs']==[]
+    assert second['history_reviews']['reviews']
+    assert all(row['status']=='insufficient' for row in second['history_reviews']['reviews'])

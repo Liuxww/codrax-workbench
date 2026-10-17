@@ -93,7 +93,7 @@ com.demo.app-10 ( 10) [000] .... 1.300000000: sched_switch: prev_pid=10 prev_pri
     assert {r['scope']['test_case_execution_id'] for r in rows}=={'001','002'}
     assert {r['scope']['operation_name'] for r in rows}=={'open','scroll'}
     assert len({r['source_id'] for r in rows})==8
-    assert sum(g['primary_frames'] for g in analysis['groups'])==analysis['impact_attribution']['explained_union_frames']
+    assert sum(problem['primary_frames'] for problem in analysis['impact_attribution']['problems'])==analysis['impact_attribution']['explained_union_frames']
 
 
 

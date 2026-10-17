@@ -59,8 +59,9 @@ class FrameMarkerStatistics:
                 con.executemany('INSERT INTO counts VALUES (?,?,?,?) ON CONFLICT(app,role,name) DO UPDATE SET n=n+excluded.n',
                                 [(app, role, name, n) for name, n in counts.items()])
 
-    def snapshot_applications(self, applications):
+    def snapshot_applications(self, applications=None):
         """Read learned counts without creating a database or taking a write lock."""
+        if applications is None:return self.snapshot_for_matching()[0]
         if not self.path.is_file():return {}
         result={}
         try:
@@ -71,6 +72,19 @@ class FrameMarkerStatistics:
         except sqlite3.Error:
             return {}
         return result
+
+    def snapshot_for_matching(self):
+        """Read counts and observed batches from one consistent SQLite snapshot."""
+        if not self.path.is_file():return {},[]
+        try:
+            with sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5) as con:
+                con.execute('BEGIN')
+                result={}
+                for app,role,name,count in con.execute('SELECT app,role,name,n FROM counts ORDER BY app,role,name'):
+                    result.setdefault((app,role),{})[name]=count
+                batches=[row[0] for row in con.execute('SELECT digest FROM batches ORDER BY digest')]
+                return result,batches
+        except sqlite3.Error:return {},[]
 
 
 def rarity_weights(frames, history):

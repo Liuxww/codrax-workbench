@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 from perfsage.source_identity import immutable_identity, fingerprint, LOCAL_KIND
 from perfsage.result_retention import _owned_files
+from perfsage.stage_cache_vnext import _native_path
 
 
 @contextmanager
@@ -31,7 +32,7 @@ def stage_sources(run, batch_id, sources, validate, cancelled):
     root = run_root / 'case-inputs' / batch_id
     # Other source namespaces may be removed concurrently. Validate only our
     # subtree and its resolved ancestry, never enumerate another worker's tree.
-    _owned_files(run_root, root)
+    _owned_files(Path(_native_path(run_root)), Path(_native_path(root)))
     staged = []
     for source in sources:
         cancelled()
@@ -39,28 +40,31 @@ def stage_sources(run, batch_id, sources, validate, cancelled):
             staged.append(source)
             continue
         try:
-            error = validate(source) if source.get('file_identity') or not Path(source.get('path','')).is_file() else None
+            error = validate(source) if source.get('file_identity') or not Path(_native_path(source.get('path',''))).is_file() else None
             if error:
                 staged.append(dict(source, status='failed', error=error))
                 continue
             original = Path(source['path'])
-            original_attributes = fingerprint(original.stat())
+            original_io=Path(_native_path(original))
+            original_attributes = fingerprint(original_io.stat())
         except OSError as exc:
             staged.append(dict(source,status='failed',error=str(exc),snapshot_validation='copy_failed_or_changed'))
             continue
         # Keep the basename for existing metric locations and converter dispatch.
         target = root / source['source_id'] / original.name
         target.resolve().relative_to(run_root)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target_io=Path(_native_path(target))
+        target_io.parent.mkdir(parents=True, exist_ok=True)
         # Initial preflight checks every existing batch. Only this source's
         # subtree is touched now; rescanning its siblings after every copy
         # makes a batch quadratic. Ancestor links are still rejected by the
         # resolved-path check, and deletion validates the full tree again.
-        _owned_files(run_root, target.parent)
+        _owned_files(Path(_native_path(run_root)), target_io.parent)
         temporary = target.with_suffix(target.suffix + '.copying')
+        temporary_io=Path(_native_path(temporary))
         try:
             checksum = hashlib.sha256() if not source.get('file_identity') else None
-            with original.open('rb') as incoming, temporary.open('wb') as outgoing:
+            with original_io.open('rb') as incoming, temporary_io.open('wb') as outgoing:
                 while True:
                     cancelled()
                     block = incoming.read(8 * 1024 * 1024)
@@ -72,14 +76,14 @@ def stage_sources(run, batch_id, sources, validate, cancelled):
             error = validate(source) if source.get('file_identity') else None
             if error:
                 raise ValueError(error)
-            if fingerprint(original.stat()) != original_attributes:
+            if fingerprint(original_io.stat()) != original_attributes:
                 raise ValueError('external Trace changed during copy')
             if checksum is not None and source.get('sha256') and checksum.hexdigest() != source['sha256']:
                 raise ValueError('external Trace content changed during copy')
-            if temporary.stat().st_size != original.stat().st_size:
+            if temporary_io.stat().st_size != original_io.stat().st_size:
                 raise ValueError('Trace copy size changed')
-            os.replace(temporary, target)
-            identity = immutable_identity(target, batch_id, fingerprint(target.stat()), kind=LOCAL_KIND)
+            os.replace(temporary_io, target_io)
+            identity = immutable_identity(target, batch_id, fingerprint(target_io.stat()), kind=LOCAL_KIND)
             row = dict(source, path=str(target), original_path=str(original),
                        local_copy_identity=identity)
             # Preserve directory identity after relocating outside hitrace.
@@ -92,8 +96,8 @@ def stage_sources(run, batch_id, sources, validate, cancelled):
             staged.append(dict(source, status='failed', error=str(exc),
                                snapshot_validation='copy_failed_or_changed'))
         finally:
-            if temporary.is_file():
-                temporary.unlink()
+            if temporary_io.is_file():
+                temporary_io.unlink()
     return staged
 
 
@@ -101,9 +105,10 @@ def remove_owned(run, target):
     """Validate the complete subtree before unlinking; never traverse symlinks."""
     root = Path(run).resolve()
     target = Path(target).absolute()
-    if not target.exists():
+    target_io=Path(_native_path(target))
+    if not target_io.exists():
         return
-    paths = _owned_files(root, target)
+    paths = _owned_files(Path(_native_path(root)), target_io)
     for path in sorted(paths, key=lambda item: len(item.parts), reverse=True):
         if path.is_dir():
             path.rmdir()

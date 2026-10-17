@@ -21,7 +21,7 @@ def test_interval_decode_requires_absolute_and_relative_impact():
     assert interval_image_work_hypotheses(row)[0]['root_cause']=='图片解码'
     row['end_ns']=100*MS
     assert interval_image_work_hypotheses(row)==[]
-    assert interval_image_work_hypotheses(row,{'mechanism_min_impact_ratio':.05})
+    assert interval_image_work_hypotheses(row,{'mechanism_min_impact_ratio':.05})==[]  # Unified 10% admission cannot be weakened per producer.
     row['end_ns']=10*MS;row['result']['functions'][0]['end_ns']=2*MS
     assert interval_image_work_hypotheses(row)==[]  # codec's existing 3ms floor
 

@@ -10,16 +10,20 @@
 #include <utility>
 
 namespace perfsage::facts {
+// Opaque boundary identities may contain device/inode integers wider than I64.
+// Keep decimal integer spelling exact; never use floating point for identities.
+struct IdentityInteger {std::string decimal;};
 // Evidence attributes only. Hot scheduler/function columns remain typed.
 struct Value {
     using Array=std::vector<Value>;
     using Object=std::map<std::string,Value>;
-    std::variant<std::monostate,bool,std::int64_t,std::string,Array,Object,double> data;
+    std::variant<std::monostate,bool,std::int64_t,std::string,Array,Object,double,IdentityInteger> data;
     Value()=default;
     Value(bool v):data(v){}
     Value(int v):data(std::int64_t(v)){}
     Value(std::int64_t v):data(v){}
     Value(double v):data(v){}
+    Value(IdentityInteger v):data(std::move(v)){}
     Value(const char* v):data(std::string(v)){}
     Value(std::string v):data(std::move(v)){}
     Value(Array v):data(std::move(v)){}
@@ -32,6 +36,7 @@ struct Value {
         static const Value missing;return i==o.end()?missing:i->second;
     }
     std::int64_t integer(std::int64_t fallback=0) const {
+        if(std::holds_alternative<IdentityInteger>(data))throw std::out_of_range("identity integer cannot be used as int64 measurement");
         const auto* v=std::get_if<std::int64_t>(&data);return v?*v:fallback;
     }
     std::string text() const {const auto* v=std::get_if<std::string>(&data);return v?*v:std::string();}
@@ -44,6 +49,55 @@ struct Value {
 using Object=Value::Object;
 using Array=Value::Array;
 using Fields=std::map<std::string,std::string>;
+
+// Flat evidence rows share field schemas and string dictionaries. Durable
+// Value encoding is unchanged; expansion happens only at explicit boundaries.
+class CompactRows {
+    struct Cell {std::uint64_t bits=0;std::uint8_t type=0;};
+    struct Row {std::size_t offset;std::uint32_t schema;};
+    std::vector<std::uint64_t> cells_;
+    std::vector<std::uint8_t> types_;
+    std::vector<Row> rows_;
+    std::vector<std::vector<std::string>> schemas_;
+    std::map<std::vector<std::string>,std::uint32_t> schema_ids_;
+    std::vector<std::string> strings_;
+    std::map<std::string,std::size_t> string_ids_;
+    std::vector<Value> fallback_;
+    Value field_row(const Row&,const std::string&)const;
+public:
+    void append(Value);
+    void replace_last(Value);
+    void sort(const std::string&);
+    std::size_t size()const noexcept{return rows_.size();}
+    Value field(std::size_t,const std::string&)const;
+    Value project(std::size_t)const;
+    void validate()const;
+};
+struct MetadataRow {
+    const CompactRows* compact=nullptr;
+    const Value* value=nullptr;
+    std::size_t index=0;
+    Value at(const std::string& key)const{return compact?compact->field(index,key):value->at(key);}
+    Value project()const{return compact?compact->project(index):*value;}
+};
+class MetadataRows {
+    const CompactRows* compact_=nullptr;
+    const Array* values_=nullptr;
+public:
+    explicit MetadataRows(const CompactRows* v):compact_(v){}
+    explicit MetadataRows(const Array* v):values_(v){}
+    std::size_t size()const noexcept{return compact_?compact_->size():values_?values_->size():0;}
+    bool empty()const noexcept{return size()==0;}
+    MetadataRow operator[](std::size_t i)const{return {compact_,values_?&(*values_)[i]:nullptr,i};}
+    struct Iterator {
+        const MetadataRows* rows;std::size_t index;
+        MetadataRow operator*()const{return (*rows)[index];}
+        Iterator& operator++(){++index;return *this;}
+        bool operator!=(const Iterator& other)const{return index!=other.index;}
+    };
+    Iterator begin()const{return {this,0};}
+    Iterator end()const{return {this,size()};}
+};
 struct Event {
     std::int64_t stamp,tid,cpu,line;
     std::string kind,name,body;
@@ -71,6 +125,8 @@ struct BioLatencyEvent {
     int path_resolution=2; // 0 direct, 2 unknown; BIO samples have no fd history link.
 };
 class Store {
+    std::map<std::string,CompactRows> compact_metadata_;
+    mutable std::map<std::string,Value> projected_metadata_;
 public:
     std::map<std::int64_t,std::vector<State>> states;
     std::map<std::int64_t,std::vector<Function>> functions;
@@ -108,7 +164,15 @@ public:
     const std::int64_t* process_id(std::int64_t tid) const noexcept;
     const std::map<std::int64_t,std::string>& thread_names() const noexcept;
     const std::map<std::int64_t,std::int64_t>& process_ids() const noexcept;
-    const Value* metadata_family(const std::string& family) const noexcept;
+    const Value* metadata_family(const std::string& family) const;
+    static bool compact_family(const std::string&) noexcept;
+    bool compact_events(const std::string& family)const noexcept{return compact_metadata_.count(family)!=0;}
+    void validate_events()const;
+    MetadataRows event_rows(const std::string&)const;
+    void append_event(const std::string&,Value);
+    void replace_last_event(const std::string&,Value);
+    void sort_events(const std::string&,const std::string&);
+    void move_event_family_from(Store&,const std::string&);
     Value project(const std::vector<std::pair<std::int64_t,std::int64_t>>&) const;
     void save(const std::string&,const std::uint32_t* cancelled=nullptr)const;
     static Store load(const std::string&,const std::uint32_t* cancelled=nullptr);

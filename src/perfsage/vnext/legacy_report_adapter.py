@@ -13,8 +13,7 @@ from statistics import median
 from typing import Optional
 from .report_models import (FrameExplanationSource, ReportTotals, GroupCases,
                             FrameCauseSummary, ReportAccounting)
-from .investigation import normalize_caller_symbol, normalize_thread_name
-from ..analysis.pipeline import frame_mechanism_results
+from ..analysis.rules import normalize_caller_symbol, normalize_thread_name
 from ..analysis.results import _hypothesis_title, _display_hypothesis
 from ..analysis.model_candidates import is_llm_candidate, llm_candidates, separate_llm_candidates
 from .experience_impact import normalize_experience
@@ -874,6 +873,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
         target['frame_display_name']=_frame_display_name(finding)
+        # Presentation only: causal admission and measurement belong to C++.
+        for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission'):
+            if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
         if result.get('android_frame_scope') or result.get('joint_frame_scope'):
             target['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in result
                                             else 'joint_thread_time')
@@ -1027,6 +1029,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                other_functions=other_functions)]
                                          if high_load_threads or io_other_files or other_functions else []),
                            trace_evidence=trace_evidence,
+                           content_path_validation=finding.get('content_path_validation') or {},
+                           content_paths=finding.get('content_paths') or [],
+                           presentation_validation=finding.get('presentation_validation') or {},
                            comparison_summary='', comparison_evidence=[]))
         if finding.get('operation_alignment'):
             frames[-1]['operation_alignment']=dict(finding['operation_alignment'])
@@ -1374,6 +1379,25 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
             cross_frame_patterns=pattern_cases, analysis_coverage=coverage, summary=summary))
 
 
+def _saved_frame_explanations(findings,*,eligible_ids,audit_out,native_required=False):
+    """Read persisted decisions; missing legacy supplements are not new causes."""
+    causes={}
+    for row in findings:
+        identity=row['observation_id']
+        if identity not in eligible_ids:continue
+        saved=row.get('native_frame_explanations')
+        if not isinstance(saved,list):
+            if native_required:raise ValueError('native result omitted saved frame explanations: '+identity)
+            causes[identity]=[]
+            if not isinstance((row.get('window_evidence') or {}).get('explanations'),list):
+                audit_out[identity]=[dict(status='not_checked',reason='saved_supplementary_explanations_unavailable',
+                    explanation='旧结果未保存补充解释；仅展示已保存结论，未重新调查。')]
+        else:
+            causes[identity]=saved
+            audit_out[identity]=row.get('native_frame_explanation_audit') or []
+    return causes
+
+
 def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None, frame_projector=None):
     """Compose report projections without changing the native analysis."""
     findings = result.get('findings', [])
@@ -1381,7 +1405,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
            for h in row.get(key) or []):
         findings = [separate_llm_candidates(row) for row in findings]
     analysis_findings=findings
-    findings = recover_application_labels(findings,result.get('sources') or [])
+    findings = recover_application_labels(findings,result.get('sources') or [],allow_recovery=False)
     by_id = {row['observation_id']: row for row in findings}
     profile = _report_profile(result, findings)
     if result.get('problem_aggregation_version')=='supported-mechanism-overview/1':profile['problem_overview_enabled']=True
@@ -1420,17 +1444,26 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
                                for row in ((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows', [])
                                if row.get('status') == 'unmatched' and row.get('target_observation_id')}
     explanation_audit = {}
-    source = frame_mechanism_results if explanation_source is None else explanation_source
+    native_decisions=(result.get('analysis_execution_contract')=='native-complete-unit/1'
+        or result.get('schema')=='native-analysis-unit-analysis/1'
+        or ('unit_count' in result and 'receipt_index' in result))
+    if explanation_source is None:
+        def saved_explanations(rows, *, eligible_ids, audit_out):
+            return _saved_frame_explanations(rows,eligible_ids=eligible_ids,audit_out=audit_out,
+                native_required=native_decisions)
+        source=saved_explanations
+    else:source=explanation_source
     kwargs=dict(eligible_ids=frame_members,audit_out=explanation_audit)
-    if frame_projector is None and source is frame_mechanism_results:
-        from ..frame_marker_statistics import FrameMarkerStatistics, default_statistics_path
-        kwargs['marker_history']=FrameMarkerStatistics(default_statistics_path()).snapshot_applications(
-            str((row.get('scope') or {}).get('application') or (row.get('result') or {}).get('process_name') or '') for row in findings)
     if frame_projector is None:
         mechanism_results = source(analysis_findings, **kwargs)
         frames = _project_frames(findings, by_id, display_members, profile, unmatched_frame_reasons,
                                 mechanism_results, explanation_audit)
-        resolve_frame_trace_names(frames, by_id, result.get('sources') or [])
+        from ..trace_thread_names import display_thread_name
+        from .trace_display_names import pending_name_refs
+        names={}
+        for path,refs in pending_name_refs(frames,by_id,result.get('sources') or []).items():
+            names[path]={tid:display_thread_name(None,tid) for tid,_ in refs}
+        resolve_frame_trace_names(frames, by_id, result.get('sources') or [],names,allow_recovery=False)
     else:
         frames=frame_projector(findings,by_id,display_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
     group_cases = _project_group_cases(

@@ -25,6 +25,7 @@ class LocalKernelClient <<adapter>> {
   +freeze explicit historical revisions once; resume uses the same snapshot
   +ToolSession: ordered durable admission journal and cancellable transport; replay successful replies
   +tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]
+  +production dispatch has no Python analysis-controller fallback; recorded oracle artifacts are read-only
 }
 class KernelSession <<C++>> {
   +query(request): FactView
@@ -41,6 +42,12 @@ class KernelSession <<C++>> {
   +execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]
   +reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]
   +plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged
+  +inventory_fragment_candidates(source batch): CompactCatalogueAndReusableAssets
+  +plan_fragment_catalogues(verified refs, global budget): BoundedDiskMADPlan
+  +project_source_summary(compact inventories): ActualCapabilitiesAndApplications; unknown counts remain unknown
+  +promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt
+  +record_population_rounds(actual controller passes): OrderedRounds; finalize-only is not a new extraction round
+  +source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots
 }
 class FactIndex <<C++>> {
   +view(scope, families): FactView
@@ -54,6 +61,7 @@ class FactIndex <<C++>> {
   +open_investigation_source(wait_source, thread_indexes, running_source, thread_map): InvestigationSourceHandle
   +query_source_batch(session, windows): OwnedFactColumns
   +register_public_lifecycles(typed_binder, task_markers, actor_lifetimes): SourceHandle
+  +select_lifecycle_function_names(unique_names): native transport candidate bytes; not identity verdicts
   +query_public_lifecycles(source, scope, ancestors, limit): LinkedWaitsAndTaskSegments
   +read_task_context(result): PreviousExecutionAndObservedWakeNotReadiness
   +read_block_sites(result): BoundedCallsiteObservationsNotWaitEdges
@@ -67,6 +75,7 @@ class FactIndex <<C++>> {
 }
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
+  +ContentPathIndex: shared UI/independent producer associations, existing root rules
   +bind_observation_identity(source, input window, exact frame scope): StableObservationId
   +application_platform(config, source side): selected frame directory and radar admission
   +joint(main, render, composition, preframe): JointScope
@@ -81,6 +90,17 @@ class ScopePlanner <<C++>> {
   +match_application_frames(selected frames, optional chains): Associations
   +register_frame_compositions(marker catalogue, platform): CompositionIndex
   +match_frame_compositions(index, exact frames): OptionalThreadScopes
+  +plan_unlabelled_fragments(global candidate summaries, MAD, representative budget): FragmentPlan
+  +window_startup(input boundary, activation, endpoint): SeparateBounds
+  +project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces
+  +physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity
+}
+class ContentPathIndex <<C++>> {
+  +borrow(Store, ControlView): immutable compact source index
+  +reverse_fence(start, end, lookback, application): ContentProducer[]
+  +observe(pid, start, end): ContentPathValidation
+  +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero
+  +classification identity: target_content_presented; submission is not presentation
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
@@ -89,6 +109,9 @@ class MatchingEngine <<C++>> {
   +perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk
   +perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity
   +candidate scope: application + case + execution + operation; source is provenance
+  +plan_frame_matches(compact frame directory, frozen marker counts/batches): References
+  +complete_frame_comparisons(measured references): CoverageCheckedDeltas
+  +metric pairing and frame correspondence: independent contracts; reference scope uses real baseline bindings
 }
 class RuleEngine <<C++>> {
   +evaluate(scope, facts, policy): DecisionSet
@@ -171,6 +194,7 @@ class EvidencePacket <<C++>> {
   +assemble_selected_scope(source, window): compact columns
   +bind(existing_frame_kernel): native evidence inputs
   +project(native_verdicts): conclusion evidence; no further queries
+  +public_explanations(scope): measured stage roles; no independent causal admission
 }
 class NativeFactStore <<C++>> {
   +state_rows / function_rows / point_rows: borrowed const facts
@@ -178,6 +202,9 @@ class NativeFactStore <<C++>> {
   +decode_statistics: runtime-only; never persisted as fact or fabricated on recovery
   +metadata_family / point_families: read-only native views
   +save / load: generation 4 integrity; explicit legacy generation 2/3 read
+  +recovery: bounded sequential payload reads; no per-length EOF seeks
+  +function finalization: in-place stable preorder; original parents / incomplete-subtree semantics
+  +SYS fields: text body only for registered body consumers; unchanged decoded-byte budgets
   +source_clock_alignment: native filename / first event / explicit sync metadata
   +official export supplement: selected raw SYS metadata; no duplicate full scheduler/function store
   +filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets
@@ -185,17 +212,22 @@ class NativeFactStore <<C++>> {
 }
 class DependencySource <<C++>> {
   +register(Store): immutable per-Trace state / wait / query indexes
+  +query-generation packed state handoff: constructor staging only; StateAxes owns registered columns
   +analyze(request, budget, packet_builder): exact disjoint blocker scopes
   +borrowed source lifetime; no Python fact callbacks
 }
 class NativeUnitRequest <<value>> {
   +native-analysis-unit-request/1 [ABI 1; acceptance pending]
   +manifest / kind / rows / input_assets: frozen input descriptors
+  +sources.acquisition_group: dataset / selection frozen by Python; native execution counting ignores per-Trace staging paths
   +unit_identity / fingerprint / attempt / budget_receipt
   +analysis_unit_identity: stable computation owner across continuation checkpoints
   +parser limits: manifest.config.budgets max_events_per_trace / max_trace_bytes
   +observation identity: metric / source / location / exact interval / thread
   +no precomputed frames, roots or Trace event payload
+  +planning_mode=fragment_inventory: source acquisition only; no root decisions
+  +native-fragment-plan-request/1: catalogue refs, budget and workspace; same JSON execute ABI
+  +manifest.fragment_plan: frozen source lineage, bounded selected keys and global inventory
 }
 class NativeUnitOutcome <<value>> {
   +native-analysis-unit-result/1 [ABI 1; acceptance pending]
@@ -207,11 +239,29 @@ class NativeUnitOutcome <<value>> {
   +receipt / continuation: derived durable data; no native pointers
   +receipt lineage: original run / configuration / source / implementation
   +diagnostics: timing and quality; not causal proof
+  +scope_views: receipt measurements; final public dimension groups retain native_scope_measurements
+  +diagnostics.additional_scope_request_counts: actual measured requests by purpose
+}
+class NativeFrameWorkFacts <<C++>> {
+  +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts
+}
+class NativeFrameSupplementary <<C++>> {
+  +supplementary_frame_explanations(cohort, policy): ordered additions
+  +merge_frame_explanations(existing, causes, context): shared numeric merger
+  +admit(measured impact >= ceil(scope duration / 10)): retain rejected evidence and unknown duration
+}
+class NativeFrameWorkExplanation <<C++>> {
+  +frame_work_explanations(cohort, frozen_history): rare / phase additions
+}
+class NativeExplanationProjection <<C++>> {
+  +project_native_frame_explanations(result, manifest): saved report decisions
 }
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
 KernelSession *-- ScopePlanner : 1 planner
+ScopePlanner ..> ContentPathIndex : bounded actual producer associations
+ContentPathIndex ..> FactIndex : borrow immutable native facts
 KernelSession *-- MatchingEngine : 1 matcher
 KernelSession *-- RuleEngine : 1 rules
 KernelSession *-- DependencyInvestigator : 1 investigator
@@ -235,4 +285,10 @@ LocalKernelClient ..> NativeUnitRequest : freeze descriptors; one native unit ca
 KernelSession ..> NativeUnitRequest : consume frozen input; no Python analysis callbacks
 KernelSession ..> NativeUnitOutcome : complete decisions and derived receipt; design
 NativeUnitOutcome *-- ResultBatch : preserve existing measurements and decision semantics
+KernelSession ..> NativeFrameWorkFacts : bounded measured calls
+NativeExplanationProjection ..> NativeFrameSupplementary : ordered shared mechanisms
+NativeExplanationProjection ..> NativeFrameWorkExplanation : global normal references and frozen history
+NativeFrameSupplementary ..> NativeFrameWorkFacts : complete call and scheduler evidence
+NativeFrameWorkExplanation ..> NativeFrameWorkFacts : ancestry and exclusive Running
+KernelSession ..> NativeExplanationProjection : publish complete decisions
 @enduml

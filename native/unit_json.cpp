@@ -1,4 +1,5 @@
 #include "unit_json.h"
+#include "native_io_path.h"
 #include <charconv>
 #include <array>
 #include <algorithm>
@@ -134,7 +135,7 @@ class Parser {
             }
         }fail();
     }
-    Value number(){
+    Value number(bool identity){
         const auto first=position;if(input[position]=='-')++position;
         if(position==input.size())fail();
         if(input[position]=='0')++position;
@@ -153,25 +154,27 @@ class Parser {
         }
         const auto value=input.substr(first,position-first);
         if(!floating){I integer=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),integer);
+            if(parsed.ec==std::errc::result_out_of_range&&identity)return facts::IdentityInteger{std::string(value)};
             if(parsed.ec!=std::errc()||parsed.ptr!=value.data()+value.size())throw std::invalid_argument("native unit JSON integer exceeds int64");return integer;}
         std::istringstream stream{std::string(value)};stream.imbue(std::locale::classic());double result=0;stream>>result;
         if(!stream||!std::isfinite(result))fail();return result;
     }
-    Value value(std::size_t depth){
+    Value value(std::size_t depth,bool identity=false){
         if(depth>256)throw std::invalid_argument("native unit JSON nesting exceeds boundary limit");
         whitespace();if(position==input.size())fail();
         switch(input[position]){
             case '{':{
                 ++position;facts::Object object;if(consume('}'))return object;
-                do {auto key=string();if(!consume(':'))fail();auto item=value(depth+1);
+                do {auto key=string();if(!consume(':'))fail();
+                    auto item=value(depth+1,identity||key=="file_identity"||key=="local_copy_identity");
                     if(!object.emplace(std::move(key),std::move(item)).second)throw std::invalid_argument("duplicate native unit JSON key");
                 }while(consume(','));if(!consume('}'))fail();return object;
             }
             case '[':{++position;facts::Array array;if(consume(']'))return array;
-                do {array.push_back(value(depth+1));}while(consume(','));if(!consume(']'))fail();return array;}
+                do {array.push_back(value(depth+1,identity));}while(consume(','));if(!consume(']'))fail();return array;}
             case '"':return string();case 't':literal("true");return true;case 'f':literal("false");return false;
             case 'n':literal("null");return {};
-            default:if(input[position]=='-'||(input[position]>='0'&&input[position]<='9'))return number();fail();
+            default:if(input[position]=='-'||(input[position]>='0'&&input[position]<='9'))return number(identity);fail();
         }
     }
 public:
@@ -249,6 +252,9 @@ std::string stable_identity(std::string_view prefix,const facts::Value& value){
     Sha256 sha;sha.update(canonical);
     return std::string(prefix)+"-"+sha.finish().substr(0,16);
 }
+std::string sha256_bytes(std::string_view bytes){
+    Sha256 sha;sha.update(bytes);return sha.finish();
+}
 std::string stable_integer_identity(std::string_view prefix,const facts::Value& value){
     std::vector<const Value*> pending{&value};
     while(!pending.empty()){
@@ -266,7 +272,7 @@ facts::Value read_verified_receipt(const facts::Value& reference){
     if(path.empty()||path.find('\0')!=std::string::npos||digest.size()!=64||!bytes||*bytes<0||
             std::uint64_t(*bytes)>std::uint64_t((std::numeric_limits<std::streamsize>::max)())||
             std::uint64_t(*bytes)>std::uint64_t(std::string().max_size()))throw std::invalid_argument("invalid receipt reference identity");
-    std::ifstream stream(std::filesystem::u8path(path),std::ios::binary);
+    std::ifstream stream(perfsage::native_io_path(path),std::ios::binary);
     if(!stream)throw std::invalid_argument("native receipt unavailable");
     std::string raw(std::size_t(*bytes),'\0');
     if(*bytes)stream.read(raw.data(),std::streamsize(*bytes));

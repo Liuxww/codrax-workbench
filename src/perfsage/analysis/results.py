@@ -5,6 +5,8 @@ from .model_candidates import is_llm_candidate
 
 
 def _hypothesis_title(hypothesis):
+    if hypothesis.get('impact_admission') in ('below_threshold','not_quantified'):
+        return '原因待确认'
     if hypothesis.get('source') in ('window_observation','window_execution'):
         return hypothesis.get('summary') or '原因待确认'
     if hypothesis.get('source')=='codrax':
@@ -33,7 +35,9 @@ def _hypothesis_title(hypothesis):
 
 def _display_hypothesis(finding):
     """Retain a confirmed primary; otherwise expose confirmed core-state evidence."""
-    hypotheses=[row for row in list(finding.get('hypotheses') or [])+list(finding.get('validation_hypotheses') or [])
+    # Validation retains raw kernel verdicts for audit. A published downgrade
+    # must remain unresolved; audit evidence cannot promote it in a report.
+    hypotheses=[row for row in finding.get('hypotheses') or []
         if not row.get('supplementary') and not is_llm_candidate(row)]
     for row in hypotheses:
         if row.get('status')=='supported' and _hypothesis_title(row)!='原因待确认':return row

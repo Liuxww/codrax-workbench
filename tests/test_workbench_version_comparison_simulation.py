@@ -131,7 +131,10 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
                 versions=query('versions',{'parent_query_id':product['query_id'],'selected_id':'music'})
                 version=side+'-'+letter
                 candidates=query('files',{'parent_query_id':versions['query_id'],'selected_id':version})
-                groups.append(dict(selection_id=side+'-'+str(number),side=side,product_id='music',version_id=version,
+                # Registration has no comparison role. Both reusable datasets
+                # use the current UI's target-1/2 identities; dataset_roles at
+                # analysis submission must remap sources AND operation scopes.
+                groups.append(dict(selection_id='target-'+str(number),side='target',product_id='music',version_id=version,
                                    query_id=candidates['query_id'],candidate_ids=[row['id'] for row in candidates['items']]))
             body={'groups':groups,'request_key':'simulation-'+side}
             response=client.post(base+'/version-import',json=body,headers=headers)
@@ -162,7 +165,7 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
         assert completed['status']=='completed',completed
         with app.state.store.db() as db:trace_assets=[dict(row) for row in db.execute("SELECT * FROM assets WHERE kind='trace'")]
         assert len(trace_assets)==units_per_group*4
-        assert sorted(row['side'] for row in trace_assets)==['baseline']*(units_per_group*2)+['target']*(units_per_group*2)
+        assert {row['side'] for row in trace_assets}=={'target'}
         # Completed execution batches may already have removed task-owned copies.
         # The download source is external and must remain byte-for-byte intact.
         assert len({item['sha256'] for item in inventory})==units_per_group*4
@@ -178,6 +181,29 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
             'overall_ledger':result['ledgers']['overall']},ensure_ascii=False,indent=2))
         assert len(result['sources'])==units_per_group*4
         assert sorted(row['side'] for row in result['sources'])==['baseline']*(units_per_group*2)+['target']*(units_per_group*2)
+        for source in result['sources']:
+            group=source['acquisition_group']
+            assert group['dataset_id']==dataset_ids[source['side']=='baseline']
+            assert group['selection_id'] in ('target-1','target-2')
+        frames_per_trace=3 if bulk else 1
+        operation_rows=result['operation_frame_observations']['rows']
+        assert result['operation_frame_inventory']['assigned_frames']==units_per_group*4*frames_per_trace
+        assert result['operation_frame_inventory']['unassigned_frames']==0
+        assert len(operation_rows)==units_per_group*4*frames_per_trace
+        assert sorted(row['side'] for row in operation_rows)==['baseline']*(units_per_group*2*frames_per_trace)+['target']*(units_per_group*2*frames_per_trace)
+        expected_executions={(row['case'],row['execution_id']) for row in inventory}
+        assert {(row['scope']['test_case_name'],row['scope']['test_case_execution_id']) for row in operation_rows}==expected_executions
+        if bulk:assert {row['scope']['operation_name'] for row in operation_rows}=={'open','scroll','back'}
+        source_info={row['source_id']:row for row in result['sources']}
+        for row in operation_rows:
+            source=source_info[row['source_id']]
+            assert row['side']==source['side']
+            assert row['scope']['test_case_name']==source['test_case_name']
+            assert row['scope']['test_case_execution_id']==source['test_case_execution_id']
+        target_janks={row['observation_id'] for row in result['findings'] if row['side']=='target' and row['metric_kind']=='jank'}
+        for problem in result['impact_attribution']['problems']:
+            assert set(problem.get('affected_observation_ids') or [])<=target_janks
+        assert result['impact_attribution']['explained_union_frames']<=len(target_janks)
         assert result['findings'] and result['metrics']
         assert result['coverage']['analyzed']==units_per_group*4 and result['coverage']['failed']==0
         if not bulk:assert sorted(row['duration_ns']//1000000 for row in result['metrics'] if row['side']=='target')==[90,110]

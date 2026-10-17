@@ -133,6 +133,17 @@ def run_benchmark(workspace,output,*,directory_files=1000,sizes=(10,100,1000),tr
             with store.db() as db:row=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
             if row['status'] in TERMINAL or row['status']=='recovery_required':
                 scheduler.tick() # reap the registered tree if it has exited
+                if row['kind']=='analysis' and row['status']=='completed':
+                    # Terminal publication precedes process exit and background
+                    # retention. Measure that boundary, not the collector timer.
+                    from perfsage.workbench.result_cleanup import cleanup_completed
+                    from perfsage.workbench.processes import process_alive
+                    while row['pid'] and process_alive(row['pid'],row['start_identity']):
+                        if time.monotonic()-begin>=timeout_seconds:
+                            raise TimeoutError('completed worker did not exit')
+                        scheduler.tick()
+                        time.sleep(.05)
+                    cleanup_completed(store)
                 return row,time.monotonic()-begin
             time.sleep(.05)
         raise TimeoutError('synthetic task exceeded registered timeout')

@@ -54,7 +54,7 @@ def test_all_path_wrappers_share_the_underlying_conclusion_id(wrapper):
     assert append_explanations(output,[extra],context=frame_context())==output
 
 
-@pytest.mark.parametrize('source',['trace_mechanism','deterministic_explanation','trace_interval_work'])
+@pytest.mark.parametrize('source',['trace_mechanism','deterministic_explanation','deterministic_public_mechanism','trace_interval_work'])
 def test_generic_function_is_not_repeated_by_another_explanation_path(source):
     first=dict(root_cause='JSON.parse高负载',root_cause_id='function_load',rank=1,
         primary_function='JSON.parse',primary_function_markers=[marker(name='JSON.parse')],impact_duration_ms=3)

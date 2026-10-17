@@ -49,6 +49,73 @@ def _check_metadata_cancel(cancelled):
     if cancelled():raise WorkbenchError('cancelled',409)
 
 
+def operation_execution_coverage(sources,scopes):
+    """Describe adapter-list presence, never Trace clock/frame comparability.
+
+    The catalog has already passed directory_scopes admission. Group repeated
+    source records within an observed case/execution; other groups and unknown
+    identities cannot fill a missing catalog. Work is linear in metadata size.
+    """
+    from ..vnext.case_identity import from_source
+    directories={}
+    def directory(value):
+        if not value:return ''
+        key=str(value)
+        if key not in directories:directories[key]=os.path.normcase(str(Path(key).resolve()))
+        return directories[key]
+    catalog={}
+    for row in scopes:
+        if not row.get('operation_name'):continue
+        key=(row.get('side'),directory(row.get('data_directory')),
+             str(row.get('test_case_name') or '').strip(),
+             str(row.get('test_case_execution_id') or row.get('execution_id') or '').strip())
+        catalog.setdefault(key,set()).add(row.get('source_id'))
+    known={};unknown=set()
+    for source in sources:
+        identity=from_source(source)
+        root=directory(source.get('data_directory'))
+        if not identity or not identity.get('test_case_name') or not identity.get('test_case_execution_id'):
+            unknown.add((source.get('selection_id'),source.get('side'),root,source.get('source_id')))
+            continue
+        key=(source.get('selection_id'),source.get('side'),root,
+             identity['test_case_name'],identity['test_case_execution_id'])
+        known.setdefault(key,set()).add(source.get('source_id'))
+    missing=[];covered=0
+    for (selection,side,root,case,execution),identities in known.items():
+        records=catalog.get((side,root,case,execution),set())
+        if None in records or records.intersection(identities):covered+=1
+        else:
+            item=dict(side=side,test_case_name=case,test_case_execution_id=execution)
+            if selection is not None:item['selection_id']=selection
+            missing.append(item)
+    status=('complete' if known and not missing and not unknown else
+            'partial' if covered else 'unavailable' if known else 'unknown')
+    return dict(status=status,known_case_executions=len(known),
+                with_operation_catalog=covered,missing_case_executions=missing,
+                unidentified_sources=len(unknown),frame_alignment='not_checked')
+
+
+def _annotate_operation_coverage(metadata,sources):
+    metadata=dict(metadata);scopes=metadata.get('scopes',[])
+    coverage=operation_execution_coverage(sources,scopes)
+    metadata['operation_execution_coverage']=coverage
+    metadata['comparison_capabilities']=dict(metadata.get('comparison_capabilities') or {},
+        formal_version_data=bool(sources) and coverage['unidentified_sources']==0,
+        known_case_executions=coverage['known_case_executions'],
+        operation_case_executions=coverage['with_operation_catalog'])
+    refreshed={'operation_list_unavailable','operation_execution_coverage_incomplete','case_identity_unavailable'}
+    warnings=[row for row in metadata.get('warnings',[]) if row.get('code') not in refreshed]
+    if not scopes:warnings.append(dict(code='operation_list_unavailable',message='未获取有效操作列表，不生成操作级对比。'))
+    elif coverage['missing_case_executions']:
+        warnings.append(dict(code='operation_execution_coverage_incomplete',
+            message='部分用例执行缺少适用操作列表，相关帧的操作归属无法确认；仍可继续帧级分析。',
+            missing_case_executions=coverage['missing_case_executions']))
+    if coverage['unidentified_sources']:
+        warnings.append(dict(code='case_identity_unavailable',message='部分数据缺少用例_执行id目录身份，仅进行帧级分析，不按正式版本测试数据处理。'))
+    metadata['warnings']=warnings
+    return metadata
+
+
 def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=None):
     """No Trace reading: invoke existing auxiliary adapters before publication."""
     entries=manifest['entries']
@@ -110,7 +177,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
         if all(Path(row['path']).is_file() and file_digest(row['path'])==row.get('sha256') for row in old.get('maps',[])):
-                return attach(manifest,old,grouped,aliases,identities,capture_names,selections)
+                return attach(manifest,_annotate_operation_coverage(old,sources),grouped,aliases,identities,capture_names,selections)
     if cancelled():raise WorkbenchError('cancelled',409)
     # A compact project-owned location also works with Windows MAX_PATH.
     root=store.project_dir(dataset['project_id'])/'metadata'/request_digest([dataset['id'],identity])[:32]
@@ -149,11 +216,9 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
                             sorted({(source['side'],source['data_directory']) for source in sources})],
                   comparison_capabilities=dict(case_sources=sum(bool(source.get('test_case_name')) for source in sources),
                     sources=len(sources),operations=len(local['scopes']),
-                    formal_version_data=bool(sources) and all(source.get('test_case_name') for source in sources)),
-                  warnings=([dict(code='operation_list_unavailable',message='未获取有效操作列表，不生成操作级对比。')] if not local['scopes'] else [])+
-                    ([dict(code='case_identity_unavailable',message='部分数据缺少用例_执行id目录身份，仅进行帧级分析，不按正式版本测试数据处理。')]
-                     if any(not source.get('test_case_name') for source in sources) else []),
+                    formal_version_data=False),
                   source_kind='version' if request.get('version_groups') else 'shared')
+    metadata=_annotate_operation_coverage(metadata,sources)
     if cancelled():raise WorkbenchError('cancelled',409)
     write_json(root/'metadata.json',metadata)
     if progress:progress('auxiliary_ready',operations=len(local['scopes']),inode_directories=len(maps))

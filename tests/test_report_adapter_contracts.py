@@ -10,6 +10,20 @@ from perfsage.vnext.legacy_report_adapter import adapt
 from perfsage.vnext import legacy_report_adapter as adapter
 
 
+def saved_explanation_fixture():
+    """Immutable results exported only after the original 11-hash gate passed."""
+    path=Path(__file__).with_name('fixtures')/'report_saved_explanations_4539b29.json'
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def saved_frame_projector(case):
+    """Read the historically persisted card projection; never recompute it."""
+    items=saved_explanation_fixture()['cases'][case]['frame_items']
+    def project(*args,**kwargs):
+        return deepcopy(items)
+    return project
+
+
 def input_cases():
     fixtures = runpy.run_path(str(Path(__file__).with_name('test_vnext_single_dataset_report.py')))
     single = fixtures['_result']()
@@ -65,6 +79,16 @@ def input_cases():
             'decodeImage foo.jpg', 1_000_000, 20_000_000)])
         finding['thread_id'] = 10
         cases['chart/' + platform] = mechanisms['_result'](finding)
+    # Reports consume persisted decisions. These are verified historical
+    # outputs, not an executable oracle or freshly generated expectations.
+    saved=saved_explanation_fixture()['cases']
+    assert cases.keys()==saved.keys()
+    for name,result in cases.items():
+        for finding in result.get('findings',[]):
+            identity=finding['observation_id']
+            if identity in saved[name]['causes']:
+                finding['native_frame_explanations']=deepcopy(saved[name]['causes'][identity])
+                finding['native_frame_explanation_audit']=deepcopy(saved[name]['audit'].get(identity,[]))
     return cases
 
 
@@ -76,10 +100,42 @@ def digest(value):
 def test_complete_report_payloads_match_frozen_baseline():
     expected = json.loads(Path(__file__).with_name('fixtures').joinpath(
         'report_adapter_refactor_golden.json').read_text(encoding='utf-8'))
+    saved=saved_explanation_fixture()
+    # The original golden stays authoritative under the pre-existing narrow
+    # benefit reconciliation in test_agentic_trust_boundaries. Here verify
+    # the exact accepted current-business report, including every other field.
+    assert saved['provenance']['verified_report_hashes']==expected
+    assert saved['provenance']['source']=='git-4539b291f6f0d2344a8589b9d86b1337cb37cbf9'
+    assert saved['provenance']['native_disabled'] is True
+    current_expected=saved['provenance']['original_report_hashes']
     cases = input_cases()
     assert cases.keys() == expected.keys()
     for name, result in cases.items():
-        assert digest(adapt(result)) == expected[name], name
+        assert digest(adapt(result,frame_projector=saved_frame_projector(name))) == current_expected[name], name
+
+
+def test_default_saved_projector_preserves_original_causes_and_separates_new_audits():
+    saved=saved_explanation_fixture()['cases']
+    for name,result in input_cases().items():
+        current=adapt(result)['frame']['items']
+        historical=saved[name]['frame_items']
+        assert len(current)==len(historical),name
+        for before,after in zip(historical,current):
+            # Compare every original cause field, including rank, evidence,
+            # impact and append order, while allowing new scope audit fields.
+            prior=before['target'].get('analysis_results',[])
+            actual=after['target'].get('analysis_results',[])
+            assert len(actual)==len(prior),name
+            for old,new in zip(prior,actual):
+                assert {key:new[key] for key in old}==old,name
+            assert after['target']['root_cause']==before['target']['root_cause'],name
+            assert after['conclusion_mode']=='target',name
+            assert after['difference_investigation']=={},name
+            assert after['difference_results']==[],name
+            assert all(row.get('causal_claim') is False for row in after['comparison_measurements']),name
+            assert after['target']['frame_display_name'],name
+            if actual:
+                assert actual[0]['root_cause_scope'] in ('unresolved','frame_thread'),name
 
 
 def test_adapter_does_not_mutate_analysis():
@@ -100,8 +156,8 @@ def test_falsey_explanation_source_preserves_the_complete_report_contract():
 
         def __call__(self, findings, *, eligible_ids, audit_out):
             calls.append((findings, eligible_ids))
-            return adapter.frame_mechanism_results(findings, eligible_ids=eligible_ids,
-                                                    audit_out=audit_out)
+            return adapter._saved_frame_explanations(findings, eligible_ids=eligible_ids,
+                                                     audit_out=audit_out)
 
     assert adapt(result, explanation_source=Source()) == expected
     assert len(calls) == 1

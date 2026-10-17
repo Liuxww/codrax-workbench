@@ -109,6 +109,7 @@ class VersionSourceLifecycle:
                     row['acquisition_identity']=acquisition_identity
                     row.update(auxiliary,prepared_source_id=item['id'],capture_name=capture_name(item))
                     if identity:row.update(identity)
+                    row['acquisition_group']=dict(dataset_id=data['id'],selection_id=group['selection_id'])
                     row['plan_identity']=stable_id('source-plan',row)
                     self.objects[ref]=dict(dataset=data,request=frozen,group=group,item=item,context=context,source=row)
                     self.sources.append(row)

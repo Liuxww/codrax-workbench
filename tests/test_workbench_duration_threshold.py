@@ -14,12 +14,14 @@ def test_threshold_still_validates(value):
 
 
 def test_modal_threshold_reaches_shared_detector_without_mutating_profile(monkeypatch,tmp_path):
+    from perfsage.workbench.storage import Store
+    store=Store(tmp_path/'store').initialize()
     monkeypatch.setattr(worker,'execution_workspace',lambda *args:tmp_path)
     monkeypatch.setattr(worker,'frozen_inputs',lambda *args:[])
     monkeypatch.setattr(worker,'save_projection',lambda *args,**kwargs:None)
     monkeypatch.setattr(worker,'cancellation_requested',lambda *args:False)
     monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *args,**kwargs:kwargs['configuration'])
     profile={'jank_detection':{'mode':'frame_duration','frame_duration_ms':33.3},'workers':2}
-    config=worker.submit_analysis(None,{'id':'job-test','attempt':1,'engine_request_id':'test','projection':'{}'},dict(configuration=profile,kind='trace',mode='frame_duration',duration_threshold_ms=50))
+    config=worker.submit_analysis(store,{'id':'job-test','attempt':1,'engine_request_id':'test','projection':'{}'},dict(dataset_ids=[],configuration=profile,kind='trace',mode='frame_duration',duration_threshold_ms=50))
     assert config['jank_detection']['frame_duration_ms']==50
     assert profile['jank_detection']['frame_duration_ms']==33.3

@@ -496,7 +496,7 @@ def test_upload_and_admission_do_not_execute(service,monkeypatch):
     assert client.post('/api/workbench/v1/jobs/'+job['id']+'/cancel',headers=headers).status_code==202
 
 
-def test_required_default_codrax_admission_and_frozen_configuration(service,tmp_path):
+def test_default_codrax_does_not_gate_deterministic_admission_or_mutate_profile(service,tmp_path):
     from perfsage.workbench.default_codrax import connect_defaults
     app,client,headers,project,_=service
     base='/api/workbench/v1/projects/'+project['id']
@@ -504,16 +504,19 @@ def test_required_default_codrax_admission_and_frozen_configuration(service,tmp_
     profile=client.get(base+'/profiles').json()['items'][0]['id']
     request=dict(request_key='codrax-default',dataset_ids=[uploaded['id']],profile_id=profile,kind='trace')
     connect_defaults(app.state.store,lambda name:None)
-    rejected=client.post(base+'/jobs',json=request,headers=headers)
-    assert rejected.status_code==503 and rejected.json()['error_code']=='codrax_unavailable'
+    accepted_without_tool=client.post(base+'/jobs',json=request,headers=headers)
+    assert accepted_without_tool.status_code==202
     assert client.get(base+'/jobs').status_code==200
     tool=tmp_path/'codrax';tool.write_text('synthetic, never invoked')
     connect_defaults(app.state.store,lambda name:str(tool))
-    accepted=client.post(base+'/jobs',json=request,headers=headers)
+    accepted=client.post(base+'/jobs',json=dict(request,request_key='configured-tool'),headers=headers)
     assert accepted.status_code==202
     with app.state.store.db() as db:
         frozen=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(accepted.json()['id'],)).fetchone()[0])
-    assert frozen['configuration']['codrax']['enabled']
+        profile_config=json.loads(db.execute('SELECT config FROM profiles WHERE id=?',(profile,)).fetchone()[0])
+    assert frozen['execution_policy']=='deterministic-native/1'
+    assert frozen['configuration']['codrax']['enabled'] is False
+    assert profile_config['codrax']['enabled'] is True
     assert frozen['configuration']['codrax']['executables'][0]['path']==str(tool.resolve())
 
 

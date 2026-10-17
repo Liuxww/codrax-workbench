@@ -106,20 +106,24 @@ def test_cpp_inventory_uses_completion_and_retains_outside_predecessor(platform)
     assert not resolve(raw,331_000_000,360_000_000,platform)['composition_inventory']
 
 
-@pytest.mark.parametrize('short,mode',[(False,'typical_long_frame'),(True,'multi_frame')])
-def test_cpp_selects_long_or_multi_path_from_real_frame_work(short,mode):
+@pytest.mark.parametrize('short',[False,True])
+def test_gap_inventory_does_not_admit_a_typical_frame_without_delivery_evidence(short):
     raw=population(short=short)
     result=resolve(raw,0,500_000_000,'guest')
     plan=select_window(result,33_333_334)
-    assert plan['selection_mode']==mode
+    # This optional reverse catalogue supplies no verified delivery cycles.
+    # Its long application marker precedes the observed presentation gap;
+    # fixed slice length alone must not authorize a typical-frame conclusion.
+    assert plan['selection_mode']=='multi_frame'
+    assert plan['representative_chain']==-1
     assert plan['anomalous_gap_count']==1
     assert plan['gap_duration_ns']==100_000_000
     assert len(plan['selected_chains'])==1
     request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',0,500_000_000,60,{})
     selection=select(request,WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000)),
         dict(refresh_period_ns=16_666_667,threshold_ns=33_333_334),50_000_000,[],lambda *a,**kw:{})
-    assert selection.frame_decision['selection_mode']==mode
-    assert selection.frame_decision['kind']==('short_frames' if short else 'fence_frame')
+    assert selection.frame_decision['selection_mode']=='multi_frame'
+    assert selection.frame_decision['kind']=='short_frames'
     assert len(selection.frame_decision['composition_inventory'])==2
 
 
@@ -148,14 +152,15 @@ def test_guest_queries_each_thread_between_its_own_endpoints_outside_window():
     assert selection.frame_decision['reverse_chains']
 
 
-def test_typical_frame_does_not_discard_other_anomalous_intervals():
+def test_untyped_hop_lengths_preserve_all_anomalies_without_typical_frame_claim():
     result=dict(chains=[dict(hops=[dict(start_ns=0,end_ns=70)]),
         dict(hops=[dict(start_ns=110,end_ns=120)])],composition_inventory=[
         dict(chain_index=0,fence_gap=dict(start_ns=0,end_ns=100)),
         dict(chain_index=1,fence_gap=dict(start_ns=100,end_ns=200))])
     plan=select_window(result,33)
-    assert plan['selection_mode']=='typical_long_frame'
-    assert plan['representative_chain']==0
+    assert plan['selection_mode']=='multi_frame'
+    assert plan['representative_chain']==-1
+    assert plan['anomalous_gap_count']==2 and plan['gap_duration_ns']==200
     assert plan['selected_chains']==[0,1]
 
 
@@ -250,40 +255,37 @@ def test_chart_lanes_follow_pipeline_not_root_ranking(platform,expected):
 
 
 @pytest.mark.parametrize('short',[False,True])
-def test_actual_window_flow_and_single_report_entry(short):
-    from perfsage.vnext import window_analysis as windows
+def test_actual_window_flow_and_single_report_entry(tmp_path,short):
+    from test_native_parallel_1_sources_scopes import _execute
+    from test_native_frame_report_parity import joint_trace
+    from test_native_window_oracle_parity import _short_submission_trace,_source_for
     from perfsage.vnext.window_report import build_fence_window_payload
-    raw=population(short=short);calls=[]
-    def query(raw,queries,backend):
-        calls.extend(queries);facts=[]
-        for request in queries:
-            a=request['start_time_us']*1000;b=request['end_time_us']*1000;tid=request['thread_id']
-            function=dict(id=tid,name='businessWork',parent_id=None,thread_id=tid,
-                start_ns=a,end_ns=b,complete=True,scheduler_coverage_complete=True,states_ns={'running':b-a})
-            facts.append(dict(states_ns={'running':b-a},unknown_ns=0,functions=[function],
-                resource_context=dict(target_running_intervals=[dict(start_ns=a,end_ns=b,thread_id=tid)]),
-                frame_trace_window=dict(start_ns=a,end_ns=b,duration_ms=(b-a)/1e6,
-                    tracks=[dict(thread_key=str(tid),thread_name=raw['thread_names'][str(tid)],kind='state',
-                        events=[dict(id='state:%s:%s'%(tid,a),name='Running',start_ms=0,end_ms=(b-a)/1e6,
-                                     duration_ms=(b-a)/1e6,depth=0)])])))
-            if short and request.get('analysis_depth')=='shallow' and not request.get('include_frame_trace'):
-                facts[-1]['states_ns']={'sleep':b-a}
-                facts[-1]['functions']=[]
-                facts[-1]['resource_context']={}
-        return facts
-    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000))
-    row=dict(row=2,local_trace='synthetic',start_ms=0,end_ms=500,application_name='app')
-    result,=windows._analyze_one_trace(Path('synthetic'),[row],'fence-gap',{},'numpy','guest',
-        trace_loader=lambda *a:trace,facts_query=query,chart_projector=lambda obs,h:obs['result'].get('frame_trace_window'))
-    assert result['frame_count']==2
-    assert result['frame_decision']['kind']==('fence_frame' if short else 'long_frame')
-    assert result['frame_decision']['frame_search_source']=='application_frames'
-    assert not {30,31,32}.intersection(q['thread_id'] for q in calls)
+    from perfsage.vnext.native_preview_projection import project_previews
+    path=(_short_submission_trace(tmp_path/'short.ftrace') if short else joint_trace(tmp_path/'long.ftrace'))
+    start,end=(100010,100060) if short else (1000,1100)
+    row=dict(row=2,source_id='window-source',start_ms=start,end_ms=end,
+             application_name='com.example.app',platform='guest')
+    analysis=_execute(tmp_path,[_source_for(path)],kind='fence-gap',rows=[row])['analysis']
+    result=project_previews(analysis['window_calculations'][0])
+    # The restored application-first pipeline selects one representative long
+    # frame, or inventories the two short application frames as a multi-frame
+    # observation. Optional composition stages do not add report frames.
+    assert result['frame_count']==(2 if short else 1)
+    assert result['frame_decision']['kind']==('short_frames' if short else 'long_frame')
+    # No presentation anchors are present in these inputs. The original
+    # application lookup is a successful finder, not missing evidence.
+    assert result['frame_decision']['frame_search_source']=='fixed_lookback'
+    assert result['frame_decision']['frame_search_status']=='found'
+    assert {frame['thread_id'] for frame in result['frame_decision']['candidate_frames']}=={123 if short else 100}
+    threads={item.get('thread_id') for item in analysis['scope_findings']}
+    assert not {30,31,32}.intersection(threads)
     if short:
-        assert any(q.get('analysis_depth')=='shallow' and not q.get('include_frame_trace') for q in calls)
-    assert 'explanation_coverage' not in result
-    assert not result.get('related_thread_analysis')
-    payload=build_fence_window_payload(dict(windows=[result],trace_count=1))
+        assert result['renderthread_submission']['attribution']=='same_process'
+        assert not result['findings']
+    else:
+        assert analysis['scope_findings']
+        assert any(item.get('render_thread_ids')==[101] for item in analysis['scope_findings'])
+    payload=build_fence_window_payload(dict(analysis,windows=[result],trace_count=1))
     assert len(payload['frame']['items'])==1
     chart=payload['frame']['items'][0]['trace_evidence']['target']
     assert '30' not in chart.get('thread_order',[]) and '32' not in chart.get('thread_order',[])

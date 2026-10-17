@@ -1,0 +1,251 @@
+#include "unit_window_submission.h"
+#include "unit_content_paths.h"
+#include "marker_semantics.h"
+#include <algorithm>
+#include <charconv>
+#include <map>
+#include <regex>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+#include <vector>
+
+extern "C" int perfsage_window_submissions(const std::int64_t*,std::size_t,int,int,int,int,std::int64_t*);
+
+namespace perfsage::unit {
+namespace {
+using facts::Array;using facts::Object;using facts::Function;
+const Value& get(const Value& row,const char* key) {
+    static const Value missing;const auto* fields=std::get_if<Object>(&row.data);
+    if(!fields)return missing;const auto found=fields->find(key);return found==fields->end()?missing:found->second;
+}
+I number(const Value& row,const char* key,I fallback=-1){return get(row,key).integer(fallback);}
+void check(const ControlView& control){if(control.cancelled&&*control.cancelled)throw std::runtime_error("window submission cancelled");}
+struct Event {I tid,pid,identity;const Function* call;};
+bool event_order(const Event& a,const Event& b){return std::tie(a.call->start,a.tid,a.call->end)<std::tie(b.call->start,b.tid,b.call->end);}
+Value project_event(const Event& row) {
+    return Object{{"thread_id",row.tid},{"process_id",row.pid},{"start_ns",row.call->start},
+        {"end_ns",row.call->end},{"name",row.call->name},{"source_line",row.call->line}};
+}
+I identity(const std::string& name) {
+    static const std::regex pattern(R"((?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\s+([0-9]+)\b)",std::regex::icase);
+    std::smatch match;if(!std::regex_search(name,match,pattern))return -1;
+    const auto value=match[1].str();I result=-1;
+    const auto parsed=std::from_chars(value.data(),value.data()+value.size(),result);
+    return parsed.ec==std::errc()&&parsed.ptr==value.data()+value.size()?result:-1;
+}
+std::string frame_id(const Value& frame) {
+    const auto id=number(frame,"frame_identity");return id>=0?std::to_string(id):std::to_string(number(frame,"start_ns"));
+}
+struct MarkerIndex {
+    std::vector<Event> rows;std::vector<I> prefix_end;
+    void finish(){std::stable_sort(rows.begin(),rows.end(),event_order);I maximum=-1;
+        for(const auto& row:rows){maximum=std::max(maximum,row.call->end);prefix_end.push_back(maximum);}}
+    Array overlap(I start,I end) const {
+        Array out;const auto first=std::upper_bound(prefix_end.begin(),prefix_end.end(),start);
+        for(auto i=std::size_t(first-prefix_end.begin());i<rows.size()&&rows[i].call->start<end;++i)
+            if(rows[i].call->end>start)out.push_back(project_event(rows[i]));
+        return out;
+    }
+};
+}
+
+struct WindowSubmissionIndex::Data {
+    const facts::Store* store;
+    std::map<std::pair<I,I>,std::vector<Event>> frames;
+    std::map<I,MarkerIndex> markers;
+    std::map<std::pair<I,I>,std::vector<Event>> thread_markers;
+    std::map<I,std::set<I>> render_threads;
+};
+
+WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const ControlView& control) {
+    auto data=std::make_shared<Data>();data->store=&store;
+    static const std::regex swap(R"((?:^|[#.: ])(?:egl)?swapBuffers(?:WithDamageKHR)?(?:$|[ (]))",std::regex::icase);
+    static const std::regex render_name(R"(renderthread)",std::regex::icase);
+    std::size_t visited=0;
+    for(const auto& thread:store.function_threads()) {
+        const auto* owner=store.process_id(thread.first);const auto* name=store.thread_name(thread.first);
+        if(owner&&name&&std::regex_search(*name,render_name))data->render_threads[*owner].insert(thread.first);
+        for(const auto& call:thread.second) {
+            if((visited++&4095u)==0)check(control);
+            if(!call.closed||call.end<=call.start||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
+            const I pid=call.pid>0?call.pid:owner?*owner:-1;if(pid<=0)continue;
+            if(name&&std::regex_search(*name,render_name))data->render_threads[pid].insert(thread.first);
+            const I id=identity(call.name);Event event{thread.first,pid,id,&call};
+            if(id>=0){data->frames[{pid,id}].push_back(event);data->render_threads[pid].insert(thread.first);}
+            else if(std::regex_search(call.name,swap)) {
+                data->markers[pid].rows.push_back(event);
+                data->thread_markers[{pid,thread.first}].push_back(event);
+            }
+        }
+    }
+    for(auto& group:data->frames)std::stable_sort(group.second.begin(),group.second.end(),event_order);
+    for(auto& group:data->thread_markers)std::stable_sort(group.second.begin(),group.second.end(),event_order);
+    for(auto& group:data->markers) {
+        const auto owners=data->render_threads.find(group.first);
+        auto& rows=group.second.rows;
+        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const Event& event){
+            return owners==data->render_threads.end()||!owners->second.count(event.tid);
+        }),rows.end());
+        group.second.finish();
+    }
+    data_=std::move(data);
+}
+
+Value WindowSubmissionIndex::project(const Value& input,I start,I end,const ControlView& control) const {
+    check(control);const auto* source_frames=std::get_if<Array>(&input.data);
+    if(!source_frames)throw std::invalid_argument("window application frames must be an array");
+    auto frames=*source_frames;
+    std::stable_sort(frames.begin(),frames.end(),[](const Value& a,const Value& b){
+        return std::make_tuple(number(a,"start_ns"),number(a,"end_ns"),number(a,"thread_id"))<
+               std::make_tuple(number(b,"start_ns"),number(b,"end_ns"),number(b,"thread_id"));});
+    std::set<I> owners,processes,missing_owners;bool harmony=!frames.empty();
+    for(const auto& frame:frames) {
+        const I tid=number(frame,"thread_id");owners.insert(tid);
+        I pid=number(frame,"process_id");if(pid<=0)if(const auto* owner=data_->store->process_id(tid))pid=*owner;
+        if(pid>0)processes.insert(pid);else missing_owners.insert(tid);
+        harmony&=get(frame,"platform").text()=="harmony";
+    }
+    Value swaps=Object{{"status","application_identity_unresolved"},{"markers",Array{}},{"window_markers",Array{}},
+        {"thread_ids",Array{}},{"frame_submissions",Array{}},{"attribution","application_identity_unresolved"},
+        {"marker_available",false},{"frame_id_link_available",false},{"association","frame_vsync_id"}};
+    Value result=Object{{"renderthread_submission",swaps},{"submission_sequence",Value()},{"draw_sequence",Value()},
+        {"submission_classification","unknown"},{"conclusion","多帧已绘制，提交状态待确认"},
+        {"diagnostic_reason","application_renderthread_unmatched"},{"causal_claim",false}};
+    if(harmony) {
+        result["renderthread_submission"]["status"]="render_path_not_applicable";
+        result["renderthread_submission"]["attribution"]="rs_unified_rendering";return result;
+    }
+    if(owners.empty()||processes.size()!=1||!missing_owners.empty())return result;
+    const I pid=*processes.begin();std::set<I> render_ids;
+    const auto named=data_->render_threads.find(pid);
+    if(named!=data_->render_threads.end())render_ids=named->second;
+    for(const auto tid:owners)render_ids.erase(tid);
+    Array thread_ids;for(const auto tid:render_ids)thread_ids.emplace_back(tid);
+    swaps["thread_ids"]=thread_ids;swaps["application_pid"]=pid;
+    swaps["application_pids"]=Array{Value(pid)};swaps["process_resolution"]="frame_process";
+    Array owner_ids;for(const auto tid:owners)owner_ids.emplace_back(tid);swaps["application_thread_ids"]=std::move(owner_ids);
+    swaps["status"]=render_ids.empty()?"no_matching_render_thread":"not_observed";
+    swaps["attribution"]=render_ids.empty()?"no_same_process_render_thread":"same_process";
+    const auto marker_group=data_->markers.find(pid);
+    if(marker_group!=data_->markers.end()) {
+        swaps["marker_available"]=!marker_group->second.rows.empty();
+        swaps["window_markers"]=marker_group->second.overlap(start,end);
+    }
+    Array submissions,markers;std::set<std::tuple<I,I,I,std::string>> seen;
+    std::vector<I> states;
+    for(const auto& frame:frames) {
+        check(control);const I tid=number(frame,"thread_id"),id=number(frame,"frame_identity");
+        Array linked;std::size_t count=0;std::set<std::tuple<I,I,I,std::string>> frame_seen;
+        const auto found=data_->frames.find({pid,id});
+        if(found!=data_->frames.end()) {
+            auto cursor=std::lower_bound(found->second.begin(),found->second.end(),number(frame,"start_ns"),
+                [](const Event& event,I stamp){return event.call->start<stamp;});
+            for(;cursor!=found->second.end()&&cursor->call->start<end;++cursor) {
+                if(owners.count(cursor->tid))continue;linked.push_back(project_event(*cursor));
+                const auto row_group=data_->thread_markers.find({pid,cursor->tid});if(row_group==data_->thread_markers.end())continue;
+                auto marker=std::lower_bound(row_group->second.begin(),row_group->second.end(),cursor->call->start,
+                    [](const Event& event,I stamp){return event.call->start<stamp;});
+                for(;marker!=row_group->second.end()&&marker->call->start<cursor->call->end;++marker) {
+                    if(marker->call->end>cursor->call->end)continue;
+                    const auto key=std::make_tuple(marker->tid,marker->call->start,marker->call->end,marker->call->name);
+                    if(!frame_seen.insert(key).second)continue;++count;
+                    if(seen.insert(key).second) {
+                        auto projected=project_event(*marker);projected["frame_id"]=std::to_string(id);markers.push_back(std::move(projected));
+                    }
+                }
+            }
+        }
+        const char* state=id<0?"frame_id_missing":count?"submitted":linked.empty()?"render_frame_not_observed":"no_buffer_submission_observed";
+        states.push_back(id<0?0:count?2:1);
+        submissions.emplace_back(Object{{"frame_id",id>=0?Value(std::to_string(id)):Value()},
+            {"thread_id",tid},{"start_ns",get(frame,"start_ns")},{"end_ns",get(frame,"end_ns")},
+            {"status",state},{"render_frames",std::move(linked)},{"submission_count",I(count)}});
+    }
+    // Frame IDs are required to claim a submission to a candidate frame. An
+    // unrelated owned swap in the window is retained as context, not proof.
+    bool any_owned_frames=false;
+    for(const auto& group:data_->frames)if(group.first.first==pid&&
+        std::any_of(group.second.begin(),group.second.end(),[&](const Event& event){return !owners.count(event.tid);}))
+        {any_owned_frames=true;break;}
+    swaps["frame_id_link_available"]=any_owned_frames;
+    swaps["frame_submissions"]=submissions;swaps["markers"]=markers;
+    if(!markers.empty())swaps["status"]="observed";
+    I classification=0;
+    if(perfsage_window_submissions(states.data(),states.size(),render_ids.empty()?0:1,render_ids.empty()?1:0,
+        markers.empty()?0:1,0,&classification))throw std::runtime_error("window submission classification rejected frame facts");
+    if(!any_owned_frames&&!get(swaps,"window_markers").items().empty()) {
+        classification=0;result["conclusion"]="候选帧提交状态待确认（RenderThread缺少帧号）";
+        result["diagnostic_reason"]="render_frame_id_unavailable";
+    }
+    const char* code=classification==1?"application_not_submitted":classification==2?"preceding_not_submitted":classification==3?"submitted":"unknown";
+    result["submission_classification"]=code;result["renderthread_submission"]=std::move(swaps);
+    if(classification==1){result["conclusion"]="应用未送显";result["diagnostic_reason"]="no_buffer_submission_observed";}
+    else if(classification==3){result["conclusion"]="应用已提交Buffer，送显状态待确认";result["diagnostic_reason"]="buffer_submitted_fence_cause_unlinked";}
+    else if(classification==2) {
+        Array earlier;I first=-1;
+        bool ordered=true;for(std::size_t i=0;i<frames.size();++i) {
+            if(states[i]==2&&first<0)first=I(i);
+            if(i+1<frames.size()&&states[i]!=2)earlier.emplace_back(frame_id(frames[i]));
+            if(i+1<frames.size()&&number(frames[i],"end_ns")>number(frames[i+1],"start_ns"))ordered=false;
+        }
+        if(owners.size()==1&&ordered&&!earlier.empty()&&first>=0) {
+            result["submission_sequence"]=Object{{"status","preceding_frames_not_submitted"},{"count",I(earlier.size())},
+                {"frame_ids",std::move(earlier)},{"first_submitted_frame_id",frame_id(frames[std::size_t(first)])},
+                {"last_submitted_frame_id",frame_id(frames.back())},{"association","same_process_renderthread_frame_vsync_id"}};
+            result["conclusion"]="前序帧未送显";result["diagnostic_reason"]="frame_sequence_observed";
+        } else {result["conclusion"]="应用已提交Buffer，送显状态待确认";
+            result["diagnostic_reason"]="buffer_submitted_fence_cause_unlinked";}
+    }
+    // Empty earlier doFrames are a separate progress observation. Require a
+    // later owned render stage and positive absence checks within each main
+    // frame; an ordinary long piece of work must not become "not drawn".
+    std::vector<std::size_t> observed;
+    for(std::size_t i=0;i<frames.size();++i)
+        if(number(frames[i],"start_ns")>=start&&number(frames[i],"start_ns")<end)observed.push_back(i);
+    std::size_t first_draw=observed.size();
+    if(owners.size()==1&&observed.size()>1&&!render_ids.empty()) {
+        for(std::size_t i=0;i<observed.size();++i)
+            if(!get(submissions[observed[i]],"render_frames").items().empty()){first_draw=i;break;}
+        bool empty=first_draw>0&&first_draw<observed.size();
+        static const std::regex draw(R"((?:^|[#.: ])(?:traversal|performTraversals|draw|measure|layout|recordView|syncAndDrawFrame)(?:$|[ #(]))",std::regex::icase);
+        static const std::regex bookkeeping(R"(^Choreographer#(?:setMetaDataFps|scheduleVsyncLocked)(?:\s|$))",std::regex::icase);
+        const auto& calls=data_->store->function_rows(*owners.begin());
+        for(std::size_t i=0;empty&&i<first_draw;++i) {
+            const auto& frame=frames[observed[i]];const auto a=number(frame,"start_ns"),b=number(frame,"end_ns");
+            auto cursor=std::lower_bound(calls.begin(),calls.end(),a,[](const Function& call,I stamp){return call.start<stamp;});
+            for(;cursor!=calls.end()&&cursor->start<b;++cursor) {
+                if(cursor->end>b||cursor->end<=cursor->start||(cursor->start==a&&cursor->end==b)||
+                    cursor->asynchronous||perfsage::non_stack_marker(cursor->name,cursor->asynchronous))continue;
+                if(std::regex_search(cursor->name,draw)||
+                    (!std::regex_search(cursor->name,bookkeeping)&&cursor->end-cursor->start>=1000000)) {empty=false;break;}
+            }
+        }
+        if(empty) {
+            Array ids;for(std::size_t i=0;i<first_draw;++i)ids.emplace_back(frame_id(frames[observed[i]]));
+            result["draw_sequence"]=Object{{"status","preceding_frames_not_drawn"},{"count",I(ids.size())},
+                {"frame_ids",std::move(ids)},{"first_drawn_frame_id",frame_id(frames[observed[first_draw]])}};
+            result["conclusion"]="应用未绘制";result["diagnostic_reason"]="frame_sequence_observed";
+        }
+    }
+    // The frame-linked UI catalogue is only one producer branch. It cannot
+    // prove the operation's complete target set or a missed display deadline.
+    // Preserve those observations without upgrading absence into application-
+    // wide supply loss or claiming that the final submitted frame was shown.
+    result["candidate_submission_classification"]=code;
+    TargetSupplyEvidence supply;
+    supply.observed_start_ns=start;supply.observed_end_ns=end;
+    if((classification==1||classification==2||!get(result,"draw_sequence").null())&&
+        !application_supply_missing(supply)) {
+        result["candidate_submission_sequence"]=get(result,"submission_sequence");
+        result["candidate_draw_sequence"]=get(result,"draw_sequence");
+        result["submission_sequence"]=Value();result["draw_sequence"]=Value();
+        result["submission_classification"]="unknown";
+        result["conclusion"]="目标内容供给状态待确认";
+        result["diagnostic_reason"]="target_supply_evidence_incomplete";
+        result["supply_gaps"]=Array{"operation_target_unresolved","update_requirement_unresolved",
+            "all_producer_coverage_unproven","affected_display_opportunity_unresolved"};
+    }
+    return result;
+}
+}

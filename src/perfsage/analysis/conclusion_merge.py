@@ -140,7 +140,7 @@ def _plan(causes):
         # in merged_explanations; only complete evidence permits coarse suppression.
         eligible=(not is_llm_candidate(cause) and bool(mechanism) and
             status!='candidate' and mechanism not in ('candidate','excluded_by_constraint'))
-        coarse=cause.get('source') in ('trace_mechanism','deterministic_explanation','trace_interval_work') and not any(
+        coarse=cause.get('source') in ('trace_mechanism','deterministic_explanation','deterministic_public_mechanism','trace_interval_work') and not any(
             cause.get(key) for key in _CAUSAL)
         rows.append((code(qualifier) if qualifier else -1,code(cause.get('root_cause') or ''),
                      int(bool(cause.get('primary_function'))),int(coarse),int(eligible),int(bool(evidence) and valid and identity_valid),

@@ -47,13 +47,17 @@ def test_content_bound_snapshot_can_be_relocated_without_investigation(tmp_path,
 
 
 def test_atomic_failure_preserves_previous_snapshot(tmp_path,monkeypatch):
-    from perfsage.analysis import pipeline
+    from perfsage.vnext import frame_explanation_assets
     path=tmp_path/'analysis.json';value=deepcopy(input_cases()['chart/aosp'])
     write_result(path,value);prepare(path);original=asset_path(path).read_bytes()
     value['findings'][0]['top_function']='replacement';write_result(path,value)
-    def broken(*args,**kwargs):raise RuntimeError('investigation failure')
-    monkeypatch.setattr(pipeline,'frame_mechanism_results',broken)
-    with pytest.raises(RuntimeError,match='investigation failure'):prepare(path)
+    publish=frame_explanation_assets.write_result
+    def broken(target,*args,**kwargs):
+        if Path(target)==asset_path(path):raise RuntimeError('snapshot publication failure')
+        return publish(target,*args,**kwargs)
+    from pathlib import Path
+    monkeypatch.setattr(frame_explanation_assets,'write_result',broken)
+    with pytest.raises(RuntimeError,match='snapshot publication failure'):prepare(path)
     assert asset_path(path).read_bytes()==original
     assert not asset_path(path).with_suffix('.json.tmp').exists()
 
@@ -64,15 +68,13 @@ def test_prepared_names_survive_unavailable_raw_trace(tmp_path,monkeypatch):
     value=deepcopy(input_cases()['chart/aosp'])
     for row in value['findings']:
         row['scope']={'application':'<...>'}
-        facts=row.get('result') or {};facts['process_name']=facts['thread_name']='<...>'
-        for track in (facts.get('frame_trace_window') or {}).get('tracks') or []:track['thread_name']='<...>'
-    def names(path,tids,*args):return {tid:'com.example.thread'+str(tid) for tid in tids}
-    monkeypatch.setattr(trace_display_names,'recover_thread_names',names)
-    monkeypatch.setattr(trace_thread_names,'recover_thread_names',names)
-    path=tmp_path/'analysis.json';write_result(path,value);prepare(path)
+        facts=row.get('result') or {};facts['process_name']=facts['thread_name']='com.example.thread'+str(row['thread_id'])
+        for track in (facts.get('frame_trace_window') or {}).get('tracks') or []:
+            track['thread_name']='com.example.thread'+str(track['thread_key'])
     def forbidden(*args,**kwargs):raise AssertionError('report reopened original Trace for names')
     monkeypatch.setattr(trace_display_names,'recover_thread_names',forbidden)
     monkeypatch.setattr(trace_thread_names,'recover_thread_names',forbidden)
+    path=tmp_path/'analysis.json';write_result(path,value);prepare(path)
     with project_report(path) as (data,_):
         items=list(data['frame']['items'])
         assert items and items[0]['app_name'].startswith('com.example.thread')
@@ -158,30 +160,19 @@ def test_name_projection_failure_preserves_previous_asset_and_cleans_scratch(tmp
 
 
 @pytest.mark.parametrize('case',['chart/aosp','comparison'])
-def test_cohort_projection_retains_mechanisms_without_hydrating_unused_facts(tmp_path,monkeypatch,case):
+def test_cohort_projection_reads_display_fields_without_mechanism_analysis(tmp_path,monkeypatch,case):
     from perfsage.analysis import mechanisms
     from perfsage.vnext import frame_explanation_assets as module
     value=deepcopy(input_cases()[case]);path=tmp_path/'analysis.json'
     for row in value['findings']:
         row.setdefault('result',{})['unused_large_fact']=[{'padding':'x'*1000} for _ in range(100)]
     write_result(path,value)
-    seen=[];hydrate=ResultReader._hydrate
-    def tracked(reader,result,paths):
-        if reader.path==path:seen.extend(paths)
-        return hydrate(reader,result,paths)
-    monkeypatch.setattr(ResultReader,'_hydrate',tracked)
-    candidates={}
-    expected=mechanisms.build_frame_mechanism_context(value['findings'],candidates)
-    original=mechanisms.build_frame_mechanism_context;contexts=[]
-    def context(rows,cache):
-        rows=list(rows)
-        assert all(set((row.get('result') or {}))<=set(module._COHORT_FIELDS) for row in rows)
-        actual=original(rows,cache);assert actual==expected and cache==candidates
-        contexts.append(actual)
-        # This invocation must never decode an excluded pooled fact. Later
-        # detailed batches still need all evidence and remain unrestricted.
-        assert not any('unused_large_fact' in location for location in seen)
-        return actual
-    monkeypatch.setattr(mechanisms,'build_frame_mechanism_context',context)
+    fields=[];iterate=ResultReader.iter_findings
+    def tracked(reader,*args,**kwargs):
+        if reader.path==path:fields.append(kwargs.get('result_fields'))
+        return iterate(reader,*args,**kwargs)
+    monkeypatch.setattr(ResultReader,'iter_findings',tracked)
+    def forbidden(*args,**kwargs):raise AssertionError('saved display preparation investigated facts')
+    monkeypatch.setattr(mechanisms,'build_frame_mechanism_context',forbidden)
     prepare(path)
-    assert contexts
+    assert fields and fields[0]==module._DISPLAY_FIELDS

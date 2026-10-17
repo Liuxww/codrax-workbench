@@ -2,6 +2,7 @@
   "schema":"codrax-public-foundation-plan/1",
   "scope":"AOSP android-16.0.0_r1 and OpenHarmony 6.0 upstream performance mechanisms; explicitly enumerated coverage, not all possible public software",
   "completion_rule":"A topic is not complete until pinned sources, actual trace observability, positive/negative/missing-evidence tests, native integration, regression/performance checks and accepted code guidance are recorded. Repository scans and source-verified proposals are not implementation completion.",
+  "external_iteration":{"mode":"direct_codex_source_review_and_native_implementation","record":"docs/external-knowledge-iterations.md","latest":"E02-source-execution-chains","source_map":"docs/architecture-v1/public-execution-source-map.md","native_seed":"public-mechanisms/9-hitrace-envelope","scope":"pinned AOSP/OH frame and startup execution paths, producer semantics, gaps and conditional code-change directions; native public/FFRT semantic-name view only, not a complete repair advisor","independent_quality_and_production_release":"not_completed"},
   "initial_lock_baseline":{
     "plan":"lock_baseline_plan.json",
     "mode":"initial_existing_source_before_incremental_changes",

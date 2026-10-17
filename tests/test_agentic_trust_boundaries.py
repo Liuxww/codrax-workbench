@@ -55,7 +55,7 @@ def test_report_business_change_is_limited_to_unknown_predicted_benefit():
         elif isinstance(value,list):
             for child in value:former_projection(child)
     for name,result in fixtures['input_cases']().items():
-        projected=adapt(result)
+        projected=adapt(result,frame_projector=fixtures['saved_frame_projector'](name))
         former_projection(projected)
         assert fixtures['digest'](projected)==expected[name],name
 

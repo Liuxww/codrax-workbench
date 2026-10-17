@@ -298,7 +298,7 @@ def test_duplicate_unit_is_idempotent_but_conflicting_duplicate_is_rejected():
         "source-a",
         [{"observation_id": "frame-a", "duration_ns": 100}],
     )
-    assert len(_reduce([receipt, receipt])["scope_views"]) == 1
+    assert len(_reduce([receipt, receipt])["native_scope_measurements"]) == 1
     changed = json.loads(json.dumps(receipt))
     changed["payload"]["target_observation_durations"][0]["duration_ns"] = 101
     with pytest.raises(native_unit.NativeUnitRejected):
@@ -709,7 +709,7 @@ def test_production_outcome_reference_is_verified_before_reduction(tmp_path):
     result = _reduce([reference], sources=[source])
     assert len(result["sources"]) == 1
     assert result["sources"][0]["source_id"] == source["source_id"]
-    assert len(result["scope_views"]) == 1
+    assert len(result["native_scope_measurements"]) == 1
 
 
 def test_explicit_history_must_match_the_frozen_selected_revision():

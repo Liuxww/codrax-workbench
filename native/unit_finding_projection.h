@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analysis_unit_contract.h"
+#include "unit_business.h"
 #include <stdexcept>
 
 namespace perfsage::unit {
@@ -46,10 +47,12 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         const auto& phase=member(location,"phase");
         if(!phase.null()){business_scope["startup_phase"]=phase;finding["startup_phase"]=phase;}
         finding["scope"]=std::move(business_scope);
+        finding["physical_execution_identity"]=physical_execution_identity(source,finding["scope"]);
+        copy_present(finding,observation,"operation_alignment");
         finding["duration_ns"]=scope.end_ns-scope.start_ns;
-        // Every original scope was measured with profile=all and investigated
-        // by the kernel. This is execution depth, not proof of a mechanism.
-        finding["analysis_depth"]="deep";
+        // Complete fact measurement does not authorize a deep investigation.
+        // Preserve the kernel's actual execution depth through publication.
+        if(member(finding,"analysis_depth").null())finding["analysis_depth"]="shallow";
         facts::Array refs;
         const auto& original=member(source,"original_path");
         refs.push_back(original.null()?member(source,"path"):original);
@@ -59,7 +62,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         result["thread_id"]=scope.tid;result["start_time_us"]=scope.start_ns/1000;
         result["end_time_us"]=scope.end_ns/1000;
         result["frame_start_ns"]=scope.start_ns;result["frame_end_ns"]=scope.end_ns;
-        result["analysis_depth"]="deep";
+        result["analysis_depth"]=finding["analysis_depth"];
         for(const auto* key:{"thread_name","process_name"}) {
             copy_present(finding,observation,key);copy_present(result,observation,key);
         }
@@ -70,7 +73,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
                 "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
                 "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                 "validation_hypotheses","source_status","continuation","analysis_purpose","metric_kind",
-                "metric_id","count","scope"})
+                "metric_id","count","scope","physical_execution_identity","content_paths","content_path_validation","presentation_validation"})
             copy_present(result,finding,key);
         finding["result"]=std::move(result);
         finding["comparison_contract_id"]=member(comparisons.contract,"id");

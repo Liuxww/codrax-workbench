@@ -1,4 +1,6 @@
 #include "unit_operations_detail.h"
+#include "unit_frame_matching.h"
+#include "unit_business.h"
 
 #include <map>
 #include <numeric>
@@ -239,11 +241,16 @@ std::vector<std::size_t> explicit_metric_matches(const ScopePlan& plan,std::size
     const V* context=get(comparison_input,"comparison_context");
     if(!context)if(const auto* manifest=get(comparison_input,"manifest"))context=get(*manifest,"comparison_context");
     const auto* rows=context?array(get(*context,"matched_pairs")):nullptr;
-    if(!rows||target_metric.empty())return result;
+    if(target_metric.empty())return result;
     std::set<std::string> baseline_ids;
-    for(const auto& pair:*rows)if(str(pair,"target_metric_id")==target_metric) {
-        const auto id=str(pair,"baseline_metric_id");if(!id.empty())baseline_ids.insert(id);
-    }
+    const auto collect=[&](const A* pairs){if(pairs)for(const auto& pair:*pairs)
+        if(str(pair,"target_metric_id")==target_metric) {
+            const auto id=str(pair,"baseline_metric_id");if(!id.empty())baseline_ids.insert(id);
+        }};
+    collect(rows);
+    // A metric pair remains valid even when its drawing frame is unavailable.
+    // The shared contract resolves sample-only declarations to metric IDs.
+    if(baseline_ids.empty())collect(array(get(comparison_input,"_native_metric_matched_pairs")));
     for(std::size_t i=0;i<plan.scopes.size();++i) {
         const auto& candidate=plan.scopes[i].observation;
         if(side_of(candidate)=="baseline"&&baseline_ids.count(metric_id(candidate)))result.push_back(i);
@@ -385,7 +392,27 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     const V* context=get(comparison_input,"comparison_context");
     if(!context)if(const auto* manifest=get(comparison_input,"manifest"))context=get(*manifest,"comparison_context");
     result.contract=context&&object(context)?*context:V::object();
+    V comparison_basis=comparison_input;
+    const bool baseline=std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source){
+        return first_string(source.descriptor,{"side","role"})=="baseline";});
+    const auto metric_contract=metric_comparison_contract(scopes.metrics,context?*context:V::object(),baseline);
+    result.contract=metric_contract;
+    A metric_pairs;std::vector<const V*> contracts{&metric_contract};
+    while(!contracts.empty()) {
+        const auto* current=contracts.back();contracts.pop_back();
+        if(str(*current,"method")=="paired")if(const auto* pairs=array(get(*current,"matched_pairs")))
+            metric_pairs.insert(metric_pairs.end(),pairs->begin(),pairs->end());
+        if(const auto* children=object(get(*current,"by_metric_kind")))
+            for(const auto& child:*children)contracts.push_back(&child.second);
+    }
+    comparison_basis["_native_metric_matched_pairs"]=std::move(metric_pairs);
     auto operations=build_operation_inventory(sources,scopes,evidence,comparison_input,control);
+    auto frames=plan_frame_matches(sources,scopes,operations,comparison_basis,control);
+    result.contract["frame_matching"]=frames.document;
+    A frame_matches;
+    for(const auto& row:frames.by_target_scope)if(str(row.second,"status")!="unmatched")
+        frame_matches.push_back(row.second);
+    result.contract["frame_matches"]=std::move(frame_matches);
     result.operation_inventory=operations.document;
     result.population_discovery=V(O{{"schema","population-discovery/1"},
         {"status","pending_validation"},{"target_population",0},{"candidates",V::array()},
@@ -472,7 +499,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         bindings.emplace_back(std::move(binding));
         if(side!="target")continue;
 
-        auto baseline_indices=matching_baseline_scopes(scopes,index,comparison_input,&scope_operations);
+        auto baseline_indices=matching_baseline_scopes(scopes,index,comparison_basis,&scope_operations);
         const auto current_kind=scope_kind(descriptor);
         bool startup_paired=false;
         std::string startup_endpoint;
@@ -483,6 +510,8 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         }
         ComparisonItem item;
         item.target_scope=index;
+        if(const auto found=frames.by_target_scope.find(index);found!=frames.by_target_scope.end())
+            item.comparison["frame_match"]=found->second;
         item.baseline_scopes=baseline_indices;
         const auto* target_evidence=evidence_for(evidence,index);
         A baseline_ids;
@@ -504,6 +533,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         const char* status=!has_baseline_sources?"single_dataset":baseline_indices.empty()?"unpaired":
             (current_kind=="startup"&&!startup_paired)?"cohort":
             baseline_indices.size()==1?"paired":"cohort";
+        const auto frame_match=copy(get(item.comparison,"frame_match"));
         item.comparison=V(O{{"status",status},
             {"basis",baseline_indices.empty()?V("identity_boundary_unmatched"):
                 startup_paired?V("same_startup_identity_and_milestone_boundary"):
@@ -512,6 +542,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
             {"baseline_observation_ids",V(std::move(baseline_ids))},
             {"causal_claim",false},{"paired_frames",false},
             {"resource_delta_status","unavailable"},{"resource_delta",V()}});
+        if(!frame_match.null())item.comparison["frame_match"]=frame_match;
         if(startup_paired)item.comparison["startup_endpoint"]=startup_endpoint;
         if(!baseline_indices.empty()) {
             const auto target_count=metric_count(observation);
@@ -602,12 +633,112 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     result.operation_bindings=V(std::move(bindings));
     if(configured_limit&&comparison_candidates<result.items.size())
         result.contract["candidate_limit_status"]="comparison_candidate_budget_applied";
+    // Frame correspondence can describe all candidates, but a reference is
+    // queried only when an admitted comparison actually consumes it. In
+    // particular, a candidate-budget rejection must not issue extra queries.
+    std::set<std::string> admitted_references;
+    for(const auto& item:result.items) {
+        if(str(item.comparison,"basis")=="comparison_candidate_budget")continue;
+        const auto* match=get(item.comparison,"frame_match");
+        if(match&&str(*match,"status")!="unmatched") {
+            const auto id=str(*match,"baseline_observation_id");
+            if(!id.empty())admitted_references.insert(id);
+        }
+    }
+    for(auto& request:frames.references)
+        if(admitted_references.count(observation_id(request.identity)))
+            result.evidence_requests.push_back(std::move(request));
+    // Normal-control planning consumes the matched reference identity. Make
+    // admitted shallow requests available before it derives deeper requests;
+    // do not discover a reference first and attach its identity afterwards.
     auto population=build_population_plans(sources,scopes,evidence,result,comparison_input,comparison_policy,control);
     result.population_discovery=std::move(population.discovery);
     result.representative_plan=std::move(population.representatives);
     result.deep_investigation_plan=std::move(population.deep_investigation);
-    result.evidence_requests=std::move(population.evidence_requests);
+    const auto same_reference=[](const ScopeRequest& left,const ScopeRequest& right) {
+        if(str(left.identity,"purpose")!="baseline_frame_reference"||
+           str(right.identity,"purpose")!="baseline_frame_reference"||
+           str(left.identity,"side")!="baseline"||str(right.identity,"side")!="baseline"||
+           str(left.identity,"metric_kind")!="jank_reference"||
+           str(right.identity,"metric_kind")!="jank_reference"||
+           observation_id(left.identity).empty()||
+           observation_id(left.identity)!=observation_id(right.identity)||
+           left.source_index!=right.source_index||left.tid!=right.tid||
+           left.ranges.size()!=right.ranges.size())return false;
+        for(std::size_t range=0;range<left.ranges.size();++range) {
+            const auto& a=left.ranges[range];const auto& b=right.ranges[range];
+            if(a.tid!=b.tid||a.start_ns!=b.start_ns||a.end_ns!=b.end_ns)return false;
+        }
+        // A planner role annotates why this exact query was requested. Every
+        // other identity field remains part of its semantics and must agree.
+        auto a=left.identity,b=right.identity;
+        std::get<O>(a.data).erase("request_role");
+        std::get<O>(b.data).erase("request_role");
+        return a.json()==b.json();
+    };
+    for(auto& request:population.evidence_requests) {
+        bool covered=false;
+        if(request.profile=="all"||request.profile=="shallow")
+            for(auto& prior:result.evidence_requests) {
+                if(!((prior.profile=="shallow"&&request.profile=="all")||
+                     (prior.profile=="all"&&request.profile=="shallow"))||
+                   !same_reference(prior,request))continue;
+                if(request.profile=="all")prior=std::move(request);
+                covered=true;break;
+            }
+        if(!covered)result.evidence_requests.push_back(std::move(request));
+    }
     return result;
+}
+
+void complete_frame_comparisons(ComparisonPlan& comparisons,const EvidenceSet& evidence,
+        const ControlView& control) {
+    std::map<std::string,const EvidenceSet::Additional*> references;
+    for(const auto& additional:evidence.additional)
+        if(str(additional.request.identity,"purpose")=="baseline_frame_reference")
+            references.emplace(observation_id(additional.request.identity),&additional);
+    for(auto& item:comparisons.items) {
+        check_cancelled(control);
+        const auto* match=get(item.comparison,"frame_match");
+        if(!match||str(*match,"status")=="unmatched")continue;
+        const auto found=references.find(str(*match,"baseline_observation_id"));
+        if(found==references.end())continue;
+        const auto* baseline=found->second->evidence.get();
+        const auto* target=evidence_for(evidence,item.target_scope);
+        // A concrete matched frame supersedes the former operation cohort.
+        // The investigation resolves this controlled reference from additional
+        // evidence; retaining cohort indices would count unrelated frames too.
+        item.baseline_scopes.clear();
+        auto& out=item.comparison;
+        out["status"]="paired";out["basis"]="frame_correspondence";
+        out["paired_frames"]=true;out["baseline_observation_ids"]=A{V(found->first)};
+        out["causal_claim"]=false;
+        out["metric_measurement_status"]="measured";
+        out["target_metric_value"]=1;
+        const auto baseline_count=int_at(found->second->request.identity,"count").value_or(0);
+        out["baseline_metric_median"]=baseline_count;out["metric_delta"]=1-baseline_count;
+        out["trusted_metric_delta"]=true;
+        const bool complete=complete_measurement(target)&&complete_measurement(baseline);
+        out["measurement_status"]=!target?"target_measurement_unavailable":
+            !baseline?"baseline_measurement_unavailable":complete?"measured":"partial";
+        out["measurement_coverage"]=complete?"complete":"partial";
+        out["state_delta_ns"]=V();out["function_deltas"]=V::array();item.function_deltas.clear();
+        out["state_delta_status"]=complete?"measured":"partial_measurement";
+        out["function_delta_status"]=complete?"measured":"partial_measurement";
+        if(target){out["target_states_ns"]=measured_states(target);out["target_unknown_ns"]=target->unknown_ns;}
+        if(baseline)out["baseline_unknown_ns"]=baseline->unknown_ns;
+        const auto resources=resource_delta(target,{baseline});
+        out["resource_delta_status"]=copy(get(resources,"status"));
+        out["resource_delta"]=copy(get(resources,"delta"));
+        out["resource_delta_coverage"]=copy(get(resources,"coverage"));
+        if(!complete)continue;
+        O delta;for(std::size_t i=0;i<kStates.size();++i)
+            delta[kStates[i]]=target->states_ns[i]-baseline->states_ns[i];
+        out["state_delta_ns"]=std::move(delta);
+        auto functions=function_differences(*target,{baseline});
+        item.function_deltas=std::move(functions.decisions);
+        out["function_deltas"]=std::move(functions.rows);
+    }
 }
 
 } // namespace perfsage::unit::operation_analysis

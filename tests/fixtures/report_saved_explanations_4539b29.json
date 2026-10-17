@@ -1,0 +1,637 @@
+{
+  "schema": "saved-report-explanations/1",
+  "provenance": {
+    "golden_sha256": "052d5da6afdc2a14967e72b20c63470410c61b6cbc22423d0fa06155e9049243",
+    "adapter_sha256": "e87cae1e52bd7a0ac08149d7278653b65d31e587dc54a2dea0605d79854ebcb5",
+    "source": "git-4539b291f6f0d2344a8589b9d86b1337cb37cbf9",
+    "native_disabled": true,
+    "golden_reconciliation": "existing exact affected-count to predicted-benefit restoration, in-memory only",
+    "original_report_hashes": {
+      "empty": "1575f117d558092d8d0ccc4f4fcd72eb9fef1ec1c4204722af41292a10d21f9e",
+      "single": "e600afa363a154f9a2804c8000dad3ad800a710b520ad9de77ab83b25c090f58",
+      "provisional": "c75ad8339e12f0a9a260b693ac32b6f4072f5c4e60fd167adccbbeca84b74cb8",
+      "formal": "eaf7d736d5626be6c780cff7d4ceb68c1dca4854e8197755fcea99df69988c94",
+      "comparison": "e0fc624faa059e0a28bebe5634787f53c3c24f8f67cfae62d5ddc14722dd096b",
+      "startup": "3b8884574296e723d0d880916984c5426b973eb284f3f48f4dd54c4d7020b01d",
+      "mixed": "931f948426ebc5d41b5d5a5433b8455cb892183e99f01ed5d3890bc2ce7fccdf",
+      "inferred_and_duplicate": "80187bd56b0f193aea21be8b8795405ccc883970a1edc1e3d32fdecf47e78907",
+      "pattern_deduplication": "e600afa363a154f9a2804c8000dad3ad800a710b520ad9de77ab83b25c090f58",
+      "chart/aosp": "c6c7580a1ffb8b72a00b3ad03b096b6d6c21dc5b4dceb4dfc9f90dfcd9f88a84",
+      "chart/openharmony": "c6c7580a1ffb8b72a00b3ad03b096b6d6c21dc5b4dceb4dfc9f90dfcd9f88a84"
+    },
+    "verified_report_hashes": {
+      "empty": "1575f117d558092d8d0ccc4f4fcd72eb9fef1ec1c4204722af41292a10d21f9e",
+      "single": "e600afa363a154f9a2804c8000dad3ad800a710b520ad9de77ab83b25c090f58",
+      "provisional": "c75ad8339e12f0a9a260b693ac32b6f4072f5c4e60fd167adccbbeca84b74cb8",
+      "formal": "8cb3d055946fc488d52f5560e9606b91acf94b1a9cdee50f37ca31efa6e1edb3",
+      "comparison": "37cc57192d3e7669898e2e6cc9f5a757b9c5f898261781dc04867453b2128c7c",
+      "startup": "a56f69740cfaf899460dcc81b8ba0016d31ab971c2fe1b398454611b5fd44f63",
+      "mixed": "72062155e65ffe0f32571fb0fb7f86a38186e5098ca5cd6184db666d904a96fc",
+      "inferred_and_duplicate": "80187bd56b0f193aea21be8b8795405ccc883970a1edc1e3d32fdecf47e78907",
+      "pattern_deduplication": "e600afa363a154f9a2804c8000dad3ad800a710b520ad9de77ab83b25c090f58",
+      "chart/aosp": "c6c7580a1ffb8b72a00b3ad03b096b6d6c21dc5b4dceb4dfc9f90dfcd9f88a84",
+      "chart/openharmony": "c6c7580a1ffb8b72a00b3ad03b096b6d6c21dc5b4dceb4dfc9f90dfcd9f88a84"
+    },
+    "saved_frame_projection": "complete git-4539 frame items, verified original business hash and benefit-only golden reconciliation before extraction"
+  },
+  "cases": {
+    "empty": {
+      "causes": {},
+      "audit": {},
+      "frame_items": []
+    },
+    "single": {
+      "causes": {},
+      "audit": {},
+      "frame_items": []
+    },
+    "provisional": {
+      "causes": {
+        "observation-0": [],
+        "observation-1": []
+      },
+      "audit": {},
+      "frame_items": [
+        {
+          "frame_key": "observation-0",
+          "app_name": "reader",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "root_cause": "measure高负载",
+            "frame_duration_ms": 100.0,
+            "metrics": [],
+            "scheduler_states": [],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "measure高负载",
+                "root_cause_id": "function_load",
+                "rank": 1,
+                "evidence": "measure：Running 20.00 ms，调用 2 次，影响时长 20.00 ms",
+                "high_load_threads": [],
+                "priority_competitors": []
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "not_applicable": true
+          },
+          "difference_results": [],
+          "key_evidence": [
+            {
+              "rank": 1,
+              "root_cause_id": "function_load",
+              "high_load_threads": [],
+              "io_file": [],
+              "other_functions": [
+                {
+                  "function_name": "measure",
+                  "running_time": 20.0,
+                  "cnt": 2
+                }
+              ]
+            }
+          ],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        },
+        {
+          "frame_key": "observation-1",
+          "app_name": "reader",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "root_cause": "原因待确认",
+            "frame_duration_ms": 100.0,
+            "metrics": [],
+            "scheduler_states": [],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "原因待确认",
+                "root_cause_id": "unknown",
+                "rank": 1,
+                "evidence": "",
+                "high_load_threads": [],
+                "priority_competitors": []
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "not_applicable": true
+          },
+          "difference_results": [],
+          "key_evidence": [],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        }
+      ]
+    },
+    "formal": {
+      "causes": {
+        "observation-0": [],
+        "observation-1": []
+      },
+      "audit": {},
+      "frame_items": [
+        {
+          "frame_key": "observation-0",
+          "app_name": "reader",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "root_cause": "measure高负载",
+            "frame_duration_ms": 100.0,
+            "metrics": [],
+            "scheduler_states": [],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "measure高负载",
+                "root_cause_id": "function_load",
+                "rank": 1,
+                "evidence": "measure：Running 20.00 ms，调用 2 次，影响时长 20.00 ms",
+                "high_load_threads": [],
+                "priority_competitors": []
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "not_applicable": true
+          },
+          "difference_results": [],
+          "key_evidence": [
+            {
+              "rank": 1,
+              "root_cause_id": "function_load",
+              "high_load_threads": [],
+              "io_file": [],
+              "other_functions": [
+                {
+                  "function_name": "measure",
+                  "running_time": 20.0,
+                  "cnt": 2
+                }
+              ]
+            }
+          ],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        },
+        {
+          "frame_key": "observation-1",
+          "app_name": "reader",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "root_cause": "原因待确认",
+            "frame_duration_ms": 100.0,
+            "metrics": [],
+            "scheduler_states": [],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "原因待确认",
+                "root_cause_id": "unknown",
+                "rank": 1,
+                "evidence": "",
+                "high_load_threads": [],
+                "priority_competitors": []
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "not_applicable": true
+          },
+          "difference_results": [],
+          "key_evidence": [],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        }
+      ]
+    },
+    "comparison": {
+      "causes": {
+        "observation-0": [],
+        "observation-1": []
+      },
+      "audit": {},
+      "frame_items": [
+        {
+          "frame_key": "observation-0",
+          "app_name": "reader",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "root_cause": "measure高负载",
+            "frame_duration_ms": 100.0,
+            "metrics": [],
+            "scheduler_states": [],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "measure高负载",
+                "root_cause_id": "function_load",
+                "rank": 1,
+                "evidence": "measure：Running 20.00 ms，调用 2 次，影响时长 20.00 ms",
+                "high_load_threads": [],
+                "priority_competitors": []
+              }
+            ]
+          },
+          "baseline": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "frame_duration_ms": 100.0,
+            "frame_status": "normal",
+            "match_reason": "matched",
+            "trace_url": null,
+            "metrics": [],
+            "scheduler_states": []
+          },
+          "interval_label": null,
+          "baseline_match": {
+            "matched": true,
+            "reason": "matched",
+            "score": 0.9
+          },
+          "difference_results": [
+            {
+              "root_cause": "measure高负载",
+              "root_cause_id": "function_load",
+              "rank": 1,
+              "evidence": "measure：Running 20.00 ms，调用 2 次，影响时长 20.00 ms",
+              "high_load_threads": [],
+              "priority_competitors": []
+            }
+          ],
+          "key_evidence": [
+            {
+              "rank": 1,
+              "root_cause_id": "function_load",
+              "high_load_threads": [],
+              "io_file": [],
+              "other_functions": [
+                {
+                  "function_name": "measure",
+                  "running_time": 20.0,
+                  "cnt": 2
+                }
+              ]
+            }
+          ],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        },
+        {
+          "frame_key": "observation-1",
+          "app_name": "reader",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "root_cause": "原因待确认",
+            "frame_duration_ms": 100.0,
+            "metrics": [],
+            "scheduler_states": [],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "原因待确认",
+                "root_cause_id": "unknown",
+                "rank": 1,
+                "evidence": "",
+                "high_load_threads": [],
+                "priority_competitors": []
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "matched": false,
+            "reason": "基线 Trace 采集未覆盖该时段",
+            "score": null
+          },
+          "difference_results": [],
+          "key_evidence": [],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        }
+      ]
+    },
+    "startup": {
+      "causes": {},
+      "audit": {},
+      "frame_items": []
+    },
+    "mixed": {
+      "causes": {
+        "observation-0": []
+      },
+      "audit": {},
+      "frame_items": [
+        {
+          "frame_key": "observation-0",
+          "app_name": "reader",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread unknown",
+            "root_cause": "measure高负载",
+            "frame_duration_ms": 100.0,
+            "metrics": [],
+            "scheduler_states": [],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "measure高负载",
+                "root_cause_id": "function_load",
+                "rank": 1,
+                "evidence": "measure：Running 20.00 ms，调用 2 次，影响时长 20.00 ms",
+                "high_load_threads": [],
+                "priority_competitors": []
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "not_applicable": true
+          },
+          "difference_results": [],
+          "key_evidence": [
+            {
+              "rank": 1,
+              "root_cause_id": "function_load",
+              "high_load_threads": [],
+              "io_file": [],
+              "other_functions": [
+                {
+                  "function_name": "measure",
+                  "running_time": 20.0,
+                  "cnt": 2
+                }
+              ]
+            }
+          ],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        }
+      ]
+    },
+    "inferred_and_duplicate": {
+      "causes": {},
+      "audit": {},
+      "frame_items": []
+    },
+    "pattern_deduplication": {
+      "causes": {},
+      "audit": {},
+      "frame_items": []
+    },
+    "chart/aosp": {
+      "causes": {
+        "frame-1": [
+          {
+            "root_cause": "图片解码占用关键帧",
+            "root_cause_id": "image_decode",
+            "rank": 2,
+            "evidence": "decodeImage foo.jpg 19.0 ms，1 次；已识别图片 1 个：foo.jpg",
+            "source_url": "https://developer.android.com/topic/performance/measuring-performance",
+            "impact_duration_ms": 19.0,
+            "source": "trace_mechanism",
+            "trace_markers": [
+              {
+                "thread_id": 10,
+                "name": "decodeImage foo.jpg",
+                "start_ns": 1000000,
+                "end_ns": 20000000
+              }
+            ]
+          }
+        ]
+      },
+      "audit": {},
+      "frame_items": [
+        {
+          "frame_key": "frame-1",
+          "app_name": "sample",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread 10",
+            "root_cause": "measure高负载",
+            "frame_duration_ms": 70.0,
+            "metrics": [
+              {
+                "name": "running",
+                "value": 60.0,
+                "unit": " ms"
+              }
+            ],
+            "scheduler_states": [
+              {
+                "name": "running",
+                "duration_ms": 60.0
+              }
+            ],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "measure高负载",
+                "root_cause_id": "function_load",
+                "rank": 1,
+                "evidence": "measure：Running 50.00 ms，调用 1 次，影响时长 50.00 ms",
+                "high_load_threads": [],
+                "priority_competitors": []
+              },
+              {
+                "root_cause": "图片解码占用关键帧",
+                "root_cause_id": "image_decode",
+                "rank": 2,
+                "evidence": "decodeImage foo.jpg 19.0 ms，1 次；已识别图片 1 个：foo.jpg",
+                "source_url": "https://developer.android.com/topic/performance/measuring-performance",
+                "impact_duration_ms": 19.0,
+                "source": "trace_mechanism",
+                "trace_markers": [
+                  {
+                    "thread_id": 10,
+                    "name": "decodeImage foo.jpg",
+                    "start_ns": 1000000,
+                    "end_ns": 20000000
+                  }
+                ]
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "not_applicable": true
+          },
+          "difference_results": [],
+          "key_evidence": [
+            {
+              "rank": 1,
+              "root_cause_id": "function_load",
+              "high_load_threads": [],
+              "io_file": [],
+              "other_functions": [
+                {
+                  "function_name": "measure",
+                  "running_time": 50.0,
+                  "cnt": 1
+                }
+              ]
+            }
+          ],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        }
+      ]
+    },
+    "chart/openharmony": {
+      "causes": {
+        "frame-1": [
+          {
+            "root_cause": "图片解码占用关键帧",
+            "root_cause_id": "image_decode",
+            "rank": 2,
+            "evidence": "decodeImage foo.jpg 19.0 ms，1 次；已识别图片 1 个：foo.jpg",
+            "source_url": "https://developer.android.com/topic/performance/measuring-performance",
+            "impact_duration_ms": 19.0,
+            "source": "trace_mechanism",
+            "trace_markers": [
+              {
+                "thread_id": 10,
+                "name": "decodeImage foo.jpg",
+                "start_ns": 1000000,
+                "end_ns": 20000000
+              }
+            ]
+          }
+        ]
+      },
+      "audit": {},
+      "frame_items": [
+        {
+          "frame_key": "frame-1",
+          "app_name": "sample",
+          "test_scene_name": "",
+          "atom_scene_operation": "",
+          "operation_ordinal": null,
+          "target": {
+            "vsync_id": null,
+            "function_name": "thread 10",
+            "root_cause": "measure高负载",
+            "frame_duration_ms": 70.0,
+            "metrics": [
+              {
+                "name": "running",
+                "value": 60.0,
+                "unit": " ms"
+              }
+            ],
+            "scheduler_states": [
+              {
+                "name": "running",
+                "duration_ms": 60.0
+              }
+            ],
+            "trace_url": null,
+            "analysis_results": [
+              {
+                "root_cause": "measure高负载",
+                "root_cause_id": "function_load",
+                "rank": 1,
+                "evidence": "measure：Running 50.00 ms，调用 1 次，影响时长 50.00 ms",
+                "high_load_threads": [],
+                "priority_competitors": []
+              },
+              {
+                "root_cause": "图片解码占用关键帧",
+                "root_cause_id": "image_decode",
+                "rank": 2,
+                "evidence": "decodeImage foo.jpg 19.0 ms，1 次；已识别图片 1 个：foo.jpg",
+                "source_url": "https://developer.android.com/topic/performance/measuring-performance",
+                "impact_duration_ms": 19.0,
+                "source": "trace_mechanism",
+                "trace_markers": [
+                  {
+                    "thread_id": 10,
+                    "name": "decodeImage foo.jpg",
+                    "start_ns": 1000000,
+                    "end_ns": 20000000
+                  }
+                ]
+              }
+            ]
+          },
+          "baseline": null,
+          "interval_label": null,
+          "baseline_match": {
+            "not_applicable": true
+          },
+          "difference_results": [],
+          "key_evidence": [
+            {
+              "rank": 1,
+              "root_cause_id": "function_load",
+              "high_load_threads": [],
+              "io_file": [],
+              "other_functions": [
+                {
+                  "function_name": "measure",
+                  "running_time": 50.0,
+                  "cnt": 1
+                }
+              ]
+            }
+          ],
+          "trace_evidence": null,
+          "comparison_summary": "",
+          "comparison_evidence": []
+        }
+      ]
+    }
+  }
+}

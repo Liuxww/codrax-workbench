@@ -212,11 +212,20 @@ Value resource_measurements(const facts::Store& store,I tid,
         if(item.first==tid)continue;
         const auto* thread_name=store.thread_name(item.first);
         const auto key=thread_name&&!thread_name->empty()?*thread_name:"tid:"+std::to_string(item.first);
-        for(const auto& state:item.second)if(state.kind==1)for(const auto& span:scopes) {
-            const I left=std::max(state.start,span.first),right=std::min(state.end,span.second);
-            if(left<right) {
-                if(right-left>kMaxExact-competitors[key])throw std::overflow_error("competing Running summary overflow");
-                competitors[key]+=right-left;
+        // Query generation validates ordered, non-overlapping scheduler axes.
+        // Seek into those existing axes rather than rescanning every thread's
+        // complete Trace for each selected frame.
+        for(const auto& span:scopes) {
+            auto state=std::upper_bound(item.second.begin(),item.second.end(),span.first,
+                [](I stamp,const auto& row){return stamp<row.end;});
+            for(;state!=item.second.end()&&state->start<span.second;++state) {
+                poll_cancelled(cancelled,std::size_t(state-item.second.begin()));
+                if(state->kind!=1)continue;
+                const I left=std::max(state->start,span.first),right=std::min(state->end,span.second);
+                if(left<right) {
+                    if(right-left>kMaxExact-competitors[key])throw std::overflow_error("competing Running summary overflow");
+                    competitors[key]+=right-left;
+                }
             }
         }
     }
@@ -228,7 +237,7 @@ Value resource_measurements(const facts::Store& store,I tid,
 
     std::map<std::string,I> interrupts;
     const auto& running_states=store.state_rows(tid);
-    const auto& interrupt_rows=rows(family(store,"interrupt_intervals"));
+    const auto& interrupt_rows=store.event_rows("interrupt_intervals");
     for(const auto& event:interrupt_rows) {
         const I start=event.at("start_ns").integer(-1),end=event.at("end_ns").integer(-1),cpu=event.at("cpu").integer(-1);
         if(start<0||end<=start)continue;
@@ -256,7 +265,7 @@ Value resource_measurements(const facts::Store& store,I tid,
         "interrupt_intervals");
 
     std::map<std::string,I> idle;
-    const auto& idle_rows=rows(family(store,"cpu_idle_intervals"));
+    const auto& idle_rows=store.event_rows("cpu_idle_intervals");
     for(const auto& event:idle_rows) {
         const I start=event.at("start_ns").integer(-1),end=event.at("end_ns").integer(-1),cpu=event.at("cpu").integer(-1);
         if(start<0||end<=start)continue;
@@ -351,14 +360,14 @@ Value resource_measurements(const facts::Store& store,I tid,
 
 IoSourceIndex::IoSourceIndex(const facts::Store& store,const std::uint32_t* cancelled) {
     std::size_t poll_index=0;
-    for(const auto& event:rows(family(store,"filemap_events"))) {
+    for(const auto& event:store.event_rows("filemap_events")) {
         poll_cancelled(cancelled,poll_index++);
         const auto start=event.at("timestamp_ns").integer(-1),tid=event.at("issuer_tid").integer(-1);
         if(start<0||start>=kMaxExact||tid<0)
             throw std::invalid_argument("invalid filemap event identity in IO query index");
         auto& thread=by_thread_[tid];
         if(!thread.rows.empty()&&thread.rows.back().timestamp>start)thread.ordered=false;
-        thread.rows.push_back({start,&event});
+        thread.rows.push_back({start,event});
     }
     for(auto& [tid,index]:by_thread_) {
         (void)tid;
@@ -453,7 +462,7 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     }
     std::map<std::string,I> interrupt_totals;
     poll_index=0;
-    for(const auto& event:rows(family(store,"interrupt_intervals"))) {
+    for(const auto& event:store.event_rows("interrupt_intervals")) {
         poll_cancelled(cancelled,poll_index++);
         const auto left=event.at("start_ns").integer(),right=event.at("end_ns").integer();
         if(left>=end)break;if(right<=start)continue;
@@ -604,7 +613,7 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     poll_index=0;
     for(const auto* event:indexed_events) {
         poll_cancelled(cancelled,poll_index++);
-        const auto& marker=*event->metadata;
+        const auto& marker=event->metadata;
         IoRequestEvidence request;
         if(!marker.at("dev").null()) {
             const auto& device=marker.at("dev");
@@ -807,12 +816,13 @@ Value EvidencePacket::public_explanations(I start,I end,I minimum,I tid,I frame,
     // and measured impacts are native conclusions, not a request for Python
     // to perform another investigation or causal decision.
     static const char* names[]={"aosp_render_sync_wait","aosp_render_state_sync","oh_ui_layout_execution",
-        "oh_ui_render_task_execution","oh_rs_command_execution","oh_hardware_commit_execution","oh_ffrt_executor_cpu"};
+        "oh_ui_render_task_execution","oh_rs_command_execution","oh_hardware_commit_execution","oh_ffrt_executor_cpu",
+        "jit_compile","art_app_image_update_cpu"};
     Array output;std::size_t position=1;
     for(I i=0;i<packed[0];++i) {
         if(position+3>written)throw std::runtime_error("truncated public mechanism result");
         const auto kind=packed[position],impact=packed[position+1],count=packed[position+2];position+=3;
-        if(kind<0||kind>=7||count<0||std::size_t(count)>written-position)throw std::runtime_error("invalid public mechanism code");
+        if(kind<0||std::size_t(kind)>=std::size(names)||count<0||std::size_t(count)>written-position)throw std::runtime_error("invalid public mechanism code");
         Array markers;for(I k=0;k<count;++k) {
             const auto index=packed[position++];if(index<0||std::size_t(index)>=public_functions.size())throw std::runtime_error("invalid public marker");
             if(std::size_t(index)>=public_source_calls.size()||std::size_t(index)>=public_source_lines.size())
@@ -823,6 +833,8 @@ Value EvidencePacket::public_explanations(I start,I end,I minimum,I tid,I frame,
                 public_source_lines[std::size_t(index)]));
         }
         output.emplace_back(Object{{"mechanism",names[kind]},{"impact_ns",impact},{"supplementary",true},
+            {"evidence_kind",perfsage_public_mechanism_role(names[kind])==1?"stage_measurement":"mechanism_witness"},
+            {"causal_status","not_established"},
             {"markers",std::move(markers)},{"baseline_digest",perfsage_public_mechanisms_baseline()}});
     }
     if(position!=written)throw std::runtime_error("trailing public mechanism result");

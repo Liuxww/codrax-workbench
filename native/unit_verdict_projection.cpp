@@ -1,4 +1,6 @@
 #include "unit_verdict_projection.h"
+#include "public_mechanisms.h"
+#include "conclusion_impact.h"
 
 #include <algorithm>
 #include <array>
@@ -371,13 +373,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto role=link.role;
         if(role=="render"||role=="renderthread"||role=="render_thread")render_tid=link.tid;
     }
-    const auto min_ms=std::get_if<double>(&policy.at("mechanism_min_impact_ms").data);
-    const double minimum_ms=min_ms?*min_ms:1.0;
-    const auto ratio_value=std::get_if<double>(&policy.at("mechanism_min_impact_ratio").data);
-    const double minimum_ratio=ratio_value?*ratio_value:.10;
-    const double required=std::max({1.0,minimum_ms*1e6,double(duration)*minimum_ratio});
-    if(!std::isfinite(required)||required>double(9007199254740991LL))
-        throw std::invalid_argument("public mechanism threshold is out of range");
+    const auto required=perfsage::conclusion_impact_threshold(scope.start_ns,scope.end_ns);
     evidence_value["public_mechanisms"]=packet.public_explanations(scope.start_ns,scope.end_ns,
         I(required),scope.tid,frame_identity,scope.tid,render_tid);
     const bool running_function_unconfirmed=!no_positive_pair&&primary_state==0&&
@@ -468,7 +464,19 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             primary.at("function_detail"),primary.at("wait_detail"),primary.at("io_detail"),query_metadata);
         if(!signature.null())primary["signature_key"]=signature;
     }
+    primary["impact_duration_ns"]=primary_supported?Value(primary_impact):Value();
+    primary["scheduler_state"]=kStates[std::size_t(primary_state)];
+    primary["impact_threshold_ns"]=required;
+    if(primary_supported&&primary_impact<required) {
+        primary["status"]="insufficient";
+        primary["reason"]="measured_impact_below_frame_threshold";
+        primary["impact_admission"]="below_threshold";
+    }
     primary["evidence"]=evidence_value;
+    if(!allowed_thread||primary_excluded) {
+        primary["action"]="apply_mechanism_constraint";
+        primary["outcome"]="stop";
+    }
 
     std::array<I,5> selected{};I selected_count=0;
     const I state_duration=std::max<I>(duration,
@@ -489,8 +497,10 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     if(order.size()>3)order.resize(3);
 
     ProjectedFrame result;
-    Array decisions,receipts;std::set<std::string> conclusion_ids;
-    for(const auto state:order) {
+    Array decisions,receipts,state_branches;std::set<std::string> conclusion_ids;
+    auto all_states=order;for(I state=0;state<5;++state)
+        if(std::find(all_states.begin(),all_states.end(),state)==all_states.end())all_states.push_back(state);
+    for(const auto state:all_states) {
         const auto* verdict=output.verdicts+state*4;
         const bool state_no_positive=output.plans[(state+1)*4+3]!=0;
         const auto code=state_no_positive?-1:verdict[0],impact=verdict[1],supported=verdict[2],known=verdict[3];
@@ -513,6 +523,10 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             {"other_function_details",Array{}},{"priority_detail",Value()},{"wait_detail",Value()},
             {"io_detail",Value()},{"sleep_detail",Value()},{"supply_counterfactual",Value()},
             {"running_clue",Value()},{"running_mechanism",Value()},{"thread_business_context",Value()}};
+        if(!allowed_thread||state_excluded) {
+            row["action"]="apply_mechanism_constraint";
+            row["outcome"]="stop";
+        }
     if(state==0&&code==0&&running&&running->integers&&running->integers[0]==3) {
             const auto detail=selected_function_detail(evidence,running,false);
             if(!detail.null()) {
@@ -542,15 +556,25 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
                 row.at("wait_detail"),row.at("io_detail"),query_metadata);
             if(!signature.null())row["signature_key"]=signature;
         }
+        row["impact_duration_ns"]=state_supported?Value(impact):Value();
+        row["scheduler_state"]=kStates[std::size_t(state)];
+        row["impact_threshold_ns"]=required;
+        if(state_supported&&impact<required) {
+            row["status"]="insufficient";
+            row["reason"]="measured_impact_below_frame_threshold";
+            row["impact_admission"]="below_threshold";
+        }
         if(state==primary_state)row=primary;
+        state_branches.emplace_back(row);
         const auto identity=value_text(row.at("root_cause_id"));
-        if(conclusion_ids.insert(identity).second)decisions.emplace_back(row);
+        if(std::find(order.begin(),order.end(),state)!=order.end()&&conclusion_ids.insert(identity).second)decisions.emplace_back(row);
     }
     if(running_function_unconfirmed) {
         const auto& clue=primary.at("running_mechanism");
         const auto id=value_text(value_field(clue,"root_cause_id"));
         if(std::holds_alternative<Object>(clue.data)&&!id.empty()&&
-                value_text(value_field(clue,"status"))=="supported"&&conclusion_ids.insert(id).second) {
+                value_text(value_field(clue,"status"))=="supported"&&
+                value_number(value_field(clue,"impact_duration_ns"))>=required&&conclusion_ids.insert(id).second) {
             const auto signature=Array{Value(id),clue.at("representative")};
             decisions.emplace_back(Object{{"root_cause_id",id},{"mechanism",id},
                 {"root_cause",value_field(clue,"root_cause")},{"state","running"},
@@ -575,7 +599,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto identity=state_no_positive?std::string("unknown"):mechanism(code,state);
         const bool excluded=!state_no_positive&&mechanism_excluded(policy,identity);
         const auto status=state_no_positive?std::string("insufficient"):
-            receipt_status_for(amount>0,supported!=0,known!=0,coverage_complete);
+            receipt_status_for(amount>0,supported!=0&&verdict[1]>=required,known!=0,coverage_complete);
         Array checked_families{"scheduler_states"};
         if(state==0)checked_families.insert(checked_families.end(),{"function_calls","running_intervals"});
         if(state==3||state==4)checked_families.emplace_back(state==3?"blocked_reason_markers":"file_io_markers");
@@ -615,7 +639,10 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         for(const auto& value:value_array(values)) {
             const auto id=value_text(value.at("mechanism"));if(id.empty()||conclusion_ids.count(id)||
                     !allowed_thread||mechanism_excluded(policy,id))continue;
-            const auto impact=value_integer(value.at("impact_ns"));if(impact<=0)continue;
+            // Generic pipeline/executor occupancy remains evidence. A specific
+            // child mechanism must independently satisfy its own root rule.
+            if(perfsage_public_mechanism_role(id.c_str())==1)continue;
+            const auto impact=value_integer(value.at("impact_ns"));if(impact<required)continue;
             conclusion_ids.insert(id);
             const auto support_status=coverage_complete?"supported":"insufficient";
             const auto signature=mechanism_signature(id,value);
@@ -656,7 +683,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     }
     for(const auto& item:gc_impacts) {
         const std::string id=item.first=="gc_completion_wait"?"gc_completion_wait":"gc_execution";
-        if(conclusion_ids.count(id)||item.second<=0||!allowed_thread||mechanism_excluded(policy,id))continue;
+        if(conclusion_ids.count(id)||item.second<required||!allowed_thread||mechanism_excluded(policy,id))continue;
         conclusion_ids.insert(id);Value detail=Object{{"kind",item.first},{"impact_ns",item.second},
             {"markers",gc_markers_by_kind[item.first]}};
         const auto signature=mechanism_signature(id,detail);
@@ -678,12 +705,20 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         if(!signature.null())receipt["signature_key"]=signature;
         receipts.emplace_back(std::move(receipt));
     }
+    Array selected_states;Object shares;
+    for(const auto state:order)selected_states.emplace_back(kStates[std::size_t(state)]);
+    for(std::size_t state=0;state<5;++state)if(evidence.states_ns[state]>0)
+        shares[kStates[state]]=state_duration?double(evidence.states_ns[state])/double(state_duration):0.0;
+    Value selection=Object{{"duration_ns",state_duration},{"states_ns",state_values(evidence.states_ns)},
+        {"selected_states",std::move(selected_states)},{"shares",std::move(shares)},
+        {"exclusive_dominance_threshold",.60},{"cumulative_top_two_threshold",.80},{"max_states",3}};
+    selection["branches"]=std::move(state_branches);
     result.finding=Object{{"scope_identity",scope_identity(scope)},
         {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
         {"states_ns",state_values(evidence.states_ns)},{"unknown_ns",evidence.unknown_ns},
         {"primary_conclusion",primary},{"hypotheses",decisions},
         {"evidence",evidence_value},{"query_coverage",query_coverage},
-        {"analysis_policy",policy}};
+        {"analysis_policy",policy},{"native_scheduler_selection",selection}};
     result.decisions=std::move(decisions);result.receipts=std::move(receipts);
     return result;
 }

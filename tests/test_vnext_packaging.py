@@ -18,6 +18,11 @@ def test_packaging_declares_entry_assets_and_native_sources():
     assert 'perfsage-vnext = "perfsage.vnext.cli:main"' in project
     assert 'perfsage-vnext-build-native = "perfsage.vnext.build_native:main"' in project
     assert '"share/perfsage/native"' in project
+    declaration=next(line for line in project.splitlines() if line.startswith('"share/perfsage/native" = '))
+    packaged=set(json.loads(declaration.split(' = ',1)[1]))
+    for path in (ROOT/'native').iterdir():
+        if path.suffix in ('.cpp','.h'):
+            assert path.relative_to(ROOT).as_posix() in packaged,path.name
     assert 'Jinja2' in project
     manifest=(ROOT/'MANIFEST.in').read_text(encoding='utf-8')
     for directory in ('outputs','cache','tmp','.git'):

@@ -96,15 +96,21 @@ def test_shared_pipeline_appends_without_changing_primary_and_uses_all_reference
     assert target['hypotheses'][0]==first
 
 
-def test_prepared_report_collects_population_before_bounded_target_batches(tmp_path):
+def test_prepared_report_preserves_saved_phase_work_without_reinvestigation(tmp_path,monkeypatch):
     from test_vnext_frame_mechanisms import _result
     from perfsage.vnext.result_store import write_result, ResultReader
     from perfsage.vnext.frame_explanation_assets import prepare, asset_path
     from perfsage.vnext.external_report import project_report
     target=finding('target',[('specialWork',15_000_000)],count=1)
+    target['native_frame_explanations']=[dict(root_cause_id='phase_function_load',
+        root_cause='specialWork高负载',evidence='已保存的同阶段对照证据',impact_duration_ms=15,
+        phase_work_detail=dict(reference_frames=3),supplementary=True)]
     data=_result(target);data['findings'].extend(normals([]))
     path=tmp_path/'analysis.json';write_result(path,data)
     original=path.read_bytes()
+    from perfsage.analysis import pipeline
+    def forbidden(*args,**kwargs):raise AssertionError('report recomputed phase-work evidence')
+    monkeypatch.setattr(pipeline,'frame_mechanism_results',forbidden)
     prepare(path)
     saved=list(ResultReader(asset_path(path)).iter_findings())
     child=next(row for row in saved[0]['causes'] if row['root_cause_id']=='phase_function_load')

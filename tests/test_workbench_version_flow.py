@@ -45,6 +45,9 @@ def internal_tool():
                     if value.get('cursor'):result['items'][0]['id']='o2'
                     else:result['next_cursor']='next'
                     if state['loop']:result['next_cursor']='next'
+                if state.get('same_execution'):
+                    for item in result['items']:
+                        item['trace_path']='capture/music_001/hitrace/'+item['id']+'.ftrace'
             else:
                 if state.get('on_download'):state['on_download']()
                 payload=b'invalid-format' if state['invalid_format'] else TRACE
@@ -292,13 +295,26 @@ def test_corrupt_download_is_not_published_and_resume_retries_same_object(tmp_pa
     assert not list(app.state.store.root.rglob('*.part'))
 
 
-def test_invalid_format_blocks_whole_selection_even_after_hash_validation(tmp_path,internal_tool):
+def test_hash_verified_input_is_not_promoted_to_valid_trace_by_preparation(tmp_path,internal_tool):
     state,config=internal_tool;state['invalid_format']=True
     app,client,headers,base=service(tmp_path,config)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'format'}).json()
-    job=run_prepare(app,ack['id']);assert job['error_code']=='version_preparation_failed'
-    with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]=='failed'
+    job=run_prepare(app,ack['id'])
+    assert job['status']=='completed' and job['error_code'] is None
+    # Fast registration classifies extensions; the kernel owns actual parsing.
+    # Integrity verification cannot establish facts or a normal result.
+    from perfsage.vnext import tasks
+    from test_workbench_execution import explicit_configuration
+    with app.state.store.db() as db:
+        manifest=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0])
+    workspace=tmp_path/'analysis'
+    task=tasks.submit_trace_task(workspace,'invalid-content',[manifest['entries'][0]['path']],configuration=explicit_configuration())
+    result=tasks.execute_task(workspace,task['run_id'])
+    payload=json.loads(Path(result['artifacts']['analysis.json']).read_text(encoding='utf-8'))
+    assert payload['metrics']==[] and payload['findings']==[]
+    assert not any(source.get('status')=='observed' for source in payload['sources'])
+    assert result['input_notice']['invalid_traces']==1
 
 
 def test_catalog_pages_are_combined_and_cursor_loops_rejected(tmp_path,internal_tool):

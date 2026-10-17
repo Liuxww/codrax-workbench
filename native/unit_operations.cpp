@@ -122,6 +122,11 @@ std::string operation_identity(const V& scope,const std::string& side) {
     const auto name=string(&identity["operation_name"]);
     const auto index=string(&identity["operation_index"]);
     if(case_name.empty()||execution.empty()||(name.empty()&&index.empty()))return {};
+    // With complete business coordinates, provider record IDs are provenance,
+    // not a new grouping dimension. The Python operation_key oracle and the
+    // production contract both match case/execution/index/name across captures.
+    // Keep the explicit ID for the pre-existing incomplete-identity route.
+    if(!name.empty()&&!index.empty())identity.erase("operation_id");
     return identity_fields(V(std::move(identity))).json();
 }
 
@@ -167,6 +172,9 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         for(const auto& locator:std::set<std::string>{id,path,std::filesystem::u8path(path).filename().u8string()})
             if(!locator.empty())by_locator[{side,locator}].push_back(i);
     }
+    // Exact duplicates collapse, but conflicting operation types remain
+    // separate candidates so equal windows retain the oracle ambiguity.
+    // This is catalog-record identity, not cross-version business identity.
     std::set<std::string> seen;
     if(operations)for(std::size_t i=0;i<operations->size();++i) {
         if((i&255u)==0)check_cancelled(control);
@@ -238,14 +246,14 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 // pair from callers that use the startup interval schema.
                 auto alt_end=normalized_bound_ns(raw,index?descriptor(sources,*index):nullptr,"end_time_us");
                 if(!alt_end)alt_end=normalized_bound_ns(scope,index?descriptor(sources,*index):nullptr,"end_time_us");
-                if(alt_end) {const auto key=source+":"+side+":"+identity+":"+std::to_string(*alt)+":"+std::to_string(*alt_end);
+                if(alt_end) {const auto key=source+":"+side+":"+identity+":"+std::to_string(*alt)+":"+std::to_string(*alt_end)+":"+scalar_key(get(scope,"operation_type"));
                     if(!seen.insert(key).second)continue;
                     result.operations.push_back(OperationRecord{index.value_or(sources.entries.size()),source,side,identity,scope,*alt,*alt_end,
                         !index?"source_unresolved":valid_range(*alt,*alt_end)?"observed":"invalid_interval"});
                     continue;}
             }
         }
-        const auto dedupe=source+":"+side+":"+identity+":"+(start?std::to_string(*start):"?")+":"+(end?std::to_string(*end):"?");
+        const auto dedupe=source+":"+side+":"+identity+":"+(start?std::to_string(*start):"?")+":"+(end?std::to_string(*end):"?")+":"+scalar_key(get(scope,"operation_type"));
         if(!seen.insert(dedupe).second)continue;
         auto status="observed";
         if(!index)status="source_unresolved";
@@ -458,13 +466,22 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
             {"thread_id",frame.tid},{"frame_identity",frame.frame_identity},
             {"source_call",frame.source_call},{"start_ns",frame.start_ns},
             {"end_ns",frame.end_ns},{"detection_state",frame.detection_state}});
+        // An unresolved operation does not invalidate the independently known
+        // source case/execution. Retain those coordinates like apply_scopes;
+        // never copy an operation label from a candidate or another capture.
+        O known_scope;
+        const auto source_scope=enrich_operation_scope(V::object(),nullptr,
+            descriptor(sources,frame.source_index));
+        for(const auto* field:{"application","test_case_name","test_case_execution_id"})
+            if(has(source_scope,field))known_scope[field]=copy(get(source_scope,field));
         O projected{{"source_id",source},{"source_index",static_cast<std::int64_t>(frame.source_index)},
             {"side",frame.source_index<sources.entries.size()?V(source_side(sources,frame.source_index)):V()},
             {"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"source_call",frame.source_call},
             {"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
             {"duration_ns",std::max<std::int64_t>(0,frame.end_ns-frame.start_ns)},
             {"detection_state",frame.detection_state},{"is_jank",frame.detection_state<0?V():V(frame.detection_state>0)},
-            {"scope",V()},{"operation_alignment",O{{"status","unmatched"},{"reason",frame_reasons[index]}}}};
+            {"scope",known_scope.empty()?V():V(std::move(known_scope))},
+            {"operation_alignment",O{{"status","unmatched"},{"reason",frame_reasons[index]}}}};
         const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
         projected["name"]=name==frame_names.end()?V():V(name->second);
         operation_frame_rows.emplace_back(std::move(projected));

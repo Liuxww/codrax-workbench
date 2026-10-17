@@ -1,0 +1,35 @@
+#pragma once
+#include "analysis_unit_contract.h"
+
+namespace perfsage::unit {
+// Borrow source facts once. Neither a thread name nor a queue callback is a
+// presentation witness. These associations select work for the common engine.
+// NativeWindow is admitted by Fence only with an acquired queue/sequence and
+// synchronous service chain. EGL observations require a real enclosing swap;
+// a preceding onDrawFrame never supplies an inferred task or framework identity.
+struct ContentProducer {
+    I tid=0,pid=0,start_ns=0,end_ns=0;
+    I application_tid=0,application_start_ns=0,application_end_ns=0;
+    Value evidence=Value::object();
+};
+class ContentPathIndex {
+public:
+    explicit ContentPathIndex(const facts::Store&,const ControlView&);
+    std::vector<ContentProducer> reverse_fence(I start_ns,I end_ns,I lookback_ns,
+        const std::string& application,const ControlView&) const;
+    Value observe(I pid,I start_ns,I end_ns,const ControlView&) const;
+private:
+    struct Data;
+    std::shared_ptr<const Data> data_;
+};
+// A shared classification identity, separate from the original anomaly/root.
+inline constexpr const char* content_presented_id="target_content_presented";
+// These are native evidence witnesses, not flags accepted from a report or
+// client request. Missing target/producer/presentation adapters keep them false.
+struct TargetSupplyEvidence {
+    bool target_resolved=false,update_required=false,producer_coverage_complete=false;
+    I observed_start_ns=-1,observed_end_ns=-1,deadline_ns=-1;
+    I target_submissions_before_deadline=-1; // -1 unknown, not observed zero.
+};
+bool application_supply_missing(const TargetSupplyEvidence&) noexcept;
+}

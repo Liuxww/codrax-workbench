@@ -55,6 +55,9 @@ def _window_finding(row):
         hypothesis=dict(source='window_observation',mechanism='window_presentation',status=status,
             summary=row.get('conclusion') or '未找到可关联的合成帧',
             reason='CompThread_、同 vsync 的 RS 链或应用关联证据缺失；不能判定为无丢帧。')
+    elif row.get('native_window_conclusion'):
+        hypothesis=dict(row['native_window_conclusion'])
+        status=hypothesis['status']
     elif detail and gap_supported and detail.get('evidence_status')=='supported' and ('reverse_chains' not in decision or detail.get('impact_ms',0)>0):
         hypothesis=(dict(detail['hypothesis'],candidate_impact_ns=int(round(detail['impact_ms']*1e6)))
                     if 'reverse_chains' in decision else detail['hypothesis']);status='supported'
@@ -149,6 +152,10 @@ def _window_finding(row):
         # no selected long frame and therefore no per-frame scheduler card.
         result=(selected_detail['result'] if selected_detail else {}),
         hypotheses=[hypothesis],comparison=dict(status='single_dataset'),
+        content_paths=decision.get('content_paths') or [],
+        content_path_validation=decision.get('content_path_validation') or {},
+        presentation_validation=((selected_detail or {}).get('presentation_validation') or
+                                 ((selected_detail or {}).get('result') or {}).get('presentation_validation') or {}),
         evidence_refs=[window.get('trace_url') or window.get('local_trace'),
                        window.get('local_trace')],
         analysis_depth='deep' if long_frame and selected_detail else 'window',
@@ -213,7 +220,33 @@ def _report_windows(windows):
             else:yield row
             continue
         if 'reverse_chains' not in decision:
-            yield row;continue
+            # Native application-first windows already carry bounded previews.
+            # Combine those display facts without invoking a query or deriving
+            # a dependency merely because another thread overlaps the window.
+            views=[]
+            for detail in row.get('details') or []:
+                view=(detail.get('trace_evidence') or {}).get('target') or (detail.get('result') or {}).get('frame_trace_window')
+                if not view:continue
+                # Native details are finding envelopes, while the explicit
+                # oracle stores a nested frame. Both expose observed identity.
+                identity=detail.get('frame') or {key:detail[key] for key in
+                    ('thread_id','start_ns','end_ns') if key in detail}
+                if 'thread_id' not in identity:continue
+                frame=dict(identity,chain_index=-1,
+                    start_ns=view['start_ns'],end_ns=view['end_ns'])
+                views.append(dict(detail,frame=frame))
+            trace_chart=window_chart([],views) if views else None
+            if trace_chart:
+                application=decision.get('representative') or next(iter(decision.get('candidate_frames') or []),None)
+                trace_chart.update(source_kind='fence_window_cohort',title='应用帧及关联线程',
+                    main_thread_key=str(application['thread_id']) if application else '')
+                left=row['window']['start_ms']-trace_chart['start_ns']/1e6
+                right=row['window']['end_ms']-trace_chart['start_ns']/1e6
+                trace_chart['focus']=dict(start_ms=left,end_ms=right)
+                trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
+                yield dict(row,interval_trace_evidence=dict(title='应用帧及关联线程',target=trace_chart))
+            else:yield row
+            continue
         details=row.get('details') or []
         coverage=decision.get('explanation_coverage') or dict(status='insufficient',ratio=None)
         trace_chart=window_chart(decision.get('reverse_chains') or [],details+(decision.get('chart_evidence') or []))
@@ -250,7 +283,11 @@ def build_fence_window_payload(result):
         ledgers=dict(overall=dict(target=count,baseline=0),
             by_metric_kind=dict(jank=dict(target=count,baseline=0))),
         comparison_contract=dict(method='single_dataset',reasons=[]))
-    payload=adapt(native)
+    # Native execution already saved its primary and supplementary conclusions.
+    # _project_frames consumes them through hypotheses/window_evidence; report
+    # generation must not send native result packets back to legacy analysis.
+    saved_explanations=(lambda findings,**kwargs:{}) if result.get('schema')=='native-analysis-unit-analysis/1' else None
+    payload=adapt(native,explanation_source=saved_explanations)
     chain_mode=any('reverse_chains' in (row.get('frame_decision') or {}) for row in result['windows'])
     payload['report_layout'].update(target_metric_label='观测区间',impact_unit='个区间',
         report_subtitle='PresentFence 观测区间分析')

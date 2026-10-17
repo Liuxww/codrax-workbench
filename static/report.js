@@ -58,7 +58,7 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     rows=rows.filter(x=>!frc.value||x.test_scene_name===frc.value);
     setOptions(fro,uniq(rows.map(x=>x.atom_scene_operation)),o);
     rows=rows.filter(x=>!fro.value||x.atom_scene_operation===fro.value);
-    setOptions(frr,uniq(rows.map(x=>x.target?.root_cause)),r);
+    setOptions(frr,uniq(rows.flatMap(x=>[x.target?.root_cause,...getFrameRootCauses(x)])),r);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
@@ -266,6 +266,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="analysis-result-index">${idx+1}</div>
           <div class="analysis-result-body">
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
+            ${r.scheduler_state?`<small class="muted">${esc(({running:'Running · CPU 执行',runnable:'Runnable · 等待调度',sleep:'Sleep · 依赖等待',d:'D · 不可中断等待',io:'IO · 存储等待',mixed:'多个调度状态',unclassified:'调度归属未确认'})[r.scheduler_state]||r.scheduler_state)}</small>`:''}
+            ${Number.isFinite(r.impact_duration_ns)?`<div class="muted">影响时长 ${esc(displayNumber(r.impact_duration_ns/1e6))} ms${Number.isFinite(r.impact_threshold_ns)?` · 门槛 ${esc(displayNumber(r.impact_threshold_ns/1e6))} ms`:''}</div>`:Number.isFinite(r.impact_duration_ms)?`<div class="muted">影响时长 ${esc(displayNumber(r.impact_duration_ms))} ms</div>`:''}
               ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
             ${mergedConclusionDetails(r)}
             ${sourceCodeGuidance(r)}
@@ -517,7 +519,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                       : '已比较两帧原始事实，但现有证据尚不能解释差异，以下按目标丢帧分析输出结论。')+'</p>'+analysisResultList(i.target?.analysis_results||[],"目标帧根因",i.key_evidence||[],false))
             +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
           : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
+          ${(i.content_path_validation?.paths?.length||i.content_paths?.length)?`<details class="analysis-result-group" open><summary>内容更新通路</summary>${[...(i.content_path_validation?.paths||[]),...(i.content_paths||[])].filter((p,n,a)=>a.findIndex(q=>q.producer?.thread_id===p.producer?.thread_id&&q.producer?.start_ns===p.producer?.start_ns)===n).map(p=>`<p><strong>${esc(p.description||'内容生产线程提交 Buffer')}</strong></p>`).join('')}<p class="muted">已关联内容生产／提交；当前操作的目标内容、可见性与及时呈现尚未完整验证，不据此排除卡顿。原始检测和根因保留。</p></details>`:''}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
+          ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
           ${i.processing_status?'':frameSolutionList(i)}
         ${crossFrameInsightList(i)}
@@ -796,6 +800,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     document.querySelectorAll(".core-drill-btn").forEach(btn=>{
       btn.addEventListener("click",()=>{
         const root=btn.dataset.rootCause||"";
+        // Overview issues describe the whole report, independent of the last
+        // frame-page selection. Rebuild all cause choices before drilling down.
+        [fra,frc,fro,frr,frm,frb,frs].filter(Boolean).forEach(el=>{el.value="";});
+        if(frEvidence)frEvidence.checked=false;
+        cascadeFrame();
         const frameTab=document.querySelector('[data-page-target="frame"]');
         if(frameTab)frameTab.click();
 
@@ -836,6 +845,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       item?.test_scene_name,
       item?.atom_scene_operation,
       item?.baseline_match?.reason,
+      ...(item?.target?.problem_causes||[]).map(x=>x.label),
       ...results.flatMap(x=>[x?.root_cause,x?.evidence]),
       ...schedulerNames
     ].filter(Boolean).join(" ").toLowerCase();

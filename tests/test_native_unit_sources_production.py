@@ -127,6 +127,13 @@ def test_native_finding_retains_metric_location_identity_and_root_order(tmp_path
     assert finding['metric_id']==metric['metric_id']
     assert finding['result']['states_ns']==finding['states_ns']
     assert finding['result']['primary_conclusion']==finding['primary_conclusion']
-    assert finding['validation_hypotheses']==finding['hypotheses']
+    # Validation retains the absolute native verdict; the public hypothesis
+    # adds workflow identity/audit fields after the same decision is computed.
+    assert len(finding['validation_hypotheses']) == len(finding['hypotheses'])
+    assert finding['validation_hypotheses'] == [
+        {key: public[key] for key in absolute}
+        for absolute, public in zip(finding['validation_hypotheses'], finding['hypotheses'])]
+    assert all(public['decision_audit']['outcome'] == public['status']
+               for public in finding['hypotheses'])
     assert finding['hypotheses'][0]==finding['primary_conclusion']
     assert finding['evidence_refs'][0]==str(tmp_path/'actual.ftrace')

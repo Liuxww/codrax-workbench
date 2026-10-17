@@ -10,7 +10,7 @@ from .output_branding import report_path
 LOG=logging.getLogger(__name__)
 WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-downloads',
                   'codrax-workspaces','converted-traces','extracted-traces','codrax','codrax-text-traces',
-                  'case-inputs','case-checkpoints','case-caches','io-conversion','local-tools','codrax-metrics',
+                  'case-inputs','case-checkpoints','case-caches','io-conversion','local-tools',
                   'compact-indices','official-traces','native-facts','native-tool-checkpoints','tmp','temp')
 WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite',
             'io-conversion-cache.sqlite','startup-checkpoints.json')
@@ -46,14 +46,15 @@ def source_cache_path(run, source, manifest):
 
 def _owned_files(root, target):
     """Validate all descendants before deleting anything; never follow links."""
+    from .stage_cache_vnext import _native_path
     target.relative_to(root)
     if target==root:raise ValueError('cannot remove result root')
     paths=[target]
     if target.is_dir():paths.extend(target.rglob('*'))
     for path in paths:
-        if path.is_symlink() or path.resolve()!=path.absolute():
+        if path.is_symlink() or Path(_native_path(path.resolve()))!=Path(_native_path(path.absolute())):
             raise ValueError('working data contains an external link')
-        path.resolve().relative_to(root)
+        Path(_native_path(path.resolve())).relative_to(Path(_native_path(root)))
     return paths
 
 

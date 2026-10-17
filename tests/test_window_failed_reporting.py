@@ -8,10 +8,11 @@ from test_window_task_protocol import request
 from perfsage.vnext.engine import _configuration
 
 
-def test_failed_windows_are_not_zero_frame_observations(tmp_path,monkeypatch):
+def test_failed_windows_are_not_zero_frame_observations(tmp_path):
     rows=request(tmp_path)
-    def fail(*args):raise ValueError('Trace parse failed')
-    monkeypatch.setattr(window_analysis,'_analyze_one_trace',fail)
+    # A malformed binary source is a genuine acquisition/parse failure; an
+    # empty text Trace instead follows the intentional skipped-invalid path.
+    Path(rows[0]['trace']).write_bytes(b'\x00malformed Trace container\xff')
     output=tmp_path/'output'
     window_analysis.run_window_rows(rows,output,kind='fence-gap',analysis_config=_configuration(None),allow_partial=True)
     result=json.loads((output/'result.json').read_text(encoding='utf-8'))
@@ -27,11 +28,8 @@ def test_failed_windows_are_not_zero_frame_observations(tmp_path,monkeypatch):
     assert '候选绘帧 0 帧；RenderThread swapBuffers 0 次' not in target['analysis_results'][0]['evidence']
 
 
-def test_invalid_trace_windows_are_successfully_skipped_once(tmp_path,monkeypatch):
-    from perfsage.trace_validity import InvalidTraceError
+def test_invalid_trace_windows_are_successfully_skipped_once(tmp_path):
     rows=request(tmp_path);rows.append(dict(rows[0],row=2))
-    def empty(*args):raise InvalidTraceError('no events')
-    monkeypatch.setattr(window_analysis,'_analyze_one_trace',empty)
     output=tmp_path/'output'
     window_analysis.run_window_rows(rows,output,kind='fence-gap',analysis_config=_configuration(None),allow_partial=True)
     result=json.loads((output/'result.json').read_text(encoding='utf-8'))
@@ -56,13 +54,11 @@ def test_full_key_artifact_over_max_path_roundtrips(tmp_path):
     assert cache._lookup_key(key)[0]=={'payload':'x'*2000}
 
 
-def test_outside_trace_does_not_report_zero_frames_or_success(tmp_path,monkeypatch):
+def test_outside_trace_does_not_report_zero_frames_or_success(tmp_path):
     rows=request(tmp_path)
-    def outside(path,windows,*args):
-        return [dict(window=window,status='outside_trace',conclusion='时间区间不在 Trace 内',
-                     trace_bounds_ms=[100,200],frame_count=0,details=[],findings=[],fence_markers=[])
-                for window in windows]
-    monkeypatch.setattr(window_analysis,'_analyze_one_trace',outside)
+    Path(rows[0]['trace']).write_text(
+        'com.example.app-100 (100) [000] .... 0.100000: print: B|100|ordinaryWork\n'
+        'com.example.app-100 (100) [000] .... 0.200000: print: E\n',encoding='utf8')
     output=tmp_path/'output'
     window_analysis.run_window_rows(rows,output,kind='fence-gap',analysis_config=_configuration(None),allow_partial=True)
     result=json.loads((output/'result.json').read_text(encoding='utf-8'))
@@ -72,7 +68,7 @@ def test_outside_trace_does_not_report_zero_frames_or_success(tmp_path,monkeypat
     payload=window_report.build_fence_window_payload(result)
     target=payload['frame']['items'][0]['target']
     assert target['root_cause']=='时间区间不在 Trace 内'
-    assert '100～200 ms' in target['analysis_results'][0]['evidence']
+    assert '100.0～200.0 ms' in target['analysis_results'][0]['evidence']
     assert 'swapBuffers 0 次' not in target['analysis_results'][0]['evidence']
     coverage=payload['progressive_diagnosis']['analysis_coverage']
     assert coverage['analyzed']==0 and coverage['outside_trace']==1

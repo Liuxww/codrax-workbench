@@ -4,6 +4,12 @@
   "scope": "design and future implementation requirements; not production test results",
   "requirements": [
     {
+      "id": "R11",
+      "title": "代码链路研究与多范围可执行优化",
+      "classes": ["CodeKnowledgeService", "VerdictValidator", "RepairAdvisor", "RepairProposal", "EvolutionWorkflow"],
+      "required_members": ["trace_execution_path", "validate_optimization_conditions", "require_actionability", "scope_refs", "population_ref", "before_after_behavior", "rollback_plan", "external_direct_iteration"]
+    },
+    {
       "id": "R1",
       "title": "双侧基础测量完整性",
       "classes": [
@@ -147,6 +153,46 @@
     }
   ],
   "cases": [
+    {
+      "id": "O01",
+      "requirement": "R11",
+      "title": "只有阶段执行不能生成确定修改方案",
+      "input": {"phase_running_observed": true, "causal_dependency_known": false, "device_code_mapping": "unknown"},
+      "expected": {"stage_evidence_retained": true, "actionable_repair": false, "next_action": "directed_evidence_request", "vendor_change_location_verified": false},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O02",
+      "requirement": "R11",
+      "title": "跨帧跨操作复用依赖并保留用例分母",
+      "input": {"same_execution": true, "operations": ["load", "scroll"], "shared_resource_dependency": "observed", "impact_intervals_ns": [[0, 10], [5, 15]], "case_observations": 2},
+      "expected": {"cross_operation_diagnosis_allowed": true, "unique_impact_ns": 15, "case_denominator": 2, "trace_file_is_matching_boundary": false, "primary_roots_unchanged": true},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O03",
+      "requirement": "R11",
+      "title": "跨应用共现与跨用例同名不证明共同瓶颈",
+      "input": {"applications": 2, "cases": 3, "same_root_label": true, "simultaneous_slowdown": true, "shared_service_identity": "missing"},
+      "expected": {"mechanism_clustering_allowed": true, "shared_bottleneck_supported": false, "merge_observation_denominators": false, "requires_resource_or_dependency_evidence": true},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O04",
+      "requirement": "R11",
+      "title": "跨版本源码变化不能代替劣化与收益验证",
+      "input": {"code_diff_observed": true, "same_operation_identity": true, "workload_comparability": "unknown", "old_trace_deleted": true},
+      "expected": {"saved_statistics_readable": true, "regression_cause_proven": false, "measured_optimization_gain": null, "missing_facts_reconstructed": false},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O05",
+      "requirement": "R11",
+      "title": "启动链包含首帧前依赖且阶段结束不等于送显",
+      "input": {"launch_to_process_link": "observed", "initialization_dependency": "observed", "first_draw_end_observed": true, "presentation_endpoint": "missing"},
+      "expected": {"pre_frame_work_in_scope": true, "first_presentation_proven": false, "complete_startup_latency_ns": null, "missing_endpoint_is_zero": false},
+      "status": "implementation_acceptance_spec"
+    },
     {
       "id": "M01",
       "requirement": "R1",

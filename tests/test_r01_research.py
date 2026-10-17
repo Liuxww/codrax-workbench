@@ -1,7 +1,7 @@
 """Executable R01 guardrails on the actual native path, not model answers."""
 from copy import deepcopy
 import pytest
-from perfsage.analysis.public_mechanisms import explain,transaction_members,needs_states
+from perfsage.analysis.public_mechanisms import measure,transaction_members,needs_states
 from test_public_mechanisms import finding,function,MS
 
 
@@ -20,7 +20,7 @@ def test_all_uint64_transaction_members_are_preserved_without_partial_edges():
 
 def test_command_explanation_carries_native_batch_and_pinned_offline_guidance():
     value=finding([function('H:RSMainThread::ProcessCommandUni [15255,6] [7,8]')])
-    result=explain(value)[0]
+    result=measure(value)[0]
     assert len(result['transaction_batches'][0]['members'])==2
     guide=result['code_guidance'];location=guide['implementation_locations'][0]
     assert guide['status']=='investigation_direction' and not guide['code_change_approved']
@@ -28,37 +28,37 @@ def test_command_explanation_carries_native_batch_and_pinned_offline_guidance():
     assert location['commit']=='0fa4396a14a9717472a45ca45f184338760f720a'
     assert '#L1372' in location['url']
     value['result']['functions'][0]['name']='RSMainThread::ProcessCommandUni [1,2] [7,'
-    assert explain(value)[0]['transaction_batches']==[dict(status='malformed',members=[])]
+    assert measure(value)[0]['transaction_batches']==[dict(status='malformed',members=[])]
 
 
 def test_commit_marker_measures_cpu_not_present_or_queue_wait():
     name='H:CommitLayers rate:60,now:100,vsyncId:7,size:3,surface'
     assert needs_states(name)
-    result=explain(finding([function(name)]))[0]
+    result=measure(finding([function(name)]))[0]
     assert result['root_cause_id']=='oh_hardware_commit_execution'
     assert result['impact_duration_ms']==20
     assert '不证明Repaint' in result['evidence']
     assert not result['code_guidance']['code_change_approved']
-    assert explain(finding([function(name,state='sleep')]))==[]
-    assert explain(finding([function(name,complete=False)]))==[]
+    assert measure(finding([function(name,state='sleep')]))==[]
+    assert measure(finding([function(name,complete=False)]))==[]
 
 
 def test_early_ui_release_remains_synchronization_not_gpu_completion():
     wait=function('postAndWait',state='sleep',b=10*MS)
     render=function('syncFrameState',tid=20,a=5*MS,b=20*MS)
     value=finding([wait,render],linked=True)
-    result=explain(value)
+    result=measure(value)
     assert [row['root_cause_id'] for row in result]==['aosp_render_sync_wait','aosp_render_state_sync']
     assert [row['impact_duration_ms'] for row in result]==[10,15]
     assert all(row['code_guidance']['status']=='investigation_direction' for row in result)
     assert all(not row['code_guidance']['code_change_approved'] for row in result)
-    assert explain(deepcopy(value))==result
+    assert measure(deepcopy(value))==result
 
 
 def test_code_guidance_survives_common_conclusion_projection():
     from perfsage.analysis.explanations import append_explanations
     from perfsage.vnext.external_report import _frame_summary
-    causes=explain(finding([function('RSMainThread::ProcessCommandUni [1,2]')]))
+    causes=measure(finding([function('RSMainThread::ProcessCommandUni [1,2]')]))
     primary=dict(root_cause='既有根因',root_cause_id='existing',rank=1,evidence='original')
     merged=append_explanations([primary],causes)
     assert merged[0]['root_cause']=='既有根因'

@@ -32,7 +32,14 @@ def test_workbook_only_runs_original_window_engine(service,tmp_path,kind,source)
         workspace=worker.execution_workspace(service,job)
         assert worker.submit_analysis(service,job,request)['run_id']==task['run_id']
         result=tasks.execute_task(workspace,task['run_id'])
-        assert result['status']=='completed'
+        assert result['status']==('partial' if kind=='startup' else 'completed')
+        if kind=='startup':
+            import json
+            payload=json.loads(Path(result['artifacts']['result.json']).read_text(encoding='utf-8'))
+            assert payload['windows'][0]['status']=='matched'
+            assert payload['startups'][0]['start_us']==1000000
+            assert payload['startups'][0]['complete_us']==1500000
+            assert payload['startups'][0]['first_frame_endpoint']['presentation_claim'] is False
         assert Path(result['artifacts']['report.html']).is_file()
     finally:
         if server:server.shutdown();server.server_close();thread.join(timeout=2)

@@ -50,7 +50,7 @@ def test_all_executions_are_visible_under_one_operation():
 def test_focus_is_local_deduplicated_and_candidates_stay_unconfirmed():
     raw,sources,scopes,metrics=fixture()
     facts=project_frames(raw,sources,scopes,metrics,'frame_duration')
-    findings=[dict(observation_id=identity,scope=dict(test_case_execution_id=execution),hypotheses=[
+    findings=[dict(observation_id=identity,physical_execution_identity='physical-'+identity,scope=dict(test_case_execution_id=execution),hypotheses=[
         dict(mechanism='function_load',status='supported'),
         dict(mechanism='candidate',status='supported',source='llm')]) for identity,execution in [('one','01'),('two','02')]]
     def frame(identity,case='case<1>'):
@@ -71,6 +71,27 @@ def test_missing_metric_in_other_detection_mode_stays_unknown():
     facts=project_frames(raw,sources,scopes,metrics,'present_fence')
     assert sum(row['is_jank'] is None for row in facts['rows'])==5
     assert '#d6a545' in previews(dict(operation_frame_observations=facts,sources=sources))['pages']['operation']
+
+
+def test_focus_counts_physical_executions_across_groups_and_traces():
+    from perfsage.vnext.operation_report import _focus
+    frames=[dict(frame_key=identity,target=dict(analysis_results=[dict(
+        root_cause='高负载',root_cause_id='function_load')])) for identity in ('a','b','c')]
+    findings={identity:dict(scope=dict(test_case_execution_id='01'),
+        physical_execution_identity=physical,hypotheses=[])
+        for identity,physical in [('a','group-A/case/01'),('b','group-A/case/01'),
+                                   ('c','group-B/case/01')]}
+    page=_focus(frames,findings)
+    assert '3 个目标帧观测 · 2 次执行' in page
+    assert '3 次执行' not in page
+
+
+def test_focus_legacy_execution_label_does_not_prove_physical_count():
+    from perfsage.vnext.operation_report import _focus
+    frame=dict(frame_key='a',target=dict(analysis_results=[dict(root_cause='原因未明确')]))
+    page=_focus([frame],{'a':dict(scope=dict(test_case_execution_id='01'))})
+    assert '执行次数未确认（部分记录仅保存执行编号）' in page
+    assert '1 次执行' not in page
 
 
 def test_missing_scope_and_cap_do_not_claim_full_coverage():

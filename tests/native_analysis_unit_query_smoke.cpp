@@ -224,7 +224,9 @@ int main() {
     for(const auto& decision:running_finding.at("hypotheses").items())
         image_decode_supported|=decision.at("root_cause_id").text()=="image_decode"&&
             decision.at("status").text()=="supported";
-    assert(image_decode_supported);
+    // The 2ms witness is retained, but is below 10% of the 100ms scope.
+    assert(!image_decode_supported);
+    assert(running_finding.at("primary_conclusion").at("running_mechanism").at("impact_duration_ns").integer()==2000000);
 
     auto supplementary_store=std::make_shared<facts::Store>();
     supplementary_store->names[25]="app.main";supplementary_store->processes[25]=300;

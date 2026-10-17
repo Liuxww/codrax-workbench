@@ -156,6 +156,88 @@ def _resume_state(reference):
     return dict(previous=value.get('continuation') or {}, completed_analysis=value.get('analysis') or {})
 
 
+def _frozen_marker_history(run, *, require_existing=False):
+    """Freeze persistent learning input; matching itself remains in C++."""
+    from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
+    path=run/'native-frame-marker-history.json'
+    if path.is_file():return _document(path)
+    if require_existing:raise ValueError('native frame marker history snapshot is missing')
+    history={}
+    counts_by_role,batches=FrameMarkerStatistics(default_statistics_path()).snapshot_for_matching()
+    for (app,role),counts in counts_by_role.items():
+        history.setdefault(app,{})[role]=counts
+    snapshot=dict(frame_marker_history=history,frame_marker_batches=batches)
+    atomic_json(path,snapshot,ensure_ascii=False)
+    return snapshot
+
+
+def _observe_marker_profiles(result):
+    from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
+    profiles=((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('marker_profiles') or []
+    statistics=FrameMarkerStatistics(default_statistics_path())
+    for profile in profiles:
+        frames=[]
+        role=profile.get('role')
+        if role not in ('main','render'):raise native_unit.NativeUnitRejected('invalid native marker profile role')
+        for row in profile['frames']:
+            frames.append(dict(row,app_name=profile['app'],**{
+                '_behavior_profile' if role=='main' else '_render_behavior_profile':dict.fromkeys(row['names'],1)}))
+        if frames:statistics.observe(frames)
+
+
+def _validate_continuation_inputs(reader, references, sources, requested):
+    """Check public resume handles against durable native receipts before dispatch."""
+    from .engine import _source_snapshot_error
+    source_by_id={source['source_id']:source for source in sources}
+    expected={}
+    checked=set()
+    for reference in references:
+        chosen=set(reference.get('continuation_observation_ids') or [])
+        if requested:chosen.intersection_update(requested)
+        if not chosen:continue
+        for identity in reference['source_identities']:
+            source_id=identity['source_id']
+            if source_id in checked:continue
+            checked.add(source_id)
+            source=source_by_id.get(source_id)
+            if source is None:raise ValueError('continuation source is missing: '+source_id)
+            error=_source_snapshot_error(source)
+            if error:raise ValueError('continuation token rejected because source snapshot changed: '+error)
+        saved=_load_outcome(reference)['analysis']
+        for finding in saved.get('findings') or []:
+            identity=finding.get('observation_id')
+            if identity not in chosen:continue
+            result=finding.get('result') or finding
+            expected[identity]=(finding.get('source_id'),result.get('continuation'))
+        if chosen-set(expected):raise ValueError('native continuation receipt omitted an eligible observation')
+    found=set()
+    for finding in reader.iter_findings(expected,result_fields=('continuation',)):
+        identity=finding['observation_id'];found.add(identity)
+        result=finding.get('result') or finding
+        if (finding.get('source_id'),result.get('continuation'))!=expected[identity]:
+            raise ValueError('continuation token rejected because token integrity check failed')
+    if found!=set(expected):raise ValueError('native continuation observation is missing from the published result')
+
+
+
+def _continuation_node_counts(references, requested):
+    """Project immutable native graph sizes for the execution audit only."""
+    selected=set(requested)
+    counts={}
+    for reference in references:
+        eligible=set(reference.get('continuation_observation_ids') or [])
+        if selected:eligible.intersection_update(selected)
+        if not eligible:continue
+        for finding in _load_outcome(reference)['analysis'].get('findings') or []:
+            identity=finding.get('observation_id')
+            if identity not in eligible:continue
+            result=finding.get('result') or finding
+            graph=result.get('wakeup_source_graph') or {}
+            counts[identity]=dict(nodes=len(graph.get('nodes') or []),
+                                  frontier=len(graph.get('frontier') or []))
+    return counts
+
+
 def _prepare_assets(run, unit_id, sources, config, cancelled, lifecycle=None):
     from .case_working_set import stage_sources
     from .engine import _source_snapshot_error
@@ -254,6 +336,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     from .case_scheduler import prepared_batches
     from .engine import append_event,_source_snapshot_error
     abort=Event();root=run/'native-unit-checkpoints';references=[]
+    stage='fragment_inventory' if jobs and all(job['request'].get('planning_mode') for job in jobs) else 'native_unit'
     def stopped(): return abort.is_set() or cancelled()
     def check(): _check(stopped)
     from .native_tools import ToolSession
@@ -275,7 +358,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             if on_unit is not None:on_unit(job,_load_outcome(saved))
             if tools is not None:tools.skip(order[id(job)])
             return dict(working,reference=saved,committed=True,release_safe=False,
-                        stage_metric=dict(stage='native_unit',cache_hit=True,cache_reason='completed_unit_checkpoint',
+                        stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_unit_checkpoint',
                             elapsed_ms=round((perf_counter()-started)*1000,3)))
         if saved: request=dict(request,continuation=_resume_state(saved))
         previous=request['continuation'].get('previous') or {}
@@ -288,9 +371,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             assets,acquired=_prepare_assets(run,request['unit_identity'],request['manifest']['sources'],config,stopped,lifecycle)
         working['sources']=acquired
         request=dict(request,input_assets=assets,execution_slots=slots)
-        append_event(run,run_id=request['manifest']['run_id'],stage='native_unit',status='running',unit_identity=request['unit_identity'])
-        LOG.warning('run_id=%s stage=native_unit status=running unit=%s sources=%d workers=%d',
-            request['manifest']['run_id'],request['unit_identity'],len(request['manifest']['sources']),slots)
+        append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
+        LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
+            request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),slots)
         try:
             outcome=native_unit.execute(request,cancelled=stopped)
         except native_unit.NativeUnitCancelled:
@@ -303,8 +386,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             LOG.exception('run_id=%s stage=native_unit status=failed unit=%s sources=%d source_ids=%s error_type=%s',
                 request['manifest']['run_id'],request['unit_identity'],len(failed_sources),source_ids,type(exc).__name__)
             raise
-        if tools is not None and request['kind']=='trace':
-            outcome=tools.run(order[id(job)],outcome,assets)
+        if tools is not None and request['kind']=='trace' and not request.get('planning_mode'):
+            def resolve_tool_asset(source_id):
+                source=next((row for row in request['manifest']['sources'] if row['source_id']==source_id),None)
+                if source is None:raise native_unit.NativeUnitRejected('tool source is outside the native analysis unit')
+                prepared,owned=_prepare_assets(run,request['unit_identity'],[source],config,stopped,lifecycle)
+                working['sources'].extend(owned)
+                return prepared[0]
+            outcome=tools.run(order[id(job)],outcome,assets,resolve_asset=resolve_tool_asset)
         elif tools is not None:tools.skip(order[id(job)])
         inventory=outcome.get('analysis',{}).get('operation_frame_observations') or {}
         for alignment in inventory.get('alignment',[]):
@@ -329,7 +418,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         reference=_save_outcome(root,request,outcome,guard,stopped)
         if on_unit is not None:on_unit(job,outcome)
         return dict(working,reference=reference,committed=True,
-                    stage_metric=dict(stage='native_unit',cache_hit=False,
+                    stage_metric=dict(stage=stage,cache_hit=False,
                         cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
                         elapsed_ms=round((perf_counter()-started)*1000,3)),
                     release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
@@ -340,7 +429,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             for job,working in completed:
                 check();references.append(working['reference'])
                 if stage_metrics is not None:stage_metrics.append(working['stage_metric'])
-                append_event(run,run_id=working['manifest']['run_id'],stage='native_unit',status='completed',
+                append_event(run,run_id=working['manifest']['run_id'],stage=stage,status='completed',
                              finished=len(references),total=len(jobs),unit_identity=working['unit_id'])
                 LOG.warning('run_id=%s stage=native_unit status=completed progress=%d/%d unit=%s',
                     working['manifest']['run_id'],len(references),len(jobs),working['unit_id'])
@@ -369,6 +458,15 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
         result=mode_result(result,manifest,kind)
     if not isinstance(result.get('status'),str):raise native_unit.NativeUnitRejected('native reduction omitted execution status')
     return result
+
+
+def completed_kernel_matches(run):
+    """A completed result cannot bypass the durable kernel identity on resume."""
+    path=Path(run)/'native-unit-order.json'
+    try:order=_document(path)
+    except (OSError,ValueError):return False
+    return (isinstance(order,dict) and order.get('schema')=='native-analysis-unit-order/1'
+            and order.get('implementation')==native_unit.implementation_identity())
 
 
 def _history_input(context):
@@ -438,6 +536,12 @@ def run_trace(context, *, resume=False, capture_case_receipt=False):
     run=context.run; manifest=context.manifest; fingerprint=context.analysis_fingerprint
     admitted, excluded=partition_parse_sources(manifest['sources'], context.config.get('trace_conversion'))
     batches=source_batches(admitted, manifest.get('local_scopes') or [], context.config.get('trace_conversion'))
+    # Unlabelled MAD selection and its representative budget are run-wide.
+    # Inventory and global planning precede the original bounded case units;
+    # never keep every Trace's parsed Store alive to calculate a threshold.
+    unlabelled=(context.config.get('jank_detection',{}).get('mode')=='external' and
+                context.config.get('inputs',{}).get('unlabelled_fallback') is not False and
+                any(not batch_metrics(manifest.get('metrics',[]),[source]) for source in admitted))
     if not any(row.get('side')=='baseline' for row in admitted):
         batches=[dict(batch, sources=batch['sources'][offset:offset+context.workers])
                  for batch in batches if not batch['case_identities']
@@ -446,19 +550,55 @@ def run_trace(context, *, resume=False, capture_case_receipt=False):
         order={row['source_id']: index for index, row in enumerate(admitted)}
         batches.sort(key=lambda batch: min(order[row['source_id']] for row in batch['sources']))
     def check(): _raise_if_cancelled(run, 'native_unit')
+    if context.source_lifecycle is not None:
+        from .case_scheduler import resident_batch_bytes
+        for batch in batches:
+            check()
+            resident_batch_bytes(batch['sources'],context.source_lifecycle.residency_limit)
     root=run/'native-unit-checkpoints'; jobs=[]; references=[]
     history=None
     gate=PublicationGate(run.parent, run.name, filename='native-execution.lock')
     with gate.hold():
         history=_frozen_history(context)
+        marker_history=_frozen_marker_history(run)
+        fragment_plan=None;planning_assets={};planning_metrics=[]
+        if unlabelled:
+            inventory_jobs=[]
+            for source in admitted:
+                part=dict(manifest,sources=[source],metrics=batch_metrics(manifest.get('metrics',[]),[source]))
+                identity=stable_id('fragment-inventory',[fingerprint,source['source_id']])
+                request=_request(part,identity,fingerprint,implementation)
+                request['planning_mode']='fragment_inventory'
+                inventory_jobs.append(dict(batch=dict(sources=[source]),request=request))
+            catalogues=_execute_jobs(run,inventory_jobs,context.config,context.workers,
+                context.publication_guard,lambda:(check() or False),resume=resume,
+                lifecycle=context.source_lifecycle,can_admit=lambda:_case_memory_headroom(context),stage_metrics=planning_metrics)
+            check()
+            planning_started=perf_counter()
+            fragment_plan=native_unit.plan_fragments(dict(schema='native-fragment-plan-request/1',
+                catalog_refs=catalogues,budgets=context.config['budgets'],
+                work_directory=str(run/'native-fragment-planning')),cancelled=lambda:(check() or False))
+            planning_metrics.append(dict(stage='fragment_global_plan',
+                elapsed_ms=round((perf_counter()-planning_started)*1000,3),cache_hit=False))
+            if fragment_plan.get('schema')!='native-fragment-plan/1':
+                raise native_unit.NativeUnitRejected('native fragment planner omitted its plan identity')
+            with context.publication_guard():
+                check();atomic_json(run/'native-fragment-plan.json',fragment_plan,ensure_ascii=False)
+            for reference in catalogues:
+                for asset in _load_outcome(reference)['continuation'].get('assets',[]):
+                    planning_assets[asset['source_id']]=asset
         for batch in batches:
             unit_id=stable_id('case-batch', [fingerprint, [row['source_id'] for row in batch['sources']]])
             part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(manifest.get('metrics', []), batch['sources']),
-                      selected_history=history)
+                      selected_history=history,**marker_history)
+            if fragment_plan is not None:part['fragment_plan']=fragment_plan
             request=_request(part, unit_id, fingerprint, implementation)
+            assets=[planning_assets[source['source_id']] for source in batch['sources']
+                    if source['source_id'] in planning_assets]
+            if len(assets)==len(batch['sources']):request['continuation']=dict(previous=dict(assets=assets))
             jobs.append(dict(batch=batch, request=request, saved=_saved(root, request, resume=resume)))
 
-        stage_metrics=[]
+        stage_metrics=list(planning_metrics)
         references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
             lambda: (check() or False),resume=resume,lifecycle=context.source_lifecycle,
             parallel=manifest.get('cache_scope')=='run',can_admit=lambda:_case_memory_headroom(context),stage_metrics=stage_metrics)
@@ -466,14 +606,22 @@ def run_trace(context, *, resume=False, capture_case_receipt=False):
         with context.publication_guard():
             check()
             atomic_json(run/'native-unit-order.json', dict(schema='native-analysis-unit-order/1',
-                        analysis_fingerprint=fingerprint, implementation=implementation, receipts=references), ensure_ascii=False)
+                        analysis_fingerprint=fingerprint, implementation=implementation, receipts=references,
+                        marker_history_sha256=hashlib.sha256(_encode(marker_history)).hexdigest(),
+                        fragment_plan_sha256=(hashlib.sha256(_encode(fragment_plan)).hexdigest()
+                                              if fragment_plan is not None else None)), ensure_ascii=False)
             if capture_case_receipt:
                 atomic_json(run/'case-receipts.json', dict(schema='native-analysis-unit-order/1',
                             analysis_fingerprint=fingerprint, implementation=implementation, receipts=references), ensure_ascii=False)
-        result=_reduce(dict(manifest, selected_history=history), references, fingerprint, implementation,
+        reduction_manifest=dict(manifest,selected_history=history,**marker_history)
+        if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
+        result=_reduce(reduction_manifest, references, fingerprint, implementation,
                        cancelled=lambda: (check() or False), excluded=excluded)
         result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
         result['stage_metrics']=stage_metrics
+        result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
+            boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
+        _observe_marker_profiles(result)
         # Publishing has no fact queries or root/statistical decisions.
         return _publish_trace(context,result,history)
 
@@ -708,7 +856,15 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
         context=AnalysisContext(run,manifest,manifest['config'],manifest['config'].get('workers',8),
             manifest['config'].get('backend','numpy'),fingerprint,Catalog(run.parent/'catalog.sqlite'),perf_counter())
         history=_frozen_history(context,require_existing=True)
-        manifest=dict(manifest,selected_history=history)
+        marker_history=_frozen_marker_history(run,require_existing=True)
+        if order.get('marker_history_sha256')!=hashlib.sha256(_encode(marker_history)).hexdigest():
+            raise ValueError('native continuation marker history snapshot changed')
+        manifest=dict(manifest,selected_history=history,**marker_history)
+        if order.get('fragment_plan_sha256'):
+            fragment_plan=_document(run/'native-fragment-plan.json')
+            if hashlib.sha256(_encode(fragment_plan)).hexdigest()!=order['fragment_plan_sha256']:
+                raise ValueError('native continuation fragment plan snapshot changed')
+            manifest['fragment_plan']=fragment_plan
         if order.get('analysis_fingerprint')!=fingerprint or order.get('implementation')!=implementation:
             raise ValueError('native continuation input/kernel identity changed')
         requested=list(dict.fromkeys(observation_ids or []))
@@ -737,7 +893,10 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
             journal=dict(schema='native-continuation-commit/1',command=command,
                 analysis_fingerprint=fingerprint,implementation=implementation,
                 generation=int(metadata.get('analysis_generation',1))+1,base_receipts=base_refs)
-            atomic_json(journal_path,journal,ensure_ascii=False)
+        _validate_continuation_inputs(ResultReader(run/'analysis.json'),base_refs,manifest['sources'],requested)
+        if 'prior_node_counts' not in journal:
+            journal['prior_node_counts']=_continuation_node_counts(base_refs,requested)
+        atomic_json(journal_path,journal,ensure_ascii=False)
         root=run/'native-unit-checkpoints';references=[];started=perf_counter()
         for reference in base_refs:
             eligible=reference.get('continuation_observation_ids') or []
@@ -763,6 +922,20 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
         context=AnalysisContext(run,manifest,manifest['config'],manifest['config'].get('workers',8),
             manifest['config'].get('backend','numpy'),fingerprint,Catalog(run.parent/'catalog.sqlite'),started)
         result['elapsed_ms']=round((perf_counter()-started)*1000,3)
+        # Graph expansion and frontier decisions were made by the native unit.
+        # The controller records only the sizes before and after this command.
+        observations=[]
+        current={row['observation_id']:row for row in result.get('findings') or []}
+        for identity,prior in journal['prior_node_counts'].items():
+            finding=current.get(identity)
+            if finding is None:raise native_unit.NativeUnitRejected('continued observation missing from reduced result')
+            graph=(finding.get('result') or finding).get('wakeup_source_graph') or {}
+            observations.append(dict(observation_id=identity,prior_nodes=prior['nodes'],
+                current_nodes=len(graph.get('nodes') or []),remaining_frontier=len(graph.get('frontier') or [])))
+        audit=dict(id=stable_id('continuation',[manifest['run_id'],journal['generation'],observations,additional_nodes]),
+            generation=journal['generation'],additional_nodes=additional_nodes,observations=observations,
+            elapsed_ms=result['elapsed_ms'],status='partial' if any(row['remaining_frontier'] for row in observations) else 'succeeded')
+        result['continuations']=[*(metadata.get('continuations') or []),audit]
         result=_publish_trace(context,result,history)
         _check(cancelled)
         atomic_json(order_path,dict(order,receipts=references),ensure_ascii=False)

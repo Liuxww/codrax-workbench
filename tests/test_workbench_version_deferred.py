@@ -28,6 +28,7 @@ def submit(app,client,headers,base,ids,key='analysis'):
 @pytest.fixture
 def fake_engine(monkeypatch):
     submitted=[]
+    terminal=['completed']
     monkeypatch.setattr(worker,'reconcile_mapping',lambda *args:None)
     def handoff(store,job,request,*,planned_sources=None):
         if planned_sources is None:submitted.extend(worker.frozen_inputs(store,job,request))
@@ -36,11 +37,12 @@ def fake_engine(monkeypatch):
     def execute(*args,source_lifecycle=None,**kwargs):
         if source_lifecycle is not None:
             sources=source_lifecycle.acquire(source_lifecycle.sources,lambda:None)
-            submitted.extend(sources)
-            source_lifecycle.release(sources)
-        return dict(run_id='synthetic-engine',status='completed')
+            submitted.extend(row for row in sources if row.get('status')!='failed')
+            terminal[0]='partial' if any(row.get('status')=='failed' for row in sources) else 'completed'
+            if terminal[0]=='completed':source_lifecycle.release(sources)
+        return dict(run_id='synthetic-engine',status=terminal[0])
     monkeypatch.setattr(worker.tasks,'execute_task',execute)
-    monkeypatch.setattr(worker.tasks,'task_status',lambda *args,**kwargs:dict(run_id='synthetic-engine',status='completed'))
+    monkeypatch.setattr(worker.tasks,'task_status',lambda *args,**kwargs:dict(run_id='synthetic-engine',status=terminal[0]))
     from perfsage.workbench import artifacts
     # This fixture isolates acquisition, but publication must explicitly ack
     # acceptance under the atomic terminal-state publication contract.
@@ -86,7 +88,7 @@ def test_registration_replay_conflict_and_release_without_any_job(tmp_path,inter
 def test_selection_total_is_not_resident_quota_but_oversized_case_is_rejected(tmp_path,internal_tool,monkeypatch):
     from perfsage.workbench import app as api
     from perfsage.vnext.configuration import load_configuration
-    state,config=internal_tool;state['pages']=True
+    state,config=internal_tool;state.update(pages=True,same_execution=True)
     quota=api.runtime_limits();quota.update(max_upload_bytes=len(TRACE)+1,max_project_bytes=len(TRACE)+1)
     monkeypatch.setattr(api,'runtime_limits',lambda _:quota)
     app,client,headers,base=service(tmp_path,config)
@@ -106,8 +108,8 @@ def test_failed_analysis_download_resumes_completed_files(tmp_path,internal_tool
     dataset=register(client,headers,base,[group(client,headers,base)])
     job=submit(app,client,headers,base,[dataset])
     state['fail_candidate']='o2'
-    assert run_prepare(app,job)['status']=='failed'
-    assert not fake_engine
+    assert run_prepare(app,job)['status']=='partial'
+    assert len(fake_engine)==1
     with app.state.store.db() as db:
         data=db.execute('SELECT status,request FROM datasets WHERE id=?',(dataset,)).fetchone()
     assert data['status']=='registered' and len(json.loads(data['request'])['version_completed'])==1

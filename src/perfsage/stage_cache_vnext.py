@@ -197,7 +197,7 @@ class StageCache:
                 size+=len(data)
                 buffer.extend(data)
                 if stream is None and size>self.inline_bytes:
-                    self.artifact_dir.mkdir(parents=True,exist_ok=True)
+                    Path(_native_path(self.artifact_dir)).mkdir(parents=True,exist_ok=True)
                     stream=gzip.open(_native_path(temporary),'wb',compresslevel=1)
                 if stream is not None and len(buffer)>=1024*1024:
                     digest.update(buffer);stream.write(buffer);buffer.clear()

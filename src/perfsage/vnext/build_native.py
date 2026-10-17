@@ -98,9 +98,13 @@ def main(argv=None):
     native=_source_directory();sources=[native/name for name in ('public_lifecycle.cpp','public_mechanisms.cpp',
         'interval_ops.cpp','interval_sets.cpp','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','text_replacements.cpp','sequence_matching.cpp','decision_projection.cpp','diagnostic_counters.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fence_chain.cpp','trace_lexer.cpp','sys_decoder.cpp','fact_store.cpp','analysis_evidence.cpp','analysis_dependencies.cpp','analysis_session.cpp')]
     if not (args.reference_decisions or args.reference_kernels):
-        unit_names=('analysis_unit.cpp','unit_json.cpp','unit_clock.cpp','unit_business.cpp','unit_continuation.cpp','unit_sources.cpp','unit_scopes.cpp',
+        unit_names=('analysis_unit.cpp','unit_json.cpp','unit_clock.cpp','unit_business.cpp','unit_continuation.cpp','unit_sources.cpp','unit_source_projection.cpp','unit_source_probe.cpp','unit_scopes.cpp',
                     'unit_investigation.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
-                    'unit_operations.cpp','unit_population.cpp')
+                    'unit_operations.cpp','unit_population.cpp','unit_fragments.cpp',
+                    'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
+                    'unit_window_submission.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_frame_work_facts.cpp',
+                    'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',
+                    'unit_lifecycle_facts.cpp','unit_constraint_facts.cpp')
         missing=[name for name in unit_names if not (native/name).is_file()]
         if missing:raise FileNotFoundError('complete native unit modules not delivered: '+', '.join(missing))
         sources.extend(native/name for name in unit_names)
@@ -159,7 +163,9 @@ def main(argv=None):
             tests=native.parent/'tests'
             names=('native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
                    'native_main_source_adaptation','native_parallel_2_investigation',
-                   'native_parallel_3_continuation','native_parallel_4_population_history')
+                   'native_parallel_3_continuation','native_parallel_4_population_history',
+                   'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
+                   'native_content_paths')
             test_sources=[tests/(name+'.cpp') for name in names]
             for source in test_sources:
                 if not source.is_file():raise FileNotFoundError('native smoke source unavailable: '+str(source))
@@ -176,7 +182,9 @@ def main(argv=None):
                 if not is_msvc and sys.platform!='win32':test_link+=['-pthread']
                 builder.run(test_link+[str(test_object)]+list(map(str,objects))+destination+suffix_link)
                 fixture_args=([str(tests/'fixtures'/'native_parallel'/'4'/'population_history.json')]
-                    if name=='native_parallel_4_population_history' else [])
+                    if name=='native_parallel_4_population_history' else
+                    [str(tests/'fixtures'/'native_parallel'/'population_groups.json')]
+                    if name=='native_grouping_oracle_smoke' else [])
                 builder.run([str(target)]+fixture_args)
         builder.validate()
         if source_snapshot()!=frozen_sources:

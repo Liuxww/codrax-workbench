@@ -4,7 +4,12 @@
 #include "unit_finding_projection.h"
 #include "unit_business.h"
 #include "unit_investigation.h"
+#include "unit_frame_matching.h"
+#include "unit_fragments.h"
 #include "unit_tools.h"
+#include "unit_source_projection.h"
+#include "unit_source_probe.h"
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -74,7 +79,8 @@ void validate_request(const Value& request){
     object(field(manifest,"config"),"manifest.config");object(field(request,"budget_receipt"),"budget_receipt");
     object(field(request,"continuation"),"continuation");array(field(request,"input_assets"),"input_assets");
     const auto& sources=array(field(manifest,"sources"),"manifest.sources");
-    if(sources.empty())throw std::invalid_argument("native unit has no sources");
+    if(sources.empty()&&field(request,"planning_mode").text()!="source_probe")
+        throw std::invalid_argument("native unit has no sources");
     std::set<std::string> ids;
     for(const auto& source:sources){
         const auto id=text(field(source,"source_id"),"source_id");
@@ -112,7 +118,46 @@ std::vector<ScopeRequest> materialize_requests(const std::vector<ScopeRequest>& 
         evidence.additional.push_back({request,std::move(result)});added.push_back(request);}
     return added;
 }
-void merge_investigation(InvestigationResults& current,InvestigationResults incoming){
+void merge_investigation(InvestigationResults& current,InvestigationResults incoming,
+        const std::vector<ScopeRequest>& authorized_requests){
+    // A deep request can replace its own earlier shallow measurement, never an
+    // already-decided root. Keep the original finding position and require the
+    // complete original scope identity carried by the native planner.
+    auto& additions=std::get<Array>(incoming.findings.data);
+    auto& existing_findings=std::get<Array>(current.findings.data);
+    std::set<std::string> promoted_observations;
+    std::set<std::string> promoted_scopes;
+    for(auto cursor=additions.begin();cursor!=additions.end();) {
+        const auto& promotion=cursor->at("root_promotion");
+        const bool root_promotion=std::holds_alternative<Object>(promotion.data)&&
+            promotion.at("status").text()=="authorized";
+        auto original=std::find_if(existing_findings.begin(),existing_findings.end(),
+            [&](const auto& finding){return finding.at("observation_id").json()==cursor->at("observation_id").json();});
+        const auto purpose=cursor->at("analysis_purpose").text();
+        const bool reference_promotion=original!=existing_findings.end()&&
+            (purpose=="normal_control"||purpose=="baseline_frame_reference")&&
+            original->at("analysis_purpose").text()==purpose&&
+            original->at("analysis_depth").text()=="shallow"&&cursor->at("analysis_depth").text()=="deep"&&
+            cursor->at("analysis_status").text()!="unassessed"&&
+            !cursor->at("request_identity").null()&&
+            original->at("request_identity").json()==cursor->at("request_identity").json();
+        if(!root_promotion&&!reference_promotion){++cursor;continue;}
+        const auto& identity=cursor->at("request_identity");
+        const bool authorized=std::any_of(authorized_requests.begin(),authorized_requests.end(),
+            [&](const auto& request){return request.identity.json()==identity.json()&&
+                (request.profile=="all"||request.profile=="deep");});
+        if(!authorized||original==existing_findings.end()||original->at("analysis_depth").text()!="shallow"||
+           cursor->at("analysis_depth").text()!="deep"||
+           original->at("scope_identity").json()!=cursor->at("scope_identity").json()||
+           (root_promotion&&original->at("scope_identity").json()!=promotion.at("original_scope_identity").json())||
+           original->at("side").json()!=cursor->at("side").json()||
+           original->at("metric_kind").json()!=cursor->at("metric_kind").json()||
+           original->at("source_id").json()!=cursor->at("source_id").json())
+            throw std::runtime_error("incremental root promotion does not match an authorized shallow scope");
+        promoted_observations.insert(cursor->at("observation_id").json());
+        promoted_scopes.insert(cursor->at("scope_identity").json());
+        *original=std::move(*cursor);cursor=additions.erase(cursor);
+    }
     const auto append=[](Value& destination,Value& source,const char* name){
         auto& target=std::get<Array>(destination.data);
         const auto key_for=[&](const Value& row){
@@ -138,6 +183,34 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
             existing.emplace(key,content);target.push_back(std::move(row));
         }
     };
+    const auto replace_promoted=[&](Value& destination,Value& source,const char* key="observation_id"){
+        if(!std::holds_alternative<Array>(destination.data)||!std::holds_alternative<Array>(source.data))return;
+        auto& target=std::get<Array>(destination.data);
+        auto& rows=std::get<Array>(source.data);
+        for(auto cursor=rows.begin();cursor!=rows.end();){
+            if(!std::holds_alternative<Object>(cursor->data)||
+               !promoted_observations.count(cursor->at("observation_id").json())){++cursor;continue;}
+            const auto existing=std::find_if(target.begin(),target.end(),[&](const auto& row){
+                return std::holds_alternative<Object>(row.data)&&
+                    row.at(key).json()==cursor->at(key).json();});
+            if(existing==target.end()){++cursor;continue;}
+            *existing=std::move(*cursor);cursor=rows.erase(cursor);
+        }
+    };
+    const auto receipt_key=[](const Value& row){return Value(Object{{"scope",row.at("scope")},
+        {"mechanism",row.at("mechanism")},{"id",row.at("id")},{"signature_key",row.at("signature_key")}}).json();};
+    auto& incoming_receipts=std::get<Array>(incoming.explanation_receipts.data);
+    auto& existing_receipts=std::get<Array>(current.explanation_receipts.data);
+    for(auto cursor=incoming_receipts.begin();cursor!=incoming_receipts.end();) {
+        if(!promoted_scopes.count(cursor->at("scope").json())){++cursor;continue;}
+        const auto identity=receipt_key(*cursor);
+        const auto old=std::find_if(existing_receipts.begin(),existing_receipts.end(),
+            [&](const auto& row){return receipt_key(row)==identity;});
+        if(old==existing_receipts.end()){++cursor;continue;}
+        *old=std::move(*cursor);cursor=incoming_receipts.erase(cursor);
+    }
+    replace_promoted(current.decisions,incoming.decisions,"id");
+    replace_promoted(current.optimizations,incoming.optimizations,"id");
     append(current.findings,incoming.findings,"findings");
     append(current.decisions,incoming.decisions,"decisions");
     append(current.optimizations,incoming.optimizations,"optimizations");
@@ -148,8 +221,10 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
         auto& fields=std::get<Object>(current.display_evidence.data);
         const auto found=fields.find(entry.first);
         if(found==fields.end())fields.emplace(entry.first,std::move(entry.second));
-        else if(std::holds_alternative<Array>(found->second.data)&&std::holds_alternative<Array>(entry.second.data))
+        else if(std::holds_alternative<Array>(found->second.data)&&std::holds_alternative<Array>(entry.second.data)){
+            if(entry.first=="scope_findings")replace_promoted(found->second,entry.second);
             append(found->second,entry.second,entry.first.c_str());
+        }
         else if(found->second.json()!=entry.second.json())
             throw std::runtime_error("conflicting incremental display evidence");
     }
@@ -164,8 +239,10 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
                 if(existing==current_fields.end())current_fields.emplace(entry.first,std::move(entry.second));
                 else if(existing->second.json()==entry.second.json())continue;
                 else if(unavailable&&(entry.first=="records"||entry.first=="status"||entry.first=="reason"))continue;
-                else if(entry.first=="records"&&std::holds_alternative<Array>(existing->second.data)&&std::holds_alternative<Array>(entry.second.data))
+                else if(entry.first=="records"&&std::holds_alternative<Array>(existing->second.data)&&std::holds_alternative<Array>(entry.second.data)){
+                    replace_promoted(existing->second,entry.second);
                     append(existing->second,entry.second,"findings");
+                }
                 else if(existing->second.json()!=entry.second.json())throw std::runtime_error("conflicting model candidate policy");
             }
             if(unavailable||current.model_candidates.json().size()>7*1024*1024){
@@ -285,11 +362,27 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         control.workers=std::size_t(*slots);
     }
     validate_request(request);check(control);
+    const auto& planning_mode=field(request,"planning_mode");
+    if(!planning_mode.null()&&
+       ((text(planning_mode,"planning_mode")!="fragment_inventory"&&planning_mode.text()!="source_probe")||request.at("kind").text()!="trace"))
+        throw std::invalid_argument("unsupported native planning mode");
     stage="configuration";
     const auto started=std::chrono::steady_clock::now();
     const auto& manifest=request.at("manifest");
     Value config=manifest.at("config");
-    config["_native_execution"]=Object{{"kind",request.at("kind")},{"continuation",request.at("continuation")},
+    Value investigation_continuation=request.at("continuation");
+    // Fact inventory assets are source recovery, not proof of an earlier
+    // dependency investigation. Keep the original request for load_sources.
+    if(const auto* wrapper=std::get_if<Object>(&investigation_continuation.data)) {
+        const auto prior=wrapper->find("previous");
+        if(wrapper->size()==1&&prior!=wrapper->end())
+            if(const auto* previous=std::get_if<Object>(&prior->second.data)) {
+                const auto assets=previous->find("assets");
+                if(previous->size()==1&&assets!=previous->end()&&std::holds_alternative<Array>(assets->second.data))
+                    investigation_continuation=Value();
+            }
+    }
+    config["_native_execution"]=Object{{"kind",request.at("kind")},{"continuation",investigation_continuation},
         {"continuation_request",request.at("continuation_request")},{"unit_identity",request.at("unit_identity")},
         {"analysis_fingerprint",request.at("analysis_fingerprint")},
         {"preparation_identity",request.at("preparation_identity")}};
@@ -312,24 +405,75 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
     range_input["continuation"]=request.at("continuation");
     range_input["continuation_request"]=request.at("continuation_request");
+    if(!planning_mode.null()) {
+        // Coarse acquisition pass: summarize only this leased batch, retain
+        // its durable fact assets and release all Store ownership on return.
+        // The global planner consumes bounded JSON summaries, never Stores.
+        const bool probing=planning_mode.text()=="source_probe";
+        stage=planning_mode.text()=="source_probe"?"source_probe":"fragment_catalogue";
+        auto candidates=probing?source_probe(sources,range_input,control):
+            collect_fragment_candidates(sources,range_input,config,control);check(control);
+        Array descriptors,recovery_assets,source_diagnostics;std::size_t observed=0,unavailable=0;
+        for(const auto& source:sources.entries) {
+            check(control);descriptors.push_back(source.descriptor);
+            if(source.store)++observed;
+            else if(!std::holds_alternative<bool>(source.descriptor.at("skipped_invalid").data)||
+                    !std::get<bool>(source.descriptor.at("skipped_invalid").data))++unavailable;
+            if(!object(source.recovery_asset,"source recovery asset").empty())
+                recovery_assets.push_back(source.recovery_asset);
+            source_diagnostics.emplace_back(Object{{"source_id",source.descriptor.at("source_id")},
+                {"diagnostics",source.diagnostics}});
+        }
+        const char* status=unavailable?(observed?"partial":"failed"):"succeeded";
+        Value analysis=Object{{"status",status},{"execution_status",status},
+            {"run_id",manifest.at("run_id")},{"analysis_fingerprint",request.at("analysis_fingerprint")},
+            {"planning_mode",planning_mode},{"sources",std::move(descriptors)}};
+        analysis[probing?"source_probe":"fragment_candidates"]=std::move(candidates);
+        Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
+            {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},
+            {"analysis_unit_identity",analysis_owner.null()?request.at("unit_identity"):analysis_owner},
+            {"kind",request.at("kind")},{"source_identities",source_identities(manifest)},
+            {"run_id",manifest.at("run_id")},{"configuration",manifest.at("config")},
+            {"budget_receipt",budget},{"payload",Object{{"planning_mode",planning_mode}}}};
+        Value continuation=Object{{"investigation",Object{{"dependency_queries",Object{}},
+                {"eligible_observation_ids",Array{}}}},
+            {"population",Object{}},{"budget_receipt",budget},{"assets",std::move(recovery_assets)}};
+        const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        check(control);
+        return Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
+            {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")},
+            {"analysis",std::move(analysis)},{"receipt",std::move(receipt)},{"continuation",std::move(continuation)},
+            {"diagnostics",Object{{"elapsed_ms",elapsed},{"sources",I(sources.entries.size())},
+                {"source_diagnostics",std::move(source_diagnostics)},{"scopes",I(0)},
+                {"planning_mode",planning_mode}}}};
+    }
     stage="plan_scopes";
     auto plan=plan_scopes(sources,range_input,config,control);check(control);
     stage="bind_observation_identities";
     bind_observation_identities(plan,sources);
     stage="make_scope_queries";
-    auto queries=make_scope_queries(sources,config,budget,control);
+    Value query_configuration=config;
+    if(request.at("kind").text()=="startup") {
+        const auto& startup=field(config,"startup_analysis");
+        const auto& maximum=field(startup,"max_explanation_queries");
+        if(!maximum.null()) {
+            if(query_configuration.at("analysis_policy").null())query_configuration["analysis_policy"]=Object{};
+            query_configuration["analysis_policy"]["max_explanation_queries"]=maximum;
+        }
+    }
+    auto queries=make_scope_queries(sources,query_configuration,budget,control);
     if(!queries)throw std::runtime_error("native unit query session unavailable");
     stage="measure_scopes";
     auto evidence=measure_scopes(plan,*queries,control);check(control);
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
     stage="plan_comparisons";
     auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
-    bool has_baseline=false;
-    for(const auto& source:sources.entries)has_baseline|=source.descriptor.at("side").text()=="baseline";
     stage="comparison_contract";
-    comparisons.contract=metric_comparison_contract(plan.metrics,manifest.at("comparison_context"),has_baseline);
+    // The comparison planner already composes the canonical metric contract
+    // with frame correspondence; do not calculate metric pairing twice.
     stage="comparison_evidence";
     auto initial_requests=materialize_requests(comparisons.evidence_requests,*queries,evidence,control);
+    operation_analysis::complete_frame_comparisons(comparisons,evidence,control);
     auto rounds=I(3);
     const auto& iterative=config.at("iterative_analysis");
     if(!iterative.null()){
@@ -361,16 +505,24 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             for(const auto& field:std::get<Object>(scope.data))finding["scope"][field.first]=field.second;
         finding["operation_alignment"]=binding->second->at("operation_alignment");
         finding["result"]["scope"]=finding.at("scope");
+        const auto source_index=finding.at("scope_identity").at("source_index").integer(-1);
+        if(source_index>=0&&std::size_t(source_index)<sources.entries.size()) {
+            finding["physical_execution_identity"]=physical_execution_identity(
+                sources.entries[std::size_t(source_index)].descriptor,finding.at("scope"));
+            finding["result"]["physical_execution_identity"]=finding.at("physical_execution_identity");
+        }
     }
     const auto investigate_new=[&](const std::vector<ScopeRequest>& requests){
         if(requests.empty())return;
         stage="investigate_requested_scopes";
         auto additional=investigate_requested_scopes(sources,plan,evidence,comparisons,*queries,
             root_policy,budget,requests,control);check(control);
-        merge_investigation(investigation,std::move(additional));
+        merge_investigation(investigation,std::move(additional),requests);
+        refresh_fence_window_contributions(investigation,plan);
     };
     investigate_new(initial_requests);
     PopulationOutput population;
+    Array population_rounds;
     for(I round=0;round<rounds;++round){
         check(control);
         Value validation_policy=config;
@@ -378,14 +530,29 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         validation_policy["_native_execution"]["last_round"]=round+1==rounds;
         stage="validate_population";
         population=validate_population(plan,evidence,comparisons,investigation,*queries,validation_policy,budget,control);check(control);
+        if(const auto* recorded=std::get_if<Array>(&population.analysis_fields.at("deep_investigation_plan").at("rounds").data))
+            for(const auto& row:*recorded)population_rounds.push_back(row);
         if(population.complete)break;
-        // The validator must finish with the original uncovered/budget status
-        // on its last round. The controller cannot convert gaps to completion.
-        if(round+1==rounds||population.next_requests.empty())throw std::runtime_error("native population did not return a terminal coverage receipt");
+        if(population.next_requests.empty())throw std::runtime_error("native population did not return a terminal coverage receipt");
         stage="additional_evidence";
         auto new_requests=materialize_requests(population.next_requests,*queries,evidence,control);
         investigate_new(new_requests);
+        if(round+1==rounds) {
+            // The last extraction round still executes its authorized requests.
+            // Final validation consumes them without inventing another query
+            // round or silently marking unresolved evidence complete.
+            validation_policy["_native_execution"]["finalize_only"]=true;
+            stage="finalize_population";
+            population=validate_population(plan,evidence,comparisons,investigation,*queries,
+                validation_policy,budget,control);check(control);
+            if(!population.complete||!population.next_requests.empty())
+                throw std::runtime_error("native population finalization requested additional evidence");
+        }
     }
+    // Keep only rounds actually executed by this controller, including a final
+    // no-request round. Neither the reducer nor publication invents iterations.
+    population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
+    population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
     stage="result_projection";
     Value analysis=population.analysis_fields;object(analysis,"population analysis fields");
     merge_unique(analysis,investigation.analysis_fields);
@@ -400,10 +567,26 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},{"observation",scope.observation}}));
         original_observations.insert(scope.observation.at("observation_id").text());
     }
+    std::set<std::string> baseline_references;
+    for(const auto& requested:initial_requests)
+        if(requested.identity.at("purpose").text()=="baseline_frame_reference"&&
+           requested.identity.at("side").text()=="baseline"&&
+           requested.identity.at("metric_kind").text()=="jank_reference")
+            baseline_references.insert(requested.identity.at("observation_id").text());
+    std::set<std::string> normal_controls;
+    for(const auto& additional:evidence.additional)
+        if(additional.request.identity.at("purpose").text()=="normal_control"&&
+           additional.request.identity.at("side").text()=="target"&&
+           additional.request.identity.at("metric_kind").text()=="jank_control")
+            normal_controls.insert(additional.request.identity.at("observation_id").text());
     Array business_findings,validation_findings,business_optimizations;
     for(const auto& finding:array(investigation.findings,"investigation findings")) {
         const auto& identity=finding.at("scope_identity");object(identity,"finding scope identity");
-        (original_scopes.count(finding_scope_key(identity))?business_findings:validation_findings).push_back(finding);
+        const bool reference=baseline_references.count(finding.at("observation_id").text())&&
+            finding.at("side").text()=="baseline"&&finding.at("metric_kind").text()=="jank_reference";
+        const bool control_finding=normal_controls.count(finding.at("observation_id").text())&&
+            finding.at("side").text()=="target"&&finding.at("metric_kind").text()=="jank_control";
+        (original_scopes.count(finding_scope_key(identity))||reference||control_finding?business_findings:validation_findings).push_back(finding);
     }
     for(const auto& optimization:array(investigation.optimizations,"investigation optimizations"))
         if(original_observations.count(optimization.at("observation_id").text()))business_optimizations.push_back(optimization);
@@ -442,7 +625,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 }
                 if(descriptor.at("analysis_platform").null())descriptor["analysis_platform"]="all";
             }
-            fixed["sources"].push(std::move(descriptor));
+            fixed["sources"].push(project_source_summary(sources.entries[index],plan,index,
+                config.at("jank_detection").at("mode").text(),std::move(descriptor)));
         }
         Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
             {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
@@ -452,7 +636,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         merge_unique(analysis,fixed);
         identity(analysis,"run_id",manifest.at("run_id"));
         identity(analysis,"analysis_fingerprint",request.at("analysis_fingerprint"));
-        if(trace_mode){project_business_result(analysis,manifest);require_trace_fields(analysis);}
+        if(trace_mode){project_business_result(analysis,manifest);project_native_frame_explanations(analysis,manifest,control);require_trace_fields(analysis);}
         else identity(analysis,"kind",request.at("kind"));
     }
     text(field(analysis,"status"),"analysis.status");
@@ -483,11 +667,18 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         {"population",std::move(population.continuation)},{"budget_receipt",budget},{"assets",std::move(recovery_assets)}};
     check(control);
     const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+    Object additional_request_counts;
+    for(const auto& measured:evidence.additional){
+        const auto purpose=measured.request.identity.at("purpose").text();
+        auto& count=additional_request_counts[purpose];
+        count=count.null()?I(1):count.integer()+1;
+    }
     return Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
         {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")},
         {"analysis",std::move(analysis)},{"receipt",std::move(receipt)},{"continuation",std::move(continuation)},
         {"diagnostics",Object{{"elapsed_ms",elapsed},{"sources",I(sources.entries.size())},
             {"source_diagnostics",std::move(source_diagnostics)},
+            {"additional_scope_request_counts",std::move(additional_request_counts)},
             {"scope_plan",plan.diagnostics},{"measurements",evidence.diagnostics},
             {"scopes",I(plan.scopes.size())},{"investigation",std::move(investigation.diagnostics)}}}};
     }catch(const Cancelled&){
@@ -516,6 +707,9 @@ int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
         if(!bytes||!size)throw std::invalid_argument("empty native unit request");
         ControlView control{cancelled};check(control);auto request=parse_json({bytes,size});check(control);
         if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
+        else if(request.at("schema").text()=="native-fragment-plan-request/1") {
+            auto plan=plan_fragment_catalogues(request,control);check(control);publish(std::move(plan));
+        }
         else if(reduce){
             if(text(field(request,"schema"),"reduce.schema")!="native-analysis-unit-reduce/1")throw std::invalid_argument("invalid native reduce schema");
             const auto& references=field(request,"receipts");array(references,"receipts");

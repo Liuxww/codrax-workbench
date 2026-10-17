@@ -16,7 +16,8 @@ endif()
 
 # Complete production unit: no placeholder implementations or parser-only fallback.
 set(PERFSAGE_UNIT_SOURCES analysis_unit.cpp unit_json.cpp unit_clock.cpp unit_business.cpp unit_continuation.cpp unit_sources.cpp unit_scopes.cpp
-  unit_investigation.cpp unit_verdict_projection.cpp unit_comparison.cpp unit_operations.cpp unit_population.cpp)
+  unit_investigation.cpp unit_verdict_projection.cpp unit_comparison.cpp unit_operations.cpp unit_population.cpp
+  unit_content_paths.cpp unit_presentation.cpp)
 foreach(source IN LISTS PERFSAGE_UNIT_SOURCES)
   if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
     message(FATAL_ERROR "Complete native unit module not delivered: ${source}")

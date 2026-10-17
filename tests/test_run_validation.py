@@ -151,7 +151,8 @@ def test_coverage_counts_baseline_references_separately_from_primary_observation
 
 def test_limitations_preserve_order_and_distinguish_converter_diagnostics():
     rows = [dict(thread_selection={'truncated': True}, result={'wakeup_source_graph': {'status': 'budget_exhausted'}})]
-    result = engine._project_analysis_limitations(
+    from perfsage.vnext.publication_metadata import analysis_limitations
+    result = analysis_limitations(
         {'present_fence': {'adapter': {'event_names': ['present']}}}, {'mode': 'external'},
         [{'status': 'partial'}], {'status': 'budget_exhausted'}, rows,
         {'enabled': True, 'requested': 0, 'status': 'failed'})
@@ -160,22 +161,25 @@ def test_limitations_preserve_order_and_distinguish_converter_diagnostics():
         'wakeup_graph_budget_exhausted_frontier_saved']
 
 
-@pytest.mark.parametrize('helper', ['_validate_population_findings', '_group_validated_findings', '_assemble_run_analysis'])
+@pytest.mark.parametrize('helper', ['reduce', 'trace_result', '_publish_trace'])
 def test_validation_failure_is_durable_and_resume_retries_before_publication(tmp_path, monkeypatch, helper):
     trace = tmp_path / 'target.trace'
     write_trace(trace, 2, 'running', 'target')
     run = engine.create_run([trace], tmp_path / 'workspace', workers=1)
-    original = getattr(engine, helper)
+    from perfsage import native_unit
+    from perfsage.vnext import native_result_projection,native_execution
+    owner={'reduce':native_unit,'trace_result':native_result_projection,'_publish_trace':native_execution}[helper]
+    original = getattr(owner, helper)
 
-    def fail(*args):
+    def fail(*args,**kwargs):
         raise RuntimeError('validation boundary failure: ' + helper)
 
-    monkeypatch.setattr(engine, helper, fail)
+    monkeypatch.setattr(owner, helper, fail)
     with pytest.raises(RuntimeError, match='validation boundary failure'):
         engine.analyze_run(run, workers=1)
     assert not (run / 'analysis.json').exists()
     terminal = [row for row in engine.run_status(run)['stages'] if row['stage'] == 'analyze'][-1]
     assert terminal['status'] == 'failed' and helper in terminal['error']
-    monkeypatch.setattr(engine, helper, original)
+    monkeypatch.setattr(owner, helper, original)
     assert engine.analyze_run(run, workers=1, resume=True)['status'] == 'succeeded'
     assert (run / 'report.html').is_file()

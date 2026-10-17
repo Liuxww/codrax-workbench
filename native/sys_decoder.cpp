@@ -33,7 +33,7 @@ struct Field { std::string name; std::int64_t offset,size; std::uint32_t flags; 
 struct Format { std::vector<Field> fields; bool marker,scheduler,filemap; };
 struct HeaderField {const Field* field=nullptr;bool identity=false,body=false;};
 struct EventDecodePlan {
-    bool payload=false,supplement=false,present=false;
+    bool payload=false,supplement=false,present=false,text_body=false;
     std::vector<HeaderField> header_fields;
 };
 static std::int64_t signed_bits(std::uint64_t value) {
@@ -281,6 +281,7 @@ void sys_formats(Reader& reader,const std::string& data,std::unordered_map<std::
     }
 }
 thread_local std::string sys_facts_error;
+struct FactsBudgetExceeded:std::runtime_error {using std::runtime_error::runtime_error;};
 }
 SYS_API const char* perfsage_sys_facts_error()noexcept{return sys_facts_error.c_str();}
 SYS_API int perfsage_sys_facts_abi()noexcept{return 1;}
@@ -292,10 +293,11 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
     const char* const* present_fields,int present_continuous,void** output,bool metadata_only)noexcept{
     if(output)*output=nullptr;sys_facts_error.clear();
     try{
-        if(!output||!data||size>max_bytes||size>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
-            throw std::runtime_error("trace byte budget exceeded");
+        if(!output||!data)throw std::runtime_error("invalid HiTrace fact build input");
+        if(size>max_bytes||size>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
+            throw FactsBudgetExceeded("trace byte budget exceeded");
         if(max_events>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
-            throw std::runtime_error("trace event budget exceeds signed 64-bit fact limits");
+            throw FactsBudgetExceeded("trace event budget exceeds signed 64-bit fact limits");
         Reader reader(data,size,max_events);if(size<12)throw std::runtime_error("truncated HiTrace file header");
         const auto cpus=(reader.number(8,4)>>1)&31;
         if(!reader.number(0,2)||!cpus)throw std::runtime_error("invalid HiTrace file header");
@@ -329,6 +331,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                     if(!value)throw std::runtime_error("invalid present adapter");return name==value;});
             }
             EventDecodePlan plan;plan.present=present;plan.payload=(uses&perfsage::facts::analysis_payload)||present;
+            plan.text_body=item.second.marker||(uses&perfsage::facts::text_body_payload);
             plan.supplement=(uses&perfsage::facts::export_supplement)||present||perfsage::facts::supplemental_header(name);
             if(!plan.payload) {
                 std::unordered_map<std::string,const Field*> last;
@@ -357,7 +360,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         while(reader.next(cursor)){
             const auto record=std::get<1>(cursor),length=std::get<2>(cursor);if(length<2)continue;
             const auto id=std::uint32_t(reader.number(record,2));const auto found=reader.formats.find(id);if(found==reader.formats.end())continue;
-            if(++reader.line>max_events)throw std::runtime_error("trace event budget exceeded");
+            if(++reader.line>max_events)throw FactsBudgetExceeded("trace event budget exceeded");
             if((reader.line&4095)==1&&cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
             const auto& format=found->second;
             const auto& decode_plan=decode_plans.at(id);
@@ -389,7 +392,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                     builder.note_quality(std::int64_t(reader.line),"malformed_hitrace_event_payload_skipped");continue;
                  }
                 if(body_fields)body_size+=body_fields-1;
-                if(body_size>max_line)throw std::runtime_error("decoded event exceeds record budget");
+                if(body_size>max_line)throw FactsBudgetExceeded("decoded event exceeds record budget");
                 const auto name=names.find(tid);
                 builder.consume({std::int64_t(timestamp),tid,std::int64_t(std::get<5>(cursor)),std::int64_t(reader.line),
                     event_names.at(id),tid==0?"<idle>":name==names.end()?"<...>":name->second,"",{}});
@@ -411,9 +414,10 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                     event.fields["ino"]=ino.str();
                     if(row.order>=0)event.fields["order"]=std::to_string(row.order);
                     builder.consume(std::move(event));
-                    auto& fact=builder.store.metadata["filemap_events"].items().back();
+                    auto fact=builder.store.event_rows("filemap_events")[builder.store.event_rows("filemap_events").size()-1].project();
                     fact["cpu"]=row.cpu;fact["source_offset"]=static_cast<std::int64_t>(row.offset);
                     fact["source_reference"]="sys_byte_offset";
+                    builder.store.replace_last_event("filemap_events",std::move(fact));
                 }catch(const std::runtime_error&) {
                     builder.note_quality(std::int64_t(reader.line),"malformed_hitrace_filemap_payload_skipped");
                 }
@@ -428,8 +432,10 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                     if(field.name=="common_pid")e.tid=reader.signed_integer(record,length,field);
                     if(field.name.rfind("common_",0)==0)continue;
                     auto value=reader.field(record,length,field);e.fields[field.name]=value;
-                    const auto previous=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==field.name;});
-                    if(previous==values.end())values.emplace_back(field.name,std::move(value));else previous->second=std::move(value);
+                    if(decode_plan.text_body&&!format.marker) {
+                        const auto previous=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==field.name;});
+                        if(previous==values.end())values.emplace_back(field.name,std::move(value));else previous->second=std::move(value);
+                    }
                 }
             }catch(const std::overflow_error&){throw;}
              catch(const std::runtime_error&){
@@ -440,8 +446,16 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 continue;
              }
             if(format.marker){for(const auto* key:{"buf","buffer","str"})if(e.fields.count(key)){e.body=e.fields.at(key);break;}}
-            else for(const auto& v:values){if(!e.body.empty())e.body+=' ';e.body+=v.first;e.body+='=';e.body+=v.second;}
-            if(e.body.size()>max_line)throw std::runtime_error("decoded event exceeds record budget");
+            else if(decode_plan.text_body)for(const auto& v:values){if(!e.body.empty())e.body+=' ';e.body+=v.first;e.body+='=';e.body+=v.second;}
+            // The fact builder consumes typed fields for scheduler/resource
+            // events. Keep the original decoded-text budget without allocating
+            // a second key=value representation that no consumer reads.
+            std::uint64_t body_size=e.body.size();
+            if(!format.marker&&!decode_plan.text_body) {
+                for(const auto& field:e.fields)body_size+=field.first.size()+1+field.second.size();
+                if(!e.fields.empty())body_size+=e.fields.size()-1;
+            }
+            if(body_size>max_line)throw FactsBudgetExceeded("decoded event exceeds record budget");
             const auto name=names.find(e.tid);e.name=e.tid==0?"<idle>":name==names.end()?"<...>":name->second;
             if(first_observed<0)first_observed=e.stamp;last_observed=e.stamp;
             if(metadata_only) {
@@ -468,7 +482,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             builder.store.metadata["source_ref_kind"]="source_line";
         }
         *output=perfsage::facts::own(std::move(builder.store));return 0;
-    }catch(const std::exception& e){sys_facts_error=e.what();return 1;}catch(...){sys_facts_error="native SYS fact allocation failed";return 1;}
+    }catch(const FactsBudgetExceeded& e){sys_facts_error=e.what();return 3;}
+     catch(const std::exception& e){sys_facts_error=e.what();return 1;}catch(...){sys_facts_error="native SYS fact allocation failed";return 1;}
 }
 
 SYS_API int perfsage_sys_facts_build(const unsigned char* data,std::uint64_t size,

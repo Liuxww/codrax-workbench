@@ -1,0 +1,391 @@
+#include "unit_content_paths.h"
+#include "marker_semantics.h"
+#include "hitrace_name.h"
+#include <algorithm>
+#include <charconv>
+#include <cctype>
+#include <map>
+#include <regex>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+
+namespace perfsage::unit {
+bool application_supply_missing(const TargetSupplyEvidence& facts) noexcept {
+    return facts.target_resolved&&facts.update_required&&facts.producer_coverage_complete&&
+        facts.observed_start_ns>=0&&facts.observed_start_ns<facts.deadline_ns&&
+        facts.deadline_ns<facts.observed_end_ns&&facts.target_submissions_before_deadline==0;
+}
+namespace {
+using facts::Function;using facts::Object;using facts::Array;
+const Value& field(const Value& row,const char* key) {
+    static const Value absent;const auto* obj=std::get_if<Object>(&row.data);
+    if(!obj)return absent;const auto it=obj->find(key);return it==obj->end()?absent:it->second;
+}
+void check(const ControlView& c){if(c.cancelled&&*c.cancelled)throw std::runtime_error("content association cancelled");}
+I capture(std::string_view text,const char* expression) {
+    text=perfsage::hitrace_name(text);
+    // Immutable emitter patterns, compiled once; no per-frame regex creation.
+    static const std::map<std::string,std::regex> patterns=[] {
+        std::map<std::string,std::regex> out;
+        for(const auto* pattern:{R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))",R"(doFrame\s+([0-9]+))",
+            R"(queueId:\s*([0-9]+))",R"(sequence:\s*([0-9]+))",R"(now:\s*([0-9]+))",
+            R"(seq\s*=\s*([0-9]+))",R"(acquireTimeStamp\s*=\s*([0-9]+))",
+            R"(PresentFence_([0-9]+))",R"(PresentFence_[0-9]+\s+([0-9]+))"})out.emplace(pattern,std::regex(pattern));
+        return out;
+    }();
+    const auto& pattern=patterns.at(expression);std::match_results<std::string_view::const_iterator> m;
+    if(!std::regex_search(text.begin(),text.end(),m,pattern))return -1;
+    const auto end=std::size_t(m.position(1)+m.length(1));
+    if(end<text.size()&&(std::isalnum(static_cast<unsigned char>(text[end]))||text[end]=='_'))return -1;
+    std::match_results<std::string_view::const_iterator> repeated;
+    if(std::regex_search(m.suffix().first,text.end(),repeated,pattern))return -1;
+    const auto* first=text.data()+m.position(1);const auto* last=first+m.length(1);
+    I n=-1;const auto parsed=std::from_chars(first,last,n);
+    return parsed.ec==std::errc()&&parsed.ptr==last?n:-1;
+}
+bool has(const Function& f,const char* text){return perfsage::hitrace_name(f.name).find(text)!=std::string_view::npos;}
+bool named(const Function& f,const char* text){return perfsage::hitrace_name(f.name)==text;}
+std::string callback_package(const Function& f) {
+    const auto name=perfsage::hitrace_name(f.name);const auto begin=name.find("SurfaceView[");
+    if(begin==std::string_view::npos)return {};
+    const auto end=name.find('/',begin+12);if(end==std::string_view::npos)return {};
+    return std::string(name.substr(begin+12,end-begin-12));
+}
+bool contains(const Function& f,I stamp){return f.start<=stamp&&stamp<f.end;}
+bool usable(const Function& f){return f.closed&&f.end>f.start&&!f.asynchronous&&!perfsage::non_stack_marker(f.name,f.asynchronous);}
+std::string surface(const Function& f) {
+    const auto name=perfsage::hitrace_name(f.name);
+    const auto pos=name.find("name: ");if(pos==std::string_view::npos)return {};
+    const auto first=pos+6;const auto last=name.find(" queueId:",first);
+    return std::string(name.substr(first,last==std::string_view::npos?last:last-first));
+}
+Value proof(const Function& f) {return Object{{"thread_id",f.tid},{"start_ns",f.start},
+    {"end_ns",f.end},{"source_line",f.line},{"name",f.name}};}
+struct Pair {I sender,receiver,start,received,end=-1;};
+struct Flush {const Function* call;I queue,sequence;std::string name;};
+std::string node_identity(const Function& f,bool parent=false,bool draw=false) {
+    static const std::regex node(R"(surfaceHandler\(id:\s*([0-9]+)\))"),ancestor(R"(parentNodeId\s*=\s*([0-9]+))"),
+        drawn(R"(^RSSurfaceRenderNodeDrawable::OnDraw\[.*\].*?, id:([0-9]+), alpha:)" );
+    const auto name=perfsage::hitrace_name(f.name);std::match_results<std::string_view::const_iterator> match;
+    if(!std::regex_search(name.begin(),name.end(),match,draw?drawn:parent?ancestor:node))return {};
+    std::uint64_t id=0;const auto* first=name.data()+match.position(1);const auto* last=first+match.length(1);
+    const auto parsed=std::from_chars(first,last,id);
+    return parsed.ec==std::errc{}&&parsed.ptr==last?std::to_string(id):std::string();
+}
+struct Acquired {const Function* call;I queue,sequence,cycle;std::string node,parent;};
+struct FunctionIndex {
+    std::vector<const Function*> rows;std::vector<I> prefix_end;
+    void push_back(const Function* call){rows.push_back(call);}
+    void finish(){I end=-1;for(const auto* call:rows){end=std::max(end,call->end);prefix_end.push_back(end);}}
+};
+}
+struct ContentPathIndex::Data {
+    const facts::Store* store;
+    std::map<I,FunctionIndex> producers,draws,callbacks,egl_swaps,compositions,commits,rs_renders;
+    std::map<std::pair<I,std::string>,std::vector<const Function*>> node_draws;
+    std::map<std::pair<I,I>,std::vector<const Function*>> application_ids;
+    std::map<I,std::set<std::string>> application_packages;
+    std::map<std::tuple<I,I,I>,std::vector<const Flush*>> flush_ids;
+    std::map<I,std::vector<const Acquired*>> acquisition_cycles;
+    std::vector<Flush> flushes;
+    std::vector<Acquired> acquired;
+    std::vector<const Function*> fences,waits;
+    std::vector<I> wait_prefix_end;
+    std::map<std::tuple<I,I,I>,std::vector<const Function*>> fence_keys;
+    std::map<I,std::vector<Pair>> services;
+    std::map<I,std::vector<I>> service_prefix_end;
+
+    I pid(I tid) const {const auto* p=store->process_id(tid);return p?*p:-1;}
+    const Function* enclosing(const std::map<I,FunctionIndex>& groups,I tid,I stamp,bool unique=false) const {
+        const auto group=groups.find(tid);if(group==groups.end())return nullptr;
+        const Function* selected=nullptr;
+        const auto& index=group->second;
+        const auto first=std::upper_bound(index.prefix_end.begin(),index.prefix_end.end(),stamp);
+        for(std::size_t i=std::size_t(first-index.prefix_end.begin());i<index.rows.size();++i) {
+            const auto* call=index.rows[i];
+            if(call->start>stamp)break;
+            if(contains(*call,stamp)) {
+                if(unique&&selected)return nullptr;
+                if(!selected||call->end-call->start<selected->end-selected->start)selected=call;
+            }
+        }
+        return selected;
+    }
+    const Function* producer(I tid,I stamp,Array& edges,const ControlView& control) const {
+        std::set<std::pair<I,I>> visited;
+        // This adapter follows synchronous Binder service spans, never wakeups
+        // or the nearest IPC thread. Depth is the finite guest bridge topology.
+        for(int depth=0;depth<3;++depth) {
+            check(control);if(!visited.emplace(tid,stamp).second)return nullptr;
+            if(const auto* p=enclosing(producers,tid,stamp))return p;
+            const auto group=services.find(tid);if(group==services.end())return nullptr;
+            const Pair* selected=nullptr;
+            const auto& ends=service_prefix_end.at(tid);
+            const auto first=std::upper_bound(ends.begin(),ends.end(),stamp);
+            for(std::size_t i=std::size_t(first-ends.begin());i<group->second.size();++i) {
+                const auto& service=group->second[i];if(service.received>stamp)break;
+                if(stamp<service.end&&(!selected||service.received>selected->received))selected=&service;
+            }
+            if(!selected)return nullptr;
+            edges.emplace_back(Object{{"kind","typed_binder_service"},{"sender_tid",selected->sender},
+                {"receiver_tid",selected->receiver},{"send_ns",selected->start},
+                {"receive_ns",selected->received},{"reply_ns",selected->end}});
+            tid=selected->sender;stamp=selected->start;
+        }
+        return nullptr;
+    }
+    ContentProducer describe(const Function& source,Array edges) const {
+        ContentProducer out;out.tid=source.tid;out.pid=pid(out.tid);
+        const auto* callback=enclosing(callbacks,out.tid,source.start);
+        const auto* draw=enclosing(draws,out.tid,source.start);
+        const auto* egl=enclosing(egl_swaps,out.tid,source.start);
+        if(egl&&egl->end<source.end)egl=nullptr;
+        const auto* task=callback?callback:draw?draw:egl?egl:&source;
+        out.start_ns=task->start;out.end_ns=task->end;
+        std::string path=callback&&has(*callback,"SurfaceView[")?"surfaceview_blast":
+            draw&&has(*draw,"prepareAndDraw")?"renderthread_self_driven":
+            named(source,"NativeWindowFlushBuffer")?"oh_native_window":
+            !draw&&egl?"native_egl":"buffer_producer";
+        if(out.tid==out.pid&&path!="oh_native_window")path="main_buffer_producer";
+        if(draw) {
+            const I id=capture(draw->name,R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))");
+            const Function* main=nullptr;
+            const auto candidates=application_ids.find({out.pid,id});
+            if(id>=0&&candidates!=application_ids.end())
+                for(const auto* frame:candidates->second)if(frame->start<=draw->start) {
+                    if(main){main=nullptr;break;}main=frame;
+                }
+            if(main){out.application_tid=main->tid;out.application_start_ns=main->start;
+                out.application_end_ns=main->end;path="main_renderthread";}
+        }
+        const auto* name=store->thread_name(out.tid);
+        const std::string prefix=name&&!name->empty()&&*name!="<...>"?*name+" 线程":"内容生产线程";
+        const std::string description=path=="surfaceview_blast"?"通过 SurfaceView／BLAST 独立提交 Buffer":
+            path=="renderthread_self_driven"?"通过自驱绘制提交 Buffer":
+            path=="oh_native_window"?"通过 NativeWindow 提交 Buffer":
+            path=="native_egl"?"通过 EGL 交换提交 Buffer":"提交 Buffer";
+        out.evidence=Object{{"path",path},{"producer_tid",out.tid},{"process_id",out.pid},
+            {"producer",proof(source)},{"task",proof(*task)},{"thread_name",name?Value(*name):Value()},
+            {"description",prefix+description},{"edges",std::move(edges)},
+            {"presentation_claim",false},{"target_validation","unresolved"}};
+        if(out.application_tid>0)out.evidence["application_frame"]=Object{{"thread_id",out.application_tid},
+            {"start_ns",out.application_start_ns},{"end_ns",out.application_end_ns}};
+        return out;
+    }
+};
+
+ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control) {
+    auto data=std::make_shared<Data>();data->store=&store;std::size_t visited=0;
+    for(const auto& thread:store.function_threads()) {
+        I last_queue=-1,last_cycle=-1;const auto* name=store.thread_name(thread.first);
+        for(const auto& f:thread.second) {
+            if((visited++&1023u)==0)check(control);
+            if(!f.closed||f.end<f.start)continue;
+            if(has(f,"PresentFence_")) {
+                if(has(f,"Waiting for PresentFence_"))data->waits.push_back(&f);
+                else data->fences.push_back(&f);
+            }
+            if(!usable(f))continue;
+            const auto semantic=perfsage::hitrace_name(f.name);
+            if(has(f,"ProducerSurfaceDelegator::QueueBuffer")||semantic.rfind("queueBuffer",0)==0||
+                has(f,"::queueBuffer")||named(f,"NativeWindowFlushBuffer"))data->producers[thread.first].push_back(&f);
+            if(named(f,"eglSwapBuffers")||named(f,"eglSwapBuffersWithDamageKHR"))
+                data->egl_swaps[thread.first].push_back(&f);
+            if(has(f,"Choreographer#doFrame ")) {
+                const I id=capture(f.name,R"(doFrame\s+([0-9]+))");
+                if(id>=0)data->application_ids[{data->pid(thread.first),id}].push_back(&f);
+            }
+            if(has(f,"DrawFrame")||has(f,"drawFrame")||has(f,"syncAndDrawFrame")||has(f,"prepareAndDraw "))
+                data->draws[thread.first].push_back(&f);
+            if(has(f,"onFrameAvailable - ")) {
+                data->callbacks[thread.first].push_back(&f);
+                const auto package=callback_package(f);
+                if(!package.empty())data->application_packages[data->pid(thread.first)].insert(package);
+            }
+            if(has(f,"ProcessComposerFrame"))data->compositions[thread.first].push_back(&f);
+            if(semantic.rfind("Render vsyncId:",0)==0)data->rs_renders[thread.first].push_back(&f);
+            if(semantic.rfind("RSSurfaceRenderNodeDrawable::OnDraw[",0)==0) {
+                const auto id=node_identity(f,false,true);
+                if(!id.empty())data->node_draws[{data->pid(thread.first),id}].push_back(&f);
+            }
+            if(name&&name->rfind("CompThread_",0)==0&&has(f,"CommitLayers "))data->commits[thread.first].push_back(&f);
+            if(has(f,"FlushBuffer name:")&&!has(f,"DoFlushBuffer")) {
+                const I queue=capture(f.name,R"(queueId:\s*([0-9]+))"),seq=capture(f.name,R"(sequence:\s*([0-9]+))");
+                if(queue>=0&&seq>=0)data->flushes.push_back({&f,queue,seq,surface(f)});
+            }
+            if(has(f,"ReceiveVsync name:rs ")){last_cycle=capture(f.name,R"(now:\s*([0-9]+))");last_queue=-1;}
+            if(has(f,"AcquireBuffer name:"))last_queue=capture(f.name,R"(queueId:\s*([0-9]+))");
+            if(has(f,"AcquireBuffer success")&&last_queue>=0&&last_cycle>=0) {
+                const I seq=capture(f.name,R"(seq\s*=\s*([0-9]+))");
+                const I cycle=capture(f.name,R"(acquireTimeStamp\s*=\s*([0-9]+))");
+                if(seq>=0&&cycle==last_cycle)data->acquired.push_back({&f,last_queue,seq,cycle,node_identity(f),node_identity(f,true)});
+                last_queue=-1;
+            }
+        }
+    }
+    const auto order=[](const auto* a,const auto* b){return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);};
+    for(auto& group:data->node_draws)std::stable_sort(group.second.begin(),group.second.end(),order);
+    for(auto* groups:{&data->producers,&data->draws,&data->callbacks,&data->egl_swaps,&data->compositions,&data->commits,&data->rs_renders})
+        for(auto& group:*groups)group.second.finish();
+    for(auto* rows:{&data->waits,&data->fences})std::stable_sort(rows->begin(),rows->end(),order);
+    I wait_end=-1;for(const auto* wait:data->waits){wait_end=std::max(wait_end,wait->end);data->wait_prefix_end.push_back(wait_end);}
+    for(const auto* fence:data->fences) {
+        if((visited++&1023u)==0)check(control);
+        const I display=capture(fence->name,R"(PresentFence_([0-9]+))"),serial=capture(fence->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+        if(display>=0&&serial>=0)data->fence_keys[{data->pid(fence->tid),display,serial}].push_back(fence);
+    }
+    std::stable_sort(data->flushes.begin(),data->flushes.end(),[](const auto& a,const auto& b){return a.call->start<b.call->start;});
+    for(const auto& flush:data->flushes)data->flush_ids[{data->pid(flush.call->tid),flush.queue,flush.sequence}].push_back(&flush);
+    for(const auto& acquired:data->acquired)data->acquisition_cycles[acquired.cycle].push_back(&acquired);
+    // Pair service entries with their stack-matching synchronous replies.
+    // An unmatched reply invalidates the active stack rather than guessing.
+    struct Endpoint {I stamp,tid,peer,line;bool reply;Pair pair;};std::vector<Endpoint> endpoints;
+    if(const auto* binder=data->flushes.empty()?nullptr:store.metadata_family("binder_pairs")) {
+        if(const auto* pairs=std::get_if<Array>(&field(*binder,"pairs").data))for(const auto& p:*pairs) {
+            if((visited++&1023u)==0)check(control);
+            const auto* reply=std::get_if<I>(&field(p,"reply").data);if(!reply)continue;
+            Pair pair{field(p,"sender_tid").integer(-1),field(p,"receiver_tid").integer(-1),
+                field(p,"start_ns").integer(-1),field(p,"end_ns").integer(-1)};
+            if(pair.sender<=0||pair.receiver<=0||pair.start<0||pair.received<pair.start)continue;
+            const auto* lines=std::get_if<Array>(&field(p,"evidence_lines").data);
+            const I send_line=lines&&!lines->empty()?(*lines)[0].integer(-1):-1;
+            const I receive_line=lines&&lines->size()>1?(*lines)[1].integer(-1):-1;
+            if(*reply==0)endpoints.push_back({pair.received,pair.receiver,pair.sender,receive_line,false,pair});
+            else if(*reply==1)endpoints.push_back({pair.start,pair.sender,pair.receiver,send_line,true,pair});
+        }
+    }
+    std::stable_sort(endpoints.begin(),endpoints.end(),[](const auto& a,const auto& b){return std::tie(a.stamp,a.line)<std::tie(b.stamp,b.line);});
+    std::map<I,std::vector<Pair>> active;
+    for(const auto& endpoint:endpoints) {
+        if((visited++&1023u)==0)check(control);
+        auto& stack=active[endpoint.tid];
+        if(!endpoint.reply){stack.push_back(endpoint.pair);continue;}
+        if(stack.empty())continue;
+        if(stack.back().sender!=endpoint.peer){stack.clear();continue;}
+        auto service=stack.back();stack.pop_back();service.end=endpoint.stamp;
+        if(service.end>service.received)data->services[service.receiver].push_back(service);
+    }
+    for(auto& group:data->services) {
+        std::stable_sort(group.second.begin(),group.second.end(),[](const auto& a,const auto& b){return a.received<b.received;});
+        I end=-1;auto& prefix=data->service_prefix_end[group.first];
+        for(const auto& service:group.second){end=std::max(end,service.end);prefix.push_back(end);}
+    }
+    check(control);data_=std::move(data);
+}
+
+std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I lookback,
+        const std::string& application,const ControlView& control) const {
+    check(control);std::vector<ContentProducer> result;if(start<0||end<=start||lookback<0)return result;
+    const auto& d=*data_;const I lower=start>lookback?start-lookback:0;
+    const Function* wait=nullptr;
+    I display_domain=-1;
+    const auto first_wait=std::upper_bound(d.wait_prefix_end.begin(),d.wait_prefix_end.end(),start);
+    for(std::size_t i=std::size_t(first_wait-d.wait_prefix_end.begin());i<d.waits.size();++i) {
+        const auto* row=d.waits[i];if(row->start>=end)break;if(row->end<=start)continue;
+        const I domain=capture(row->name,R"(PresentFence_([0-9]+))");
+        if(display_domain>=0&&domain!=display_domain)return result;
+        display_domain=domain;
+        if(!wait||row->start>wait->start)wait=row;
+    }
+    if(!wait||d.pid(wait->tid)<=0)return result;
+    const I display=capture(wait->name,R"(PresentFence_([0-9]+))"),serial=capture(wait->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+    if(display<0||serial<0)return result;
+    const Function* composition=nullptr;
+    const auto fences=d.fence_keys.find({d.pid(wait->tid),display,serial});if(fences==d.fence_keys.end())return result;
+    for(const auto* fence:fences->second)if(fence->start>=lower&&fence->start<end) {
+        const auto* task=d.enclosing(d.compositions,fence->tid,fence->start,true);
+        if(!task||task->start<lower)continue;
+        if(composition&&composition!=task)return result;composition=task;
+    }
+    if(!composition)return result;
+    const Function* commit=nullptr;
+    const auto commits=d.commits.find(composition->tid);if(commits==d.commits.end())return result;
+    auto commit_row=std::lower_bound(commits->second.rows.begin(),commits->second.rows.end(),composition->start,
+        [](const auto* row,I stamp){return row->start<stamp;});
+    for(;commit_row!=commits->second.rows.end()&&(*commit_row)->start<composition->end;++commit_row) {
+        if(commit)return result;commit=*commit_row;
+    }
+    if(!commit)return result;const I cycle=capture(commit->name,R"(now:\s*([0-9]+))");
+    std::set<std::tuple<I,I,I,I,I,I>> seen;
+    const auto acquisitions=d.acquisition_cycles.find(cycle);if(acquisitions==d.acquisition_cycles.end())return result;
+    for(const auto* acquired:acquisitions->second) {
+        const auto& acquisition=*acquired;
+        check(control);if(acquisition.cycle!=cycle||d.pid(acquisition.call->tid)!=d.pid(commit->tid)||acquisition.call->start>=commit->start)continue;
+        const Flush* selected=nullptr;
+        const auto flushes=d.flush_ids.find({d.pid(acquisition.call->tid),acquisition.queue,acquisition.sequence});
+        if(flushes!=d.flush_ids.end()) {
+            auto cursor=std::lower_bound(flushes->second.begin(),flushes->second.end(),acquisition.call->start,
+                [](const auto* flush,I stamp){return flush->call->start<stamp;});
+            if(cursor!=flushes->second.begin()){--cursor;if((*cursor)->call->start>=lower)selected=*cursor;}
+        }
+        const auto commit_name=perfsage::hitrace_name(commit->name);
+        if(!selected||selected->name.empty()||
+            (commit_name.find("Names:"+selected->name+",zorder:")==std::string_view::npos&&
+             commit_name.find(","+selected->name+",zorder:")==std::string_view::npos))continue;
+        Array edges;const auto* producer=d.producer(selected->call->tid,selected->call->start,edges,control);
+        if(!producer||producer->start<lower||producer->start>=end)continue;
+        auto linked=d.describe(*producer,std::move(edges));
+        if(linked.pid<=0)continue;
+        const auto* callback=d.enclosing(d.callbacks,producer->tid,producer->start);
+        const auto* app=d.store->thread_name(linked.pid);
+        const auto packages=d.application_packages.find(linked.pid);
+        const bool exact_package=packages!=d.application_packages.end()&&packages->second.size()==1&&packages->second.count(application);
+        if(!application.empty()&&(!callback||callback_package(*callback)!=application)&&
+            (!app||*app!=application)&&!exact_package)continue;
+        if(!seen.emplace(linked.tid,linked.start_ns,linked.end_ns,selected->queue,
+            selected->sequence,selected->call->start).second)continue;
+        linked.evidence["flush"]=proof(*selected->call);linked.evidence["acquire"]=proof(*acquisition.call);
+        linked.evidence["queue_id"]=selected->queue;linked.evidence["buffer_sequence"]=selected->sequence;
+        linked.evidence["submission_generation_ns"]=selected->call->start;
+        linked.evidence["composition"]=proof(*composition);linked.evidence["commit"]=proof(*commit);
+        linked.evidence["present_fence"]=proof(*wait);linked.evidence["surface_name"]=selected->name;
+        linked.evidence["association"]="binder_queue_sequence_cycle_batch";
+        linked.evidence["submission_witness"]="consumer_acquired";
+        if(!acquisition.node.empty()) {
+            linked.evidence["consumer_node"]=Object{{"node_id",acquisition.node},{"parent_node_id",acquisition.parent},
+                {"source",proof(*acquisition.call)},{"status","acquired_node_observed"}};
+            const auto group=d.node_draws.find({d.pid(acquisition.call->tid),acquisition.node});
+            Array work;
+            if(group!=d.node_draws.end())for(auto cursor=std::lower_bound(group->second.begin(),group->second.end(),acquisition.call->start,
+                [](const auto* row,I stamp){return row->start<stamp;});cursor!=group->second.end()&&(*cursor)->start<commit->start;++cursor) {
+                const auto* draw=*cursor;check(control);
+                const auto* render=d.enclosing(d.rs_renders,draw->tid,draw->start,true);
+                if(!render||draw->end>render->end)continue;
+                static const std::regex vsync(R"(vsyncId:\s*([0-9]+))");
+                const auto identity=[](const Function& f){
+                    const auto name=perfsage::hitrace_name(f.name);std::match_results<std::string_view::const_iterator> m;
+                    return std::regex_search(name.begin(),name.end(),m,vsync)?m[1].str():std::string();
+                };
+                if(identity(*render).empty()||identity(*render)!=identity(*commit))continue;
+                work.push_back(proof(*draw));
+            }
+            if(!work.empty())linked.evidence["consumer_node"]["render_work"]=std::move(work);
+        }
+        linked.evidence["gaps"]=Array{"target_operation_visibility_unresolved","per_buffer_presentation_unresolved"};
+        result.push_back(std::move(linked));
+    }
+    std::stable_sort(result.begin(),result.end(),[](const auto& a,const auto& b){return std::tie(a.start_ns,a.tid)<std::tie(b.start_ns,b.tid);});
+    return result;
+}
+
+Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) const {
+    check(control);Array paths;const auto& d=*data_;std::set<std::tuple<I,I,I,std::string>> seen;
+    if(pid>0&&start>=0&&end>start)for(const auto& group:d.producers)if(d.pid(group.first)==pid) {
+        const auto& rows=group.second.rows;
+        auto cursor=std::lower_bound(rows.begin(),rows.end(),start,
+            [](const Function* f,I stamp){return f->start<stamp;});
+        for(;cursor!=rows.end()&&(*cursor)->start<end;++cursor) {
+            check(control);auto producer=d.describe(**cursor,{});
+            const auto path=field(producer.evidence,"path").text();
+            if(path!="surfaceview_blast"&&path!="renderthread_self_driven"&&path!="native_egl")continue;
+            if(!seen.emplace(producer.tid,producer.start_ns,producer.end_ns,path).second)continue;
+            paths.push_back(std::move(producer.evidence));
+        }
+    }
+    return Object{{"schema","content-path-validation/1"},{"classification_id",content_presented_id},
+        {"status",paths.empty()?"not_observed":"independent_submission_observed"},
+        {"paths",std::move(paths)},{"visual_jank_disposition","unresolved"},{"presentation_claim",false},
+        {"gaps",Array{"operation_target_set_unresolved","visible_timely_presentation_unresolved"}}};
+}
+}

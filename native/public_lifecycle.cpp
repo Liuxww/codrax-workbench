@@ -175,6 +175,15 @@ void resolve_binder(Source& out,const PerfsageBinderEvent* events,size_t count) 
 }
 
 PERFSAGE_KERNEL int perfsage_public_lifecycle_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_function_mask(const char* const* names,size_t count,
+    std::uint8_t* selected) {
+    if(count&&(!names||!selected))return 2;
+    for(size_t i=0;i<count;++i)if(!names[i])return 2;
+    for(size_t i=0;i<count;++i) {
+        selected[i]=perfsage::ffrt_transport_candidate(names[i])?1:0;
+    }
+    return 0;
+}
 PERFSAGE_KERNEL int perfsage_public_lifecycle_async_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_public_lifecycle_create(const PerfsageBinderEvent* events,size_t event_count,
     const PerfsageLifecycleFunction* functions,size_t function_count,const int64_t* states,size_t state_count,

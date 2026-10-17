@@ -12,6 +12,19 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 
 - [离线 UML 图册](index.html)：模块总览及七个领域类图，可打开 SVG 放大。
 - [接口契约与验收](contracts.md)：输入输出、身份、所有权、错误、性能和安全约束。
+- [丢帧／启动源码与点位链路](public-execution-source-map.md)：固定公开源码、发射语义、控制流、现有实现与优化缺口。
+- [AOSP／OH／卓易通帧分析流水线](render-pipeline-analysis-design.md)：设计稿；平台流水线、共用角色、阶段裁切与组合、统一根因及待实施验收，不代表已接通。
+- [OH 原生与卓易通优先链路](oh-guest-native-frame-chain.md)：当前最高优先级；OH 命令／直接 Surface 双入口、卓易通直接 Buffer 关联线索、RS 共用调查及窗口长帧策略，仅设计。
+- [按操作、目标内容与呈现判断丢帧](content-target-jank-design.md)：目标集合／需求／呈现准入；Fence 双生产者反查及雷达独立提交观测已局部接入，共用分类 ID；目标可见呈现及正向正常分类仍待完整事实适配，实施边界见 contracts.md。
+- [AOSP 内容更新路径](aosp-content-update-paths.md)：RT 自驱动画／动态图像、GL／Canvas／Vulkan、媒体／相机、属性事务／系统动画、sideband／shared、远程内容及 TextureView 输入输出边界；仅设计，列明源码审查深度与待补来源。
+- [共同 RS 事务选择续补](../native-rs-transaction-selection.md)：普通 OH 帧、Fence 与补充证据共用 C++ 选择语法；cache／skip 区分、完整 unsigned 索引、一帧多事务与提交代次；实现及集中验收边界。
+- [图层与呈现实施记录](../native-layer-presentation.md)：OH Buffer 消费节点、标准 Perfetto SQLite FrameTimeline 和显示侧端点验证；普通命令事务缺 node 点位、原始 protobuf 与操作可见性仍未完成。
+- [流水线源码与 Trace 完整性审查](render-pipeline-source-audit.md)：所有宿主／框架的缺口与优先级、已补核的共同身份链和呈现边界，区分源码与实际采集能力；仅设计。
+- [流水线续查与设备证据清单](render-pipeline-source-continuation.md)：VSync 交付／模拟恢复、UiFirst、session 首内容、RN marker、Flutter 输入和 Blink 发射；单独列出设备需求与公开研究未完成项，仅设计。
+- [DVSync 来源、混合绘制与多显示续查](render-pipeline-mixed-display.md)：扩展检索记录、Flutter PlatformView／Software／Vulkan、UiFirst 消费与离线回退、OH／AOSP 多输出分支与剩余缺口；仅设计。
+- [OH Flutter 的 UI—Raster—RS 帧关联](oh-flutter-frame-association.md)：固定移植层源码、HiTrace 点位、帧与 Buffer 身份、渲染模式及关联缺口；仅设计，未接入生产。
+- [OH RNOH 的更新—挂载—RS 帧关联](oh-rnoh-frame-association.md)：固定 Fabric／CAPI 源码、实际线程、HiTrace、节点和宿主事务边界；仅设计。
+- [OH WebView／ArkWeb 的内容—Buffer—RS 帧关联](oh-webview-frame-association.md)：OH Chromium 点位、帧身份、Surface／Texture 分支和跨输出关联缺口；仅设计。
 - [迁移与团队开发计划](migration.md)：现有代码映射、实施依赖和阶段门禁。
 - [类图权威模型](uml-model.json)：所有视图复用同一份类型与关系定义。
 - [实现验收样例](acceptance-cases.json)：评审要求及合成场景，不是生产测试结果。
@@ -75,11 +88,28 @@ Agent 默认不阻塞确定性结果发布。后续深化采用新的结果修�
 
 ## 代码理解 修复建议与自动演进
 
+外部知识迭代先研究清楚导致丢帧和应用启动慢的端到端代码链路，再固化事实、因果
+与可执行优化条件。范围包括单帧、跨帧、跨操作、跨用例、跨应用和跨版本；最终
+产出必须能指导具体优化和代码修改，阶段解释只是中间证据。执行链路、各范围的
+关联／统计边界及方案验收见 [外部优化闭环](external-optimization-loop.md)。
+
 当前 Trace 使用对应构建的组件版本集合 CodeVersion 解释；应用、三方框架、Android 与鸿蒙组件分别定位仓库与版本。最新代码用于观察变化、形成知识与策略候选。代码索引包括符号、调用关系、点位与日志产生条件，不仅是文本向量检索。缺失某组件映射只限制该组件，不误用最新代码或作废其他已知组件。
 
 RepairAdvisor 只在有必要且证据充分时输出 RepairProposal，包含精确仓库版本、位置、修改方向、风险和验证计划。配置或资源问题不强行转为代码补丁；修改源码、创建 PR 和部署修复需要另行授权。
 
 EvolutionWorkflow 自动提出知识、策略或匹配模型候选，经过固定样本回放、独立验收、影子验证和审批后发布。开发样本与独立验收样本隔离，标签和晋级门槛先冻结；兼容不等于更正确。批准绑定内容摘要、评估与门槛，变更后重新验证。知识更新、规则语义更新和模型更新独立版本化，不以一次更新改写旧分析结果。涉密代码及衍生知识继承访问域。
+
+### P5/P6 外部直接迭代（2026-10-16）
+
+公开能力由当前 Codex 对话直接研究、实现和验证：固定公开源码提交 → 研究丢帧／启动
+端到端执行依赖链 → 对照生产能力与多范围证据缺口 → 明确机制、可执行优化条件与
+反例 → 修改共享 C++ 实现 → 一批修改完成后集中构建、行为对照和性能检查 →
+记录源码依据、可落地方案、已实现能力及剩余缺口。无需内部模型 API、
+研究脚本、提案导入或另一个 Agent 交接；下述工具入口继续供内部受限环境使用。
+
+直接迭代仍保留独立验收与发布边界，不以开发测试冒充质量批准。运行时不研究源码、
+不查询可变研究账本；发布知识与内核固定摘要，原任务快照及首条根因统计不回写。
+本轮核对及 ART JIT／应用镜像更新的实际接线见 [外部迭代记录](../external-knowledge-iterations.md)。
 
 ### P5/P6 首批实现与运行入口
 
@@ -127,7 +157,7 @@ bash scripts/run_capability_evolution.sh review-candidates /绝对路径/config.
 
 ### 内外双实例、单一在线内核（P5/P6 实施边界）
 
-公开侧和内部侧使用同一套 evolution 工具，但使用不同配置、源仓库、候选库、预算账本、评测库和发布权限。**不是两套互相覆盖的分析引擎。** 外部主内核承载公开确定性机制；内部扩展只深化获准事实和调查问题，不能重写核心事实、首条聚类根因、任务状态或冻结统计口径。
+公开侧可采用上述 Codex 直接迭代，内部侧保留 evolution 工具；使用工具时，两侧的配置、源仓库、候选库、预算账本、评测库和发布权限隔离。**不是两套互相覆盖的分析引擎。** 外部主内核承载公开确定性机制；内部扩展只深化获准事实和调查问题，不能重写核心事实、首条聚类根因、任务状态或冻结统计口径。
 
 建议目录分离：`/opt/codrax-core` 为外部发行物，`/srv/codrax-private` 为内部 Git、扩展源码和 Agent 工作区，`/var/lib/codrax-evolution` 为候选与审核账本，独立大容量目录保存 Trace 和结果。外部 ZIP 只更新 core；不覆盖 private、配置、密钥或运行资产。升级采用新目录校验后切换，不在 Agent 正在编译的核心目录原地覆盖。运行任务固定核心和扩展摘要，新发行不改变已开始任务的机制集合。
 
@@ -163,7 +193,7 @@ bash scripts/run_capability_evolution.sh validate-manifest /var/lib/codrax-evolu
 
 ### 外部公开能力基石覆盖计划
 
-当前只完成部分 R01，不足以称为基石完成。公开范围固定为 AOSP 16／OpenHarmony 6.0 及明确列出的三方框架，不承诺“全部开源软件”。[覆盖账本](../../src/perfsage/knowledge/public_foundation_plan.json) 列出 14 个主题、缺口与优先级：绘制送显、IPC、FFRT、GC、锁、调度、启动、输入消息、IO、网络、GPU 媒体、动效匹配、Trace 完整性、三方框架。先完成高频阻塞与关键路径，再扩展其余主题；内部工具链不阻断公开调研。
+当前只完成部分公开机制，不足以称为基石完成。公开范围固定为 AOSP 16／OpenHarmony 6.0 及明确列出的三方框架，不承诺“全部开源软件”。[覆盖账本](../../src/perfsage/knowledge/public_foundation_plan.json) 列出 14 个主题、缺口与优先级：绘制送显、IPC、FFRT、GC、锁、调度、启动、输入消息、IO、网络、GPU 媒体、动效匹配、Trace 完整性、三方框架。先研究丢帧与启动端到端代码链，打通多范围诊断到可实施优化建议的纵向闭环，再按影响扩展专项；内部工具链不阻断公开调研。
 
 每个主题交付固定源码位置与 blob、点位产生条件、事实身份、区间语义、机制准入条件、反例和缺证据行为、C++ 决策、独立测试与性能记录、代码建议。扫描完仓库、模型生成提案或源码核验通过都不计为主题完成。不能用新机制强行解释不具备相同观测的旧数据；机制包固定已核验版本，组件版本未知时限制源码定位的确定性。
 

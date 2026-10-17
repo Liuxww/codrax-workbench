@@ -55,6 +55,7 @@ interface HistoryQueryPort <<interface>> {
 }
 class VerdictValidator <<service>> {
   +validate(claims, evidence, conditions): ValidatedClaims
+  +validate_optimization_conditions(causal_path, scope_population, source_version, counterexamples): ActionabilityOrGap (target)
 }
 class InvestigationOutcome <<value>> {
   +confirmed: ClaimRefs

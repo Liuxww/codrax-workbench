@@ -49,6 +49,9 @@ def trace_result(calculation, manifest):
     result['schema']='perfsage-vnext-analysis/1'
     result['run_id']=manifest['run_id']
     config=manifest['config']
+    from .publication_metadata import source_collection_advice, native_limitations
+    result['sources']=source_collection_advice(result['sources'])
+    result['limitations']=native_limitations(result,config)
     # Pure workflow presentation: build consumes already-computed decisions,
     # groups and coverage. It cannot open facts or produce a new root cause.
     from .task_graph import build
@@ -102,7 +105,8 @@ def mode_result(calculation, manifest, kind):
     _object(calculation, 'native mode result')
     result=dict(calculation)
     if kind=='fence-gap':
-        if 'execution_status' in result:result['status']=result['execution_status']
+        if 'window_execution_status' in result:result['status']=result['window_execution_status']
+        elif 'execution_status' in result:result['status']=result['execution_status']
         _required(result, ('status',), 'native Fence result')
         if result['status'] not in ('succeeded','partial','failed','cancelled','completed'):
             raise NativeUnitRejected('native Fence result has an invalid execution status')

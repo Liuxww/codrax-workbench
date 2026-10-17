@@ -18,9 +18,11 @@ from perfsage.analysis import explanations, startup_explanations
 
 
 def test_input_and_compatibility_entries_share_the_same_implementation():
-    assert engine.analyze_observation is window_analysis.analyze_observation
-    assert engine.analyze_observation is pipeline.analyze_observation is rules.analyze_observation
-    assert investigation.analyze_observation is rules.analyze_observation
+    # Production engine dispatches complete native units, not this old solver.
+    assert not hasattr(engine,'analyze_observation')
+    assert window_analysis.analyze_observation is pipeline.analyze_observation
+    assert pipeline._analyze_observation is rules.analyze_observation
+    assert investigation.analyze_observation is pipeline.analyze_observation
     assert frame_mechanisms.frame_mechanism_hypotheses is mechanisms.frame_mechanism_hypotheses
     assert window_analysis.interval_image_work_hypotheses is mechanisms.interval_image_work_hypotheses
     assert startup_flow._title is mechanisms.startup_cost_title
@@ -51,7 +53,7 @@ def test_policy_compatibility_is_explicit_and_does_not_mutate_config():
     before=deepcopy(config)
     assert pipeline.analysis_policy(config)==config['analysis_policy']
     assert pipeline.analysis_policy(config,'window')==dict(config['analysis_policy'],function_load_min_duration_ms=3)
-    assert pipeline.analysis_policy(config,'startup_wait')==config['thresholds']
+    assert pipeline.analysis_policy(config,'startup_wait')==pipeline.analysis_policy(config,'window')
     assert config==before
     with pytest.raises(ValueError):pipeline.analysis_policy(config,'typo')
 
@@ -93,4 +95,9 @@ def test_rule_bodies_are_only_defined_in_shared_analysis_modules():
             if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name in guarded:
                 definitions[node.name].append(path.relative_to(root).as_posix())
     for name,paths in definitions.items():
-        assert len(paths)==1 and paths[0].startswith('analysis/'),(name,paths)
+        if name=='analyze_observation':
+            assert set(paths)=={'analysis/rules.py','analysis/pipeline.py'}
+        elif name=='mechanism_label':
+            # Hypothesis and canonical-ID labels are distinct display adapters.
+            assert set(paths)=={'analysis/labels.py','analysis/mechanisms.py'}
+        else:assert len(paths)==1 and paths[0].startswith('analysis/'),(name,paths)

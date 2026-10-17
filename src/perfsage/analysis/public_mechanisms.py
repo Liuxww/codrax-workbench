@@ -53,7 +53,8 @@ def _verified_baseline(library):
     return value
 
 
-def explain(finding,policy=None):
+def measure(finding,policy=None):
+    """Query native work witnesses, including non-causal stage measurements."""
     from ..interval_ops import native_library
     from .impact import mechanism_impact_threshold
     from ..trace_markers import is_non_stack_marker
@@ -63,6 +64,7 @@ def explain(finding,policy=None):
     if not hasattr(library,'perfsage_public_mechanisms_abi') or _bound(library,'perfsage_public_mechanisms_abi',())()!=2:
         raise RuntimeError('Public mechanism kernel unavailable; rebuild the C++ library')
     spec=_verified_baseline(library)
+    role=_bound(library,'perfsage_public_mechanism_role',(ctypes.c_char_p,))
     a,b=finding['start_ns'],finding['end_ns'];tid=finding.get('thread_id')
     scope=result.get('android_frame_scope') or {};arrays=[];names=[];rows=[]
     for function in functions:
@@ -88,6 +90,7 @@ def explain(finding,policy=None):
         code,impact,count=map(int,out[position:position+3]);position+=3
         markers=[dict(functions[int(index)]) for index in out[position:position+count]];position+=count
         rule=spec['mechanisms'][code];source=spec['sources'][rule['source']]
+        evidence_kind='stage_measurement' if role(rule['id'].encode())==1 else 'mechanism_witness'
         guide=spec.get('guidance',{}).get(rule['id']) or {}
         location=dict(repository=source['repository'],commit=source['commit'],blob=source['blob'],
             path=source['path'],symbol=rule['symbol'],line=guide.get('line'),end_line=guide.get('end_line'),
@@ -97,6 +100,7 @@ def explain(finding,policy=None):
             direction=guide.get('direction',''),verification=guide.get('verification',''),
             code_change_approved=False,device_source_location_verified=False)
         causes.append(dict(root_cause=rule['title'],root_cause_id=rule['id'],source='deterministic_public_mechanism',supplementary=True,
+            evidence_kind=evidence_kind,causal_status='not_established',
             evidence='%s；实测状态贡献 %.2f ms；%s'%(rule['title'],impact/1e6,rule['boundary']),impact_duration_ms=impact/1e6,
             thread_id=tid,start_ns=a,end_ns=b,trace_markers=[{k:row.get(k) for k in ('name','thread_id','start_ns','end_ns')} for row in markers],
             source_url=source['url'],code_provenance=dict(baseline=spec['version'],commit=source['commit'],path=source['path'],symbol=rule['symbol'],
@@ -112,3 +116,8 @@ def explain(finding,policy=None):
                 causes[-1]['evidence']+='；另有关联锁调用后的任务执行观测间隔，详见恢复证据；不等于锁持有、纯阻塞或排队时长'
                 causes[-1]['investigation_detail']['lock_context_boundary']='supplementary_context_not_root_or_scope_impact'
     return causes
+
+
+def explain(finding,policy=None):
+    """Only native-admitted concrete work can enter the conclusion merger."""
+    return [row for row in measure(finding,policy) if row['evidence_kind']!='stage_measurement']

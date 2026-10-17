@@ -22,7 +22,8 @@ def main():
     if args.crash_child:
         run=engine.create_run([output/'a.trace'],output/'crash-workspace',metrics=output/'first.json',workers=1)
         (output/'crash-run.json').write_text(json.dumps(str(run)),encoding='utf8')
-        engine._investigate_run_evidence=lambda *a,**kw:os._exit(77)
+        from perfsage import native_unit
+        native_unit.execute=lambda *a,**kw:os._exit(77)
         engine.analyze_run(run,workers=1);raise AssertionError('crash injection not reached')
     for name,cycles in [('a',2),('b',3)]:
         path=output/(name+'.trace');write_trace(path,cycles,'running')

@@ -112,16 +112,16 @@ def test_new_report_version_activates_overview_and_old_results_stay_compatible()
     assert report['overview']['core_issues'][0]['root_cause']=='Shader 编译'
     assert report['overview']['primary_root_cause_distribution'][0]['root_cause']=='SmallWork高负载'
     target=report['frame']['items'][0]['target']
-    # The frame list follows measured impact, so the larger supplement leads.
-    assert target['analysis_results'][0]['root_cause']=='Shader 编译'
-    assert target['analysis_results'][1]['root_cause']=='SmallWork高负载'
+    # Coarse primary keeps its slot; the independent problem summary uses measured impact.
+    assert target['analysis_results'][0]['root_cause']=='SmallWork高负载'
+    assert target['analysis_results'][1]['root_cause']=='Shader 编译'
     assert [row['rank'] for row in target['analysis_results']]==[1,2]
     assert result==original and 'problem_aggregation_version' not in legacy['overview']
     # Unmarked results keep the original contract: the fixed primary still leads.
     assert legacy['frame']['items'][0]['target']['analysis_results'][0]['root_cause']=='SmallWork高负载'
 
 
-def test_ordered_frame_conclusions_follow_impact_and_keep_unadmitted_last():
+def test_ordered_frame_conclusions_preserve_coarse_primary_and_rank_refinements():
     primary=dict(key='function_load',label='SmallWork高负载',mechanism='function_load',
                  impact_ns=3_000_000,source_rank=1)
     shader=dict(key='shader_compile',label='Shader 编译',mechanism='shader_compile',
@@ -131,9 +131,9 @@ def test_ordered_frame_conclusions_follow_impact_and_keep_unadmitted_last():
         dict(root_cause='原因待确认',root_cause_id='unknown',rank=3)]
     assert primary_problem([primary,shader]) is shader
     ordered,primary_rank=order_frame_conclusions(results,[primary,shader])
-    assert [row['root_cause'] for row in ordered]==['shader编译主线程','SmallWork高负载','原因待确认']
+    assert [row['root_cause'] for row in ordered]==['SmallWork高负载','shader编译主线程','原因待确认']
     assert [row['rank'] for row in ordered]==[1,2,3]
-    assert primary_rank==2
+    assert primary_rank==1
     # Unknown impact is not zero and never leads over a measured mechanism.
     unknown=dict(key='unknown',label='未量化',mechanism='unknown',impact_ns=None,source_rank=2)
     assert primary_problem([primary,unknown]) is primary
@@ -150,7 +150,8 @@ def test_overview_problem_count_matches_distinct_frame_leading_conclusions():
         row['thread_id']=10
         row['end_ns']=row['start_ns']+100_000_000
         row['hypotheses']=[dict(status='supported',mechanism='function_load',function='SmallWork',
-            candidate_impact_ns=3_000_000 if index==0 else 50_000_000)]
+            candidate_impact_ns=3_000_000 if index==0 else 50_000_000,
+            impact_duration_ns=3_000_000 if index==0 else 50_000_000)]
     result['groups']=[dict(id='load',status='supported',mechanism='function_load',
         members=[row['observation_id'] for row in result['findings']],affected_metric_count=2)]
     def explanations(rows,**kw):
@@ -160,10 +161,10 @@ def test_overview_problem_count_matches_distinct_frame_leading_conclusions():
                 start_ns=row['start_ns'],end_ns=row['start_ns']+40_000_000)])] for row in rows}
     report=adapt(result,explanation_source=explanations)
     leading=[frame['target']['analysis_results'][0]['root_cause'] for frame in report['frame']['items']]
-    assert leading==['Shader 编译','SmallWork高负载']
+    assert leading==['SmallWork高负载','SmallWork高负载']
     issues=[row['root_cause'] for row in report['overview']['core_issues']]
-    assert sorted(issues)==sorted(set(leading))
-    assert len(issues)==len(set(leading))
+    assert sorted(issues)==sorted(['Shader 编译','SmallWork高负载'])
+    assert len(issues)==2
     assert [row['affected_frames'] for row in report['overview']['core_issues']]==[1,1]
 
 

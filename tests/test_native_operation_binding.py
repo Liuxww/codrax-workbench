@@ -42,7 +42,7 @@ def operation(desc,unix_us,name='点击播放',**extra):
                 time_domain='unix',**extra)
 
 
-def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_matches_python(tmp_path):
+def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_matches_python(tmp_path,monkeypatch):
     pairs=[source(tmp_path,'a',0),source(tmp_path,'b',10),source(tmp_path,'c',20,execution='run2'),
            source(tmp_path,'d',30,side='baseline'),source(tmp_path,'e',40,side='baseline')]
     sources=[desc for desc,_ in pairs];operations=[operation(desc,stamp) for desc,stamp in pairs]
@@ -64,12 +64,34 @@ def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_matches
     targets=[row for row in analysis['findings'] if row['side']=='target' and
              row['scope']['test_case_execution_id']=='run1']
     assert targets
-    assert all(len(row['comparison']['baseline_observation_ids'])==2 for row in targets)
+    by_id={row['observation_id']:row for row in analysis['findings']}
+    for target in targets:
+        # The old frame matcher chooses one measured physical reference. An
+        # operation cohort is the candidate population, not a second measured
+        # reference contributing to this frame's state/function difference.
+        reference_ids=target['comparison']['baseline_observation_ids']
+        assert len(reference_ids)==1
+        reference=by_id[reference_ids[0]]
+        assert reference['side']=='baseline'
+        assert reference['source_id'] in {'d','e'}
+        assert reference['scope']['test_case_execution_id']=='run1'
+        assert target['comparison']['frame_match']['baseline_observation_id']==reference_ids[0]
+    baseline_rows=[row for row in observations['rows'] if row['side']=='baseline']
+    assert {row['source_id'] for row in baseline_rows}=={'d','e'}
+    assert len(baseline_rows)==2
+    baseline_operations=[row for row in analysis['operation_frame_inventory']['operations']
+                         if row['side']=='baseline']
+    assert {row['source_id'] for row in baseline_operations}=={'d','e'}
+    assert sum(row['frame_count'] for row in baseline_operations)==2
     from perfsage.vnext.native_result_projection import trace_result
     from perfsage.vnext.legacy_report_adapter import adapt
     projected=trace_result(analysis,dict(run_id='operation-binding',sources=sources,config=_config(),
                                        metrics=[],local_scopes=operations,comparison_context={}))
-    report=adapt(projected,explanation_source=lambda *args,**kwargs:{})
+    from perfsage.analysis import pipeline
+    def reject_python_analysis(*args,**kwargs):
+        raise AssertionError('Native operation reporting must not rerun Python analysis')
+    monkeypatch.setattr(pipeline,'frame_mechanism_results',reject_python_analysis)
+    report=adapt(projected)
     assert len(report['frame']['items'])==3
     assert all(row['test_scene_name']=='播放' and row['atom_scene_operation']=='点击播放'
                for row in report['frame']['items'])
@@ -122,3 +144,43 @@ def test_opaque_acquired_path_reuses_existing_python_directory_identity(tmp_path
     desc=json.loads((run/'import.json').read_text(encoding='utf-8'))['sources'][0]
     assert desc['test_case_name']=='播放'
     assert desc['test_case_execution_id']=='run17'
+
+
+@pytest.mark.parametrize("conflicting",[False,True])
+def test_operation_type_conflicts_match_python_ambiguity_without_changing_business_identity(tmp_path,conflicting):
+    desc,stamp=source(tmp_path,'type-conflict')
+    first=operation(desc,stamp,source_id=desc['source_id'],operation_type='tap')
+    second=dict(first,operation_type='swipe' if conflicting else 'tap')
+    records=[first,second]
+    analysis=execute(tmp_path,[desc],records)['analysis']
+    rows=analysis['operation_frame_observations']['rows']
+    oracle=deepcopy(rows)
+    for row in oracle:row.pop('scope',None)
+    apply_scopes(oracle,analysis['sources'],records)
+    assert [row['operation_alignment']['reason'] for row in rows]==[
+        row['operation_alignment']['reason'] for row in oracle]
+    assert analysis['operation_frame_inventory']['operation_count']==(2 if conflicting else 1)
+    if conflicting:
+        assert analysis['operation_frame_observations']['unscoped']==1
+        assert all(not row['scope'].get('operation_name') for row in rows)
+        assert all(row['scope']['test_case_name']=='播放' for row in rows)
+    else:
+        assert analysis['operation_frame_observations']['unscoped']==0
+        assert rows[0]['scope']['operation_type']=='tap'
+
+
+def test_capture_local_operation_ids_do_not_split_complete_cross_version_business_identity(tmp_path):
+    target,stamp=source(tmp_path,'target-id')
+    baseline,base_stamp=source(tmp_path,'baseline-id',side='baseline')
+    records=[operation(target,stamp,source_id=target['source_id'],operation_id='target-record-17'),
+             operation(baseline,base_stamp,source_id=baseline['source_id'],operation_id='baseline-record-92')]
+    from perfsage.vnext.target_admission import operation_key
+    assert operation_key(records[0])==operation_key(records[1])
+    analysis=execute(tmp_path,[target,baseline],records)['analysis']
+    assert analysis['operation_frame_observations']['unscoped']==0
+    matching=analysis['comparison_contract']['frame_matching']
+    assert matching['counts']==dict(baseline_jank=1,baseline_normal=0,unmatched=0)
+    references=matching['baseline_references']
+    assert len(references)==1 and references[0]['source_id']==baseline['source_id']
+    keys={row['operation_id'] for row in analysis['operation_frame_inventory']['operations']}
+    assert len(keys)==1

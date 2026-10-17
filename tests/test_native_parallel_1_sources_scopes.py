@@ -434,7 +434,7 @@ def test_explicit_sync_keeps_legacy_priority_over_filename_anchor(tmp_path):
     assert alignment['uncertainty_ns'] == 999999
 
 
-def test_partial_scheduler_keeps_positive_root_and_separates_normal_controls(tmp_path):
+def test_partial_scheduler_keeps_positive_root_without_unrequested_normal_controls(tmp_path):
     result = _execute(tmp_path, [_source('partial-positive', FACT_TRACE)])['analysis']
     assert len(result['findings']) == 1
     finding = result['findings'][0]
@@ -442,8 +442,9 @@ def test_partial_scheduler_keeps_positive_root_and_separates_normal_controls(tmp
     assert finding['unknown_ns'] == 50000000
     assert finding['hypotheses'][0]['mechanism'] == 'function_load'
     assert finding['hypotheses'][0]['status'] == 'supported'
-    assert result['validation_findings']
-    assert all(row['observation_id'] != finding['observation_id'] for row in result['validation_findings'])
+    # Same-source old-engine oracle: no business catalogue or external metric
+    # authority admits a normal-control query for this request.
+    assert not result['validation_findings']
     assert all('action' in row and 'outcome' in row for row in result['decisions'])
 
 
@@ -473,8 +474,10 @@ def test_window_startup_accepts_owned_work_with_display_label_without_relaxing_a
     assert len(result['startups'])==1
     startup=result['startups'][0]
     assert startup['application_name']==row['application_name']
-    assert startup['start_us']==1100000 and startup['complete_us']==1500000
-    assert startup['durations_ms']['complete']==400
+    # Explicit windows retain their input boundary, including work before the
+    # first application-owned marker (the pre-migration window contract).
+    assert startup['start_us']==1000000 and startup['complete_us']==1500000
+    assert startup['durations_ms']['complete']==500
     assert startup['observation']['startup_discovery_basis']=='window_owned_work'
     assert startup['first_frame_endpoint']['status']=='observed'
     assert startup['first_frame_endpoint']['presentation_claim'] is False

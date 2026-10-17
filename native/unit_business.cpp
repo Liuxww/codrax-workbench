@@ -1,9 +1,14 @@
 #include "unit_business.h"
 #include "unit_json.h"
 #include "unit_completion.h"
+#include "unit_grouping.h"
+#include "unit_frame_explanations.h"
+#include "unit_supplementary_explanations.h"
+#include "conclusion_impact.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -106,6 +111,168 @@ V distribution(std::vector<double> values){
 V compact_count(double value){
     if(std::trunc(value)==value&&std::abs(value)<=9007199254740991.0)return I(value);return value;
 }
+
+// The application lens is an aggregate of extracted facts, not a second root
+// decision. Keep its availability counts distinct from explanation coverage.
+V application_resource_lenses(const V& findings){
+    using Items=std::map<std::string,double>;
+    struct Side {std::map<std::string,Items> values;std::map<std::string,I> available;I count=0;};
+    std::map<std::string,std::map<std::string,Side>> applications;
+    const std::map<std::string,std::string> units{{"compute_supply","jank frame with extracted supply"},
+        {"high_load_threads","equivalent big-core ms"},{"frame_func_info","exclusive running ms"},
+        {"blocking_threads","blocking contribution ms"},{"io_file","filemap event count"},{"caller","affected jank frames"}};
+    for(const auto& finding:rows(findings)){
+        if(f(finding,"metric_kind").text()!="jank")continue;
+        std::string app;for(const auto* key:{"application","app","app_name"}){app=f(f(finding,"scope"),key).text();if(!app.empty())break;}
+        if(app.empty())continue;
+        auto side=f(finding,"side").text();if(side.empty())side="target";
+        auto& aggregate=applications[app][side];++aggregate.count;
+        std::map<std::string,Items> values;std::set<std::string> available;
+        const auto& work=f(finding,"native_frame_work_facts");
+        const auto& result=work.null()?f(finding,"result"):work;std::set<std::string> parents;
+        for(const auto& function:rows(f(result,"functions")))if(!f(function,"parent_id").null())parents.insert(f(function,"parent_id").json());
+        for(const auto& function:rows(f(result,"functions"))){
+            if(parents.count(f(function,"id").json()))continue;
+            const auto name=grouping::canonical_name(f(function,"name").text());
+            const auto running=number(f(f(function,"states_ns"),"running")).value_or(0)/1e6;
+            if(!name.empty()&&running>0){available.insert("frame_func_info");values["frame_func_info"][name]+=running;}
+        }
+        const auto& threads=rows(f(f(result,"resource_context"),"top_running_threads"));
+        if(!threads.empty())available.insert("high_load_threads");
+        for(const auto& thread:threads){auto name=grouping::canonical_thread(f(thread,"thread_name").text());
+            if(name.empty())name="线程"+std::to_string(f(thread,"thread_id").integer());
+            const auto& value=f(thread,"equivalent_running_ns").null()?f(thread,"running_ns"):f(thread,"equivalent_running_ns");
+            values["high_load_threads"][name]+=number(value).value_or(0)/1e6;
+        }
+        for(const auto& original:rows(f(finding,"hypotheses"))){
+            const auto& nested=f(f(original,"sleep_detail"),"root_cause");
+            const auto& hypothesis=f(original,"mechanism").text()=="sleep_dependency"&&!nested.null()?nested:original;
+            const auto supply=number(f(f(hypothesis,"supply_counterfactual"),"supply_ratio"));
+            if(supply){available.insert("compute_supply");values["compute_supply"]["mean_supply"]+=*supply;}
+            if(f(hypothesis,"mechanism").text()=="io_blocking"){
+                const auto& detail=f(hypothesis,"io_detail");const auto name=f(detail,"file").text();
+                if(!name.empty()){available.insert("io_file");values["io_file"][name]+=number(f(detail,"count")).value_or(0);
+                    for(const auto& item:rows(f(detail,"other_files"))){auto file=f(item,"file").text();if(file.empty())file="未知文件";values["io_file"][file]+=number(f(item,"count")).value_or(0);}}
+            }
+            if(f(hypothesis,"mechanism").text()=="lock_contention"){
+                const auto caller=grouping::canonical_caller(f(f(hypothesis,"wait_detail"),"caller").text());
+                if(!caller.empty()){available.insert("caller");values["caller"][caller]+=1;}}
+            const auto& sleep=f(original,"sleep_detail");const auto blocker=grouping::canonical_thread(f(sleep,"blocker_thread_name").text());
+            if(!blocker.empty()){available.insert("blocking_threads");values["blocking_threads"][blocker]+=number(f(sleep,"contribution_ns")).value_or(0)/1e6;}
+        }
+        for(const auto& lens:available)++aggregate.available[lens];
+        for(const auto& lens:values)for(const auto& item:lens.second)aggregate.values[lens.first][item.first]+=item.second;
+    }
+    A output;const auto rounded=[](double value){return std::nearbyint(value*1e4)/1e4;};
+    for(auto& app:applications){auto& target=app.second["target"];auto& baseline=app.second["baseline"];std::set<std::string> lenses;
+        for(auto* side:{&target,&baseline})for(const auto& lens:side->values)lenses.insert(lens.first);
+        for(const auto& lens:lenses){auto tv=target.values[lens],bv=baseline.values[lens];
+            if(lens=="compute_supply"){if(target.available[lens])tv={{"mean_supply",tv["mean_supply"]/target.available[lens]}};if(baseline.available[lens])bv={{"mean_supply",bv["mean_supply"]/baseline.available[lens]}};}
+            std::set<std::string> names;for(const auto& item:tv)names.insert(item.first);for(const auto& item:bv)names.insert(item.first);
+            std::vector<std::string> ordered(names.begin(),names.end());std::sort(ordered.begin(),ordered.end(),[&](const auto& a,const auto& b){return tv[a]!=tv[b]?tv[a]>tv[b]:a<b;});
+            A comparisons,changes;for(const auto& name:ordered){const double t=rounded(tv[name]),b=rounded(bv[name]);const V delta=baseline.available[lens]?V(rounded(t-b)):V();
+                V row=O{{"item",name},{"target_value",t},{"baseline_value",baseline.available[lens]?V(b):V()},{"delta",delta}};
+                comparisons.push_back(row);if(!delta.null()&&number(delta).value_or(0)!=0)changes.push_back(std::move(row));}
+            output.emplace_back(O{{"schema_version","difference_lens_result/0.1"},{"lens",lens},{"scope","application"},{"scope_key",A{app.first}},
+                {"statistical_unit",units.at(lens)},{"target_coverage",O{{"available_count",target.available[lens]},{"total_count",target.count}}},
+                {"baseline_coverage",O{{"available_count",baseline.available[lens]},{"total_count",baseline.count}}},
+                {"availability",target.available[lens]?(baseline.available[lens]?"both":"target_only"):"baseline_only"},
+                {"changes",std::move(changes)},{"affected_jank_count",target.count},{"counterexamples",A{}},{"conclusion",""},{"recommendation_route",""},
+                {"comparison_total_count",I(comparisons.size())},{"comparison_rows",std::move(comparisons)}});
+        }
+    }
+    return output;
+}
+
+} // namespace
+
+std::string physical_execution_identity(const Value& source,const Value& scope) {
+    const auto first=[](const V& value,std::initializer_list<const char*> keys){
+        for(const auto* key:keys){const auto text=f(value,key).text();if(!text.empty())return text;}
+        return std::string();
+    };
+    auto name=first(scope,{"test_case_name","test_case","test_scene_name"});
+    if(name.empty())name=first(source,{"test_case_name","test_case","test_scene_name"});
+    auto execution=first(scope,{"test_case_execution_id","execution_id","execution"});
+    if(execution.empty())execution=first(source,{"test_case_execution_id","execution_id","execution"});
+    const auto source_id=first(source,{"source_id"});
+    const auto fallback_identity=[&](){return V(A{"physical_execution/1","source",source_id,name,execution}).json();};
+    if(name.empty()||execution.empty())return fallback_identity();
+    const auto& group=f(source,"acquisition_group").null()?f(source,"acquisition_ref"):f(source,"acquisition_group");
+    auto dataset=first(group,{"dataset_id"});auto selection=first(group,{"selection_id"});
+    // Older version receipts encode [dataset_id, JSON([selection_id,item_id])].
+    // Decode only this bounded identity document, never a Trace or facts.
+    if((dataset.empty()||selection.empty())&&std::holds_alternative<std::string>(group.data)&&group.text().size()<=4096) {
+        try {
+            const auto outer=parse_json(group.text());const auto& values=rows(outer);
+            if(values.size()==2&&!values[0].text().empty()&&values[1].text().size()<=4096) {
+                const auto inner=parse_json(values[1].text());const auto& item=rows(inner);
+                if(item.size()==2&&!item[0].text().empty()) {dataset=values[0].text();selection=item[0].text();}
+            }
+        }catch(const std::exception&) { /* Opaque legacy identity: use proven directory/source only. */ }
+    }
+    if(!dataset.empty()&&!selection.empty())
+        return V(A{"physical_execution/1","group",dataset,selection,name,execution}).json();
+    auto directory=first(source,{"case_directory","data_directory"});
+    if(directory.empty())directory=first(scope,{"case_directory","data_directory"});
+    if(directory.empty())return fallback_identity();
+    directory=std::filesystem::u8path(directory).lexically_normal().generic_u8string();
+    return V(A{"physical_execution/1","directory",directory,name,execution}).json();
+}
+
+void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control){
+    const auto& input=f(analysis,"findings");if(!std::holds_alternative<A>(input.data))return;
+    Value policy=f(f(manifest,"config"),"analysis_policy");if(!std::holds_alternative<O>(policy.data))policy=O{};
+    policy["_constraints"]=fallback(f(f(manifest,"config"),"constraints"),O{});
+    for(auto& finding:analysis["findings"].items()){
+        if(f(finding,"constraints").null())finding["constraints"]=policy.at("_constraints");
+        if(f(finding,"supplementary_policy").null())finding["supplementary_policy"]=fallback(f(finding,"analysis_policy"),policy);
+    }
+    const auto common=supplementary_frame_explanations(input,policy,control);
+    if(!std::holds_alternative<O>(common.data))throw std::runtime_error("native frame explanation producer returned a non-object population");
+    Value audits=O{};
+    const auto history=effective_frame_marker_history(f(manifest,"frame_marker_history"),
+        f(manifest,"frame_marker_batches"),f(f(f(analysis,"comparison_contract"),"frame_matching"),"marker_profiles"));
+    const auto work=frame_work_explanations(input,history,policy,control,&audits);
+    for(auto& finding:analysis["findings"].items()){
+        if(f(finding,"side").text()!="target"||f(finding,"metric_kind").text()!="jank")continue;
+        const auto id=f(finding,"observation_id").text();
+        Value causes=fallback(f(common,id),A{});
+        if(const auto additions=work.find(id);additions!=work.end())
+            causes=merge_frame_explanations(causes,additions->second,finding,control);
+        const auto minimum=perfsage::conclusion_impact_threshold(
+            f(finding,"start_ns").integer(),f(finding,"end_ns").integer());
+        A admitted,rejected;
+        for(auto cause:causes.items()) {
+            const auto& milliseconds=f(cause,"impact_duration_ms");
+            const auto& nanoseconds=f(cause,"impact_duration_ns");
+            double measured=-1;
+            if(const auto* value=std::get_if<I>(&nanoseconds.data))measured=double(*value);
+            else if(const auto* value=std::get_if<double>(&nanoseconds.data))measured=*value;
+            else if(const auto* value=std::get_if<double>(&milliseconds.data))measured=std::round(*value*1e6);
+            else if(const auto* value=std::get_if<I>(&milliseconds.data))measured=double(*value)*1e6;
+            if(f(cause,"impact_kind").text()=="estimated"||f(cause,"impact_kind").text()=="upper_bound")measured=-1;
+            cause["impact_threshold_ns"]=minimum;
+            if(!std::isfinite(measured)||measured<minimum) {
+                cause["impact_admission"]=measured>=0?"below_threshold":"not_quantified";
+                cause["status"]="insufficient";
+                rejected.push_back(std::move(cause));continue;
+            }
+            cause["impact_admission"]="admitted";
+            cause["impact_ratio"]=measured/double(f(finding,"end_ns").integer()-f(finding,"start_ns").integer());
+            if(f(cause,"scheduler_state").null()) {
+                const auto& state=f(f(cause,"state_hypothesis"),"state");
+                cause["scheduler_state"]=state.null()?V("unclassified"):state;
+            }
+            cause["rank"]=I(admitted.size()+2);
+            admitted.push_back(std::move(cause));
+        }
+        causes=std::move(admitted);
+        finding["native_frame_explanation_evidence"]=std::move(rejected);
+        finding["native_frame_explanations"]=std::move(causes);
+        finding["native_frame_explanation_audit"]=f(audits,id).null()?V(A{}):V(A{f(audits,id)});
+    }
+    analysis["analysis_execution_contract"]="native-complete-unit/1";
 }
 
 Value metric_comparison_contract(const Value& metrics,const Value& context,bool has_baseline){
@@ -337,6 +504,8 @@ void project_external_tool_summary(Value& analysis,const Value& config){
 
 void project_business_result(Value& analysis,const Value& manifest){
     const auto& config=f(manifest,"config");const auto& metrics=f(analysis,"metrics");
+    analysis["application_resource_lenses"]=application_resource_lenses(f(analysis,"findings"));
+    analysis["analysis_execution_contract"]="native-complete-unit/1";
     // Adapt location-resolution receipts to the existing per-metric public
     // envelope. Frame association stays separate from locating an explicit
     // thread/window; finding no frame must not discard a valid query range.
@@ -403,7 +572,11 @@ void project_business_result(Value& analysis,const Value& manifest){
         }
         impact["primary_assignment"]=std::move(owners);
     }
-    analysis["comparison_contract"]=metric_comparison_contract(metrics,f(manifest,"comparison_context"),baseline);
+    auto contract=analysis["comparison_contract"];
+    if(!std::holds_alternative<O>(contract.data))contract=O{};
+    const auto metric_contract=metric_comparison_contract(metrics,f(manifest,"comparison_context"),baseline);
+    for(const auto& [name,value]:std::get<O>(metric_contract.data))contract[name]=value;
+    analysis["comparison_contract"]=std::move(contract);
     analysis["ledgers"]=metric_ledgers(metrics,f(analysis,"comparison_contract"),f(analysis,"findings"));
     const bool legacy_unknown=truth(f(analysis,"legacy_checkpoint"))&&!rows(f(analysis,"sources")).empty()&&
         std::all_of(rows(f(analysis,"sources")).begin(),rows(f(analysis,"sources")).end(),[](const V& source){return f(source,"status").null();});
@@ -431,7 +604,26 @@ void project_business_result(Value& analysis,const Value& manifest){
     coverage["unresolved_metrics"]=I(rows(f(analysis,"metric_associations")).size())-matched;
     I unresolved_fences=0;for(const auto& row:rows(f(analysis,"present_fence_quality")))unresolved_fences+=f(row,"status").text()!="observed";
     coverage["unresolved_fence_groups"]=unresolved_fences;
-    if(const auto* views=std::get_if<A>(&f(analysis,"scope_views").data)) {
+    // Materialization coverage belongs to the budgeted candidate plan, never
+    // to parser event/function totals. Missing receipts remain unavailable.
+    const auto& fragments=f(analysis,"fragment_inventory");
+    for(const auto& entry:std::array<std::pair<const char*,const char*>,5>{{
+            {"fragment_candidates","candidate_fragments"},{"materialized_fragments","materialized_fragments"},
+            {"omitted_fragments","summarized_only_fragments"},{"budget_omitted_fragments","omitted_planned_fragments"},
+            {"omitted_anomaly_fragments","omitted_anomaly_fragments"}}})
+        coverage[entry.first]=f(fragments,entry.second);
+    if(f(fragments,"status").text()=="budget_exhausted") {
+        if(!std::holds_alternative<A>(f(analysis,"limitations").data))analysis["limitations"]=A{};
+        auto& limitations=analysis["limitations"].items();
+        const std::string reason="unlabelled_fragment_materialization_budget_exhausted";
+        if(std::none_of(limitations.begin(),limitations.end(),[&](const V& value){return value.text()==reason;}))
+            limitations.emplace_back(reason);
+    }
+    // Adaptive business scope views are dimension folds. Materialization
+    // coverage uses the preserved per-observation measurement rows instead.
+    const auto& measured_views=f(analysis,"native_scope_measurements");
+    const auto& coverage_views=std::holds_alternative<A>(measured_views.data)?measured_views:f(analysis,"scope_views");
+    if(const auto* views=std::get_if<A>(&coverage_views.data)) {
         std::set<std::string> primary,baseline_refs,controls,deep;
         for(const auto& view:*views) {
             const auto id=f(view,"observation_id").text();if(id.empty())continue;

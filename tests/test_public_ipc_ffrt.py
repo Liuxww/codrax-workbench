@@ -1,7 +1,7 @@
 """R02/R03 source-backed behavior on the real C++ analysis path."""
 from copy import deepcopy
 import pytest
-from perfsage.analysis.public_mechanisms import explain,needs_states
+from perfsage.analysis.public_mechanisms import measure,needs_states
 from perfsage.analysis import scenario_kernel,explanations,mechanism_kernel,rules
 from test_public_mechanisms import finding,function,MS
 from test_scenario_kernel import record
@@ -66,7 +66,7 @@ def test_oneway_guard_runs_inside_whole_frame_investigation(monkeypatch):
 def test_ffrt_executor_measures_exact_running_not_wall_time():
     row=function('FFRTex_task|18446744073709551615')
     row['state_intervals_ns']={'running':[[0,4*MS],[10*MS,14*MS]],'sleep':[[4*MS,10*MS],[14*MS,20*MS]]}
-    result=explain(finding([row]))
+    result=measure(finding([row]))
     assert needs_states(row['name']) and len(result)==1
     assert result[0]['root_cause_id']=='oh_ffrt_executor_cpu' and result[0]['impact_duration_ms']==8
     assert result[0]['code_guidance']['implementation_locations'][0]['line']==229
@@ -77,21 +77,21 @@ def test_ffrt_executor_measures_exact_running_not_wall_time():
     'FFRTex_task|1junk','FFRTex_task|18446744073709551616','notFFRTex_task|1'])
 def test_submit_wake_and_malformed_markers_are_not_task_execution(name):
     assert not needs_states(name)
-    assert explain(finding([function(name)]))==[]
+    assert measure(finding([function(name)]))==[]
 
 
 def test_ffrt_executor_requires_complete_synchronous_same_thread_evidence():
     for changes in ({'marker_complete':False},{'complete':False},{'async_marker':True},{'thread_id':20},
                     {'state_intervals_ns':{'sleep':[[0,20*MS]]}}):
         row=function('H:FFRTex_task|1');row.update(changes)
-        assert explain(finding([row]))==[]
+        assert measure(finding([row]))==[]
 
 
 def test_ffrt_duplicate_intervals_permutation_and_shared_query_entry():
     rows=[function('FFRTex_task|1',b=15*MS),function('FFRTex_task|2',a=10*MS)]
-    assert explain(finding(rows))==explain(finding(rows[::-1]))
-    assert explain(finding(rows))[0]['impact_duration_ms']==20
+    assert measure(finding(rows))==measure(finding(rows[::-1]))
+    assert measure(finding(rows))[0]['impact_duration_ms']==20
     from test_deterministic_explanations import fixture,finding as queried
     _,_,raw=fixture('FFRTex_task|1')
     result=explanations.investigate(queried(raw))
-    assert any(row['root_cause_id']=='oh_ffrt_executor_cpu' for row in result['causes'])
+    assert not any(row['root_cause_id']=='oh_ffrt_executor_cpu' for row in result['causes'])

@@ -120,7 +120,12 @@ def test_normal_targets_keep_operations_without_root_queries(tmp_path,monkeypatc
     assert {r['side'] for r in rows}=={'target','baseline'}
     assert not list(result['findings'])
     assert result['case_batch_execution']['completed']==2
-    assert len(calls)==2 and all(source_ids<=raw_ids for source_ids,raw_ids in calls)
+    # Frame construction is now native. The operation population still covers
+    # every source, including normal targets, without Python frame projection.
+    assert calls==[]
+    assert {row['source_id'] for row in rows}=={row['source_id'] for row in manifest['sources']}
+    assert result['operation_frame_observations']['unscoped']==0
+    assert len([row for row in result['stage_metrics'] if row['stage']=='native_unit'])==2
 
 
 def test_real_case_batches_match_janks_beyond_first_execution(tmp_path):

@@ -16,6 +16,8 @@ Linux 共享库链接增加 `-Wl,-z,defs`，未解析符号必须在链接阶段
 回归见 `tests/test_native_cpp_driver_link.py`：跨平台模拟 clang++→clang 别名，验证
 对象编译/共享库链接都保留 C++ 驱动，Linux 符号检查及链接失败保留旧库；另有实际
 Linux clang++ 软链接、RTTI/标准库加载和缺符号拒绝用例，在 Windows 明确跳过。
+本机集中运行该套件、test_native_build_cache 和 test_workbench_update：40 passed、
+1 skipped（实际 Linux 用例），107.41 s；日志 outputs/compiler-driver-fix-20261016/tests.log。
 
 构建属于 Python 开发/部署编排，不改 C++ 分析策略、ABI、运行预算或分析缓存版本。
 编译参数保持 Clang/GCC `-O3 -Wall -Wextra -Werror`，MSVC `/O2 /W4 /WX`；

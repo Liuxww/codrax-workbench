@@ -186,10 +186,14 @@ def test_fence_dependency_observations_survive_recovery_and_separate_windows(tmp
     assert not set(ids)&set(independent['continuation']['investigation']['dependency_queries'])
 
 
-def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_path):
+def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_path,monkeypatch):
     from test_vnext_window_inputs import _workbook
     from perfsage.vnext.window_inputs import read_windows
     from perfsage.vnext.native_execution import run_rows
+    from perfsage.vnext import legacy_report_adapter
+    def forbidden(*args,**kwargs):
+        pytest.fail('completed native windows must not reenter Python supplementary investigation')
+    monkeypatch.setattr(legacy_report_adapter,'frame_mechanism_results',forbidden,raising=False)
     path=joint_trace(tmp_path/'excel-guest.ftrace',post_wait=False,render_identity=999)
     book=tmp_path/'windows.xlsx'
     _workbook(book,trace=str(path),start=1095,end=1105,include_application=False)

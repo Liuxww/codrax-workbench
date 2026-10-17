@@ -83,6 +83,21 @@ class Source:
             stamp=_integer(event.get('timestamp_ns'));tid=_integer(event.get('emitter_tid'))
             self.async_inputs.append(event)
             asynchronous.append(_Async(stamp,stamp,tid,-1,-1,0,encode_input(event.get('body','')),None))
+        # The explicit compatibility path transports only native-selected names.
+        # Unique strings keep the transport mask compact; no Python grammar.
+        names=list(dict.fromkeys(str(row.get('name') or '')
+            for rows in (raw.get('functions') or {}).values() for row in rows))
+        encoded_names=[name.encode('utf8') for name in names]
+        if any(b'\0' in name for name in encoded_names):raise ValueError('NUL in lifecycle function name')
+        if not hasattr(self.library,'perfsage_public_lifecycle_function_mask'):
+            raise RuntimeError('Native lifecycle name selection unavailable; rebuild the C++ library')
+        name_inputs=(ctypes.c_char_p*len(encoded_names))(*encoded_names)
+        mask=np.empty(len(names),dtype=np.uint8)
+        select=_bound(self.library,'perfsage_public_lifecycle_function_mask',
+            (ctypes.POINTER(ctypes.c_char_p),ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint8)))
+        if select(name_inputs,len(names),mask.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))):
+            raise ValueError('Invalid native lifecycle name selection input')
+        selected_names={name for name,selected in zip(names,mask) if selected}
         for tid,rows in (raw.get('functions') or {}).items():
             tid=int(tid);owner=pid(tid)
             for row in rows:
@@ -103,9 +118,7 @@ class Source:
                     if epoch!=incarnation(owner,max(begin,finish-1)):epoch=-1
                     asynchronous.append(_Async(begin,finish,tid,owner,epoch,1,
                         encode_input(row.get('async_exact_name') or name),encode_input(row.get('cookie',''))))
-                # Admission here is only payload transport reduction; native
-                # task_marker validates the complete producer shape and identity.
-                if not name.startswith(('FFRT','H:FFRT','FFWK|','H:FFWK|','FFBK','H:FFBK','P ','H:P ','P[sq_','H:P[sq_')):continue
+                if name not in selected_names:continue
                 begin=_integer(row.get('start_ns'));finish=_integer(row.get('end_ns'))
                 encoded=name.encode();self._keep.append(encoded);self.functions.append(row);self.function_tids.append(tid)
                 epoch=incarnation(owner,begin);last=max(begin,finish-1)

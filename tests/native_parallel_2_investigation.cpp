@@ -360,6 +360,24 @@ void assert_incremental_profiles_and_identity() {
     for(const auto& receipt:shallow_result.explanation_receipts.items())
         require(receipt.at("status").text()=="not_checked","shallow mechanism receipt");
 
+    // Shallow is not synonymous with no evidence. Retain measured positive
+    // work through the same rules while withholding complete negative checks.
+    ScopeRequest shallow_positive=shallow;
+    shallow_positive.ranges={{10,0,100000000}};
+    shallow_positive.identity["observation_id"]="control:shallow-positive";
+    shallow_positive.identity["start_ns"]=I(0);
+    shallow_positive.identity["end_ns"]=I(100000000);
+    all_evidence.additional.push_back({shallow_positive,query->query(shallow_positive)});
+    const auto positive=investigate_requested_scopes(sources,roots,all_evidence,comparison,*query,
+        policy(),budget,{shallow_positive},control);
+    const auto& positive_finding=positive.findings.items().at(0);
+    require(positive_finding.at("analysis_depth").text()=="shallow","positive shallow depth retained");
+    require(positive_finding.at("top_function").text()=="SkCodec::getPixels","shallow measured function retained");
+    require(positive_finding.at("confirmed_impact_ns").null(),"shallow control has no confirmed target impact");
+    require(!std::get<bool>(positive_finding.at("selection").at("selected").data),"shallow control is not selected jank");
+    for(const auto& receipt:positive.explanation_receipts.items())
+        require(receipt.at("status").text()!="refuted","shallow profile cannot certify negative mechanism checks");
+
     ScopeRequest full_control;full_control.source_index=0;full_control.tid=10;full_control.profile="all";
     full_control.ranges={{10,0,100000000}};
     full_control.identity=Object{{"observation_id","control:full"},{"purpose","normal_control"},

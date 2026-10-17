@@ -6,7 +6,7 @@ from ..trace_thread_names import display_thread_name, recover_thread_names
 from .lock_owner_trace import mark_lock_owner_relations
 
 
-def recover_application_labels(findings,sources):
+def recover_application_labels(findings,sources,*,allow_recovery=True):
     """Recover missing display scopes without mutating analysis or copying Trace facts."""
     paths={row['source_id']:row.get('path') for row in sources}
     pending=defaultdict(set);resolved={}
@@ -23,9 +23,10 @@ def recover_application_labels(findings,sources):
                        if str(track.get('thread_key'))==str(tid) and valid(track.get('thread_name'))),None)
         if name:resolved[(source,tid)]=name
         elif tid is not None:pending[source].add(tid)
-    for source,tids in pending.items():
-        for tid,name in recover_thread_names(paths.get(source),tids,{}).items():
-            if name!='线程 %s'%tid:resolved[(source,tid)]=name
+    if allow_recovery:
+        for source,tids in pending.items():
+            for tid,name in recover_thread_names(paths.get(source),tids,{}).items():
+                if name!='线程 %s'%tid:resolved[(source,tid)]=name
     output=[]
     for row in findings:
         scope=row.get('scope') or {}

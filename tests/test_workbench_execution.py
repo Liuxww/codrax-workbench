@@ -186,7 +186,7 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
     # and published by the service worker rather than submitted a second time.
     worker.execute_job(service,job['id'],1)
     completed=tasks.task_status(worker.execution_workspace(service,job),accepted['run_id'])
-    expected_status='completed' if kind=='trace' else 'partial'
+    expected_status='partial' if kind=='startup' else 'completed'
     assert completed['status']==expected_status,completed
     with service.db() as db:
         assert db.execute('SELECT status FROM jobs WHERE id=?',(job['id'],)).fetchone()[0]==expected_status
@@ -216,8 +216,10 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
         assert actual['metrics'] and actual['findings']
         assert any(finding.get('causal_function')=='measure' for finding in actual['findings']),actual['findings']
     elif kind=='startup':
-        assert actual['startups'] and actual['startups'][0]['durations_ms']['complete']==400
-        assert actual['startups'][0]['start_us']==1100000
+        # Excel observation begins at the supplied boundary, including work
+        # before bindApplication; submission is not a presentation witness.
+        assert actual['startups'] and actual['startups'][0]['durations_ms']['complete']==500
+        assert actual['startups'][0]['start_us']==1000000
         assert actual['startups'][0]['complete_us']==1500000
     else:
         assert actual['windows'] and actual['windows'][0]['conclusion']
@@ -255,7 +257,7 @@ def test_cancel_before_execute_and_explicit_resume_reuses_real_run(service,kind)
     assert tasks.cancel_task(workspace,accepted['run_id'])['cancel_requested']
     assert tasks.execute_task(workspace,accepted['run_id'])['status']=='cancelled'
     result=tasks.execute_task(workspace,accepted['run_id'],resume=True)
-    assert result['status']==('completed' if kind=='trace' else 'partial') and result['run_id']==accepted['run_id']
+    assert result['status']==('partial' if kind=='startup' else 'completed') and result['run_id']==accepted['run_id']
     assert tasks.lookup_task(workspace,job['engine_request_id'])['run_id']==accepted['run_id']
     assert result_payload(result,kind)
 

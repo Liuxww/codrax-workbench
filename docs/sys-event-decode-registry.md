@@ -29,6 +29,9 @@ marker 的 B/E、C、S/F 共用原始事件类型。不能按 marker 内函数�
    缺失值；没有事实时保持未检查/不足，不能推断正常或反证。
 2. 在 `analysis_events` 增加事件名和用途：`analysis_payload` 为主分析；
    `export_supplement` 为官方数据库补充。marker 别名同时标 `marker_payload`。
+   需要读取原始文本 body 的非 marker 消费者须标 `text_body_payload`；marker 自动保留
+   原 body。其余已注册事件继续解码完整字段并检查原 decoded-body 字节预算，但不再
+   额外分配无消费者的 `key=value` 文本。重复字段的最后值、损坏诊断与事件身份不变。
 3. 补充合成事件及实际原生入口的行为对照，覆盖缺失、损坏和恢复。静态漂移检查
    会检查 Builder 中的事件消费者是否已登记，不能只改解析入口中的另一份列表。
 4. 如需新增事实家族或改变语义，另行评估事实协议/缓存身份；本次跳过无消费者

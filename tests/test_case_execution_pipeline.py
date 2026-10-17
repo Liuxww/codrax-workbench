@@ -4,7 +4,8 @@ import re
 import pytest
 
 from perfsage.synthetic_trace import write_trace
-from perfsage.vnext import engine
+from perfsage.vnext import engine, native_execution
+from perfsage import native_unit
 from perfsage.vnext.case_working_set import stage_sources, release_batch
 
 
@@ -31,13 +32,18 @@ def make_run(tmp_path):
 
 def test_case_batches_share_one_root_runtime_without_changing_input_ownership(tmp_path,monkeypatch):
     run,traces=make_run(tmp_path)
-    runtimes=[];original=engine._investigate_run_evidence
-    def investigate(context,facts):
-        runtimes.append(context.investigation_runtime)
-        return original(context,facts)
-    monkeypatch.setattr(engine,'_investigate_run_evidence',investigate)
+    requests=[];execute=native_unit.execute
+    def investigate(request,**options):
+        requests.append(request)
+        return execute(request,**options)
+    monkeypatch.setattr(native_unit,'execute',investigate)
     result=engine.analyze_run(run,workers=1,backend='python')
-    assert len(runtimes)==2 and runtimes[0] is runtimes[1] and runtimes[0] is not None
+    assert len(requests)==2
+    assert len({row['unit_identity'] for row in requests})==2
+    assert len({row['analysis_fingerprint'] for row in requests})==1
+    assert {row['manifest']['run_id'] for row in requests}=={result['run_id']}
+    assert [len(row['manifest']['sources']) for row in requests]==[2,2]
+    assert all(row['execution_slots']==1 for row in requests)
     assert result['case_batch_execution']['completed']==2
     assert all(path.is_file() for path in traces)
 
@@ -45,27 +51,35 @@ def test_case_batches_share_one_root_runtime_without_changing_input_ownership(tm
 def test_complete_execution_precedes_next_parse_and_preserves_external_inputs(tmp_path,monkeypatch):
     run,traces=make_run(tmp_path)
     originals={path:path.read_bytes() for path in traces}
-    calls=[]
-    for name in ('_parse_source_batch','_prepare_run_facts','_extract_run_evidence','_investigate_run_evidence'):
-        original=getattr(engine,name)
-        def record(context,*args,_name=name,_original=original,**kwargs):
-            calls.append((_name,[row['source_id'] for row in context.manifest['sources']]))
-            if _name=='_parse_source_batch':
-                # Copy admission is now parser-slot scoped, not the whole execution.
-                assert not list((run/'case-inputs').glob('*'))
-            return _original(context,*args,**kwargs)
-        monkeypatch.setattr(engine,name,record)
-    parse_staged=engine._parse_staged_source_batch
-    def check_local(context,*args,**kwargs):
-        assert len(context.manifest['sources'])<=context.workers
-        assert all(Path(row['path']).relative_to(run/'case-inputs') for row in context.manifest['sources'])
-        assert len(list((run/'case-inputs').glob('*')))==1
-        return parse_staged(context,*args,**kwargs)
-    monkeypatch.setattr(engine,'_parse_staged_source_batch',check_local)
+    calls=[];prepare=native_execution._prepare_assets;execute=native_unit.execute
+    save=native_execution._save_outcome;release=native_execution._release_working
+    def acquire(root,unit,sources,*args,**kwargs):
+        assert not list((run/'case-inputs').glob('*'))
+        calls.append(('prepare',unit))
+        assets,owned=prepare(root,unit,sources,*args,**kwargs)
+        assert len(assets)==len(sources)==2
+        assert all(Path(row['path']).relative_to(run/'case-inputs'/unit) for row in assets)
+        return assets,owned
+    def compute(request,**kwargs):
+        calls.append(('execute',request['unit_identity']))
+        return execute(request,**kwargs)
+    def publish(root,request,outcome,*args):
+        reference=save(root,request,outcome,*args)
+        assert Path(reference['path']).is_file()
+        calls.append(('committed',request['unit_identity']))
+        return reference
+    def cleanup(root,working,*args):
+        assert working['committed']
+        assert calls[-1]==('committed',working['unit_id'])
+        release(root,working,*args)
+        assert not (run/'case-inputs'/working['unit_id']).exists()
+        calls.append(('released',working['unit_id']))
+    monkeypatch.setattr(native_execution,'_prepare_assets',acquire)
+    monkeypatch.setattr(native_unit,'execute',compute)
+    monkeypatch.setattr(native_execution,'_save_outcome',publish)
+    monkeypatch.setattr(native_execution,'_release_working',cleanup)
     result=engine.analyze_run(run,workers=1,backend='python')
-    assert [name for name,_ in calls]==['_parse_source_batch','_parse_source_batch','_prepare_run_facts',
-        '_extract_run_evidence','_investigate_run_evidence']*2
-    assert all(len(ids)==(1 if name=='_parse_source_batch' else 2) for name,ids in calls)
+    assert [name for name,_ in calls]==['prepare','execute','committed','released']*2
     assert result['case_batch_execution']['completed']==2
     assert len(result['sources'])==4
     assert len(result['metrics'])==8 and len(result['findings'])>=8
@@ -73,31 +87,31 @@ def test_complete_execution_precedes_next_parse_and_preserves_external_inputs(tm
     assert all(Path(row['path']) in originals for row in result['sources'])
     assert all(path.read_bytes()==data for path,data in originals.items())
     assert (run/'report.html').is_file()
-    assert not (run/'case-checkpoints').exists()
     assert not list((run/'case-inputs').glob('*'))
 
 
 def test_resume_reuses_completed_batch_without_parse_or_original_deletion(tmp_path,monkeypatch):
     run,traces=make_run(tmp_path)
-    prepare=engine._prepare_run_facts
-    count=0
-    def fail_second(*args,**kwargs):
-        nonlocal count
-        count+=1
-        if count==2:raise RuntimeError('interrupt second execution')
-        return prepare(*args,**kwargs)
-    monkeypatch.setattr(engine,'_prepare_run_facts',fail_second)
+    execute=native_unit.execute;committed=[];save=native_execution._save_outcome
+    def publish(root,request,outcome,*args):
+        reference=save(root,request,outcome,*args);committed.append(request['unit_identity'])
+        return reference
+    def fail_second(request,**kwargs):
+        if committed:raise RuntimeError('interrupt second execution')
+        return execute(request,**kwargs)
+    monkeypatch.setattr(native_execution,'_save_outcome',publish)
+    monkeypatch.setattr(native_unit,'execute',fail_second)
     with pytest.raises(RuntimeError,match='interrupt second'):
         engine.analyze_run(run,workers=1,backend='python')
-    assert len(list((run/'case-checkpoints').glob('*.json')))==1
-    assert all(path.is_file() for path in traces)
-    monkeypatch.setattr(engine,'_prepare_run_facts',prepare)
-    parsed=[];parse=engine._parse_source_batch
-    def record(*args,**kwargs):
-        parsed.append(True);return parse(*args,**kwargs)
-    monkeypatch.setattr(engine,'_parse_source_batch',record)
+    assert len(list((run/'native-unit-checkpoints').glob('*.reference.json')))==1
+    assert len(committed)==1 and all(path.is_file() for path in traces)
+    executed=[]
+    def record(request,**kwargs):
+        executed.append(request['unit_identity']);return execute(request,**kwargs)
+    monkeypatch.setattr(native_unit,'execute',record)
     result=engine.analyze_run(run,workers=1,backend='python',resume=True)
-    assert len(parsed)==2 and result['case_batch_execution']['completed']==2
+    assert len(executed)==1 and committed[0] not in executed
+    assert result['case_batch_execution']['completed']==2
     assert all(path.is_file() for path in traces)
 
 
@@ -106,18 +120,23 @@ def test_unassigned_traces_finish_evidence_before_next_worker_sized_batch(tmp_pa
     folder=tmp_path/'captures';folder.mkdir()
     for index in range(5):(folder/('capture%d.ftrace'%index)).write_bytes(traces[0].read_bytes())
     run=engine.create_run([folder],tmp_path/'rolling',workers=2,backend='python',jank_mode='frame_duration')
-    phases=[]
-    for name in ('_parse_source_batch','_investigate_run_evidence'):
-        original=getattr(engine,name)
-        def record(context,*args,_name=name,_original=original,**kwargs):
-            phases.append((_name,len(context.manifest['sources'])))
-            assert not list((run/'case-inputs').rglob('*.ftrace'))
-            return _original(context,*args,**kwargs)
-        monkeypatch.setattr(engine,name,record)
+    execute=native_unit.execute;release=native_execution._release_working;events=[]
+    def compute(request,**kwargs):
+        assert len(request['manifest']['sources'])<=2
+        assert 1<=request['execution_slots']<=2
+        events.append(('execute',request['unit_identity'],len(request['manifest']['sources'])))
+        return execute(request,**kwargs)
+    def cleanup(root,working,*args):
+        release(root,working,*args)
+        assert not (run/'case-inputs'/working['unit_id']).exists()
+        events.append(('released',working['unit_id'],len(working['manifest']['sources'])))
+    monkeypatch.setattr(native_unit,'execute',compute)
+    monkeypatch.setattr(native_execution,'_release_working',cleanup)
     result=engine.analyze_run(run,workers=2,backend='python')
-    assert phases==[('_parse_source_batch',2),('_investigate_run_evidence',2),
-                    ('_parse_source_batch',2),('_investigate_run_evidence',2),
-                    ('_parse_source_batch',1),('_investigate_run_evidence',1)]
+    assert sorted(count for name,_,count in events if name=='execute')==[1,2,2]
+    assert {unit for name,unit,_ in events if name=='execute'}=={unit for name,unit,_ in events if name=='released'}
+    for unit in {unit for _,unit,_ in events}:
+        assert [name for name,identity,_ in events if identity==unit]==['execute','released']
     assert len(result['sources'])==5 and result['case_batch_execution']['completed']==3
     assert all(path.is_file() for path in folder.glob('*.ftrace'))
 
@@ -156,8 +175,9 @@ def test_batch_copy_checks_only_owned_subtree_and_ancestry(tmp_path,monkeypatch)
         paths=owned(root,target);checks.append((target,len(paths)));return paths
     monkeypatch.setattr(case_working_set,'_owned_files',check)
     copied=stage_sources(run,'batch',sources,lambda source:None,lambda:None)
-    assert checks[0][0]==run/'case-inputs'/'batch'
-    assert [target for target,_ in checks[1:]]==[run/'case-inputs'/'batch'/str(i) for i in range(24)]
+    from perfsage.stage_cache_vnext import _native_path
+    assert checks[0][0]==Path(_native_path(run/'case-inputs'/'batch'))
+    assert [target for target,_ in checks[1:]]==[Path(_native_path(run/'case-inputs'/'batch'/str(i))) for i in range(24)]
     assert sum(size for _,size in checks[1:])==24
     assert all(Path(row['path']).read_bytes()==b'original' for row in copied)
     assert all(row['sha256']==sources[i]['sha256'] for i,row in enumerate(copied))
@@ -221,44 +241,36 @@ def test_shared_metric_index_preserves_occurrences_identity_and_exact_scope(tmp_
 
 def test_precise_executions_overlap_with_isolated_caches_and_ordered_decisions(tmp_path,monkeypatch):
     from threading import Event, Lock
-    from perfsage.result_retention import cache_home
     run,traces=make_run(tmp_path)
-    second=Event();allocations={};roots={};decisions=[];lock=Lock()
-    parse=engine._parse_source_batch
-    def record(context,*args,**kwargs):
-        ids={row['test_case_execution_id'] for row in context.manifest['sources']}
-        assert len(ids)==1
+    second=Event();allocations={};roots={};completed=[];lock=Lock()
+    execute=native_unit.execute;release=native_execution._release_working
+    def compute(request,**kwargs):
+        sources=request['manifest']['sources']
+        ids={row['test_case_execution_id'] for row in sources}
+        assert len(ids)==1 and {row['side'] for row in sources}=={'target','baseline'}
         identity=ids.pop()
-        assert len({row['side'] for row in context.manifest['sources']})==1
         with lock:
-            allocations[identity]=context.workers
-            roots[identity]=cache_home(context.run,context.manifest)
+            allocations[identity]=request['execution_slots']
+            roots[identity]={Path(row['cache_directory']) for row in request['input_assets']}
+        assert len(roots[identity])==2
         if identity=='102':second.set()
         else:assert second.wait(10)
-        return parse(context,*args,**kwargs)
-    investigate=engine._investigate_run_evidence
-    def inspect(context,*args,**kwargs):
-        from dataclasses import replace
-        identity=context.manifest['sources'][0]['test_case_execution_id']
-        decisions.append(identity)
-        if identity=='101':assert roots['102'].exists()
-        else:
-            assert not roots['101'].exists()
-            assert context.config['codrax']['_prior_delegation']==dict(population=7,admitted=1)
-        outcome=investigate(context,*args,**kwargs)
-        if identity=='101':
-            return replace(outcome,codrax_summary=dict(outcome.codrax_summary,total_target_jank=7,admitted=1))
-        return outcome
-    monkeypatch.setattr(engine,'_parse_source_batch',record)
-    monkeypatch.setattr(engine,'_investigate_run_evidence',inspect)
+        return execute(request,**kwargs)
+    def cleanup(root,working,*args):
+        identity=working['manifest']['sources'][0]['test_case_execution_id']
+        assert working['committed'] and Path(working['reference']['path']).is_file()
+        release(root,working,*args)
+        completed.append(identity)
+    monkeypatch.setattr(native_unit,'execute',compute)
+    monkeypatch.setattr(native_execution,'_release_working',cleanup)
     result=engine.analyze_run(run,workers=3,backend='python')
     assert allocations=={'101':2,'102':1}
-    assert decisions==['101','102']
-    assert roots['101']!=roots['102']
+    assert completed==['101','102']
+    assert roots['101'].isdisjoint(roots['102'])
     assert result['case_batch_execution']['completed']==2
     assert len(result['sources'])==4 and len(result['metrics'])==8
     assert all(path.is_file() for path in traces)
-    assert not (run/'case-caches').exists()
+    assert not list((run/'case-inputs').glob('*'))
 
 
 def test_parallel_preparation_keeps_serial_analysis_outputs(tmp_path):
@@ -273,39 +285,58 @@ def test_parallel_preparation_keeps_serial_analysis_outputs(tmp_path):
 
 
 def test_parallel_failure_preserves_completed_checkpoint_for_resume(tmp_path,monkeypatch):
+    from threading import Event
     run,traces=make_run(tmp_path)
-    prepare=engine._prepare_run_facts
-    def fail_second(context,*args,**kwargs):
-        if context.manifest['sources'][0]['test_case_execution_id']=='102':
+    execute=native_unit.execute;save=native_execution._save_outcome
+    published=Event();committed=[]
+    def publish(root,request,outcome,*args):
+        reference=save(root,request,outcome,*args)
+        committed.append(request['unit_identity']);published.set()
+        return reference
+    def fail_second(request,**kwargs):
+        if request['manifest']['sources'][0]['test_case_execution_id']=='102':
+            assert published.wait(10)
             raise RuntimeError('second execution preparation')
-        return prepare(context,*args,**kwargs)
-    monkeypatch.setattr(engine,'_prepare_run_facts',fail_second)
+        return execute(request,**kwargs)
+    monkeypatch.setattr(native_execution,'_save_outcome',publish)
+    monkeypatch.setattr(native_unit,'execute',fail_second)
     with pytest.raises(RuntimeError,match='second execution preparation'):
         engine.analyze_run(run,workers=3,backend='python')
-    assert len(list((run/'case-checkpoints').glob('*.json')))==1
-    assert all(path.is_file() for path in traces)
-    monkeypatch.setattr(engine,'_prepare_run_facts',prepare)
-    parsed=[];parse=engine._parse_source_batch
-    def record(context,*args,**kwargs):
-        parsed.append(context.manifest['sources'][0]['test_case_execution_id'])
-        return parse(context,*args,**kwargs)
-    monkeypatch.setattr(engine,'_parse_source_batch',record)
+    assert len(list((run/'native-unit-checkpoints').glob('*.reference.json')))==1
+    assert len(committed)==1 and all(path.is_file() for path in traces)
+    executed=[]
+    def record(request,**kwargs):
+        executed.append(request['unit_identity']);return execute(request,**kwargs)
+    monkeypatch.setattr(native_unit,'execute',record)
     result=engine.analyze_run(run,workers=3,backend='python',resume=True)
-    assert parsed==['102','102'] and result['case_batch_execution']['completed']==2
+    assert len(executed)==1 and committed[0] not in executed
+    assert result['case_batch_execution']['completed']==2
 
 
 def test_global_reduction_reads_receipts_lazily(tmp_path,monkeypatch):
-    from perfsage.vnext import case_checkpoint
+    import hashlib,json
     run,_=make_run(tmp_path)
-    original=case_checkpoint.combine;called=[]
-    def inspect(receipts,manifest,excluded,**options):
-        assert not isinstance(receipts,(list,tuple))
-        called.append(True)
-        assert callable(options.get('finding_projector'))
-        return original(receipts,manifest,excluded,**options)
-    monkeypatch.setattr(case_checkpoint,'combine',inspect)
+    reduce=native_unit.reduce;called=[]
+    def inspect(request,**options):
+        references=request['receipts']
+        assert len(references)==2
+        assert all(row['schema']=='native-analysis-unit-reference/1' for row in references)
+        assert all('analysis' not in row and 'payload' not in row for row in references)
+        for reference in references:
+            raw=Path(reference['path']).read_bytes()
+            assert len(raw)==reference['bytes']
+            assert hashlib.sha256(raw).hexdigest()==reference['sha256']
+            outcome=json.loads(raw)
+            assert outcome['unit_identity']==reference['unit_identity']
+            assert outcome['analysis']['findings']
+        called.append([row['unit_identity'] for row in references])
+        return reduce(request,**options)
+    def eager_load(*args,**kwargs):
+        raise AssertionError('Python eagerly decoded a full native case outcome before reduction')
+    monkeypatch.setattr(native_unit,'reduce',inspect)
+    monkeypatch.setattr(native_execution,'_load_outcome',eager_load)
     result=engine.analyze_run(run,workers=1,backend='python')
-    assert called==[True]
+    assert len(called)==1 and len(set(called[0]))==2
     assert result['case_batch_execution']['completed']==2
 
 

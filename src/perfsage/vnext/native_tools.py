@@ -37,7 +37,7 @@ class ToolSession:
                 self._check();self.condition.wait(.2)
             self.next+=1;self.condition.notify_all()
 
-    def run(self,index,outcome,assets):
+    def run(self,index,outcome,assets,*,resolve_asset=None):
         with self.condition:
             while index!=self.next:
                 self._check();self.condition.wait(.2)
@@ -49,6 +49,13 @@ class ToolSession:
             self.state=planned['state'];plan=planned['plan']
             self.next+=1;self.condition.notify_all()
         routes={asset['source_id']:asset for asset in assets}
+        def route(source_id):
+            asset=routes.get(source_id)
+            trace=(asset.get('source_supplement') or asset) if asset else None
+            if resolve_asset is not None and (trace is None or trace.get('format')=='native_facts' or
+                                              not Path(trace['path']).is_file()):
+                asset=resolve_asset(source_id);routes[source_id]=asset
+            return asset
         folder=self.root/plan['plan_identity'].replace(':','-')
         folder.mkdir(parents=True,exist_ok=True)
         replies=dict(plan_identity=plan['plan_identity'],codrax=[],io=[])
@@ -58,13 +65,13 @@ class ToolSession:
             reply=json.loads(saved.read_text(encoding='utf8')) if saved.is_file() else None
             if reply is None or reply.get('status')!='succeeded':
                 request=json.loads(json.dumps(item['request']))
-                asset=routes.get(request['trace']['source_id'])
-                if asset is not None:
-                    trace_asset=asset.get('source_supplement') or asset
-                    request['trace']['path']=trace_asset['path']
-                    request['trace']['binary']=trace_asset.get('format')=='openharmony_sys'
-                endpoint=self.config['codrax']['executables'][ordinal%len(self.config['codrax']['executables'])]
                 try:
+                    asset=route(request['trace']['source_id'])
+                    if asset is not None:
+                        trace_asset=asset.get('source_supplement') or asset
+                        request['trace']['path']=trace_asset['path']
+                        request['trace']['binary']=trace_asset.get('format')=='openharmony_sys'
+                    endpoint=self.config['codrax']['executables'][ordinal%len(self.config['codrax']['executables'])]
                     value=codrax_runner._execute(endpoint,folder/'codrax',request,
                         float(self.config['codrax']['timeout_seconds']),self.cancelled)
                     reply=dict(observation_id=item['id'],status='succeeded',**value)
@@ -83,15 +90,15 @@ class ToolSession:
             pending=[row for row in request['records'] if converted.get(row['conversion_id'],{}).get('status')!='mapped']
             if pending:
                 request['records']=pending
-                for record in request['records']:
-                    route=routes.get(record['source_id'])
-                    if route is not None:
-                        trace_asset=route.get('source_supplement') or route
-                        path=Path(trace_asset['path']).resolve()
-                        record.update(trace_path=str(path),trace_directory=str(path.parent))
-                        if not record.get('data_directory'):record['data_directory']=str(path.parent)
                 config=self.config['io_conversion']
                 try:
+                    for record in request['records']:
+                        asset=route(record['source_id'])
+                        if asset is not None:
+                            trace_asset=asset.get('source_supplement') or asset
+                            path=Path(trace_asset['path']).resolve()
+                            record.update(trace_path=str(path),trace_directory=str(path.parent))
+                            if not record.get('data_directory'):record['data_directory']=str(path.parent)
                     if config.get('mode')=='directory_map':
                         refreshed,_=io_converter._directory_map_records(folder,request,config,cancel_check=self.cancelled)
                     else:refreshed=io_converter._execute(folder,request,config,cancel_check=self.cancelled)['records']

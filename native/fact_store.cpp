@@ -1,4 +1,5 @@
 #include "fact_store.h"
+#include "native_io_path.h"
 #include "trace_engine.h"
 #include "state_source.h"
 #include "marker_semantics.h"
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <iomanip>
 #include <regex>
+#include <cstring>
 
 namespace perfsage::facts {
 bool valid_utf8(const std::string& value) noexcept{
@@ -90,6 +92,7 @@ static void json(std::string& out,const Value& v){
     else if(const auto* p=std::get_if<bool>(&v.data))out+=*p?"true":"false";
     else if(const auto* p=std::get_if<std::int64_t>(&v.data))out+=std::to_string(*p);
     else if(const auto* p=std::get_if<std::string>(&v.data))quote(out,*p);
+    else if(const auto* p=std::get_if<IdentityInteger>(&v.data))out+=p->decimal;
     else if(const auto* p=std::get_if<double>(&v.data)){
         if(!std::isfinite(*p))throw std::runtime_error("non-finite number in native fact JSON");
         std::ostringstream stream;stream<<std::setprecision(17)<<*p;
@@ -104,6 +107,66 @@ static void json(std::string& out,const Value& v){
     }
 }
 std::string Value::json()const{std::string out;facts::json(out,*this);return out;}
+static void validate_value(const Value&,int);
+
+void CompactRows::append(Value value){
+    const auto* object=std::get_if<Object>(&value.data);
+    const auto fallback=std::numeric_limits<std::uint32_t>::max();
+    if(!object||std::any_of(object->begin(),object->end(),[](const auto& item){
+        return item.second.data.index()==4||item.second.data.index()==5||item.second.data.index()>6;
+    })) {rows_.push_back({fallback_.size(),fallback});fallback_.push_back(std::move(value));return;}
+    std::vector<std::string> keys;keys.reserve(object->size());for(const auto& item:*object)keys.push_back(item.first);
+    auto found=schema_ids_.find(keys);std::uint32_t schema=0;
+    if(found==schema_ids_.end()){
+        if(schemas_.size()>=fallback)throw std::overflow_error("compact metadata schema limit exceeded");
+        schema=static_cast<std::uint32_t>(schemas_.size());schemas_.push_back(keys);schema_ids_.emplace(std::move(keys),schema);
+    }else schema=found->second;
+    const auto offset=cells_.size();
+    for(const auto& item:*object){
+        Cell cell;cell.type=static_cast<std::uint8_t>(item.second.data.index());
+        if(const auto* v=std::get_if<bool>(&item.second.data))cell.bits=*v;
+        else if(const auto* v=std::get_if<std::int64_t>(&item.second.data))std::memcpy(&cell.bits,v,sizeof(*v));
+        else if(const auto* v=std::get_if<double>(&item.second.data))std::memcpy(&cell.bits,v,sizeof(*v));
+        else if(const auto* v=std::get_if<std::string>(&item.second.data)){
+            auto id=string_ids_.find(*v);
+            if(id==string_ids_.end()){const auto n=strings_.size();strings_.push_back(*v);id=string_ids_.emplace(*v,n).first;}
+            cell.bits=id->second;
+        }
+        cells_.push_back(cell.bits);types_.push_back(cell.type);
+    }
+    rows_.push_back({offset,schema});
+}
+Value CompactRows::field_row(const Row& row,const std::string& key)const{
+    if(row.schema==std::numeric_limits<std::uint32_t>::max())return fallback_[row.offset].at(key);
+    const auto& schema=schemas_[row.schema];const auto found=std::lower_bound(schema.begin(),schema.end(),key);
+    if(found==schema.end()||*found!=key)return {};
+    const auto position=row.offset+std::size_t(found-schema.begin());const Cell cell{cells_[position],types_[position]};
+    if(cell.type==0)return {};if(cell.type==1)return bool(cell.bits);
+    if(cell.type==2){std::int64_t result;std::memcpy(&result,&cell.bits,sizeof(result));return result;}
+    if(cell.type==3)return strings_[std::size_t(cell.bits)];
+    double result;std::memcpy(&result,&cell.bits,sizeof(result));return result;
+}
+Value CompactRows::field(std::size_t index,const std::string& key)const{return field_row(rows_.at(index),key);}
+Value CompactRows::project(std::size_t index)const{
+    const auto& row=rows_.at(index);
+    if(row.schema==std::numeric_limits<std::uint32_t>::max())return fallback_[row.offset];
+    Object result;for(const auto& key:schemas_[row.schema])result.emplace(key,field_row(row,key));return result;
+}
+void CompactRows::replace_last(Value value){
+    if(rows_.empty())throw std::out_of_range("cannot replace absent compact metadata row");
+    const auto row=rows_.back();rows_.pop_back();
+    if(row.schema==std::numeric_limits<std::uint32_t>::max())fallback_.pop_back();else {cells_.resize(row.offset);types_.resize(row.offset);}
+    append(std::move(value));
+}
+void CompactRows::sort(const std::string& key){
+    std::stable_sort(rows_.begin(),rows_.end(),[&](const auto& a,const auto& b){return field_row(a,key).integer()<field_row(b,key).integer();});
+}
+void CompactRows::validate()const{
+    for(const auto& text:strings_)if(!valid_utf8(text))throw std::runtime_error("invalid UTF-8 in compact metadata string");
+    for(const auto& schema:schemas_)for(const auto& key:schema)if(!valid_utf8(key))throw std::runtime_error("invalid UTF-8 in compact metadata key");
+    for(std::size_t i=0;i<cells_.size();++i)if(types_[i]==6){double v;std::memcpy(&v,&cells_[i],sizeof(v));if(!std::isfinite(v))throw std::runtime_error("non-finite number in native fact store");}
+    for(const auto& row:fallback_)validate_value(row,2);
+}
 static std::string trim(std::string value){
     const auto a=value.find_first_not_of(" \t\r\n"),b=value.find_last_not_of(" \t\r\n");
     return a==std::string::npos?std::string():value.substr(a,b-a+1);
@@ -164,8 +227,9 @@ void Builder::change(std::int64_t tid,std::int64_t stamp,int kind,std::int64_t l
 void Builder::consume(Event e){
     if(e.stamp<0)throw IntegerRangeError("event timestamp is outside the supported signed 64-bit range");
     if(e.line<=0)throw std::runtime_error("event source line must be positive");
-    e.kind=replace_invalid_utf8(e.kind);e.name=replace_invalid_utf8(e.name);e.body=replace_invalid_utf8(e.body);
-    for(auto& field:e.fields)field.second=replace_invalid_utf8(field.second);
+    const auto normalize=[](std::string& value){if(!valid_utf8(value))value=replace_invalid_utf8(value);};
+    normalize(e.kind);normalize(e.name);normalize(e.body);
+    for(auto& field:e.fields)normalize(field.second);
     ++store.event_count;store.line_count=std::uint64_t(e.line);
     store.first=store.first<0?e.stamp:std::min(store.first,e.stamp);store.last=std::max(store.last,e.stamp);
     if(last_cpu.count(e.cpu)&&e.stamp<last_cpu[e.cpu])throw std::runtime_error("CPU clock regression at line "+std::to_string(e.line));
@@ -280,7 +344,13 @@ void Builder::event(Event& e){
         for(int n=0;n<maximum;++n){const auto b=body.find('|',a);if(b==std::string::npos)break;parts.push_back(body.substr(a,b-a));a=b+1;}
         parts.push_back(body.substr(a));std::int64_t pid=0;
         if((body.rfind("B|",0)==0||body.rfind("S|",0)==0||body.rfind("F|",0)==0)&&
-           parts.size()>1&&parse_integer(parts[1],pid)&&pid>0&&tid)process_candidates[tid].push_back(pid);
+           parts.size()>1&&parse_integer(parts[1],pid)&&pid>0&&tid) {
+            auto& candidates=process_candidates[tid];
+            // Only unique versus ambiguous is consumed at finish; two distinct
+            // candidates are sufficient, and explicit header identities still
+            // replace this marker-derived state there.
+            if(candidates.size()<2&&std::find(candidates.begin(),candidates.end(),pid)==candidates.end())candidates.push_back(pid);
+        }
         if(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0)store.metadata["async_marker_endpoints"].push(Object{
             {"timestamp_ns",t},{"emitter_tid",tid},{"body",e.body},{"source_line",l},{"source_ref_kind","decoded_event_index"}});
         const char action=body.empty()?'\0':body[0];
@@ -326,7 +396,7 @@ void Builder::event(Event& e){
             if(found==idle.end())issue(l,"cpu_idle_exit_without_entry");
             else{auto row=found->second;idle.erase(found);
                 if(t<=row.at("start_ns").integer())issue(l,"cpu_idle_nonpositive_interval");
-                else{row["end_ns"]=t;row["exit_line"]=l;row["relation_kind"]="typed_cpu_idle_entry_exit";store.metadata["cpu_idle_intervals"].push(std::move(row));}}
+                else{row["end_ns"]=t;row["exit_line"]=l;row["relation_kind"]="typed_cpu_idle_entry_exit";store.append_event("cpu_idle_intervals",std::move(row));}}
         }else{if(idle.count(target)){issue(l,"cpu_idle_duplicate_entry");idle.erase(target);}
             idle[target]=Object{{"cpu",target},{"idle_state",state},{"start_ns",t},{"entry_line",l}};}
     }else if(k=="sched_pi_setprio"){
@@ -384,7 +454,7 @@ void Builder::event(Event& e){
         const Value numeric=inode<=std::uint64_t((std::numeric_limits<std::int64_t>::max)())?Value(std::int64_t(inode)):Value();
         Value row=Object{{"timestamp_ns",t},{"issuer_tid",tid},{"dev",dev},{"ino",numeric},{"ino_text",ino},{"source_line",l},{"event",k}};
         const auto order=number(f,"order");if(!order.null()&&order.integer()>=0&&order.integer()<=30){row["folio_order"]=order;row["page_count"]=std::int64_t(1)<<order.integer();}
-        store.metadata["filemap_events"].push(std::move(row));
+        store.append_event("filemap_events",std::move(row));
     }else if(k=="irq_handler_entry"||k=="irq_handler_exit"||k=="softirq_entry"||k=="softirq_exit"||k=="ipi_entry"||k=="ipi_exit"){
         const auto family=k.rfind("irq_handler_",0)==0?"irq":k.rfind("softirq_",0)==0?"softirq":"ipi";
         Value vector;
@@ -398,7 +468,7 @@ void Builder::event(Event& e){
             {"start_ns",t},{"entry_tid",tid},{"entry_line",l}});
         else if(pending.empty())issue(l,k+"_without_matching_entry");
         else{auto row=std::move(pending.back());pending.pop_back();row["end_ns"]=t;row["exit_tid"]=tid;row["exit_line"]=l;
-            row["relation_kind"]="typed_interrupt_entry_exit";store.metadata["interrupt_intervals"].push(std::move(row));}
+            row["relation_kind"]="typed_interrupt_entry_exit";store.append_event("interrupt_intervals",std::move(row));}
     }
 }
 
@@ -440,24 +510,47 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
         ids.erase(std::unique(ids.begin(),ids.end()),ids.end());if(ids.size()==1)store.processes[row.first]=ids[0];}
     for(auto& row:lives)store.metadata["thread_lifecycles"][std::to_string(row.first)]=std::move(row.second);
     for(auto& thread:spans){
-        auto& input=thread.second;std::vector<std::vector<std::size_t>> children(input.size());std::vector<std::size_t> roots;
-        for(std::size_t i=0;i<input.size();++i){const auto& node=input[i];
-            if(!node.closed)continue;
-            if(node.parent<0)roots.push_back(i);else children[std::size_t(node.parent)].push_back(i);
+        auto& input=thread.second;const auto absent=input.size();
+        std::vector<std::size_t> first_child(input.size(),absent),next_sibling(input.size(),absent),roots;
+        // A missing outer E does not invalidate a child's observed B/E pair.
+        // Resolve the nearest retained ancestor once, in append order, without
+        // inventing an end for open calls or walking long open chains per child.
+        // Reuse this vector for the final permutation after indexing.
+        std::vector<std::size_t> destination(input.size(),absent);
+        for(std::size_t i=0;i<input.size();++i) {
+            const auto& node=input[i];
+            if(node.parent>=0&&std::size_t(node.parent)>=i)
+                throw std::runtime_error("invalid marker ancestor order");
+            destination[i]=node.closed?i:node.parent<0?absent:destination[std::size_t(node.parent)];
         }
+        for(std::size_t i=input.size();i>0;){--i;const auto& node=input[i];
+            if(!node.closed)continue;
+            const auto parent=node.parent<0?absent:destination[std::size_t(node.parent)];
+            if(parent==absent)roots.push_back(i);
+            else {next_sibling[i]=first_child[parent];first_child[parent]=i;}
+        }
+        std::reverse(roots.begin(),roots.end());
         std::stable_sort(roots.begin(),roots.end(),[&](auto a,auto b){return input[a].start<input[b].start;});
-        auto& output=store.functions[thread.first];std::vector<std::pair<std::size_t,std::int64_t>> todo;
-        output.reserve(std::count_if(input.begin(),input.end(),[](const Function& node){return node.closed;}));
+        std::fill(destination.begin(),destination.end(),absent);
+        std::vector<std::pair<std::size_t,std::int64_t>> todo;std::size_t retained=0;
         for(auto i=roots.rbegin();i!=roots.rend();++i)todo.emplace_back(*i,-1);
         while(!todo.empty()){
-            const auto [index,parent]=todo.back();todo.pop_back();const auto id=std::int64_t(output.size());
-            auto node=std::move(input[index]);node.parent=parent;output.push_back(std::move(node));
-            for(auto i=children[index].rbegin();i!=children[index].rend();++i)todo.emplace_back(*i,id);
+            const auto [index,parent]=todo.back();todo.pop_back();const auto id=std::int64_t(retained++);
+            destination[index]=std::size_t(id);input[index].parent=parent;
+            if(next_sibling[index]!=absent)todo.emplace_back(next_sibling[index],parent);
+            if(first_child[index]!=absent)todo.emplace_back(first_child[index],id);
         }
-        if(output.empty())store.functions.erase(thread.first);
-        // Moved strings do not release the staging vector's row storage.
-        // Release each completed thread before constructing the next tree.
-        std::vector<Function>().swap(input);
+        // Complete the permutation with discarded/open nodes. Rearrange the
+        // existing rows in place, avoiding a second full Function allocation
+        // and one separately allocated child vector per function.
+        auto discarded=retained;
+        for(auto& index:destination)if(index==absent)index=discarded++;
+        for(std::size_t i=0;i<input.size();++i)while(destination[i]!=i) {
+            const auto target=destination[i];std::swap(input[i],input[target]);std::swap(destination[i],destination[target]);
+        }
+        input.resize(retained);
+        if(input.empty())store.functions.erase(thread.first);
+        else store.functions[thread.first]=std::move(input);
     }
     spans.clear();stacks.clear();asynchronous.clear();lives.clear();live.clear();
     process_candidates.clear();active.clear();running_cpu.clear();last_cpu.clear();
@@ -508,8 +601,8 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
         }
     }
     for(const auto* family:{"binder_events","filemap_events","io_intervals","interrupt_intervals","cpu_idle_intervals"}){
-        auto& rows=store.metadata[family].items();const auto key=std::string(family)=="binder_events"||std::string(family)=="filemap_events"?"timestamp_ns":"start_ns";
-        std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){return a.at(key).integer()<b.at(key).integer();});
+        const auto key=std::string(family)=="binder_events"||std::string(family)=="filemap_events"?"timestamp_ns":"start_ns";
+        store.sort_events(family,key);
     }
     // Typed Binder endpoint pairing, including non-overlapping transaction reuse.
     // Preserve the public timestamp-stable event order. Pair through a compact
@@ -583,14 +676,57 @@ const std::int64_t* Store::process_id(std::int64_t tid)const noexcept{
 }
 const std::map<std::int64_t,std::string>& Store::thread_names()const noexcept{return names;}
 const std::map<std::int64_t,std::int64_t>& Store::process_ids()const noexcept{return processes;}
-const Value* Store::metadata_family(const std::string& family)const noexcept{
+const Value* Store::metadata_family(const std::string& family)const{
+    if(compact_events(family)){
+        auto found=projected_metadata_.find(family);
+        if(found==projected_metadata_.end()){
+            Array rows;const auto selected=event_rows(family);rows.reserve(selected.size());
+            for(const auto row:selected)rows.push_back(row.project());
+            found=projected_metadata_.emplace(family,std::move(rows)).first;
+        }
+        return &found->second;
+    }
     if(!std::holds_alternative<Object>(metadata.data))return nullptr;
     const auto& values=std::get<Object>(metadata.data);const auto found=values.find(family);
     return found==values.end()?nullptr:&found->second;
 }
+bool Store::compact_family(const std::string& family)noexcept{
+    return family=="interrupt_intervals"||family=="cpu_idle_intervals"||family=="filemap_events"||family=="frame_timeline";
+}
+MetadataRows Store::event_rows(const std::string& family)const{
+    const auto found=compact_metadata_.find(family);if(found!=compact_metadata_.end())return MetadataRows(&found->second);
+    const auto& fields=std::get<Object>(metadata.data);const auto value=fields.find(family);
+    return MetadataRows(value==fields.end()?nullptr:std::get_if<Array>(&value->second.data));
+}
+void Store::append_event(const std::string& family,Value value){
+    if(!compact_family(family)){metadata[family].push(std::move(value));return;}
+    auto found=compact_metadata_.find(family);
+    if(found==compact_metadata_.end()){
+        auto& original=metadata[family];auto* rows=std::get_if<Array>(&original.data);
+        if(!rows)throw std::runtime_error("compact metadata family is not an array");
+        found=compact_metadata_.emplace(family,CompactRows{}).first;
+        for(auto& row:*rows)found->second.append(std::move(row));original=Array{};
+    }
+    projected_metadata_.erase(family);found->second.append(std::move(value));
+}
+void Store::replace_last_event(const std::string& family,Value value){
+    projected_metadata_.erase(family);compact_metadata_.at(family).replace_last(std::move(value));
+}
+void Store::sort_events(const std::string& family,const std::string& key){
+    projected_metadata_.erase(family);const auto found=compact_metadata_.find(family);
+    if(found!=compact_metadata_.end())found->second.sort(key);
+    else {auto& rows=metadata[family].items();std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){return a.at(key).integer()<b.at(key).integer();});}
+}
+void Store::move_event_family_from(Store& source,const std::string& family){
+    projected_metadata_.erase(family);compact_metadata_.erase(family);
+    auto node=source.compact_metadata_.extract(family);if(!node.empty())compact_metadata_.insert(std::move(node));
+    metadata[family]=std::move(source.metadata[family]);source.projected_metadata_.erase(family);
+}
+void Store::validate_events()const{for(const auto& item:compact_metadata_)item.second.validate();}
 
 Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& windows)const{
     auto result=metadata;result["states"]=Value::object();result["functions"]=Value::object();result["wakes"]=Value::object();
+    for(const auto& family:compact_metadata_){Array rows;rows.reserve(family.second.size());for(std::size_t i=0;i<family.second.size();++i)rows.push_back(family.second.project(i));result[family.first]=std::move(rows);}
     // Legacy snapshot readers omit absent optional families. Keep actual
     // instantaneous facts in the Store, but do not add an empty public field.
     if(const auto* markers=std::get_if<Array>(&result.at("instant_markers").data);markers&&markers->empty())
@@ -636,12 +772,27 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
 // Pointer-free persistence. Only facts are serialized, never raw Trace pages.
 template<class T> static void put(std::ostream& out,const T& value){out.write(reinterpret_cast<const char*>(&value),sizeof(value));if(!out)throw std::runtime_error("fact store write failed");}
 template<class T> static T get(std::istream& in){T value{};in.read(reinterpret_cast<char*>(&value),sizeof(value));if(!in)throw std::runtime_error("truncated fact store");return value;}
+// A load knows its payload bound once. Tracking consumed bytes preserves the
+// allocation guards without seeking to EOF and back for every nested length.
+class FactInput {
+    std::istream& stream;
+    std::uint64_t bytes_left;
+public:
+    FactInput(std::istream& input,std::uint64_t length):stream(input),bytes_left(length){}
+    std::uint64_t remaining()const noexcept{return bytes_left;}
+    void read(char* data,std::streamsize size) {
+        if(size<0||std::uint64_t(size)>bytes_left)throw std::runtime_error("truncated fact store");
+        stream.read(data,size);if(!stream)throw std::runtime_error("truncated fact store");
+        bytes_left-=std::uint64_t(size);
+    }
+};
+template<class T> static T get(FactInput& in){T value{};in.read(reinterpret_cast<char*>(&value),sizeof(value));return value;}
 static void put_string(std::ostream& out,const std::string& s){
     if(!valid_utf8(s))throw std::runtime_error("invalid UTF-8 in native fact store string");
     if(s.size()>std::size_t((std::numeric_limits<std::streamsize>::max)()))throw std::runtime_error("fact store string exceeds stream limit");
     put(out,std::uint64_t(s.size()));out.write(s.data(),std::streamsize(s.size()));if(!out)throw std::runtime_error("fact store write failed");}
-static std::uint64_t count(std::istream& in){const auto n=get<std::uint64_t>(in);const auto pos=in.tellg();in.seekg(0,std::ios::end);const auto end=in.tellg();in.seekg(pos);
-    if(pos<0||end<pos||n>std::uint64_t(end-pos)||n>std::uint64_t((std::numeric_limits<std::size_t>::max)()))throw std::runtime_error("invalid fact store length");return n;}
+static std::uint64_t count(FactInput& in){const auto n=get<std::uint64_t>(in);
+    if(n>in.remaining()||n>std::uint64_t((std::numeric_limits<std::size_t>::max)()))throw std::runtime_error("invalid fact store length");return n;}
 static constexpr std::uint64_t kFactStoreMagic=0x33544341465350;
 static constexpr std::uint64_t kFactStoreV4Magic=0x34544341465350;
 static constexpr std::uint64_t kLegacyFactStoreMagic=0x32544341465350;
@@ -649,7 +800,7 @@ static constexpr std::uint64_t kFnvOffset=14695981039346656037ull;
 static constexpr std::uint64_t kFnvPrime=1099511628211ull;
 static std::uint64_t checksum_prefix(const std::string& path,std::uint64_t size,
     const std::uint32_t* cancelled=nullptr,std::uint64_t* polls=nullptr){
-    std::ifstream in(std::filesystem::u8path(path),std::ios::binary);if(!in)throw std::runtime_error("cannot read fact store for integrity check");
+    std::ifstream in(perfsage::native_io_path(path),std::ios::binary);if(!in)throw std::runtime_error("cannot read fact store for integrity check");
     std::array<char,64*1024> buffer{};std::uint64_t hash=kFnvOffset,remaining=size;
     while(remaining){const auto chunk=std::streamsize(std::min<std::uint64_t>(remaining,buffer.size()));in.read(buffer.data(),chunk);
         if(in.gcount()!=chunk)throw std::runtime_error("truncated fact store during integrity check");
@@ -660,16 +811,17 @@ static std::uint64_t checksum_prefix(const std::string& path,std::uint64_t size,
     }
     return hash;
 }
-static bool get_bool(std::istream& in){const auto value=get<std::uint8_t>(in);if(value>1)throw std::runtime_error("invalid fact store boolean");return value!=0;}
-static std::string get_string(std::istream& in){
+static bool get_bool(FactInput& in){const auto value=get<std::uint8_t>(in);if(value>1)throw std::runtime_error("invalid fact store boolean");return value!=0;}
+static std::string get_string(FactInput& in){
     const auto n=count(in);if(n>std::uint64_t((std::numeric_limits<std::streamsize>::max)())||n>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
         throw std::runtime_error("fact store string exceeds platform limit");
-    std::string s(std::size_t(n),'\0');in.read(s.data(),std::streamsize(n));if(!in)throw std::runtime_error("truncated fact store string");
+    std::string s(std::size_t(n),'\0');in.read(s.data(),std::streamsize(n));
     if(!valid_utf8(s))throw std::runtime_error("invalid UTF-8 in native fact store string");return s;}
 static void save_poll(const std::uint32_t* cancelled,std::uint64_t& polls){
     if((++polls&4095u)==0u&&cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
 }
 static void put_value(std::ostream& out,const Value& value,const std::uint32_t* cancelled,std::uint64_t& polls){
+    if(std::holds_alternative<IdentityInteger>(value.data))throw std::runtime_error("boundary identity integer is not a durable fact scalar");
     save_poll(cancelled,polls);
     put(out,std::uint8_t(value.data.index()));
     if(const auto* v=std::get_if<bool>(&value.data))put(out,std::uint8_t(*v));
@@ -679,20 +831,30 @@ static void put_value(std::ostream& out,const Value& value,const std::uint32_t* 
     else if(const auto* v=std::get_if<Array>(&value.data)){put(out,std::uint64_t(v->size()));for(const auto& x:*v)put_value(out,x,cancelled,polls);}
     else if(const auto* v=std::get_if<Object>(&value.data)){put(out,std::uint64_t(v->size()));for(const auto& x:*v){put_string(out,x.first);put_value(out,x.second,cancelled,polls);}}
 }
-static Value get_value(std::istream& in,int depth=0,const std::uint32_t* cancelled=nullptr,
-    std::uint64_t* polls=nullptr){
+static Value get_value(FactInput& in,int depth=0,const std::uint32_t* cancelled=nullptr,
+    std::uint64_t* polls=nullptr,Store* store=nullptr,int type=-1){
     if(polls)load_poll(cancelled,*polls);
     if(depth>128)throw std::runtime_error("fact store nesting exceeds budget");
-    switch(get<std::uint8_t>(in)){
+    switch(type<0?get<std::uint8_t>(in):type){
         case 0:return {};case 1:{const auto value=get<std::uint8_t>(in);if(value>1)throw std::runtime_error("invalid fact store boolean");return bool(value);}
         case 2:return get<std::int64_t>(in);case 3:return get_string(in);case 6:{const auto value=get<double>(in);if(!std::isfinite(value))throw std::runtime_error("invalid fact store number");return value;}
         case 4:{Array a;const auto n=count(in);a.reserve(std::size_t(n));for(std::uint64_t i=0;i<n;++i)a.push_back(get_value(in,depth+1,cancelled,polls));return a;}
-        case 5:{Object o;const auto n=count(in);for(std::uint64_t i=0;i<n;++i){auto key=get_string(in);if(!o.emplace(std::move(key),get_value(in,depth+1,cancelled,polls)).second)throw std::runtime_error("duplicate fact store object key");}return o;}
+        case 5:{Object o;const auto n=count(in);for(std::uint64_t i=0;i<n;++i){auto key=get_string(in);
+            if(o.count(key))throw std::runtime_error("duplicate fact store object key");
+            if(depth==0&&store&&Store::compact_family(key)){
+                const auto tag=get<std::uint8_t>(in);
+                if(tag==4){const auto length=count(in);store->metadata[key]=Array{};
+                    for(std::uint64_t j=0;j<length;++j)store->append_event(key,get_value(in,depth+2,cancelled,polls));
+                    o.emplace(std::move(key),Array{});
+                }else o.emplace(std::move(key),get_value(in,depth+1,cancelled,polls,nullptr,tag));
+            }else o.emplace(std::move(key),get_value(in,depth+1,cancelled,polls));
+        }return o;}
         default:throw std::runtime_error("invalid fact store type");
     }
 }
 static void validate_value(const Value& value,int depth=0){
     if(depth>128)throw std::runtime_error("fact store nesting exceeds budget");
+    if(std::holds_alternative<IdentityInteger>(value.data))throw std::runtime_error("boundary identity integer is not a durable fact scalar");
     if(const auto* text=std::get_if<std::string>(&value.data)){if(!valid_utf8(*text))throw std::runtime_error("invalid UTF-8 in native fact store string");}
     else if(const auto* number=std::get_if<double>(&value.data)){if(!std::isfinite(*number))throw std::runtime_error("non-finite number in native fact store");}
     else if(const auto* rows=std::get_if<Array>(&value.data))for(const auto& row:*rows)validate_value(row,depth+1);
@@ -701,6 +863,7 @@ static void validate_value(const Value& value,int depth=0){
 }
 static void validate_store(const Store& store){
     validate_value(store.metadata);
+    store.validate_events();
     if(!std::holds_alternative<Object>(store.metadata.data))throw std::runtime_error("fact store metadata is not an object");
     const auto signed_max=std::uint64_t((std::numeric_limits<std::int64_t>::max)());
     if(store.event_count>signed_max||store.line_count>signed_max||store.quality_count>signed_max||store.open_markers>signed_max)
@@ -777,13 +940,21 @@ void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     validate_store(*this);
     std::uint64_t polls=0;
     auto poll=[&](){save_poll(cancelled,polls);};
-    std::ofstream out(std::filesystem::u8path(path),std::ios::binary|std::ios::trunc);
+    std::ofstream out(perfsage::native_io_path(path),std::ios::binary|std::ios::trunc);
     if(!out)throw std::runtime_error("cannot create fact store");
     // New stores always use v4 so the recovery asset has one precise format
     // generation regardless of whether this input happened to contain the
     // optional typed resource families. Older v3 stores remain readable.
     put(out,kFactStoreV4Magic);
-    put(out,event_count);put(out,line_count);put(out,quality_count);put(out,open_markers);put(out,first);put(out,last);put_value(out,metadata,cancelled,polls);
+    put(out,event_count);put(out,line_count);put(out,quality_count);put(out,open_markers);put(out,first);put(out,last);
+    // Preserve the exact v4 metadata wire format while streaming compact rows.
+    save_poll(cancelled,polls);put(out,std::uint8_t(5));const auto& fields=std::get<Object>(metadata.data);put(out,std::uint64_t(fields.size()));
+    for(const auto& item:fields){put_string(out,item.first);
+        if(compact_events(item.first)){
+            save_poll(cancelled,polls);const auto selected=event_rows(item.first);put(out,std::uint8_t(4));put(out,std::uint64_t(selected.size()));
+            for(const auto row:selected)put_value(out,row.project(),cancelled,polls);
+        }else put_value(out,item.second,cancelled,polls);
+    }
     put(out,std::uint64_t(states.size()));for(const auto& t:states){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();put(out,r.start);put(out,r.end);put(out,r.line);put(out,r.end_line);put(out,r.cpu);put(out,std::int32_t(r.kind));}}
     put(out,std::uint64_t(functions.size()));for(const auto& t:functions){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();
         for(auto v:{r.start,r.end,r.line,r.end_line,r.tid,r.finish,r.pid,r.parent})put(out,v);put_string(out,r.name);put_string(out,r.cookie);put(out,std::uint8_t(r.asynchronous));}}
@@ -803,9 +974,9 @@ void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     if(cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
     out.flush();if(!out)throw std::runtime_error("fact store write failed");out.close();
     if(!out)throw std::runtime_error("fact store close failed");
-    const auto payload_size=std::filesystem::file_size(std::filesystem::u8path(path));
+    const auto payload_size=std::filesystem::file_size(perfsage::native_io_path(path));
     const auto checksum=checksum_prefix(path,payload_size,cancelled,&polls);
-    std::ofstream footer(std::filesystem::u8path(path),std::ios::binary|std::ios::app);
+    std::ofstream footer(perfsage::native_io_path(path),std::ios::binary|std::ios::app);
     if(!footer)throw std::runtime_error("cannot append fact store integrity footer");
     put(footer,checksum);footer.flush();if(!footer)throw std::runtime_error("fact store integrity footer write failed");
     footer.close();if(!footer)throw std::runtime_error("fact store integrity footer close failed");
@@ -814,24 +985,25 @@ Store Store::load(const std::string& path,const std::uint32_t* cancelled){
     std::uint64_t cancellation_polls=0;
     auto poll=[&](){load_poll(cancelled,cancellation_polls);};
     if(cancelled&&*cancelled)throw std::runtime_error("fact store load cancelled");
-    const auto file_path=std::filesystem::u8path(path);
+    const auto file_path=perfsage::native_io_path(path);
     const auto file_size=std::filesystem::file_size(file_path);
     if(file_size<sizeof(std::uint64_t))throw std::runtime_error("truncated fact store");
-    std::ifstream in(file_path,std::ios::binary);if(!in)throw std::runtime_error("cannot open fact store");
-    const auto magic=get<std::uint64_t>(in);std::uint64_t payload_size=file_size;
+    std::ifstream stream(file_path,std::ios::binary);if(!stream)throw std::runtime_error("cannot open fact store");
+    const auto magic=get<std::uint64_t>(stream);std::uint64_t payload_size=file_size;
     const bool has_resource_sections=magic==kFactStoreV4Magic;
     if(magic==kFactStoreMagic||has_resource_sections){
         if(file_size<sizeof(std::uint64_t)*2)throw std::runtime_error("truncated checksummed fact store");
-        payload_size=file_size-sizeof(std::uint64_t);in.seekg(std::streamoff(payload_size));const auto expected=get<std::uint64_t>(in);
+        payload_size=file_size-sizeof(std::uint64_t);stream.seekg(std::streamoff(payload_size));const auto expected=get<std::uint64_t>(stream);
         if(checksum_prefix(path,payload_size,cancelled,&cancellation_polls)!=expected)throw std::runtime_error("fact store integrity check failed");
-        in.clear();in.seekg(sizeof(std::uint64_t));
+        stream.clear();stream.seekg(sizeof(std::uint64_t));
     }else if(magic==kLegacyFactStoreMagic){
         // Read-only compatibility for the earlier unchecksummed format. New
         // writes use the checksummed v4 format; structural validation applies to v2.
-        in.clear();in.seekg(sizeof(std::uint64_t));
+        stream.clear();stream.seekg(sizeof(std::uint64_t));
     }else throw std::runtime_error("unsupported fact store version");
+    FactInput in(stream,payload_size-sizeof(std::uint64_t));
     Store s;s.event_count=get<std::uint64_t>(in);s.line_count=get<std::uint64_t>(in);s.quality_count=get<std::uint64_t>(in);s.open_markers=get<std::uint64_t>(in);
-    s.first=get<std::int64_t>(in);s.last=get<std::int64_t>(in);s.metadata=get_value(in,0,cancelled,&cancellation_polls);
+    s.first=get<std::int64_t>(in);s.last=get<std::int64_t>(in);s.metadata=get_value(in,0,cancelled,&cancellation_polls,&s);
     auto n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.states.count(tid))throw std::runtime_error("duplicate thread in fact store states");auto m=count(in);auto& rows=s.states[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
         State r;r.start=get<std::int64_t>(in);r.end=get<std::int64_t>(in);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.cpu=get<std::int64_t>(in);r.kind=get<std::int32_t>(in);rows.push_back(r);}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.functions.count(tid))throw std::runtime_error("duplicate thread in fact store functions");auto m=count(in);auto& rows=s.functions[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
@@ -866,7 +1038,7 @@ Store Store::load(const std::string& path,const std::uint32_t* cancelled){
             s.bio_latency_events.push_back(row);}
     }
     if(cancelled&&*cancelled)throw std::runtime_error("fact store load cancelled");
-    if(in.tellg()!=std::streampos(payload_size))throw std::runtime_error("trailing fact store payload bytes");
+    if(in.remaining())throw std::runtime_error("trailing fact store payload bytes");
     validate_store(s);return s;
 }
 

@@ -1,0 +1,1691 @@
+[
+  {
+    "name": "unknown_is_visible_with_counterexample",
+    "findings": [
+      {
+        "observation_id": "u1",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-u1",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": true
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "unknown",
+            "status": "insufficient"
+          }
+        ]
+      },
+      {
+        "observation_id": "u2",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-u2",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": true
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "unknown",
+            "status": "insufficient"
+          }
+        ]
+      },
+      {
+        "observation_id": "normal",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-normal",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": false
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "unknown",
+            "status": "insufficient"
+          }
+        ]
+      }
+    ],
+    "signatures": [],
+    "expected": {
+      "groups": [
+        {
+          "id": "group-65fdd71a693e8e42",
+          "mechanism": "unknown",
+          "function": "shadercompile",
+          "cause": "原因待确认",
+          "status": "insufficient",
+          "evidence_statuses": [
+            "insufficient"
+          ],
+          "members": [
+            "u1",
+            "u2"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 2,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-3a5b989e505284d8",
+            "hypothesis-3c3538996e743937"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "原因待确认",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5",
+          "validation": {
+            "supporting_observations": 2,
+            "counterexample_observations": 1,
+            "counterexample_ids": [
+              "normal"
+            ],
+            "conclusion": "candidate_with_counterexamples"
+          }
+        }
+      ],
+      "formal_groups": [],
+      "scope_views": [
+        {
+          "dimension": "application",
+          "value": "demo",
+          "group_ids": [
+            "group-65fdd71a693e8e42"
+          ],
+          "observation_ids": [
+            "u1",
+            "u2"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 2
+        },
+        {
+          "dimension": "operation_name",
+          "value": "scroll",
+          "group_ids": [
+            "group-65fdd71a693e8e42"
+          ],
+          "observation_ids": [
+            "u1",
+            "u2"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 2
+        },
+        {
+          "dimension": "platform",
+          "value": "aosp",
+          "group_ids": [
+            "group-65fdd71a693e8e42"
+          ],
+          "observation_ids": [
+            "u1",
+            "u2"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 2
+        }
+      ],
+      "grouping_coverage": {
+        "selected": 2,
+        "grouped": 2,
+        "deferred": 0,
+        "formally_validated": 0,
+        "pending_validation": 2,
+        "batch_size_hint": 10000
+      }
+    }
+  },
+  {
+    "name": "repeated_load_downgraded_by_counterexample",
+    "findings": [
+      {
+        "observation_id": "a",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-a",
+        "metric_kind": "jank",
+        "count": 2,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": true
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "function_load",
+            "status": "supported",
+            "function": "ShaderCompile"
+          }
+        ]
+      },
+      {
+        "observation_id": "b",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-b",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": true
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "function_load",
+            "status": "supported",
+            "function": "ShaderCompile"
+          }
+        ]
+      },
+      {
+        "observation_id": "normal",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-normal",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": false
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "unknown",
+            "status": "insufficient"
+          }
+        ]
+      }
+    ],
+    "signatures": [
+      [
+        "function_load",
+        "shadercompile"
+      ]
+    ],
+    "expected": {
+      "groups": [
+        {
+          "id": "group-509184dc62acdae3",
+          "mechanism": "function_load",
+          "function": "shadercompile",
+          "cause": "ShaderCompile高负载",
+          "status": "candidate",
+          "evidence_statuses": [
+            "supported"
+          ],
+          "members": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 3,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-70081920fcf62456",
+            "hypothesis-a1a0179d4639695c"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "shadercompile高负载",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5",
+          "pre_validation_status": "supported",
+          "validation": {
+            "supporting_observations": 2,
+            "counterexample_observations": 1,
+            "counterexample_ids": [
+              "normal"
+            ],
+            "conclusion": "downgraded_by_counterexamples"
+          }
+        }
+      ],
+      "formal_groups": [
+        {
+          "id": "group-509184dc62acdae3",
+          "mechanism": "function_load",
+          "function": "shadercompile",
+          "cause": "ShaderCompile高负载",
+          "status": "supported",
+          "evidence_statuses": [
+            "supported"
+          ],
+          "members": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 3,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-70081920fcf62456",
+            "hypothesis-a1a0179d4639695c"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "shadercompile高负载",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 1.0,
+              "score": 1.25,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5"
+        }
+      ],
+      "scope_views": [
+        {
+          "dimension": "application",
+          "value": "demo",
+          "group_ids": [
+            "group-509184dc62acdae3"
+          ],
+          "observation_ids": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 3
+        },
+        {
+          "dimension": "operation_name",
+          "value": "scroll",
+          "group_ids": [
+            "group-509184dc62acdae3"
+          ],
+          "observation_ids": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 3
+        },
+        {
+          "dimension": "platform",
+          "value": "aosp",
+          "group_ids": [
+            "group-509184dc62acdae3"
+          ],
+          "observation_ids": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 3
+        }
+      ],
+      "grouping_coverage": {
+        "selected": 2,
+        "grouped": 2,
+        "deferred": 0,
+        "formally_validated": 2,
+        "pending_validation": 0,
+        "batch_size_hint": 10000
+      }
+    }
+  },
+  {
+    "name": "same_function_different_mechanism",
+    "findings": [
+      {
+        "observation_id": "a",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-a",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": true
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "function_load",
+            "status": "supported",
+            "function": "ShaderCompile"
+          }
+        ]
+      },
+      {
+        "observation_id": "b",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-b",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": true
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "io_blocking",
+            "status": "supported",
+            "io_detail": {
+              "thread_name": "OS_IPC_21_3",
+              "thread_id": 21
+            }
+          }
+        ]
+      }
+    ],
+    "signatures": [
+      [
+        "function_load",
+        "shadercompile"
+      ],
+      [
+        "io_blocking",
+        "OS_IPC",
+        ""
+      ]
+    ],
+    "expected": {
+      "groups": [
+        {
+          "id": "group-509184dc62acdae3",
+          "mechanism": "function_load",
+          "function": "shadercompile",
+          "cause": "ShaderCompile高负载",
+          "status": "supported",
+          "evidence_statuses": [
+            "supported"
+          ],
+          "members": [
+            "a"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 1,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-70081920fcf62456"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "shadercompile高负载",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5",
+          "validation": {
+            "supporting_observations": 1,
+            "counterexample_observations": 0,
+            "counterexample_ids": [],
+            "conclusion": "single_source"
+          }
+        },
+        {
+          "id": "group-5f63742810209780",
+          "mechanism": "io_blocking",
+          "function": "shadercompile",
+          "cause": "OS_IPC线程IO阻塞",
+          "status": "supported",
+          "evidence_statuses": [
+            "supported"
+          ],
+          "members": [
+            "b"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 1,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-6207ddaa30a72fea"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "os_ipc线程io阻塞",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5",
+          "validation": {
+            "supporting_observations": 1,
+            "counterexample_observations": 0,
+            "counterexample_ids": [],
+            "conclusion": "single_source"
+          }
+        }
+      ],
+      "formal_groups": [
+        {
+          "id": "group-509184dc62acdae3",
+          "mechanism": "function_load",
+          "function": "shadercompile",
+          "cause": "ShaderCompile高负载",
+          "status": "supported",
+          "evidence_statuses": [
+            "supported"
+          ],
+          "members": [
+            "a"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 1,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-70081920fcf62456"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "shadercompile高负载",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5"
+        },
+        {
+          "id": "group-5f63742810209780",
+          "mechanism": "io_blocking",
+          "function": "shadercompile",
+          "cause": "OS_IPC线程IO阻塞",
+          "status": "supported",
+          "evidence_statuses": [
+            "supported"
+          ],
+          "members": [
+            "b"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 1,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-6207ddaa30a72fea"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "os_ipc线程io阻塞",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5"
+        }
+      ],
+      "scope_views": [
+        {
+          "dimension": "application",
+          "value": "demo",
+          "group_ids": [
+            "group-509184dc62acdae3",
+            "group-5f63742810209780"
+          ],
+          "observation_ids": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 2
+        },
+        {
+          "dimension": "operation_name",
+          "value": "scroll",
+          "group_ids": [
+            "group-509184dc62acdae3",
+            "group-5f63742810209780"
+          ],
+          "observation_ids": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 2
+        },
+        {
+          "dimension": "platform",
+          "value": "aosp",
+          "group_ids": [
+            "group-509184dc62acdae3",
+            "group-5f63742810209780"
+          ],
+          "observation_ids": [
+            "a",
+            "b"
+          ],
+          "independent_observations": 2,
+          "independent_sources": 1,
+          "affected_metric_count": 2
+        }
+      ],
+      "grouping_coverage": {
+        "selected": 2,
+        "grouped": 2,
+        "deferred": 0,
+        "formally_validated": 2,
+        "pending_validation": 0,
+        "batch_size_hint": 10000
+      }
+    }
+  },
+  {
+    "name": "llm_candidates_never_group_as_confirmed",
+    "findings": [
+      {
+        "observation_id": "a",
+        "source_id": "s",
+        "side": "target",
+        "metric_id": "metric-a",
+        "metric_kind": "jank",
+        "count": 1,
+        "start_ns": 100,
+        "end_ns": 200,
+        "scope": {
+          "application": "demo",
+          "platform": "aosp",
+          "operation_name": "scroll"
+        },
+        "selection": {
+          "selected": true
+        },
+        "causal_function": "ShaderCompile",
+        "result": {
+          "states_ns": {
+            "running": 100,
+            "runnable": 0,
+            "sleep": 0,
+            "d": 0,
+            "io": 0
+          },
+          "functions": [
+            {
+              "name": "frame 42",
+              "start_ns": 100,
+              "end_ns": 200
+            },
+            {
+              "name": "ShaderCompile",
+              "start_ns": 110,
+              "end_ns": 190
+            }
+          ]
+        },
+        "hypotheses": [
+          {
+            "mechanism": "llm_candidate",
+            "source": "llm",
+            "status": "supported",
+            "cause": "model guess"
+          },
+          {
+            "mechanism": "unknown",
+            "status": "insufficient"
+          }
+        ]
+      }
+    ],
+    "signatures": [],
+    "expected": {
+      "groups": [
+        {
+          "id": "group-65fdd71a693e8e42",
+          "mechanism": "unknown",
+          "function": "shadercompile",
+          "cause": "原因待确认",
+          "status": "insufficient",
+          "evidence_statuses": [
+            "insufficient"
+          ],
+          "members": [
+            "a"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "scope_count": 1,
+          "affected_metric_count": 1,
+          "validation_status": "single_source",
+          "hypothesis_refs": [
+            "hypothesis-e3e1376d493e8f1b"
+          ],
+          "selected_features": [
+            "mechanism",
+            "conclusion",
+            "normalized_top_function"
+          ],
+          "feature_values": {
+            "conclusion": "原因待确认",
+            "normalized_top_function": "shadercompile"
+          },
+          "feature_selection": [
+            {
+              "feature": "conclusion",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "specialist_cause",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "normalized_top_function",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": true,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "platform",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "process_role",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "phase",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "call_structure",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            },
+            {
+              "feature": "io_pattern",
+              "coverage": 0.0,
+              "cardinality": 0,
+              "repeated_coverage": 0.0,
+              "score": 0.0,
+              "selected": false,
+              "normalization": "canonical_name"
+            },
+            {
+              "feature": "dominant_state",
+              "coverage": 1.0,
+              "cardinality": 1,
+              "repeated_coverage": 0.0,
+              "score": 1.0,
+              "selected": false,
+              "normalization": "exact"
+            }
+          ],
+          "distance_rule": "exact_match_on_selected_features",
+          "distance_threshold": 0,
+          "random_seed": null,
+          "exclusions": [],
+          "outlier": false,
+          "revision": "adaptive-deterministic-groups/5",
+          "validation": {
+            "supporting_observations": 1,
+            "counterexample_observations": 0,
+            "counterexample_ids": [],
+            "conclusion": "single_source"
+          }
+        }
+      ],
+      "formal_groups": [],
+      "scope_views": [
+        {
+          "dimension": "application",
+          "value": "demo",
+          "group_ids": [
+            "group-65fdd71a693e8e42"
+          ],
+          "observation_ids": [
+            "a"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "affected_metric_count": 1
+        },
+        {
+          "dimension": "operation_name",
+          "value": "scroll",
+          "group_ids": [
+            "group-65fdd71a693e8e42"
+          ],
+          "observation_ids": [
+            "a"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "affected_metric_count": 1
+        },
+        {
+          "dimension": "platform",
+          "value": "aosp",
+          "group_ids": [
+            "group-65fdd71a693e8e42"
+          ],
+          "observation_ids": [
+            "a"
+          ],
+          "independent_observations": 1,
+          "independent_sources": 1,
+          "affected_metric_count": 1
+        }
+      ],
+      "grouping_coverage": {
+        "selected": 1,
+        "grouped": 1,
+        "deferred": 0,
+        "formally_validated": 0,
+        "pending_validation": 1,
+        "batch_size_hint": 10000
+      }
+    }
+  }
+]

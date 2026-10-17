@@ -92,18 +92,23 @@ def _focus(frames,findings):
             title=conclusion.get('root_cause') or '原因未明确'
             confirmed=conclusion.get('root_cause_id') in supported or conclusion.get('original_root_cause_id') in supported
             key=(conclusion.get('root_cause_id'),conclusion.get('root_cause_scope','unresolved'),title,confirmed)
-            bucket=buckets.setdefault(key,dict(ids=set(),executions=set(),evidence=[]))
+            bucket=buckets.setdefault(key,dict(ids=set(),executions={},legacy_executions=set(),evidence=[]))
             bucket['ids'].add(identity)
             execution=(finding.get('scope') or {}).get('test_case_execution_id')
-            if execution is not None:bucket['executions'].add(str(execution))
+            physical=finding.get('physical_execution_identity')
+            if physical:bucket['executions'][physical]=str(execution) if execution is not None else '未提供'
+            elif execution is not None:bucket['legacy_executions'].add(str(execution))
             evidence=conclusion.get('evidence')
             if evidence and evidence not in bucket['evidence']:bucket['evidence'].append(evidence)
     html='<section class="operation-focus"><h3>重点发现</h3>'
     if not buckets:return html+'<p>当前没有已输出的目标帧结论；不能据此判断该操作正常。</p></section>'
     for (_,_,title,confirmed),bucket in buckets.items():
         label='已取证问题' if confirmed else '待确认结论 / 候选'
-        html+='<div class="operation-finding" data-problem-title="%s"><h4>%s <small>%s</small></h4><p>%d 个目标帧观测 · %d 次执行</p>'%(escape(title,quote=True),escape(title),label,len(bucket['ids']),len(bucket['executions']))
-        html+='<details><summary>查看证据摘要与执行记录</summary><p>执行 ID：%s</p>'%escape('、'.join(sorted(bucket['executions'])) or '未提供')
+        execution_text=('%d 次执行'%len(bucket['executions']) if bucket['executions'] else '执行次数未确认')
+        if bucket['legacy_executions']:execution_text+='（部分记录仅保存执行编号）'
+        html+='<div class="operation-finding" data-problem-title="%s"><h4>%s <small>%s</small></h4><p>%d 个目标帧观测 · %s</p>'%(escape(title,quote=True),escape(title),label,len(bucket['ids']),execution_text)
+        labels=set(bucket['executions'].values())|bucket['legacy_executions']
+        html+='<details><summary>查看证据摘要与执行记录</summary><p>执行 ID：%s</p>'%escape('、'.join(sorted(labels)) or '未提供')
         html+=''.join('<p>%s</p>'%escape(str(evidence)) for evidence in bucket['evidence'][:3])
         html+='</details></div>'
     return html+'</section>'

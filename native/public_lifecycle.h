@@ -20,6 +20,9 @@ struct PerfsageAsyncObservation {
 // ABI 1. Actor incarnation is host-decoded observed TID lifetime, never a name.
 // Source-local output IDs identify observations, not globally unique tasks.
 PERFSAGE_KERNEL int perfsage_public_lifecycle_abi();
+// Additive ABI: one transport-candidate byte (0/1) per input name, not a valid
+// task/identity verdict. Validate all pointers before writing; count=0 is a no-op.
+PERFSAGE_KERNEL int perfsage_public_lifecycle_function_mask(const char* const*,size_t,std::uint8_t*);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_create(const PerfsageBinderEvent*,size_t,
     const PerfsageLifecycleFunction*,size_t,const int64_t*,size_t,const int64_t*,size_t,void**);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_async_abi();
