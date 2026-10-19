@@ -122,3 +122,16 @@ partial、failed、cancelled、recovery_required、queued/running 均保留恢�
 旧共享缓存只在所有相关控制台任务及两层引擎目录的运行均完成、无活动租约、结果可确认、输入/报告未引用待删目录、无未登记运行目录时回收。任何未知或不满足条件的引用都会保留。核对与改名受服务与引擎事务保护，待删数据转入工作区 tmp/result-retention 的专属目录后后台删除，避免递归删除阻塞调度；崩溃或权限失败留下的待删数据会重试。现存但无法证明归属的目录不自动删除。
 
 独占清理回执位于运行目录 result-retention.json（removed_bytes、removed、status）；旧共享缓存脱离记录在服务审计 results.derived_work_detached。清理失败不改变结论或任务状态，不把部分完成升级为已完成。更新服务后也会检查既有已完成任务，无需重新分析。Linux 实际释放空间仍需在部署环境核对。
+
+
+### 上传途中连接中断
+
+“上传连接中断”表示浏览器没有拿到完整响应，不等于服务更新，也不说明服务一定退出。
+先保留页面中已完成的附件，恢复连接后重试；系统先核对 SHA-256 复用已接收文件，
+不会自动重发上传。前端发送字节进度不等于服务端已落盘的字节数。
+在项目根目录核对 `sudo journalctl -u perfsage -n 80 --no-pager`、
+`sudo tail -n 80 runtime/logs/service.log` 和
+`sudo tail -n 80 runtime/logs/nginx-error.log`。
+服务日志中的 `stage=upload_stream status=interrupted` 含 request_id、received_bytes 和
+error_type/code，可区分客户端断开与明确的容量/会话错误。若服务被系统杀死，还需检查
+内核 OOM 记录；没有日志时不要仅凭上传百分比修改容量、超时或关闭版本校验。

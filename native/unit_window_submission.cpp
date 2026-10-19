@@ -121,7 +121,7 @@ FramePipelineWork WindowSubmissionIndex::pipeline_work(const Value& frame,const 
             const auto next=std::upper_bound(mains->second.begin(),mains->second.end(),a,
                 [](I time,const Event& row){return time<row.call->start;});
             association_end=next!=mains->second.end()?std::max(b,next->call->start):
-                std::max(b,a<=9007198254740991LL?a+1000000000LL:b);
+                std::max(b,a<=I{9007198254740991}?a+I{1000000000}:b);
         }
         if(found!=data_->frames.end()) {
             const auto& prefix=data_->frame_prefix_end.at(found->first);

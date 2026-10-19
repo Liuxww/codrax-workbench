@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import time
 import asyncio
+import logging
 from threading import Event
 from threading import BoundedSemaphore
 from pathlib import Path
@@ -687,11 +688,20 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         name=request.query_params.get('name','upload');kind=request.query_params.get('kind','trace')
         validate_portal_upload_type(name,kind)
         sink=UploadSink(store,project,actor['id'],name,request.query_params.get('side','target'),kind,quota)
+        def write_chunk(part):
+            # Permission/database waits belong off the HTTP event loop, along
+            # with disk writes; keep the fresh check before every chunk.
+            auth.authorize(user(request),project,'dataset.write')
+            sink.write(part)
         try:
             async for part in request.stream():
-                auth.authorize(user(request),project,'dataset.write');await run_in_threadpool(sink.write,part)
+                await run_in_threadpool(write_chunk,part)
             result=await run_in_threadpool(sink.finish)
-        except BaseException:sink.abort();raise
+        except BaseException as exc:
+            logging.getLogger(__name__).warning(
+                'stage=upload_stream status=interrupted request_id=%s received_bytes=%d error_type=%s error_code=%s',
+                request.state.request_id,sink.size,type(exc).__name__,getattr(exc,'code',''))
+            sink.abort();raise
         with store.db(write=True) as db:job=queued(db,actor,project,'prepare',{},identity('request'),result['id'])
         return dict(result,job=public_job(job))
 

@@ -3,6 +3,7 @@
 - [控制台手册](codrax-console-user-guide.md)
 - [Linux 部署](../deploy/workbench-linux/README.md)与[常用命令](workbench-common-commands.md)
 - [当前实现架构](architecture-implementation.md)与[架构契约](architecture-v1/README.md)
+- [当前根因模板与分析过程设计](root-cause-analysis-design.md)
 - [版本源适配](workbench-internal-version-adapter-guide.md)、[版本工具契约](workbench-version-source-contract.md)、[本地工具契约](local-tools-contract.md)
 - [Excel 窗口](workbench-excel-windows.md)、[时钟与操作对齐](trace-clock-scope-alignment.md)
 - [原生构建](native-build.md)、[事件白名单](sys-event-decode-registry.md)

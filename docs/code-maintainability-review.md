@@ -1,5 +1,15 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-19 流水线时间边界的 Linux 类型兼容
+
+内网构建报告 unit_window_submission.cpp:124 的 std::max 模板推导失败。
+int64_t 在 Linux LP64 为 long，尾帧时间表达式的 LL 常量把另一实参提升为 long long；
+Windows LLP64 下两者相同，因此先前 Windows 构建未发现。改用 I 类型常量，保持
+原边界、溢出保护、算法、接口与缓存版本。新增实际源码表达式的 Clang 双目标类型
+检查：Linux 旧表达式失败／修复通过，Windows 两者通过；这是无 sysroot 的精简
+模板推导检查，不宣称完整 Linux 原生构建。隔离实际库与行为记录保存在
+`outputs/fence-pipeline-portability-20261019`，内网仍需重新运行 update.py。
+
 ## 2026-10-19 线程流水线长帧兜底
 
 用户授权主线程／RenderThread／CompThread 的同帧有效耗时参与长帧调查准入，并要求
@@ -5518,3 +5528,21 @@ Linux/systemd 的环境，真实 Ubuntu 服务、Nginx、ELF 加载及跨机访�
 中重编 1 个。产物在 runtime/build/deployment-check-20261019，不纳入 Git，不替换服务库。
 pytest 启动器仅对测试进程绕过 Windows 沙箱 mode=0700 临时目录 ACL 问题，产品权限不变。
 真实 Linux 编译、perfsage 服务账号 ELF 加载、Nginx/systemd 与外部访问尚未在本机执行。
+
+
+### 2026-10-19 上传分块权限等待与 HTTP 响应隔离
+
+用户现场反馈约 200 MB Trace 在 9% 左右出现网络断连提示，未取得现场服务/代理日志，
+不把该比例当作固定大小限制或已证实的服务重启。检查发现上传分块在 ASGI 事件循环中
+同步查询会话/权限；以事件同步的并发测试复现查询等待时 /health 也无法响应，修复前
+测试超时。现将每块的原会话/权限检查和写入放到同一次线程池调用，仍逐块重查，不缓存
+授权、不更改配额、不调整 Nginx 超时，也不触及 C++ 分析职责或冻结输出。
+上传请求发生网络错误时提示 upload_interrupted，保留已接入数据，不自动重放 POST；
+响应明确的容量错误、会话错误和版本不一致仍沿用原错误。上传中断日志仅记录 request_id、
+received_bytes、error_type/code，不记录文件名、路径、Trace 内容或凭据。现场根因仍需
+结合 nginx-error.log、service.log、systemd/内核退出记录核对。
+
+验证：新增并发用例修复前在健康检查 Future.result 超时，修复后通过；上传相关 API、
+容量、撤销/清理与输入回归 37 passed（118.46 s）。真实前端 XHR handler 的 9% 断线
+模拟、容量响应、健康恢复及禁止自动重放检查通过；JavaScript 语法与 diff --check 通过。
+未拿到现场日志，不将这些用例宣称为现场 200 MB/9% 断线的完整根因确认。

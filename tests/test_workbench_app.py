@@ -300,6 +300,57 @@ def test_page_release_and_optional_session_probe(service):
     assert client.get('/api/workbench/v1/jobs').status_code==401
 
 
+def test_upload_chunk_permission_wait_does_not_block_health(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    app, client, headers, project, _ = service
+    entered, release = Event(), Event()
+    authorize = app.state.auth.authorize
+    calls = [0]
+    def slow_authorize(*args):
+        calls[0] += 1
+        if calls[0] == 2:
+            entered.set()
+            assert release.wait(5), 'permission check was not released'
+        return authorize(*args)
+    monkeypatch.setattr(app.state.auth, 'authorize', slow_authorize)
+    with client, ThreadPoolExecutor(max_workers=2) as pool:
+        uploaded = pool.submit(client.post,
+            '/api/workbench/v1/projects/'+project['id']+'/uploads?name=responsive.ftrace',
+            content=b'synthetic trace', headers=headers)
+        try:
+            assert entered.wait(3), 'upload did not reach its chunk permission check'
+            health = pool.submit(client.get, '/health')
+            assert health.result(timeout=1).status_code == 200
+        finally:
+            release.set()
+        assert uploaded.result(timeout=5).status_code == 202
+
+
+def test_upload_rechecks_revocation_and_logs_interrupted_bytes(service, monkeypatch, caplog):
+    from perfsage.workbench.inputs import UploadSink
+    app, client, headers, project, _ = service
+    write = UploadSink.write
+    def revoke_after_write(sink, part):
+        write(sink, part)
+        with app.state.store.db(write=True) as db:
+            db.execute('UPDATE users SET enabled=0 WHERE id=?', (sink.creator,))
+    monkeypatch.setattr(UploadSink, 'write', revoke_after_write)
+    content = b'synthetic chunk before revocation'
+    response = client.post('/api/workbench/v1/projects/'+project['id']+'/uploads?name=private-name.ftrace',
+                           content=content, headers=headers)
+    assert response.status_code == 401
+    with app.state.store.db() as db:
+        assert db.execute('SELECT count(*) FROM assets').fetchone()[0] == 0
+        assert db.execute('SELECT count(*) FROM datasets').fetchone()[0] == 0
+        assert db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 0
+    assert not list(app.state.store.project_dir(project['id']).glob('uploads/*.part'))
+    assert 'stage=upload_stream status=interrupted' in caplog.text
+    assert 'received_bytes='+str(len(content)) in caplog.text
+    assert 'error_code=unauthenticated' in caplog.text
+    assert 'private-name' not in caplog.text
+
+
 @pytest.mark.parametrize('platform',['all','aosp','harmony'])
 def test_analysis_platform_is_frozen_and_validated(service,platform):
     app,client,headers,project,_=service

@@ -704,6 +704,30 @@ async function main() {
   await deleteControl.listeners.click();
   assert(calls.slice(beforeDelete).some(x=>x.path==='/jobs/job-delete' && x.method==='DELETE'));
   assert.equal(run('state.selectedJob'),null);assert.equal(run('state.activeTab'),'jobs');
+  // Exercise the real XHR upload path: a mid-stream disconnect is distinct
+  // from deployment/version errors and never replays the POST.
+  let xhrSends=0, xhrMode='disconnect';
+  context.XMLHttpRequest=class {
+    constructor(){this.events={};this.headers={};this.upload={addEventListener:(type,fn)=>{this.progress=fn;}};}
+    open(method,url){this.method=method;this.url=url;}
+    setRequestHeader(key,value){this.headers[key]=value;}
+    getResponseHeader(){return 'old-release';}
+    addEventListener(type,fn){this.events[type]=fn;}
+    send(body){
+      xhrSends++;assert.equal(this.method,'POST');assert.equal(this.headers['X-Workbench-Release'],'old-release');
+      queueMicrotask(()=>{
+        this.progress({loaded:Math.floor(body.size*.09),total:body.size,lengthComputable:true});
+        if(xhrMode==='disconnect') this.events.error();
+        else {this.status=507;this.responseText=JSON.stringify({error_code:'capacity_exceeded'});this.events.load();}
+      });
+    }
+  };
+  await assert.rejects(run("request('/projects/p/uploads?name=sample.ftrace',{method:'POST',body:new Blob(['synthetic trace']),onUploadProgress:()=>{}})"),error=>error.code==='upload_interrupted' && /上传连接中断/.test(error.message) && !/服务.*更新/.test(error.message));
+  assert.equal(xhrSends,1);assert.equal(run('releaseChanged'),false);
+  assert.equal((await run("request('/status')")).status,'ok');
+  xhrMode='quota';
+  await assert.rejects(run("request('/projects/p/uploads?name=sample.ftrace',{method:'POST',body:new Blob(['synthetic trace']),onUploadProgress:()=>{}})"),error=>error.code==='capacity_exceeded');
+  assert.equal(xhrSends,2);delete context.XMLHttpRequest;
   // Restart failures issue only a status probe, and do not replay mutations.
   run("state.user={id:'u'};state.project={id:'p'};state.selectedJob=null");
   healthResult={status:502,body:{}};let before=calls.length;

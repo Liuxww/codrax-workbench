@@ -264,7 +264,11 @@ async function request(path, options = {}) {
   try {response = body instanceof Blob && options.onUploadProgress && typeof XMLHttpRequest!=='undefined'
     ? await uploadResponse(API+path,headers,body,options.onUploadProgress)
     : await fetch(API + path, {method, headers, body, signal:controller?.signal || options.signal, credentials:'same-origin', cache:'no-store'});}
-  catch (error) {if(options.signal?.aborted) throw serviceError('assistant_cancelled','已停止等待；已接入的数据和后台任务不受影响。');throw serviceError('service_unavailable','服务暂时无法连接，正在等待恢复。提交操作不会自动重发，请恢复后重试。');}
+  catch (error) {
+    if(options.signal?.aborted) throw serviceError('assistant_cancelled','已停止等待；已接入的数据和后台任务不受影响。');
+    if(body instanceof Blob) throw serviceError('upload_interrupted','上传连接中断，无法确认本文件是否已接收。已完成的文件保留，请恢复连接后重试；系统会先检查能否复用，避免重复上传。');
+    throw serviceError('service_unavailable','服务暂时无法连接，正在等待恢复。提交操作不会自动重发，请恢复后重试。');
+  }
   finally {if(timeout!==null) clearTimeout(timeout);options.signal?.removeEventListener('abort',abort);}
   const serverRelease=response.headers?.get('X-Workbench-Release');
   if(pageRelease && serverRelease && pageRelease!==serverRelease) {
