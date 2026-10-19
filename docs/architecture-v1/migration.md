@@ -1,5 +1,12 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-19 Fence 报告质量修复
+
+原生证据投影补齐锁等待规范影响字段，ContentPathIndex 保存已选 Fence 等待事实；
+Python／前端仅修正最后一步的五条展示上限、未明确合并、BufferQueue 摘要及 IO 身份
+投影，并恢复 Fence 上下文泳道。字段所有权不迁至 Python，不扩展取证范围或预算。
+锁影响缺键误计零是授权缺陷修复；不重生冻结基线，不改原首因名称和检测统计。
+
 ## 2026-10-19 Fence 应用与 RS 整体调查
 
 在既有 C++ ContentPathIndex／ScopePlanner 接通选定 Fence 批次的合成工作，以及

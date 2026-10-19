@@ -108,7 +108,7 @@ class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
   +reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only
   +observe(pid, start, end): ContentPathValidation
-  +fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps
+  +fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps; saved present_fence_wait context
   +summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches
   +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero
   +classification identity: target_content_presented; submission is not presentation
@@ -232,6 +232,7 @@ class EvidencePacket <<C++>> {
   +assemble_selected_scope(source, window): compact columns
   +bind(existing_frame_kernel): native evidence inputs
   +project(native_verdicts): conclusion evidence; no further queries
+  +wait impact projection: impact_duration_ns aliases measured impact_ns; missing is not zero
   +public_explanations(scope): measured stage roles; no independent causal admission
   +RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null
   +RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference

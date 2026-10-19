@@ -11,6 +11,10 @@ def project_window_preview(row,current):
             proof=path.get(role)
             if isinstance(proof,dict) and all(proof.get(k) is not None for k in ('thread_id','start_ns','end_ns')):
                 proofs.append((path,role,proof))
+    resolution=decision.get('pipeline_stage_resolution') or {}
+    wait=resolution.get('present_fence_wait')
+    if isinstance(wait,dict) and all(wait.get(k) is not None for k in ('thread_id','start_ns','end_ns')):
+        proofs.append(({},'present_fence_wait',wait))
     if not current and not proofs:return None
     view=deepcopy(current) if current else dict(tracks=[],relations=[],evidence_events=[],schema_version='1.0',
         main_thread_key='',source_kind='native_content_observation',title='已观测的内容提交片段')
@@ -35,9 +39,12 @@ def project_window_preview(row,current):
     tracks={(str(t['thread_key']),t['kind']):t for t in view['tracks']}
     for path,role,proof in proofs:
         tid=str(proof['thread_id']);key=(tid,'slice')
-        name=path.get('thread_name') if proof['thread_id']==path.get('producer_tid') else None
+        name=proof.get('thread_name') or (path.get('thread_name') if proof['thread_id']==path.get('producer_tid') else None)
+        present_role=role in ('present_fence','present_fence_wait')
         track=tracks.setdefault(key,dict(thread_key=tid,thread_id=proof['thread_id'],kind='slice',
-            thread_name=name or 'TID '+tid,thread_role='content_producer' if name else 'content_dependency',events=[]))
+            thread_name=name or ('Present Fence · TID '+tid if present_role else 'TID '+tid),
+            thread_role='present' if present_role else 'content_producer' if name else 'content_dependency',events=[]))
+        if present_role:track['thread_role']='present'
         identity='content:%s:%s:%s:%s'%(tid,proof['start_ns'],proof.get('source_line',''),role)
         if not any(e['id']==identity for e in track['events']):
             track['events'].append(dict(id=identity,name=proof.get('name') or role,
@@ -78,8 +85,9 @@ def project_window_preview(row,current):
                 selected.append(dict(id=event['id'],purpose='pipeline_context',role=role,
                     label='已观测流水线片段（非根因证明）'))
                 selected_ids.add(str(event['id']))
-    present=any(role=='present_fence' for _,role,_ in proofs)
-    composition=any((detail.get('result') or {}).get('frame_composition_scopes') or
+    present=any(role in ('present_fence','present_fence_wait') for _,role,_ in proofs)
+    composition=any(stage.get('role')=='composition' for stage in decision.get('pipeline_stages') or []) or any(
+                    role in ('composition','commit') for _,role,_ in proofs) or any((detail.get('result') or {}).get('frame_composition_scopes') or
                     detail.get('frame_composition_scopes') for detail in row.get('details') or [])
     gaps=[]
     if not composition:gaps.append('CompThread：未保存可关联的线程片段，不据此认定未执行。')

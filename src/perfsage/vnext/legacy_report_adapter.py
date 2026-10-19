@@ -590,17 +590,19 @@ def _hypothesis_detail(hypothesis):
             int(_number(detail.get('sleep_segment_count'))),_hypothesis_detail(nested))
     if hypothesis.get('mechanism')=='lock_contention':
         detail=hypothesis.get('wait_detail') or {}
+        from ..analysis.result_formatting import impact_text
         if detail.get('lock_kind')=='java_monitor':
-            return 'Java锁等待：%s，影响时长 %.2f ms' % (
-                detail.get('caller') or '位置未知',_number(detail.get('impact_duration_ns'))/1e6)
-        return '%s：caller时长 %.2f ms，影响时长 %.2f ms' % (
-            normalize_caller_symbol(detail.get('caller')) or '未知caller',_number(detail.get('duration_ns'))/1e6,
-            _number(detail.get('impact_duration_ns'))/1e6)
+            return 'Java锁等待：%s，影响时长 %s' % (
+                detail.get('caller') or '位置未知',impact_text(detail,hypothesis))
+        return '%s：影响时长 %s' % (
+            normalize_caller_symbol(detail.get('caller')) or '未知caller',impact_text(detail,hypothesis))
     if hypothesis.get('mechanism')=='io_blocking':
         detail=hypothesis.get('io_detail') or {}
-        return 'IO文件：%s %d次，影响时长 %.2f ms' % (
-            detail.get('file') or '未知文件',int(_number(detail.get('count'))),
-            _number(detail.get('impact_duration_ns'))/1e6)
+        from ..analysis.result_formatting import impact_text,io_object_label
+        return 'IO对象：%s；%s；影响时长 %s' % (
+            io_object_label(detail) or '未记录文件路径或 dev/ino',
+            '%s次'%detail['count'] if detail.get('count') is not None else '次数未记录',
+            impact_text(detail,hypothesis))
     if hypothesis.get('mechanism')=='priority_insufficiency':
         detail=hypothesis.get('priority_detail') or {}
         durations=detail.get('durations') or []
@@ -831,7 +833,7 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval, primar
     target_window = _marked_frame_trace_window(finding, hypothesis)
     results=target['analysis_results']
     primary=next((row for row in results if row.get('rank')==primary_rank),None)
-    if primary is None:primary=results[0] if results else {}
+    if primary is None:primary=results[0] if results and primary_rank else {}
     extra_causes=[row for row in results if row is not primary]
     original=(finding.get('result') or {}).get('frame_trace_window')
     if target_window is None and original and any(track.get('events') for track in original.get('tracks') or []):
@@ -954,6 +956,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         target['analysis_results'][0].update(primary_function_evidence(finding,hypothesis))
         if hypothesis.get('io_detail'):
             target['analysis_results'][0]['io_detail']=hypothesis['io_detail']
+        from ..analysis.result_formatting import saved_io_objects
+        io_objects=saved_io_objects(hypothesis)
+        if io_objects:target['analysis_results'][0]['io_objects']=io_objects
         interval = (finding.get('window_evidence') or {})
         if interval.get('explanation_coverage'):
             coverage=interval['explanation_coverage']
@@ -1063,13 +1068,11 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if interval.get('matching_note'):
             target['analysis_results'][0]['evidence']='；'.join(filter(None,[
                 target['analysis_results'][0].get('evidence'),interval['matching_note']]))
-        if interval.get('conclusion_order')=='impact_descending':
-            from ..analysis.impact import measured_impact_order
-            ordered=measured_impact_order(target['analysis_results'])
-            primary_rank=next((index+1 for index,cause in enumerate(ordered)
-                               if cause.get('rank')==primary_rank),1)
-            target['analysis_results']=[dict(cause,rank=index+1)
-                                        for index,cause in enumerate(ordered)]
+        from .report_conclusions import finalize_conclusions
+        target['analysis_results'],primary_rank,omitted=finalize_conclusions(
+            target['analysis_results'],primary_rank,
+            impact_order=interval.get('conclusion_order')=='impact_descending')
+        if omitted:target['analysis_results_omitted']=omitted
         # Native proposal readiness and pattern matching are already decided;
         # publication only carries the saved result alongside original roots.
         if finding.get('native_optimization_proposals'):
@@ -1124,7 +1127,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                root_cause_scope=primary.get('root_cause_scope','unresolved'),
                                                high_load_threads=high_load_threads, io_file=io_other_files,
                                                other_functions=other_functions)]
-                                         if high_load_threads or io_other_files or other_functions else []),
+                                         if primary_rank and (high_load_threads or io_other_files or other_functions) else []),
                            trace_evidence=trace_evidence,
                            content_path_validation=finding.get('content_path_validation') or {},
                            content_paths=finding.get('content_paths') or [],

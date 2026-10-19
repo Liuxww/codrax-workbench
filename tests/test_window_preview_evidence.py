@@ -76,6 +76,20 @@ def test_pipeline_selection_is_context_and_missing_fence_is_explicit():
     assert (row,view)==before
 
 
+def test_fence_wait_lane_survives_missing_application_buffer_link():
+    wait=dict(thread_id=77,thread_name='PresentFence_0',name='H:Waiting for PresentFence_0 5',
+        start_ns=120_000_000,end_ns=150_000_000,source_line=12)
+    row=dict(window=dict(start_ms=115,end_ms=155),frame_decision=dict(
+        pipeline_stage_resolution=dict(status='unresolved',present_fence_wait=wait)))
+    before=deepcopy(row)
+    projected=project_window_preview(row,None)
+    track=projected['tracks'][0]
+    assert track['thread_key']=='77' and track['thread_role']=='present'
+    assert track['events'][0]['name']==wait['name']
+    assert (track['events'][0]['start_ms'],track['events'][0]['end_ms'])==(5,35)
+    assert not projected['relations'] and row==before
+
+
 def test_saved_render_submission_context_is_projected_without_a_new_query():
     from perfsage.vnext.window_report import _report_windows
     view,finding,_=sample()

@@ -916,11 +916,13 @@ Value EvidencePacket::project(const PerfsageFrameOutput& output) const {
     check_cancelled(cancelled);
     Value result=Object{{"d_waits",Array{}},{"io_files",Array{}},{"gc",Array{}},{"network",Array{}},{"supplementary",Array{}},{"diagnostics",Array{}}};
     if(output.java_index>=0)result["java_lock"]=Object{{"caller",java_callers.at(std::size_t(output.java_index))},
-        {"impact_ns",output.java_impact},{"intervals",intervals(output.auxiliary_columns[0],output.auxiliary_sizes[0],2)}};
+        {"impact_ns",output.java_impact},{"impact_duration_ns",output.java_impact},
+        {"intervals",intervals(output.auxiliary_columns[0],output.auxiliary_sizes[0],2)}};
     for(std::size_t i=0;i<output.auxiliary_sizes[1];i+=2) {
         poll_cancelled(cancelled,i);
         const auto* r=output.auxiliary_columns[1]+i;
-        result["d_waits"].push(Object{{"caller",d_callers.at(std::size_t(r[0]))},{"impact_ns",r[1]}});
+        result["d_waits"].push(Object{{"caller",d_callers.at(std::size_t(r[0]))},
+            {"impact_ns",r[1]},{"impact_duration_ns",r[1]}});
     }
     for(std::size_t i=0;i<output.auxiliary_sizes[3];i+=4) {
         poll_cancelled(cancelled,i);

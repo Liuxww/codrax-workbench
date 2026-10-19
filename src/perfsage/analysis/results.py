@@ -79,15 +79,25 @@ def _wait_evidence_text(h):
     f=h.get('function_detail') or {}
     if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
     lock=h.get('wait_detail') or {}
-    if lock:return '%s：影响时长 %.2f ms'%(lock.get('caller','锁竞争'),lock.get('impact_duration_ns',0)/1e6)
+    if lock:
+        from .result_formatting import impact_text
+        return '%s：影响时长 %s'%(lock.get('caller','锁竞争'),impact_text(lock,h))
     io=h.get('io_detail') or {}
-    if io:return 'IO文件：%s %s次，影响时长 %.2f ms'%(io.get('file',''),io.get('count',0),io.get('impact_duration_ns',0)/1e6)
+    if io:
+        from .result_formatting import impact_text,io_object_label
+        return 'IO对象：%s；%s；影响时长 %s'%(io_object_label(io) or '未记录文件路径或 dev/ino',
+            '%s次'%io['count'] if io.get('count') is not None else '次数未记录',impact_text(io,h))
     supply=h.get('supply_counterfactual') or {}
     if supply:return '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
     priority=h.get('priority_detail') or {}
     if priority:return '优先级 %s，Runnable %.2f ms'%(priority.get('target_priority',priority.get('blocker_thread_priority','')),
         priority.get('runnable_ns',h.get('observed_ns',0))/1e6)
-    return '影响时长 %.2f ms'%(h.get('candidate_impact_ns',0)/1e6)
+    from .result_formatting import impact_text
+    measured=impact_text(h)
+    if measured!='未量化':return '影响时长 '+measured
+    candidate=h.get('candidate_impact_ns')
+    if isinstance(candidate,(int,float)) and candidate>0:return '候选影响时长 %.2f ms'%(candidate/1e6)
+    return h.get('reason') or '影响时长未量化'
 
 
 def wait_impact_ns(h):

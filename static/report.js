@@ -446,13 +446,30 @@ function versionPanel(kind,data,title,showAnalysisFields){
     return [...groups.values()].sort((a,b)=>(b.wall_duration_ms??-1)-(a.wall_duration_ms??-1));
   }
 
+  function savedIoObjects(cause){
+    const output=[],seen=new Set(),visited=new Set();
+    function collect(row,depth=0){
+      if(!row||typeof row!=='object'||depth>16||visited.has(row))return;
+      visited.add(row);
+      const detail=row.io_detail||{};
+      for(const item of [detail,...(detail.other_files||[]),...(row.io_objects||[])]){
+        if(!item||typeof item!=='object')continue;
+        const file=item.file||item.file_path||item.path||
+          (item.dev!=null&&(item.ino_text??item.ino)!=null?`dev ${item.dev} ino ${item.ino_text??item.ino}`:'');
+        if(!file)continue;
+        const projected={...item,file},identity=JSON.stringify(projected);
+        if(!seen.has(identity)){seen.add(identity);output.push(projected);}
+      }
+      collect(row.state_hypothesis,depth+1);collect(row.sleep_detail?.root_cause,depth+1);
+      for(const extra of row.merged_explanations||[])collect(extra,depth+1);
+    }
+    collect(cause);return output;
+  }
+
   function compactCauseEvidence(fact, matched, cause){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
-    let hypothesis=cause?.state_hypothesis||cause;
-    for(let depth=0;depth<8&&hypothesis?.sleep_detail?.root_cause;depth++)hypothesis=hypothesis.sleep_detail.root_cause;
-    const io=cause?.io_detail||hypothesis?.io_detail;
-    const files=io?.file?[io,...(Array.isArray(io.other_files)?io.other_files:[])]:[];
+    const files=savedIoObjects(cause);
     if(!fact&&!locks.length&&!files.length)return "";
     fact=fact||{};
     if(files.length)fact={...fact,io_file:[]};
@@ -531,7 +548,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function analysisResultList(results, title, evidenceFacts, matched){
-    const rows=Array.isArray(results)?results:[];
+    const rows=Array.isArray(results)?results.slice(0,5):[];
     if(!rows.length)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
     return `<div class="analysis-result-group">
@@ -542,6 +559,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="analysis-result-body">
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
               ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
+              ${r.evidence_details?`<details class="analysis-result-evidence"><summary>完整调查记录</summary><p>${esc(r.evidence_details)}</p></details>`:""}
             ${mergedConclusionDetails(r)}
             ${sourceCodeGuidance(r)}
             ${Array.isArray(r.priority_competitors)&&r.priority_competitors.length?`<div class="table-wrap"><table><thead><tr><th>Runnable 期间占用 CPU 的线程</th><th>线程 ID</th><th>占用时长</th></tr></thead><tbody>${r.priority_competitors.slice(0,5).map(row=>`<tr><td>${esc(row.thread_name||'未知线程')}</td><td>${esc(row.thread_id??'-')}</td><td>${esc(displayNumber(Number(row.running_ns||0)/1e6))} ms</td></tr>`).join('')}</tbody></table></div>`:""}

@@ -492,13 +492,16 @@ std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I loo
 }
 
 Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const ControlView& control) const {
-    check(control);Array stages,gaps;std::string failure;
+    check(control);Array stages,gaps;std::string failure;Value wait_proof;
     const auto finish=[&]() {return Value(Object{{"stages",stages},{"gaps",gaps},
         {"status",stages.empty()?"unresolved":gaps.empty()?"linked":"partial"},
-        {"reason",failure},{"application_association","unresolved"},{"presentation_claim",false}});};
+        {"reason",failure},{"application_association","unresolved"},{"presentation_claim",false},
+        {"present_fence_wait",wait_proof}});};
     if(start<0||end<=start||lookback<0){failure="invalid_analysis_range";return finish();}
     const auto& d=*data_;const I lower=start>lookback?start-lookback:0;
     const auto* wait=d.selected_wait(start,end,&failure);if(!wait)return finish();
+    wait_proof=proof(*wait);
+    if(const auto* name=d.store->thread_name(wait->tid))wait_proof["thread_name"]=*name;
     std::map<std::string,I> rejected;
     const auto context=d.cycle(*wait,lower,end,rejected,&failure);
     const auto* composition=context.first;const auto* commit=context.second;

@@ -1,5 +1,27 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-19 Fence 报告质量与五条结论上限
+
+按用户明确的五条上限，在所有补充结论追加完毕后执行统一报告收口：多帧／流水线仍按
+已保存影响稳定降序，未明确占位结论合为一条，保留各来源记录，最终 analysis_results
+最多 5 条，rank 连续。超限记录 analysis_results_omitted；原首因未进入展示前五时，
+primary_rank=0，不把其关键证据错误标成展示首条。原生首因、检测数、根因统计、准入
+阈值与原始完整结果不随展示截断改变。前端也限制五条，兼容旧数据的过长列表。
+BufferQueue evidence 展示简短的实测等待并集摘要，完整文本保存 evidence_details 并
+折叠显示，不丢失调查／释放链、不改原机制名称或量化口径。
+
+EvidencePacket 的 java_lock 与 d_waits 保留 impact_ns，并补齐等值的规范字段
+impact_duration_ns；这是原生实测值投影缺字段的修复，后续 C++ 共用规则不再把缺键
+误当零。Python 旧结果格式化兼容 impact_ns，缺测显示“未量化”，不推算锁影响。
+io_objects 从已保存 io_detail、Sleep 根因及 merged_explanations 只读提取，展示
+file／file_path 或 dev＋ino_text／ino；保持大整数身份原文、不跨线程推断文件名，
+没有身份时明确“未记录文件路径或 dev/ino”。保留既有 IO 估算方法与原生取证范围。
+
+ContentPathIndex.fence_stages 新增 present_fence_wait（真实 thread_id、thread_name、
+start_ns、end_ns、name、source_line），即使合成／应用关联未解也保留已选等待事实。
+窗口缩略图据此恢复独立 Present Fence 泳道、按原始绝对时间对齐并标为上下文选择；
+不创建等待根因查询，不把等待返回上界当信号时刻，也不补画无证据的唤醒或呈现流。
+
 ## 2026-10-19 Fence 应用与 RS 整体调查
 
 用户授权 Fence 范围纳入应用与 RS 阶段。guest 使用应用主线程、同帧 RenderThread、

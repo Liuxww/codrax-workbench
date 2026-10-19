@@ -123,6 +123,12 @@ def test_harmony_four_stages_form_one_pipeline_and_one_report(tmp_path):
     html=''.join(ReportRenderer().chunks(payload))
     saved=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
     assert saved['frame']['items'][0]['target']['pipeline_stages']==stages
+    preview=payload['frame']['items'][0]['trace_evidence']['target']
+    fence=next(t for t in preview['tracks'] if t['thread_key']=='303' and t['kind']=='slice')
+    assert fence['thread_role']=='present'
+    assert 'PresentFence' in fence['thread_name']
+    assert any(e['name']=='H:Waiting for PresentFence_0 5' for e in fence['events'])
+    assert not any('CompThread' in gap for gap in preview['pipeline_gaps'])
     assert '按时间定位的应用帧分析' not in html
     (tmp_path/'report.html').write_text(html,encoding='utf8')
 
