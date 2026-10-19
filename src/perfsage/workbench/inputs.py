@@ -191,8 +191,13 @@ class UploadSink:
         sink=cls.__new__(cls)
         sink._configure(store,record['project_id'],record['creator'],record['name'],record['side'],
                         record['kind'],limits,'',False,record['asset_id'],record['dataset_id'])
-        if _linked(sink.temporary):raise WorkbenchError('input_changed',409)
-        sink.stream=sink.temporary.open('r+b')
+        try:
+            if (_linked(sink.temporary) or _linked(sink.reservation)
+                    or not stat.S_ISREG(sink.temporary.lstat().st_mode)
+                    or int(sink.reservation.read_text(encoding='ascii'))!=record['size']):
+                raise WorkbenchError('input_changed',409)
+            sink.stream=sink.temporary.open('r+b')
+        except (OSError,ValueError):raise WorkbenchError('input_changed',409) from None
         sink.reserved_size=record['size']
         return sink
 

@@ -44,9 +44,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     analysis_revision = _engine_revision()
     app.state.store=store;app.state.auth=auth
     app.state.result_archives=result_archives
-    from .upload_sessions import UploadSessions,CHUNK_SIZE,PARALLEL_REQUESTS
+    from .upload_sessions import UploadSessions,MAX_ACTIVE_CHUNKS
     upload_sessions=UploadSessions(store,quota)
-    upload_capacity=BoundedSemaphore(PARALLEL_REQUESTS)
+    upload_capacity=BoundedSemaphore(MAX_ACTIVE_CHUNKS)
     assistant_capacity=BoundedSemaphore(2)
     from .conversations import Conversations, validate_snapshot
     conversations=Conversations(store)

@@ -1203,7 +1203,8 @@
         "check_external(expected_size): read-only owned part monitor",
         "finish(context?): scan outside SQL / atomic quota and asset fence",
         "abort(): remove owned unpublished part",
-        "reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream"
+        "reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream",
+        "reopen_reserved(server receipt): resume owned HTTP part without reallocating quota"
       ]
     },
     "VersionInputRelease": {
@@ -1630,6 +1631,16 @@
         "read_job_status: authorized redacted GET job extension",
         "namespace full digest, OS lock, persisted cursor; five attempts; busy free"
       ]
+    },
+    "UploadSessions": {
+      "kind": "service",
+      "members": [
+        "begin(project, creator, identity): durable session / one full-size reservation",
+        "put(index, bytes, sha256): bounded out-of-order chunk / fsync then receipt",
+        "status/listing(project, creator): confirmed chunks only",
+        "complete(): verify full hash / delegate UploadSink / replay asset receipt",
+        "cancel(): session gate / remove owned unpublished part / release quota"
+      ]
     }
   },
   "views": [
@@ -1759,7 +1770,8 @@
         "BusinessObservationBatch",
         "BusinessObservationImport",
         "AssistantKnowledgeQuery",
-        "AssistantOperationPlan"
+        "AssistantOperationPlan",
+        "UploadSessions"
       ],
       "edges": [
         [
@@ -1929,6 +1941,18 @@
           "AnalysisApplication",
           "dependency",
           "reuse original business authority (target)"
+        ],
+        [
+          "UploadSessions",
+          "UploadSink",
+          "dependency",
+          "reserved byte admission and atomic publication"
+        ],
+        [
+          "AnalysisApplication",
+          "UploadSessions",
+          "dependency",
+          "parallel HTTP chunk intake; no analysis decisions"
         ]
       ]
     },
@@ -1962,7 +1986,8 @@
         "JobProgressSnapshot",
         "ParseExecution",
         "RootCalculations",
-        "OutputSizeSampler"
+        "OutputSizeSampler",
+        "UploadSessions"
       ],
       "edges": [
         [
@@ -2150,6 +2175,12 @@
           "OutputSizeSampler",
           "dependency",
           "optional scan outside dispatcher"
+        ],
+        [
+          "UploadSessions",
+          "UploadSink",
+          "dependency",
+          "reserved byte admission and atomic publication"
         ]
       ]
     },

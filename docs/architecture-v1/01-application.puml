@@ -111,6 +111,7 @@ class UploadSink <<service>> {
   +finish(context?): scan outside SQL / atomic quota and asset fence
   +abort(): remove owned unpublished part
   +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
+  +reopen_reserved(server receipt): resume owned HTTP part without reallocating quota
 }
 class JobProgressSnapshot <<module>> {
   +read_progress(root, job_id, attempt): current telemetry
@@ -138,6 +139,13 @@ class AssistantOperationPlan <<value>> {
   +server auto/review; revalidate confirmation before effect
   +same business transaction binds idempotence and effect
   +finite recoverable steps use jobs/datasets/artifacts authority
+}
+class UploadSessions <<service>> {
+  +begin(project, creator, identity): durable session / one full-size reservation
+  +put(index, bytes, sha256): bounded out-of-order chunk / fsync then receipt
+  +status/listing(project, creator): confirmed chunks only
+  +complete(): verify full hash / delegate UploadSink / replay asset receipt
+  +cancel(): session gate / remove owned unpublished part / release quota
 }
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
@@ -167,4 +175,6 @@ BusinessObservationImport ..> AuthorizationPort : reference authorization (desig
 ConsoleIntentRouter ..> AssistantKnowledgeQuery : C11 bounded research/knowledge lookup (target)
 ConsoleActionExecutor ..> AssistantOperationPlan : C12/C13 confirmed recoverable effects (target)
 AssistantOperationPlan ..> AnalysisApplication : reuse original business authority (target)
+UploadSessions ..> UploadSink : reserved byte admission and atomic publication
+AnalysisApplication ..> UploadSessions : parallel HTTP chunk intake; no analysis decisions
 @enduml

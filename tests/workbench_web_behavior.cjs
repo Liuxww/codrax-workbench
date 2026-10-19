@@ -784,6 +784,35 @@ async function main() {
   assert.equal(baselineGroups[0].side,'baseline');
   const autoGroups=await run("resolveAssistantVersion({version_name:'1.2.3'},()=>{})");
   assert.equal(autoGroups[0].side,'target');
+  // The large-file production entry uses bounded parallel chunks, skips durable
+  // receipts and retries only the failed block before one finalization request.
+  const realChunkRequest=run('request'),realChunkHash=run('hashAttachment'),realTimeout=context.setTimeout;
+  context.chunkFile=new Blob([Buffer.alloc(17*1048576+1)]);context.chunkFile.name='large.ftrace';
+  const chunkCalls=[],attempts=new Map(),confirmedChunks=new Set([0]);let activeChunks=0,maxChunks=0,completions=0;
+  context.chunkProgress=[];
+  context.protocolRequest=async(path,options)=>{
+    if(path.endsWith('/reuse')) return {reused:false};
+    if(path.endsWith('/sessions')) return {session_id:'upload-'+'a'.repeat(32),chunk_size:4*1048576,parallel_requests:4,received:[0]};
+    if(path.endsWith('/complete')) {completions++;assert.equal(confirmedChunks.size,5);return {id:'chunk-dataset',status:'accepted'};}
+    const index=Number(path.split('/').at(-1));chunkCalls.push(index);activeChunks++;maxChunks=Math.max(maxChunks,activeChunks);
+    await new Promise(resolve=>setImmediate(resolve));activeChunks--;
+    attempts.set(index,(attempts.get(index)||0)+1);
+    if(index===2 && attempts.get(index)===1) throw Object.assign(new Error('synthetic lost response'),{code:'upload_interrupted'});
+    options.onUploadProgress(options.body.size,options.body.size);confirmedChunks.add(index);return {status:'receiving'};
+  };
+  context.setTimeout=fn=>{setImmediate(fn);return 0;};
+  run("request=(...args)=>protocolRequest(...args);hashAttachment=async()=> 'a'.repeat(64);state.project={id:'p'};");
+  const chunkResult=await run("admitAttachment(chunkFile,'p','target','trace',state.generation,(text,loaded,total)=>chunkProgress.push({loaded,total}))");
+  assert.equal(chunkResult.id,'chunk-dataset');assert.equal(maxChunks,4);assert.equal(completions,1);
+  assert(!chunkCalls.includes(0));assert.equal(attempts.get(2),2);
+  assert(context.chunkProgress.every(item=>item.loaded>=0 && item.loaded<=context.chunkFile.size));
+  assert.equal(context.chunkProgress.at(-1).loaded,context.chunkFile.size);
+  let staleChunkCalls=0;
+  context.protocolRequest=async()=>{staleChunkCalls++;return {};};
+  await assert.rejects(run("admitAttachment(chunkFile,'p','target','trace',state.generation,()=>{},()=>true)"),/停止上传/);
+  assert.equal(staleChunkCalls,0);
+  context.realChunkRequest=realChunkRequest;context.realChunkHash=realChunkHash;
+  run('request=realChunkRequest;hashAttachment=realChunkHash');context.setTimeout=realTimeout;
   route=async()=>({invalidJson:true});await assert.rejects(run("request('/jobs')"),error=>error.code==='invalid_response');
   serverRelease='new-release';before=calls.length;await run('poll()');
   assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);assert.match(get('notice').textContent,/服务已更新/);

@@ -1,5 +1,14 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-19 按请求限速下的分块接入
+
+新增 Python workbench.upload_sessions 负责 HTTP 分块传输和回执，组合既有 UploadSink
+容量预留、全文摘要和原子资产发布。属于输入接入职责，不涉及已规划 C++ 查询/根因职责。
+普通上传入口保留；浏览器大文件实际切换至四路 4 MiB 分块，拒绝失败后静默回退成整份重传。
+settings 保存服务签发的会话身份及已确认索引，重启后可补传；不迁移数据库版本，不改变
+既有任务预算、恢复与缓存版本。UploadSink 新增受控 reopen_reserved，契约及 application /
+runtime 类图从 uml-model.json 同步生成。旧孤立 .part 不自动回收，旧入口不支持刷新恢复。
+
 ## 2026-10-19 Fence 整份 Trace 应用负载选择
 
 直接在已迁移的 C++ ScopePlanner 实现按来源／平台一次计算的应用主线程 Running

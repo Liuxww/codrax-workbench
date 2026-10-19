@@ -1,5 +1,39 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-19 并发分块上传协议
+
+经用户确认入口按单个 HTTP 请求限速，浏览器超过 8 MiB 的附件改为 4 MiB/块、最多
+4 请求并发；小文件和旧客户端仍使用普通上传，不新增失败后的默认静默回退。
+Python UploadSessions 负责传输会话与回执，UploadSink 继续负责容量与资产发布；
+不进入 C++ 事实/根因内核。类图权威源 UploadSessions -> UploadSink 已同步。
+
+协议前缀 `/api/workbench/v1/projects/{project}/uploads/sessions`：
+
+| 方法及后缀 | 输入/结果 |
+| --- | --- |
+| POST 根路径 | name/size/sha256，side/kind 可选；返回 session_id/chunk_size/parallel_requests/received |
+| GET 根路径 | 当前账号、当前项目未完成会话，不暴露他人会话 |
+| GET /{session_id} | 状态及已确认块索引 |
+| POST /{session_id}/chunks/{index} | 原始块字节与 X-Chunk-SHA256；定长整块/末块，幂等重发 |
+| POST /{session_id}/complete | 缺块拒绝；完整 SHA-256 校验后发布，同会话重放返回同一数据集/prepare 任务 |
+| DELETE /{session_id} | 仅清理该账号拥有且未发布的会话，释放容量预留 |
+
+会话存于既有 settings 命名空间 http-upload，不改数据库 schema。一个会话只使用一个
+UploadSink .part，乱序块按 index * chunk_size 定位；每块校验后在会话门下写入并 fsync，
+再提交回执，持久化前不报告确认。相同块重试只比较，不覆盖不同内容。新会话预留完整
+声明大小，沿用项目容量门；普通上传、下载与其他会话均计入同一 .capacity.json 承诺。
+一个项目最多 32 个接收会话且受 max_files 上限约束，不分配整份 Trace 内存。
+每服务最多 16 个接收分块请求（块缓存总量上限 64 MiB，不含传输层及响应开销），
+超出返回 upload_busy/429；客户端对可重试传输错误及繁忙最多重试两次。
+
+所有会话接口复用现有鉴权、项目能力、CSRF 和发布权限检查，块接收逐消息复查权限；
+网络等待、文件写入及全文摘要不占 SQL 写事务。最终复用 UploadSink.finish 原子登记，
+恢复“资产提交后回执丢失”时按已发布资产身份返回，prepare 入队事务查重。中断当前
+请求不确认不完整块，保留已确认块供重新选择相同文件补传；浏览器刷新不会自动取得
+本地 File 权限，也不会后台续传。未完成会话明确取消后清理；本版没有自动过期回收。
+旧普通上传 .part 不被认领/删除；恢复会话不会改变分析、半开区间、预算或缓存身份。
+增加了传输回执持久化，不保证源文件掉电后可用，文件缺失/变化必须报错。
+
 ## 2026-10-19 普通 HTTP 上传小块合并
 
 普通上传的接入编排仍由 Python `workbench.app.upload` 负责。ASGI 请求体消息边界

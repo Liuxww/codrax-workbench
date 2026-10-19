@@ -1682,10 +1682,69 @@ async function admitAttachment(file,projectId,side,kind,generation,update=()=>{}
   const reused=await request(base+'/reuse',{method:'POST',body:{name:file.name,sha256,size:file.size,kind,...(side?{side}:{})}});
   if(stale()) throw new Error('项目或登录状态已改变，停止上传。');
   if(reused.reused) {update(`已复用 ${file.name}，无需重复上传。`);return reused;}
+  if(file.size>8*1048576) return chunkedAttachment(file,base,side,kind,sha256,update,stale);
   update(`正在上传 ${file.name}…`,0,file.size);
   const query=new URLSearchParams({name:file.name,kind});if(side) query.set('side',side);
   return request(base+'?'+query,{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'},onUploadProgress:(loaded,total)=>update(`上传 ${file.name} · ${Math.floor(loaded/Math.max(1,total)*100)}% · ${(loaded/1048576).toFixed(1)}/${(total/1048576).toFixed(1)} MiB`,loaded,total)});
 }
+async function chunkedAttachment(file,base,side,kind,sha256,update,stale) {
+  const session=await request(base+'/sessions',{method:'POST',body:{name:file.name,size:file.size,sha256,kind,...(side?{side}:{})}});
+  const chunkSize=session.chunk_size,parallel=session.parallel_requests;
+  if(!Number.isInteger(chunkSize) || chunkSize<1 || chunkSize>4*1048576 || !Number.isInteger(parallel) || parallel<1 || parallel>4
+      || !/^upload-[0-9a-f]{32}$/.test(session.session_id) || !Array.isArray(session.received)) throw new Error('分块上传会话响应无效。');
+  const count=Math.ceil(file.size/chunkSize),received=new Set(session.received),inflight=new Map();
+  if([...received].some(index=>!Number.isInteger(index) || index<0 || index>=count)) throw new Error('分块上传回执无效。');
+  const length=index=>Math.min(chunkSize,file.size-index*chunkSize);
+  let confirmed=[...received].reduce((sum,index)=>sum+length(index),0),next=0,failure=null;
+  const sessionPath=base+'/sessions/'+encodeURIComponent(session.session_id);
+  const progress=()=>{
+    const loaded=Math.min(file.size,confirmed+[...inflight.values()].reduce((sum,value)=>sum+value,0));
+    update(`分块上传 ${file.name} · ${Math.floor(loaded/Math.max(1,file.size)*100)}% · 已确认 ${received.size}/${count} 块`,loaded,file.size);
+  };
+  progress();
+  async function worker() {
+    while(!failure) {
+      if(stale()) throw new Error('已停止等待；已确认的分块保留，重新选择同一文件可继续。');
+      const index=next++;if(index>=count) return;if(received.has(index)) continue;
+      const chunk=file.slice(index*chunkSize,(index+1)*chunkSize);
+      const digest=await hashAttachment(chunk,()=>{},stale);
+      for(let attempt=0;;attempt++) {
+        if(stale()) throw new Error('已停止等待；已确认的分块保留。');
+        inflight.set(index,0);
+        try {
+          await request(sessionPath+'/chunks/'+index,{method:'POST',body:chunk,
+            headers:{'Content-Type':'application/octet-stream','X-Chunk-SHA256':digest},
+            onUploadProgress:loaded=>{inflight.set(index,Math.min(chunk.size,loaded));progress();}});
+          inflight.delete(index);received.add(index);confirmed+=length(index);progress();break;
+        } catch(error) {
+          inflight.delete(index);progress();
+          if(attempt>=2 || !['upload_interrupted','service_unavailable','upload_busy'].includes(error.code)) throw error;
+          await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(parallel,count)},()=>worker().catch(error=>{failure ||= error;})));
+  if(failure) throw failure;
+  if(stale()) throw new Error('已停止等待；已确认的分块保留。');
+  update(`分块已接收，正在校验 ${file.name}…`,file.size,file.size);
+  return request(sessionPath+'/complete',{method:'POST',body:{},timeout_ms:125000});
+}
+async function loadIncompleteUploads() {
+  if(!state.project) return;
+  const project=state.project.id,generation=state.generation;
+  const value=await request(`/projects/${encodeURIComponent(project)}/uploads/sessions`);
+  if(generation!==state.generation || project!==state.project?.id) return;
+  const box=$('upload-sessions');box.replaceChildren();
+  for(const item of value.items || []) {
+    const row=node('div',undefined,'row');
+    row.append(node('span',`${item.name} · 已确认 ${item.received.length} 块 · 重新选择原文件可继续`),
+      button('取消并清理',async()=>{await request(`/projects/${encodeURIComponent(project)}/uploads/sessions/${encodeURIComponent(item.session_id)}`,{method:'DELETE'});await loadIncompleteUploads();}));
+    box.append(row);
+  }
+  if(!value.items?.length) box.append(node('p','没有未完成的分块上传。'));
+}
+$('upload-sessions-refresh').addEventListener('click',()=>guarded(loadIncompleteUploads));
 async function uploadAssistantAttachments(generation,attachments=state.assistantAttachments || [],update=()=>{},cancelled=()=>false) {
   for(const item of attachments) {
     if(item.id) continue;

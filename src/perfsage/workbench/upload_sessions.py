@@ -10,6 +10,7 @@ from ..vnext.task_publication import PublicationGate
 
 CHUNK_SIZE=4*1024*1024
 PARALLEL_REQUESTS=4
+MAX_ACTIVE_CHUNKS=16
 
 
 class UploadSessions:
@@ -49,9 +50,10 @@ class UploadSessions:
                          and value['creator']==creator and value['status']=='receiving']}
 
     def begin(self,project,creator,name,size,sha256,side='target',kind='trace'):
-        _selection(side,kind);validate_portal_upload_type(name,kind)
+        _selection(side,kind)
         if (not isinstance(name,str) or not name or len(name)>255 or any(c in name for c in '/\\:\x00')
                 or name in ('.','..') or name.rstrip(' .')!=name):raise WorkbenchError('invalid_upload_name')
+        validate_portal_upload_type(name,kind)
         if type(size) is not int or size<=0:raise WorkbenchError('invalid_upload_identity')
         if (not isinstance(sha256,str) or len(sha256)!=64
                 or any(c not in '0123456789abcdef' for c in sha256)):
