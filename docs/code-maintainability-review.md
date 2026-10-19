@@ -5839,3 +5839,99 @@ TID 稳定排序；帧回调和已知应用主线程名录共同提供候选，�
 约 7.44% 增幅；代表帧和原首根因字段一致。此数据包含完整分析和
 重复窗口报告投影，不是 4000 份真实 Trace 吞吐验收，也没有内部实测数据验证。
 本地服务已无活动任务后切换，/health 与首页 200，新进程加载上述已验证原生库。
+
+### 2026-10-19 卓易通窗口桌面关联缺失
+
+用户内部实测报告显示“记录未提供”。使用合成 Trace 在更新前生产 DLL 复现：
+窗口自有应用工作能找到帧，但 observation 没有 desktop_association。修复直接进入
+C++ ScopePlan：窗口兜底与显式线程补齐关联，自动卓易通与窗口共享同源、双向唯一
+点击匹配；明确目标包名不符不得退化为其他应用的时间匹配。重复窗口按原线程／
+激活身份去重，自动发现的其他候选参与歧义判断。窗口开始晚于生命周期时，可保留
+唯一重叠自动启动的既有桌面证据；用户范围保持，响应在窗口前时不发布负时长。
+
+已有桌面→事务→有效 RS 消费周期→Fence 端点仍由同一原生实现验证。没有端点
+证据只记录已关联，不能将点击本身视为响应完成。报告展示匹配／未匹配／歧义，
+并保留桌面点击总数及当前应用候选数，区分未检出点位与匹配失败。Python 不查
+Trace、不猜桌面身份、不重算时长。源窗口索引复用，无整 Trace 阶段复制。
+
+最终生产 DLL 的 243 项回归和同生产对象 16 项 C++ smoke 通过，包含 8 项新窗口
+边界测试及最新 Fence 应用选择的 17 项行为用例；4 项前轮已确认旧库同样失败的
+Buffer／丢帧用例明确排除，未更新冻结基线。默认关联配置缺失的初次实现异常已
+通过实际 ABI 回归定位并修复；失败构建没有部署。Node 启动／缩略图及 UML 校验
+通过。20 个同源重复窗口预热后三次端到端中位旧库 3345.586ms、新库 2335.157ms，
+桌面关联由缺失变为 20/20 matched；非受控合成测量，不能外推 4000 Trace 吞吐。
+
+构建、失败复现、测试与性能产物位于 outputs/window-desktop-association-20261019。
+本次只能验证合成卓易通链路，用户内部 Trace 不在本机，未宣称其真实案例已复测。
+新库 SHA256 a2bdf16db32968f4161ed8d843eb56519e3c75bf3fdbcfd1c65cf8675114cc63；
+核对前一服务原生源快照，除本次 unit_scopes.cpp 外全部保持，保留最新 Fence 修复。
+本机部署记录位于 outputs/workbench-local/deployments/window-desktop-association-20261019。
+旧保存任务不改写；内部环境须更新 C++ 内核并重新分析才能得到新关联结果。
+# 2026-10-19 SYS annotation prefix compatibility
+
+Input adaptation remains in Python; bounded container recognition is implemented once in C++ sys_decoder and shared by production fact building and the new header-offset C ABI. Recognition checks the first 1 MiB, at most 64 candidates and 4096 sections per candidate, requiring a complete section chain with formats and raw pages. A recognized header with a corrupt body is still rejected. Original byte references, input budgets, ordinary cache identity and analysis decisions remain unchanged. Contracts, migration notes and the authoritative UML model were updated.
+
+The supplied local marked and unmarked files are currently identical (130,768,750 bytes). Their leading type-33 section is valid metadata already skipped by the existing parser; it was not treated as a reproduced malformed prefix. The new compatibility was verified separately using JSON-prefixed copies.
+
+Validation: 32 parser tests passed, including JSON/binary padding, false headers, corrupt bodies, both event readers, time bounds and original filemap byte offsets. Production native parsing of the real input and a copy with a 66-byte xxxxJSON prefix produced identical 2,341,843-event measurements, clocks, identities and coverage. The original SHA-256 remained unchanged. Independent fresh-cache runs took 28.663 s and 23.696 s; these sequential observations do not establish a speedup or 4000-trace throughput. Summary: outputs/marked-sys-20261019/real-validation.json. Private traces were not committed.
+
+The accepted build outputs/marked-sys-20261019/valid/perfsage-marked-sys.dll was used for those checks. Broader regression produced 276 passes, 4 explicitly deselected failures already reproduced on the prior deployment, and 27 fixture setup errors caused by unrelated native sources changing after that build. This is not recorded as a full pass. Attempts to integrate the continuously changing native sources were rejected by the build's source-snapshot checks. Rejected artifacts were not published, receipts were not modified, and the existing service was not restarted. A stable integrated rebuild and its regressions are required before service publication; prepared final deployment scripts have not published anything.
+
+
+## 2026-10-19 Fence 窗口严格边界与逐帧匹配修正
+
+本次为用户授权的选帧业务变化：边界选择严格前驱 Fence，结束覆盖末个 Fence
+完整时段；相同 Fence ID 关联 CompThread。有完整 IPC／唤醒链时优先请求后首个
+RS 主线程周期，并用 vsyncId 关联；无请求时按 DrawFrame 结束后首个 CompThread。
+身份缺失和歧义保存 gaps，不用时间近邻覆盖已证明但断裂的请求链。
+
+直接修改已迁移的 ContentPathIndex／WindowSubmissionIndex 和 ScopePlanner，
+复用逐来源借用索引和既有共用根因引擎。卓易通三线程、OH 四线程分别以匹配帧
+自身边界调查；两端 Fence／CompThread 在缩略图作为对照上下文。Python／JS
+只投影原生保存事实。接口契约、迁移记录和权威 UML 及 04-kernel 图同步。
+普通帧规则、首因顺序、贡献并集、预算、缓存版本和冻结输出基线保持。
+
+实际构建 build/perfsage-fence-bracket-20261019.dll，经生产 native_unit.execute ABI
+验证，无 Python 查询／决策回退。构建记录 sources 哈希与库哈希均校验；最终增量
+构建 72 个缓存命中、1 个编译，229.79 秒（包括依赖扫描、编译和链接）。
+相关原生／范围／报告回归 72 项通过；随后补充两项缺证据边界，新测试文件总计
+8 项通过，合计 74 个不同测试通过。JS 证据、缩略图完整性、窗口渲染脚本均通过；
+UML 模型校验通过。没有重生成冻结基线，也没有部署生产环境。
+
+同一合成 Trace 实际 ABI 1／20／50 个窗口分别为 0.487／10.778／37.939 秒，
+对应 3／60／150 个根调查范围；逐窗口验证完整末个 Fence 和请求周期优先。
+结果为完整分析调用墙钟时间，包含根因查询和输出；同时有回归任务运行，不能
+当作纯选帧内核性能或前后速度对比。记录位于忽略目录
+ tmp/fence-bracket-perf-20261019/results.json。尚未用真实 Trace 做准确率复核或
+4000 份 Trace 性能验收，不据此宣称达到批量处理目标。
+
+
+## 2026-10-19 指定应用分析与报告二次问答
+
+输入接入接受对话原文和表单 application_name，Python 负责冻结配置与展示；
+C++ ScopePlanner 负责完整包名／末15字节 comm 匹配、歧义检查、选定应用范围和
+未匹配回退。普通帧裁切同步重映射指标、范围及帧索引。Fence 窗口独立选择及回退，
+复用原有查询和根因规则。零启动记录在有来源且完成指定应用检查时可发布说明，
+不可用来源仍失败；不以未观测到替代证据充分性判断，不重生成冻结基线。
+
+报告问答读取已注册报告的编号摘录及固定白名单内最多3份机制研究资料，摘录总预算
+6000字符；明确区分实测、机制及待验证建议，保留设计／未实现限定，不新增调查
+或执行操作。对话输入、范围规划、统计投影与受控模型调用保持各自职责。
+同步 contracts、migration、权威 UML 及 00／01／04／07 图。
+
+完整原生源码在忽略目录 runtime/build/requested-application-source-20261019 固定快照
+构建，避免共享工作区并发编辑混入链接；144个构建源哈希及产物均核验。
+最终库 abc9f8cf31900b94144d78bd703445f8bf3487243d827b114c38f4fd48f9ed51，
+增量构建220.79秒，生产72命中／1编译；16项原生冒烟、104项实际ABI／报告发布
+回归、199项对话／报告问答回归通过，JS交互及UML模型校验通过。
+
+同一4应用合成Trace通过实际ABI各运行3次：默认4帧／4调查，中位0.182秒；指定
+微信1帧／1调查，0.048秒；指定不存在应用保留4帧／4调查，0.141秒。仅作为
+小规模范围裁切与执行开销验证，不能据此推算真实大Trace或4000份批处理吞吐。
+性能原始记录 outputs/requested-app-performance-final.json（忽略目录）。
+
+本地测试服务在无活动任务时重新加载上述库及当前Python，/health与首页均200，
+确认应用输入框和加载库身份。部署证据位于忽略目录
+outputs/workbench-local/deployments/requested-application-20261019/verification.json。
+未部署远程机器，也未调用付费模型做真实回答质量验收；现有模型请求契约通过模拟
+端点验证资料注入与事实约束，真实内部Trace仍需用户复核。

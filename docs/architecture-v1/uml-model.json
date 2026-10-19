@@ -456,6 +456,7 @@
         "query(request): FactView",
         "resolve_fence_chains(markers, window, platform): DisjointStageScopes",
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",
+        "associate_window_desktop(scope cohort): shared unique same-source click matching; preserve clipped startup association; no response before selected window",
         "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
@@ -515,7 +516,8 @@
         "summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches",
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",
         "classification identity: target_content_presented; submission is not presentation",
-        "request_vsync_paths(start, end, control): exact main/render frame + complete IPC services or continuous observed wakes; scheduling witness, never presentation"
+        "request_vsync_paths(start, end, control): exact main/render frame + complete IPC services or continuous observed wakes; scheduling witness, never presentation",
+        "match_fence_window(frames, start, end, harmony, control): strict predecessor Fence bracket through final Fence.end; exact identities and typed frame bounds; explicit gaps"
       ]
     },
     "BufferDependencyIndex": {
@@ -563,6 +565,7 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
+        "requested_application(native existing plan): full name/comm suffix15; app-only scopes or per-window default restoration; remap selected associations; per-source application_check with ambiguous/incomplete states",
         "select_fence_application(source, platform): whole-Trace main-thread Running ranking cached per source; exclude system workers; explicit TID wins; constrain reverse/time/buffer candidates; include native content clients without UI callbacks",
         "append_desktop_response(unique click, existing first-frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference",
         "ContentPathIndex: shared UI/independent producer associations, existing root rules",
@@ -1086,6 +1089,7 @@
     "ReportProjector": {
       "kind": "service",
       "members": [
+        "project application_checks into overview; native absence/ambiguity keeps default results",
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
         "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
         "render(view): ArtifactRef",
@@ -1139,6 +1143,7 @@
     "ConsoleIntentRouter": {
       "kind": "module",
       "members": [
+        "report follow-up: bounded published facts + allowlisted research excerpts; separate research and observed evidence",
         "command_plan(message, metadata): ConsoleCommand?",
         "execution_mode(command, message, metadata): auto | review"
       ]
@@ -1146,6 +1151,7 @@
     "ConsoleCommand": {
       "kind": "value",
       "members": [
+        "application_name: literal selector from dialogue/form; optional, frozen in analysis request",
         "action: registered console action",
         "parameters: grounded resource references",
         "execution: server-owned auto | review"
@@ -1154,6 +1160,7 @@
     "ConsoleActionExecutor": {
       "kind": "module",
       "members": [
+        "fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion",
         "applyAssistantPlan(command, generation): Promise",
         "assistantRunMutation(generation, action): Promise",
         "runAssistantAnalysis(generation): Promise"
@@ -1300,6 +1307,7 @@
         "recovery: bounded sequential payload reads; no per-length EOF seeks",
         "function finalization: in-place stable preorder; original parents / incomplete-subtree semantics",
         "SYS fields: text body only for registered body consumers; unchanged decoded-byte budgets",
+        "SYS annotation prefix: shared native bounded header locator; full container validation after JSON; original byte offsets and normal container semantics retained",
         "source_clock_alignment: native filename / first event / explicit sync metadata",
         "official export supplement: selected raw SYS metadata; no duplicate full scheduler/function store",
         "filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets",

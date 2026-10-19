@@ -1,5 +1,21 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-19 SYS JSON 标记前缀兼容
+
+容器头定位由 C++ sys_decoder 负责，新增窄 C ABI
+`perfsage_sys_header_offset(data,size,out_offset)`；返回 0 成功、2 拒绝，输入同步借用。
+正常零偏移容器保持原路径，已声明的合法头后正文损坏不能通过重新找头掩盖。
+额外前缀仅在首 1 MiB 中查找已知 HiTrace v1 头，最多检查 64 个候选，每个候选
+最多 4096 段；必须有事件格式、原始页和直到 EOF 的完整段边界才能接纳。
+未知扩展段按声明长度跳过，不把 JSON 标记转换成调度／应用事件。不能恢复截断
+容器或跳过正文中的坏段。原输入字节预算包含前缀，取消在扫描批次检查。
+
+原生事实完整解析和元数据补充共用定位函数，始终使用原文件内的字节引用，不切片
+后重新编号、不修改输入、不产生清洗 Trace。仅非零偏移增加
+`sys_annotation_prefix_bytes` 审计字段。既有零偏移事实与缓存身份／代际保持。
+Python 导入探测、兼容事件迭代和时间范围读取只委托这个原生定位能力；正常头
+保留既有轻量探测，额外前缀遇到旧库时明确要求重建，不引入 Python 搜索规则。
+
 ## 2026-10-19 并发分块上传协议
 
 经用户确认入口按单个 HTTP 请求限速，浏览器超过 8 MiB 的附件改为 4 MiB/块、最多
@@ -2831,6 +2847,15 @@ C++ 统一以半开分析范围时长的 10%（纳秒向上取整）检查结论
 
 ### 2026-10-19 启动独立实测贡献门槛
 
+窗口桌面关联补充：窗口自有工作兜底和显式线程范围不得省略桌面关联状态。
+窗口与自动卓易通启动共用原生同源点击／启动双向唯一匹配；已知目标 bundle 不符
+不能退化成其他应用的时间匹配。重复窗口按同一线程／激活身份去重，不构成多个
+启动候选；自动检出的其他启动仍参与歧义检查。明确输出 matched／unmatched／
+ambiguous、候选数、同源时钟及点击源引用。窗口裁剪可保留唯一重叠自动启动的
+既有关联，不扩大用户范围；响应终点在窗口之前时不发布负时长响应。
+已关联时委托既有桌面事务→RS 消费周期→Fence 端点解析，不以桌面进程存在或
+只有点击就声称响应已观测。窗口索引按源复用，Python 只展示保存结果。
+
 启动使用原生 `startup-absolute-impact/1`：10 ms 实测贡献下限，不再取整个启动
 总时长或 Running 的 10%。函数选择为 10 ms 独占 Running、零比例下限；覆盖、
 因果证据及所属调用完整性要求保留。帧使用 `frame-scope-ratio/1`，继续取半开
@@ -3135,3 +3160,62 @@ Fence 反查、三周期时间回退及 Buffer 生产者反查均限于选定应
 其独立内容生产者继续使用原有的类型化归属链。已证明非主线程及明确系统回调在所有平台排除。
 这是用户授权的 Fence 应用选择业务修正，不改普通帧首因、检测阈值、缓存版本与预算；
 没有 Python 业务回退，也不恢复其他暂停迁移。
+
+
+## 2026-10-19 指定应用检查、默认结果保留及研究问答
+
+对话 operation 参数和创建任务表单共用 application_name（可选，显式原文，1–128 字符），
+冻结进任务 configuration.application_name，不从文件名推断应用。对话自动填入表单，
+已有应用字段进入复用身份；用户不必再次手填。Python 只装配、发布和展示。
+ScopePlanner 在现有检测／启动发现完成后，以应用、进程及已保存业务身份选择范围。
+支持完整包名、已知微信别名及包名后 15 字节的 comm；不作任意子串匹配，尾缀多进程
+冲突且无完整身份时为歧义。应用对应问题存在时仅查询其所属根范围和既有关联参与者；
+未发现时保留现有默认分析结果。此为用户授权业务选择，不重生冻结基线或改变首根因。
+frame_inventory.source_counts[].application_check 保存 source_id、requested_application、
+application_key、analysis_kind、status、selection、identity_match、application_observed、
+requested_frame_count、requested_problem_count、evidence_scope。状态分别为 observed、
+application_not_observed、no_startup_observed、no_jank_observed、startup_evidence_incomplete、
+insufficient_evidence、source_unavailable、application_identity_ambiguous。没有检测到不等于
+证实应用全程不存在问题；未采集或不完整不得判定无启动／丢帧。归约保留逐来源原生检查。
+报告概览和任务对话都投影该检查；说明已检查的应用、结果及是否保留默认结果。
+二次追问结合已注册报告的编号事实摘录和受限机制研究文档。研究只作解释和建议，不
+覆盖原生结论，不把设计／未实现／待验证能力写成已支持，不执行新调查或任务操作。
+
+指定应用的启动检查已完成且至少有可用来源时，零启动记录属于检查完成，可发布带
+检查回执的概览，而不是把“未发现启动过程”标成分析执行失败；无可用来源仍保留失败。
+报告二次问答的 JSON 摘录解析在流结束时 close，按有界脚本缓存读取概览，不执行脚本。
+
+
+## 2026-10-19 Fence 窗口边界与逐帧流水线匹配
+
+ContentPathIndex.match_fence_window 在 C++ 内按同进程、同显示的 Fence 流选择
+start 严格之前的最后一个 Fence 与 end 严格之前的最后一个 Fence。
+原生 fence_boundary 为 [首个 Fence.start, 末个 Fence.end)，包含末个 Fence 完整时段；
+端点相等不作为严格前驱。重复端点、多显示歧义不凭时间猜测。未采集起点前驱时
+保留既有显式缺证据路径；已观测边界但身份链断裂时不退回旧三周期猜测。
+
+CompThread 通过同进程、同显示及相同 Fence ID 唯一关联。在同应用帧身份和完整
+RenderThread→IPC／唤醒链→RS RequestNextVSync 可证明时，选请求结束后的首个
+RS 主线程帧，再按 vsyncId 唯一关联 RS 渲染线程和 CompThread。已证明请求但后续
+身份缺失／歧义时记录 gaps，不以时间近邻替代。没有请求链时，选严格晚于 DrawFrame
+结束的首个 CompThread，并要求其 Fence 落入所选边界批次；不跳过更早帧强行匹配。
+OH 无 DrawFrame 的既有主线程帧以其结束作为就绪时刻，仍要求 RS 同 vsyncId。
+
+路径保存为 frame_match_paths，association=fence_frame_pipeline，逐阶段保存
+thread_id/start_ns/end_ns。卓易通调查应用主线程、RenderThread、CompThread；
+OH 调查应用主线程及 RS 主线程、渲染线程、CompThread。WindowSubmissionIndex
+使用这些已匹配阶段组成长帧，沿用既有区间并集和阈值；每个线程的根因调查仅覆盖
+该阶段自身 [start,end)，不把两端 Fence 上下文、IPC 中转工作或整段窗口加入调查。
+analysis_scope_policy=matched_frame_bounds_only；不改变共用根因名称、顺序或贡献计量。
+
+Python 和前端只投影保存的事实：缩略图标明起终 Fence、对应 CompThread 帧、
+选中应用帧和阈值说明。边界上下文不声明为该应用的实际可见呈现。
+这是用户授权的 Fence 选帧与范围业务修正，不改普通帧规则、缓存版本、预算和取消约定，
+不重新生成冻结输出基线。
+
+窗口 Fence 同样消费显式应用选择：在来源负载候选中优先用户指定应用，绑定已有帧及
+流水线范围；该窗口没有可分析目标范围时，回滚未执行的规划并委托原窗口规划保留
+默认结果，不重复事实查询或扩大根因预算。no_application_frame_in_window 独立于
+“未检测到丢帧”，不能凭缺帧排除问题。不同窗口独立回退，概览给出逐来源检查说明。
+裁切普通帧范围时同步重映射 metric_index、scope_ordinal 与 frame_index，保持绑定
+完整；不可将先前其他应用的索引留在选定应用结果中。

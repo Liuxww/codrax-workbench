@@ -133,6 +133,8 @@ def directory_analysis_draft(message,context):
 
 def version_analysis_draft(message,context):
     """Resolve only literal version text; provider choices are verified by UI."""
+    from .assistant_intents import requested_application
+    if (context or {}).get('attachments') and requested_application(message) and not re.search(r'版本|产品',message):return None
     if re.search(r'不要|取消|停止|为什么|如何|是否',message):return None
     prefixed=re.fullmatch(r'\s*版本(?:号)?\s*[:：]?\s*[`“"]?([^\s`”"，,]+)[`”"]?\s*',message)
     bare=bool(prefixed or re.fullmatch(r'\s*(?:[A-Za-z0-9]+(?:[._@+\-][A-Za-z0-9]+)+|\d{4,}|[A-Za-z]+\d[A-Za-z0-9_.@+\-]*)\s*(?:版本)?\s*',message))
@@ -193,7 +195,8 @@ def attachment_draft(message, context):
     attachments=(context or {}).get('attachments', [])
     if not attachments or any(word in text for word in ('取消','停止','删除','不要','如何','为什么','能否','是不是','恢复','重跑','重新分析')):
         return None
-    if not re.search(r'^(?:请|帮我|请帮我|麻烦)?\s*(?:分析|对比|比较)', text):return None
+    from .assistant_intents import requested_application
+    if not re.search(r'^(?:请|帮我|请帮我|麻烦)?\s*(?:分析|对比|比较)', text) and not requested_application(message):return None
     if len(attachments)>1 and not any(word in text for word in ('对比','比较','这些','两份','附件')):return None
     platform=requested_frame_platform(text)
     if not platform and '鸿蒙' in text and any(word in text for word in ('aosp','安卓','东湖','双框架')):return None
@@ -233,6 +236,9 @@ def validate_plan(value, message, context=None):
     result = dict(action=action, status=status, query=query, job_id=job_id)
     parameters = validate_parameters(action, value.get('parameters', {}), message, context)
     if action in ('analysis','submit_analysis','import_directory','import_version','import_links','source_comparison'):
+        from .assistant_intents import requested_application
+        application=requested_application(message)
+        if application:parameters=dict(parameters,application_name=application)
         platform=requested_frame_platform(message)
         if platform:parameters=dict(parameters,frame_platform=platform)
         for mode,words in (('present_fence',('fence','送显间隔')),('frame_interval',('帧间隔',)),('jank_event_sync',('雷达',)),('frame_duration',('帧耗时','帧时长'))):
@@ -279,7 +285,7 @@ def validate_plan(value, message, context=None):
 
 def ask_action(endpoint, message, timeout, context=None, emit=None):
     from .performance_knowledge import knowledge_context,EXPERT_INSTRUCTIONS,is_mechanism_question
-    knowledge=knowledge_context(message,(context or {}).get('conversation',[]))
+    knowledge=knowledge_context(message,(context or {}).get('conversation',[]),(context or {}).get('report'))
     prompt = dict(message=message, actions=ACTIONS, statuses=STATUSES,
                   schema={'action': 'one allowed action', 'status': 'optional job status',
                           'query': 'optional literal task search', 'job_id': 'explicit job ID, selected task or empty',
@@ -327,6 +333,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
             'Support frame_platform all/aosp/harmony/guest when explicitly requested; 卓易通应用 means guest (Harmony desktop plus AOSP application). Cross-platform frame comparison supports frame_platform_by_side {target:guest,baseline:aosp} or the reverse; keep dataset target/baseline roles explicit. Do not confuse assistant dialogue with the Codrax analysis engine. '
              'For dropped-frame analysis, 东湖丢帧, AOSP丢帧 and 双框架丢帧 are business aliases for frame_platform aosp, not all. '
              'An explicit range such as 1.2s到3.4s selects window analysis. Do not invent time parameters; the server extracts bounds. '
+             'Support application_name when the user explicitly names an application for startup or dropped-frame analysis. Keep the literal name or package; do not infer an application from a filename. '
              'No credentials, arbitrary files or code in parameters. URLs must be literal user-supplied HTTP/HTTPS sources. '
              'Return grounded intent only; the server decides automatic execution or clarification, not model confidence. '
              'For accounts/password only open their existing forms. Never claim that an operation has executed.'+

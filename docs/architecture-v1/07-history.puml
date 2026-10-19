@@ -72,6 +72,7 @@ class HistoryComparison <<value>> {
   +H02 staged differences: history-comparison-differences/1; numeric_basis additive, exact int64 endpoints/wide deltas retained; unknown status is not normal; native and report acceptance pending
 }
 class ReportProjector <<service>> {
+  +project application_checks into overview; native absence/ambiguity keeps default results
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
   +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
   +render(view): ArtifactRef

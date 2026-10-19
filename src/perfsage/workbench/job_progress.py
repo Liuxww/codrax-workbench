@@ -18,7 +18,7 @@ FIELDS=frozenset(('phase','checked_at','resources','stage_resources','execution_
     'prepared_files','prepare_total','released_case_batches','frozen_entries','input_error_count',
     'input_errors','input_notice','analysis_error_code','analysis_coverage','resource_limit_kind',
     'memory_budget_bytes','memory_observed_bytes','memory_metric','time_budget_seconds',
-    'time_observed_seconds','resource_limit_value','resource_observed_value'))
+    'time_observed_seconds','resource_limit_value','resource_observed_value','application_checks'))
 
 
 def _directory(root,job_id,attempt):

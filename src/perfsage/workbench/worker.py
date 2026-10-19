@@ -221,6 +221,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             semantic_version='prepared-directory-map/1',executable=sys.executable)
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]
+    if request.get('application_name'):
+        config['application_name']=request['application_name']
     config.pop('history_result_refs',None)
     config.pop('history_comparison_pairs',None)
     if request.get('mode') and request.get('kind','trace')!='startup':
@@ -343,6 +345,17 @@ def optional_input_summary(store,request):
         return {'input_notice':{'statistics_unavailable':True}}
 
 
+def application_check_summary(store,job,result):
+    """Project the native check saved with this execution's result artifact."""
+    from .artifacts import _controlled
+    from ..vnext.result_store import read_result
+    from ..vnext.application_checks import application_checks
+    artifacts=result.get('artifacts',{})
+    name='analysis.json' if 'analysis.json' in artifacts else 'result.json'
+    if not artifacts.get(name):return []
+    return application_checks(read_result(_controlled(store,job['project_id'],artifacts[name]),('frame_inventory',)))
+
+
 def execute_job(store,job_id,attempt):
     with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not job or job['attempt']!=attempt:return
@@ -423,6 +436,8 @@ def execute_job(store,job_id,attempt):
                 print('报告发布：分析已完成，正在校验并登记报告',flush=True)
                 progress('publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
                 summary=optional_input_summary(store,request)
+                if request.get('application_name'):
+                    summary['application_checks']=application_check_summary(store,job,result)
                 progress('publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
                 if summary.get('input_error_count'):status='partial'
                 progress.flush()

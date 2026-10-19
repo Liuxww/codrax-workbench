@@ -30,6 +30,16 @@ extern "C" int perfsage_fence_explanation_coverage(const std::int64_t*,std::size
 namespace perfsage::unit::operation_analysis {
 namespace {
 
+bool completed_application_check(const V* inventory) {
+    if(!inventory)return false;
+    const auto* rows=array(get(*inventory,"source_counts"));if(!rows)return false;
+    for(const auto& row:*rows)if(const auto* check=get(row,"application_check")) {
+        const auto status=str(*check,"status");
+        if(!status.empty()&&status!="source_unavailable")return true;
+    }
+    return false;
+}
+
 // Catalog provenance is separate from per-mechanism evidence completeness.
 // Only an explicitly frozen, complete selected directory permits negative
 // membership claims ("new" among those directories, never globally new).
@@ -2477,7 +2487,8 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
         const auto* frozen_windows=startup_manifest?get(*startup_manifest,"window_rows"):nullptr;
         const auto projected_windows=project_startup_windows(frozen_windows,V(startup_array),
             V(errors),V(local_startup_windows));
-        const auto status=startup_rows.empty()?"FAIL":(failed||partial)?"PARTIAL":"PASS";
+        const auto status=startup_rows.empty()&&!completed_application_check(get(result,"frame_inventory"))?
+            "FAIL":(failed||partial)?"PARTIAL":"PASS";
         const auto finding_count=static_cast<std::int64_t>(findings.size());
         result["startup_calculations"]=O{{"schema","native-startup-calculations/1"},{"status",status},
             {"startups",V(std::move(startup_array))},{"applications",applications},{"windows",projected_windows},
@@ -2646,7 +2657,7 @@ V build_startup_calculations(const ScopePlan& scopes,const ComparisonPlan& compa
     A startups;for(const auto& row:startup_rows)startups.push_back(row);
     const auto finding_count=static_cast<std::int64_t>(findings.size());
     const auto investigation_status=str(investigation.diagnostics,"status");
-    const auto status=startup_rows.empty()?"FAIL":
+    const auto status=startup_rows.empty()&&!completed_application_check(&scopes.frame_inventory)?"FAIL":
         missing_stage_data||investigation_status!="complete"?"PARTIAL":"PASS";
     const auto cache_hits=int_at(scopes.diagnostics,"startup_cache_hits");
     if(cache_hits&&*cache_hits<0)throw std::invalid_argument("startup cache-hit count must be nonnegative");

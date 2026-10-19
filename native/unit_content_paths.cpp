@@ -94,6 +94,8 @@ struct ContentPathIndex::Data {
     std::vector<Acquired> acquired;
     std::vector<const Function*> fences,waits,vsync_requests;
     std::vector<I> wait_prefix_end;
+    std::map<std::pair<I,I>,std::vector<const Function*>> draw_ids,rs_main_ids,rs_render_ids;
+    std::map<std::pair<I,I>,std::vector<const Function*>> wait_streams;
     std::map<std::tuple<I,I,I>,std::vector<const Function*>> fence_keys;
     std::map<I,std::vector<Pair>> services;
     std::map<I,std::vector<I>> service_prefix_end;
@@ -334,7 +336,23 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
     for(auto& group:data->node_draws)std::stable_sort(group.second.begin(),group.second.end(),order);
     for(auto* groups:{&data->producers,&data->draws,&data->callbacks,&data->egl_swaps,&data->compositions,&data->commits,&data->rs_renders,&data->rs_mains})
         for(auto& group:*groups)group.second.finish();
+    for(const auto& group:data->draws)for(const auto* call:group.second.rows) {
+        const I id=capture(call->name,R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))");
+        if(id>=0)data->draw_ids[{data->pid(call->tid),id}].push_back(call);
+    }
+    for(const auto& group:data->rs_mains)for(const auto* call:group.second.rows) {
+        const I id=capture(call->name,R"(vsyncId:\s*([0-9]+))");
+        if(id>=0)data->rs_main_ids[{data->pid(call->tid),id}].push_back(call);
+    }
+    for(const auto& group:data->rs_renders)for(const auto* call:group.second.rows) {
+        const I id=capture(call->name,R"(vsyncId:\s*([0-9]+))");
+        if(id>=0)data->rs_render_ids[{data->pid(call->tid),id}].push_back(call);
+    }
     for(auto* rows:{&data->waits,&data->fences})std::stable_sort(rows->begin(),rows->end(),order);
+    for(const auto* wait:data->waits) {
+        const I display=capture(wait->name,R"(PresentFence_([0-9]+))");
+        if(data->pid(wait->tid)>0&&display>=0)data->wait_streams[{data->pid(wait->tid),display}].push_back(wait);
+    }
     I wait_end=-1;for(const auto* wait:data->waits){wait_end=std::max(wait_end,wait->end);data->wait_prefix_end.push_back(wait_end);}
     for(const auto* fence:data->fences) {
         if((visited++&1023u)==0)check(control);
@@ -443,6 +461,138 @@ Value ContentPathIndex::request_vsync_paths(I start,I end,const ControlView& con
             {"presentation_claim",false}});
     }
     return paths;
+}
+
+Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,bool harmony,const ControlView& control) const {
+    const auto& d=*data_;Array paths,markers,gaps;Value boundary;
+    auto finish=[&](const char* status,const char* reason) {return Value(Object{{"status",status},{"reason",reason},
+        {"boundary",boundary},{"paths",paths},{"markers",markers},{"gaps",gaps},
+        {"analysis_scope_policy","matched_frame_bounds_only"},{"presentation_claim",false}});};
+    const Function* first=nullptr;const Function* last=nullptr;const std::vector<const Function*>* stream=nullptr;
+    for(const auto& group:d.wait_streams) {
+        check(control);const auto& rows=group.second;
+        auto a=std::lower_bound(rows.begin(),rows.end(),start,[](const Function* call,I stamp){return call->start<stamp;});
+        auto b=std::lower_bound(rows.begin(),rows.end(),end,[](const Function* call,I stamp){return call->start<stamp;});
+        if(a==rows.begin()||b==rows.begin())continue;--a;--b;
+        if((a!=rows.begin()&&(*(a-1))->start==(*a)->start)||(b!=rows.begin()&&(*(b-1))->start==(*b)->start)||stream)
+            return finish("ambiguous","fence_boundary_domain_ambiguous");
+        first=*a;last=*b;stream=&rows;
+    }
+    if(!stream)return finish("unavailable","fence_start_boundaries_not_observed");
+    boundary=Object{{"start_ns",first->start},{"end_ns",last->end},{"basis","strict_predecessor_fence_start_to_last_end"},
+        {"half_open",true},{"start_fence",proof(*first)},{"end_fence",proof(*last)}};
+    for(const auto& entry:std::vector<std::pair<const Function*,const char*>>{{first,"start"},{last,"end"}}) {
+        if(first==last&&std::string(entry.second)=="end")continue;
+        auto p=proof(*entry.first);p["boundary_role"]=first==last?"start_end":entry.second;p["thread_role"]="present";
+        markers.push_back(std::move(p));
+    }
+    struct Cycle {const Function* wait;const Function* composition;const Function* commit;};
+    std::vector<Cycle> cycles;std::map<std::string,I> rejected;
+    auto cycle_cursor=std::lower_bound(stream->begin(),stream->end(),first->start,
+        [](const Function* call,I stamp){return call->start<stamp;});
+    for(;cycle_cursor!=stream->end()&&(*cycle_cursor)->start<=last->start;++cycle_cursor) {
+        check(control);const auto* wait=*cycle_cursor;
+        std::string reason;const auto cycle=d.cycle(*wait,0,std::max(wait->end,wait->start+1),rejected,&reason);
+        if(!cycle.first||!cycle.second) {gaps.emplace_back(Object{{"reason",reason},{"fence",proof(*wait)}});continue;}
+        cycles.push_back({wait,cycle.first,cycle.second});
+        if(wait==first||wait==last) {
+            auto p=proof(*cycle.first);p["boundary_role"]=first==last?"start_end_composition":wait==first?"start_composition":"end_composition";
+            markers.push_back(std::move(p));
+        }
+    }
+    if(cycles.empty())return finish("resolved","fence_composition_identity_unresolved");
+    I earliest=start;for(const auto& frame:frames.items())earliest=std::min(earliest,field(frame,"start_ns").integer(start));
+    const auto requests=request_vsync_paths(earliest,end,control);
+    auto stage=[&](const Function& call,const char* role) {auto p=proof(call);p["role"]=role;
+        p["process_id"]=d.pid(call.tid);p["association"]="matched_fence_frame";p["presentation_claim"]=false;return p;};
+    for(const auto& frame:frames.items()) {
+        check(control);const I tid=field(frame,"thread_id").integer(),a=field(frame,"start_ns").integer(),b=field(frame,"end_ns").integer();
+        const I id=field(frame,"frame_identity").integer(-1);const Function* draw=nullptr;bool ambiguous=false;
+        const auto draws=d.draw_ids.find({d.pid(tid),id});
+        if(!harmony&&draws!=d.draw_ids.end())for(const auto* call:draws->second) {
+                if(call->start<a)continue;
+                const auto origin=d.describe(*call,Array{});
+                if(origin.application_tid!=tid||origin.application_start_ns!=a||origin.application_end_ns!=b)continue;
+                if(draw&&draw!=call)ambiguous=true;draw=call;
+            }
+        if(!harmony&&(!draw||ambiguous))continue;
+        const Value* request_path=nullptr;ambiguous=false;
+        for(const auto& path:requests.items()) {
+            const auto& app=field(path,"application_frame");
+            if(d.pid(field(field(path,"request"),"thread_id").integer())!=d.pid(first->tid))continue;
+            if(field(app,"thread_id").integer(-1)!=tid||field(app,"start_ns").integer(-1)!=a||field(app,"end_ns").integer(-1)!=b)continue;
+            if(request_path)ambiguous=true;request_path=&path;
+        }
+        if(ambiguous){gaps.emplace_back(Object{{"reason","request_vsync_path_ambiguous"},{"application_frame",frame}});continue;}
+        const Cycle* selected=nullptr;const Function* rs_main=nullptr;const Function* rs_render=nullptr;
+        if(request_path) {
+            const auto& request=field(*request_path,"request");
+            const I request_end=field(request,"end_ns").integer(),pid=d.pid(field(request,"thread_id").integer());
+            I next=-1;
+            for(const auto& group:d.rs_mains)if(d.pid(group.first)==pid) {
+                auto row=std::lower_bound(group.second.rows.begin(),group.second.rows.end(),request_end,
+                    [](const Function* call,I stamp){return call->start<stamp;});
+                if(row==group.second.rows.end())continue;
+                if(next<0||(*row)->start<next){rs_main=*row;next=(*row)->start;ambiguous=false;}
+                else if((*row)->start==next&&rs_main!=*row)ambiguous=true;
+            }
+            const I vsync=rs_main?capture(rs_main->name,R"(vsyncId:\s*([0-9]+))"):-1;
+            if(rs_main&&!ambiguous&&vsync>=0)for(const auto& cycle:cycles)
+                if(d.pid(cycle.commit->tid)==pid&&cycle.composition->start>=rs_main->start&&
+                   capture(cycle.commit->name,R"(vsyncId:\s*([0-9]+))")==vsync) {
+                    if(selected&&selected->composition!=cycle.composition)ambiguous=true;selected=&cycle;
+                }
+            if(!selected||ambiguous) {
+                gaps.emplace_back(Object{{"reason","request_next_rs_cycle_unresolved"},{"application_frame",frame}});continue;
+            }
+        } else {
+            // Select the first actual composition after drawing globally in
+            // this RS process, then require its Fence to lie in the bracket.
+            // Do not skip an earlier out-of-window task to force a match.
+            const Function* next=nullptr;const I ready=draw?draw->end:b;
+            for(const auto& group:d.compositions)if(d.pid(group.first)==d.pid(first->tid)) {
+                auto row=std::upper_bound(group.second.rows.begin(),group.second.rows.end(),ready,
+                    [](I stamp,const Function* call){return stamp<call->start;});
+                if(row==group.second.rows.end())continue;
+                if(!next||(*row)->start<next->start){next=*row;ambiguous=false;}
+                else if((*row)->start==next->start&&next!=*row)ambiguous=true;
+            }
+            if(!ambiguous)for(const auto& cycle:cycles)if(cycle.composition==next) {
+                if(selected&&selected->wait!=cycle.wait)ambiguous=true;selected=&cycle;
+            }
+            if(!selected||ambiguous)continue;
+        }
+        if(harmony||request_path) {
+            const I vsync=capture(selected->commit->name,R"(vsyncId:\s*([0-9]+))");
+            const auto mains=d.rs_main_ids.find({d.pid(selected->commit->tid),vsync});
+            if(mains!=d.rs_main_ids.end())for(const auto* call:mains->second)
+                if(call->start<=selected->composition->start) {
+                    if(rs_main&&rs_main!=call)ambiguous=true;rs_main=call;
+                }
+            const auto renders=d.rs_render_ids.find({d.pid(selected->commit->tid),vsync});
+            if(renders!=d.rs_render_ids.end())for(const auto* call:renders->second)
+                if(rs_main&&call->start>=rs_main->start&&call->start<selected->composition->end) {
+                    if(rs_render&&rs_render!=call)ambiguous=true;rs_render=call;
+                }
+            if(!rs_main||!rs_render||ambiguous) {
+                gaps.emplace_back(Object{{"reason","same_vsync_rs_pipeline_unresolved"},{"application_frame",frame}});continue;
+            }
+        }
+        Value app_stage=frame;app_stage["role"]="application";app_stage["association"]="matched_application_frame";
+        Array stages{app_stage};if(draw&&!harmony)stages.push_back(stage(*draw,"render"));
+        if(harmony){stages.push_back(stage(*rs_main,"rs_main"));stages.push_back(stage(*rs_render,"rs_render"));}
+        stages.push_back(stage(*selected->composition,"composition"));
+        Value path=Object{{"association","fence_frame_pipeline"},{"application_frame",frame},
+            {"matching_method",request_path?"request_next_rs_vsync":"first_composition_after_draw_end"},
+            {"pipeline_stages",std::move(stages)},{"composition",proof(*selected->composition)},
+            {"present_fence",proof(*selected->wait)},{"presentation_claim",false}};
+        if(request_path){path["request"]=field(*request_path,"request");path["edges"]=field(*request_path,"edges");}
+        if(rs_main)path["rs_main"]=proof(*rs_main);
+        if(rs_render)path["rs_render"]=proof(*rs_render);
+        if(draw)path["render"]=proof(*draw);
+        paths.push_back(std::move(path));
+    }
+    return finish("resolved",paths.empty()?"no_application_frame_in_fence_bracket":"matched_fence_frame_pipelines");
 }
 
 std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& wait,I lower,

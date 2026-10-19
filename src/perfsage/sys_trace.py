@@ -281,17 +281,27 @@ def _compile_event_decoder(event):
 def probe(path):
     """Return bounded container metadata, or raise for a malformed file."""
     path=Path(path)
-    with path.open('rb') as stream:
-        header=_read_exact(stream,FILE_HEADER.size,'HiTrace file header')
-        magic,file_type,version,reserved=FILE_HEADER.unpack(header)
-        if not magic:raise SysTraceError('invalid HiTrace magic')
-        cpu_count=(reserved>>1)&0x1f
-        if cpu_count<1:raise SysTraceError('invalid HiTrace CPU count')
-        first=_read_exact(stream,SEGMENT_HEADER.size,'HiTrace first segment')
-        segment_type,segment_size=SEGMENT_HEADER.unpack(first)
-        if segment_size>path.stat().st_size-stream.tell():raise SysTraceError('invalid HiTrace segment size')
-    return dict(magic=magic,file_type=file_type,version=version,cpu_count=cpu_count,
-                first_segment_type=segment_type)
+    def read_at(offset):
+        with path.open('rb') as stream:
+            stream.seek(offset)
+            header=_read_exact(stream,FILE_HEADER.size,'HiTrace file header')
+            magic,file_type,version,reserved=FILE_HEADER.unpack(header)
+            if not magic:raise SysTraceError('invalid HiTrace magic')
+            if magic not in (0x1234,0xdf49) and (file_type!=1 or version!=1):
+                raise SysTraceError('invalid HiTrace file header')
+            cpu_count=(reserved>>1)&0x1f
+            if cpu_count<1:raise SysTraceError('invalid HiTrace CPU count')
+            segment_type,segment_size=SEGMENT_HEADER.unpack(_read_exact(stream,SEGMENT_HEADER.size,'HiTrace first segment'))
+            if segment_size>path.stat().st_size-stream.tell():raise SysTraceError('invalid HiTrace segment size')
+        result=dict(magic=magic,file_type=file_type,version=version,cpu_count=cpu_count,first_segment_type=segment_type)
+        if offset:result['annotation_prefix_bytes']=offset
+        return result
+    try:return read_at(0)
+    except SysTraceError:
+        from .native_sys import container_header_offset
+        offset=container_header_offset(path)
+        if not offset:raise
+        return read_at(offset)
 
 
 def event_time_bounds_ns(path):
@@ -302,6 +312,7 @@ def event_time_bounds_ns(path):
     """
     path=Path(path);first=None;last=None
     with path.open('rb') as stream:
+        stream.seek(probe(path).get('annotation_prefix_bytes',0))
         _,_,_,reserved=FILE_HEADER.unpack(_read_exact(stream,FILE_HEADER.size,'HiTrace file header'))
         cpu_count=(reserved>>1)&0x1f
         if cpu_count<1:raise SysTraceError('invalid HiTrace CPU count')
@@ -333,10 +344,12 @@ def event_time_bounds_ns(path):
 def _metadata(stream,max_segment_bytes):
     """Shared bounded container metadata; decoders replace only the event hot path."""
     formats={};cmdlines={};tgids={};raw_segments=[]
+    header_offset=probe(stream.name).get('annotation_prefix_bytes',0)
+    stream.seek(header_offset)
     magic,file_type,version,reserved=FILE_HEADER.unpack(_read_exact(stream,FILE_HEADER.size,'HiTrace file header'))
     cpu_count=(reserved>>1)&0x1f
     if not magic or cpu_count<1:raise SysTraceError('invalid HiTrace file header')
-    size=stream.seek(0,2);stream.seek(FILE_HEADER.size)
+    size=stream.seek(0,2);stream.seek(header_offset+FILE_HEADER.size)
     while stream.tell()<size:
         segment_type,segment_size=SEGMENT_HEADER.unpack(_read_exact(stream,SEGMENT_HEADER.size,'HiTrace segment header'))
         if segment_size>max_segment_bytes or segment_size>size-stream.tell():raise SysTraceError('invalid HiTrace segment size')

@@ -2,6 +2,27 @@
 import re
 
 
+def requested_application(message):
+    """Extract a literal application selector, without guessing from a dataset."""
+    literal=message.strip().strip('`“”"')
+    package=bool(re.fullmatch(r'(?:com|org|net|io|cn|tv|edu|gov|app|dev)(?:\.[A-Za-z0-9_]+)+',literal,re.I))
+    source_file=bool(re.search(r'\.(?:ftrace|systrace|sys|trace|db|zip|xlsx|html|json|txt)$',literal,re.I))
+    if literal.lower() in ('微信','wechat') or package and not source_file:return literal
+    if not re.search(r'启动|丢帧|掉帧|卡顿|指定应用|应用名|应用包名|包名|应用是|应用为|\bjank\b',message,re.I):return None
+    patterns=(
+        r'(?:指定应用|应用名|应用包名|包名|应用是|应用为)\s*[:：=为是]?\s*[`“"]?([^\s`”"，,。]+)',
+        r'(?:分析|检查|排查)\s*(?:一下|下)?\s*(?:应用\s*)?[`“"]?([^\s`”"，,。]+?)[`”"]?\s*(?:的)?(?:启动|丢帧|掉帧|卡顿)',
+        r'(?:微信|WeChat|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?=\s*的?(?:启动|丢帧|掉帧|卡顿))',
+        r'^\s*[`“"]?([^\s`”"，,。]+?)[`”"]?\s*的?(?:启动|丢帧|掉帧|卡顿)')
+    for pattern in patterns:
+        match=re.search(pattern,message,re.I)
+        if not match:continue
+        name=(match.group(1) if match.lastindex else match.group()).removesuffix('的')
+        name=re.split(r'的?(?:启动|丢帧|掉帧|卡顿)',name,maxsplit=1)[0]
+        if name and len(name)<=128 and name not in ('这份','这个','当前','附件','应用','一下','全部','所有') and not re.search(r'trace|ftrace|数据|附件|[/\\]',name,re.I):return name
+    return None
+
+
 JOB_WORDS = (
     ('cancel',r'取消|停止|停掉|终止|别再跑|不要再跑|\bcancel\b|\bstop\b'),
     ('resume',r'恢复|继续执行|接着跑|\bresume\b'),

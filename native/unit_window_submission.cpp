@@ -138,7 +138,21 @@ FramePipelineWork WindowSubmissionIndex::pipeline_work(const Value& frame,const 
             work.stages|=2;work.ranges.push_back({render.thread_id,render.task_start_ns,render.task_end_ns});
         }
     }
+    bool matched_fence=false;
     for(const auto& path:paths.items()) {
+        const auto& app=get(path,"application_frame");
+        if(get(path,"association").text()!="fence_frame_pipeline"||number(app,"thread_id")!=tid||
+           number(app,"start_ns")!=a||number(app,"end_ns")!=b)continue;
+        work.ranges.clear();work.stages=0;matched_fence=true;
+        for(const auto& stage:get(path,"pipeline_stages").items()) {
+            const I t=number(stage,"thread_id"),s=number(stage,"start_ns"),e=number(stage,"end_ns");
+            const auto role=get(stage,"role").text();if(t<=0||s<0||e<=s)continue;
+            work.stages|=role=="application"?1:role=="render"?2:role=="rs_main"?8:role=="rs_render"?16:4;
+            work.ranges.push_back({t,s,e});
+        }
+        break;
+    }
+    if(!matched_fence)for(const auto& path:paths.items()) {
         const auto& app=get(path,"application_frame");
         const auto association=get(path,"association").text();
         if(association=="renderthread_ipc_request_next_vsync") {

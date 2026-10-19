@@ -42,7 +42,7 @@ class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
 }
 class ReportProjector <<service>> {
-  +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
+  +project application_checks into overview; native absence/ambiguity keeps default results
 }
 AnalysisApplication ..> AnalysisWorkflow : WorkflowPort
 AnalysisWorkflow ..> ResourceScheduler : resource lease

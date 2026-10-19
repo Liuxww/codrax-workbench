@@ -27,6 +27,26 @@ MARKERS={'tracing_mark_write','trace_marker','print','tracing_mark_write_xacct',
 SCHEDULERS={'sched_switch','sched_wakeup','sched_wakeup_new','sched_waking'}
 
 
+def container_header_offset(path):
+    """Native bounded annotation-prefix recognition; retain original offsets."""
+    library=decoder_library(required=True)
+    if not hasattr(library,'perfsage_sys_header_offset'):
+        raise SysTraceError('native HiTrace annotation support unavailable; rebuild scripts/build_vnext_native.py')
+    function=library.perfsage_sys_header_offset
+    function.argtypes=[ctypes.c_void_p,ctypes.c_uint64,ctypes.POINTER(ctypes.c_uint64)]
+    function.restype=ctypes.c_int
+    with Path(path).open('rb') as stream:
+        if not Path(path).stat().st_size:raise SysTraceError('truncated HiTrace file header')
+        with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_COPY) as data:
+            view=(ctypes.c_ubyte*len(data)).from_buffer(data)
+            result=ctypes.c_uint64()
+            try:
+                if function(view,len(data),ctypes.byref(result)):
+                    raise SysTraceError('invalid HiTrace file header or unsupported annotation prefix')
+                return result.value
+            finally:del view
+
+
 def register_formats(library,handle,formats):
     """Share binary field layout transport; native capabilities choose decoding."""
     for event in formats.values():

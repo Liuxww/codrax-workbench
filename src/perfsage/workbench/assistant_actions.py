@@ -31,7 +31,7 @@ PARAMETERS = {
     'source_comparison': ('sources','analysis_kind','mode','frame_platform','analysis_intensity'),
 }
 for _action in ('analysis','submit_analysis','import_directory','import_version','import_links','source_comparison'):
-    PARAMETERS[_action]+=('test_case_name','test_case_names')
+    PARAMETERS[_action]+=('test_case_name','test_case_names','application_name')
 for _action in ('analysis','submit_analysis'):
     PARAMETERS[_action]+=('dataset_roles',)
 
@@ -156,6 +156,11 @@ def validate_parameters(action, value, message, context):
     value = {key: item for key, item in value.items() if item is not None and item != ''
              and (item != [] or key == 'history_ids' and any(word in message for word in ('清除历史', '不使用历史', '不用历史')))}
     output = dict(value)
+    if 'application_name' in value:
+        from .assistant_intents import requested_application
+        name=value['application_name']
+        if not isinstance(name,str) or not 1<=len(name)<=128 or any(ord(c)<32 for c in name) or name!=requested_application(message):
+            raise ValueError('application must be explicitly named')
     if action=='import_version' and not value.get('version_name'):
         raise ValueError('explicit version is required')
     for key, items in (('dataset_ids', 'datasets'), ('history_ids', None)):

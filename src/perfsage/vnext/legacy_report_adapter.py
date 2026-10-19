@@ -1638,4 +1638,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
             frame_count_delta=None,frame_count_delta_ratio=None)
         report['comparison_audit'].update(qualified=False,normalized=None,
             method_label='目标问题范围内对比',statistics_scope='target_problem_scopes')
+    from .application_checks import application_checks
+    checks=application_checks(result)
+    if checks:report['overview']['application_checks']=checks
     return report

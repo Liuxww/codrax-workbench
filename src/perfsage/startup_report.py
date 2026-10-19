@@ -111,10 +111,13 @@ def association_label(row):
                 '记录未提供，无法判断是否关联成功' if not association else '关联状态待确认')
     basis=(row.get('milestone_evidence') or {}).get('response')
     boundary={'desktop_owned_swapBuffers_fallback':'桌面所属 swapBuffers 完成（兜底，不代表物理送显）',
-        'desktop_receive_transaction_rs_fence_wait_end':'桌面事务关联的 Fence 等待结束（非物理送显证明）'}.get(basis)
+        'desktop_receive_transaction_rs_fence_wait_end':'桌面事务关联的 Fence 等待结束（非物理送显证明）',
+        'desktop_response_before_user_window':'桌面点击已关联，响应终点在所选窗口之前'}.get(basis)
     if not boundary and not response_observed(row):
         boundary='桌面点击已关联，响应终点未观测' if status=='matched' else (
             '桌面点击未关联，无法确定响应阶段' if status=='unmatched' else None)
+    if association and association.get('desktop_clicks_observed') is not None:
+        text+='；Trace 中桌面点击 %s 条，当前应用候选 %s 条'%(association['desktop_clicks_observed'],association.get('candidate_clicks',0))
     return '<p class="sub">桌面点击关联：'+e(text)+'</p>'+(
         '<p class="sub">响应边界：'+e(boundary)+'</p>' if boundary else '')
 
@@ -682,6 +685,9 @@ def _render_page(result,overview,findings,details,single=False):
 
 
 def _render_page_content(result,overview,findings,details,single=False):
+    from .vnext.application_checks import application_checks
+    notices=''.join('<aside role="note" data-application-check="'+e(check['status'])+'"><p>'+e(check['message'])+'</p></aside>'
+        for check in application_checks(result))
     errors = result.get('errors',[])
     failures = '<article><h2>未完成分析</h2>'+table(['位置','错误'],[[e(x.get('startup_id',x.get('trace_path',''))),e(x['error'])] for x in errors])+'</article>' if errors else ''
     import sys
@@ -768,7 +774,7 @@ def _render_page_content(result,overview,findings,details,single=False):
             '<nav class="tabs" aria-label="报告页面"><button type="button" class="tab active" data-page-target="overview" aria-current="page">总览</button>'
             '<button type="button" class="tab" data-page-target="issues">问题清单</button><button type="button" class="tab" data-page-target="details">启动详情</button></nav></header>'
             '<main class="page-container"><div class="page-heading"><h1>codrax分析报告</h1></div>'
-            '<section id="overview" class="report-page active"><h3>总览</h3>'+''.join(overview)+failures+
+            '<section id="overview" class="report-page active"><h3>总览</h3>'+notices+''.join(overview)+failures+
             '</section><section id="issues" class="report-page"><h3>问题清单</h3>'+
             (''.join(findings) or ('<article>未提取到具体耗时工作</article>' if single else '<article>未发现达到当前阈值的差异</article>'))+
             '</section><section id="details" class="report-page"><h3>每次启动详情</h3><div class="startup-detail-layout"><nav class="startup-instance-nav" aria-label="每次启动" data-startup-instance-nav></nav><div>'+''.join(details)+

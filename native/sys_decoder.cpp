@@ -29,6 +29,39 @@ struct SysRow { std::uint64_t stamp,line,body_offset,body_size; std::int64_t pid
                 std::uint64_t values_offset,values_size; };
 struct SysFilemap { std::uint64_t stamp,offset,ino,major,minor; std::int64_t tid,cpu,order; };
 namespace {
+// Keep offsets relative to the original mapped file, including annotations.
+std::uint64_t sys_container_offset(const unsigned char* data,std::uint64_t size,
+        const std::uint32_t* cancelled=nullptr) {
+    const auto number=[&](std::uint64_t p,unsigned n) {
+        std::uint64_t v=0;for(unsigned i=0;i<n;++i)v|=std::uint64_t(data[p+i])<<(i*8);return v;
+    };
+    const auto header=[&](std::uint64_t p) {
+        return p<=size&&size-p>=20&&number(p,2)&&((number(p+8,4)>>1)&31);
+    };
+    if(size>=12&&(number(0,2)==0xdf49||number(0,2)==0x1234))return 0;
+    if(header(0)) {
+        const auto magic=number(0,2);
+        if(magic==0xdf49||magic==0x1234||(data[2]==1&&number(4,2)==1&&number(16,4)<=size-20))return 0;
+    }
+    const auto limit=std::min<std::uint64_t>(size,1024*1024);unsigned candidates=0;
+    for(std::uint64_t p=1;p<limit&&size-p>=20;++p) {
+        if((p&4095u)==0&&cancelled&&*cancelled)throw std::runtime_error("native SYS decode cancelled");
+        const auto magic=number(p,2);
+        if((magic!=0xdf49&&magic!=0x1234)||!header(p)||data[p+2]!=1||number(p+4,2)!=1)continue;
+        if(++candidates>64)throw std::runtime_error("too many HiTrace header candidates in annotation prefix");
+        bool formats=false,raw=false,valid=true;std::uint64_t at=p+12;unsigned sections=0;
+        while(at<size) {
+            if(++sections>4096||size-at<8) {valid=false;break;}
+            const auto type=number(at,4),length=number(at+4,4);at+=8;
+            if(length>size-at) {valid=false;break;}
+            if(type==1&&length)formats=true;
+            if(type>=4&&type<=4+((number(p+8,4)>>1)&31)&&length>=4096)raw=true;
+            at+=length;
+        }
+        if(valid&&at==size&&formats&&raw)return p;
+    }
+    throw std::runtime_error("invalid HiTrace file header or unsupported annotation prefix");
+}
 struct Field { std::string name; std::int64_t offset,size; std::uint32_t flags; };
 struct Format { std::vector<Field> fields; bool marker,scheduler,filemap; };
 struct HeaderField {const Field* field=nullptr;bool identity=false,body=false;};
@@ -237,6 +270,11 @@ SYS_API int perfsage_sys_batch(void* context,std::uint64_t capacity,const SysRow
 }
 SYS_API void perfsage_sys_close(void* context) noexcept {delete static_cast<Reader*>(context);}
 SYS_API int perfsage_sys_decoder_abi() noexcept {return 2;}
+SYS_API int perfsage_sys_header_offset(const unsigned char* data,std::uint64_t size,
+        std::uint64_t* output) noexcept {
+    if(!data||!output)return 2;
+    try {*output=sys_container_offset(data,size);return 0;}catch(...) {return 2;}
+}
 
 #ifndef PERFSAGE_REFERENCE_PARSERS_ONLY
 namespace {
@@ -299,12 +337,13 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         if(max_events>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
             throw FactsBudgetExceeded("trace event budget exceeds signed 64-bit fact limits");
         Reader reader(data,size,max_events);if(size<12)throw std::runtime_error("truncated HiTrace file header");
-        const auto cpus=(reader.number(8,4)>>1)&31;
-        if(!reader.number(0,2)||!cpus)throw std::runtime_error("invalid HiTrace file header");
+        const auto header_offset=sys_container_offset(data,size,cancelled);
+        const auto cpus=(reader.number(header_offset+8,4)>>1)&31;
+        if(!cpus)throw std::runtime_error("invalid HiTrace CPU count");
         std::unordered_map<std::uint32_t,std::string> event_names;
         std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
         std::vector<SysSegment> segments;
-        for(std::uint64_t p=12;p<size;){
+        for(std::uint64_t p=header_offset+12;p<size;){
             if(size-p<8)throw std::runtime_error("truncated HiTrace segment header");
             const auto type=reader.number(p,4),length=reader.number(p+4,4);p+=8;
             if(length>max_bytes||length>size-p)throw std::runtime_error("invalid HiTrace segment size");
@@ -469,6 +508,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         }
         if(cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
         builder.finish(names,processes);
+        if(header_offset)builder.store.metadata["sys_annotation_prefix_bytes"]=std::int64_t(header_offset);
         builder.store.decode_statistics=perfsage::facts::Object{
             {"schema",perfsage::facts::event_registry_version},{"status","measured"},
             {"mode",metadata_only?"official_export_supplement":"complete_analysis"},

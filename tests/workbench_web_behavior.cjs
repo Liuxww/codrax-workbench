@@ -818,6 +818,12 @@ async function main() {
   assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);assert.match(get('notice').textContent,/服务已更新/);
   before=calls.length;await run('poll()');assert.equal(calls.length,before);
   await assert.rejects(run("request('/projects/p/jobs',{method:'POST',body:{}})"),error=>error.code==='release_changed');assert.equal(calls.length,before);
+  get('duration-threshold-number').value='55';
+  await run("fillAssistantAnalysis({application_name:'微信'})");assert.equal(get('analysis-application').value,'微信');
+  assert.equal(get('duration-threshold-number').value,'55');
+  await run("fillAssistantAnalysis({})");assert.equal(get('analysis-application').value,'');
+  run("renderAssistantJobProgress(document.getElementById('app-check-progress'),{id:'job-check',status:'completed',progress:{application_checks:[{message:'已检查微信：未观测到启动过程，保留默认分析结果。'}]}})");
+  assert.match(text(get('app-check-progress')),/已检查微信.*保留默认分析结果/);
   console.log('UI behavior checks passed: restart recovery, release fencing and existing flows');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

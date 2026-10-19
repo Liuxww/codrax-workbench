@@ -132,6 +132,12 @@ std::string normalize_platform(const Value& descriptor,const Value& row) {
 }
 bool aosp_platform(const std::string& value){return value.empty()||value=="all"||value=="aosp";}
 bool harmony_platform(const std::string& value){return value.empty()||value=="all"||value=="harmony";}
+bool system_application_name(std::string name) {
+    std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
+    static const std::set<std::string> names={"anim","android.anim","android.ui","android.display",
+        "android.fg","android.bg","android.io","android.hft","surfaceflinger","system_server","render_service"};
+    return names.count(name)||name.rfind("android.anim.",0)==0;
+}
 bool app_thread(const Store& store,I tid) {
     const auto* name=store.thread_name(tid);if(!name)return true;
     if(*name=="android.anim")return false;
@@ -176,8 +182,9 @@ struct FrameRef {
 
 // Fence application inference is Trace-owned, rather than a side effect of
 // whichever callback happens to be nearest the observation window.
+bool requested_application_thread(const Store&,I,const std::string&);
 Value fence_application_selection(const Store& store,const std::vector<FrameRef>& frames,
-    const std::string& platform,const perfsage::unit::ControlView& control) {
+    const std::string& platform,const perfsage::unit::ControlView& control,const std::string& requested={}) {
     std::set<I> tids,observed;
     const bool harmony=platform=="harmony";
     for(const auto& frame:frames)if(frame.platform==(harmony?"harmony":"aosp"))observed.insert(frame.tid);
@@ -185,7 +192,8 @@ Value fence_application_selection(const Store& store,const std::vector<FrameRef>
     // with missing frame markers. Both still have a Trace-owned main thread.
     for(const auto& thread:store.thread_names()) {
         const auto* pid=store.process_id(thread.first);
-        if(pid&&*pid==thread.first&&thread.second.find('.')!=std::string::npos)observed.insert(thread.first);
+        if(pid&&*pid==thread.first&&(thread.second.find('.')!=std::string::npos||
+           (!requested.empty()&&requested_application_thread(store,thread.first,requested))))observed.insert(thread.first);
     }
     for(const auto tid:observed) {
         const auto* pid=store.process_id(tid);
@@ -193,11 +201,9 @@ Value fence_application_selection(const Store& store,const std::vector<FrameRef>
         std::string normalized=name?*name:std::string();
         std::transform(normalized.begin(),normalized.end(),normalized.begin(),
             [](unsigned char c){return char(std::tolower(c));});
-        static const std::set<std::string> system_threads={"anim","android.anim","android.ui",
-            "android.display","android.fg","android.bg","android.io","android.hft",
-            "surfaceflinger","system_server","render_service"};
-        if(system_threads.count(normalized)||normalized.rfind("android.anim.",0)==0||
-           (!harmony&&!app_thread(store,tid))||(pid&&*pid>0&&*pid!=tid))continue;
+        if(system_application_name(normalized)||
+           (!harmony&&!app_thread(store,tid)&&(requested.empty()||!requested_application_thread(store,tid,requested)))||
+           (pid&&*pid>0&&*pid!=tid))continue;
         tids.insert(tid);
     }
     std::vector<std::pair<I,I>> ranked;
@@ -225,6 +231,155 @@ Value fence_application_selection(const Store& store,const std::vector<FrameRef>
 }
 using FenceApplicationCache=std::map<std::pair<std::size_t,std::string>,Value>;
 
+std::string requested_application_key(std::string value) {
+    value=trim_space(std::move(value));
+    std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return char(std::tolower(c));});
+    if(value=="微信"||value=="wechat")return "com.tencent.mm";
+    return value;
+}
+const Value& application_field(const Value& value,const char* key) {
+    static const Value missing;return object(value)?value.at(key):missing;
+}
+std::optional<std::size_t> source_by_identity(const SourceSet&,const Value&);
+bool requested_application_name(const std::string& name,const std::string& requested) {
+    if(system_application_name(name))return false;
+    const auto value=requested_application_key(name),key=requested_application_key(requested);
+    return value==key||(!key.empty()&&value.rfind(key+":",0)==0)||
+        (key.size()>15&&value.size()==15&&value==key.substr(key.size()-15));
+}
+bool requested_application_thread(const Store& store,I tid,const std::string& requested) {
+    if(const auto* name=store.thread_name(tid);name&&requested_application_name(*name,requested))return true;
+    const auto* pid=store.process_id(tid);
+    const auto* name=pid?store.thread_name(*pid):nullptr;
+    return name&&requested_application_name(*name,requested);
+}
+
+// Selection consumes the existing detector/startup plan. A negative check
+// keeps that plan intact; it is not permission to manufacture app findings.
+void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSet& sources,
+    std::vector<std::vector<FrameRef>>& frames,perfsage::unit::FrameDirectory& directory,
+    const std::string& kind,const std::string& requested,const perfsage::unit::ControlView& control) {
+    const bool fence=kind=="fence-gap"||kind=="fence-window";
+    if(requested.empty()||(!fence&&kind!="trace"&&kind!="startup"&&kind!="auto-startup"&& !kind.empty()))return;
+    std::vector<bool> selected(sources.entries.size(),false);
+    std::vector<I> problem_counts(sources.entries.size(),0);
+    const bool startup=kind=="startup"||kind=="auto-startup";
+    const auto belongs=[&](const ScopeDescriptor& scope) {
+        const auto& entry=sources.entries[scope.source_index];if(!entry.store)return false;
+        for(const auto* value:{&scope.observation,&scope.observation.at("scope"),
+                &application_field(scope.observation.at("metric"),"scope")})
+            for(const auto* key:{"application_name","application","app_name"})
+                if(requested_application_name(text(application_field(*value,key)),requested))return true;
+        if(fence)if(const auto* candidates=array(application_field(scope.observation.at("frame_decision"),"candidate_frames")))
+            for(const auto& frame:*candidates)if(requested_application_thread(*entry.store,frame.at("thread_id").integer(),requested))return true;
+        return requested_application_thread(*entry.store,scope.tid,requested);
+    };
+    for(const auto& scope:plan.scopes)if(belongs(scope)&&
+        (startup?scope.purpose=="startup":fence?scope.purpose.rfind("fence_",0)==0:scope.purpose=="jank"||scope.purpose=="frame_interval"))
+        ++problem_counts[scope.source_index];
+    Array checks;
+    for(std::size_t source=0;source<sources.entries.size();++source) {
+        check_cancelled(control);const auto& entry=sources.entries[source];
+        bool observed=problem_counts[source]>0,incomplete_startup=false,exact_identity=false;I frame_count=0,measured_count=0;
+        std::set<I> suffix_processes;
+        if(entry.store) {
+            for(const auto& thread:entry.store->thread_names())
+                if(requested_application_name(thread.second,requested)) {
+                    observed=true;
+                    const auto name=requested_application_key(thread.second),key=requested_application_key(requested);
+                    if(name==key||name.rfind(key+":",0)==0)exact_identity=true;
+                    else {const auto* pid=entry.store->process_id(thread.first);suffix_processes.insert(pid?*pid:thread.first);}
+                }
+            for(const auto& frame:frames[source])if(requested_application_thread(*entry.store,frame.tid,requested)) {
+                ++frame_count;if(directory.rows[frame.row].detection_state>=0)++measured_count;
+            }
+            if(startup&&!problem_counts[source])for(const auto& thread:entry.store->function_threads()) {
+                if(!requested_application_thread(*entry.store,thread.first,requested))continue;
+                for(const auto& call:thread.second)
+                    if(call.name.find("bindApplication")!=std::string::npos||call.name.find("LaunchAbility")!=std::string::npos||
+                       call.name.find("launching:")!=std::string::npos||call.name.find("activityStart")!=std::string::npos)
+                        incomplete_startup=true;
+            }
+        }
+        const bool ambiguous=!exact_identity&&suffix_processes.size()>1;
+        selected[source]=problem_counts[source]>0&&!ambiguous;
+        const char* status=ambiguous?"application_identity_ambiguous":selected[source]?"observed":!entry.store?"source_unavailable":
+            entry.store->quality_count>0?"insufficient_evidence":!observed?"application_not_observed":
+            startup?(incomplete_startup?"startup_evidence_incomplete":"no_startup_observed"):
+            fence?"no_application_frame_in_window":
+            measured_count>0?"no_jank_observed":"insufficient_evidence";
+        checks.emplace_back(Object{{"source_id",entry.descriptor.at("source_id")},
+            {"requested_application",requested},{"application_key",requested_application_key(requested)},
+            {"analysis_kind",startup?"startup":fence?"fence-gap":"trace"},{"status",status},
+            {"selection",selected[source]?"requested_application":"default_analysis"},
+            {"identity_match","full_name_or_package_comm_suffix15"},
+            {"application_observed",observed},{"requested_frame_count",frame_count},
+            {"requested_problem_count",problem_counts[source]},{"evidence_scope","captured_trace"}});
+    }
+    // Each window has already selected its app or kept that row's defaults.
+    if(fence){plan.frame_inventory["application_checks"]=std::move(checks);return;}
+    std::set<std::string> metric_ids;
+    std::map<I,I> scope_indices,metric_indices;
+    plan.scopes.erase(std::remove_if(plan.scopes.begin(),plan.scopes.end(),[&](const auto& scope){
+        return selected[scope.source_index]&&!belongs(scope);
+    }),plan.scopes.end());
+    for(std::size_t index=0;index<plan.scopes.size();++index) {
+        auto& scope=plan.scopes[index];scope_indices[static_cast<I>(scope.ordinal)]=static_cast<I>(index);scope.ordinal=index;
+        const auto& id=application_field(scope.observation.at("metric"),"metric_id");if(!id.null())metric_ids.insert(id.json());
+    }
+    auto& metrics=plan.metrics.items();
+    I old_metric=0,next_metric=0;
+    metrics.erase(std::remove_if(metrics.begin(),metrics.end(),[&](const Value& metric){
+        const auto source=source_by_identity(sources,metric);
+        const bool drop=source&&selected[*source]&&!metric_ids.count(metric.at("metric_id").json());
+        if(!drop)metric_indices[old_metric]=next_metric++;
+        ++old_metric;return drop;
+    }),metrics.end());
+    auto& associations=plan.metric_associations.items();
+    associations.erase(std::remove_if(associations.begin(),associations.end(),[&](Value& row){
+        const auto* index=integer(row.at("metric_index"));
+        if(!index)return false;
+        const auto found=metric_indices.find(*index);if(found==metric_indices.end())return true;
+        row["metric_index"]=found->second;return false;
+    }),associations.end());
+    const auto remap_scope=[&](Value& row) {
+        const auto* index=integer(row.at("scope_ordinal"));if(!index)return;
+        const I begin=*index,count=std::max<I>(1,row.at("thread_count").integer(1));I first=-1,kept=0;
+        for(I offset=0;offset<count;++offset)if(const auto found=scope_indices.find(begin+offset);found!=scope_indices.end()) {
+            if(first<0)first=found->second;
+            ++kept;
+        }
+        if(first<0){std::get<Object>(row.data).erase("scope_ordinal");row["status"]="outside_requested_application";}
+        else row["scope_ordinal"]=first;
+        if(!row.at("thread_count").null())row["thread_count"]=kept;
+    };
+    for(auto& row:associations)remap_scope(row);
+    for(auto& row:plan.external_frame_resolution.items())remap_scope(row);
+    std::vector<std::size_t> remap(directory.rows.size(),directory.rows.size());
+    std::vector<FrameDirectoryRow> retained;retained.reserve(directory.rows.size());
+    for(std::size_t index=0;index<directory.rows.size();++index) {
+        const auto& row=directory.rows[index];
+        if(selected[row.source_index]&&!requested_application_thread(*sources.entries[row.source_index].store,row.tid,requested))continue;
+        remap[index]=retained.size();retained.push_back(row);
+    }
+    for(auto& source:frames) {
+        source.erase(std::remove_if(source.begin(),source.end(),[&](const auto& frame){return remap[frame.row]>=retained.size();}),source.end());
+        for(auto& frame:source)frame.row=remap[frame.row];
+    }
+    directory.rows=std::move(retained);
+    auto remap_frame_index=[&](Value& row) {
+        const auto* index=integer(row.at("frame_index"));
+        if(!index||*index<0||std::size_t(*index)>=remap.size())return;
+        const auto mapped=remap[std::size_t(*index)];
+        if(mapped<directory.rows.size())row["frame_index"]=static_cast<I>(mapped);
+        else std::get<Object>(row.data).erase("frame_index");
+    };
+    for(auto& scope:plan.scopes)remap_frame_index(scope.observation);
+    for(auto& row:associations)remap_frame_index(row);
+    for(auto& row:plan.external_frame_resolution.items())remap_frame_index(row);
+    plan.frame_inventory["application_checks"]=std::move(checks);
+}
+
 I function_identity(const Store& store,std::size_t index,const Function& row) {
     return text(store.metadata.at("source_ref_kind"))=="sqlite_row_id"?row.line:static_cast<I>(index);
 }
@@ -242,7 +397,7 @@ std::string python_string(const Value& value) {
 
 std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source_index,
     const std::string& platform,std::vector<std::string>& applications,
-    std::vector<FrameDirectoryRow>& output) {
+    std::vector<FrameDirectoryRow>& output,const std::string& requested={}) {
     std::vector<FrameRef> found;
     const auto& source=sources.entries[source_index];if(!source.store)return found;
     static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
@@ -271,7 +426,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     }
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);
-        const bool aosp_candidate=app_thread(store,thread.first);
+        const bool aosp_candidate=app_thread(store,thread.first)||(!requested.empty()&&pid&&*pid==thread.first&&
+            requested_application_thread(store,thread.first,requested));
         const auto* thread_name=store.thread_name(thread.first);
         const std::string app=thread_name?*thread_name:std::string();
         if(std::find(applications.begin(),applications.end(),app)==applications.end())applications.push_back(app);
@@ -967,7 +1123,7 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
 
 void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sources,const Value& row,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& range_policy,const std::string& requested_kind,
-    const perfsage::unit::ControlView& control,std::optional<I> fence_application_tid={}) {
+    const perfsage::unit::ControlView& control,std::optional<I> fence_application_tid={},const Value& fence_match=Value()) {
     check_cancelled(control);
     if(!object(row)) {
         plan.external_frame_resolution.push(Object{{"status","invalid_scope_row_not_an_object"},
@@ -1024,6 +1180,23 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         const bool harmony=platform=="harmony"||platform=="openharmony";
         const auto& detection=range_policy.at("jank_detection");
         const auto threshold=threshold_from_rate(row,detection,harmony);
+        if(!fence_match.null()&&text(fence_match.at("status"))!="unavailable") {
+            I left=-1,right=-1;std::size_t count=0;
+            for(const auto& path:fence_match.at("paths").items()) {
+                const auto& frame=path.at("application_frame");const I a=frame.at("start_ns").integer(),b=frame.at("end_ns").integer();
+                if(left<0||a<left)left=a;right=std::max(right,b);
+                Value observation=Object{{"window",row},{"frame_identity",frame.at("frame_identity")},
+                    {"frame_scope",range_record(a,b,"resolved","fence_frame_pipeline")}};
+                add_scope(plan,*source,frame.at("thread_id").integer(),a,b,observation,"fence_application_frame",frames);++count;
+            }
+            const auto& boundary=fence_match.at("boundary");
+            plan.fence_quality.push(Object{{"source_index",I(*source)},{"observed_start_ns",start},{"observed_end_ns",end},
+                {"status",count?0:3},{"threshold_ns",threshold},{"range_start_ns",left},{"range_end_ns",right},
+                {"gap_start_ns",boundary.at("start_ns")},{"gap_end_ns",boundary.at("end_ns")},
+                {"application_frame_count",I(count)},{"selection_method","fence_frame_pipeline"},{"application_match_proof",fence_match}});
+            plan.external_frame_resolution.push(Object{{"status",count?"fence_frame_pipeline_resolved":"fence_frame_not_found"},
+                {"source_index",I(*source)},{"reason",fence_match.at("reason")}});return;
+        }
         const auto search_start=std::max<I>(0,start-1000000000LL);
         std::vector<std::int64_t> frame_columns;
         std::vector<std::size_t> source_frames;
@@ -1231,9 +1404,46 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                     fence_application_selection(*sources.entries[*source].store,frame_refs[*source],platform,control)).first;
                 application_selection=found->second;
                 application_tid=application_selection.at("selected_thread_id").integer();
+                const auto requested=text(policy.at("application_name"));
+                if(!requested.empty()) {
+                    const auto requested_key=std::make_pair(*source,platform+"|"+requested_application_key(requested));
+                    auto requested_candidates=application_selections->find(requested_key);
+                    if(requested_candidates==application_selections->end())requested_candidates=application_selections->emplace(requested_key,
+                        fence_application_selection(*sources.entries[*source].store,frame_refs[*source],platform,control,requested)).first;
+                    I chosen=0;bool full=false;std::set<I> owners;
+                    const auto& store=*sources.entries[*source].store;
+                    for(const auto& candidate:requested_candidates->second.at("candidates").items()) {
+                        const I candidate_tid=candidate.at("thread_id").integer();
+                        if(!requested_application_thread(store,candidate_tid,requested))continue;
+                        if(!chosen)chosen=candidate_tid;
+                        const auto* name=store.thread_name(candidate_tid);const auto key=requested_application_key(requested);
+                        const auto actual=name?requested_application_key(*name):std::string();
+                        full|=actual==key||actual.rfind(key+":",0)==0;
+                        const auto* pid=store.process_id(candidate_tid);owners.insert(pid?*pid:candidate_tid);
+                    }
+                    if(chosen&&(full||owners.size()==1)) {
+                        application_selection=requested_candidates->second;
+                        application_tid=chosen;application_selection["selected_thread_id"]=chosen;
+                        application_selection["method"]="explicit_application";
+                    }
+                }
             }
         }
     }
+    Value fence_match;
+    if((kind=="fence-gap"||kind=="fence-window")&&content_indices&&object(row)) {
+        const auto source=source_by_identity(sources,row);I start=0,end=0;
+        if(source&&sources.entries[*source].store&&get_time(row,"start_ns","start_us","start_ms",start)&&
+           get_time(row,"end_ns","end_us","end_ms",end)&&end>start) {
+            auto& index=(*content_indices)[*source];if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*sources.entries[*source].store,control);
+            const auto platform=normalize_platform(sources.entries[*source].descriptor,row);Array frames;
+            for(const auto& frame:frame_refs[*source])if(frame.tid==application_tid&&frame.start<end&&frame.end>std::max<I>(0,start-1000000000LL))
+                frames.emplace_back(Object{{"thread_id",frame.tid},{"start_ns",frame.start},{"end_ns",frame.end},
+                    {"frame_identity",frame.identity},{"name",frame.name},{"frame_index",I(frame.row)}});
+            fence_match=index->match_fence_window(Value(frames),start,end,platform=="harmony"||platform=="openharmony",control);
+        }
+    }
+    const bool bounded_fence=!fence_match.null()&&text(fence_match.at("status"))!="unavailable";
     const bool startup_window=kind=="startup"&&object(row)&&integer(row.at("row"))&&!row.at("start_ms").null();
     I window_start=0,window_end=0;
     if(startup_window&&discovered_startups&&get_time(row,"start_ns","start_us","start_ms",window_start)&&
@@ -1253,6 +1463,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             candidates.push_back(&candidate);
         }
         perfsage::unit::ScopePlan window_candidates;
+        // A clipped window can start after lifecycle activation. Keep the
+        // already associated startup when its owned interval still overlaps.
+        if(candidates.empty()&&source)for(const auto& candidate:discovered_startups->scopes) {
+            if(candidate.source_index!=*source||candidate.end_ns<=window_start||candidate.start_ns>=window_end)continue;
+            if(!application.empty()&&lower(text(candidate.observation.at("application_name"))).find(application)==std::string::npos)continue;
+            candidates.push_back(&candidate);
+        }
         if(candidates.empty()&&source&&sources.entries[*source].store&&window_indices) {
             window_startup_candidates(window_candidates,sources,*source,row,frame_refs[*source],policy,control,*window_indices);
             for(const auto& candidate:window_candidates.scopes)candidates.push_back(&candidate);
@@ -1282,7 +1499,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         }
         plan.external_frame_resolution.push(std::move(resolution));
     } else add_explicit_row_impl(plan,sources,row,frame_refs,policy,kind,control,
-        application_selection.null()?std::optional<I>{}:std::optional<I>{application_tid});
+        application_selection.null()?std::optional<I>{}:std::optional<I>{application_tid},fence_match);
     if(!object(row))return;
     // Keep the frozen input row separate from derived frame decisions and
     // observation/query identities, including explicit-thread windows.
@@ -1305,17 +1522,19 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
     const auto threshold=threshold_from_rate(row,policy.at("jank_detection"),platform=="harmony"||platform=="openharmony");
     Array content_paths;Value content_link_diagnostics;
+    if(bounded_fence)content_paths=fence_match.at("paths").items();
     std::set<I> confirmed_application_pids;
     if(application_tid>0)if(const auto* pid=store.process_id(application_tid);pid&&*pid>0)
         confirmed_application_pids.insert(*pid);
     for(std::size_t i=begin;i<plan.scopes.size();++i)
         if(plan.scopes[i].source_index==*source)
             if(const auto* pid=store.process_id(plan.scopes[i].tid);pid&&*pid>0)confirmed_application_pids.insert(*pid);
-    if(content_indices) {
+    if(content_indices&&!bounded_fence) {
         auto& index=(*content_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
-        for(const auto& producer:index->reverse_fence(start,end,lookback,text(row.at("application_name")),control,&content_link_diagnostics,confirmed_application_pids)) {
+        const auto application_filter=text(policy.at("application_name")).empty()?text(row.at("application_name")):std::string();
+        for(const auto& producer:index->reverse_fence(start,end,lookback,application_filter,control,&content_link_diagnostics,confirmed_application_pids)) {
             if(!application_selection.null()&&
                (application_tid<=0||!confirmed_application_pids.count(producer.pid)))continue;
             content_paths.push_back(producer.evidence);
@@ -1372,7 +1591,9 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     }
     Array pipeline_paths=content_paths;Value fence_pipeline;
     const bool harmony=platform=="harmony"||platform=="openharmony";
-    if(content_indices) {
+    if(bounded_fence)fence_pipeline=Object{{"status",fence_match.at("status")},
+        {"application_association","fence_frame_pipeline"},{"boundary",fence_match.at("boundary")},{"gaps",fence_match.at("gaps")}};
+    if(content_indices&&!bounded_fence) {
         auto& index=(*content_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
@@ -1421,6 +1642,11 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         costs.reserve(frames.size());
         for(const auto& frame:frames)costs.push_back(index->pipeline_work(frame,Value(pipeline_paths),control));
     }
+    if(bounded_fence&&indices[0]>=0&&std::size_t(indices[0])<costs.size()) {
+        selected_pipeline=costs[std::size_t(indices[0])];
+        pipeline_selection=Object{{"basis","matched_frame_pipeline"},{"duration_ns",selected_pipeline.duration_ns},
+            {"stage_mask",I(selected_pipeline.stages)},{"threshold_ns",threshold},{"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
+    }
     if(indices[0]<0&&!costs.empty()) {
         const auto& index=(*submission_indices).at(*source);
         auto choose=[&](std::size_t position,const char* basis,I median,I peers) {
@@ -1465,6 +1691,11 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     decision["matching_method"]=time_fallback?"time_window":content_frame_linked?"buffer_association":
         text(decision.at("frame_search_source"))=="fence_reverse"?"fence_association":"explicit_thread_window";
     decision["time_fallback_used"]=time_fallback;
+    if(bounded_fence) {
+        decision["frame_search_source"]="fence_frame_pipeline";decision["matching_method"]="fence_frame_pipeline";
+        decision["analysis_scope_policy"]="matched_frame_bounds_only";decision["fence_boundary"]=fence_match.at("boundary");
+        decision["frame_match_paths"]=fence_match.at("paths");
+    }
     if(!pipeline_selection.null())decision["pipeline_selection"]=pipeline_selection;
     if(time_fallback) {
         decision["association_status"]="unresolved";
@@ -1473,13 +1704,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     }
     if(indices[0]>=0) {
         const auto& frame=frames.at(static_cast<std::size_t>(indices[0]));
-        const I left=indices[3]>=0?frames.at(static_cast<std::size_t>(indices[3])).at("end_ns").integer():frame.at("start_ns").integer();
+        const I left=!bounded_fence&&indices[3]>=0?frames.at(static_cast<std::size_t>(indices[3])).at("end_ns").integer():frame.at("start_ns").integer();
         decision["representative"]=frame;decision["basis"]="frame_duration";
         decision["interval"]=Object{{"start_ns",frame.at("start_ns")},{"end_ns",frame.at("end_ns")},
             {"interval_ns",frame.at("end_ns").integer()-frame.at("start_ns").integer()}};
         decision["analysis_interval"]=Object{{"start_ns",left},{"end_ns",frame.at("end_ns")},
             {"interval_ns",frame.at("end_ns").integer()-left},
-            {"basis",indices[3]>=0?"previous_frame_end_to_current_frame_end":"frame_duration"}};
+            {"basis",!bounded_fence&&indices[3]>=0?"previous_frame_end_to_current_frame_end":"frame_duration"}};
         if(!pipeline_selection.null()) {
             // Keep the original main-frame identity/display bounds. Add only
             // proven stage work not already enclosed by the main scope so a
@@ -1544,11 +1775,11 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 if(stage.at("thread_id").integer(-1)==range.tid)role=text(stage.at("role"));
             if(object(path.at("composition"))&&path.at("composition").at("thread_id").integer(-1)==range.tid)role="composition";
         }
-        const bool covered=role=="render"&&range.start_ns>=frame.at("start_ns").integer()&&range.end_ns<=frame.at("end_ns").integer();
+        const bool covered=!bounded_fence&&role=="render"&&range.start_ns>=frame.at("start_ns").integer()&&range.end_ns<=frame.at("end_ns").integer();
         append_stage(Object{{"role",role},{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns},
             {"association",role=="render"?"same_process_exact_frame_identity":role=="application"?"selected_application_frame":"linked_application_pipeline"}},frame,covered);
     }
-    if(indices[0]<0)if(const auto* stages=array(fence_pipeline.at("stages")))
+    if(!bounded_fence&&indices[0]<0)if(const auto* stages=array(fence_pipeline.at("stages")))
         for(const auto& stage:*stages)append_stage(stage,Value(),false);
     if(!pipeline_stages.empty())decision["pipeline_stages"]=std::move(pipeline_stages);
     Array request_paths;
@@ -1567,10 +1798,11 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         if(object(proof))for(const auto* key:{"anchor_present_fence","selected_present_fence","anchor_composition","selected_composition"})
             if(!proof.at(key).null())markers.push_back(proof.at(key));
     }
+    if(bounded_fence)markers=fence_match.at("markers").items();
     decision["fence_markers"]=Value(markers);
     if(!content_link_diagnostics.null())decision["content_link_diagnostics"]=content_link_diagnostics;
     if(!content_paths.empty())decision["content_paths"]=Value(content_paths);
-    if(content_indices) {
+    if(content_indices&&!bounded_fence) {
         auto& index=(*content_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         std::set<I> pids;
@@ -1585,7 +1817,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         decision["observed_content_paths"]=Value(std::move(submissions));
     }
     Value submission;
-    if(text(decision.at("kind"))=="short_frames"&&submission_indices) {
+    if(!bounded_fence&&text(decision.at("kind"))=="short_frames"&&submission_indices) {
         auto& index=(*submission_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::WindowSubmissionIndex>(store,control);
         submission=index->project(Value(frames),start,end,control);
@@ -1630,6 +1862,17 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     for(std::size_t i=resolutions;i<plan.external_frame_resolution.items().size();++i) {
         plan.external_frame_resolution.items()[i]["frame_decision"]=decision;
         if(!submission.null())plan.external_frame_resolution.items()[i]["window_submission"]=submission;
+    }
+    const auto requested=text(policy.at("application_name"));
+    if(!requested.empty()&&!application_selection.null()&&text(application_selection.at("method"))=="explicit_application"&&
+        std::none_of(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),[&](const auto& scope){
+            return requested_application_thread(store,scope.tid,requested);
+        })) {
+        plan.scopes.resize(begin);plan.fence_quality.items().resize(qualities);
+        plan.external_frame_resolution.items().resize(resolutions);
+        Value fallback=policy;std::get<Object>(fallback.data).erase("application_name");
+        add_explicit_row(plan,sources,row,frame_refs,fallback,kind,control,discovered_startups,
+            window_indices,submission_indices,content_indices,harmony_indices,application_selections);
     }
 }
 
@@ -2311,6 +2554,43 @@ struct GuestLaunch {
     std::set<I> owned_threads;
 };
 
+struct DesktopClickMatch {std::vector<std::size_t> choices;bool matched=false,explicit_package=false;};
+std::vector<DesktopClickMatch> match_desktop_clicks(const std::vector<StartupClick>& clicks,
+    const std::vector<GuestLaunch>& launches,I delay,const perfsage::unit::ControlView& control) {
+    std::vector<std::vector<std::size_t>> edges(clicks.size());
+    for(std::size_t i=0;i<clicks.size();++i) {
+        check_cancelled(control);
+        for(std::size_t j=0;j<launches.size();++j) {
+            const auto& launch=launches[j];
+            if(clicks[i].time>launch.activation||launch.activation-clicks[i].time>delay||
+                (launch.first>=0&&clicks[i].time>=launch.first))continue;
+            // An explicit target must not become an unrelated temporal match.
+            if(!clicks[i].package.empty()&&clicks[i].package!=launch.application)continue;
+            edges[i].push_back(j);
+        }
+    }
+    std::vector<DesktopClickMatch> output(launches.size());
+    for(std::size_t i=0;i<edges.size();++i)for(const auto j:edges[i])output[j].choices.push_back(i);
+    for(auto& result:output) {
+        std::vector<std::size_t> exact;
+        for(const auto i:result.choices)if(!clicks[i].package.empty())exact.push_back(i);
+        if(!exact.empty())result.choices=std::move(exact);
+        result.matched=result.choices.size()==1&&edges[result.choices[0]].size()==1;
+        result.explicit_package=result.matched&&!clicks[result.choices[0]].package.empty();
+    }
+    return output;
+}
+
+I startup_click_delay(const Value& policy) {
+    I result=5000000000LL;const auto& options=policy.at("startup_association");
+    if(options.null())return result;
+    const auto& value=options.at("max_click_to_launch_ms");
+    if(value.null())return result;
+    if(!numeric_ns(value,result,"ms")||result<=0||result>60000000000LL)
+        throw std::invalid_argument("startup_association.max_click_to_launch_ms must be in (0, 60000]");
+    return result;
+}
+
 std::vector<StartupClick> startup_desktop_clicks(const Store& store) {
     std::vector<std::pair<I,const Function*>> icons;
     std::set<I> desktop_pids;
@@ -2722,27 +3002,10 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
         }
     }
     const auto clicks=startup_desktop_clicks(store);
-    std::vector<std::vector<std::size_t>> edges(clicks.size());std::vector<bool> explicit_package(clicks.size(),false);
-    for(std::size_t i=0;i<clicks.size();++i) {
-        for(std::size_t j=0;j<launches.size();++j) {
-            const auto& launch=launches[j];
-            if(clicks[i].time>launch.activation||launch.activation-clicks[i].time>click_delay_ns||
-               (launch.first>=0&&clicks[i].time>=launch.first))continue;
-            edges[i].push_back(j);
-        }
-        std::vector<std::size_t> exact;
-        for(const auto j:edges[i])if(!clicks[i].package.empty()&&clicks[i].package==launches[j].application)
-            exact.push_back(j);
-        if(!exact.empty()){edges[i]=std::move(exact);explicit_package[i]=true;}
-    }
-    std::vector<std::vector<std::size_t>> reverse(launches.size());
-    for(std::size_t i=0;i<edges.size();++i)for(const auto j:edges[i])reverse[j].push_back(i);
+    const auto matches=match_desktop_clicks(clicks,launches,click_delay_ns,control);
     for(std::size_t j=0;j<launches.size();++j) {
-        check_cancelled(control);const auto& launch=launches[j];auto choices=reverse[j];
-        std::vector<std::size_t> exact;
-        for(const auto i:choices)if(explicit_package[i])exact.push_back(i);
-        if(!exact.empty())choices=std::move(exact);
-        const bool matched=choices.size()==1&&edges[choices[0]].size()==1;
+        check_cancelled(control);const auto& launch=launches[j];const auto& choices=matches[j].choices;
+        const bool matched=matches[j].matched;
         const std::string association_status=matched?"matched":choices.empty()?"unmatched":"ambiguous";
         if(launch.focus_only&&!matched) {
             plan.external_frame_resolution.push(Object{{"status","guest_focus_candidate_requires_unique_desktop_association"},
@@ -2753,7 +3016,7 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
         if(!startup_application_matches(launch.application,application_filter))continue;
         Array candidate_times;for(const auto i:choices)candidate_times.emplace_back(clicks[i].time);
         Object association{{"status",association_status},{"candidate_clicks",std::int64_t(choices.size())},
-            {"method",matched?(explicit_package[choices[0]]?"explicit_package":"unique_temporal_candidate"):"none"},
+            {"method",matched?(matches[j].explicit_package?"explicit_package":"unique_temporal_candidate"):"none"},
             {"max_click_to_launch_ns",click_delay_ns},{"clock_basis","same_source_trace"},
             {"candidate_times_ns",Value(std::move(candidate_times))}};
         I start=launch.origin;std::string start_evidence="application_lifecycle_start_not_input_up";
@@ -2943,6 +3206,73 @@ void window_startup_candidates(perfsage::unit::ScopePlan& output,const SourceSet
     }
 }
 
+void bind_window_desktop_associations(perfsage::unit::ScopePlan& plan,const SourceSet& sources,
+    const perfsage::unit::ScopePlan& discovered,const Value& policy,
+    const perfsage::unit::ControlView& control,WindowStartupIndexCache& indices) {
+    std::map<std::size_t,std::vector<std::size_t>> missing;
+    for(std::size_t i=0;i<plan.scopes.size();++i) {
+        const auto& scope=plan.scopes[i];
+        if(scope.purpose=="startup"&&scope.observation.at("desktop_association").null())
+            missing[scope.source_index].push_back(i);
+    }
+    for(const auto& group:missing) {
+        check_cancelled(control);const auto& store=*sources.entries.at(group.first).store;
+        auto& index=indices[group.first];if(!index)index=std::make_shared<WindowStartupSourceIndex>(store,control);
+        std::vector<GuestLaunch> launches;std::map<std::pair<I,I>,std::size_t> identities;
+        const auto add=[&](const perfsage::unit::ScopeDescriptor& scope) {
+            I activation=scope.observation.at("activation_ns").integer(-1);
+            if(activation<0)activation=scope.observation.at("lifecycle_seed_ns").integer(-1);
+            if(activation<0) {
+                std::set<I> known_activations;
+                for(const auto& known:discovered.scopes)if(known.source_index==scope.source_index&&
+                    known.tid==scope.tid&&known.end_ns>scope.start_ns&&known.start_ns<scope.end_ns)
+                    known_activations.insert(known.observation.at("activation_ns").integer(known.start_ns));
+                if(known_activations.size()==1)activation=*known_activations.begin();
+            }
+            if(activation<0) {
+                const auto found=index->work.find(scope.tid);
+                if(found!=index->work.end())for(const auto& item:found->second)
+                    if(item.call->start>=scope.start_ns&&item.call->start<scope.end_ns) {activation=item.call->start;break;}
+            }
+            if(activation<0)activation=scope.start_ns;
+            const auto key=std::make_pair(scope.tid,activation);const auto prior=identities.find(key);
+            if(prior!=identities.end())return prior->second;
+            GuestLaunch launch;launch.tid=scope.tid;launch.activation=activation;
+            const auto* pid=store.process_id(scope.tid);launch.pid=pid?*pid:-1;
+            launch.application=text(scope.observation.at("observed_application_name"));
+            if(launch.application.empty())launch.application=text(scope.observation.at("application_name"));
+            if(launch.application.empty())if(const auto* name=store.thread_name(scope.tid))launch.application=*name;
+            launch.first=scope.observation.at("first_frame_ns").integer(-1);
+            const auto ordinal=launches.size();identities.emplace(key,ordinal);launches.push_back(std::move(launch));return ordinal;
+        };
+        for(const auto& scope:discovered.scopes)if(scope.source_index==group.first)add(scope);
+        for(const auto& scope:plan.scopes)if(scope.source_index==group.first&&scope.purpose=="startup")add(scope);
+        const auto clicks=startup_desktop_clicks(store);const I delay=startup_click_delay(policy);
+        const auto matches=match_desktop_clicks(clicks,launches,delay,control);
+        for(const auto ordinal:group.second) {
+            auto& scope=plan.scopes[ordinal];auto& observation=scope.observation;
+            const auto& match=matches[add(scope)];Array times;
+            for(const auto choice:match.choices)times.emplace_back(clicks[choice].time);
+            Object association{{"status",match.matched?"matched":match.choices.empty()?"unmatched":"ambiguous"},
+                {"candidate_clicks",I(match.choices.size())},{"desktop_clicks_observed",I(clicks.size())},
+                {"method",match.matched?(match.explicit_package?"explicit_package":"unique_temporal_candidate"):"none"},
+                {"clock_basis","same_source_trace"},{"max_click_to_launch_ns",delay},
+                {"candidate_times_ns",std::move(times)},{"basis","window_owned_application_work"}};
+            observation["response_ns"]=Value();observation["response_evidence"]="desktop_presentation_not_observed";
+            if(match.matched) {
+                const auto& click=clicks[match.choices[0]];
+                association["evidence_ref"]=Object{{"thread_id",click.tid},{"process_id",click.pid},
+                    {"source_line",click.line},{"function_index",click.function_index}};
+                observation["desktop_click_thread_id"]=click.tid;observation["desktop_click_process_id"]=click.pid;
+                if(click.harmony)observation["desktop_application_process_id"]=click.pid;
+                if(click.harmony&&text(observation.at("startup_platform"))=="aosp")observation["application_environment"]="guest";
+                append_desktop_response(store,click,scope.end_ns,observation,control);
+            }
+            observation["desktop_association"]=Value(std::move(association));
+        }
+    }
+}
+
 void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& sources,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& range_policy,
     const perfsage::unit::ControlView& control) {
@@ -2968,16 +3298,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
             desktop_exclusions.push_back(*name);
         }
     }
-    I click_delay_ns=5000000000LL;
-    if(association&&!association_config.at("max_click_to_launch_ms").null()) {
-        const auto& delay=association_config.at("max_click_to_launch_ms");
-        double delay_ms=0;
-        if(const auto* n=integer(delay))delay_ms=static_cast<double>(*n);
-        else if(const auto* n=real(delay))delay_ms=*n;
-        else throw std::invalid_argument("startup_association.max_click_to_launch_ms must be numeric");
-        if(!std::isfinite(delay_ms)||delay_ms<=0||delay_ms>60000||!numeric_ns(delay,click_delay_ns,"ms"))
-            throw std::invalid_argument("startup_association.max_click_to_launch_ms must be in (0, 60000]");
-    }
+    const I click_delay_ns=startup_click_delay(range_policy);
     bool stop_at_first_frame=false;
     if(startup_options&&!startup_config.at("stop_at_first_frame").null()) {
         const auto* enabled=std::get_if<bool>(&startup_config.at("stop_at_first_frame").data);
@@ -3570,7 +3891,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         }
         for(const auto& thread:entry.store->function_threads())function_counts[source]+=thread.second.size();
         const auto platform=normalize_platform(entry.descriptor,range_policy);
-        frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows);
+        frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows,
+            text(range_policy.at("application_name")));
         frame_counts[source]=frame_refs[source].size();
         metadata["event_count"]=static_cast<I>(std::min<std::uint64_t>(entry.store->event_count,
             std::uint64_t((std::numeric_limits<I>::max)())));
@@ -3656,10 +3978,22 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     plan.diagnostics["operation_catalogue_binding_only_rows"]=catalogue_rows;
 
     perfsage::unit::plan_unlabelled_scopes(plan,sources,range_input,range_policy,control);
+    const auto& requested_application=range_policy.at("application_name");
+    if(!requested_application.null()) {
+        const auto* name=string(requested_application);
+        if(!name||trim_space(*name).empty()||name->size()>512)
+            throw std::invalid_argument("application_name must be a nonempty string up to 512 bytes");
+        select_requested_application(plan,sources,frame_refs,*directory,kind,trim_space(*name),control);
+    }
 
+    bind_window_desktop_associations(plan,sources,discovered_startups,range_policy,control,window_indices);
     // Preserve observed milestone boundaries on all startup platforms.
     for(auto& scope:plan.scopes)if(scope.purpose=="startup") {
         auto& observation=scope.observation;
+        if(!observation.at("window").null()&&observation.at("response_ns").integer(-1)>=0&&
+            observation.at("response_ns").integer()<scope.start_ns) {
+            observation["response_ns"]=Value();observation["response_evidence"]="desktop_response_before_user_window";
+        }
         Array milestones;if(const auto* existing=array(observation.at("startup_milestones")))milestones=*existing;
         const std::pair<const char*,const char*> fields[]={
             {"application_start_ns","application_start"},{"activation_ns","application_activation"},
@@ -3711,6 +4045,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             {"frame_count",counts[source][0]},{"unmeasured_frame_count",counts[source][1]},
             {"measured_normal_frame_count",counts[source][2]},{"observed_anomaly_frame_count",counts[source][3]},
             {"applications",std::move(names)}});
+        if(const auto* checks=array(plan.frame_inventory.at("application_checks"));checks&&source<checks->size())
+            source_counts.back()["application_check"]=(*checks)[source];
     }
     plan.frame_inventory["source_counts"]=std::move(source_counts);
     Array application_names;for(const auto& name:directory->applications)application_names.emplace_back(name);

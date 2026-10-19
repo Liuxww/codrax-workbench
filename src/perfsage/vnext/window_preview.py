@@ -11,6 +11,11 @@ def project_window_preview(row,current):
                 for k in ('thread_id','start_ns','end_ns')):
             paths.append(path)
     proofs=[]
+    # Native scope selection owns these two boundaries; display them even when
+    # neither belongs to the selected application's root-cause query.
+    for marker in decision.get('fence_markers') or []:
+        if marker.get('boundary_role') and all(marker.get(k) is not None for k in ('thread_id','start_ns','end_ns')):
+            proofs.append(({},'present_fence_wait' if marker.get('thread_role')=='present' else 'composition',marker))
     for path in paths:
         for role in ('task','producer','flush','acquire','acquire_queue','composition','commit','present_fence','render','request'):
             proof=path.get(role)
@@ -58,11 +63,14 @@ def project_window_preview(row,current):
         if present_role:track['thread_role']='present'
         identity='content:%s:%s:%s:%s'%(tid,proof['start_ns'],proof.get('source_line',''),role)
         if not any(e['id']==identity for e in track['events']):
-            track['events'].append(dict(id=identity,name=proof.get('name') or role,
+            boundary_label={'start':'起点边界 Fence','end':'终点边界 Fence','start_end':'起终点边界 Fence',
+                'start_composition':'起点边界 CompThread 帧','end_composition':'终点边界 CompThread 帧','start_end_composition':'起终点边界 CompThread 帧'}.get(proof.get('boundary_role'))
+            name=(boundary_label+' · ' if boundary_label else '')+(proof.get('name') or role)
+            track['events'].append(dict(id=identity,name=name,
                 start_ms=(proof['start_ns']-start)/1e6,end_ms=(proof['end_ns']-start)/1e6,
                 duration_ms=(proof['end_ns']-proof['start_ns'])/1e6,depth=0,
                 parent_event_id=None,clipped=False,open_end=False,content_role=role,
-                presentation_claim=False,source_line=proof.get('source_line')))
+                presentation_claim=False,source_line=proof.get('source_line'),boundary_role=proof.get('boundary_role')))
     # Only the native association gate authorizes these arrows. Independent
     # observations have no edge to the UI thread merely by sharing a process.
     for path in paths:
@@ -116,6 +124,11 @@ def project_window_preview(row,current):
     view['pipeline_gaps']=gaps
     for track in view['tracks']:track['events'].sort(key=lambda e:(e['start_ms'],e.get('depth',0)))
     regions=[dict(label='观测区间',start_ms=window['start_ms']-start/1e6,end_ms=window['end_ms']-start/1e6)]
+    fence_boundary=decision.get('fence_boundary') or {}
+    if fence_boundary.get('start_ns') is not None and fence_boundary.get('end_ns') is not None:
+        regions.append(dict(label='Fence 对齐范围',start_ms=(fence_boundary['start_ns']-start)/1e6,
+            end_ms=(fence_boundary['end_ns']-start)/1e6))
+        view['selection_note']='边界 Fence / CompThread 仅供对照；调查范围限于阈值选中应用帧及其匹配线程帧。阈值 %.3f ms。'%((decision.get('threshold_ns') or 0)/1e6)
     if analysis:regions.append(dict(label='实际分析帧范围',start_ms=(analysis['start_ns']-start)/1e6,
         end_ms=(analysis['end_ns']-start)/1e6))
     # Reuse the original renderer's boundary markers; interval_regions alone

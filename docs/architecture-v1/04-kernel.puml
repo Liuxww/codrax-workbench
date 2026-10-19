@@ -33,6 +33,7 @@ class KernelSession <<C++>> {
   +query(request): FactView
   +resolve_fence_chains(markers, window, platform): DisjointStageScopes
   +resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved
+  +associate_window_desktop(scope cohort): shared unique same-source click matching; preserve clipped startup association; no response before selected window
   +scope identity: recorded Trace thread/process names; explicit business application takes precedence
   +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals
   +associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional
@@ -79,6 +80,7 @@ class FactIndex <<C++>> {
 }
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
+  +requested_application(native existing plan): full name/comm suffix15; app-only scopes or per-window default restoration; remap selected associations; per-source application_check with ambiguous/incomplete states
   +select_fence_application(source, platform): whole-Trace main-thread Running ranking cached per source; exclude system workers; explicit TID wins; constrain reverse/time/buffer candidates; include native content clients without UI callbacks
   +append_desktop_response(unique click, existing first-frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference
   +ContentPathIndex: shared UI/independent producer associations, existing root rules
@@ -117,6 +119,7 @@ class ContentPathIndex <<C++>> {
   +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero
   +classification identity: target_content_presented; submission is not presentation
   +request_vsync_paths(start, end, control): exact main/render frame + complete IPC services or continuous observed wakes; scheduling witness, never presentation
+  +match_fence_window(frames, start, end, harmony, control): strict predecessor Fence bracket through final Fence.end; exact identities and typed frame bounds; explicit gaps
 }
 class BufferDependencyIndex <<C++>> {
   +buffer_dependency_candidate(ScopeEvidence): typed wait admission
@@ -252,6 +255,7 @@ class NativeFactStore <<C++>> {
   +recovery: bounded sequential payload reads; no per-length EOF seeks
   +function finalization: in-place stable preorder; original parents / incomplete-subtree semantics
   +SYS fields: text body only for registered body consumers; unchanged decoded-byte budgets
+  +SYS annotation prefix: shared native bounded header locator; full container validation after JSON; original byte offsets and normal container semantics retained
   +source_clock_alignment: native filename / first event / explicit sync metadata
   +official export supplement: selected raw SYS metadata; no duplicate full scheduler/function store
   +filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets

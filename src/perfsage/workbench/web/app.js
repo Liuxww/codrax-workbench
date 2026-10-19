@@ -1202,6 +1202,7 @@ async function applyAssistantPlan(plan, generation) {
 }
 function assistantAnalysisSummary(draft) {
   const lines=['将按以下设置分析，点击“确认提交分析”后提交：'];
+  if(draft.application_name) lines.push(`指定应用：${draft.application_name}；未发现对应问题时保留默认结果并注明`);
   if(draft.test_case_names?.length || draft.test_case_name)lines.push(`测试用例：${(draft.test_case_names || [draft.test_case_name]).join('、')}（全部执行）`);
   lines.push(`分析强度：${{low:'低',medium:'中（推荐）',high:'高'}[draft.analysis_intensity || 'medium']}；强度越高，分析速度可能越慢`);
   if(draft.scheduled_at) lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}（${Intl.DateTimeFormat().resolvedOptions().timeZone}），未到时间不会开始分析`);
@@ -1262,6 +1263,12 @@ async function runAssistantAnalysis(generation,conversation=state.assistantConve
 }
 async function fillAssistantAnalysis(parameters) {
   const generation=state.generation;
+  $('analysis-application').value=parameters.application_name || '';
+  const applicationOnly=parameters.application_name && Object.keys(parameters).every(key=>['application_name','dataset_ids'].includes(key));
+  if(applicationOnly) {
+    const selected=[...$('dataset-selection').querySelectorAll('input:checked')].map(x=>x.value).sort();
+    if(!parameters.dataset_ids || JSON.stringify(selected)===JSON.stringify([...parameters.dataset_ids].sort())) return;
+  }
   $('analysis-intensity').value=parameters.analysis_intensity || 'medium';
   setDurationThreshold(33.3);
   for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) $(field).value=String(value);
@@ -1614,6 +1621,7 @@ function renderAssistantJobProgress(box,job) {
     : openAssistantJob(job.id));
   action.className='chat-task-action';
   box.replaceChildren(heading,status,progressNode(job),action);
+  for(const check of job.progress?.application_checks || []) if(check.message) box.append(node('p',check.message));
 }
 async function openAssistantJob(id) {
   tab('jobs',true);
@@ -1979,6 +1987,8 @@ function analysisDraft() {
   if(range && JSON.stringify(range.dataset_ids)!==JSON.stringify(dataset_ids)) throw new Error('时间窗所选数据已改变，请重新指定起止时间。');
   const kind=$('kind-select').value==='startup' ? 'startup' : hasExcel || range ? 'fence-gap' : 'trace';
   const payload = {dataset_ids,profile_id:$('profile-select').value,kind,windows:[],history_ids:[...(state.historySelected || new Map()).keys()]};
+  const application=$('analysis-application').value.trim();
+  if(application) payload.application_name=application;
   payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
   const names=[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value);
   if(names.length){

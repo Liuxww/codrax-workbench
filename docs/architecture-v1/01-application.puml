@@ -91,15 +91,18 @@ class LinkInputAcquisition <<service>> {
   +download_url: connect <=60s; headers <= remaining total budget; body idle <=60s; streaming sink (shared with version paths)
 }
 class ConsoleIntentRouter <<module>> {
+  +report follow-up: bounded published facts + allowlisted research excerpts; separate research and observed evidence
   +command_plan(message, metadata): ConsoleCommand?
   +execution_mode(command, message, metadata): auto | review
 }
 class ConsoleCommand <<value>> {
+  +application_name: literal selector from dialogue/form; optional, frozen in analysis request
   +action: registered console action
   +parameters: grounded resource references
   +execution: server-owned auto | review
 }
 class ConsoleActionExecutor <<module>> {
+  +fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion
   +applyAssistantPlan(command, generation): Promise
   +assistantRunMutation(generation, action): Promise
   +runAssistantAnalysis(generation): Promise

@@ -1,4 +1,7 @@
 <section id="page-overview" class="report-page active">
+  {% for check in report_data.overview.application_checks | default([]) %}
+  <aside class="card" role="note" data-application-check="{{ check.status }}"><p>{{ check.message }}</p></aside>
+  {% endfor %}
   <div class="page-heading">
     <div>
       <h1>总览</h1>

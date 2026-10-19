@@ -29,6 +29,10 @@ public:
     // Request scheduling witnesses only: exact application/render frame plus
     // complete IPC services or a continuous observed wakeup chain, not display.
     Value request_vsync_paths(I start_ns,I end_ns,const ControlView&) const;
+    // Fence starts bracket observation; exact frame tasks bound investigation.
+    // Proven request -> next RS cycle wins over first composition after draw.
+    Value match_fence_window(const Value& application_frames,I start_ns,I end_ns,
+        bool harmony,const ControlView&) const;
 private:
     struct Data;
     // Backward chain for one observed PresentFence wait. The Fence-window entry

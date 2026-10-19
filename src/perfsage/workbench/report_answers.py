@@ -13,11 +13,13 @@ def is_report_question(message,history=(),selected_job_id=None):
     if is_mechanism_question(message,history):
         # An open task's concrete function/state question remains a report
         # follow-up. Explicit platform/theory questions may leave that context.
-        general=re.search(r'aosp|android|安卓|鸿蒙|openharmony|机制|原理|区别|什么是|关系|如何判断|如何验证',message,re.I)
+        report_reference=re.search(r'报告|结果|这(?:个|一?帧|次|份)|该|上述|当前任务',message)
+        general=re.search(r'什么是|原理|区别|一般|通常',message,re.I) and not report_reference
         previous=next((row.get('content','') for row in reversed(history) if row.get('role')=='user'),'')
         general_history=is_mechanism_question(previous) and bool(re.search(r'aosp|android|安卓|鸿蒙|openharmony|机制|原理|区别|什么是|关系|如何判断|如何验证',previous,re.I))
-        if not selected_job_id or general or general_history:return False
+        if not selected_job_id or general or general_history and not report_reference:return False
     if any(word in message for word in ('取消','停止','恢复','重跑','重新分析','归档','加载结果','下载','打开','查看报告','提交','新建')):return False
+    if selected_job_id and re.search(r'详细|展开|再解释|怎么改|怎么处理|有什么建议|其他建议|下一步',message):return True
     return any(word in message for word in ('为什么','原因','结论','证据','影响','报告内容','分析结果','多少','哪个问题','哪些问题','核心问题','主要问题','性能问题','问题是什么','如何优化','怎么优化','这个问题','解释','依据','总结报告','总结这','优化建议'))
 
 
@@ -51,6 +53,9 @@ def overview_excerpts(script):
         index+=1
     if not isinstance(overview,dict):return []
     texts=[];comparison=overview.get('version_comparison') or {}
+    for check in overview.get('application_checks',[]):
+        if isinstance(check,dict) and isinstance(check.get('message'),str):
+            texts.append('指定应用检查结果：'+check['message'][:1200])
     if isinstance(comparison,dict) and isinstance(comparison.get('target_frame_count'),(int,float)):
         texts.append('概览：当前数据丢帧总数 %s。'%comparison['target_frame_count'])
         if comparison.get('frame_count_delta') is not None:
@@ -84,13 +89,13 @@ class ReportExcerpts(HTMLParser):
     def __init__(self,question):
         super().__init__(convert_charrefs=True)
         self.skip=0;self.block=None;self.parts=[];self.length=0;self.heading='';self.serial=0;self.candidates=[];self.metric_depth=0
-        self.in_script=False;self.overview=[];self.summary=any(word in question for word in ('核心','主要','总结','概览','总览','性能问题'))
+        self.in_script=False;self.script_parts=[];self.script_size=0;self.overview=[];self.summary=any(word in question for word in ('核心','主要','总结','概览','总览','性能问题'))
         self.terms=set(re.findall(r'[a-zA-Z0-9_#]{2,}',question.lower()))
         for word in re.findall(r'[\u4e00-\u9fff]+',question):
             self.terms.update(word[i:i+2] for i in range(len(word)-1) if word[i:i+2] not in {'为什么','为什','什么','这个','报告','分析','结果','问题','原因'})
 
     def handle_starttag(self,tag,attrs):
-        if tag=='script':self.in_script=True
+        if tag=='script':self.in_script=True;self.script_parts=[];self.script_size=0
         if tag in self.SKIP:self.skip+=1
         if self.skip:return
         if self.metric_depth:
@@ -102,7 +107,9 @@ class ReportExcerpts(HTMLParser):
         elif tag in ('br','td','th'):self.handle_data(' ')
 
     def handle_endtag(self,tag):
-        if tag=='script':self.in_script=False
+        if tag=='script':
+            if not self.overview:self.overview=overview_excerpts(''.join(self.script_parts))
+            self.in_script=False;self.script_parts=[];self.script_size=0
         if tag in self.SKIP:self.skip=max(0,self.skip-1);return
         if not self.skip and self.metric_depth:
             if tag=='article':
@@ -112,7 +119,8 @@ class ReportExcerpts(HTMLParser):
         if not self.skip and tag==self.block:self.flush()
 
     def handle_data(self,data):
-        if self.in_script and not self.overview:self.overview=overview_excerpts(data)
+        if self.in_script and not self.overview and self.script_size<4*1024*1024:
+            fragment=data[:4*1024*1024-self.script_size];self.script_parts.append(fragment);self.script_size+=len(fragment)
         if not self.skip and self.block and self.length<1200:
             fragment=data[:1200-self.length];self.parts.append(fragment);self.length+=len(fragment)
 
@@ -131,6 +139,7 @@ class ReportExcerpts(HTMLParser):
         elif item>self.candidates[0]:heapq.heapreplace(self.candidates,item)
 
     def excerpts(self):
+        self.close()
         self.flush()
         ranked=[item[2] for item in sorted(self.candidates,reverse=True)]
         texts=(self.overview+ranked) if self.summary else (ranked[:12]+self.overview+ranked[12:])

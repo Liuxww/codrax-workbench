@@ -12,14 +12,14 @@
 <!-- HistoryAnalysisService -->
 <g id="node1" class="node">
 <title>HistoryAnalysisService</title>
-<polygon fill="#f3f4f6" stroke="none" points="311.09,-1365.6 311.09,-1406.6 689.96,-1406.6 689.96,-1365.6 311.09,-1365.6"/>
-<text xml:space="preserve" text-anchor="start" x="472.54" y="-1389.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="430.92" y="-1376" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">HistoryAnalysisService</text>
-<text xml:space="preserve" text-anchor="start" x="319.09" y="-1345.6" font-family="Consolas" font-size="12.00">+query(spec, actor): HistoryComparisonRef</text>
-<text xml:space="preserve" text-anchor="start" x="319.09" y="-1315.2" font-family="Consolas" font-size="12.00">+compare(spec, actor): HistoryComparison</text>
-<text xml:space="preserve" text-anchor="start" x="319.09" y="-1284.8" font-family="Consolas" font-size="12.00">+investigate_regression(comparison): InvestigationTask?</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="310.09,-1365.6 310.09,-1365.6 690.96,-1365.6 690.96,-1365.6 310.09,-1365.6"/>
-<polygon fill="none" stroke="#9ca3af" points="310.09,-1273.4 310.09,-1407.6 690.96,-1407.6 690.96,-1273.4 310.09,-1273.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="311.09,-1341.6 311.09,-1382.6 689.96,-1382.6 689.96,-1341.6 311.09,-1341.6"/>
+<text xml:space="preserve" text-anchor="start" x="472.54" y="-1365.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="430.92" y="-1352" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">HistoryAnalysisService</text>
+<text xml:space="preserve" text-anchor="start" x="319.09" y="-1321.6" font-family="Consolas" font-size="12.00">+query(spec, actor): HistoryComparisonRef</text>
+<text xml:space="preserve" text-anchor="start" x="319.09" y="-1291.2" font-family="Consolas" font-size="12.00">+compare(spec, actor): HistoryComparison</text>
+<text xml:space="preserve" text-anchor="start" x="319.09" y="-1260.8" font-family="Consolas" font-size="12.00">+investigate_regression(comparison): InvestigationTask?</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="310.09,-1341.6 310.09,-1341.6 690.96,-1341.6 690.96,-1341.6 310.09,-1341.6"/>
+<polygon fill="none" stroke="#9ca3af" points="310.09,-1249.4 310.09,-1383.6 690.96,-1383.6 690.96,-1249.4 310.09,-1249.4"/>
 </g>
 <!-- HistoryQueryPort -->
 <g id="node2" class="node">
@@ -34,9 +34,9 @@
 <!-- HistoryAnalysisService&#45;&gt;HistoryQueryPort -->
 <g id="edge1" class="edge">
 <title>HistoryAnalysisService&#45;&gt;HistoryQueryPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.91,-1302.55C902.34,-1260.19 1215.21,-1197.5 1215.21,-1197.5 1215.21,-1197.5 1516.92,-1172.7 1707.53,-1157.02"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.91,-1284.92C902.34,-1249.67 1215.21,-1197.5 1215.21,-1197.5 1215.21,-1197.5 1516.92,-1172.7 1707.53,-1157.02"/>
 <polygon fill="none" stroke="#6b7280" points="1707.55,-1159.83 1715.3,-1156.39 1707.1,-1154.25 1707.55,-1159.83"/>
-<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1235.36" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
+<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1229.56" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
 </g>
 <!-- HistoryQuerySpec -->
 <g id="node3" class="node">
@@ -57,9 +57,9 @@
 <!-- HistoryAnalysisService&#45;&gt;HistoryQuerySpec -->
 <g id="edge2" class="edge">
 <title>HistoryAnalysisService&#45;&gt;HistoryQuerySpec</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.91,-1274.43C902.34,-1200.66 1215.21,-1091.5 1215.21,-1091.5 1215.21,-1091.5 1516.92,-1024.11 1707.53,-981.53"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.91,-1256.79C902.34,-1190.14 1215.21,-1091.5 1215.21,-1091.5 1215.21,-1091.5 1516.92,-1024.11 1707.53,-981.53"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="1708.13,-984.26 1715.33,-979.79 1706.91,-978.8 1708.13,-984.26"/>
-<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1154.97" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">accept</text>
+<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1149.17" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">accept</text>
 </g>
 <!-- ComparabilityPolicy -->
 <g id="node4" class="node">
@@ -75,9 +75,9 @@
 <!-- HistoryAnalysisService&#45;&gt;ComparabilityPolicy -->
 <g id="edge3" class="edge">
 <title>HistoryAnalysisService&#45;&gt;ComparabilityPolicy</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.91,-1382.69C902.34,-1429.8 1215.21,-1499.5 1215.21,-1499.5 1215.21,-1499.5 1510.18,-1530.61 1701.07,-1550.75"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.91,-1365.06C902.34,-1419.27 1215.21,-1499.5 1215.21,-1499.5 1215.21,-1499.5 1510.18,-1530.61 1701.07,-1550.75"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="1700.6,-1553.52 1708.85,-1551.57 1701.19,-1547.95 1700.6,-1553.52"/>
-<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1494.32" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">comparable cohorts</text>
+<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1493.04" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">comparable cohorts</text>
 </g>
 <!-- HistoryStorePort -->
 <g id="node5" class="node">
@@ -94,9 +94,9 @@
 <!-- HistoryAnalysisService&#45;&gt;HistoryStorePort -->
 <g id="edge4" class="edge">
 <title>HistoryAnalysisService&#45;&gt;HistoryStorePort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.76,-1351.09C957.74,-1366.03 1440.67,-1393.05 1694.22,-1407.23"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1693.86,-1410.02 1702,-1407.67 1694.17,-1404.42 1693.86,-1410.02"/>
-<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1381.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">scan projections</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.76,-1330.43C957.74,-1350.09 1440.67,-1385.64 1694.22,-1404.3"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1693.82,-1407.08 1702.01,-1404.88 1694.23,-1401.5 1693.82,-1407.08"/>
+<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1369.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">scan projections</text>
 </g>
 <!-- RegressionInvestigator -->
 <g id="node9" class="node">
@@ -112,9 +112,9 @@
 <!-- HistoryAnalysisService&#45;&gt;RegressionInvestigator -->
 <g id="edge5" class="edge">
 <title>HistoryAnalysisService&#45;&gt;RegressionInvestigator</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M663.47,-1407.44C874.04,-1494.48 1215.21,-1635.5 1215.21,-1635.5 1215.21,-1635.5 1490.41,-1664.53 1681.2,-1684.65"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M651.57,-1383.57C860.9,-1477.13 1215.21,-1635.5 1215.21,-1635.5 1215.21,-1635.5 1490.41,-1664.53 1681.2,-1684.65"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="1680.75,-1687.42 1689,-1685.48 1681.33,-1681.85 1680.75,-1687.42"/>
-<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1623.07" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">candidate causality</text>
+<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1621.79" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">candidate causality</text>
 </g>
 <!-- ArchivePort -->
 <g id="node10" class="node">
@@ -130,9 +130,9 @@
 <!-- HistoryAnalysisService&#45;&gt;ArchivePort -->
 <g id="edge6" class="edge">
 <title>HistoryAnalysisService&#45;&gt;ArchivePort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.76,-1330.05C971.2,-1314.57 1489.91,-1285.93 1730.76,-1272.63"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1730.57,-1275.44 1738.4,-1272.21 1730.26,-1269.85 1730.57,-1275.44"/>
-<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1314.12" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">hydrate only if needed</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M690.76,-1309.4C971.2,-1298.87 1489.91,-1279.39 1730.76,-1270.35"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1730.51,-1273.16 1738.4,-1270.06 1730.3,-1267.56 1730.51,-1273.16"/>
+<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-1299.62" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">hydrate only if needed</text>
 </g>
 <!-- HistoryComparison -->
 <g id="node11" class="node">
@@ -155,9 +155,9 @@
 <!-- HistoryAnalysisService&#45;&gt;HistoryComparison -->
 <g id="edge7" class="edge">
 <title>HistoryAnalysisService&#45;&gt;HistoryComparison</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M590.47,-1273.57C781.79,-1129.62 1215.21,-803.5 1215.21,-803.5 1215.21,-803.5 1233.75,-798.49 1264.55,-790.18"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M594.83,-1249.43C788.28,-1110.38 1215.21,-803.5 1215.21,-803.5 1215.21,-803.5 1233.75,-798.49 1264.55,-790.18"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="1265.1,-792.93 1272.09,-788.15 1263.64,-787.53 1265.1,-792.93"/>
-<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-936.57" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">result</text>
+<text xml:space="preserve" text-anchor="middle" x="1108.13" y="-930.77" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">result</text>
 </g>
 <!-- HistoryComputePort -->
 <g id="node14" class="node">
@@ -174,7 +174,7 @@
 <!-- HistoryAnalysisService&#45;&gt;HistoryComputePort -->
 <g id="edge12" class="edge">
 <title>HistoryAnalysisService&#45;&gt;HistoryComputePort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M612.26,-1407.37C812.71,-1528.43 1215.21,-1771.5 1215.21,-1771.5 1215.21,-1771.5 2506.55,-1771.5 2506.55,-1771.5 2506.55,-1771.5 2679.64,-1747.21 2818.89,-1727.66"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M606.45,-1383.39C804.83,-1509.87 1215.21,-1771.5 1215.21,-1771.5 1215.21,-1771.5 2506.55,-1771.5 2506.55,-1771.5 2506.55,-1771.5 2679.64,-1747.21 2818.89,-1727.66"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="2818.98,-1730.47 2826.51,-1726.59 2818.2,-1724.93 2818.98,-1730.47"/>
 <text xml:space="preserve" text-anchor="middle" x="1860.88" y="-1774.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded computation</text>
 </g>
@@ -237,24 +237,25 @@
 <!-- ReportProjector -->
 <g id="node12" class="node">
 <title>ReportProjector</title>
-<polygon fill="#f3f4f6" stroke="none" points="1,-602.6 1,-643.6 1000.05,-643.6 1000.05,-602.6 1,-602.6"/>
-<text xml:space="preserve" text-anchor="start" x="472.54" y="-626.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="451.17" y="-613" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ReportProjector</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-582.6" font-family="Consolas" font-size="12.00">+project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-552.2" font-family="Consolas" font-size="12.00">+operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-521.8" font-family="Consolas" font-size="12.00">+render(view): ArtifactRef</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-491.4" font-family="Consolas" font-size="12.00">+bind native calculations to frozen input rows; restore order including failed rows</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-461" font-family="Consolas" font-size="12.00">+Python envelope / audit graph only; no root, coverage or impact recomputation</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-430.6" font-family="Consolas" font-size="12.00">+startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-400.2" font-family="Consolas" font-size="12.00">+Fence one conclusion list: saved multi&#45;frame verdicts, stable measured&#45;impact display order; original limits and native accounting unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-369.8" font-family="Consolas" font-size="12.00">+pipeline_selection: display native long&#45;frame admission, separate original doFrame duration and linked stage effective duration</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-339.4" font-family="Consolas" font-size="12.00">+pipeline_stages and resolution: read saved application/RS stage verdicts into one impact&#45;ordered window list; no per&#45;frame panels</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-309" font-family="Consolas" font-size="12.00">+finalize_conclusions: merge unresolved display rows, cap at five, remap primary evidence rank; folded BufferQueue detail and saved nested IO objects</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-278.6" font-family="Consolas" font-size="12.00">+window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-248.2" font-family="Consolas" font-size="12.00">+optional saved opportunity_validation audit: read&#45;only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-217.8" font-family="Consolas" font-size="12.00">+Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-602.6 0,-602.6 1001.05,-602.6 1001.05,-602.6 0,-602.6"/>
-<polygon fill="none" stroke="#9ca3af" points="0,-206.4 0,-644.6 1001.05,-644.6 1001.05,-206.4 0,-206.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="1,-617.8 1,-658.8 1000.05,-658.8 1000.05,-617.8 1,-617.8"/>
+<text xml:space="preserve" text-anchor="start" x="472.54" y="-641.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="451.17" y="-628.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ReportProjector</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-597.8" font-family="Consolas" font-size="12.00">+project application_checks into overview; native absence/ambiguity keeps default results</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-567.4" font-family="Consolas" font-size="12.00">+project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-537" font-family="Consolas" font-size="12.00">+operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-506.6" font-family="Consolas" font-size="12.00">+render(view): ArtifactRef</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-476.2" font-family="Consolas" font-size="12.00">+bind native calculations to frozen input rows; restore order including failed rows</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-445.8" font-family="Consolas" font-size="12.00">+Python envelope / audit graph only; no root, coverage or impact recomputation</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-415.4" font-family="Consolas" font-size="12.00">+startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-385" font-family="Consolas" font-size="12.00">+Fence one conclusion list: saved multi&#45;frame verdicts, stable measured&#45;impact display order; original limits and native accounting unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-354.6" font-family="Consolas" font-size="12.00">+pipeline_selection: display native long&#45;frame admission, separate original doFrame duration and linked stage effective duration</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-324.2" font-family="Consolas" font-size="12.00">+pipeline_stages and resolution: read saved application/RS stage verdicts into one impact&#45;ordered window list; no per&#45;frame panels</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-293.8" font-family="Consolas" font-size="12.00">+finalize_conclusions: merge unresolved display rows, cap at five, remap primary evidence rank; folded BufferQueue detail and saved nested IO objects</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-263.4" font-family="Consolas" font-size="12.00">+window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-233" font-family="Consolas" font-size="12.00">+optional saved opportunity_validation audit: read&#45;only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-202.6" font-family="Consolas" font-size="12.00">+Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-617.8 0,-617.8 1001.05,-617.8 1001.05,-617.8 0,-617.8"/>
+<polygon fill="none" stroke="#9ca3af" points="0,-191.2 0,-659.8 1001.05,-659.8 1001.05,-191.2 0,-191.2"/>
 </g>
 <!-- ReportProjector&#45;&gt;ResultAsset -->
 <g id="edge9" class="edge">

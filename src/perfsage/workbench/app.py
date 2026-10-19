@@ -822,6 +822,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','history_comparison_pairs','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id','kind'))
         from .case_selection import selected_cases
         cases=selected_cases(value)
+        if 'application_name' in value:
+            name=value['application_name']
+            if not isinstance(name,str) or not 1<=len(name.strip())<=128 or any(ord(c)<32 for c in name):
+                raise WorkbenchError('invalid_application_name',400,'请填写有效的应用名或包名。')
+            value['application_name']=name.strip()
         if 'test_case_names' in value:value['test_case_names']=list(cases)
         from ..analysis_intensity import validate_intensity
         try:value['analysis_intensity']=validate_intensity(value.get('analysis_intensity','medium'))
@@ -955,7 +960,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             workspace=execution_workspace(store,row)
             engine_status=tasks.lookup_task(workspace,row['engine_request_id']) if row['engine_request_id'] else None
             if engine_status:projection.update(analysis_failure_summary(workspace,engine_status))
-        result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count','input_notice')})
+        result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count','input_notice','application_checks')})
         resource_fields=('uss_bytes','peak_uss_bytes','global_tree_uss_bytes','memory_metric','memory_sample_complete','unmeasured_processes','process_count','rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes','memory_budget_bytes')
         result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in resource_fields}
         result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_uss_bytes','memory_metric','peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}
