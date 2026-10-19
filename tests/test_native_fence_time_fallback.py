@@ -176,7 +176,9 @@ def test_proven_application_association_excludes_unrelated_time_only_frames(tmp_
     assert decision['frame_search_source']=='buffer_producer_reverse' and decision['time_fallback_used'] is False
     assert {f['thread_id'] for f in decision['candidate_frames']}=={100}
     assert 400 not in {f['thread_id'] for f in analysis['scope_findings']}
-    assert any(f['thread_id']==102 for f in analysis['scope_findings'])
+    assert decision['kind']=='long_frame'
+    assert not any(f['thread_id']==102 for f in analysis['scope_findings'])
+    assert any(p.get('producer_tid')==102 for p in decision['content_paths'])
 
 
 @pytest.mark.parametrize('start,found',[(1159.999,True),(1160,False)])

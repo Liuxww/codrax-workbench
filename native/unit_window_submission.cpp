@@ -141,14 +141,21 @@ FramePipelineWork WindowSubmissionIndex::pipeline_work(const Value& frame,const 
     for(const auto& path:paths.items()) {
         const auto& app=get(path,"application_frame");
         const auto association=get(path,"association").text();
-        if((association!="binder_queue_sequence_cycle_batch"&&association!="rs_transaction_cycle")||
+        if(association=="renderthread_ipc_request_next_vsync") {
+            const auto& source=get(path,"render");
+            if(!(work.stages&2)||!std::any_of(work.ranges.begin(),work.ranges.end(),[&](const auto& range){
+                return range.tid==number(source,"thread_id")&&range.start_ns==number(source,"start_ns")&&
+                    range.end_ns==number(source,"end_ns");}))continue;
+        }
+        if((association!="binder_queue_sequence_cycle_batch"&&association!="rs_transaction_cycle"&&
+            association!="renderthread_ipc_request_next_vsync")||
             number(app,"thread_id")!=tid||number(app,"start_ns")!=a||number(app,"end_ns")!=b)continue;
-        if(association=="rs_transaction_cycle") {
+        if(association=="rs_transaction_cycle"||association=="renderthread_ipc_request_next_vsync") {
             for(const auto& stage:get(path,"pipeline_stages").items()) {
                 const I t=number(stage,"thread_id"),s=number(stage,"start_ns"),e=number(stage,"end_ns");
                 const auto role=get(stage,"role").text();
                 if(t>0&&s>=0&&e>s) {
-                    work.stages|=role=="rs_main"?8:role=="rs_render"?16:4;
+                    work.stages|=role=="rs_main"?8:role=="rs_render"?16:(role=="vsync_request"||role=="ipc")?32:4;
                     work.ranges.push_back({t,s,e});
                 }
             }

@@ -58,8 +58,11 @@ def startup_phase_data(row, end=None):
         'application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence','not_observed') else None
     complete=row.get('complete_us') if evidence.get('complete') not in ('not_observed','startup_observation_end') else None
     endpoint='应用'+first_frame_label(row)
-    phases=[('响应',start,response,'点击抬手至桌面首帧送显'),
-            ('首帧',response,first,'桌面首帧送显至'+endpoint),
+    response_boundary={'desktop_owned_swapBuffers_fallback':'桌面 swapBuffers 完成（兜底，非物理送显）',
+        'desktop_receive_transaction_rs_fence_wait_end':'桌面关联 Fence 等待结束'}.get(
+            evidence.get('response'),'桌面首帧送显')
+    phases=[('响应',start,response,'点击抬手至'+response_boundary),
+            ('首帧',response,first,response_boundary+'至'+endpoint),
             ('完成',first,complete,endpoint+'至分析结束')]
     overview=[dict(label=label,start_ms=(a-start)/1000,end_ms=((min(b,end) if end is not None else b)-start)/1000)
         for label,a,b,_ in phases if a is not None and b is not None and (min(b,end) if end is not None else b)>a]

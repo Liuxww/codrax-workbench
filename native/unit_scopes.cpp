@@ -654,7 +654,8 @@ std::optional<HarmonyPointRef> harmony_find_ancestor(const Store& store,const Ha
 
 struct HarmonyPresentationResult {I timestamp_ns=-1;Value evidence=Value::object();};
 
-HarmonyPresentationResult harmony_first_application_presentation(const Store& store,I process_id,I start,I upper) {
+HarmonyPresentationResult harmony_first_application_presentation(const Store& store,I process_id,I start,I upper,
+    const HarmonyPointRef* response_cycle=nullptr) {
     static const std::regex owner_re(R"(QuickPrepare:.*?nodeId\[([^\]]+)\].*?pid\[([0-9]+)\])");
     static const std::regex draw_re(R"(RSSurfaceRenderNodeDrawable::OnDraw\[.*?\].*?\bid:([^\s,\]]+))");
     // These emitted OnDraw records precede an early return, not a redraw.
@@ -681,6 +682,7 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
             if(std::regex_search(row.name,match,draw_re)&&
                (row.name.find("occlusion skip,")==std::string::npos||
                 !std::regex_search(row.name,draw_skip_re)))draws[match[1].str()].push_back(point);
+            if(response_cycle&&std::regex_search(row.name,render_re))draws[""].push_back(point);
             if(std::regex_search(row.name,match,commit_re))commits[match[1].str()].push_back(point);
             if(std::regex_search(row.name,match,fence_re))fences[{match[1].str(),match[2].str()}].push_back(point);
             if(std::regex_search(row.name,match,wait_re))waits[{match[1].str(),match[2].str()}].push_back(point);
@@ -705,18 +707,35 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
         return std::tie(left.timestamp,left.draw_start,left.draw_tid,left.draw_index,left.node)<
                std::tie(right.timestamp,right.draw_start,right.draw_tid,right.draw_index,right.node);
     };
+    // An exact desktop transaction consumed by this RS cycle is the response
+    // witness. It does not require an unrelated surface-name/QuickPrepare gate.
+    if(response_cycle){owned_nodes.clear();owned_nodes.insert("");}
     for(const auto& node:owned_nodes) {
         const auto found=draws.find(node);if(found==draws.end())continue;
         for(const auto& draw:found->second) {
             if(!draw.row->closed||draw.row->end<=draw.row->start||
                draw.row->start<start||draw.row->start>=upper)continue;
-            const auto render=harmony_find_ancestor(store,draw,[&](const Function& row){
+            const auto render=response_cycle?std::optional<HarmonyPointRef>(draw):harmony_find_ancestor(store,draw,[&](const Function& row){
                 return std::regex_search(row.name,render_re);
             });
             if(!render)continue;
             std::smatch render_match;if(!std::regex_search(render->row->name,render_match,render_re))continue;
+            if(response_cycle) {
+                static const std::regex cycle_id(R"(\bvsyncId:([0-9]+)\b)");
+                std::smatch cycle_match;
+                const auto* cycle_pid=store.process_id(response_cycle->tid);
+                const auto* render_pid=store.process_id(render->tid);
+                if(!cycle_pid||!render_pid||*cycle_pid!=*render_pid||render->row->start<response_cycle->row->start||
+                   !std::regex_search(response_cycle->row->name,cycle_match,cycle_id)||
+                   cycle_match[1].str()!=render_match[1].str())continue;
+            }
             const auto commit_group=commits.find(render_match[1].str());if(commit_group==commits.end())continue;
             for(const auto& commit:commit_group->second) {
+                if(response_cycle) {
+                    const auto* render_pid=store.process_id(render->tid);
+                    const auto* commit_pid=store.process_id(commit.tid);
+                    if(!render_pid||!commit_pid||*render_pid!=*commit_pid)continue;
+                }
                 if(!commit.row->closed||commit.row->end<=commit.row->start||
                    commit.row->start<render->row->start||commit.row->start>=upper)continue;
                 const auto fence_group=commit_fences.find({commit.tid,commit.index});
@@ -743,13 +762,15 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
     auto point_value=[](const HarmonyPointRef& point){return Value(Object{
         {"thread_id",point.tid},{"source_call",static_cast<I>(point.index)},
         {"source_line",point.row->line},{"start_ns",point.row->start},{"end_ns",point.row->end}});};
-    return {selected->timestamp,Object{{"status","observed"},{"presentation_ns",selected->timestamp},
+    Object proof{{"status","observed"},{"presentation_ns",selected->timestamp},
         {"timestamp_source","present_fence_wait_end"},{"application_process_id",process_id},
         {"node_id",selected->node},{"vsync_id",selected->vsync},
         {"fence_display",selected->display},{"fence_serial",selected->serial},
         {"draw",point_value(selected->draw)},{"render",point_value(selected->render)},
         {"commit",point_value(selected->commit)},{"present_fence",point_value(selected->fence)},
-        {"wait",point_value(selected->wait)},{"presentation_claim",false}}};
+        {"wait",point_value(selected->wait)},{"presentation_claim",false}};
+    if(response_cycle){proof.erase("draw");proof.erase("node_id");}
+    return {selected->timestamp,Value(std::move(proof))};
 }
 
 std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
@@ -1280,6 +1301,10 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
         fence_pipeline=index->fence_stages(start,end,lookback,harmony,control);
+        if(!harmony) {
+            const auto requests=index->request_vsync_paths(std::max<I>(0,start-lookback),end,control);
+            for(const auto& path:requests.items())pipeline_paths.push_back(path);
+        }
         if(harmony&&harmony_indices&&!frames.empty()) {
             auto cached=harmony_indices->find(*source);
             if(cached==harmony_indices->end())cached=harmony_indices->emplace(*source,
@@ -1430,8 +1455,14 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         pipeline_stages.push_back(std::move(stage));
     };
     for(std::size_t i=0;i<costs.size();++i)for(const auto& range:costs[i].ranges) {
+        if(indices[0]>=0&&i!=std::size_t(indices[0]))continue;
         const auto& frame=frames[i];std::string role=range.tid==frame.at("thread_id").integer()?"application":"render";
         for(const auto& path:pipeline_paths) {
+            const auto& app=path.at("application_frame");
+            if(!object(app))continue;
+            if(app.at("thread_id").integer(-1)!=frame.at("thread_id").integer()||
+                app.at("start_ns").integer(-1)!=frame.at("start_ns").integer()||
+                app.at("end_ns").integer(-1)!=frame.at("end_ns").integer())continue;
             if(const auto* stages=array(path.at("pipeline_stages")))for(const auto& stage:*stages)
                 if(stage.at("thread_id").integer(-1)==range.tid)role=text(stage.at("role"));
             if(object(path.at("composition"))&&path.at("composition").at("thread_id").integer(-1)==range.tid)role="composition";
@@ -1440,8 +1471,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         append_stage(Object{{"role",role},{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns},
             {"association",role=="render"?"same_process_exact_frame_identity":role=="application"?"selected_application_frame":"linked_application_pipeline"}},frame,covered);
     }
-    if(const auto* stages=array(fence_pipeline.at("stages")))for(const auto& stage:*stages)append_stage(stage,Value(),false);
+    if(indices[0]<0)if(const auto* stages=array(fence_pipeline.at("stages")))
+        for(const auto& stage:*stages)append_stage(stage,Value(),false);
     if(!pipeline_stages.empty())decision["pipeline_stages"]=std::move(pipeline_stages);
+    Array request_paths;
+    for(const auto& path:pipeline_paths)if(text(path.at("association"))=="renderthread_ipc_request_next_vsync")
+        request_paths.push_back(path);
+    if(!request_paths.empty())decision["request_vsync_paths"]=std::move(request_paths);
     if(!fence_pipeline.null())decision["pipeline_stage_resolution"]=fence_pipeline;
     Array markers;
     if(qualities<plan.fence_quality.items().size()) {
@@ -1496,6 +1532,16 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             }
         }
         decision["submission_classification"]=submission.at("submission_classification");
+    }
+    if(indices[0]>=0) {
+        const auto& frame=decision.at("representative");
+        plan.scopes.erase(std::remove_if(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),
+            [&](const auto& scope) {
+                const bool main=scope.tid==frame.at("thread_id").integer()&&scope.start_ns==frame.at("start_ns").integer()&&scope.end_ns==frame.at("end_ns").integer();
+                return !main&&scope.observation.at("pipeline_parent_frame").json()!=frame.json();
+            }),plan.scopes.end());
+        for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].ordinal=i;
+        decision["conclusion_scope"]="selected_frame_and_linked_pipeline";
     }
     for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].observation["frame_decision"]=decision;
     if(!submission.null())for(std::size_t i=begin;i<plan.scopes.size();++i)
@@ -2383,6 +2429,122 @@ Value aosp_first_frame_endpoint(const Store& store,const Value& draw,I main_tid,
         {"presentation_claim",false}};
 }
 
+// Desktop response is a separate witness from the application's first frame.
+// A dispatcher PID is never a desktop owner and a nearby Fence is not a link.
+void append_desktop_response(const Store& store,const StartupClick& click,I upper,Value& observation,
+    const perfsage::unit::ControlView& control) {
+    if(upper<=click.time)return;
+    const auto point_value=[](const HarmonyPointRef& p){return Value(Object{{"thread_id",p.tid},
+        {"source_call",static_cast<I>(p.index)},{"source_line",p.row->line},
+        {"start_ns",p.row->start},{"end_ns",p.row->end},{"name",p.row->name}});};
+    HarmonyPresentationResult result;
+    if(click.harmony) {
+        // First desktop ReceiveVsync after UP, its own transaction, and the
+        // unique RS consumption cycle. Never advance to a later good cycle.
+        std::optional<HarmonyPointRef> receive;
+        for(const auto& thread:store.function_threads()) {
+            check_cancelled(control);const auto* pid=store.process_id(thread.first);
+            if(!pid||*pid!=click.pid)continue;
+            for(std::size_t i=0;i<thread.second.size();++i) {
+                const auto& fn=thread.second[i];
+                if(!fn.closed||fn.asynchronous||fn.start<click.time||fn.end>upper||
+                   fn.name.find("ReceiveVsync")==std::string::npos)continue;
+                if(!receive||fn.start<receive->row->start)receive=HarmonyPointRef{thread.first,i,&fn};
+            }
+        }
+        if(!receive)return;
+        const auto& rows=store.function_rows(receive->tid);
+        std::vector<std::pair<perfsage::TransactionIdentity,HarmonyPointRef>> transactions;
+        for(std::size_t i=0;i<rows.size();++i) {
+            const auto& fn=rows[i];
+            if(!fn.closed||fn.asynchronous||fn.start<receive->row->start||fn.end>receive->row->end||
+               fn.name.find("MarshRSTransactionData")==std::string::npos)continue;
+            const HarmonyPointRef point{receive->tid,i,&fn};
+            const auto parent=harmony_find_ancestor(store,point,[](const Function& f){
+                return f.name.find("ReceiveVsync")!=std::string::npos;});
+            std::vector<perfsage::TransactionIdentity> ids;
+            if(parent&&parent->index==receive->index&&perfsage::transaction_identities(fn.name,ids)&&ids.size()==1&&
+               ids[0].first==click.pid)transactions.emplace_back(ids[0],point);
+        }
+        std::optional<HarmonyPointRef> cycle;
+        Value submitted,consumed;
+        for(const auto& tx:transactions) {
+            std::vector<HarmonyPointRef> matches;
+            std::size_t generations=0;
+            for(const auto& thread:store.function_threads()) {
+                check_cancelled(control);
+                for(std::size_t i=0;i<thread.second.size();++i) {
+                    const auto& fn=thread.second[i];
+                    if(!fn.closed||fn.asynchronous||fn.start<receive->row->start||fn.start>=upper)continue;
+                    if(fn.name.find("MarshRSTransactionData")!=std::string::npos) {
+                        std::vector<perfsage::TransactionIdentity> ids;
+                        if(perfsage::transaction_identities(fn.name,ids)&&
+                           std::find(ids.begin(),ids.end(),tx.first)!=ids.end())++generations;
+                    }
+                    perfsage::RsTransactionSelection selection;
+                    if(fn.start>=tx.second.row->start&&perfsage::rs_transaction_selection(fn.name,selection)&&
+                       std::find(selection.selected.begin(),selection.selected.end(),tx.first)!=selection.selected.end())
+                        matches.push_back({thread.first,i,&fn});
+                }
+            }
+            if(generations!=1||matches.size()!=1)continue;
+            const auto rs=harmony_find_ancestor(store,matches[0],[](const Function& fn){
+                return fn.name.find("ReceiveVsync")!=std::string::npos;});
+            if(!rs)continue;
+            if(cycle&&(cycle->tid!=rs->tid||cycle->index!=rs->index))return;
+            cycle=rs;submitted=point_value(tx.second);consumed=point_value(matches[0]);
+        }
+        if(!cycle)return;
+        result=harmony_first_application_presentation(store,click.pid,click.time,upper,&*cycle);
+        if(result.timestamp_ns<0)return;
+        result.evidence["desktop_receive"]=point_value(*receive);
+        result.evidence["desktop_transaction"]=submitted;
+        result.evidence["rs_command"]=consumed;
+        result.evidence["rs_receive"]=point_value(*cycle);
+        observation["response_evidence"]="desktop_receive_transaction_rs_fence_wait_end";
+    } else {
+        if(click.desktop_package.empty())return;
+        std::set<I> owners;
+        const std::string prefix="QueuedBuffer - "+click.desktop_package+"/";
+        if(const auto* markers=array(store.metadata.at("instant_markers")))for(const auto& marker:*markers) {
+            check_cancelled(control);
+            const I stamp=marker.at("timestamp_ns").integer(-1),pid=marker.at("process_id").integer(-1);
+            if(pid>0&&stamp>=click.time&&stamp<upper&&text(marker.at("name")).rfind(prefix,0)==0)
+                owners.insert(pid);
+        }
+        for(const auto& thread:store.function_threads()) {
+            check_cancelled(control);const auto* pid=store.process_id(thread.first);
+            if(!pid)continue;
+            if(const auto* name=store.thread_name(thread.first);thread.first==*pid&&name&&*name==click.desktop_package)
+                owners.insert(*pid);
+            for(const auto& fn:thread.second)if(fn.start>=click.time&&fn.start<upper&&fn.name.rfind(prefix,0)==0)
+                owners.insert(*pid);
+        }
+        if(owners.size()!=1)return;
+        const I pid=*owners.begin();std::optional<HarmonyPointRef> selected;bool ambiguous=false;
+        for(const auto& thread:store.function_threads()) {
+            check_cancelled(control);const auto* owner=store.process_id(thread.first);
+            if(!owner||*owner!=pid)continue;
+            for(std::size_t i=0;i<thread.second.size();++i) {
+                const auto& fn=thread.second[i];
+                if(!fn.closed||fn.asynchronous||fn.end<=fn.start||fn.start<click.time||fn.end>upper||
+                   lowercase(fn.name).find("swapbuffers")==std::string::npos)continue;
+                if(!selected||fn.end<selected->row->end) {selected=HarmonyPointRef{thread.first,i,&fn};ambiguous=false;}
+                else if(fn.end==selected->row->end&&thread.first!=selected->tid)ambiguous=true;
+            }
+        }
+        if(!selected||ambiguous)return;
+        result={selected->row->end,point_value(*selected)};
+        result.evidence["status"]="observed";
+        result.evidence["timestamp_source"]="desktop_owned_swapBuffers_end_fallback";
+        result.evidence["presentation_claim"]=false;
+        observation["desktop_application_process_id"]=pid;
+        observation["response_evidence"]="desktop_owned_swapBuffers_fallback";
+    }
+    observation["response_ns"]=result.timestamp_ns;
+    observation["response_endpoint"]=result.evidence;
+}
+
 Value startup_flow_from_milestones(const Value& milestones,I start,I end,const std::string& start_label) {
     struct Boundary {I time=0;std::string label;std::int64_t order=0;};
     std::vector<Boundary> boundaries{{start,start_label,-1}};
@@ -2564,8 +2726,10 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
                 first_frame_endpoint.at("status").text()=="observed"?
                 "requires_correlated_presentation_evidence":stop_at_first_frame?
                 "first_application_submission_not_observed":"not_requested"}};
+        Value observed(std::move(observation));
+        if(matched)append_desktop_response(store,clicks[choices[0]],scope_end,observed,control);
         std::set<I> owned=launch.owned_threads;owned.erase(launch.tid);
-        add_scope(plan,source_index,launch.tid,start,scope_end,Value(std::move(observation)),
+        add_scope(plan,source_index,launch.tid,start,scope_end,std::move(observed),
             "startup",frames,owned);
         plan.external_frame_resolution.push(Object{{"status",matched?"automatic_guest_startup_uniquely_associated":
                 "automatic_guest_startup_association_unresolved"},{"source_index",std::int64_t(source_index)},
@@ -2984,6 +3148,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 }
                 launch.observation["start_ns"]=scope_start;
                 launch.observation["desktop_association"]=Value(std::move(association));
+                if(matched)append_desktop_response(store,clicks[choices[0]],launch.end,launch.observation,control);
                 launch.observation["startup_flow"]=startup_flow_from_milestones(
                     launch.observation.at("startup_milestones"),scope_start,launch.end,
                     matched?"launcher_UP":"application_work_start");
@@ -3250,6 +3415,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 }
                 candidate.observation["start_ns"]=scope_start;
                 candidate.observation["desktop_association"]=Value(std::move(association));
+                if(matched)append_desktop_response(store,clicks[choices[0]],candidate.end,candidate.observation,control);
                 add_scope(plan,source_index,candidate.tid,scope_start,candidate.end,candidate.observation,
                     "startup",frame_refs[source_index]);
                 plan.external_frame_resolution.push(Object{{"status",candidate.first_submit>=0?

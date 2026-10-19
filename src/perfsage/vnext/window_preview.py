@@ -4,13 +4,24 @@ from copy import deepcopy
 
 def project_window_preview(row,current):
     decision=row.get('frame_decision') or {}
-    paths=decision.get('observed_content_paths') or decision.get('content_paths') or []
+    paths=list(decision.get('observed_content_paths') or decision.get('content_paths') or [])
+    for path in decision.get('request_vsync_paths') or []:
+        selected=decision.get('representative') or {}
+        if decision.get('kind')!='long_frame' or all((path.get('application_frame') or {}).get(k)==selected.get(k)
+                for k in ('thread_id','start_ns','end_ns')):
+            paths.append(path)
     proofs=[]
     for path in paths:
-        for role in ('task','producer','flush','acquire','acquire_queue','composition','commit','present_fence'):
+        for role in ('task','producer','flush','acquire','acquire_queue','composition','commit','present_fence','render','request'):
             proof=path.get(role)
             if isinstance(proof,dict) and all(proof.get(k) is not None for k in ('thread_id','start_ns','end_ns')):
                 proofs.append((path,role,proof))
+        if path.get('association')=='renderthread_ipc_request_next_vsync':
+            for edge in path.get('edges') or []:
+                for role,tid,time in (('ipc_send',edge['sender_tid'],edge['send_ns']),
+                                      ('ipc_receive',edge['receiver_tid'],edge['receive_ns'])):
+                    proofs.append((path,role,dict(thread_id=tid,start_ns=time,end_ns=time,
+                        name='调度唤醒' if edge['kind']=='observed_wakeup' else 'IPC 发送' if role=='ipc_send' else 'IPC 接收')))
     resolution=decision.get('pipeline_stage_resolution') or {}
     wait=resolution.get('present_fence_wait')
     if isinstance(wait,dict) and all(wait.get(k) is not None for k in ('thread_id','start_ns','end_ns')):
@@ -55,6 +66,15 @@ def project_window_preview(row,current):
     # Only the native association gate authorizes these arrows. Independent
     # observations have no edge to the UI thread merely by sharing a process.
     for path in paths:
+        if path.get('association')=='renderthread_ipc_request_next_vsync':
+            for edge in path.get('edges') or []:
+                relation=dict(kind='flow',source_thread=str(edge['sender_tid']),target_thread=str(edge['receiver_tid']),
+                    source_ms=(edge['send_ns']-start)/1e6,target_ms=(edge['receive_ns']-start)/1e6,
+                    label='已观测唤醒' if edge['kind']=='observed_wakeup' else '已匹配 IPC 请求',
+                    evidence_id='request-vsync:%s:%s:%s'%(edge['sender_tid'],edge['receiver_tid'],edge['send_ns']))
+                if relation not in view['relations']:view['relations'].append(relation)
+                selected_relations=view.setdefault('selection_relations',[])
+                if relation['evidence_id'] not in selected_relations:selected_relations.append(relation['evidence_id'])
         if path.get('association')!='binder_queue_sequence_cycle_batch':continue
         chain=[path.get(role) for role in ('producer','flush','acquire','commit','present_fence')]
         chain=[p for p in chain if isinstance(p,dict) and all(p.get(k) is not None for k in ('thread_id','start_ns','end_ns'))]

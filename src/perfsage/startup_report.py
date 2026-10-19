@@ -100,11 +100,23 @@ def supplementary_evidence(row):
 
 def association_label(row):
     association=row.get('desktop_association')
-    if not association:return ''
-    if association['status']=='matched':
-        text='明确标识' if association['method']=='explicit_package' else '同时间轴唯一候选（兜底）'
-    else:text='关联待确认' if association['status']=='ambiguous' else '未关联'
-    return '<p class="sub">桌面点击关联：'+e(text)+'</p>'
+    status=(association or {}).get('status')
+    if status=='matched':
+        method=association.get('method')
+        text='已关联（明确标识）' if method in ('explicit_package','explicit_bundle') else (
+            '已关联（同时间轴唯一候选，兜底）' if method=='unique_temporal_candidate' else '已关联')
+    else:
+        text={'ambiguous':'关联待确认（多个候选）','unmatched':'未关联',
+            'unresolved_bundle_identity':'关联待确认（缺少目标应用标识）'}.get(status,
+                '记录未提供，无法判断是否关联成功' if not association else '关联状态待确认')
+    basis=(row.get('milestone_evidence') or {}).get('response')
+    boundary={'desktop_owned_swapBuffers_fallback':'桌面所属 swapBuffers 完成（兜底，不代表物理送显）',
+        'desktop_receive_transaction_rs_fence_wait_end':'桌面事务关联的 Fence 等待结束（非物理送显证明）'}.get(basis)
+    if not boundary and not response_observed(row):
+        boundary='桌面点击已关联，响应终点未观测' if status=='matched' else (
+            '桌面点击未关联，无法确定响应阶段' if status=='unmatched' else None)
+    return '<p class="sub">桌面点击关联：'+e(text)+'</p>'+(
+        '<p class="sub">响应边界：'+e(boundary)+'</p>' if boundary else '')
 
 
 def med(stat):
@@ -302,7 +314,7 @@ def _single_report(result):
         core=[(part,cost) for part in stages if part['group']!='首帧后观察' for cost in part['causes']]
         core=list({cost.get('cause_id',id(cost)):(part,cost) for part,cost in core}.values())
         core.sort(key=lambda item:-item[1]['duration_ms'])
-        overview.append('<article><h2>'+e(row['application_name'])+'</h2>'+table(['启动指标','耗时'],metrics)+
+        overview.append('<article><h2>'+e(row['application_name'])+'</h2>'+table(['启动指标','耗时'],metrics)+association_label(row)+
             '<h3>主要耗时</h3>'+table(['流程','具体工作','状态','耗时'],[
                 [e(p['stage']),e(c['title']),e(c['state']),'<b class="bad">'+fmt(c['duration_ms'],' ms')+'</b>']
                 for p,c in core[:5]])+'<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')

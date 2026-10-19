@@ -45,3 +45,11 @@ const html=api.render({trace_evidence:{target:pipeline}});
 for(const label of ['measure','traversal','DrawFrames 1','CompThread','Present Fence'])assert(html.includes(label),label);
 assert(!html.includes('unrelated'));
 assert(html.includes('recorded association'));
+
+// A phase overview is still a conclusion preview. A selected endpoint alone
+// must not authorize every coincident scheduler relationship.
+const overview=api.conclusionFocus({...w,phase_overview:true,evidence_relations:[],
+  evidence_events:[{id:'wait'}],relations:[...w.relations,
+    {id:'endpoint-only',kind:'wakeup',source_thread:'99',target_thread:'1',target_event_id:'wait',source_ms:50,target_ms:50}]});
+assert.equal(overview.relations.length,0);
+assert(!overview.tracks.some(t=>t.thread_key==='99'));

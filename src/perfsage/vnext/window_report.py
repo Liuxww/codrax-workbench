@@ -48,6 +48,11 @@ def _window_finding(row):
     selected_frame=decision.get('representative') if long_frame else None
     selected_detail=_selected_frame_detail(details,selected_frame,reverse_chain)
     native_primary=(selected_detail or {}).get('primary_conclusion') or {}
+    frame_explanations=list((selected_detail or {}).get('native_frame_explanations') or [])
+    if decision.get('kind')=='long_frame':
+        # Keep the common frame kernel's saved participant verdict ahead of
+        # descriptive mechanism annotations when the main verdict is unknown.
+        frame_explanations.sort(key=lambda cause:cause.get('source')!='native_participant_verdict')
     # Ordinary short-frame windows cannot inherit single-frame causes from
     # older gap investigations or external fallback results.
     fallback=(row.get('fallback') or {}) if decision.get('kind') not in ('short_frames','fence_frame') else {}
@@ -178,7 +183,9 @@ def _window_finding(row):
         comparison=dict(status='single_dataset'),
         content_paths=decision.get('content_paths') or [],
         content_path_validation=decision.get('content_path_validation') or {},
-        content_submission_summaries=decision.get('content_submission_summaries') or [],
+        # Whole-window progress summaries may include independent producers.
+        # They remain saved observations, outside a selected long frame's list.
+        content_submission_summaries=[] if long_frame else decision.get('content_submission_summaries') or [],
         presentation_validation=((selected_detail or {}).get('presentation_validation') or
                                  ((selected_detail or {}).get('result') or {}).get('presentation_validation') or {}),
         evidence_refs=[window.get('trace_url') or window.get('local_trace'),
@@ -204,8 +211,7 @@ def _window_finding(row):
             analysis_interval=decision.get('analysis_interval'),
             delivery_cycles=decision.get('delivery_cycles'),
             interval_work=row.get('interval_work') or [],
-            explanations=list(row.get('explanations') or [])+list(
-                (selected_detail or {}).get('native_frame_explanations') or [])+
+            explanations=list(row.get('explanations') or [])+frame_explanations+
                 _application_frame_conclusions(details,decision),
             conclusion_order=('impact_descending' if len(decision.get('candidate_frames') or [])>1
                               or row.get('frame_count',0)>1 or len(decision.get('pipeline_stages') or [])>1 else None),
@@ -229,11 +235,16 @@ def _application_frame_conclusions(details,decision):
     from ..analysis.results import _hypothesis_title,wait_evidence_text
     frames=decision.get('candidate_frames') or []
     output=[];selected=[]
-    if len(frames)>1:
+    long_frame=decision.get('kind')=='long_frame'
+    representative=decision.get('representative') or {}
+    if len(frames)>1 and not long_frame:
         selected=[_selected_frame_detail(details,frame,False) for frame in frames]
     for detail in details:
         observation=(detail.get('scope_identity') or {}).get('observation') or {}
         role=(observation.get('pipeline_stage') or {}).get('role')
+        if long_frame and any((observation.get('pipeline_parent_frame') or {}).get(key)!=representative.get(key)
+                              for key in ('thread_id','start_ns','end_ns')):
+            continue
         if (detail.get('analysis_purpose')=='fence_pipeline_stage' or role in ('rs_main','rs_render','composition')):
             if not any(detail is previous for previous in selected):selected.append(detail)
     for detail in selected:

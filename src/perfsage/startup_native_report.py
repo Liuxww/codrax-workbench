@@ -20,6 +20,33 @@ def _boundary(name):
         'launcher_UP':'桌面点击抬手'}.get(name,name)
 
 
+def _response_preview(view,endpoint):
+    """Render only saved native endpoint witnesses, without creating arrows."""
+    if not view or not endpoint:return view
+    from copy import deepcopy
+    view=deepcopy(view)
+    proofs=[('desktop_swap',endpoint)] if endpoint.get('thread_id') is not None else [
+        (role,endpoint.get(role)) for role in ('desktop_receive','desktop_transaction','rs_command',
+            'rs_receive','draw','render','commit','present_fence','wait')]
+    for role,proof in proofs:
+        if not isinstance(proof,dict) or any(proof.get(k) is None for k in ('thread_id','start_ns','end_ns')):continue
+        left=max(view['start_ns'],proof['start_ns']);right=min(view['end_ns'],proof['end_ns'])
+        if right<=left:continue
+        tid=str(proof['thread_id'])
+        track=next((t for t in view['tracks'] if t['thread_key']==tid and t['kind']=='slice'),None)
+        if track is None:
+            track=dict(thread_key=tid,thread_id=proof['thread_id'],thread_name='桌面响应 · '+tid,kind='slice',events=[])
+            view['tracks'].append(track)
+        identity='response:%s:%s:%s'%(tid,proof.get('source_call'),role)
+        track['events'].append(dict(id=identity,name=proof.get('name') or role,
+            start_ms=(left-view['start_ns'])/1e6,end_ms=(right-view['start_ns'])/1e6,
+            duration_ms=(proof['end_ns']-proof['start_ns'])/1e6,depth=0,
+            source_line=proof.get('source_line'),clipped=left!=proof['start_ns'] or right!=proof['end_ns']))
+        view.setdefault('selection_events',[]).append(dict(id=identity,purpose='response_endpoint_witness'))
+    view['event_count']=sum(len(t['events']) for t in view['tracks'])
+    return view
+
+
 def project(result):
     findings={}
     for finding in result['findings']:
@@ -66,12 +93,24 @@ def project(result):
         if first is not None:durations.setdefault('first_frame',(first-start)/1e6)
         complete=observation.get('complete_ns')
         if complete is None and row.get('complete_basis')=='external_Excel_interval_end':complete=end
-        views=[preview_window(f['frame_trace_window']) for f in owned if f.get('frame_trace_window')]
+        from .vnext.legacy_report_adapter import _marked_frame_trace_window
+        views=[]
+        for finding in owned:
+            if not finding.get('frame_trace_window'):continue
+            raw=preview_window(finding['frame_trace_window'])
+            marked=_marked_frame_trace_window(dict(finding,result=dict(finding,frame_trace_window=raw)),
+                finding.get('primary_conclusion') or {})
+            views.append(marked or dict(raw,evidence_events=[],evidence_relations=[]))
         if len(views)>1:raise ValueError('startup report requires a composed native preview')
-        view=views[0] if views else None
+        view=_response_preview(views[0],observation.get('response_endpoint')) if views else None
         if view is not None:
             view=dict(view,overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
-                end_ms=(p['end_us']-start/1000)/1000) for p in stages if not p['causes']])
+                end_ms=(p['end_us']-start/1000)/1000) for p in stages if not p['causes']],
+                focus_regions=[dict(label=cost['title'],start_ms=(min(a for a,b in cost['intervals_us'])*1000-start)/1e6,
+                    end_ms=(max(b for a,b in cost['intervals_us'])*1000-start)/1e6,
+                    duration_ms=cost['duration_ms'],impact_ms=cost['impact_ms'],
+                    evidence_events=view.get('evidence_events') or [],
+                    evidence_relations=view.get('evidence_relations') or []) for cost in costs])
         converted=dict(row,trace_id=observation.get('trace_id') or row.get('source_id'),
             trace_path=observation.get('trace_path',''),platform=row.get('startup_platform') or 'aosp',
             process_id=observation.get('main_thread_id',observation.get('thread_id')),
@@ -87,6 +126,11 @@ def project(result):
             startup_causes=costs,supplementary_explanations=supplements,trace_view=view,
             optimization_proposals=optimization_proposals,
             slices=[],execution_tracks=[],startup_comparison=dict(status=row.get('comparison_status','unpaired')))
+        # Older native envelopes retain desktop facts only in observation.
+        # Restore their display fields verbatim; absence is not a failed match.
+        for field in ('desktop_association','desktop_platform','desktop_application_process_id',
+                      'desktop_application_name','desktop_click_thread_id','desktop_click_process_id'):
+            if field not in converted and field in observation:converted[field]=observation[field]
         rows.append(converted)
     applications=[]
     for app in result['applications']:

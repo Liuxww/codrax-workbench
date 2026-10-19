@@ -26,6 +26,9 @@ public:
     // Exact selected PresentFence batch, independent of application Buffer
     // linkage. RS tasks require the same process and unique vsync cycle.
     Value fence_stages(I start_ns,I end_ns,I lookback_ns,bool harmony,const ControlView&) const;
+    // Request scheduling witnesses only: exact application/render frame plus
+    // complete IPC services or a continuous observed wakeup chain, not display.
+    Value request_vsync_paths(I start_ns,I end_ns,const ControlView&) const;
 private:
     struct Data;
     // Backward chain for one observed PresentFence wait. The Fence-window entry

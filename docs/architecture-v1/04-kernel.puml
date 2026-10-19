@@ -36,7 +36,7 @@ class KernelSession <<C++>> {
   +scope identity: recorded Trace thread/process names; explicit business application takes precedence
   +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals
   +associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional
-  +frame_preview_facts(scope): bounded nanosecond state/call facts and observed wake relations; Python formats report
+  +frame_preview_facts(scope): bounded state/call facts and scoped investigation wakes; explicit conclusion markers select displayed relations
   +analyze_batch(batch, cancel): ResultBatch
   +close(): void
   +resident_bytes(): uint64
@@ -77,6 +77,7 @@ class FactIndex <<C++>> {
 }
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
+  +append_desktop_response(unique click, existing first-frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference
   +ContentPathIndex: shared UI/independent producer associations, existing root rules
   +bind_observation_identity(source, input window, exact frame scope): StableObservationId
   +application_platform(config, source side): selected frame directory and radar admission
@@ -112,6 +113,7 @@ class ContentPathIndex <<C++>> {
   +summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches
   +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero
   +classification identity: target_content_presented; submission is not presentation
+  +request_vsync_paths(start, end, control): exact main/render frame + complete IPC services or continuous observed wakes; scheduling witness, never presentation
 }
 class BufferDependencyIndex <<C++>> {
   +buffer_dependency_candidate(ScopeEvidence): typed wait admission

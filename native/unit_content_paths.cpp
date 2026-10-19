@@ -92,7 +92,7 @@ struct ContentPathIndex::Data {
     std::map<I,std::vector<const Acquired*>> acquisition_cycles;
     std::vector<Flush> flushes;
     std::vector<Acquired> acquired;
-    std::vector<const Function*> fences,waits;
+    std::vector<const Function*> fences,waits,vsync_requests;
     std::vector<I> wait_prefix_end;
     std::map<std::tuple<I,I,I>,std::vector<const Function*>> fence_keys;
     std::map<I,std::vector<Pair>> services;
@@ -164,7 +164,7 @@ struct ContentPathIndex::Data {
         return wait;
     }
     const Function* producer(I tid,I stamp,Array& edges,const ControlView& control,
-                             std::string* failure=nullptr) const {
+                             std::string* failure=nullptr,bool render_request=false) const {
         std::set<std::pair<I,I>> visited;
         const auto missing=[&](const char* reason)->const Function* {
             if(failure)*failure=reason;return nullptr;
@@ -175,19 +175,53 @@ struct ContentPathIndex::Data {
         // with a cycle guard and cancellation, never a nearest-thread fallback.
         for(;;) {
             check(control);if(!visited.emplace(tid,stamp).second)return missing("binder_service_cycle");
-            if(const auto* p=enclosing(producers,tid,stamp))return p;
-            const auto group=services.find(tid);if(group==services.end())return missing("synchronous_binder_service_unavailable");
+            if(const auto* p=enclosing(render_request?draws:producers,tid,stamp,render_request))return p;
+            const auto group=services.find(tid);
+            if(group==services.end()&&!render_request)return missing("synchronous_binder_service_unavailable");
             const Pair* selected=nullptr;
-            const auto& ends=service_prefix_end.at(tid);
-            const auto first=std::upper_bound(ends.begin(),ends.end(),stamp);
-            for(std::size_t i=std::size_t(first-ends.begin());i<group->second.size();++i) {
+            if(group!=services.end()) {
+              const auto& ends=service_prefix_end.at(tid);
+              const auto first=std::upper_bound(ends.begin(),ends.end(),stamp);
+              for(std::size_t i=std::size_t(first-ends.begin());i<group->second.size();++i) {
                 const auto& service=group->second[i];if(service.received>stamp)break;
+                if(render_request&&stamp<service.end&&selected)return missing("binder_service_context_ambiguous");
                 if(stamp<service.end&&(!selected||service.received>selected->received))selected=&service;
+              }
+            }
+            if(!selected&&render_request) {
+                // A wakeup is usable only through uninterrupted known runnable /
+                // running states up to this request (or the next IPC send).
+                // Sleeping again, gaps, and conflicting sources break the chain.
+                const auto& wakes=store->wake_rows(tid);const facts::Wake* wake=nullptr;
+                auto cursor=std::upper_bound(wakes.begin(),wakes.end(),stamp,
+                    [](I t,const auto& w){return t<w.stamp;});
+                if(cursor!=wakes.begin())wake=&*--cursor;
+                if(!wake||wake->waker<=0||wake->waker==tid||wake->wait_start<0||wake->stamp<wake->wait_start)
+                    return missing("request_wakeup_source_unresolved");
+                for(auto other=cursor;other!=wakes.begin();) {
+                    --other;if(other->stamp!=wake->stamp)break;
+                    if(other->waker!=wake->waker)return missing("request_wakeup_source_ambiguous");
+                }
+                I covered=wake->stamp;const auto& states=store->state_rows(tid);
+                auto state=std::lower_bound(states.begin(),states.end(),covered,
+                    [](const auto& s,I t){return s.end<=t;});
+                for(;state!=states.end()&&covered<stamp;++state) {
+                    check(control);
+                    if(state->start>covered||(state->kind!=1&&state->kind!=2))break;
+                    covered=std::max(covered,state->end);
+                }
+                if(covered<stamp)return missing("request_wakeup_continuity_unproven");
+                edges.emplace_back(Object{{"kind","observed_wakeup"},{"sender_tid",wake->waker},
+                    {"receiver_tid",tid},{"send_ns",wake->stamp},{"receive_ns",wake->stamp},
+                    {"continuation_end_ns",stamp},
+                    {"source_line",wake->line},{"presentation_claim",false}});
+                tid=wake->waker;stamp=wake->stamp;continue;
             }
             if(!selected)return missing("flush_outside_complete_binder_service");
             edges.emplace_back(Object{{"kind","typed_binder_service"},{"sender_tid",selected->sender},
                 {"receiver_tid",selected->receiver},{"send_ns",selected->start},
                 {"receive_ns",selected->received},{"reply_ns",selected->end}});
+            if(render_request)edges.back()["continuation_end_ns"]=stamp;
             tid=selected->sender;stamp=selected->start;
         }
     }
@@ -244,6 +278,8 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
             }
             if(!usable(f))continue;
             const auto semantic=perfsage::hitrace_name(f.name);
+            static const std::regex request(R"((^|::|#|\s)RequestNextVSync(?:\b|\())",std::regex::icase);
+            if(std::regex_search(semantic.begin(),semantic.end(),request))data->vsync_requests.push_back(&f);
             if(has(f,"ProducerSurfaceDelegator::QueueBuffer")||semantic.rfind("queueBuffer",0)==0||
                 has(f,"::queueBuffer")||named(f,"NativeWindowFlushBuffer"))data->producers[thread.first].push_back(&f);
             if(named(f,"eglSwapBuffers")||named(f,"eglSwapBuffersWithDamageKHR"))
@@ -341,7 +377,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
     // Pair service entries with their stack-matching synchronous replies.
     // An unmatched reply invalidates the active stack rather than guessing.
     struct Endpoint {I stamp,tid,peer,line;bool reply;Pair pair;};std::vector<Endpoint> endpoints;
-    if(const auto* binder=data->flushes.empty()?nullptr:store.metadata_family("binder_pairs")) {
+    if(const auto* binder=(data->flushes.empty()&&data->vsync_requests.empty())?nullptr:store.metadata_family("binder_pairs")) {
         if(const auto* pairs=std::get_if<Array>(&field(*binder,"pairs").data))for(const auto& p:*pairs) {
             if((visited++&1023u)==0)check(control);
             const auto* reply=std::get_if<I>(&field(p,"reply").data);if(!reply)continue;
@@ -371,7 +407,42 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
         I end=-1;auto& prefix=data->service_prefix_end[group.first];
         for(const auto& service:group.second){end=std::max(end,service.end);prefix.push_back(end);}
     }
+    std::stable_sort(data->vsync_requests.begin(),data->vsync_requests.end(),
+        [](const auto* a,const auto* b){return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);});
     check(control);data_=std::move(data);
+}
+
+Value ContentPathIndex::request_vsync_paths(I start,I end,const ControlView& control) const {
+    Array paths;
+    auto cursor=std::lower_bound(data_->vsync_requests.begin(),data_->vsync_requests.end(),start,
+        [](const auto* request,I stamp){return request->start<stamp;});
+    for(;cursor!=data_->vsync_requests.end()&&(*cursor)->start<end;++cursor) {
+        check(control);const auto* request=*cursor;
+        Array edges;std::string failure;
+        const auto* draw=data_->producer(request->tid,request->start,edges,control,&failure,true);
+        if(!draw||edges.empty())continue;
+        const auto* name=data_->store->thread_name(draw->tid);
+        if(!name||name->find("RenderThread")==std::string::npos)continue;
+        auto origin=data_->describe(*draw,Array{});
+        if(origin.application_tid<=0)continue;
+        Array stages{Value(Object{{"role","vsync_request"},{"thread_id",request->tid},
+            {"start_ns",request->start},{"end_ns",request->end},
+            {"association","renderthread_ipc_request_next_vsync"},{"presentation_claim",false}})};
+        for(const auto& edge:edges) {
+            const I a=field(edge,"receive_ns").integer(-1),b=field(edge,"continuation_end_ns").integer(-1);
+            if(a<0||b<=a)continue;
+            const I tid=field(edge,"receiver_tid").integer(-1);
+            stages.emplace_back(Object{{"role",tid==request->tid?"vsync_request":"ipc"},{"thread_id",tid},
+                {"start_ns",a},{"end_ns",b},{"association","renderthread_ipc_request_next_vsync"},
+                {"presentation_claim",false}});
+        }
+        paths.emplace_back(Object{{"association","renderthread_ipc_request_next_vsync"},
+            {"application_frame",origin.evidence.at("application_frame")},{"render",proof(*draw)},
+            {"request",proof(*request)},{"edges",std::move(edges)},
+            {"pipeline_stages",std::move(stages)},
+            {"presentation_claim",false}});
+    }
+    return paths;
 }
 
 std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& wait,I lower,

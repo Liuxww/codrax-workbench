@@ -2584,7 +2584,7 @@ V build_startup_calculations(const ScopePlan& scopes,const ComparisonPlan& compa
             row["durations_ms"]=O{{"complete",double(end-start)/1000000.}};
         }
         for(const auto* field:{"application_environment","desktop_association","presentation_links","first_frame_evidence",
-                "response_evidence","completion_evidence","first_draw_evidence",
+                "response_evidence","response_endpoint","completion_evidence","first_draw_evidence",
                 "stop_at_first_frame_requested","presentation_endpoint_status"}) {
             const auto* value=get(scope.observation,field);if(!value)value=get(payload,field);
             if(value)row[field]=*value;

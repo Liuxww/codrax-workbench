@@ -109,8 +109,11 @@ def test_fence_native_planner_investigates_real_independent_producer(tmp_path):
     path=guest_fence_trace(tmp_path/'dual.ftrace')
     source=_source('content',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     row=dict(row=2,source_id='content',kind='fence-gap',start_ms=1180,end_ms=1251,
-             platform='guest',application_name='com.example.app',refresh_hz=30)
+             platform='guest',application_name='com.example.app',refresh_hz=15)
     analysis=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
+    # Independent producers remain investigated in a short-frame window. Once
+    # a long frame is selected, only its linked pipeline owns root queries.
+    assert analysis['window_calculations'][0]['frame_decision']['kind']=='short_frames'
     findings=analysis['scope_findings']
     assert any(f['thread_id']==100 and f.get('content_paths') for f in findings)
     independent=[f for f in findings if f['thread_id']==102]
@@ -186,7 +189,7 @@ def test_fence_range_has_one_saved_submission_summary_and_keeps_original_primary
     path=guest_fence_trace(tmp_path/'fence-summary.ftrace')
     source=_source('content',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     row=dict(row=2,source_id='content',kind='fence-gap',start_ms=1150,end_ms=1251,
-             platform='guest',application_name='com.example.app',refresh_hz=30)
+             platform='guest',application_name='com.example.app',refresh_hz=15)
     analysis=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
     calculation=analysis['window_calculations'][0]
     summaries=calculation['frame_decision']['content_submission_summaries']

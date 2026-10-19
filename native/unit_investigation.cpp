@@ -1125,14 +1125,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         }
         if(!matched)++unavailable_relations;
     }
-    // Keep the original main/RT display relations as factual annotations.
-    for(const I tid:base_threads) {
-        check_cancel(control);const auto& wakes=store.wake_rows(tid);
-        auto it=std::lower_bound(wakes.begin(),wakes.end(),scope.start_ns,
-            [](const facts::Wake& wake,I stamp){return wake.stamp<stamp;});
-        for(;it!=wakes.end()&&it->stamp<scope.end_ns;++it)
-            if(base_threads.count(it->waker))append_wake(tid,*it);
-    }
+    // Coincident main/RT wakes remain in the immutable Store. A conclusion
+    // preview carries only relations selected by the scoped investigation.
     const auto state_track=[&](const Value& raw,I tid,I observed_count) {
         const auto key=std::to_string(tid);const auto* recorded_name=store.thread_name(tid);
         const auto& all_states=value_array(raw.at("states"));std::set<std::size_t> selected;

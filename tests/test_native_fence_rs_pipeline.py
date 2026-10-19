@@ -40,9 +40,12 @@ def test_guest_composition_is_investigated_for_fixed_long_and_short_main(tmp_pat
     decision=window['frame_decision']
     assert decision['kind']==('long_frame' if scale==1 else 'short_frames')
     assert not decision.get('pipeline_selection')
-    assert {r['role'] for r in decision['pipeline_stages']}=={'application','render','composition'}
-    assert len([d for d in window['details'] if d['thread_id']==302])==1
-    assert any(d['thread_id']==302 and d['analysis_purpose']=='fence_pipeline_stage' for d in analysis['scope_findings'])
+    # The confirmed selected-long-frame policy excludes an independently
+    # observed Fence batch unless it is linked to that application frame.
+    expected={'application','render'} if scale==1 else {'application','render','composition'}
+    assert {r['role'] for r in decision['pipeline_stages']}==expected
+    assert len([d for d in window['details'] if d['thread_id']==302])==(0 if scale==1 else 1)
+    assert any(d['thread_id']==302 and d['analysis_purpose']=='fence_pipeline_stage' for d in analysis['scope_findings'])==(scale!=1)
     before=deepcopy(window)
     payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
     assert len(payload['frame']['items'])==1
@@ -80,14 +83,16 @@ def harmony_trace(path,*,transaction=True,render_vsync=99,render_pid=300,duplica
     return path
 
 
-def test_guest_fence_batch_is_investigated_without_buffer_application_link(tmp_path):
+def test_guest_unlinked_fence_batch_is_not_attributed_to_selected_long_frame(tmp_path):
     path=guest_fence_trace(tmp_path/'no-buffer-link.ftrace')
     path.write_text(path.read_text('utf8').replace('QueueBuffer','UnknownQueue')
         .replace('FlushBuffer','UnknownFlush').replace('AcquireBuffer','UnknownAcquire'),encoding='utf8')
     _,window=execute(tmp_path,path,'guest',1180,1251)
     decision=window['frame_decision']
     assert not decision.get('content_paths')
-    assert 302 in {d['thread_id'] for d in window['details']}
+    assert decision['kind']=='long_frame'
+    assert decision['conclusion_scope']=='selected_frame_and_linked_pipeline'
+    assert 302 not in {d['thread_id'] for d in window['details']}
     assert decision['pipeline_stage_resolution']['application_association']=='unresolved'
 
 

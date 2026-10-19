@@ -1,5 +1,13 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-19 启动响应与证据图修复
+
+桌面响应端点在 C++ ScopePlanner 的实际启动调用链中补齐；不恢复已删除的 Python
+送显匹配器。鸿蒙复用现有 Render／Commit／Fence 证明并约束到桌面事务
+实际消费的 RS 周期；Android 使用唯一桌面进程的明确 swap 兜底。Python 只适配已存
+端点并复用共用结论标记，前端只显示显式结论关系。原始首因、预算和缓存版本不变。
+新增端点字段与示意图以 contracts.md 和 uml-model.json 为准。
+
 ## 2026-10-19 Fence 报告质量修复
 
 原生证据投影补齐锁等待规范影响字段，ContentPathIndex 保存已选 Fence 等待事实；
@@ -1163,3 +1171,10 @@ Agent 4将三个现有策略移至独占C++模块，旧入口只组合并接入�
 io_intervals/quality_count变化已单独修复并保留首次失败记录，不通过更新基线消除差异。
 新事实要求升级fact/parser缓存身份，存储generation和旧结果读端保持；这不是Python
 回退或新增Python事实。验收及残留边界见[RS2集成记录](../agent-tasks/resource-solutions-rs2/integration-results.md)。
+
+### 2026-10-19 Fence 选中长帧与请求唤醒链
+
+范围选择及 RequestNextVSync 关联直接修改既有 C++ ContentPathIndex、
+WindowSubmissionIndex 和 ScopePlan 调用链，Python 只投影已保存事实。
+用户确认长帧只分析所选帧与已关联阶段，独立帧和未关联 RS 批次不再进入长帧查询；
+短帧窗口保持原行为。这是明确业务范围变化，不重生成冻结输出基线。

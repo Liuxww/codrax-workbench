@@ -1192,6 +1192,29 @@ scope 查询和 Store，不经 Python 重解析。Python 报告投影负责 sche
 仍可展示已观测缩略图，不生成根因标记。补充机制决策也必须携带 reason，结果校验
 继续严格拒绝缺字段，不在 Python 猜测补写。
 
+## 2026-10-19 启动桌面响应与结论缩略图
+
+报告展示补充：启动投影优先保留顶层 `desktop_association`，仅在字段不存在时原样
+投影 `observation` 内已保存的桌面关联及线程／进程身份。概览与逐次详情明确显示关联
+状态；缺字段显示“记录未提供”，不得改写成“未关联”。`explicit_bundle` 与
+`explicit_package` 均按明确标识显示，候选冲突与目标 bundle 缺失分别说明。
+点击已关联但无响应端点的记录明确显示“响应终点未观测”。这属于报告投影，
+不新增匹配、事实查询、时长推断或原生接口，不改变原始首因及统计。
+
+范围规划在已唯一关联点击的原生调用链中生成 `response_ns`、`response_evidence`
+和可选 `response_endpoint`。鸿蒙只接纳点击后首个桌面 ReceiveVsync 子树事务、唯一
+有效 RS 消费、同进程同 VSync Render／Commit 和精确 Fence 等待结束；缓存、跳过、
+重复代次和缺链不补值。Android 桌面通过明确包名的 QueuedBuffer 或完整主线程包名
+确认唯一进程，使用同进程完整 swapBuffers 结束作为
+`desktop_owned_swapBuffers_fallback`，明确 `presentation_claim=false`。输入分发进程
+不能替代桌面归属，提交计数不充当响应终点。范围保持点击至既有应用首帧边界。
+统计仍由 C++ 计算，Python 仅投影已存端点与证据，不改变首因和完整取证范围。
+
+缩略图是结论证据投影：原生预览不额外枚举同期主／渲染线程间的全部唤醒。
+启动投影复用共用根因证据标记；阶段概览和局部图均只绘制显式
+`evidence_relations`，流水线另沿既有 `selection_relations`。仅有同一端点、线程连通或
+阶段时间重叠不构成连线准入；完整分析图和事实保留，缺证据不扩展上下文凑图。
+
 ## 2026-10-16 调查阶段中断事实生命周期
 
 中断事实由既有 EvidencePacket 测量并提供有序统计。调查阶段不得通过临时
@@ -2968,3 +2991,32 @@ selection_events 复用已有展示字段，可附 purpose=pipeline_context、ro
 函数的已保存父链、相关线程完整已有调度和精确唤醒端点，继续过滤无关调用与关系。
 pipeline_gaps 明确说明 CompThread 未保存关联片段、Present Fence 未观测等待点等缺口，
 不把无片段画成零活动或已排除。本次没有跨语言 ABI、缓存版本或架构类型变化。
+
+## 2026-10-19 选中长帧与 RequestNextVSync 链路
+
+用户确认的新口径覆盖上述多帧合并在 long_frame 下的行为：选定长帧后，只查询该帧及
+已关联流水线；candidate_frames 仍保留搜索候选，不把其他独立帧或未关联 RS 批次
+作为该帧根因。无长帧的 short_frames 继续原多帧调查。conclusion_scope 保存
+selected_frame_and_linked_pipeline。原固定主线程首因优先级保留，流水线兜底仍按
+既有实测影响选首因，不相加、不以长帧本身代替具体根因。
+
+ContentPathIndex.request_vsync_paths(start,end,control) 在既有三周期回看范围内查找
+完整 RequestNextVSync，复用 Binder 服务反查，或使用实际 sched 唤醒逐级追溯。
+唤醒到下一次发送／请求之间须有完整 Running/Runnable 覆盖；再次睡眠、未知状态、
+断链或冲突拒绝关联。源头须为应用同进程唯一帧号的 RenderThread 完整调用；
+请求不按相近时间绑定应用。request_vsync_paths 保存 application_frame、render、
+request、edges、pipeline_stages 以及 presentation_claim=false；新增阶段
+vsync_request，stage_mask=32。完整请求调用参与既有墙钟并集及共用原生根因调查，
+不把请求后任意 RS 周期、等待空档或实际送显当作已证实事实。索引仅借用原始调用，
+请求按时间排序定位；多级反查保留循环检查、取消与原有查询预算约定。
+
+报告只投影上述保存的关联事实及实际发送／接收时刻，缩略图标出 IPC／唤醒流，
+选中长帧的补充结论须有匹配 pipeline_parent_frame，不并入其他候选帧。
+
+链路的中转阶段也进入原生调查：每条 edge 保存 continuation_end_ns；完整 IPC
+服务使用已接收时刻到下一次发送／请求时刻的前缀，调度唤醒使用已验证连续
+Running/Runnable 的激活前缀。它们以 ipc 阶段（与 vsync_request 共用 mask=32）
+加入区间并集，不包含 IPC 发出到接收之间未证明的空档，也不计请求之后的回复工作。
+因此末端 RequestNextVSync 很短时，中间 IPC 的长工作仍能准入并接受共用根因调查。
+长帧报告不把窗口级独立提交摘要混入根因列表；原始摘要仍保留。主线程首因未确认而
+已保存共用内核的 RenderThread participant 首因时，显示其原有名称先于描述性机制注解。

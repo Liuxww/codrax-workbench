@@ -5625,3 +5625,55 @@ RenderThread，并明确 Present Fence 未记录。真实数据经当前投影�
 名称、顺序、影响、状态均与原报告一致，overview 完全一致；当前报告另补既有保存的
 state_hypothesis/function_detail/merged_explanations 元数据，不改原字段。result.json
 SHA-256 验证未变；SVG 经本地栅格化检查，不打开报告，不更新冻结基线。
+
+### 2026-10-19 启动报告桌面关联状态展示
+
+用户补充内部报告没有桌面点击关联状态。报告投影发现旧结果可将桌面关联仅保存在
+observation，现仅在顶层字段不存在时原样恢复该已存事实；缺字段不判定未关联。
+单侧概览及逐次详情显示“已关联／未关联／待确认／记录未提供”，并区分点击已关联
+但响应终点未观测。explicit_bundle 不再误标为时序兜底。无新查询或内核规则，
+无需重编 C++，继续使用上一轮实际验证的原生构建。33 项含原生组合与报告投影回归通过，
+不修改真实输入、已有历史报告或冻结基线。验收与本机部署收据分别见
+outputs/startup-desktop-status-20261019 与 outputs/workbench-local/deployments/startup-desktop-status-20261019。
+
+### 2026-10-19 启动桌面响应与结论缩略图
+
+原生范围规划补齐唯一点击关联后的桌面响应端点。鸿蒙使用首个桌面 ReceiveVsync 内事务、
+唯一有效 RS 消费、同进程同 VSync Render／Commit 和精确 Fence 等待；Android 使用明确
+桌面包名对应的唯一进程及完整 swapBuffers，明确兜底而非物理送显。输入分发进程不得
+当作桌面。卓易通使用相同鸿蒙解析，正反例通过实际 native ABI 验证。
+
+启动报告复用共用根因证据标记；原生预览去掉额外同期主／渲染线程唤醒枚举。前端阶段图
+只显示显式结论关系及已保存流水线证据，不按端点或连通线程扩展。缺证据不标注成已支持
+的根因，完整分析事实不变。已保存响应证明作为小片段投影，不补造箭头。
+
+集成时修复可选 application_frame 缺失的空对象访问；两项旧 Fence 预期按本日已确认的
+selected_frame_and_linked_pipeline 口径验证：长帧不归因未关联 RS 批次，短帧保留原调查。
+未重新生成冻结基线。
+
+最终原生完整回归 112 passed，桌面响应专项扩展 8 passed，6 组前端验证通过；本机真实
+AOSP 输入回放响应 65.101 ms、之后首帧 610.038 ms，原始首因机制／状态／影响统计一致。
+最终单次原生回放 60.014 秒，仅记录该输入，不能外推 4000 份吞吐。原始 Trace 与已发布
+历史报告未修改，未自动打开报告。内部卓易通真实输入不可访问，其桌面匹配缺失与端点
+缺失仍待用户区分。构建、回放和部署收据见 outputs/startup-response-focus-20261019 与
+outputs/workbench-local/deployments/startup-response-focus-20261019。
+
+### 2026-10-19 Fence RequestNextVSync 与所选长帧
+
+按用户确认收窄长帧调查范围，保留短帧多帧模式；原生复用完整 Binder 服务反查，
+补充连续调度唤醒关联及完整 RequestNextVSync 阶段，接入共用根因内核。
+Python 报告只投影保存阶段和 IPC／唤醒时刻，不重新判定根因或实际送显。
+验证使用合成 Trace；内部案例不可提供，不能声称已在该内部 Trace 上复测。
+
+验证完成：Windows Clang 实际构建 runtime/build/fence-request-chain-20261019/perfsage.dll，
+16 项 C++ smoke 通过；98 项相关 Python／原生端到端回归在 26.52s 内通过，
+前端结论聚焦 Node 测试通过，UML 接口及渲染校验通过。未重生成冻结输出基线；
+原 shader_compile 首因名称断言保持通过。新增合成正例包含多级 Binder、多级唤醒，
+以及中转 38ms、末端 RequestNextVSync 0.5ms；反例覆盖断链、再次睡眠、
+RenderThread 歧义及半开区间边界。窗口独立提交摘要保留原始事实，不混入长帧结论。
+
+实际 DLL 路径及全部源文件 SHA256 再次核验通过。三次合成端到端测量（含文件生成、
+原生解析／查询与结果投影，非受控设备基准）：IPC 链中位 335.18ms、4 个查询范围；
+100 帧重复编号中位 217.45ms，仅查询选中主帧和关联渲染共 2 个范围。记录位于
+tmp/request-performance-20261019/verification.json（本地临时产物）。没有 4000 份真实
+Trace 吞吐基准或 Linux 构建结果，也无法对用户未提供的内部 Trace 复测。
