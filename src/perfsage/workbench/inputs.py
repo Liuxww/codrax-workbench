@@ -150,6 +150,14 @@ class UploadSink:
     """An unfinished upload has no dataset or asset record and cannot execute."""
     def __init__(self, store, project_id, creator, name, side='target', kind='trace', limits=None, temporary_prefix='',
                  *, serialize_stream_writes=True):
+        self._configure(store,project_id,creator,name,side,kind,limits,temporary_prefix,serialize_stream_writes)
+        try:
+            self.stream = self.temporary.open('xb')
+        except OSError as exc:
+            raise _disk_error(exc) from exc
+
+    def _configure(self,store,project_id,creator,name,side,kind,limits,temporary_prefix,serialize_stream_writes,
+                   asset_id=None,dataset_id=None):
         _selection(side, kind)
         if not isinstance(name, str) or not name or len(name) > 255 or any(c in name for c in '/\\:\x00'):
             raise WorkbenchError('invalid_upload_name')
@@ -162,7 +170,7 @@ class UploadSink:
             raise ValueError('serialize_stream_writes must be boolean')
         self.serialize_stream_writes=serialize_stream_writes
         self.size, self.digest, self.closed = 0, hashlib.sha256(), False
-        self.dataset_id, self.asset_id = identity('dataset'), identity('asset')
+        self.dataset_id, self.asset_id = dataset_id or identity('dataset'), asset_id or identity('asset')
         self.directory = store.project_dir(project_id) / 'uploads'
         self.directory.mkdir(parents=True, exist_ok=True)
         # User names are metadata, never filesystem components.
@@ -172,10 +180,21 @@ class UploadSink:
         self.destination = self.directory / (self.asset_id + Path(name).suffix.lower())
         self.reservation = self.temporary.with_name(self.temporary.name+'.capacity.json')
         self.reserved_size = None
-        try:
-            self.stream = self.temporary.open('xb')
-        except OSError as exc:
-            raise _disk_error(exc) from exc
+
+    @classmethod
+    def reopen_reserved(cls,store,record,limits):
+        """Reopen only a server-issued, reserved resumable HTTP upload identity."""
+        import re
+        for key,prefix in (('asset_id','asset'),('dataset_id','dataset')):
+            if not re.fullmatch(prefix+r'-[0-9a-f]{32}',record[key]):
+                raise WorkbenchError('invalid_upload_identity')
+        sink=cls.__new__(cls)
+        sink._configure(store,record['project_id'],record['creator'],record['name'],record['side'],
+                        record['kind'],limits,'',False,record['asset_id'],record['dataset_id'])
+        if _linked(sink.temporary):raise WorkbenchError('input_changed',409)
+        sink.stream=sink.temporary.open('r+b')
+        sink.reserved_size=record['size']
+        return sink
 
     def write(self, block):
         if self.closed:

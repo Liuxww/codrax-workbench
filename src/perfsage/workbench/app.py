@@ -44,6 +44,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     analysis_revision = _engine_revision()
     app.state.store=store;app.state.auth=auth
     app.state.result_archives=result_archives
+    from .upload_sessions import UploadSessions,CHUNK_SIZE,PARALLEL_REQUESTS
+    upload_sessions=UploadSessions(store,quota)
+    upload_capacity=BoundedSemaphore(PARALLEL_REQUESTS)
     assistant_capacity=BoundedSemaphore(2)
     from .conversations import Conversations, validate_snapshot
     conversations=Conversations(store)
@@ -680,6 +683,61 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             with store.db(write=True) as db:job=queued(db,actor,project,'prepare',{},identity('request'),result['id'])
             result['job']=public_job(job)
         return result
+
+    def upload_actor(project,request,mutation=False):
+        actor=user(request,mutation);auth.authorize(actor,project,'dataset.write')
+        return actor
+
+    @app.get(API+'/projects/{project}/uploads/sessions')
+    def list_upload_sessions(project:str,request:Request):
+        actor=upload_actor(project,request)
+        return upload_sessions.listing(project,actor['id'])
+
+    @app.post(API+'/projects/{project}/uploads/sessions')
+    async def begin_upload_session(project:str,request:Request):
+        actor=await run_in_threadpool(upload_actor,project,request,True)
+        value=await body(request,('name','size','sha256','side','kind'),('name','size','sha256'))
+        return await run_in_threadpool(upload_sessions.begin,project,actor['id'],**value)
+
+    @app.get(API+'/projects/{project}/uploads/sessions/{session_id}')
+    def upload_session_status(project:str,session_id:str,request:Request):
+        actor=upload_actor(project,request)
+        return upload_sessions.status(session_id,project,actor['id'])
+
+    @app.post(API+'/projects/{project}/uploads/sessions/{session_id}/chunks/{index}')
+    async def upload_session_chunk(project:str,session_id:str,index:int,request:Request):
+        actor=await run_in_threadpool(upload_actor,project,request,True)
+        expected=await run_in_threadpool(upload_sessions.chunk_length,session_id,project,actor['id'],index)
+        if not upload_capacity.acquire(blocking=False):raise WorkbenchError('upload_busy',429,'上传繁忙，请稍后重试。')
+        try:
+            block=bytearray()
+            async for part in request.stream():
+                await run_in_threadpool(upload_actor,project,request)
+                if len(block)+len(part)>expected:raise WorkbenchError('invalid_upload_chunk')
+                block.extend(part)
+            def commit_chunk():
+                upload_actor(project,request)
+                return upload_sessions.put(session_id,project,actor['id'],index,block,
+                                           request.headers.get('x-chunk-sha256',''))
+            return await run_in_threadpool(commit_chunk)
+        finally:upload_capacity.release()
+
+    @app.post(API+'/projects/{project}/uploads/sessions/{session_id}/complete',status_code=202)
+    async def complete_upload_session(project:str,session_id:str,request:Request):
+        actor=await run_in_threadpool(upload_actor,project,request,True)
+        def complete():
+            def authorized():upload_actor(project,request);return False
+            result=upload_sessions.complete(session_id,project,actor['id'],authorized)
+            with store.db(write=True) as db:
+                job=db.execute("SELECT * FROM jobs WHERE dataset_id=? AND kind='prepare' ORDER BY created LIMIT 1",(result['id'],)).fetchone()
+                if job is None:job=queued(db,actor,project,'prepare',{},identity('request'),result['id'])
+            return dict(result,job=public_job(job))
+        return await run_in_threadpool(complete)
+
+    @app.delete(API+'/projects/{project}/uploads/sessions/{session_id}')
+    async def cancel_upload_session(project:str,session_id:str,request:Request):
+        actor=await run_in_threadpool(upload_actor,project,request,True)
+        return await run_in_threadpool(upload_sessions.cancel,session_id,project,actor['id'])
 
     @app.post(API+'/projects/{project}/uploads',status_code=202)
     async def upload(project:str,request:Request):
