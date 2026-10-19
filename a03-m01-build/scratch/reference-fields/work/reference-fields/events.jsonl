@@ -1,7 +1,0 @@
-{"timestamp":1792269965.4122689,"engine":"vnext-r5/1","run_id":"reference-fields","stage":"scope_catalog","status":"running","sources":2}
-{"timestamp":1792269965.4429305,"engine":"vnext-r5/1","run_id":"reference-fields","stage":"scope_catalog","status":"not_installed","cases":0,"operations":0}
-{"timestamp":1792269965.4630275,"engine":"vnext-r5/1","run_id":"reference-fields","stage":"import","status":"succeeded","sources":2}
-{"timestamp":1792269968.76388,"engine":"vnext-r5/1","run_id":"reference-fields","stage":"native_unit","status":"running","unit_identity":"case-batch-0f69b87729beb73c"}
-{"timestamp":1792269969.078197,"engine":"vnext-r5/1","run_id":"reference-fields","stage":"native_unit","status":"completed","finished":1,"total":1,"unit_identity":"case-batch-0f69b87729beb73c"}
-{"timestamp":1792269972.349134,"engine":"vnext-r5/1","run_id":"reference-fields","stage":"analyze","status":"succeeded","elapsed_ms":1351.376,"groups":1}
-{"timestamp":1792269972.7227647,"engine":"vnext-r5/1","run_id":"reference-fields","stage":"reconcile","status":"succeeded","elapsed_ms":170.156,"artifact":"F:\\Pythonproject\\PerfSage\\a03-m01-build\\scratch\\reference-fields\\work\\reference-fields\\reconciliation.json"}

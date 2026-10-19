@@ -1,6 +1,0 @@
-com.example.app-100 (100) [000] .... 0.900000000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120
-com.example.app-100 (100) [000] .... 1.000000000: print: B|100|Choreographer#doFrame 41
-com.example.app-100 (100) [000] .... 1.000100000: print: B|100|BusinessPaint
-com.example.app-100 (100) [000] .... 1.000150000: print: E
-com.example.app-100 (100) [000] .... 1.080000000: print: E
-com.example.app-100 (100) [000] .... 1.090000000: sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120

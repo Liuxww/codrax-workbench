@@ -1,6 +1,0 @@
-{"timestamp":1792267384.5169754,"engine":"vnext-r5/1","run_id":"m01","stage":"scope_catalog","status":"running","sources":2}
-{"timestamp":1792267384.532932,"engine":"vnext-r5/1","run_id":"m01","stage":"scope_catalog","status":"not_installed","cases":0,"operations":0}
-{"timestamp":1792267384.5649395,"engine":"vnext-r5/1","run_id":"m01","stage":"import","status":"succeeded","sources":2}
-{"timestamp":1792267389.033585,"engine":"vnext-r5/1","run_id":"m01","stage":"native_unit","status":"running","unit_identity":"case-batch-6a3f3b136b86df1d"}
-{"timestamp":1792267389.2638628,"engine":"vnext-r5/1","run_id":"m01","stage":"native_unit","status":"completed","finished":1,"total":1,"unit_identity":"case-batch-6a3f3b136b86df1d"}
-{"timestamp":1792267389.5147583,"engine":"vnext-r5/1","run_id":"m01","stage":"analyze","status":"failed","error_type":"PermissionError","error":"[WinError 5] 拒绝访问。: 'F:\\\\Pythonproject\\\\PerfSage\\\\a03-m01-build\\\\scratch\\\\case-001\\\\work\\\\m01\\\\codrax-result-l6iijqo2'"}
