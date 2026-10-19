@@ -934,7 +934,10 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
     std::string purpose=startup?"startup":(requested_kind=="fence-window"||requested_kind=="fence-gap"||
         text(row.at("kind"))=="fence-gap"?"fence_window":"explicit_window");
     const auto& frames=frame_refs[*source];
-    if(has_tid) {
+    // A Fence window is an observation interval. An explicit application TID
+    // constrains frame discovery; it does not make that interval an application
+    // work scope (the submitted frame may have completed before the Fence).
+    if(has_tid&&purpose!="fence_window") {
         add_scope(plan,*source,tid,start,end,row,purpose,frames,owned_tids);
         plan.external_frame_resolution.push(Object{{"status","explicit_range"},
             {"source_index",std::int64_t(*source)},{"scope_ordinal",std::int64_t(plan.scopes.size()-1)},
@@ -949,7 +952,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         const auto search_start=std::max<I>(0,start-1000000000LL);
         std::vector<std::int64_t> frame_columns;
         std::vector<std::size_t> source_frames;
-        for(const auto& frame:frames)if(frame.start<end&&frame.end>search_start&&
+        for(const auto& frame:frames)if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>search_start&&
             ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
             frame_columns.insert(frame_columns.end(),{frame.tid,frame.start,frame.end,1});
             source_frames.push_back(frame.row);
@@ -1015,7 +1018,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
                 for(const auto& frame:frames)if(frame.row==source_row){selected_tid=frame.tid;break;}
             }
             std::size_t linked=0;
-            for(const auto& frame:frames)if(frame.start<finish&&frame.end>begin&&
+            for(const auto& frame:frames)if((!has_tid||frame.tid==tid)&&frame.start<finish&&frame.end>begin&&
                 (selected_tid<=0||frame.tid==selected_tid)&&
                 ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
                 Value observation=Object{{"window",row},{"frame_scope",range_record(begin,finish,"resolved","fence_reverse")},
@@ -1050,7 +1053,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
             const auto fallback_start=std::max<I>(0,start-lookback);
             std::size_t linked=0;
             Array fallback_frames;
-            for(const auto& frame:frames)if(frame.start<end&&frame.end>fallback_start&&
+            for(const auto& frame:frames)if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>fallback_start&&
                 ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
                 fallback_frames.emplace_back(frame_proof(frame));
                 Value observation=Object{{"window",row},{"frame_scope",range_record(fallback_start,end,"fallback","fixed_lookback")},
@@ -1271,6 +1274,45 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     I indices[4]={-1,-1,-1,-1};
     if(perfsage_select_application_window(columns.data(),frames.size(),start,end,threshold,indices))
         throw std::runtime_error("native application window selector rejected frame directory");
+    // The established main-thread duration selector keeps priority. A linked
+    // whole renderer/composition task can exceed it even when doFrame is short.
+    // Relative outliers additionally need an absolute half-threshold floor.
+    Value pipeline_selection;perfsage::unit::FramePipelineWork selected_pipeline;
+    if(indices[0]<0&&submission_indices&&!frames.empty()) {
+        auto& index=(*submission_indices)[*source];
+        if(!index)index=std::make_shared<perfsage::unit::WindowSubmissionIndex>(store,control);
+        std::vector<perfsage::unit::FramePipelineWork> costs;costs.reserve(frames.size());
+        for(const auto& frame:frames)costs.push_back(index->pipeline_work(frame,Value(content_paths),control));
+        auto choose=[&](std::size_t position,const char* basis,I median,I peers) {
+            if(indices[0]>=0) {
+                const auto previous=std::size_t(indices[0]);
+                if(std::make_tuple(frames[position].at("relation").text()!="prior",frames[position].at("overlap_ns").integer(),costs[position].duration_ns,frames[position].at("end_ns").integer())<=
+                   std::make_tuple(frames[previous].at("relation").text()!="prior",frames[previous].at("overlap_ns").integer(),costs[previous].duration_ns,frames[previous].at("end_ns").integer()))return;
+            }
+            indices[0]=I(position);selected_pipeline=costs[position];
+            pipeline_selection=Object{{"basis",basis},{"duration_ns",selected_pipeline.duration_ns},
+                {"stage_mask",I(selected_pipeline.stages)},{"threshold_ns",threshold},
+                {"relative_floor_ns",threshold/2},{"peer_count",peers},{"peer_median_ns",median>0?Value(median):Value()},
+                {"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
+        };
+        for(std::size_t i=0;i<costs.size();++i)
+            if((costs[i].stages&6)&&costs[i].duration_ns>threshold)choose(i,"pipeline_absolute_threshold",0,0);
+        if(indices[0]<0)for(std::size_t i=0;i<costs.size();++i) {
+            const auto& cost=costs[i];if(!(cost.stages&6)||cost.duration_ns<=threshold/2)continue;
+            std::vector<I> peers;
+            for(const auto& neighbour:index->neighbours(frames[i],control)) {
+                if(neighbour.at("process_id").integer(-1)!=frames[i].at("process_id").integer(-2))continue;
+                const auto sample=index->pipeline_work(neighbour,Value(content_paths),control);
+                if(sample.stages==cost.stages&&sample.duration_ns>0)peers.push_back(sample.duration_ns);
+            }
+            if(peers.size()<3)continue;
+            std::sort(peers.begin(),peers.end());
+            const I median=peers.size()%2?peers[peers.size()/2]:
+                peers[peers.size()/2-1]+(peers[peers.size()/2]-peers[peers.size()/2-1])/2;
+            if(static_cast<long double>(cost.duration_ns)>=1.5L*median&&cost.duration_ns-median>=2000000)
+                choose(i,"pipeline_relative_outlier",median,I(peers.size()));
+        }
+    }
     Value decision=Object{{"kind",frames.empty()?(content_paths.empty()?"no_frame":"content_producer"):indices[0]>=0?"long_frame":"short_frames"},
         {"representative",Value()},{"threshold_ns",threshold},{"candidate_frames",Value(frames)},
         {"refresh_period_ns",round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))))},
@@ -1282,6 +1324,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     decision["matching_method"]=time_fallback?"time_window":content_frame_linked?"buffer_association":
         text(decision.at("frame_search_source"))=="fence_reverse"?"fence_association":"explicit_thread_window";
     decision["time_fallback_used"]=time_fallback;
+    if(!pipeline_selection.null())decision["pipeline_selection"]=pipeline_selection;
     if(time_fallback) {
         decision["association_status"]="unresolved";
         decision["fallback_reason"]=plan.fence_quality.items()[qualities].at("application_match_proof").at("reason");
@@ -1296,6 +1339,36 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         decision["analysis_interval"]=Object{{"start_ns",left},{"end_ns",frame.at("end_ns")},
             {"interval_ns",frame.at("end_ns").integer()-left},
             {"basis",indices[3]>=0?"previous_frame_end_to_current_frame_end":"frame_duration"}};
+        if(!pipeline_selection.null()) {
+            // Keep the original main-frame identity/display bounds. Add only
+            // proven stage work not already enclosed by the main scope so a
+            // long renderer tail reaches the common root engine in full.
+            Array ranges;
+            for(const auto& range:selected_pipeline.ranges) {
+                ranges.emplace_back(Object{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
+                bool composition_stage=false;
+                for(const auto& path:content_paths) {
+                    const auto& app=path.at("application_frame");
+                    if(!object(app)||text(path.at("association"))!="binder_queue_sequence_cycle_batch"||
+                        app.at("thread_id").integer(-1)!=frame.at("thread_id").integer()||
+                        app.at("start_ns").integer(-1)!=frame.at("start_ns").integer()||
+                        app.at("end_ns").integer(-1)!=frame.at("end_ns").integer())continue;
+                    for(const auto* role:{"composition","commit"}) {
+                        const auto& point=path.at(role);
+                        if(object(point))composition_stage|=point.at("thread_id").integer(-1)==range.tid;
+                    }
+                }
+                if(range.tid==frame.at("thread_id").integer()||
+                    (!composition_stage&&range.start_ns>=frame.at("start_ns").integer()&&range.end_ns<=frame.at("end_ns").integer()))continue;
+                const bool existing=std::any_of(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),[&](const auto& scope){
+                    return scope.tid==range.tid&&scope.start_ns==range.start_ns&&scope.end_ns==range.end_ns;});
+                if(!existing) {
+                    Value observation=Object{{"window",row},{"pipeline_parent_frame",frame},{"pipeline_selection",pipeline_selection}};
+                    add_scope(plan,*source,range.tid,range.start_ns,range.end_ns,observation,"fence_pipeline_stage",frame_refs[*source]);
+                }
+            }
+            decision["pipeline_selection"]["ranges"]=std::move(ranges);
+        }
     }
     Array markers;
     if(qualities<plan.fence_quality.items().size()) {

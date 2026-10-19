@@ -198,6 +198,7 @@ def _window_finding(row):
             interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
+            pipeline_selection=decision.get('pipeline_selection'),
             analysis_interval=decision.get('analysis_interval'),
             delivery_cycles=decision.get('delivery_cycles'),
             interval_work=row.get('interval_work') or [],
@@ -208,6 +209,7 @@ def _window_finding(row):
             reverse_chains=decision.get('reverse_chains'),chain_diagnostics=decision.get('chain_diagnostics'),
             frame_association_status=decision.get('association_status'),
             candidate_frames=decision.get('candidate_frames') or [],
+            application_frames=_application_frame_evidence(details,decision),
             thread_interaction=row.get('thread_interaction'),
             trace_evidence=row.get('interval_trace_evidence'),
             renderthread_submission=row.get('renderthread_submission'),
@@ -216,6 +218,33 @@ def _window_finding(row):
             unresolved_diagnostics=row.get('unresolved_diagnostics') or [],
             experience_impact=experience,
             **({'drawing_duration_ms':decision['drawing_duration_ns']/1e6} if decision.get('gap_scope') else {}))),status
+
+
+def _application_frame_evidence(details,decision):
+    """Keep saved per-frame verdicts separate from the window's causal claim."""
+    from ..analysis.results import _hypothesis_title,wait_evidence_text
+    frames=decision.get('candidate_frames') or []
+    if decision.get('kind')!='short_frames' and len(frames)<2:return []
+    output=[]
+    for frame in frames:
+        detail=_selected_frame_detail(details,frame,False)
+        causes=[]
+        if detail:
+            primary=detail.get('primary_conclusion') or {}
+            if primary:
+                causes.append(dict(root_cause=_hypothesis_title(primary),
+                    root_cause_id=primary.get('root_cause_id') or primary.get('mechanism'),
+                    status=primary.get('status'),evidence=wait_evidence_text(primary),
+                    impact_duration_ns=primary.get('impact_duration_ns')))
+            # These are already produced by the native common frame rules.
+            # Preserve names/order/status; do not turn frame-local evidence
+            # into a supported cause of a temporally matched Fence gap.
+            causes.extend(dict(cause) for cause in detail.get('native_frame_explanations') or [])
+        output.append(dict(frame_identity=frame.get('frame_identity',frame.get('do_frame_vsync_id')),
+            thread_id=frame.get('thread_id'),start_ns=frame.get('start_ns'),end_ns=frame.get('end_ns'),
+            evidence_scope='application_frame',fence_causal_claim=False,
+            recorded=detail is not None,analysis_results=causes))
+    return output
 
 
 def _raw_report_windows(windows):

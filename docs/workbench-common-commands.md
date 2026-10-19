@@ -3,7 +3,7 @@
 在Linux项目根目录由root执行。项目固定位置，更新必须保留整个runtime和私人配置。
 
 ```bash
-# 首次全新安装（替换实际IP），外部默认80端口
+# 首次全新安装（替换实际IP），自动编译并验证 C++，外部默认80端口
 python3 start.py --server-ip 192.168.1.100
 
 # 已有systemd部署覆盖源码后的安全更新（备份、编译 C++、重启）
@@ -20,6 +20,10 @@ systemctl stop perfsage
 journalctl -u perfsage -n 100 --no-pager
 tail -f runtime/logs/service.log
 ```
+
+首次安装无需交互初始化账号，网页默认账号 `guest`、密码 `guest123`。构建及原生 smoke、
+服务账号加载检查均通过后才启动服务；日志保留在 `runtime/build/deployments/<本次部署>/build.log`。
+系统需预装 C++17 的 g++ 或 clang++，与 Python/venv、Nginx 等基础依赖。
 
 浏览器访问 `http://服务器IP`；首次若指定 `--public-port 8080`，访问 `http://服务器IP:8080`。
 8765仅为回环后端端口，不能用作Nginx外部端口。关闭SSH后继续运行，已启用systemd的服务开机自启。

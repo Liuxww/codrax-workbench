@@ -1,8 +1,10 @@
 #include "unit_window_submission.h"
 #include "unit_content_paths.h"
 #include "marker_semantics.h"
+#include "analysis_dependencies.h"
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <map>
 #include <regex>
 #include <set>
@@ -53,9 +55,11 @@ struct MarkerIndex {
 struct WindowSubmissionIndex::Data {
     const facts::Store* store;
     std::map<std::pair<I,I>,std::vector<Event>> frames;
+    std::map<std::pair<I,I>,std::vector<I>> frame_prefix_end;
     std::map<I,MarkerIndex> markers;
     std::map<std::pair<I,I>,std::vector<Event>> thread_markers;
     std::map<I,std::set<I>> render_threads;
+    std::map<I,std::vector<Event>> application_frames;
 };
 
 WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const ControlView& control) {
@@ -70,6 +74,8 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
             if((visited++&4095u)==0)check(control);
             if(!call.closed||call.end<=call.start||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
             const I pid=call.pid>0?call.pid:owner?*owner:-1;if(pid<=0)continue;
+            const I main_id=analysis::application_frame_identity(call.name);
+            if(main_id>=0)data->application_frames[thread.first].push_back({thread.first,pid,main_id,&call});
             if(name&&std::regex_search(*name,render_name))data->render_threads[pid].insert(thread.first);
             const I id=identity(call.name);Event event{thread.first,pid,id,&call};
             if(id>=0){data->frames[{pid,id}].push_back(event);data->render_threads[pid].insert(thread.first);}
@@ -79,7 +85,12 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
             }
         }
     }
-    for(auto& group:data->frames)std::stable_sort(group.second.begin(),group.second.end(),event_order);
+    for(auto& group:data->frames) {
+        std::stable_sort(group.second.begin(),group.second.end(),event_order);
+        auto& prefix=data->frame_prefix_end[group.first];prefix.reserve(group.second.size());I maximum=-1;
+        for(const auto& row:group.second){maximum=std::max(maximum,row.call->end);prefix.push_back(maximum);}
+    }
+    for(auto& group:data->application_frames)std::stable_sort(group.second.begin(),group.second.end(),event_order);
     for(auto& group:data->thread_markers)std::stable_sort(group.second.begin(),group.second.end(),event_order);
     for(auto& group:data->markers) {
         const auto owners=data->render_threads.find(group.first);
@@ -90,6 +101,87 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
         group.second.finish();
     }
     data_=std::move(data);
+}
+
+FramePipelineWork WindowSubmissionIndex::pipeline_work(const Value& frame,const Value& paths,const ControlView& control) const {
+    check(control);FramePipelineWork work;
+    const I tid=number(frame,"thread_id"),id=number(frame,"frame_identity"),a=number(frame,"start_ns"),b=number(frame,"end_ns");
+    if(tid<=0||a<0||b<=a)return work;
+    work.ranges.push_back({tid,a,b});
+    const auto* pid=data_->store->process_id(tid);
+    if(pid&&id>=0) {
+        const auto found=data_->frames.find({*pid,id});
+        std::vector<analysis::FrameFunctionRef> candidates;
+        // Same-frame rendering may begin after doFrame returns. Bound the
+        // identity lookup by the next application frame (or one second at a
+        // trace tail); the shared resolver retains process/ambiguity gates.
+        I association_end=b;
+        const auto mains=data_->application_frames.find(tid);
+        if(mains!=data_->application_frames.end()) {
+            const auto next=std::upper_bound(mains->second.begin(),mains->second.end(),a,
+                [](I time,const Event& row){return time<row.call->start;});
+            association_end=next!=mains->second.end()?std::max(b,next->call->start):
+                std::max(b,a<=9007198254740991LL?a+1000000000LL:b);
+        }
+        if(found!=data_->frames.end()) {
+            const auto& prefix=data_->frame_prefix_end.at(found->first);
+            const auto first=std::size_t(std::upper_bound(prefix.begin(),prefix.end(),a)-prefix.begin());
+            for(std::size_t i=first;i<found->second.size();++i) {
+                const auto& row=found->second[i];if(row.call->start>=association_end)break;
+                if(row.tid==tid||row.call->end<=a)continue;
+                candidates.push_back({row.tid,row.call});
+                if(candidates.size()==2)break; // Two exact rows already prove ambiguity.
+            }
+        }
+        const auto render=analysis::find_render_thread(*data_->store,tid,id,a,association_end,candidates);
+        if(render.status=="linked"&&render.task_end_ns>render.task_start_ns) {
+            work.stages|=2;work.ranges.push_back({render.thread_id,render.task_start_ns,render.task_end_ns});
+        }
+    }
+    for(const auto& path:paths.items()) {
+        const auto& app=get(path,"application_frame");
+        if(get(path,"association").text()!="binder_queue_sequence_cycle_batch"||
+            number(app,"thread_id")!=tid||number(app,"start_ns")!=a||number(app,"end_ns")!=b)continue;
+        for(const auto* role:{"composition","commit"}) {
+            const auto& point=get(path,role);const I t=number(point,"thread_id"),s=number(point,"start_ns"),e=number(point,"end_ns");
+            if(t>0&&s>=0&&e>s){work.stages|=4;work.ranges.push_back({t,s,e});}
+        }
+    }
+    std::sort(work.ranges.begin(),work.ranges.end(),[](const auto& x,const auto& y){
+        return std::tie(x.tid,x.start_ns,x.end_ns)<std::tie(y.tid,y.start_ns,y.end_ns);});
+    std::vector<ThreadRange> disjoint;
+    for(const auto& range:work.ranges) {
+        if(!disjoint.empty()&&disjoint.back().tid==range.tid&&range.start_ns<=disjoint.back().end_ns)
+            disjoint.back().end_ns=std::max(disjoint.back().end_ns,range.end_ns);
+        else disjoint.push_back(range);
+    }
+    work.ranges=std::move(disjoint);
+    std::vector<std::pair<I,I>> spans;for(const auto& range:work.ranges)spans.emplace_back(range.start_ns,range.end_ns);
+    std::sort(spans.begin(),spans.end());I left=-1,right=-1;
+    for(const auto& span:spans) {
+        if(left<0){left=span.first;right=span.second;}
+        else if(span.first<=right)right=std::max(right,span.second);
+        else {work.duration_ns+=right-left;left=span.first;right=span.second;}
+    }
+    if(left>=0)work.duration_ns+=right-left;
+    return work;
+}
+
+std::vector<Value> WindowSubmissionIndex::neighbours(const Value& frame,const ControlView& control) const {
+    check(control);std::vector<Value> out;const I tid=number(frame,"thread_id"),a=number(frame,"start_ns"),b=number(frame,"end_ns");
+    const auto found=data_->application_frames.find(tid);if(found==data_->application_frames.end())return out;
+    const auto& rows=found->second;
+    auto point=std::lower_bound(rows.begin(),rows.end(),a,[](const Event& row,I time){return row.call->start<time;});
+    const auto position=std::size_t(point-rows.begin());const auto first=position>4?position-4:0;
+    std::set<std::tuple<I,I,I>> seen;
+    for(std::size_t i=first;i<rows.size()&&i<position+5;++i) {
+        const auto& row=rows[i];const auto& call=*row.call;
+        if((call.start==a&&call.end==b)||std::llabs(call.start-a)>1000000000LL)continue;
+        if(!seen.emplace(row.identity,call.start,call.end).second)continue;
+        out.emplace_back(Object{{"thread_id",tid},{"frame_identity",row.identity},
+            {"process_id",row.pid},{"start_ns",call.start},{"end_ns",call.end}});
+    }
+    return out;
 }
 
 Value WindowSubmissionIndex::project(const Value& input,I start,I end,const ControlView& control) const {

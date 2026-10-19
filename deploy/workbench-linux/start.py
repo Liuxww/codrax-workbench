@@ -7,10 +7,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 from render import render
-from source_runtime import source_environment, command as source_command
+from source_runtime import source_environment
 from update import wait_ready
+from native_deployment import build_native
 
 HERE = Path(__file__).resolve().parent
 
@@ -54,12 +56,16 @@ def start(args):
     config = runtime/'config/deployment.json'
     unit = Path('/etc/systemd/system/perfsage.service')
     existing = installed_state(venv, config, unit)
+    native_pending=runtime/'build/initial-native.pending'
+    needs_native = not existing or native_pending.exists() or not (project/'build/libperfsage_vnext.so').is_file()
+    if needs_native and not any(shutil.which(name) for name in ('clang++', 'g++')):
+        raise ValueError('Install a C++17 compiler first: g++ or clang++ (Ubuntu/Debian: apt install build-essential).')
     wheelhouse = Path(args.wheelhouse).resolve() if args.wheelhouse else None
     if wheelhouse and not wheelhouse.is_dir():raise ValueError('Offline wheelhouse directory does not exist.')
-    env=source_environment(project)
     build_root=runtime/'build';build_root.mkdir(parents=True,exist_ok=True)
     build_tmp=build_root/'tmp';build_tmp.mkdir(exist_ok=True)
     os.environ.update(TMPDIR=str(build_tmp),TMP=str(build_tmp),TEMP=str(build_tmp),PIP_CACHE_DIR=str(build_root/'pip-cache'))
+    env=source_environment(project)
     with tempfile.TemporaryDirectory(prefix='codrax-deploy-',dir=str(build_root)) as temporary:
         temporary = Path(temporary)
         generated = temporary/'generated'
@@ -70,15 +76,24 @@ def start(args):
             if actual['allowed_hosts'] != expected['allowed_hosts'] or actual['allowed_origins'] != expected['allowed_origins']:
                 raise ValueError('Installed address differs. Existing deployment configuration was preserved; review it before changing IP/port.')
         else:
+            native_pending.touch()
             command = ['bash', HERE/'install.sh', project, generated]
             if wheelhouse:command.append(wheelhouse)
             run(command)
-        # Read through the installed storage interface; never initializes over users.
-        probe = "import sys; from perfsage.workbench.storage import Store; s=Store(sys.argv[1]).initialize();\nwith s.db() as db: print(db.execute('SELECT count(*) FROM users').fetchone()[0])"
-        result = run(['sudo', '-u', 'perfsage','env','PYTHONPATH='+env['PYTHONPATH'], venv/'bin/python', '-c', probe,runtime/'data'], capture_output=True, text=True)
-        if int(result.stdout.strip()) == 0:
-            print('Set the initial website login account (password is not echoed).', flush=True)
-            run(['sudo', '-u', 'perfsage','env','PYTHONPATH='+env['PYTHONPATH'], *source_command(venv,'--workspace',runtime/'data','init')])
+        # Reuse the update publication path; no interactive identity bootstrap.
+        # Keep build diagnostics/cache for retries, including a failed first build.
+        if needs_native:
+            stage=build_root/'deployments'/uuid.uuid4().hex
+            stage.mkdir(parents=True,mode=0o700)
+            print('Building and validating native kernel. Build directory: '+str(stage),flush=True)
+            def native_run(command, environment):
+                with (stage/'build.log').open('a',encoding='utf-8') as log:
+                    run(command,env=environment,stdout=log,stderr=subprocess.STDOUT)
+            build_native(project,stage,venv/'bin/python',env,native_run,smoke_tests=True)
+        # Verify readability and dynamic loading as the actual service account.
+        run(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],venv/'bin/python',
+             '-c','import ctypes,sys; ctypes.CDLL(sys.argv[1])',project/'build/libperfsage_vnext.so'])
+        if native_pending.exists():native_pending.unlink()
         target = Path(args.nginx_conf_dir)/'perfsage.conf'
         write_nginx(runtime/'config/perfsage.nginx.conf', target)
         run(['nginx', '-t'])
@@ -88,11 +103,17 @@ def start(args):
         run(['systemctl', 'daemon-reload'])
         run(['systemctl', 'enable', '--now', 'nginx'])
         run(['systemctl', 'reload', 'nginx'])
-        run(['systemctl', 'enable', '--now', 'perfsage'])
-        run(['systemctl', 'is-active', 'perfsage'])
-        print('Checking loopback backend health…',flush=True)
-        wait_ready(runtime/'data')
+        try:
+            run(['systemctl', 'start', 'perfsage'])
+            run(['systemctl', 'is-active', 'perfsage'])
+            print('Checking loopback backend health…',flush=True)
+            wait_ready(runtime/'data')
+            run(['systemctl', 'enable', 'perfsage'])
+        except (OSError,ValueError,subprocess.CalledProcessError):
+            run(['systemctl','stop','perfsage'])
+            raise
         print('Website: ' + url)
+        print('Default login (no registration required): guest / guest123. Existing account changes are preserved.')
         print('Service log: '+str(runtime/'logs/service.log'))
 
 

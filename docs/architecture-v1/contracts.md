@@ -1,5 +1,43 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-19 同帧线程流水线长帧兜底
+
+用户授权业务变化：保留原 doFrame 固定阈值判定的优先级，其未命中时，使用同帧完整
+线程阶段的墙钟区间并集；不能将主线程等待、RenderThread、CompThread 重叠时长相加。
+同进程唯一帧号 RenderThread 可贡献完整任务端点；合成阶段只消费既有 Buffer 身份链
+中匹配该应用帧的 composition/commit，不用邻近线程或缺失阶段补零。
+
+流水线超过现有固定阈值可进入 long_frame；否则相对异常同时要求：严格大于半阈值、
+至少 3 个同主线程／同进程／相同已观测阶段集合的完整周边帧、达到其中位数 1.5 倍且
+绝对增量至少 2ms。每侧最多 4 个、最多一秒内周边帧；周边对照只读索引头部，不为
+对照帧另建根因查询或产生新检测计数。无基线或归属歧义不晋级；原固定阈值行为保留。
+
+`frame_decision.pipeline_selection` 保存 basis、duration_ns、stage_mask、threshold_ns、
+relative_floor_ns、peer_count、peer_median_ns、accounting=stage_wall_interval_union，
+以及完整阶段 ranges。原代表帧身份和 doFrame 展示边界保留；超出主帧的已关联阶段范围
+以 fence_pipeline_stage 送入共用查询／根因内核，使用原预算，不以 Python 规则补判。
+新增流水线兜底范围的窗口首因从所选主帧及其阶段已有 supported 首因中，按已量化影响
+降序选取，等量保持原序；不合并机制或相加影响。原主线程固定阈值路线的首因不变。
+这些是长帧调查准入与部分链路工作指标，不认证实际 Buffer 呈现或完整端到端关键路径。
+报告只读该选择及已有阶段结论；未知、取消、缓存实现身份约定沿用，不重生冻结基线。
+流水线兜底窗口结论保留旧报告必需的 summary；缺失时只投影所选既有首因的名称字段。
+报告分别展示原主线程帧时长和同帧有效时长，不用流水线并集覆盖原 doFrame 耗时。
+
+## 2026-10-19 Fence 时间定位与多帧报告证据
+
+Fence 窗口的显式 `thread_id/tid/main_thread_id` 限定原生应用帧候选线程，不再把 Fence
+观测区间直接用作应用帧工作范围。关联优先与既有前三刷新周期、半开区间时间回退共用；
+无关联不依赖唤醒边即可分析选中的原始应用帧。普通显式线程窗口保留原范围语义。
+这是有意修正指定 TID 的 Fence 取证范围；不改变无 TID 路径、预算、缓存版本或根因规则。
+
+多帧窗口报告新增可选 `target.application_frame_evidence`，从已保存 `details` 按候选帧
+身份投影：frame_identity/thread_id/start_ns/end_ns、recorded、analysis_results，以及
+固定 `evidence_scope=application_frame`、`fence_causal_claim=false`。其中原首条、原生
+补充解释的名称／顺序／状态／影响字段保留；缺明细保持未记录。不得丢失多短帧的原生
+补充证据，也不得用它替换窗口首因或累计为 Fence 影响、异常数量和统计分组。
+Python 只投影已有判定，前端在原窗口结论后展示逐帧取证，不重新调查或把未知判成正常。
+测试覆盖无 Fence 唤醒边、显式 TID、错线程、两短帧证据保留和报告只读；真实内网未验收。
+
 ## 2026-10-19 启动阶段卡片的独立首帧端点
 
 报告继续只读原生保存的启动事实。`startup_phase_data.phase_status` 在缺少响应边界、

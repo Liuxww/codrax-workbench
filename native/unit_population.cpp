@@ -1910,6 +1910,27 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 if(primary&&str(*primary,"status")=="supported"){content_primary=*primary;break;}
             }
         }
+        if(str(frame_decision,"kind")=="long_frame"&&object(get(frame_decision,"pipeline_selection"))) {
+            const auto* selected=get(frame_decision,"representative");
+            const V* pipeline_primary=nullptr;I best_impact=-1;
+            for(const auto& detail:details) {
+                const auto* primary=get(detail,"primary_conclusion");
+                if(!primary||str(*primary,"status")!="supported")continue;
+                const auto* identity=get(detail,"scope_identity");const auto* observation=identity?get(*identity,"observation"):nullptr;
+                const auto* parent=observation?get(*observation,"pipeline_parent_frame"):nullptr;
+                const bool main=selected&&int_at(detail,"thread_id")==int_at(*selected,"thread_id")&&
+                    int_at(detail,"start_ns")==int_at(*selected,"start_ns")&&int_at(detail,"end_ns")==int_at(*selected,"end_ns");
+                if(main||(parent&&selected&&parent->json()==selected->json())) {
+                    const I impact=int_at(*primary,"impact_duration_ns").value_or(-1);
+                    if(!pipeline_primary||impact>best_impact){pipeline_primary=primary;best_impact=impact;}
+                }
+            }
+            if(pipeline_primary) {
+                content_primary=*pipeline_primary;
+            }
+            if(object(&content_primary)&&!has(content_primary,"summary"))content_primary["summary"]=
+                first_string(content_primary,{"title","name","conclusion","function","mechanism"});
+        }
         calculations.emplace_back(O{{"row",row_number},{"window",window.window},{"status",status},
             {"conclusion",conclusion},{"frame_count",static_cast<std::int64_t>(seen_frames.size())},
             {"frame_decision",std::move(frame_decision)},{"explanation_coverage",std::move(explanation)},

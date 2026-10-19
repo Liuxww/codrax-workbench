@@ -39,6 +39,73 @@ def test_absent_fence_markers_use_original_time_matching_and_existing_report(tmp
                for c in payload['frame']['items'][0]['target']['analysis_results'])
 
 
+@pytest.mark.parametrize('field',['thread_id','tid','main_thread_id'])
+def test_explicit_application_thread_uses_prior_frame_without_wakeup_link(tmp_path,field):
+    path=joint_trace(tmp_path/'no-wakeup.ftrace')
+    path.write_text(''.join(line for line in path.read_text('utf8').splitlines(True)
+        if 'sched_wakeup:' not in line),encoding='utf8')
+    analysis=run(tmp_path,path,start=1105,end=1120,**{field:100})
+    window=project_previews(analysis['window_calculations'][0])
+    decision=window['frame_decision']
+    assert decision['frame_search_status']=='found'
+    assert decision['matching_method']=='time_window' and decision['time_fallback_used'] is True
+    assert decision['association_status']=='unresolved'
+    assert {frame['thread_id'] for frame in decision['candidate_frames']}=={100}
+    assert decision['analysis_frame_range']['start_ns']==1000000000
+    assert decision['analysis_frame_range']['end_ns']==1100000000
+    detail=next(d for d in window['details'] if d['thread_id']==100)
+    assert (detail['start_ns'],detail['end_ns'])==(1000000000,1100000000)
+    payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
+    causes=payload['frame']['items'][0]['target']['analysis_results']
+    assert any(c.get('status')=='supported' and c['root_cause'] not in ('原因未明确','原因待确认') for c in causes)
+    assert any('时间匹配不证明' in c.get('evidence','') for c in causes)
+
+
+def test_explicit_application_thread_never_borrows_another_threads_prior_frame(tmp_path):
+    path=joint_trace(tmp_path/'other-thread.ftrace')
+    decision=run(tmp_path,path,start=1105,end=1120,thread_id=999)['window_calculations'][0]['frame_decision']
+    assert decision['time_fallback_used'] is True
+    assert decision['frame_search_status']=='not_found'
+    assert decision['candidate_frames']==[]
+
+
+def test_temporally_located_short_frames_keep_saved_native_frame_evidence(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    path=joint_trace(tmp_path/'two-short-frames.ftrace')
+    original=path.read_text('utf8').splitlines(True);events=[]
+    for index,offset in enumerate((0,.04)):
+        for line in original:
+            if 'sched_wakeup:' in line:continue
+            stamp=float(re.search(r'(\d+\.\d+):',line)[1])
+            stamp=1+(stamp-1)*.3+offset
+            line=re.sub(r'\d+\.\d+:','%.9f:'%stamp,line,count=1)
+            line=line.replace('Frame 42','Frame '+str(42+index))
+            events.append((stamp,line))
+    path.write_text(''.join(line for _,line in sorted(events))+
+        'com.example.app-100 (100) [000] .... 1.150000000: print: C|100|tail|1\n',encoding='utf8')
+    source=_source('s',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    row=dict(row=2,source_id='s',kind='fence-gap',start_ms=1075,end_ms=1110,
+        application_name='com.example.app',platform='guest',refresh_hz=60)
+    analysis=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
+    window=project_previews(analysis['window_calculations'][0])
+    assert window['frame_decision']['kind']=='short_frames'
+    assert [f['frame_identity'] for f in window['frame_decision']['candidate_frames']]==[42,43]
+    before=deepcopy(window)
+    def forbidden(*args,**kwargs):raise AssertionError('saved report must not reinvestigate')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
+    target=payload['frame']['items'][0]['target']
+    assert target['root_cause'] in ('原因未明确','原因待确认')
+    evidence=target['application_frame_evidence']
+    assert [f['frame_identity'] for f in evidence]==[42,43]
+    for frame,detail in zip(evidence,window['details']):
+        assert frame['evidence_scope']=='application_frame' and frame['fence_causal_claim'] is False
+        assert frame['analysis_results'][1:]==detail['native_frame_explanations']
+        assert any(c.get('root_cause')=='shader_compile高负载' for c in frame['analysis_results'])
+    assert payload['frame']['overview']['target_frame_count']==1
+    assert window==before
+
+
 def test_window_report_keeps_saved_secondary_causes_and_ms_only_rejected_evidence(tmp_path,monkeypatch):
     from perfsage import native_unit
     path=joint_trace(tmp_path/'saved.ftrace')

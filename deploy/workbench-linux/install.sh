@@ -49,4 +49,4 @@ ln -s "$runtime/config/perfsage.service" /etc/systemd/system/perfsage.service
 install -o root -g root -m 0644 "$config/perfsage.conf" "$runtime/config/perfsage.nginx.conf"
 install -o root -g root -m 0644 "$config/layout.json" "$runtime/config/layout.json"
 systemctl daemon-reload
-printf '%s\n' 'Installed, not started. Initialize the login account interactively, install/review nginx config, then follow README.md.'
+printf '%s\n' 'Dependencies and service registration installed. start.py will validate the native kernel and start services; no interactive account initialization is required.'

@@ -78,6 +78,8 @@ class ReportProjector <<service>> {
   +bind native calculations to frozen input rows; restore order including failed rows
   +Python envelope / audit graph only; no root, coverage or impact recomputation
   +startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason
+  +Fence application_frame_evidence: saved primary and native explanations per frame; no window cause promotion or impact aggregation
+  +pipeline_selection: display native long-frame admission, separate original doFrame duration and linked stage effective duration
   +optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]
 }
 class PreparedReportFrames <<resource>> {

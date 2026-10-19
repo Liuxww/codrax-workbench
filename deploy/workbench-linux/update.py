@@ -13,6 +13,7 @@ import shlex
 import re
 import shutil
 from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command, retire_sources
+from native_deployment import build_native
 
 HERE=Path(__file__).resolve().parent
 ACTIVE=('accepted','queued','ready','preparing','running','stopping')
@@ -85,22 +86,6 @@ def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,s
         except (OSError,ValueError,AttributeError):pass
         sleep(min(1,max(0,deadline-clock())))
     raise ValueError('Backend did not become healthy; inspect runtime/logs/service.log (502 is not an update success).')
-
-
-def build_native(repo,stage,python,env,runner):
-    """Compile and load-check before atomically replacing the service library."""
-    library=stage/'libperfsage_vnext.so'
-    runner([python,'-m','perfsage.vnext.build_native','--incremental',
-            '--cache-dir',repo/'runtime/build/native-cache','--output',library],env)
-    if not library.is_file():raise ValueError('Native compiler did not produce '+str(library))
-    runner([python,'-c','import ctypes,sys; ctypes.CDLL(sys.argv[1])',library],env)
-    target=repo/'build/libperfsage_vnext.so'
-    if not target.parent.exists():
-        target.parent.mkdir(parents=True)
-        target.parent.chmod(0o755)
-    if target.exists():shutil.copy2(target,stage/'libperfsage_vnext.so.before')
-    library.chmod(0o644)
-    os.replace(library,target)
 
 
 def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready,*,backup_enabled=True):

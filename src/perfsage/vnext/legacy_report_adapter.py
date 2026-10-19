@@ -975,10 +975,19 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 if diagnostic.get('explanation'):
                     target.setdefault('analysis_limitations', []).append(diagnostic['explanation'])
         if interval:
+            pipeline=interval.get('pipeline_selection') or {}
+            if pipeline.get('duration_ns') is not None:
+                target['pipeline_selection']=pipeline
+                target.setdefault('analysis_limitations',[]).append(
+                    '同帧线程阶段有效时长 %.3f ms，按%s进入长帧分析；并行重叠时间已去重，主线程帧时长保留原值。'%(
+                        pipeline['duration_ns']/1e6,'相对周边帧异常' if pipeline.get('basis')=='pipeline_relative_outlier' else '线程流水线固定阈值'))
+            if interval.get('application_frames'):
+                target['application_frame_evidence']=interval['application_frames']
             frame_ids = interval.get('frame_ids') or []
             target['vsync_id'] = '、'.join(str(value) for value in frame_ids) if frame_ids else None
             target['frame_display_name']=_frame_display_name(finding,frame_ids) or '未找到应用帧'
-            target['duration_label'] = ('分析区间' if interval.get('drawing_duration_ms') is not None
+            target['duration_label'] = ('主线程帧时长' if pipeline.get('duration_ns') is not None
+                                        else '分析区间' if interval.get('drawing_duration_ms') is not None
                                         else '绘帧间隔' if interval.get('interval_measurement') == 'frame_interval'
                                         else '帧时长' if interval.get('interval_measurement') == 'frame_duration'
                                         else '观测区间')

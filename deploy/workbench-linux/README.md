@@ -21,8 +21,19 @@ python3 start.py --server-ip 192.168.1.100
 
 非私网公司IPv4加 `--allow-company-ip`。默认外部端口80，也可 `--public-port 8080`。
 外部端口不能用8765，它是内部后端端口；浏览器访问 `http://服务器IP` 或 `http://服务器IP:8080`。
-需要系统已有 nginx、systemctl、sudo、python3/venv 及安装脚本提示的基础工具；脚本不自动开放防火墙。
-首次装第三方依赖，初始化登录账号，再启用服务、核验Nginx配置与后端HTTP健康。
+需要系统已有 nginx、systemctl、sudo、python3/venv、支持 C++17 的 g++ 或 clang++ 及安装脚本提示的基础工具；脚本不自动开放防火墙。
+Ubuntu/Debian 可先安装：`sudo apt install python3 python3-venv nginx sudo build-essential`。
+首次自动安装第三方依赖，以增量构建编译 C++ 内核、运行原生 smoke 测试，并分别以构建用户和
+perfsage 服务账号检查动态库加载，通过后才启动服务、核验 Nginx 配置与后端 HTTP 健康。
+无需运行 init，也不再提示输入账号或密码；打开网页直接使用默认账号 `guest`、密码 `guest123`，
+或在页面自行注册。默认身份在首次正确登录时创建；已有同名账号的密码和停用状态不被覆盖。
+构建记录保留在 `runtime/build/deployments/<本次部署>/build.log`，对象缓存复用
+`runtime/build/native-cache`，通过验证后发布至 `build/libperfsage_vnext.so`。
+编译、smoke 或加载失败不启动服务；保留数据、旧库和日志，修复原因后可重新执行同一命令。
+已有完整部署重复 start 不重新安装或编译；若首次部署未完成或原生库缺失，会继续构建验证。
+启动或健康检查失败会停止后端，不将失败部署报告为成功。源码升级仍使用 update.py。
+本命令完成控制台和原生内核部署；外部 Codrax、版本数据工具及凭据仍按既有配置接入，
+不会下载工具、复制私人配置或承诺仅凭 HTTP 健康检查即可完成实际 Trace 分析。
 离线环境加 `--wheelhouse /path/to/wheels`。不构建/安装PerfSage wheel，直接运行项目src源码。
 
 ## 已有 systemd 部署更新

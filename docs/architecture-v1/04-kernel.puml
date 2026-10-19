@@ -86,10 +86,13 @@ class ScopePlanner <<C++>> {
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
   +Fence selection: proven queryable application association first, existing half-open three-period time fallback second; explicit provenance
+  +Fence explicit TID constrains frame candidates; observation interval is not the application work scope
+  +pipeline long-frame fallback: linked stage wall union above fixed threshold, or above half-threshold and 1.5x median of >=3 comparable neighbours with >=2ms delta
   +select_legacy_fence(application frames, endpoint streams): WindowPlan
   +select_fence_application_range(marker catalogue, application frames): BoundedProducerRange
   +busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan
   +window_submissions(ordered frame submissions, ownership): PresentationCase
+  +WindowSubmissionIndex.pipeline_work(frame, paths): whole linked tasks; neighbours(frame): <=4 each side within 1s; no missing-stage zero fill
   +delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan
   +rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar
   +match_application_frames(selected frames, optional chains): Associations
