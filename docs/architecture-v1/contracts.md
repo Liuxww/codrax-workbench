@@ -1,5 +1,42 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-19 Fence 应用与 RS 整体调查
+
+用户授权 Fence 范围纳入应用与 RS 阶段。guest 使用应用主线程、同帧 RenderThread、
+选定 Fence 批次的 CompThread；Harmony 使用应用主线程、RS 主线程、RS 渲染与 CompThread。
+已找到的阶段均送入共用 C++ 根因内核，不再仅在流水线长帧兜底分支调查合成线程。
+ContentPathIndex.fence_stages(start,end,lookback,harmony,control) 返回 stages、gaps、
+status、reason、application_association 与 presentation_claim=false。它与反查 Buffer
+复用相同的等待选择、进程／display／serial、调用上下文和唯一 CommitLayers 规则。
+RS 主线程／渲染阶段须为同一 RS 进程、唯一相同 vsync 周期、在原三周期搜索边界内；
+缺失、重复或身份冲突记录 gaps，不按线程名或最近时间强配。CompThread 无须依赖
+应用 Buffer 关联才能调查其真实批次工作，但该批次不能据此归因给某应用或认定送显。
+
+Harmony 复用现有事务选择语法和完整 uint64 身份；应用提交与已选择命令一致，且命令
+完整位于选定 RS 主周期内，才把四阶段区间并集用于同帧长帧兜底。没有此应用关联时，
+仍调查已知 RS 阶段，但不把这些耗时塞进某个应用帧。每个来源缓存一次紧凑事务映射，
+不逐窗口重扫、复制或序列化大型 Trace。已关联 RenderThread 保留完整任务端点，
+主帧联合范围已覆盖的任务不重复建查询；相同线程／边界的合成范围只调查一次。
+
+frame_decision 新增 pipeline_stages（role、thread_id、start_ns、end_ns、association、
+presentation_claim、covered_by_application_scope）及 pipeline_stage_resolution；
+pipeline_selection.stage_mask 延续 main=1、render=2、composition=4，新增 rs_main=8、
+rs_render=16。scope.observation.pipeline_stage 保存阶段身份，已关联时保留
+pipeline_parent_frame。所有阶段沿用既有预算、取消、恢复、状态缺口与实现身份。
+报告只读保存的阶段首因／补充解释，仍为一个窗口一份结论，按影响稳定降序，条目上限、
+准入阈值和窗口数量统计不变；不把并行墙钟或共享 RS 工作当成逐应用独占责任。
+
+## 2026-10-19 多帧结论统一展示
+
+按用户最新要求，取代本日下文 application_frame_evidence 的逐帧展开展示约定。
+一个窗口继续使用一个既有 analysis_results 列表；已保存的多帧首因和原生补充解释
+只读投影到 window_evidence.explanations，复用共用归并、准入与去重契约。
+window_evidence.conclusion_order=impact_descending 仅控制多帧窗口的展示顺序：全部
+追加完成后按已保存影响时长稳定降序排列，未知影响放末尾，相同时保留原序并重排 rank。
+不累加帧耗时作为 Fence 责任，不修改原生首因、统计、取证范围、任何条目上限或准入
+阈值；单帧输出顺序保持原样。Trace 与关键证据的原首因 rank 随展示顺序同步映射。
+不再输出 target.application_frame_evidence 或按帧创建独立结论区块；未保存的明细不补判。
+
 ## 2026-10-19 同帧线程流水线长帧兜底
 
 用户授权业务变化：保留原 doFrame 固定阈值判定的优先级，其未命中时，使用同帧完整
@@ -2892,3 +2929,20 @@ owner必须保持至本次native-owned结果树、引用副本和输出文本销
 不覆盖已有同名账号，不恢复已停用账号或重置其密码。默认身份无强制改密要求，
 共享工作区权限、Argon2 哈希、限流、Cookie、CSRF、会话过期及撤销沿用现有契约。
 HTTP 字段、跨语言接口和分析输出不变。公开默认账号意味着能够访问服务的用户可登录共享工作区。
+
+
+## 2026-10-19 窗口缩略图证据与流水线上下文保留
+
+报告适配器按已保存函数聚合 source_call_ids、所属 TID 和已有函数事件 ID 绑定证据，
+不以同名函数代替调用身份；沿用最多 12 个函数标记。合并帧图与窗口图时，主结论的
+已保存事件及标记 ranges 按 start_ns 差值平移，不能用空窗口标记覆盖已定位的根因证据。
+现有 aosp_frame_context_components 的 RenderThread 有界预览只转换单位并合入窗口图；
+这些提交上下文不改变帧所有权、分析范围、首根因、影响和统计，不重读 Trace 或调用内核。
+
+selection_events 复用已有展示字段，可附 purpose=pipeline_context、role 和说明，保留
+原生已选择的 main/render 等顶层调用及 observed_content_paths 的提交、合成、Fence 片段。
+这些标记与 evidence_events 分开，不作为根因证明。selection_relations 只引用原生已通过
+关联门禁的内容路径 flow；独立提交与 UI 线程之间仍没有凭空生成的箭头。前端保留所选
+函数的已保存父链、相关线程完整已有调度和精确唤醒端点，继续过滤无关调用与关系。
+pipeline_gaps 明确说明 CompThread 未保存关联片段、Present Fence 未观测等待点等缺口，
+不把无片段画成零活动或已排除。本次没有跨语言 ABI、缓存版本或架构类型变化。

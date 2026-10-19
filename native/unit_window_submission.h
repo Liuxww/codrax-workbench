@@ -5,7 +5,7 @@
 namespace perfsage::unit {
 struct FramePipelineWork {
     I duration_ns=0;
-    unsigned stages=1; // main=1, exact same-frame renderer=2, linked composition=4
+    unsigned stages=1; // main=1, renderer=2, composition=4, RS main=8, RS render=16
     std::vector<ThreadRange> ranges;
 };
 // Borrow immutable facts for one source. Only compact rendering indexes are

@@ -398,6 +398,18 @@ def _marked_frame_trace_window(finding,hypothesis):
                     if any(min(right,row['end_ns'])>max(left,row['start_ns']) for row in matching):
                         marked.append(dict(id=event['id'],label=name+' 调用区间'))
         if slice_track and name and not composition_function:
+            # Native function summaries keep call IDs, not per-call bounds.
+            # Bind only those recorded IDs to the saved preview; a name alone
+            # cannot identify another thread's or another frame's call.
+            call_ids={str(call_id) for row in all_functions if row.get('name')==name and
+                      str(row.get('thread_id',finding.get('thread_id')))==main_key
+                      for call_id in row.get('source_call_ids') or []}
+            native_event_ids={prefix+call_id for call_id in call_ids for prefix in
+                              ('function:','function:'+main_key+':')}
+            for event in slice_track.get('events') or []:
+                if len(marked)>=12:break
+                if event.get('name')==name and str(event.get('id')) in native_event_ids:
+                    marked.append(dict(id=event['id'],label=name+' 调用区间'))
             existing={str(event.get('id')) for event in slice_track.get('events') or []}
             matches=[row for row in all_functions if row.get('name')==name and
                      int(row.get('end_ns') or 0)>frame_start and
@@ -842,6 +854,7 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval, primar
                            baseline=deepcopy(baseline_window)) if target_window or baseline_window else None)
     interval_trace_evidence = interval.get('trace_evidence') if interval else None
     if interval_trace_evidence:
+        marked_frame=target_window
         trace_evidence = deepcopy(interval_trace_evidence)
         if baseline_window:
             trace_evidence['baseline'] = deepcopy(baseline_window)
@@ -853,6 +866,10 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval, primar
                     int(float((chart.get('focus') or {}).get('start_ms') or 0)*1e6)
             chart_end = chart.get('end_ns') or chart_start + \
                 int(float(chart.get('duration_ms') or 0)*1e6)
+            if marked_frame:
+                from .native_preview_projection import merge_preview_marks
+                chart.setdefault('start_ns',chart_start)
+                merge_preview_marks(chart,dict(marked_frame,start_ns=marked_frame.get('start_ns',finding['start_ns'])))
             chart_causes=[dict(cause,trace_markers=cause.get('trace_markers') or cause.get('primary_function_markers') or []) for cause in results]
             _mark_supplementary_frame_causes(chart, dict(finding, start_ns=chart_start, end_ns=chart_end),
                                              [cause for cause in chart_causes if cause.get('trace_markers')], primary_rank)
@@ -975,14 +992,15 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 if diagnostic.get('explanation'):
                     target.setdefault('analysis_limitations', []).append(diagnostic['explanation'])
         if interval:
+            if interval.get('pipeline_stages'):
+                target['pipeline_stages']=interval['pipeline_stages']
+                target['pipeline_stage_resolution']=interval.get('pipeline_stage_resolution')
             pipeline=interval.get('pipeline_selection') or {}
             if pipeline.get('duration_ns') is not None:
                 target['pipeline_selection']=pipeline
                 target.setdefault('analysis_limitations',[]).append(
                     '同帧线程阶段有效时长 %.3f ms，按%s进入长帧分析；并行重叠时间已去重，主线程帧时长保留原值。'%(
                         pipeline['duration_ns']/1e6,'相对周边帧异常' if pipeline.get('basis')=='pipeline_relative_outlier' else '线程流水线固定阈值'))
-            if interval.get('application_frames'):
-                target['application_frame_evidence']=interval['application_frames']
             frame_ids = interval.get('frame_ids') or []
             target['vsync_id'] = '、'.join(str(value) for value in frame_ids) if frame_ids else None
             target['frame_display_name']=_frame_display_name(finding,frame_ids) or '未找到应用帧'
@@ -1045,6 +1063,13 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if interval.get('matching_note'):
             target['analysis_results'][0]['evidence']='；'.join(filter(None,[
                 target['analysis_results'][0].get('evidence'),interval['matching_note']]))
+        if interval.get('conclusion_order')=='impact_descending':
+            from ..analysis.impact import measured_impact_order
+            ordered=measured_impact_order(target['analysis_results'])
+            primary_rank=next((index+1 for index,cause in enumerate(ordered)
+                               if cause.get('rank')==primary_rank),1)
+            target['analysis_results']=[dict(cause,rank=index+1)
+                                        for index,cause in enumerate(ordered)]
         # Native proposal readiness and pattern matching are already decided;
         # publication only carries the saved result alongside original roots.
         if finding.get('native_optimization_proposals'):

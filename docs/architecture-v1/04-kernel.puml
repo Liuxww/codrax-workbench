@@ -93,6 +93,7 @@ class ScopePlanner <<C++>> {
   +busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan
   +window_submissions(ordered frame submissions, ownership): PresentationCase
   +WindowSubmissionIndex.pipeline_work(frame, paths): whole linked tasks; neighbours(frame): <=4 each side within 1s; no missing-stage zero fill
+  +Fence pipeline stages: guest main/render/composition; Harmony main/RS main/RS render/composition; shared root engine regardless of main-frame threshold
   +delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan
   +rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar
   +match_application_frames(selected frames, optional chains): Associations
@@ -107,6 +108,7 @@ class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
   +reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only
   +observe(pid, start, end): ContentPathValidation
+  +fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps
   +summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches
   +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero
   +classification identity: target_content_presented; submission is not presentation

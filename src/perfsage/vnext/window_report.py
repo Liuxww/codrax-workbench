@@ -199,17 +199,21 @@ def _window_finding(row):
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
             pipeline_selection=decision.get('pipeline_selection'),
+            pipeline_stages=decision.get('pipeline_stages') or [],
+            pipeline_stage_resolution=decision.get('pipeline_stage_resolution'),
             analysis_interval=decision.get('analysis_interval'),
             delivery_cycles=decision.get('delivery_cycles'),
             interval_work=row.get('interval_work') or [],
             explanations=list(row.get('explanations') or [])+list(
-                (selected_detail or {}).get('native_frame_explanations') or []),
+                (selected_detail or {}).get('native_frame_explanations') or [])+
+                _application_frame_conclusions(details,decision),
+            conclusion_order=('impact_descending' if len(decision.get('candidate_frames') or [])>1
+                              or row.get('frame_count',0)>1 or len(decision.get('pipeline_stages') or [])>1 else None),
             explanation_diagnostics=row.get('explanation_diagnostics') or [],
             frame_association=decision.get('association',decision.get('basis')),
             reverse_chains=decision.get('reverse_chains'),chain_diagnostics=decision.get('chain_diagnostics'),
             frame_association_status=decision.get('association_status'),
             candidate_frames=decision.get('candidate_frames') or [],
-            application_frames=_application_frame_evidence(details,decision),
             thread_interaction=row.get('thread_interaction'),
             trace_evidence=row.get('interval_trace_evidence'),
             renderthread_submission=row.get('renderthread_submission'),
@@ -220,35 +224,38 @@ def _window_finding(row):
             **({'drawing_duration_ms':decision['drawing_duration_ns']/1e6} if decision.get('gap_scope') else {}))),status
 
 
-def _application_frame_evidence(details,decision):
-    """Keep saved per-frame verdicts separate from the window's causal claim."""
+def _application_frame_conclusions(details,decision):
+    """Feed saved frame verdicts to the established, shared conclusion list."""
     from ..analysis.results import _hypothesis_title,wait_evidence_text
     frames=decision.get('candidate_frames') or []
-    if decision.get('kind')!='short_frames' and len(frames)<2:return []
-    output=[]
-    for frame in frames:
-        detail=_selected_frame_detail(details,frame,False)
+    output=[];selected=[]
+    if len(frames)>1:
+        selected=[_selected_frame_detail(details,frame,False) for frame in frames]
+    for detail in details:
+        observation=(detail.get('scope_identity') or {}).get('observation') or {}
+        role=(observation.get('pipeline_stage') or {}).get('role')
+        if (detail.get('analysis_purpose')=='fence_pipeline_stage' or role in ('rs_main','rs_render','composition')):
+            if not any(detail is previous for previous in selected):selected.append(detail)
+    for detail in selected:
         causes=[]
         if detail:
             primary=detail.get('primary_conclusion') or {}
             if primary:
-                causes.append(dict(root_cause=_hypothesis_title(primary),
+                causes.append(dict(primary,root_cause=_hypothesis_title(primary),
                     root_cause_id=primary.get('root_cause_id') or primary.get('mechanism'),
                     status=primary.get('status'),evidence=wait_evidence_text(primary),
-                    impact_duration_ns=primary.get('impact_duration_ns')))
+                    state_hypothesis=primary))
             # These are already produced by the native common frame rules.
-            # Preserve names/order/status; do not turn frame-local evidence
+            # Preserve names/status; do not turn frame-local evidence
             # into a supported cause of a temporally matched Fence gap.
             causes.extend(dict(cause) for cause in detail.get('native_frame_explanations') or [])
-        output.append(dict(frame_identity=frame.get('frame_identity',frame.get('do_frame_vsync_id')),
-            thread_id=frame.get('thread_id'),start_ns=frame.get('start_ns'),end_ns=frame.get('end_ns'),
-            evidence_scope='application_frame',fence_causal_claim=False,
-            recorded=detail is not None,analysis_results=causes))
+        output.extend(dict(cause,evidence_scope='pipeline_stage',fence_causal_claim=False)
+                      for cause in causes)
     return output
 
 
 def _raw_report_windows(windows):
-    """One observation window owns one report entry, with nested frame evidence."""
+    """One observation window owns one report entry and one conclusion list."""
     from .window_chain_projection import window_chart,causes
     for row in windows:
         decision=row.get('frame_decision') or {}
@@ -294,6 +301,21 @@ def _raw_report_windows(windows):
                 frame=dict(identity,chain_index=-1,
                     start_ns=view['start_ns'],end_ns=view['end_ns'])
                 views.append(dict(detail,frame=frame))
+                # Native frame context may contain the remaining RenderThread
+                # submission after UI ownership ended. Display the saved facts
+                # as context; never turn that scope into additional ownership.
+                from .native_preview_projection import preview_window
+                for component in detail.get('aosp_frame_context_components') or []:
+                    saved=component.get('finding') or {}
+                    context=saved.get('frame_trace_window') or (saved.get('result') or {}).get('frame_trace_window')
+                    if not context:continue
+                    context=preview_window(context)
+                    context=dict(context,tracks=[dict(track,thread_role=component['thread_role'])
+                        if str(track['thread_key'])==str(component.get('thread_id')) and component.get('thread_role')
+                        else track for track in context['tracks']])
+                    views.append(dict(result=dict(frame_trace_window=context),frame=dict(
+                        thread_id=component['thread_id'],start_ns=context['start_ns'],
+                        end_ns=context['end_ns'],chain_index=-1)))
             trace_chart=window_chart([],views) if views else None
             if trace_chart:
                 application=decision.get('representative') or next(iter(decision.get('candidate_frames') or []),None)

@@ -23,6 +23,9 @@ public:
         const std::string& application,const ControlView&,Value* diagnostics=nullptr,
         const std::set<I>& confirmed_application_pids={}) const;
     Value observe(I pid,I start_ns,I end_ns,const ControlView&) const;
+    // Exact selected PresentFence batch, independent of application Buffer
+    // linkage. RS tasks require the same process and unique vsync cycle.
+    Value fence_stages(I start_ns,I end_ns,I lookback_ns,bool harmony,const ControlView&) const;
 private:
     struct Data;
     // Backward chain for one observed PresentFence wait. The Fence-window entry

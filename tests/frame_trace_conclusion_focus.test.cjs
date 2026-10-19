@@ -25,3 +25,23 @@ const phase=api.conclusionFocus({...w,evidence_events:[],evidence_relations:[],p
 assert.deepEqual(phase.tracks.map(t=>t.thread_key),['1','2']);
 assert(!phase.tracks.some(t=>t.thread_key==='99'));
 console.log('Conclusion-focused tracks, actual wakes, four-state context and immutable saved facts: passed');
+
+const pipeline={duration_ms:40,main_thread_key:'1',evidence_events:[{id:'measure',label:'measure evidence'}],
+  selection_events:[{id:'frame'},{id:'render'},{id:'compose'},{id:'fence'}],selection_relations:['recorded-content-link'],
+  tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
+    {id:'frame',name:'doFrame',depth:0,start_ms:0,end_ms:30},
+    {id:'traverse',name:'traversal',parent_event_id:'frame',depth:1,start_ms:2,end_ms:25},
+    {id:'measure',name:'measure',parent_event_id:'traverse',depth:2,start_ms:3,end_ms:20}]},
+    {thread_key:'2',thread_name:'RenderThread',kind:'slice',events:[{id:'render',name:'DrawFrames 1',start_ms:21,end_ms:24,depth:0}]},
+    {thread_key:'3',thread_name:'CompThread',kind:'slice',events:[{id:'compose',name:'compose',start_ms:25,end_ms:30,depth:0}]},
+    {thread_key:'4',thread_name:'present',kind:'slice',events:[{id:'fence',name:'Present Fence',start_ms:30,end_ms:35,depth:0}]},
+    {thread_key:'99',thread_name:'noise',kind:'slice',events:[{id:'noise',name:'unrelated',start_ms:1,end_ms:5,depth:0}]}],
+  relations:[{evidence_id:'recorded-content-link',kind:'flow',source_thread:'3',target_thread:'4',source_ms:30,target_ms:30,label:'recorded association'}]};
+const focused=api.conclusionFocus(pipeline);
+assert.deepEqual(focused.tracks.map(t=>t.thread_key),['1','2','3','4']);
+assert.deepEqual(focused.tracks[0].events.map(e=>e.id),['frame','traverse','measure']);
+assert.equal(focused.relations.length,1);
+const html=api.render({trace_evidence:{target:pipeline}});
+for(const label of ['measure','traversal','DrawFrames 1','CompThread','Present Fence'])assert(html.includes(label),label);
+assert(!html.includes('unrelated'));
+assert(html.includes('recorded association'));

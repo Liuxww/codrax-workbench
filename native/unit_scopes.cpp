@@ -754,7 +754,7 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
 
 std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
     const Store& store,const std::vector<FrameRef>& frames,I minimum_duration_ns,
-    const perfsage::unit::ControlView& control) {
+    const perfsage::unit::ControlView& control,bool include_scopes=false) {
     if(std::none_of(frames.begin(),frames.end(),[&](const auto& frame){
         return frame.platform=="harmony"&&frame.end-frame.start>minimum_duration_ns;}))return {};
     static const std::regex app_frame(R"(^\s*(?:H:)?(?:OnVsyncEvent\s+now:|ReceiveVsync\s+name:WM_.*?\bnow:)\s*([0-9]+)\b)",std::regex::icase);
@@ -867,6 +867,7 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
                     {"node_binding_status","unresolved"},{"required_evidence","transaction_to_node_identity"}};
                 if(command) {
                     association["rs_command_start_ns"]=command->row->start;association["rs_thread_id"]=command->tid;
+                    if(include_scopes)association["rs_command_end_ns"]=command->row->end;
                     if(first) {
                         details.rs_command_start_ns=command->row->start;
                         const auto compositions_for_thread=compositions.find(command->tid);
@@ -1102,6 +1103,7 @@ struct WindowStartupSourceIndex;
 using WindowStartupIndexCache=std::map<std::size_t,std::shared_ptr<const WindowStartupSourceIndex>>;
 using WindowSubmissionIndexCache=std::map<std::size_t,std::shared_ptr<const perfsage::unit::WindowSubmissionIndex>>;
 using ContentPathIndexCache=std::map<std::size_t,std::shared_ptr<const perfsage::unit::ContentPathIndex>>;
+using HarmonyFrameDetailCache=std::map<std::size_t,std::map<std::pair<I,std::size_t>,HarmonyFrameDetails>>;
 void window_startup_candidates(perfsage::unit::ScopePlan&,const SourceSet&,std::size_t,
     const Value&,const std::vector<FrameRef>&,const Value&,
     const perfsage::unit::ControlView&,WindowStartupIndexCache&);
@@ -1110,7 +1112,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& policy,const std::string& kind,
     const perfsage::unit::ControlView& control,const perfsage::unit::ScopePlan* discovered_startups=nullptr,
     WindowStartupIndexCache* window_indices=nullptr,WindowSubmissionIndexCache* submission_indices=nullptr,
-    ContentPathIndexCache* content_indices=nullptr) {
+    ContentPathIndexCache* content_indices=nullptr,HarmonyFrameDetailCache* harmony_indices=nullptr) {
     const auto resolutions=plan.external_frame_resolution.items().size(),qualities=plan.fence_quality.items().size(),begin=plan.scopes.size();
     check_cancelled(control);
     // A user window is an observation, including when it cannot be analysed.
@@ -1271,6 +1273,39 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             {"frame_identity",frame.identity},{"name",frame.name},{"marker_complete",true},
             {"relation",frame.end<=start?"prior":"overlap"},{"overlap_ns",overlap}});
     }
+    Array pipeline_paths=content_paths;Value fence_pipeline;
+    const bool harmony=platform=="harmony"||platform=="openharmony";
+    if(content_indices) {
+        auto& index=(*content_indices)[*source];
+        if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
+        const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
+        fence_pipeline=index->fence_stages(start,end,lookback,harmony,control);
+        if(harmony&&harmony_indices&&!frames.empty()) {
+            auto cached=harmony_indices->find(*source);
+            if(cached==harmony_indices->end())cached=harmony_indices->emplace(*source,
+                harmony_frame_details(store,frame_refs[*source],0,control,true)).first;
+            for(const auto& frame:frame_refs[*source]) {
+                if(!selected.count({frame.tid,frame.start,frame.end}))continue;
+                const auto detail=cached->second.find({frame.tid,std::size_t(frame.source_call)});
+                if(detail==cached->second.end())continue;
+                bool linked=false;
+                for(const auto& association:detail->second.transaction_associations)
+                    for(const auto& stage:fence_pipeline.at("stages").items()) {
+                        if(text(stage.at("role"))!="rs_main"||text(association.at("selection_status"))!="ordered_selection_observed")continue;
+                        linked|=association.at("rs_thread_id").integer(-1)==stage.at("thread_id").integer()&&
+                            association.at("rs_command_start_ns").integer(-1)>=stage.at("start_ns").integer()&&
+                            association.at("rs_command_end_ns").integer(-1)<=stage.at("end_ns").integer();
+                    }
+                if(linked) {
+                    fence_pipeline["application_association"]="transaction_selection_in_rs_cycle";
+                    pipeline_paths.emplace_back(Object{{"association","rs_transaction_cycle"},
+                    {"application_frame",Object{{"thread_id",frame.tid},{"start_ns",frame.start},{"end_ns",frame.end}}},
+                    {"pipeline_stages",fence_pipeline.at("stages")},{"presentation_claim",false}});
+                }
+            }
+        }
+        if(!harmony&&content_frame_linked)fence_pipeline["application_association"]="buffer_queue_sequence_cycle_batch";
+    }
     I indices[4]={-1,-1,-1,-1};
     if(perfsage_select_application_window(columns.data(),frames.size(),start,end,threshold,indices))
         throw std::runtime_error("native application window selector rejected frame directory");
@@ -1278,11 +1313,15 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     // whole renderer/composition task can exceed it even when doFrame is short.
     // Relative outliers additionally need an absolute half-threshold floor.
     Value pipeline_selection;perfsage::unit::FramePipelineWork selected_pipeline;
-    if(indices[0]<0&&submission_indices&&!frames.empty()) {
+    std::vector<perfsage::unit::FramePipelineWork> costs;
+    if(submission_indices&&!frames.empty()) {
         auto& index=(*submission_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::WindowSubmissionIndex>(store,control);
-        std::vector<perfsage::unit::FramePipelineWork> costs;costs.reserve(frames.size());
-        for(const auto& frame:frames)costs.push_back(index->pipeline_work(frame,Value(content_paths),control));
+        costs.reserve(frames.size());
+        for(const auto& frame:frames)costs.push_back(index->pipeline_work(frame,Value(pipeline_paths),control));
+    }
+    if(indices[0]<0&&!costs.empty()) {
+        const auto& index=(*submission_indices).at(*source);
         auto choose=[&](std::size_t position,const char* basis,I median,I peers) {
             if(indices[0]>=0) {
                 const auto previous=std::size_t(indices[0]);
@@ -1296,13 +1335,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 {"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
         };
         for(std::size_t i=0;i<costs.size();++i)
-            if((costs[i].stages&6)&&costs[i].duration_ns>threshold)choose(i,"pipeline_absolute_threshold",0,0);
+            if((costs[i].stages&~1u)&&costs[i].duration_ns>threshold)choose(i,"pipeline_absolute_threshold",0,0);
         if(indices[0]<0)for(std::size_t i=0;i<costs.size();++i) {
-            const auto& cost=costs[i];if(!(cost.stages&6)||cost.duration_ns<=threshold/2)continue;
+            const auto& cost=costs[i];if(!(cost.stages&~1u)||cost.duration_ns<=threshold/2)continue;
             std::vector<I> peers;
             for(const auto& neighbour:index->neighbours(frames[i],control)) {
                 if(neighbour.at("process_id").integer(-1)!=frames[i].at("process_id").integer(-2))continue;
-                const auto sample=index->pipeline_work(neighbour,Value(content_paths),control);
+                const auto sample=index->pipeline_work(neighbour,Value(pipeline_paths),control);
                 if(sample.stages==cost.stages&&sample.duration_ns>0)peers.push_back(sample.duration_ns);
             }
             if(peers.size()<3)continue;
@@ -1370,6 +1409,40 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             decision["pipeline_selection"]["ranges"]=std::move(ranges);
         }
     }
+    Array pipeline_stages;
+    std::set<std::tuple<I,I,I>> stage_keys;
+    const auto append_stage=[&](Value stage,const Value& parent,bool covered) {
+        check_cancelled(control);
+        const I tid=stage.at("thread_id").integer(-1),a=stage.at("start_ns").integer(-1),b=stage.at("end_ns").integer(-1);
+        if(tid<=0||a<0||b<=a||!stage_keys.emplace(tid,a,b).second)return;
+        stage["presentation_claim"]=false;
+        auto existing=std::find_if(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),
+            [&](const auto& scope){return scope.tid==tid&&scope.start_ns==a&&scope.end_ns==b;});
+        if(existing==plan.scopes.end()&&!covered) {
+            Value observation=Object{{"window",row},{"pipeline_stage",stage}};
+            if(!parent.null())observation["pipeline_parent_frame"]=parent;
+            add_scope(plan,*source,tid,a,b,observation,"fence_pipeline_stage",frame_refs[*source]);
+        } else if(existing!=plan.scopes.end()) {
+            existing->observation["pipeline_stage"]=stage;
+            if(!parent.null())existing->observation["pipeline_parent_frame"]=parent;
+        }
+        stage["covered_by_application_scope"]=covered;
+        pipeline_stages.push_back(std::move(stage));
+    };
+    for(std::size_t i=0;i<costs.size();++i)for(const auto& range:costs[i].ranges) {
+        const auto& frame=frames[i];std::string role=range.tid==frame.at("thread_id").integer()?"application":"render";
+        for(const auto& path:pipeline_paths) {
+            if(const auto* stages=array(path.at("pipeline_stages")))for(const auto& stage:*stages)
+                if(stage.at("thread_id").integer(-1)==range.tid)role=text(stage.at("role"));
+            if(object(path.at("composition"))&&path.at("composition").at("thread_id").integer(-1)==range.tid)role="composition";
+        }
+        const bool covered=role=="render"&&range.start_ns>=frame.at("start_ns").integer()&&range.end_ns<=frame.at("end_ns").integer();
+        append_stage(Object{{"role",role},{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns},
+            {"association",role=="render"?"same_process_exact_frame_identity":role=="application"?"selected_application_frame":"linked_application_pipeline"}},frame,covered);
+    }
+    if(const auto* stages=array(fence_pipeline.at("stages")))for(const auto& stage:*stages)append_stage(stage,Value(),false);
+    if(!pipeline_stages.empty())decision["pipeline_stages"]=std::move(pipeline_stages);
+    if(!fence_pipeline.null())decision["pipeline_stage_resolution"]=fence_pipeline;
     Array markers;
     if(qualities<plan.fence_quality.items().size()) {
         const auto& quality=plan.fence_quality.items()[qualities];
@@ -3320,8 +3393,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     WindowStartupIndexCache window_indices;
     WindowSubmissionIndexCache submission_indices;
     ContentPathIndexCache content_indices;
+    HarmonyFrameDetailCache harmony_indices;
     if(rows)for(const auto& row:*rows)add_explicit_row(plan,sources,row,frame_refs,range_policy,kind,control,
-        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices);
+        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices);
     I catalogue_rows=0;
     if(local_scopes)for(const auto& row:*local_scopes) {
         // scope_catalog rows label observed frames; their business intervals

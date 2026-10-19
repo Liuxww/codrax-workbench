@@ -136,6 +136,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   }
   function majorRelations(w,tracks){
     const explicit=new Set((w.evidence_relations||[]).map(String));
+    const context=new Set((w.selection_relations||[]).map(String));
     const available=(w.relations||[]).filter(r=>tracks.has(r.source_thread)&&tracks.has(r.target_thread));
     const waitSpan=r=>{
       const states=(tracks.get(r.target_thread)||[]).filter(t=>t.kind==='state').flatMap(t=>t.events);
@@ -145,6 +146,9 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const main=String(w.main_thread_key??tracks.keys().next().value);
     // Actual recorded edges only; co-occurrence never creates a relationship.
     const connected=new Set([main]);
+    for(const edge of available)if(edge.kind==='flow'&&context.has(String(edge.id||edge.evidence_id))){
+      connected.add(String(edge.source_thread));connected.add(String(edge.target_thread));
+    }
     for(let depth=0;depth<8;depth++){
       let changed=false;
       for(const r of available)if(connected.has(String(r.source_thread))||connected.has(String(r.target_thread))){
@@ -203,6 +207,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const phaseMarks=(w.phase_cause_regions||[]).flatMap(region=>region.evidence_events||[]);
     const marks=new Set([...(w.evidence_events||[]),...(w.selection_events||[]),...phaseMarks].map(item=>String(item.id)));
     const explicit=new Set((w.evidence_relations||[]).map(String));
+    const context=new Set((w.selection_relations||[]).map(String));
     const main=String(w.main_thread_key??'');
     const keepThreads=new Set(main?[main]:[]),needed=new Set(marks);
     for(const track of w.tracks||[]){
@@ -210,8 +215,9 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const scoped=(w.phase_cause_regions||[]).some(region=>region.thread_name&&region.thread_name!=='主线程'&&region.thread_name===name);
       if(scoped||(track.events||[]).some(event=>marks.has(String(event.id))))keepThreads.add(String(track.thread_key));
     }
-    const relations=(w.relations||[]).filter(edge=>edge.kind==='wakeup'&&
-      (explicit.has(String(edge.id))||marks.has(String(edge.source_event_id))||marks.has(String(edge.target_event_id))));
+    const relations=(w.relations||[]).filter(edge=>(edge.kind==='wakeup'&&
+      (explicit.has(String(edge.id))||marks.has(String(edge.source_event_id))||marks.has(String(edge.target_event_id))))||
+      (edge.kind==='flow'&&context.has(String(edge.id||edge.evidence_id))));
     for(const edge of relations){
       keepThreads.add(String(edge.source_thread));keepThreads.add(String(edge.target_thread));
       if(edge.source_event_id)needed.add(String(edge.source_event_id));
@@ -220,6 +226,16 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const tracks=[];
     for(const track of w.tracks||[]){
       if(!keepThreads.has(String(track.thread_key)))continue;
+      // Keep the recorded ancestry of selected calls, without restoring all
+      // unrelated functions that happened to overlap the displayed interval.
+      const byId=new Map((track.events||[]).map(event=>[String(event.id),event]));
+      for(const event of track.events||[]){
+        if(!needed.has(String(event.id)))continue;
+        let parent=event.parent_event_id;const visited=new Set();
+        while(parent!=null&&!visited.has(String(parent))&&byId.has(String(parent))){
+          visited.add(String(parent));needed.add(String(parent));parent=byId.get(String(parent)).parent_event_id;
+        }
+      }
       const events=track.kind==='state'?(track.events||[]):(track.events||[]).filter(event=>needed.has(String(event.id))||
         (track.kind==='wakeup'&&relations.some(edge=>String(edge.source_thread)===String(track.thread_key)&&Math.abs(edge.source_ms-event.start_ms)<=1e-6)));
       if(events.length)tracks.push({...track,events});
@@ -265,9 +281,14 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     for(const track of displayTracks){if(!byThread.has(track.thread_key))byThread.set(track.thread_key,[]);byThread.get(track.thread_key).push(track);}
     // Explain the retained evidence tracks; their scheduler context is intact.
     const roles=new Map(),mainKey=String(w.main_thread_key??'');
+    const pipelineLabels={render:'RenderThread 绘制',render_thread:'RenderThread 绘制',
+      producer:'Buffer 生产',flush:'Buffer 提交',acquire:'Buffer 消费',acquire_queue:'Buffer 消费',
+      composition:'合成处理',commit:'合成提交',present_fence:'Present Fence 等待'};
     for(const [key,tracks] of byThread){
       const ranks=new Set();
       for(const track of tracks)for(const event of track.events){
+        const selection=selections.get(String(event.id));
+        if(selection?.purpose==='pipeline_context')roles.set(key,pipelineLabels[selection.role]||'已观测流水线片段');
         const mark=evidence.get(String(event.id));if(mark)ranks.add(mark.rank);
         for(const region of w.phase_cause_regions||[])if((region.evidence_events||[]).some(item=>String(item.id)===String(event.id)))ranks.add(region.rank||1);
       }
@@ -389,7 +410,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const causes=w.evidence_causes||[];
     const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}</strong></span>`).join('')
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
-    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${selections.size?'<div class="frame-trace-key-label">青色虚线：命中的应用帧和 PresentFence；编号彩色实线：结论证据。</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色边框标记已定位的状态或函数证据':w.source_kind==='fence_window_cohort'?'编号彩色实线仅标记结论证据':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}${phaseBoxes.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length-unlocatedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点，未绘制箭头。`:''}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}${w.focus_omitted_tracks||w.focus_omitted_relations?` 仅展示结论支撑与相关唤醒，省略 ${w.focus_omitted_tracks} 条上下文轨道、${w.focus_omitted_relations} 条其他关系；未展示不代表已排除。`:''}${w.focus_unavailable?' 旧记录缺少结论标记，无法按结论过滤；上下文不作为根因证明。':''}</p></details>`;
+    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${selections.size?'<div class="frame-trace-key-label">青色虚线：命中的应用帧和 PresentFence；编号彩色实线：结论证据。</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色边框标记已定位的状态或函数证据':w.source_kind==='fence_window_cohort'?'编号彩色实线仅标记结论证据':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}${phaseBoxes.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length-unlocatedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点，未绘制箭头。`:''}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}${w.focus_omitted_tracks||w.focus_omitted_relations?` 展示结论支撑、已观测流水线片段与相关唤醒，省略 ${w.focus_omitted_tracks} 条上下文轨道、${w.focus_omitted_relations} 条其他关系；未展示不代表已排除。`:''}${w.focus_unavailable?' 旧记录缺少结论标记，无法按结论过滤；上下文不作为根因证明。':''}${(w.pipeline_gaps||[]).map(gap=>' '+esc(gap)).join('')}</p></details>`;
   }
   function render(frame){const evidence=resolveEvidence(frame);if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;

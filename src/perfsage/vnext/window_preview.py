@@ -29,6 +29,9 @@ def project_window_preview(row,current):
     for mark in view.get('evidence_events') or []:
         for span in mark.get('ranges') or []:
             span['start_ms']+=offset;span['end_ms']+=offset
+    for mark in view.get('selection_events') or []:
+        for span in mark.get('ranges') or []:
+            span['start_ms']+=offset;span['end_ms']+=offset
     tracks={(str(t['thread_key']),t['kind']):t for t in view['tracks']}
     for path,role,proof in proofs:
         tid=str(proof['thread_id']);key=(tid,'slice')
@@ -55,7 +58,34 @@ def project_window_preview(row,current):
                 label='原生 queue／sequence／周期与合成批次关联（非逐 Buffer 送显证明）',
                 evidence_id='content-link:%s:%s:%s'%(source['thread_id'],source['start_ns'],target['start_ns']))
             if relation not in view['relations']:view['relations'].append(relation)
+            selected_relations=view.setdefault('selection_relations',[])
+            if relation['evidence_id'] not in selected_relations:
+                selected_relations.append(relation['evidence_id'])
     view['tracks']=list(tracks.values())
+    # These are display context already selected by the native frame/producer
+    # contracts. Keep it distinct from conclusion evidence and causal arrows.
+    selected=view.setdefault('selection_events',[])
+    selected_ids={str(mark['id']) for mark in selected}
+    pipeline_roles={'main','render','composition','aosp_composition','application',
+                    'render_thread','rs_main','rs_render','rs_composition','present'}
+    for track in view['tracks']:
+        if track['kind']!='slice':continue
+        for event in track.get('events') or []:
+            role=event.get('content_role') or track.get('thread_role')
+            contextual=bool(event.get('content_role')) or (role in pipeline_roles and
+                event.get('depth',0)==0 and not event.get('parent_event_id'))
+            if contextual and str(event['id']) not in selected_ids:
+                selected.append(dict(id=event['id'],purpose='pipeline_context',role=role,
+                    label='已观测流水线片段（非根因证明）'))
+                selected_ids.add(str(event['id']))
+    present=any(role=='present_fence' for _,role,_ in proofs)
+    composition=any((detail.get('result') or {}).get('frame_composition_scopes') or
+                    detail.get('frame_composition_scopes') for detail in row.get('details') or [])
+    gaps=[]
+    if not composition:gaps.append('CompThread：未保存可关联的线程片段，不据此认定未执行。')
+    if not present and (decision.get('content_link_diagnostics') or {}).get('reason')=='present_fence_wait_not_observed_in_window':
+        gaps.append('Present Fence：观测区间未记录等待点，不补画推测区间。')
+    view['pipeline_gaps']=gaps
     for track in view['tracks']:track['events'].sort(key=lambda e:(e['start_ms'],e.get('depth',0)))
     regions=[dict(label='观测区间',start_ms=window['start_ms']-start/1e6,end_ms=window['end_ms']-start/1e6)]
     if analysis:regions.append(dict(label='实际分析帧范围',start_ms=(analysis['start_ns']-start)/1e6,

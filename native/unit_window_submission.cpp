@@ -140,8 +140,20 @@ FramePipelineWork WindowSubmissionIndex::pipeline_work(const Value& frame,const 
     }
     for(const auto& path:paths.items()) {
         const auto& app=get(path,"application_frame");
-        if(get(path,"association").text()!="binder_queue_sequence_cycle_batch"||
+        const auto association=get(path,"association").text();
+        if((association!="binder_queue_sequence_cycle_batch"&&association!="rs_transaction_cycle")||
             number(app,"thread_id")!=tid||number(app,"start_ns")!=a||number(app,"end_ns")!=b)continue;
+        if(association=="rs_transaction_cycle") {
+            for(const auto& stage:get(path,"pipeline_stages").items()) {
+                const I t=number(stage,"thread_id"),s=number(stage,"start_ns"),e=number(stage,"end_ns");
+                const auto role=get(stage,"role").text();
+                if(t>0&&s>=0&&e>s) {
+                    work.stages|=role=="rs_main"?8:role=="rs_render"?16:4;
+                    work.ranges.push_back({t,s,e});
+                }
+            }
+            continue;
+        }
         for(const auto* role:{"composition","commit"}) {
             const auto& point=get(path,role);const I t=number(point,"thread_id"),s=number(point,"start_ns"),e=number(point,"end_ns");
             if(t>0&&s>=0&&e>s){work.stages|=4;work.ranges.push_back({t,s,e});}

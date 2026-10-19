@@ -124,7 +124,7 @@ html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:marked
 assert(html.includes('application')&&html.includes('blocking worker'));
 assert(html.includes('应用主线程')&&html.includes('blocking worker → application：唤醒'));
 assert(!html.includes('unrelated service'));
-assert(html.includes('仅展示结论支撑与相关唤醒'));
+assert(html.includes('展示结论支撑、已观测流水线片段与相关唤醒'));
 assert.equal(JSON.stringify(markedWindow),beforeMarked);
 const crowded={...markedWindow,evidence_relations:['crowd0','crowd1','crowd2'],tracks:markedWindow.tracks.map(t=>t.thread_key==='main'?{...t,kind:'state',events:[
   {name:'Sleep',start_ms:0,end_ms:8},{name:'Sleep',start_ms:8.2,end_ms:8.3},{name:'Sleep',start_ms:8.5,end_ms:8.6}]}:t),relations:[8,8.3,8.6].map((time,i)=>({id:'crowd'+i,kind:'wakeup',source_thread:'worker',target_thread:'main',source_ms:time,target_ms:time,evidence_id:'wake'+i}))};

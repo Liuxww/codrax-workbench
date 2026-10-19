@@ -509,6 +509,7 @@
         "borrow(Store, ControlView): immutable compact source index",
         "reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only",
         "observe(pid, start, end): ContentPathValidation",
+        "fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps",
         "summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches",
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",
         "classification identity: target_content_presented; submission is not presentation"
@@ -575,6 +576,7 @@
         "busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan",
         "window_submissions(ordered frame submissions, ownership): PresentationCase",
         "WindowSubmissionIndex.pipeline_work(frame, paths): whole linked tasks; neighbours(frame): <=4 each side within 1s; no missing-stage zero fill",
+        "Fence pipeline stages: guest main/render/composition; Harmony main/RS main/RS render/composition; shared root engine regardless of main-frame threshold",
         "delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan",
         "rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar",
         "match_application_frames(selected frames, optional chains): Associations",
@@ -1085,8 +1087,9 @@
         "bind native calculations to frozen input rows; restore order including failed rows",
         "Python envelope / audit graph only; no root, coverage or impact recomputation",
         "startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason",
-        "Fence application_frame_evidence: saved primary and native explanations per frame; no window cause promotion or impact aggregation",
+        "Fence one conclusion list: saved multi-frame verdicts, stable measured-impact display order; original limits and native accounting unchanged",
         "pipeline_selection: display native long-frame admission, separate original doFrame duration and linked stage effective duration",
+        "pipeline_stages and resolution: read saved application/RS stage verdicts into one impact-ordered window list; no per-frame panels",
         "optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]"
       ]
     },

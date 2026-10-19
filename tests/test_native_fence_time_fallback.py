@@ -95,15 +95,34 @@ def test_temporally_located_short_frames_keep_saved_native_frame_evidence(tmp_pa
     monkeypatch.setattr(native_unit,'execute',forbidden)
     payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
     target=payload['frame']['items'][0]['target']
-    assert target['root_cause'] in ('原因未明确','原因待确认')
-    evidence=target['application_frame_evidence']
-    assert [f['frame_identity'] for f in evidence]==[42,43]
-    for frame,detail in zip(evidence,window['details']):
-        assert frame['evidence_scope']=='application_frame' and frame['fence_causal_claim'] is False
-        assert frame['analysis_results'][1:]==detail['native_frame_explanations']
-        assert any(c.get('root_cause')=='shader_compile高负载' for c in frame['analysis_results'])
+    assert 'application_frame_evidence' not in target
+    causes=target['analysis_results']
+    assert any(c.get('root_cause')=='shader_compile高负载' for c in causes)
+    from perfsage.analysis.impact import measured_impact_order
+    assert causes==measured_impact_order(causes)
+    assert [c['rank'] for c in causes]==list(range(1,len(causes)+1))
     assert payload['frame']['overview']['target_frame_count']==1
     assert window==before
+
+    # Saved multi-frame verdicts share one list, including mixed impact units,
+    # stable equal impacts and an unquantified saved explanation at the end.
+    saved=deepcopy(window)
+    known=[('先到同量','json_parse',dict(impact_duration_ns=20000000)),
+           ('较小影响','data_sort',dict(impact_duration_ms=7))]
+    later=[('后到同量','crypto',dict(impact_duration_ms=20)),
+           ('未知影响','compression',{})]
+    for detail,records in zip(saved['details'],(known,later)):
+        detail['native_frame_explanations']=[dict(root_cause=name,root_cause_id=identity,
+            status='supported',evidence='saved native evidence',**impact)
+            for name,identity,impact in records]
+    saved_before=deepcopy(saved)
+    unified=build_fence_window_payload(dict(analysis,windows=[saved],trace_count=1))
+    rows=unified['frame']['items'][0]['target']['analysis_results']
+    titles={name for name,_,_ in known+later}
+    assert [c['root_cause'] for c in rows if c['root_cause'] in titles]==[
+        '先到同量','后到同量','较小影响','未知影响']
+    assert 'application_frame_evidence' not in unified['frame']['items'][0]['target']
+    assert saved==saved_before
 
 
 def test_window_report_keeps_saved_secondary_causes_and_ms_only_rejected_evidence(tmp_path,monkeypatch):

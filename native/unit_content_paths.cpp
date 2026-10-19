@@ -30,7 +30,7 @@ I capture(std::string_view text,const char* expression) {
         std::map<std::string,std::regex> out;
         for(const auto* pattern:{R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))",R"(doFrame\s+([0-9]+))",
             R"(queueId:\s*([0-9]+))",R"(sequence:\s*([0-9]+))",R"(seq:\s*([0-9]+))",
-            R"(acquire buffer sequence:\s*([0-9]+))",R"(now:\s*([0-9]+))",
+            R"(acquire buffer sequence:\s*([0-9]+))",R"(now:\s*([0-9]+))",R"(vsyncId:\s*([0-9]+))",
             R"(seq\s*=\s*([0-9]+))",R"(acquireTimeStamp\s*=\s*([0-9]+))",
             R"(PresentFence_([0-9]+))",R"(PresentFence_[0-9]+\s+([0-9]+))"})out.emplace(pattern,std::regex(pattern));
         return out;
@@ -84,7 +84,7 @@ struct FunctionIndex {
 }
 struct ContentPathIndex::Data {
     const facts::Store* store;
-    std::map<I,FunctionIndex> producers,draws,callbacks,egl_swaps,compositions,commits,rs_renders;
+    std::map<I,FunctionIndex> producers,draws,callbacks,egl_swaps,compositions,commits,rs_renders,rs_mains;
     std::map<std::pair<I,std::string>,std::vector<const Function*>> node_draws;
     std::map<std::pair<I,I>,std::vector<const Function*>> application_ids;
     std::map<I,std::set<std::string>> application_packages;
@@ -113,6 +113,55 @@ struct ContentPathIndex::Data {
             }
         }
         return selected;
+    }
+    std::pair<const Function*,const Function*> cycle(const Function& wait,I lower,I end,
+            std::map<std::string,I>& rejected,std::string* failure) const {
+        const auto fail=[&](const char* reason)->std::pair<const Function*,const Function*> {
+            if(failure)*failure=reason;return {nullptr,nullptr};
+        };
+        if(pid(wait.tid)<=0)return fail("present_fence_process_identity_unavailable");
+        const I display=capture(wait.name,R"(PresentFence_([0-9]+))"),serial=capture(wait.name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+        if(display<0||serial<0)return fail("present_fence_key_unavailable");
+        const Function* composition=nullptr;
+        const auto fences=fence_keys.find({pid(wait.tid),display,serial});
+        if(fences==fence_keys.end())return fail("submission_present_fence_key_unmatched");
+        for(const auto* fence:fences->second)if(fence->start>=lower&&fence->start<end) {
+            const auto* task=enclosing(compositions,fence->tid,fence->start,true);
+            // The public hardware-thread CommitLayers scope covers Repaint. An
+            // exact typed fence marker nested there supplies the batch context
+            // even when this implementation emits no ProcessComposerFrame scope.
+            if(!task&&!enclosing(compositions,fence->tid,fence->start))
+                task=enclosing(commits,fence->tid,fence->start,true);
+            if(!task){++rejected["composition_call_context_unavailable"];continue;}
+            if(task->start<lower){++rejected["composition_outside_lookback"];continue;}
+            if(composition&&composition!=task)return fail("composition_call_context_ambiguous");composition=task;
+        }
+        if(!composition)return fail("composition_for_selected_fence_unresolved");
+        const Function* commit=nullptr;
+        const auto commits_for_thread=commits.find(composition->tid);
+        if(commits_for_thread==commits.end())return fail("commit_layers_not_observed_on_composition_thread");
+        auto commit_row=std::lower_bound(commits_for_thread->second.rows.begin(),commits_for_thread->second.rows.end(),composition->start,
+            [](const auto* row,I stamp){return row->start<stamp;});
+        for(;commit_row!=commits_for_thread->second.rows.end()&&(*commit_row)->start<composition->end;++commit_row) {
+            if(commit)return fail("commit_layers_context_ambiguous");commit=*commit_row;
+        }
+        if(!commit)return fail("commit_layers_not_observed_in_composition");
+        return {composition,commit};
+    }
+    const Function* selected_wait(I start,I end,std::string* failure) const {
+        const auto fail=[&](const char* reason)->const Function* {if(failure)*failure=reason;return nullptr;};
+        const Function* wait=nullptr;
+        I display_domain=-1;
+        const auto first_wait=std::upper_bound(wait_prefix_end.begin(),wait_prefix_end.end(),start);
+        for(std::size_t i=std::size_t(first_wait-wait_prefix_end.begin());i<waits.size();++i) {
+            const auto* row=waits[i];if(row->start>=end)break;if(row->end<=start)continue;
+            const I domain=capture(row->name,R"(PresentFence_([0-9]+))");
+            if(display_domain>=0&&domain!=display_domain)return fail("multiple_present_fence_domains");
+            display_domain=domain;
+            if(!wait||row->start>wait->start)wait=row;
+        }
+        if(!wait)return fail("present_fence_wait_not_observed_in_window");
+        return wait;
     }
     const Function* producer(I tid,I stamp,Array& edges,const ControlView& control,
                              std::string* failure=nullptr) const {
@@ -211,6 +260,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 if(!package.empty())data->application_packages[data->pid(thread.first)].insert(package);
             }
             if(has(f,"ProcessComposerFrame"))data->compositions[thread.first].push_back(&f);
+            if(semantic.rfind("ReceiveVsync name:rs ",0)==0)data->rs_mains[thread.first].push_back(&f);
             if(semantic.rfind("Render vsyncId:",0)==0)data->rs_renders[thread.first].push_back(&f);
             if(semantic.rfind("RSSurfaceRenderNodeDrawable::OnDraw[",0)==0) {
                 const auto id=node_identity(f,false,true);
@@ -246,7 +296,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
     }
     const auto order=[](const auto* a,const auto* b){return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);};
     for(auto& group:data->node_draws)std::stable_sort(group.second.begin(),group.second.end(),order);
-    for(auto* groups:{&data->producers,&data->draws,&data->callbacks,&data->egl_swaps,&data->compositions,&data->commits,&data->rs_renders})
+    for(auto* groups:{&data->producers,&data->draws,&data->callbacks,&data->egl_swaps,&data->compositions,&data->commits,&data->rs_renders,&data->rs_mains})
         for(auto& group:*groups)group.second.finish();
     for(auto* rows:{&data->waits,&data->fences})std::stable_sort(rows->begin(),rows->end(),order);
     I wait_end=-1;for(const auto* wait:data->waits){wait_end=std::max(wait_end,wait->end);data->wait_prefix_end.push_back(wait_end);}
@@ -332,33 +382,9 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
         if(failure)*failure=reason;return std::vector<ContentProducer>{};
     };
     const auto& d=*data_;
-    if(d.pid(wait.tid)<=0)return fail("present_fence_process_identity_unavailable");
-    const I display=capture(wait.name,R"(PresentFence_([0-9]+))"),serial=capture(wait.name,R"(PresentFence_[0-9]+\s+([0-9]+))");
-    if(display<0||serial<0)return fail("present_fence_key_unavailable");
-    const Function* composition=nullptr;
-    const auto fences=d.fence_keys.find({d.pid(wait.tid),display,serial});
-    if(fences==d.fence_keys.end())return fail("submission_present_fence_key_unmatched");
-    for(const auto* fence:fences->second)if(fence->start>=lower&&fence->start<end) {
-        const auto* task=d.enclosing(d.compositions,fence->tid,fence->start,true);
-        // The public hardware-thread CommitLayers scope covers Repaint. An
-        // exact typed fence marker nested there supplies the batch context
-        // even when this implementation emits no ProcessComposerFrame scope.
-        if(!task&&!d.enclosing(d.compositions,fence->tid,fence->start))
-            task=d.enclosing(d.commits,fence->tid,fence->start,true);
-        if(!task){++rejected["composition_call_context_unavailable"];continue;}
-        if(task->start<lower){++rejected["composition_outside_lookback"];continue;}
-        if(composition&&composition!=task)return fail("composition_call_context_ambiguous");composition=task;
-    }
-    if(!composition)return fail("composition_for_selected_fence_unresolved");
-    const Function* commit=nullptr;
-    const auto commits=d.commits.find(composition->tid);
-    if(commits==d.commits.end())return fail("commit_layers_not_observed_on_composition_thread");
-    auto commit_row=std::lower_bound(commits->second.rows.begin(),commits->second.rows.end(),composition->start,
-        [](const auto* row,I stamp){return row->start<stamp;});
-    for(;commit_row!=commits->second.rows.end()&&(*commit_row)->start<composition->end;++commit_row) {
-        if(commit)return fail("commit_layers_context_ambiguous");commit=*commit_row;
-    }
-    if(!commit)return fail("commit_layers_not_observed_in_composition");
+    const auto context=d.cycle(wait,lower,end,rejected,failure);
+    const auto* composition=context.first;const auto* commit=context.second;
+    if(!composition||!commit)return result;
     const I cycle=capture(commit->name,R"(now:\s*([0-9]+))");
     if(cycle<0)return fail("commit_cycle_identity_unavailable");
     std::set<std::tuple<I,I,I,I,I,I>> seen;
@@ -457,21 +483,55 @@ std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I loo
     };
     if(start<0||end<=start||lookback<0)return finish("invalid_analysis_range");
     const auto& d=*data_;const I lower=start>lookback?start-lookback:0;
-    const Function* wait=nullptr;
-    I display_domain=-1;
-    const auto first_wait=std::upper_bound(d.wait_prefix_end.begin(),d.wait_prefix_end.end(),start);
-    for(std::size_t i=std::size_t(first_wait-d.wait_prefix_end.begin());i<d.waits.size();++i) {
-        const auto* row=d.waits[i];if(row->start>=end)break;if(row->end<=start)continue;
-        const I domain=capture(row->name,R"(PresentFence_([0-9]+))");
-        if(display_domain>=0&&domain!=display_domain)return finish("multiple_present_fence_domains");
-        display_domain=domain;
-        if(!wait||row->start>wait->start)wait=row;
-    }
-    if(!wait)return finish("present_fence_wait_not_observed_in_window");
     std::string failure;
+    const auto* wait=d.selected_wait(start,end,&failure);
+    if(!wait)return finish(failure.c_str());
     result=link_wait(*wait,lower,end,application,confirmed_application_pids,rejected,control,&failure);
     if(!failure.empty())return finish(failure.c_str());
     return finish(result.empty()?"no_proven_producer_for_selected_batch":"buffer_producers_linked");
+}
+
+Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const ControlView& control) const {
+    check(control);Array stages,gaps;std::string failure;
+    const auto finish=[&]() {return Value(Object{{"stages",stages},{"gaps",gaps},
+        {"status",stages.empty()?"unresolved":gaps.empty()?"linked":"partial"},
+        {"reason",failure},{"application_association","unresolved"},{"presentation_claim",false}});};
+    if(start<0||end<=start||lookback<0){failure="invalid_analysis_range";return finish();}
+    const auto& d=*data_;const I lower=start>lookback?start-lookback:0;
+    const auto* wait=d.selected_wait(start,end,&failure);if(!wait)return finish();
+    std::map<std::string,I> rejected;
+    const auto context=d.cycle(*wait,lower,end,rejected,&failure);
+    const auto* composition=context.first;const auto* commit=context.second;
+    if(!composition||!commit)return finish();
+    auto add=[&](const Function& call,const char* role,const char* association) {
+        auto stage=proof(call);stage["role"]=role;stage["association"]=association;
+        stage["process_id"]=d.pid(call.tid);stage["presentation_claim"]=false;
+        stages.push_back(std::move(stage));
+    };
+    add(*composition,"composition","present_fence_key_and_call_context");
+    if(harmony) {
+        const I vsync=capture(commit->name,R"(vsyncId:\s*([0-9]+))");
+        const auto select=[&](const auto& groups,const char* role,I earliest)->const Function* {
+            const Function* selected=nullptr;bool ambiguous=false;
+            if(vsync>=0)for(const auto& group:groups) {
+                if(d.pid(group.first)!=d.pid(commit->tid))continue;
+                auto cursor=std::lower_bound(group.second.rows.begin(),group.second.rows.end(),std::max(lower,earliest),
+                    [](const Function* call,I stamp){return call->start<stamp;});
+                for(;cursor!=group.second.rows.end()&&(*cursor)->start<commit->start;++cursor) {
+                    check(control);const auto* call=*cursor;
+                    if(call->end>commit->start||capture(call->name,R"(vsyncId:\s*([0-9]+))")!=vsync)continue;
+                    if(selected)ambiguous=true;else selected=call;
+                }
+            }
+            if(selected&&!ambiguous){add(*selected,role,"same_rs_process_unique_vsync_cycle");return selected;}
+            gaps.emplace_back(Object{{"role",role},{"reason",ambiguous?"rs_cycle_ambiguous":
+                vsync<0?"commit_vsync_identity_missing":"rs_cycle_not_observed"}});
+            return nullptr;
+        };
+        const auto* main=select(d.rs_mains,"rs_main",lower);
+        select(d.rs_renders,"rs_render",main?main->start:lower);
+    }
+    return finish();
 }
 
 Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) const {
