@@ -45,7 +45,7 @@ def main(argv=None):
         with store.db() as db:
             if db.execute('SELECT 1 FROM users LIMIT 1').fetchone():raise SystemExit('已有账号；不覆盖初始化。')
         username=input('初始登录账号: ').strip()
-        password=getpass.getpass('密码（至少12字符，不回显）: ')
+        password=getpass.getpass('密码（非空，不回显）: ')
         if password!=getpass.getpass('再次输入密码: '):raise SystemExit('两次密码不一致。')
         Auth(store).create_user(username,password,admin=True)
         basic_profile(store);print('初始化完成；账号和密码未写入日志。')
@@ -88,8 +88,6 @@ def main(argv=None):
         print(key)
     else:
         if not 1024<=args.port<=65535:raise SystemExit('端口须为1024～65535。')
-        with store.db() as db:
-            if not db.execute('SELECT 1 FROM users WHERE enabled=1').fetchone():raise SystemExit('先执行 init 交互初始化登录账号。')
         basic_profile(store)
         from .default_codrax import connect_defaults
         import os

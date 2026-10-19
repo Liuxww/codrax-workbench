@@ -10,6 +10,9 @@ public:
     BufferDependencyIndex(const facts::Store&,const ControlView&);
     Value investigate(const ScopeDescriptor&,const ScopeEvidence&,
         const Value& sleep_investigation,const Value& constraints,const ControlView&) const;
+    // Additive facts only: acquire/release generation and bounded pre-release
+    // calls. Does not reinterpret or modify the existing waiting verdict.
+    Value release_facts(const Value& packet,const ScopeDescriptor&,const ControlView&) const;
 private:
     struct Data;
     std::shared_ptr<const Data> data_;

@@ -17,7 +17,7 @@ def canonical_identity(identity,lock_kind='',*,participant=False,dependency=Fals
     """Bind the shared native root registry; never derive identity from a title."""
     from perfsage.interval_ops import native_library
     library=native_library()
-    if not hasattr(library,'perfsage_conclusion_identity') or _bound(library,'perfsage_conclusion_merge_abi',())()!=3:
+    if not hasattr(library,'perfsage_conclusion_identity') or _bound(library,'perfsage_conclusion_merge_abi',())()!=4:
         raise RuntimeError('Conclusion identity ABI mismatch; rebuild the C++ analysis library')
     call=_bound(library,'perfsage_conclusion_identity',(ctypes.c_char_p,ctypes.c_char_p,
         ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_void_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_int)))
@@ -103,7 +103,7 @@ def _plan(causes):
     from perfsage.interval_ops import native_library
     from .model_candidates import is_llm_candidate
     library=native_library()
-    if not hasattr(library,'perfsage_conclusion_merge_abi') or _bound(library,'perfsage_conclusion_merge_abi',())()!=3:
+    if not hasattr(library,'perfsage_conclusion_merge_abi') or _bound(library,'perfsage_conclusion_merge_abi',())()!=4:
         raise RuntimeError('Conclusion merge ABI mismatch; rebuild the C++ analysis library')
     codes={}
     def code(value):
@@ -152,9 +152,10 @@ def _plan(causes):
     sources=np.empty(len(causes),dtype=np.int64)
     references=np.asarray(identities,dtype=np.int64).reshape(-1,3)
     strings=(ctypes.c_char_p*len(names))(*names)
-    call=_bound(library,'perfsage_merge_conclusions',(ctypes.POINTER(ctypes.c_char_p),_IP,ctypes.c_size_t,
+    titles=(ctypes.c_char_p*len(causes))(*(str(c.get('root_cause') or '').encode('utf8') for c in causes))
+    call=_bound(library,'perfsage_merge_conclusions',(ctypes.POINTER(ctypes.c_char_p),ctypes.POINTER(ctypes.c_char_p),_IP,ctypes.c_size_t,
         _IP,ctypes.c_size_t,_IP,ctypes.c_size_t,_IP,_IP,_IP))
-    if call(strings,packed.ctypes.data_as(_IP),len(causes),spans.ctypes.data_as(_IP),len(spans),
+    if call(strings,titles,packed.ctypes.data_as(_IP),len(causes),spans.ctypes.data_as(_IP),len(spans),
             references.ctypes.data_as(_IP),len(references),
             owners.ctypes.data_as(_IP),actions.ctypes.data_as(_IP),sources.ctypes.data_as(_IP)):
         raise ValueError('Invalid conclusion evidence batch')

@@ -123,10 +123,10 @@ const beforeMarked=JSON.stringify(markedWindow);
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:markedWindow}});
 assert(html.includes('application')&&html.includes('blocking worker'));
 assert(html.includes('应用主线程')&&html.includes('blocking worker → application：唤醒'));
-assert(html.includes('unrelated service'));
-assert(html.includes('同期上下文'));
+assert(!html.includes('unrelated service'));
+assert(html.includes('仅展示结论支撑与相关唤醒'));
 assert.equal(JSON.stringify(markedWindow),beforeMarked);
-const crowded={...markedWindow,evidence_relations:[],tracks:markedWindow.tracks.map(t=>t.thread_key==='main'?{...t,kind:'state',events:[
+const crowded={...markedWindow,evidence_relations:['crowd0','crowd1','crowd2'],tracks:markedWindow.tracks.map(t=>t.thread_key==='main'?{...t,kind:'state',events:[
   {name:'Sleep',start_ms:0,end_ms:8},{name:'Sleep',start_ms:8.2,end_ms:8.3},{name:'Sleep',start_ms:8.5,end_ms:8.6}]}:t),relations:[8,8.3,8.6].map((time,i)=>({id:'crowd'+i,kind:'wakeup',source_thread:'worker',target_thread:'main',source_ms:time,target_ms:time,evidence_id:'wake'+i}))};
 const crowdedBefore=JSON.stringify(crowded);
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:crowded}});
@@ -135,16 +135,23 @@ assert(html.includes('展示 1 条主要关联（已提取 3 条）'));
 assert(html.includes('合并 3 条相邻关联'));
 assert.equal(JSON.stringify(crowded),crowdedBefore);
 const severalWorkers={duration_ms:20,main_thread_key:'0',tracks:['0','1','2','3'].map(key=>({
-  thread_key:key,thread_name:'raw'+key,kind:'state',events:[{name:'Sleep',start_ms:0,end_ms:19}]})),
+  thread_key:key,thread_name:'raw'+key,kind:'state',events:key==='0'?
+    [{name:'Sleep',start_ms:0,end_ms:3},{name:'Sleep',start_ms:3.1,end_ms:8},
+     {name:'Sleep',start_ms:8.1,end_ms:13}]:[{name:'Running',start_ms:0,end_ms:20}]})),
   relations:['1','2','3'].map((key,i)=>({id:'worker'+key,kind:'wakeup',source_thread:key,target_thread:'0',
     source_ms:3+i*5,target_ms:3+i*5,evidence_id:'sched'+key}))};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:severalWorkers}});
 assert.equal((html.match(/marker-end=/g)||[]).length,3); // all evidenced worker pairs, not only two roots
-const mixedDirections={...crowded,relations:[...crowded.relations,
+const mixedDirections={...crowded,evidence_relations:[...crowded.evidence_relations,'reverse','flow'],relations:[...crowded.relations,
   {id:'reverse',kind:'wakeup',source_thread:'main',target_thread:'worker',source_ms:8.4,target_ms:8.4,evidence_id:'reverse'},
   {id:'flow',kind:'flow',source_thread:'worker',target_thread:'main',source_ms:8.4,target_ms:8.4,evidence_id:'flow'}]};
+mixedDirections.tracks=crowded.tracks.map(track=>track.thread_key==='main'?{...track,events:[
+  ...track.events,{name:'Running',start_ms:8.3,end_ms:8.5}]}:track.thread_key==='worker'?{...track,events:[
+  {name:'Running',start_ms:0,end_ms:8.3},{name:'Sleep',start_ms:8.3,end_ms:8.4},
+  {name:'Running',start_ms:8.4,end_ms:10}]}:track);
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:mixedDirections}});
-assert.equal((html.match(/marker-end=/g)||[]).length,3); // never merge different directions or kinds
+assert.equal((html.match(/marker-end=/g)||[]).length,2); // opposite wake directions stay distinct; generic flow is not a wake
+assert(!html.includes('data-frame-trace-relation="flow"'));
 const bareCounterWindow={duration_ms:10,tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
   {id:'bare-name',name:'inputconsumer',marker_type:'C',start_ms:0,end_ms:10},
   {id:'phase-name',name:'phaseCounter',ph:'C',start_ms:0,end_ms:10},
@@ -193,6 +200,16 @@ assert(html.includes('0.00ms～10.00ms'));
 assert(!html.includes('送显及完成边界未确认'));
 assert(!html.includes('fill="#eef1f4"'));
 console.log('startup overview/focus: 5 assertions passed');
+{
+  const statuses=[{label:'响应',duration_ms:null,reason:'缺少桌面送显边界'},
+    {label:'首帧提交',duration_ms:675.139,time_origin:'自启动开始',definition:'已保存的应用提交端点'},
+    {label:'完成',duration_ms:null,reason:'缺少启动完成边界'}];
+  const markup=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,
+    target:{...startup,phase_status:statuses}}});
+  assert(markup.includes('<strong>首帧提交</strong><span>675.14 ms</span><small>自启动开始</small>'));
+  assert(markup.includes('<strong>响应</strong><span>未观测</span><small>缺少桌面送显边界</small>'));
+  assert(markup.includes('<strong>完成</strong><span>未观测</span><small>缺少启动完成边界</small>'));
+}
 {
   const vm=require('node:vm'),fs=require('node:fs'),listeners={};
   const context={document:{addEventListener:(type,handler)=>{(listeners[type]??=[]).push(handler);}}};

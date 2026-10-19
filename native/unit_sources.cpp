@@ -321,7 +321,7 @@ Value source_identity(const Value& descriptor) {
 Value parser_identity(const Value& descriptor,const Value& policy) {
     const auto& override=descriptor.at("present_fence_adapter");
     const auto& configured=policy.at("present_fence_adapter");
-    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",5},{"fact_store_generation",4},
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",6},{"fact_store_generation",4},
         {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
         {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
         {"present_fence_adapter",override.null()?configured:override}};
@@ -352,6 +352,24 @@ void validate_recovery_context(const Value& identity,const Value& descriptor,con
        !object(identity.at("input")))
         throw std::runtime_error("native recovery asset identity does not match source and parser policy");
 }
+// Runtime input identities can contain lossless external integers. Keep
+// their canonical boundary JSON opaque to the durable Trace fact scalar codec.
+Value durable_recovery_identity(const Value& identity) {
+    return Object{{"schema","native-recovery-identity-envelope/1"},
+        {"canonical_json",identity.json()}};
+}
+bool recovery_identity_matches(const Value& stored,const Value& expected) {
+    const auto* fields=object(stored);if(!fields)return false;
+    const auto schema=fields->find("schema");
+    if(schema==fields->end()) {
+        // Existing small-integer object metadata remains readable. Large
+        // identity integers could never be committed by the old fact codec.
+        return stored.json()==expected.json();
+    }
+    const auto* canonical=std::get_if<std::string>(&stored.at("canonical_json").data);
+    return fields->size()==2&&schema->second.text()=="native-recovery-identity-envelope/1"&&
+        canonical&&*canonical==expected.json();
+}
 void validate_recovery_asset(const Asset& asset,const Store& store,const Value& expected) {
     if(!is_recovery_asset(asset))return;
     if(asset.format!="native_facts"||
@@ -360,7 +378,7 @@ void validate_recovery_asset(const Asset& asset,const Store& store,const Value& 
        *integer(asset.value->at("fact_generation"))!=4)
         throw std::runtime_error("unsupported native recovery asset generation");
     if(asset.value->at("identity").json()!=expected.json()||
-       store.metadata.at("native_recovery_identity").json()!=expected.json())
+       !recovery_identity_matches(store.metadata.at("native_recovery_identity"),expected))
         throw std::runtime_error("native recovery asset identity does not match source and parser policy");
 }
 std::string persist_recovery(Store& store,const Value& descriptor,const Value& asset_value,
@@ -369,7 +387,7 @@ std::string persist_recovery(Store& store,const Value& descriptor,const Value& a
     const auto cache_directory=text(asset_value.at("cache_directory"));
     if(cache_directory.empty())return "prepared input asset has no cache_directory";
     if(cache_directory.find('\0')!=std::string::npos)return "prepared input asset cache_directory contains NUL";
-    store.metadata["native_recovery_identity"]=identity;
+    store.metadata["native_recovery_identity"]=durable_recovery_identity(identity);
     const auto directory=std::filesystem::u8path(cache_directory);
     std::filesystem::create_directories(perfsage::native_io_path(cache_directory));
     const auto final_path=directory/"facts.psfacts";
@@ -414,7 +432,7 @@ void set_failure(perfsage::unit::SourceEntry& entry,const std::string& status,co
     for(const auto* family:{"scheduler","functions","async_markers","thread_lifecycle","clock_sync",
         "priorities","cpu_frequency","cpu_frequency_limits","wakeup","blocked_reasons","binder",
         "io_intervals","filemap","file_io","bio_latency","interrupts","cpu_idle","present_signals",
-        "nonquantitative_states"})
+        "nonquantitative_states","block_requests"})
         coverage[family]=Object{{"status",family_status},{"row_count",0},{"complete",false},{"reason",message}};
     entry.diagnostics=Object{{"status",status},{"error",message},
         {"fact_family_coverage",Object{{"schema","native-fact-family-coverage/1"},
@@ -446,7 +464,7 @@ std::uint64_t family_rows(const Store& store,const std::string& family) {
     else if(family=="bio_latency")add(store.bio_latency_rows().size());
     else {
         const char* key=family=="binder"?"binder_events":family=="blocked_reasons"?"blocked_reasons":
-            family=="io_intervals"?"io_intervals":family=="filemap"?"filemap_events":
+            family=="block_requests"?"block_requests":family=="io_intervals"?"io_intervals":family=="filemap"?"filemap_events":
             family=="interrupts"?"interrupt_intervals":family=="cpu_idle"?"cpu_idle_intervals":
             family=="present_signals"?"present_signals":family=="nonquantitative_states"?"nonquantitative_state_counts":nullptr;
         if(key&&Store::compact_family(key))add(store.event_rows(key).size());
@@ -462,19 +480,31 @@ std::uint64_t family_rows(const Store& store,const std::string& family) {
 }
 
 Value fact_family_coverage(const Store& store,const std::string& format,bool recovered) {
-    static const std::array<const char*,19> families{{"scheduler","functions","async_markers","thread_lifecycle",
+    static const std::array<const char*,20> families{{"scheduler","functions","async_markers","thread_lifecycle",
         "clock_sync","priorities","cpu_frequency","cpu_frequency_limits","wakeup","blocked_reasons","binder",
         "io_intervals","filemap","file_io","bio_latency","interrupts","cpu_idle","present_signals",
-        "nonquantitative_states"}};
+        "nonquantitative_states","block_requests"}};
     const auto* existing=object(store.metadata.at("fact_family_coverage"));
-    if(recovered&&existing)return store.metadata.at("fact_family_coverage");
+    if(recovered&&existing) {
+        Value retained=store.metadata.at("fact_family_coverage");
+        if(retained.at("families").at("block_requests").null())
+            retained["families"]["block_requests"]=Object{{"status","unavailable"},{"row_count",0},
+                {"complete",false},{"reason","block_request_coverage_not_recorded_in_retained_asset"}};
+        return retained;
+    }
     const bool direct=!recovered&&(format=="text_ftrace"||format=="openharmony_sys");
     const auto* capabilities=object(store.metadata.at("fact_capabilities"));
+    const auto* block_quality=object(store.metadata.at("block_request_quality"));
     Object coverage;
     for(const auto* family:families) {
         const auto count=family_rows(store,family);
         std::string status="unknown",reason="coverage_not_recorded_for_this_fact_asset";
-        if(direct) {
+        if(std::string(family)=="block_requests"&&!store.metadata_family("block_requests")) {
+            status="unavailable";reason="block_request_family_not_recorded_in_fact_asset";
+        } else if(std::string(family)=="block_requests"&&
+                block_quality&&block_quality->count("count")&&block_quality->at("count").integer()>0) {
+            status="partial";reason="block_request_endpoint_or_range_quality_issues";
+        } else if(direct) {
             if(std::string(family)=="file_io"||std::string(family)=="bio_latency") {
                 // These sample tables are specific to exported Trace Streamer
                 // databases; the direct ftrace/SYS reader does not synthesize
@@ -623,6 +653,19 @@ perfsage::facts::Fields parse_fields(const Event& event) {
                 if(c==quote){closed=true;break;}value.push_back(c);
             }
             if(!closed)throw std::runtime_error("unterminated quoted text trace field");
+        } else if(const char* terminator=key=="prev_comm"?" prev_pid=":
+                  key=="next_comm"?" next_pid=":key=="comm"?" pid=":nullptr) {
+            // Scheduler comm names may contain spaces ("Acquire Fence"). The
+            // next key of the same report is the delimiter; a bare whitespace
+            // scan would silently truncate such names.
+            const auto stop=body.find(terminator,cursor);
+            if(stop==std::string::npos) {
+                const auto value_start=cursor;
+                while(cursor<body.size()&&!std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+                value=body.substr(value_start,cursor-value_start);
+            } else {
+                value=body.substr(cursor,stop-cursor);cursor=stop;
+            }
         } else {
             const auto value_start=cursor;
             while(cursor<body.size()&&!std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
@@ -644,6 +687,10 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     if(perfsage_trace_lexer_abi()!=3)throw std::runtime_error("native text trace lexer ABI mismatch");
     const auto size=bounded_size(mapped,max_bytes);
     Builder builder;
+    // The text header name table is a container/tool-side label. A kernel
+    // scheduler comm for the same TID is stronger evidence of what the trace
+    // viewer shows and what actually ran.
+    builder.scheduler_comm_priority=true;
     if(object(policy.at("present_fence_adapter"))) {
         const auto names=array(policy.at("present_fence_adapter").at("event_names"));
         if(names)for(const auto& name:*names) {
@@ -1101,6 +1148,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
         {"exited_and_unknown_state_rows","retained_as_counts_only"},
         {"thread_lifecycles","unavailable_from_official_export_schema"},
         {"io_intervals","unavailable_from_official_export_schema"},
+        {"block_requests","unavailable_from_official_export_schema"},
         {"present_signals","unavailable_from_official_export_schema"},
         {"cpu_idle_intervals","unavailable_from_official_export_schema"},
         {"priorities",tables.count("sched_slice")?"imported_from_sched_slice":"unavailable"},
@@ -1730,7 +1778,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
         {"thread_lifecycles","thread_lifecycles"},{"clock_sync_points","clock_sync_points"},
         {"interrupt_intervals","interrupt_payload"},{"cpu_idle_intervals","cpu_idle_intervals"},
         {"async_marker_endpoints","async_raw_endpoints"},{"instant_markers","instant_markers"},
-        {"io_intervals","io_intervals"},{"filemap_events","filemap"},{"present_signals","present_signals"}};
+        {"block_requests","block_requests"},{"io_intervals","io_intervals"},{"filemap_events","filemap"},{"present_signals","present_signals"}};
     for(const auto& item:selected) {
         auto& value=raw.metadata[item.first];
         if(value.null())continue;
@@ -1793,7 +1841,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             for(const auto* family:{"scheduler","functions","async_markers","thread_lifecycle","clock_sync",
                 "priorities","cpu_frequency","cpu_frequency_limits","wakeup","blocked_reasons","binder",
                 "io_intervals","filemap","file_io","bio_latency","interrupts","cpu_idle","present_signals",
-                "nonquantitative_states"})
+                "nonquantitative_states","block_requests"})
                 families[family]=Object{{"status","not_attempted"},{"row_count",0},{"complete",false},
                     {"reason","source_not_admitted_by_frozen_descriptor"}};
             entry.diagnostics=Object{{"status",status},{"source_index",std::int64_t(index)},

@@ -1,0 +1,1344 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP06",
+  "bundle": {
+    "revision": 1,
+    "author": "探RS",
+    "date": "2026-10-18",
+    "timezone": "Asia/Shanghai",
+    "status": "research_pending_independent_review"
+  },
+  "question": "事务、节点与任务身份怎样区分，Prepare、命令处理、缓存和合成如何划界，同 node 多任务应何时拒绝关联？",
+  "objectives": [
+    "jank"
+  ],
+  "analysis_objectives": [
+    "frame_jank"
+  ],
+  "handoff": {
+    "reviewer": "RG2 核鸿蒙",
+    "implementation_owner": "A10 绘研",
+    "cross_frame_consumer": "A06 聚势",
+    "knowledge_merge_after_review": "A17 K02",
+    "review_requested": true,
+    "review_completed": false,
+    "production_approval": false
+  },
+  "r00_refs": {
+    "index": "src/perfsage/knowledge/research_pool_index.json#topics[id=RP06]",
+    "handoff": "docs/agent-tasks/sprint-20261018/A17-handoff.md#R00",
+    "k01_topic": "src/perfsage/knowledge/knowledge_coverage_matrix.json#topics[id=RP06]",
+    "existing": [
+      "oh_rs_command_execution"
+    ],
+    "gaps": [
+      "GAP.RP06.stage-no-action",
+      "GAP.RP06.same-node-multi-task"
+    ],
+    "contracts_read": [
+      "AGENTS.md",
+      "docs/agent-tasks/implementation-v2/README.md",
+      "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+      "docs/agent-tasks/implementation-v2/research-parallel-checklist.md#统一产物和研究/审查边界",
+      "docs/agent-tasks/implementation-v2/design-addendum.md#D12-D16",
+      "docs/agent-tasks/implementation-v2/research-deliveries/README.md"
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "G-main",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+      "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+      "local_path": "outputs/arkui-rs-research-20261017/sources/graphic/rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+      "reviewed_ranges": [
+        [
+          426,
+          464
+        ],
+        [
+          1308,
+          1444
+        ],
+        [
+          1488,
+          1574
+        ],
+        [
+          2354,
+          2426
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "345e1a589ca327a720373cf3ae8458cebc49d3741ad820ba4f1b8bec4f241556",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-proxy",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "9b8265798908b46aafa4566bead90b2624d00f23",
+      "path": "rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connection_proxy.cpp",
+      "local_path": "outputs/arkui-rs-research-20261017/sources/graphic/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connection_proxy.cpp",
+      "reviewed_ranges": [
+        [
+          47,
+          103
+        ],
+        [
+          150,
+          171
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "401033feacae182f21860d07dafdc3fb6cf914563da739fd839e7e786c6cca5f",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-ui",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "35f52adcdcaa89352bc7470d05fcd78de7e65f60",
+      "path": "rosen/modules/render_service/core/feature/uifirst/rs_uifirst_manager.cpp",
+      "local_path": "outputs/arkui-rs-research-20261017/sources/graphic/rosen/modules/render_service/core/feature/uifirst/rs_uifirst_manager.cpp",
+      "reviewed_ranges": [
+        [
+          826,
+          848
+        ],
+        [
+          866,
+          883
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "50d21d9971ef8cda1b35d3b7bac718081f39b5a00559f0d1814a3b0f4cb59062",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-manager",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "bf34c0df3e9c99117c5e8b76c8d3006dee46b293",
+      "path": "rosen/modules/render_service/core/feature/uifirst/rs_sub_thread_manager.cpp",
+      "local_path": "outputs/pipeline-continuation-20261017/sources/graphic/rosen/modules/render_service/core/feature/uifirst/rs_sub_thread_manager.cpp",
+      "reviewed_ranges": [
+        [
+          118,
+          134
+        ],
+        [
+          266,
+          335
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "24894db43f7026bcc8a5160c97c8b3ee59c875152d7743ad20711b9e03cdd2d2",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-sub",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "026b5a260f178049eec0bae8f5f0e200135867ff",
+      "path": "rosen/modules/render_service/core/feature/uifirst/rs_sub_thread.cpp",
+      "local_path": "outputs/arkui-rs-research-20261017/sources/graphic/rosen/modules/render_service/core/feature/uifirst/rs_sub_thread.cpp",
+      "reviewed_ranges": [
+        [
+          81,
+          98
+        ],
+        [
+          204,
+          260
+        ],
+        [
+          303,
+          350
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "e8880780e653412c221ec6becc8c3730dd8d27e28d528581b6b5d906a516ee02",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-cache",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "cb75d4e6b24bd14afaf1743166ca15d86eee46c9",
+      "path": "rosen/modules/render_service/core/feature/uifirst/rs_sub_thread_cache.cpp",
+      "local_path": "outputs/pipeline-mixed-display-20261017/sources/graphic/rosen/modules/render_service/core/feature/uifirst/rs_sub_thread_cache.cpp",
+      "reviewed_ranges": [
+        [
+          229,
+          285
+        ],
+        [
+          439,
+          496
+        ],
+        [
+          790,
+          841
+        ],
+        [
+          922,
+          955
+        ],
+        [
+          1026,
+          1075
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "dc4620877bab7885076eaf1560e571e9e3ae8370f21a14427f654fac78551016",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-offline-sync",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "8ab6d3d07d131094f8e533f313e2e56141486358",
+      "path": "rosen/modules/render_service/core/feature/hwc/hpae_offline/rs_hpae_offline_process_syncer.cpp",
+      "local_path": "outputs/pipeline-mixed-display-20261017/sources/graphic/rosen/modules/render_service/core/feature/hwc/hpae_offline/rs_hpae_offline_process_syncer.cpp",
+      "reviewed_ranges": [
+        [
+          22,
+          94
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "2ddce68b551f51cc6510dd96a50c34a063e65d75229a0523ded86191ca57077d",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-offline",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "8b951807be004e39fb7dd4ad2b3b3109c1686199",
+      "path": "rosen/modules/render_service/core/feature/hwc/hpae_offline/rs_hpae_offline_processor.cpp",
+      "local_path": "outputs/pipeline-mixed-display-20261017/sources/graphic/rosen/modules/render_service/core/feature/hwc/hpae_offline/rs_hpae_offline_processor.cpp",
+      "reviewed_ranges": [
+        [
+          73,
+          98
+        ],
+        [
+          259,
+          330
+        ],
+        [
+          338,
+          378
+        ],
+        [
+          406,
+          414
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "ed36a46875e845d3e41d45e1be0d513b003c4b8de3dfd80c61faf6dff77c644b",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-processor",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "be6e498fb63a31bda904a5cf6ada6a846cf8467d",
+      "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_processor.cpp",
+      "local_path": "outputs/pipeline-mixed-display-20261017/sources/graphic/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_processor.cpp",
+      "reviewed_ranges": [
+        [
+          371,
+          397
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "65e2f36c853976630eac18bb11e56700f63c50cc3c9f3857d0764056d07595b1",
+      "body_blob_verified": true
+    },
+    {
+      "id": "G-screen",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "a16c9be31ef6cc2e963f92a622448ecde187512a",
+      "path": "rosen/modules/render_service/core/drawable/rs_screen_render_node_drawable.cpp",
+      "local_path": "outputs/pipeline-mixed-display-20261017/sources/graphic/rosen/modules/render_service/core/drawable/rs_screen_render_node_drawable.cpp",
+      "reviewed_ranges": [
+        [
+          1169,
+          1202
+        ]
+      ],
+      "evidence_level": "source_verified",
+      "sha256": "9a6752b4d7c42ee44a972201e78bf73ae63444c4d36f7084ca6ebf41646298dc",
+      "body_blob_verified": true
+    }
+  ],
+  "project_snapshot": {
+    "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "dirty_workspace": true,
+    "head_is_not_worktree_identity": true,
+    "files": [
+      {
+        "path": "native/public_mechanisms.cpp",
+        "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290"
+      },
+      {
+        "path": "native/transaction_identity.h",
+        "sha256": "ea6c5e3b50d35bc44770fff2f6c46bf166c4293486bb6273a442b550be2a6f18"
+      },
+      {
+        "path": "native/unit_scopes.cpp",
+        "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902"
+      },
+      {
+        "path": "native/fence_chain.cpp",
+        "sha256": "b57a3784e68f76036c544fd6f66e8432ca3daf89baf26881bd544ac689a4601a"
+      },
+      {
+        "path": "native/unit_content_paths.cpp",
+        "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f"
+      },
+      {
+        "path": "native/unit_lifecycle_facts.cpp",
+        "sha256": "ea011266dd40b91d2ff14dfdb2b89e4630fcf4de746f399e211aa144100d42b2"
+      },
+      {
+        "path": "native/unit_investigation.cpp",
+        "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0"
+      },
+      {
+        "path": "native/unit_supplementary_explanations.cpp",
+        "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+      },
+      {
+        "path": "native/unit_optimization_advisor.cpp",
+        "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7",
+        "note": "研究期间其他工作更新过该文件；记录最后静态核对快照，不覆盖在途修改"
+      },
+      {
+        "path": "tests/test_native_transaction_selection.py",
+        "sha256": "38f707428c1ae1727e790607bdc16596d706d220123d5d3f1d91570a3fe636e1"
+      },
+      {
+        "path": "tests/native_content_paths.cpp",
+        "sha256": "fd47e9e88b10a86d4ac1e3ce5bcef06bec1a36c4587410541395fc56f6690900"
+      },
+      {
+        "path": "tests/test_public_mechanisms.py",
+        "sha256": "2d44dc41c897badabbe2d754037e4dcbae29c45249245e1e83e80447a8dbe0f2"
+      },
+      {
+        "path": "src/perfsage/analysis/public_mechanisms.py",
+        "sha256": "3384487091afce6693f188ff49ccabbecae2928a1a7411d2ee281e47680f8fba"
+      }
+    ]
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP06.stage-no-action",
+      "disposition": "implemented",
+      "meaning": "既有阶段测量与动作排除已实现，是设计边界；非动作缺陷",
+      "current_refs": [
+        "native/public_mechanisms.cpp:48",
+        "native/public_mechanisms.cpp:133",
+        "native/unit_optimization_advisor.cpp:229",
+        "tests/test_public_mechanisms.py:40"
+      ],
+      "verification": "implementation_and_positive_negative_test_sources_inspected_not_executed_this_run"
+    },
+    {
+      "gap_id": "GAP.RP06.same-node-multi-task",
+      "disposition": "needs_context",
+      "meaning": "源码判据和最小事实已明确；跨线程任务代次协议和缓存结果缺失，gap 不关闭",
+      "proposals": [
+        "RP06.P02",
+        "RP06.P03"
+      ]
+    },
+    {
+      "subquestion": "transaction-selection",
+      "disposition": "implemented",
+      "existing": true,
+      "proposals": [
+        "RP06.P01"
+      ]
+    },
+    {
+      "subquestion": "cache-generation-consumption",
+      "disposition": "no_observable_rule",
+      "meaning": "仅指现有点位不能证明某一新缓存代次已成功消费，不否定局部观测",
+      "proposals": [
+        "RP06.P03"
+      ]
+    },
+    {
+      "subquestion": "hpae-task-result-fallback",
+      "disposition": "needs_context",
+      "proposals": [
+        "RP06.P04"
+      ]
+    },
+    {
+      "subquestion": "nearest-node-or-vsync-implies-causality",
+      "disposition": "rejected_claims",
+      "reason": "标识域、代次、任务类型和结果不同，邻近时间无充分证明力"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP06.P01",
+      "question_id": "GAP.RP06.stage-no-action",
+      "type": [
+        "fact",
+        "mechanism",
+        "reuse_existing"
+      ],
+      "title": "复用事务选择与阶段测量，保留执行和呈现未知",
+      "status": "existing_sufficient_for_stage_and_selection",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "G-proxy",
+          "line_range": [
+            47,
+            103
+          ],
+          "exact_excerpt": "option.SetFlags(MessageOption::TF_ASYNC);",
+          "semantics": "发送是异步，可拆 Parcel 并分配 index；重试和失败不等于执行结果",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-proxy",
+          "line_range": [
+            150,
+            171
+          ],
+          "exact_excerpt": "transactionData->GetIndex()",
+          "semantics": "Marsh 点位用 PRIu64 发射完整 index，包围序列化尝试；后续仍可失败",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-main",
+          "line_range": [
+            1308,
+            1444
+          ],
+          "exact_excerpt": "ProcessSyncRSTransactionData(rsTransaction, rsTransactionElem.first);",
+          "semantics": "cache/skip/普通选择不同，选中后仍可同步暂存；外层含多发送方",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-main",
+          "line_range": [
+            1530,
+            1574
+          ],
+          "exact_excerpt": "syncTransactionData_[pid].emplace_back(std::move(rsTransactionData));",
+          "semantics": "同步路由可延后实际 Process，选择不是执行证明",
+          "evidence_level": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/transaction_identity.h",
+          "symbol": "transaction_identities / rs_transaction_selection",
+          "line_range": [
+            15,
+            83
+          ],
+          "behavior": "原子完整解析、uint64、cache/skip 分型"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "symbol": "harmony_frame_details",
+          "line_range": [
+            748,
+            883
+          ],
+          "behavior": "多事务、提交代次上界、唯一选择；execution/presentation=false，node_binding_status=unresolved"
+        },
+        {
+          "path": "native/fence_chain.cpp",
+          "symbol": "classify_marker",
+          "line_range": [
+            36,
+            69
+          ],
+          "behavior": "共用事务选择语法，不维护独立近邻判据"
+        },
+        {
+          "path": "native/public_mechanisms.cpp",
+          "symbol": "perfsage_public_mechanisms / perfsage_public_mechanism_role",
+          "line_range": [
+            48,
+            164
+          ],
+          "behavior": "Running 交集并集、阶段角色"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "symbol": "public_cause / supplementary_explanations",
+          "line_range": [
+            2508,
+            2524
+          ],
+          "behavior": "事务成员/延后/跳号分型；3402–3407 排除阶段晋升"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "symbol": "perfsage_public_mechanism_role gate",
+          "line_range": [
+            225,
+            232
+          ],
+          "behavior": "role=1 不生成动作提案"
+        },
+        {
+          "path": "src/perfsage/analysis/public_mechanisms.py",
+          "symbol": "transaction_members / measure / explain",
+          "behavior": "绑定及兼容投影，非新规则落点"
+        }
+      ],
+      "required_facts": [
+        "source/physical execution/clock 和有效进程实例",
+        "完整 B/E 与合法状态覆盖",
+        "sender PID + 完整 unsigned index + 提交源引用及代次边界",
+        "唯一选择记录和半开帧成员关系"
+      ],
+      "observable_edges": [
+        "本函数 Running 与阶段区间交集",
+        "提交 tuple 到有界唯一 ordered selection"
+      ],
+      "causal_conditions": [
+        "阶段事实不自动表示本帧根因",
+        "选择不表示命令已 Process；同步分支需另证",
+        "事务到节点需额外 payload/context 关系",
+        "实际呈现需独立输出/Fence/目标证据"
+      ],
+      "counterexamples": [
+        "cache 记录不属于普通选择",
+        "skip 可推进游标但不证明即时执行",
+        "坏尾或重复 tuple 不保留合法前缀",
+        "同 tuple 新一代提交截断旧代匹配",
+        "纯 Sleep 不构成命令 CPU",
+        "一个 RS 批次有多个应用，不能把全部 CPU 归当前 sender",
+        "帧 end 处的新提交不属于该半开帧",
+        "内部 %d 截断 index 无法恢复完整身份"
+      ],
+      "version_scope": {
+        "source": "G-main / G-proxy 固定 commit",
+        "deployment_applicability": "upstream_reference_not_vendor_build_mapping",
+        "required_build_evidence": [
+          "点位协议/完整 index",
+          "实际采集覆盖",
+          "同 PID 多 context 的唯一性协议"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "已具备阶段和事务选择证据，不应产生直接动作",
+        "after": "保持现有行为；只固定复用依据与拒绝条件",
+        "intentional_business_change": false
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/transaction_identity.h",
+          "native/unit_scopes.cpp",
+          "native/public_mechanisms.cpp",
+          "native/unit_optimization_advisor.cpp"
+        ],
+        "action": "no_duplicate_development",
+        "python": "只保持现有绑定/投影",
+        "actual_application_change_location": null,
+        "cross_module_contract_change": false
+      },
+      "budget_cost": {
+        "incremental_runtime": "none",
+        "scope_and_cache_version_change": false,
+        "performance_claim": null
+      },
+      "test_cases": [
+        {
+          "kind": "positive",
+          "ref": "tests/test_native_transaction_selection.py::test_full_unsigned_index_multiple_transactions_and_hitrace",
+          "expected": "全部事务保留，最大 uint64 不收窄，ordered/deferred 不混合",
+          "execution": "source_inspected_not_run"
+        },
+        {
+          "kind": "negative",
+          "ref": "tests/test_native_transaction_selection.py::test_deferred_skip_and_bad_batches_are_not_ordinary_selection",
+          "expected": "不生成普通 rs_command 关联",
+          "execution": "source_inspected_not_run"
+        },
+        {
+          "kind": "negative",
+          "ref": "tests/test_native_transaction_selection.py::test_transaction_generation_does_not_attach_later_reused_identity",
+          "expected": "旧代不绑定后续重用 tuple",
+          "execution": "source_inspected_not_run"
+        },
+        {
+          "kind": "negative",
+          "ref": "tests/test_native_transaction_selection.py::test_transaction_beginning_at_frame_end_is_not_a_member",
+          "expected": "半开区间边界排除",
+          "execution": "source_inspected_not_run"
+        },
+        {
+          "kind": "positive_negative",
+          "ref": "tests/native_content_paths.cpp::rs_transaction_dispositions",
+          "expected": "uint64/cache/skip 正例；坏尾/重复/溢出原子拒绝",
+          "execution": "source_inspected_not_run"
+        },
+        {
+          "kind": "positive_negative",
+          "ref": "tests/test_public_mechanisms.py::test_rs_command_is_execution_not_unmarshalling_and_needs_running",
+          "expected": "Running 阶段实测，纯 Sleep 无 CPU 阶段",
+          "execution": "source_inspected_not_run"
+        }
+      ],
+      "missing": [
+        "普通事务到完整节点 payload 关系",
+        "客户端 context 与唯一发送实例协议",
+        "选择后的实际执行/逐 Buffer 呈现证据"
+      ],
+      "duplicate_of": [
+        "oh_rs_command_execution",
+        "perfsage::rs_transaction_selection",
+        "harmony_frame_details"
+      ],
+      "optimization_action": null
+    },
+    {
+      "proposal_key": "RP06.P02",
+      "question_id": "GAP.RP06.same-node-multi-task",
+      "type": [
+        "fact",
+        "matching"
+      ],
+      "title": "UiFirst 任务分型与代次匹配准入",
+      "status": "proposed_needs_context",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "G-ui",
+          "line_range": [
+            826,
+            848
+          ],
+          "exact_excerpt": "RSSubThreadManager::Instance()->ScheduleRenderNodeDrawable(",
+          "semantics": "生成任务先防重复并保存 drawable，Post_SubTask_s 可选且仅 node",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-ui",
+          "line_range": [
+            866,
+            883
+          ],
+          "exact_excerpt": "RSSubThreadManager::Instance()->ScheduleReleaseCacheSurfaceOnly(",
+          "semantics": "释放任务复用同名 Post_SubTask_s，不是生成任务",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-manager",
+          "line_range": [
+            118,
+            134
+          ],
+          "exact_excerpt": "return !nodeTaskState_[nodeId];",
+          "semantics": "限时谓词等待，返回不输出 timed_out，通知仅改 node 状态",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-manager",
+          "line_range": [
+            309,
+            335
+          ],
+          "exact_excerpt": "nodeDrawable->GetRsSubThreadCache().SetTaskFrameCount(submittedFrameCount);",
+          "semantics": "闭包内部有提交帧计数，但没有共同 task-generation Trace 字段",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-sub",
+          "line_range": [
+            228,
+            260
+          ],
+          "exact_excerpt": "RSSubThreadManager::Instance()->NodeTaskNotify(nodeId);",
+          "semantics": "SKIPPED 和 DONE 均通知；不能由唤醒/返回反推成功",
+          "evidence_level": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_lifecycle_facts.cpp",
+          "symbol": "LifecycleFactsSource",
+          "line_range": [
+            39,
+            107
+          ],
+          "behavior": "现有 FFRT/IPC/async producer；无 UiFirst generation 专用适配，不可直接套 gid/cookie"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "symbol": "SourceQueryGeneration / query",
+          "line_range": [
+            200,
+            220
+          ],
+          "behavior": "源代次所有权；655–656 延迟建立 LifecycleFactsSource 并 query"
+        },
+        {
+          "path": "native/unit_content_paths.h",
+          "symbol": "ContentPathIndex",
+          "behavior": "已有 Buffer/周期/批次证据，node 匹配不能绕过"
+        },
+        {
+          "path": "docs/architecture-v1/arkui-rs-source-study.md",
+          "section": "4.5 / 7",
+          "behavior": "已有任务提交到缓存消费缺口，本提案补具体拒绝判据"
+        }
+      ],
+      "required_facts": [
+        {
+          "fact": "完整同步 DrawableCache/SubDraw 的源调用引用及嵌套",
+          "availability": "现有 callstack 可局部观测，需检查 complete"
+        },
+        {
+          "fact": "node uint64、进程/线程/节点生命周期、source/execution/clock",
+          "availability": "部分可观测，节点生命周期可能缺失"
+        },
+        {
+          "fact": "生成/释放任务类型及父调用上下文",
+          "availability": "可部分观测；optional 点位/截断时 unknown"
+        },
+        {
+          "fact": "共同发射的 task generation / submit / start / terminal outcome",
+          "availability": "所核点位缺失，不能用内部 submittedFrameCount 假装已采集"
+        },
+        {
+          "fact": "等待结果、被等待任务、调度状态覆盖及目标 deadline",
+          "availability": "结果/任务桥通常缺失；墙钟不代替等待"
+        }
+      ],
+      "observable_edges": [
+        "同线程完整嵌套 SubDraw→本次 DrawableCache 调用",
+        "显式 skip 是本次调用分支观测",
+        "WaitNodeTask 与本线程状态交集是局部等待观测"
+      ],
+      "causal_conditions": [
+        "跨线程身份边须同采集/时钟与生命周期、task type/generation、对应端点次序和唯一候选；submit->start 不要求终态，完成边另需结果，等待责任边另需等待目标/结果",
+        "generation 缺失时即使同 node 只有一个近邻也不建立强边",
+        "时间只用于排除违序，不在多候选中选最近",
+        "节点创建者不自动是内容生产者/责任方",
+        "串行代次与类型歧义不意味着源码允许任意同节点并发"
+      ],
+      "counterexamples": [
+        "同 node 跨帧两代任务",
+        "缓存生成与释放共用 Post_SubTask_s",
+        "两个进程/节点生命周期同数值",
+        "optional Post 未发或截断",
+        "wait_for 超时但函数返回",
+        "状态已0导致立即返回",
+        "SKIPPED 分支也通知",
+        "PostImmediateTask 失败",
+        "嵌套 SubDraw 与另一个线程同 node 无关"
+      ],
+      "version_scope": {
+        "source": "G-ui/G-manager/G-sub 固定 commit",
+        "deployment_applicability": "capture_and_build_protocol_required",
+        "instrumentation_requirements": [
+          "typed task-generation 与 process/node lifetime 同发",
+          "submit/start/terminal outcome",
+          "wait target generation/result"
+        ],
+        "instrumentation_is_implemented": false
+      },
+      "before_after_behavior": {
+        "before": "保留通用调用/等待事实，无通用 UiFirst 任务代次匹配",
+        "after": "追加分型 observations、确定的同调用嵌套边、歧义/缺证据原因；有声明协议时才允许跨线程强边",
+        "intentional_business_change": "附加事实能力，首根因/统计不变"
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_lifecycle_facts.cpp::LifecycleFactsSource",
+          "native/unit_investigation.cpp::SourceQueryGeneration",
+          "native/unit_supplementary_explanations.cpp"
+        ],
+        "design": "扩展既有窄事实接口或从其抽取共享 typed matcher，借用 Store 引用；不得增加默认静默回退",
+        "python": "输入装配、持久化和报告投影",
+        "actual_application_change_location": null,
+        "contract_owner": "U01/G00 对齐 contracts/UML/消费者/行为测试后实现",
+        "implemented": false
+      },
+      "budget_cost": {
+        "build": "O(K log K) per source generation, O(K) borrowed refs",
+        "query": "有序范围与候选上限，禁止每帧全 Trace 扫描",
+        "limits": "复用冻结范围/现有查询及字节额度；缺对应额度由 U01/G00 先定义内部上限",
+        "cancel": "取消/预算 partial，保留 examined/unknown/omitted",
+        "measured_cost": null
+      },
+      "test_cases": [
+        {
+          "kind": "positive",
+          "input": "原始合成 B/E：同线程完整 DrawableCache 嵌套一个 SubDraw，带调度",
+          "expected": "仅本调用包含关系；任务消费/呈现仍未知",
+          "route": "raw adapter -> native_unit -> C++ shared facts -> saved supplementary output",
+          "execution": "planned"
+        },
+        {
+          "kind": "positive",
+          "input": "未来显式协议：同 source/lifetime/type/generation 的 submit/start/result，唯一候选",
+          "expected": "一条可追溯任务边；协议未实现前该用例不计通过",
+          "execution": "planned_requires_protocol"
+        },
+        {
+          "kind": "negative",
+          "input": "同 node 两代生成+一次释放，共用可选 Post 名称，无 generation",
+          "expected": "保留全部观测，强匹配 unresolved，不选最近",
+          "execution": "planned"
+        },
+        {
+          "kind": "negative",
+          "input": "立即返回、timeout、skip notify、失败投递、缺 B/E/生命周期分别输入",
+          "expected": "不制造成功终态或纯阻塞时长",
+          "execution": "planned"
+        },
+        {
+          "kind": "invariants",
+          "input": "输入重排、半开 end、取消、候选/字节预算和恢复",
+          "expected": "稳定身份/顺序；partial 不扩大范围，不覆盖旧首根因与统计",
+          "execution": "planned"
+        }
+      ],
+      "missing": [
+        "通用 task-generation 发射协议",
+        "node lifetime 覆盖",
+        "等待结果与终态",
+        "原生实现/构建及实际路径验证",
+        "独立正反例验收"
+      ],
+      "duplicate_of": [],
+      "reuses": [
+        "LifecycleFactsSource",
+        "SourceQueryGeneration",
+        "公共调度/等待调查",
+        "D12 WorkEvidenceView 设计"
+      ],
+      "optimization_action": null
+    },
+    {
+      "proposal_key": "RP06.P03",
+      "question_id": "GAP.RP06.same-node-multi-task",
+      "type": [
+        "fact",
+        "mechanism",
+        "optimization_precondition"
+      ],
+      "title": "缓存生成、completed 交换与消费结果分别准入",
+      "status": "no_observable_rule_for_successful_new_generation_consumption",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "G-cache",
+          "line_range": [
+            439,
+            464
+          ],
+          "exact_excerpt": "if (cacheSurface_ == nullptr || !IsCacheValid()) {",
+          "semantics": "UpdateCompleted 入口先发 Trace，之后仍可失败；交换点位不证明成功",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-cache",
+          "line_range": [
+            922,
+            955
+          ],
+          "exact_excerpt": "return false; // draw nothing",
+          "semantics": "无纹理且 canSkipWait 时不等待、不绘制；等待后绘制仍可失败",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-cache",
+          "line_range": [
+            229,
+            285
+          ],
+          "exact_excerpt": "auto cacheImage = GetCompletedImage(canvas, threadIndex, isUIFirst);",
+          "semantics": "实际使用 completed image，检查图像/尺寸后才绘制；非呈现端点",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-cache",
+          "line_range": [
+            469,
+            496
+          ],
+          "exact_excerpt": "if (isClearCompletedCacheSurface) {",
+          "semantics": "只清 current 和也清 completed 是不同失效边",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-cache",
+          "line_range": [
+            790,
+            841
+          ],
+          "exact_excerpt": "RSRenderNodeDrawable::ClearProcessedNodeCount();",
+          "semantics": "SubDraw 尾计数属于本次任务重置域，不能当时长或再次算消费帧成本",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-sub",
+          "line_range": [
+            244,
+            260
+          ],
+          "exact_excerpt": "DrawableCacheWithSkImage(nodeDrawable);",
+          "semantics": "void 生成函数可提前返回，调用者随后 DONE 仍不证明新图像成功",
+          "evidence_level": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "docs/architecture-v1/render-pipeline-mixed-display.md",
+          "section": "5",
+          "behavior": "已有完成/消费/清除边界，不重复做综述"
+        },
+        {
+          "path": "native/unit_lifecycle_facts.cpp",
+          "symbol": "LifecycleFactsSource",
+          "behavior": "拟扩展 P02 同一事实源，无现成 cache-generation matcher"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "symbol": "supplementary_explanations",
+          "behavior": "附加投影组合点，保留主结论"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "symbol": "perfsage_public_mechanism_role gate",
+          "behavior": "保持阶段直接动作排除"
+        },
+        {
+          "path": "native/unit_content_paths.cpp",
+          "symbol": "ContentPathIndex::reverse_fence",
+          "behavior": "既有消费/合成身份不能由缓存尝试点替代"
+        }
+      ],
+      "required_facts": [
+        "P02 task identity/type/lifetime 与源调用引用",
+        "cache-generation/current/completed 身份及显式交换结果",
+        "实际 draw consumer 与成功结果、输出目标",
+        "失效/清除类型与结果",
+        "内容/状态/尺寸/色域/变换/依赖代次及新鲜度要求",
+        "正常对照、计时覆盖与真实可控版本/位置"
+      ],
+      "observable_edges": [
+        "本调用中的缓存绘制尝试与显式失败分支",
+        "本次 SubDraw 工作及其尾计数域",
+        "局部清理调用尝试；缺布尔字段时不推定清除对象"
+      ],
+      "causal_conditions": [
+        "成功消费新缓存须同 cache generation 的成功生成、交换、绘制结果及目标消费关系",
+        "无失败点位不等于成功",
+        "跨帧消费只引用一次生成 work，不重复计算历史 CPU",
+        "有效输入相同也须确认副作用/失效/消费者，才研究可消除工作",
+        "动作 ready 还需实际可控修改位置、前后行为与正确性验证"
+      ],
+      "counterexamples": [
+        "UpdateCompleted 入口后无效 cache 返回",
+        "正常复用旧 completed cache，无本帧生成",
+        "只 clear-current 不失效 completed",
+        "clear-completed 后不得配旧代",
+        "必要动画连续变化内容",
+        "起始窗口缓存与当前窗口不同",
+        "reuse failed 仅 name，同名窗口必须保留歧义",
+        "跨屏复用与不同 cache 类不可合并",
+        "SubDraw 尾计数短 B/E 不代表绘制时长"
+      ],
+      "version_scope": {
+        "source": "G-cache/G-sub 固定 commit",
+        "deployment_applicability": "source_only_until_result_and_generation_protocol_verified",
+        "source_change_reference_only": [
+          "G-cache::UpdateCompletedCacheSurface",
+          "G-cache::DrawCacheSurface",
+          "G-cache::ClearCacheSurface"
+        ],
+        "actual_vendor_or_app_modification_site": null
+      },
+      "before_after_behavior": {
+        "before": "更新/绘制尝试在一般调用中可保留，缺通用成功代次关联",
+        "after": "追加 attempted/skipped/explicit_failure/unknown 分型，有完整协议才加成功消费关系；不产生未证实缓存优化",
+        "intentional_business_change": "附加证据能力，非首根因变更"
+      },
+      "implementation_target": {
+        "cpp": [
+          "P02 共用的 native/unit_lifecycle_facts.cpp 事实接口",
+          "native/unit_investigation.cpp 源代次所有权与预算",
+          "native/unit_supplementary_explanations.cpp 附加解释",
+          "native/unit_optimization_advisor.cpp 保持动作门禁"
+        ],
+        "cross_frame": "D12/D14 的真实消费者由 U01/O04 对齐，不把设计接口冒充现成 API",
+        "python": "装配、保存及展示",
+        "contract_change": "需要 contracts/UML/行为测试同步，研究阶段未改",
+        "implemented": false
+      },
+      "budget_cost": {
+        "additional_index": "与 P02 共用，不复制大 Trace",
+        "accounting": "排他/并集，生成 work_ref 去重；等待与生成不相加当收益",
+        "caps": "沿用范围/查询/字节额度，partial 时保留未扫描信息",
+        "measured_cost_or_savings": null
+      },
+      "test_cases": [
+        {
+          "kind": "positive",
+          "input": "原始合成输入含已核协议同代成功生成/交换/绘制，两个帧消费",
+          "expected": "一份生成工作、两份消费引用；协议未具备前不可宣称已通过",
+          "execution": "planned_requires_protocol"
+        },
+        {
+          "kind": "negative",
+          "input": "仅更新入口点或等待返回，缺结果/代次",
+          "expected": "attempt/unknown，无成功消费强边",
+          "execution": "planned"
+        },
+        {
+          "kind": "negative",
+          "input": "clear-current 与 clear-completed 两个独立分支",
+          "expected": "前者不取消旧 completed 可用性，后者不得继续挂旧代",
+          "execution": "planned_requires_observed_clear_type"
+        },
+        {
+          "kind": "counterevidence",
+          "input": "同 node 每帧必要动画、同名不同窗口、正常旧缓存复用",
+          "expected": "不生成可删除/可缓存动作",
+          "execution": "planned"
+        },
+        {
+          "kind": "invariants",
+          "input": "外层 DrawableCache/嵌套 SubDraw/计数点、缺 Running、预算取消",
+          "expected": "无双计；缺失非零；partial 保留原结果",
+          "execution": "planned"
+        }
+      ],
+      "missing": [
+        "cache generation 和消费成功结果点位",
+        "内容新鲜度与有效输入签名",
+        "失效字段采集覆盖",
+        "实际可控代码/配置位置",
+        "正常对照和实测收益",
+        "原生实现/实际调用验证"
+      ],
+      "duplicate_of": [],
+      "reuses": [
+        "RP06.P02",
+        "render-pipeline-mixed-display.md#5",
+        "D14/D15 正确性门禁"
+      ],
+      "optimization_action": {
+        "status": "withheld_needs_evidence",
+        "not_approved_actions": [
+          "默认关闭 UiFirst",
+          "默认开启/保留缓存",
+          "从相同 node 的次数推导删除更新",
+          "将影响区间称为预计收益"
+        ]
+      }
+    },
+    {
+      "proposal_key": "RP06.P04",
+      "question_id": "RP06.hpae-task-result-fallback",
+      "type": [
+        "fact",
+        "mechanism",
+        "matching"
+      ],
+      "title": "离线任务结果、超时和原图层回退分型",
+      "status": "proposed_needs_context",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "G-screen",
+          "line_range": [
+            1183,
+            1202
+          ],
+          "exact_excerpt": "surfaceDrawable, RSUniRenderThread::Instance().GetVsyncId())) {",
+          "semantics": "该支路 taskId 来自 UniRender VSync，仍需节点/输出域",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-offline-sync",
+          "line_range": [
+            22,
+            94
+          ],
+          "exact_excerpt": "resultPool_.erase(iter);",
+          "semantics": "重复注册拒绝；取 future 即移出池；等待可缺 future/超时，等待 Trace 无 taskId",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-offline",
+          "line_range": [
+            73,
+            98
+          ],
+          "exact_excerpt": "preProcessHandle_ = dlopen(\"libdss_enhance.z.so\", RTLD_NOW);",
+          "semantics": "动态库正文未取得，不推断内部瓶颈",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-offline",
+          "line_range": [
+            259,
+            330
+          ],
+          "exact_excerpt": "processOfflineResult.taskSuccess = DoProcessOffline(param, processOfflineResult);",
+          "semantics": "输入/两种 Fence/外部函数/输出消费均可影响结果，完成通知与成功不同",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-processor",
+          "line_range": [
+            371,
+            397
+          ],
+          "exact_excerpt": "if (waitSuccess && processOfflineResult.taskSuccess) {",
+          "semantics": "等待和处理成功后还需成功创建离线 layer",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "G-screen",
+          "line_range": [
+            1169,
+            1180
+          ],
+          "exact_excerpt": "surfaceParams->SetUseDeviceOffline(false);",
+          "semantics": "失败转回原图层路径，不等于显示失败",
+          "evidence_level": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "docs/architecture-v1/render-pipeline-mixed-display.md",
+          "section": "5 HPAE",
+          "behavior": "已有控制流研究，本次固定可实现拒绝/补证条件"
+        },
+        {
+          "path": "native/unit_lifecycle_facts.cpp",
+          "symbol": "LifecycleFactsSource",
+          "behavior": "复用窄事实源，尚无该支路 task/result 专用关联"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "symbol": "SourceQueryGeneration",
+          "behavior": "复用有界公共等待/线程调查"
+        },
+        {
+          "path": "native/unit_content_paths.h",
+          "symbol": "ContentPathIndex",
+          "behavior": "已有提交/消费/呈现限制保留"
+        }
+      ],
+      "required_facts": [
+        "同 source/execution/clock 与进程实例",
+        "typed taskId + 注册代次 + node/layer/output 显式关系",
+        "post/start/result/wait-target/wait-result/fallback 字段与覆盖",
+        "实际等待调度区间",
+        "动态库对应版本仅在研究其内部时必需"
+      ],
+      "observable_edges": [
+        "本线程 ProcessOffline 或 Wait 的局部调用/状态",
+        "可选 Register task 的显式 taskId 观测"
+      ],
+      "causal_conditions": [
+        "只有 ID/代次/目标全且唯一才建立跨线程任务边",
+        "无 ID 的处理或等待不得按 Register 近邻补 ID",
+        "timeout 与 cancelled 分开，完成与 taskSuccess 分开，成功建层与实际呈现分开",
+        "相同 VSync 不自动代表跨屏全局唯一任务",
+        "合并 Fence 点没有充分字段时不拆分责任"
+      ],
+      "counterexamples": [
+        "重复 taskId 注册失败",
+        "future 被取走后再次查无结果",
+        "等待超时后任务仍继续完成",
+        "taskSuccess=false 或 CreateOfflineLayer 为空",
+        "失败回退后原图层仍可提交",
+        "两个输出同 VSync 号",
+        "一个点位同时包 acquire/release 等待"
+      ],
+      "version_scope": {
+        "source": "G-offline-sync/G-offline/G-processor/G-screen 固定 commit",
+        "deployment_applicability": "HPAE build/config/capture required",
+        "library_source": "not_obtained",
+        "vendor_applicability_verified": false
+      },
+      "before_after_behavior": {
+        "before": "普通调用/等待观测，无通用完整离线任务桥",
+        "after": "附加局部观测与 typed 缺口，协议完整才连结果/回退；不生成 HPAE 慢结论或优化动作",
+        "intentional_business_change": "附加事实能力"
+      },
+      "implementation_target": {
+        "cpp": [
+          "P02 同一 LifecycleFactsSource typed 适配",
+          "native/unit_investigation.cpp 公共等待调查",
+          "native/unit_supplementary_explanations.cpp 附加投影"
+        ],
+        "python": "装配/保存",
+        "upstream_reference_sites": [
+          "G-offline-sync::WaitForTaskAndGetResult",
+          "G-offline::PostProcessOfflineTask",
+          "G-processor::ProcessOfflineLayer"
+        ],
+        "actual_vendor_library_change_location": null,
+        "implemented": false
+      },
+      "budget_cost": {
+        "index": "与 P02 共用源代次紧凑引用；沿用预算和取消",
+        "accounting": "UniRender wait 与离线执行不可相加为影响/收益",
+        "measured_cost_or_savings": null
+      },
+      "test_cases": [
+        {
+          "kind": "positive",
+          "input": "原始合成协议含同代 task/node/output、结果失败与明确 fallback",
+          "expected": "失败/回退关系可追溯，呈现仍独立",
+          "execution": "planned_requires_protocol"
+        },
+        {
+          "kind": "negative",
+          "input": "两个处理/等待无 ID，旁边只有 Register task",
+          "expected": "无跨线程确定边，不选最近",
+          "execution": "planned"
+        },
+        {
+          "kind": "negative",
+          "input": "timeout 后任务完成、重复注册、future 缺失、空 layer",
+          "expected": "分型独立，不制造 cancelled/success/presentation",
+          "execution": "planned"
+        },
+        {
+          "kind": "negative",
+          "input": "两显示同 VSync、合并 Fence 等待、缺库正文",
+          "expected": "保留作用域/责任/内部成本未知",
+          "execution": "planned"
+        }
+      ],
+      "missing": [
+        "ProcessOffline/Wait/result 共同任务身份发射",
+        "node/layer/output 映射与结果覆盖",
+        "动态库正文及构建对应",
+        "原生实现与独立正反例验证",
+        "任何真实业务收益证据"
+      ],
+      "duplicate_of": [],
+      "reuses": [
+        "RP06.P02",
+        "既有 Fence/调度/锁/IO 共用根因"
+      ],
+      "optimization_action": null
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "GAP.RP06.same-node-multi-task",
+      "disposition": "needs_context",
+      "required": [
+        "task generation/type/result 发射及 node lifetime",
+        "跨线程协议与采集覆盖"
+      ],
+      "next": "A10/U01；RG2 审查后由 K02 登记",
+      "gap_closed": false
+    },
+    {
+      "id": "RP06.cache-consumption",
+      "disposition": "no_observable_rule",
+      "required": [
+        "cache generation、成功交换和实际消费",
+        "内容有效输入/新鲜度/失效源"
+      ],
+      "next": "A10/U01 -> A06/O04",
+      "gap_closed": false
+    },
+    {
+      "id": "RP06.transaction-node-context",
+      "disposition": "needs_context",
+      "required": [
+        "context 到发送实例协议",
+        "事务 payload 到节点映射"
+      ],
+      "next": "A10；与 RP05/RP08 边界对齐但本次不启动其他专题",
+      "gap_closed": false
+    },
+    {
+      "id": "RP06.hpae-task-result-fallback",
+      "disposition": "needs_context",
+      "required": [
+        "共同任务身份/目标/结果发射",
+        "库源码/版本仅为内部瓶颈研究前提"
+      ],
+      "next": "A10",
+      "gap_closed": false
+    },
+    {
+      "id": "RP06.deployment-capture",
+      "disposition": "needs_context",
+      "required": [
+        "部署 commit/宏/开关和 trace 覆盖",
+        "目标 deadline/呈现证据"
+      ],
+      "next": "实现方授权范围内验证；本研究不索取或读取私有数据",
+      "gap_closed": false
+    }
+  ],
+  "validation": {
+    "source_review": "pinned_public_bodies_and_selected_control_flow",
+    "commit_membership": "public Git ls-tree and existing pinned receipts",
+    "web_check": {
+      "result": "cache_miss",
+      "paths": [
+        "G-sub",
+        "G-manager"
+      ],
+      "interpretation": "工具未取得网页，非仓库不存在；使用已有固定本地公开原文"
+    },
+    "current_consumers": "static_inspection_with_worktree_digests",
+    "native_build_run": false,
+    "product_tests_run": false,
+    "real_trace_used": false,
+    "trace_observed": [],
+    "private_material_used": false,
+    "llm_calls": false,
+    "published": false,
+    "frozen_baselines_changed": false,
+    "business_benefit_verified": false,
+    "artifact_checks": {
+      "status": "passed",
+      "source_body_blob_matches": 10,
+      "proposal_required_fields_checked": 4,
+      "fixed_excerpts_checked": 21,
+      "source_and_current_reference_ranges_checked": true,
+      "md_json_proposal_identity_checked": true,
+      "product_test_execution": false
+    },
+    "source_git_checks": {
+      "full_body_git_object_comparisons_passed": [
+        "G-main",
+        "G-proxy",
+        "G-sub",
+        "G-manager",
+        "G-cache",
+        "G-offline-sync",
+        "G-offline"
+      ],
+      "additional_commit_membership_and_body_blob_checks_passed": [
+        "G-ui",
+        "G-processor",
+        "G-screen"
+      ],
+      "public_mirror": "outputs/public-code-baseline-20261015/graphic.git"
+    },
+    "current_source_drift_note": "advisor 在本次研究期间外部更新，最后核对 gate 位于229行，SHA256=6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7；未写该文件",
+    "final_project_drift_since_capture": []
+  }
+}

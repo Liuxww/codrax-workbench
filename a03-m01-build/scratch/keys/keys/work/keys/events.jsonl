@@ -1,0 +1,8 @@
+{"timestamp":1792306573.4323003,"engine":"vnext-r5/1","run_id":"keys","stage":"scope_catalog","status":"running","sources":2}
+{"timestamp":1792306573.5900824,"engine":"vnext-r5/1","run_id":"keys","stage":"scope_catalog","status":"not_installed","cases":0,"operations":0}
+{"timestamp":1792306573.8048954,"engine":"vnext-r5/1","run_id":"keys","stage":"import","status":"succeeded","sources":2}
+{"timestamp":1792306579.107424,"engine":"vnext-r5/1","run_id":"keys","stage":"native_unit","status":"running","unit_identity":"case-batch-583de9a258734bb1"}
+{"timestamp":1792306580.195621,"engine":"vnext-r5/1","run_id":"keys","stage":"native_unit","status":"completed","finished":1,"total":1,"unit_identity":"case-batch-583de9a258734bb1"}
+{"timestamp":1792306582.5327744,"engine":"vnext-r5/1","run_id":"keys","stage":"analyze","status":"succeeded","elapsed_ms":3164.701,"groups":1}
+{"timestamp":1792306583.2006319,"engine":"vnext-r5/1","run_id":"keys","stage":"reconcile","status":"succeeded","elapsed_ms":456.954,"artifact":"F:\\Pythonproject\\PerfSage\\a03-m01-build\\scratch\\keys\\keys\\work\\keys\\reconciliation.json"}
+{"timestamp":1792306585.7545013,"engine":"vnext-r5/1","run_id":"keys","stage":"analyze","status":"failed","error_type":"ImportError","error":"cannot import name 'pass_eval_context' from 'jinja2' (E:\\Anaconda3\\lib\\site-packages\\jinja2\\__init__.py)"}

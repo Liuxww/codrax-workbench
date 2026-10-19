@@ -1,5 +1,236 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-19 无基线帧对应算法标识兼容
+
+内网报告 `incompatible frame correspondence algorithms across units`。
+仓库 HEAD 的 `plan_frame_matches` 在无基线分支输出 `dual_route_frame_correspondence/1`，
+空目标和常规分支输出 `exact_operation_frame_correspondence/3`，混合归并被正确拒绝。
+当前未提交实现已经统一该分支标识；不放宽 global reducer、不把旧资产直接改标签。
+本次新增真实原生 ABI 的混合单元回归，以及独立内网最小补丁；无 Python 规则替代。
+补丁只改无基线分支的标签，不改配对、优先级、预算、缓存身份或算法参数，不更新冻结基线。
+构建／执行结果另存 `outputs/frame-correspondence-compatibility-20261019`；内网环境未执行。
+当前隔离库实际构建完成（73 个生产对象，70 命中／3 重编，239.03s），22 项原生帧匹配
+回归通过；新增 4 项真实 execute/save/reduce 回归通过，覆盖混合正倒序及旧／未知标签拒绝。
+新测试首轮因 pytest 临时目录 ACL 无法执行，随后两轮发现新断言误含已按契约移至资产的
+可选审计字段，精确修正断言后 4 项通过；原失败收据保留，不更改生产归并或冻结输出。
+详情见 validation.json；默认库与服务未替换，不能据此宣称内网已修复。
+
+## 2026-10-19 启动首帧报告观测修正
+
+239c139d 保存的首帧提交端点存在，但缺桌面送显边界使时间轴顶部首帧卡片显示未观测。
+报告投影改为显示独立首帧端点及自启动开始的时间原点；响应／完成保留缺证据原因。
+职责属于 Python 报告投影和前端，不扩充原生取证或改变阶段统计。保存结果摘要保持原样；
+新增行为测试覆盖各已支持端点、未知端点和原有分阶段口径，前端测试核对起点说明及原因。
+验收：48 个唯一报告行为用例、20 个架构检查及前端证据测试通过。直接从原保存结果
+生成 239c139d 报告，首帧提交 675.139ms；原结果 SHA256 保持不变。旧 HTML 已备份，
+按原报告前像与登记摘要比较后替换 HTML，并在事务中更新该报告资产摘要；未重新分析。
+修复和发布收据见 `outputs/startup-phase-status-20261019/verification.json` 与 `publication.json`。
+
+## 2026-10-19 既有报告证据归位与结论聚焦缩略图
+
+根因页由单纯计数补为已有分组的代表样本、具体对象、保存影响、逐机制五态检查与
+明确缺口；应用、用例和操作页只展示明确归属于该范围的证据。取消独立“核心证据”页，
+批次级历史/完整度在根因页折叠标明范围；概览只撤去双侧基础测量，其余设计不变。
+帧页不再展示双侧工作测量和泛化建议，仅呈现原生已具备实施条件且有位置/变更/验证
+的简短建议。保存字段、原首根因、顺序和统计未改。
+
+缩略图只保留已保存结论/选帧/启动阶段证据点位、相关真实唤醒及其线程，保留线程的
+已有完整调度状态；不把上下文未绘制当作已排除，不改原始预览或分析取证范围。
+仍按实际事件绑定箭头端点。独立审查发现的重复成员详情缺失、启动范围丢失均已修复，
+详细证据另用有界视图，不扩充统计摘要；没有恢复旧Python分析、修改C++或缓存版本。
+
+实际保存76795的3445原生结果经报告重投影，与本任务精确前像两个报告模块的同一冷
+投影对照，overview/frame/progressive/comparison逐值不变；原分析两文件SHA未改。
+禁止新调查和Trace恢复读取的探针通过。4096条合成元数据仅测新增投影：约0.21s、
+tracemalloc峰值5,835,666 B，非原生USS/真实4000份吞吐。报告专项63通过/3项既有失败，
+三项均由独审用精确旧wheel资产复现；9组Node行为、3语法及改动文件diff检查通过。
+证据在 `outputs/root-cause-report-20261019/`。独审最终accepted/stopped，59文件与24源
+SHA实际核符；官方wheel构建及新venv隔离安装渲染通过，无源码fallback，收据记唯一台账。
+未重启服务、自动打开报告或覆盖历史报告，不宣称本轮全仓或人工业务视觉验收通过。
+
+## 2026-10-19 普通帧的 PresentFence 批次关联
+
+641508 的 content_submission_summaries 报“0 帧已关联 PresentFence 合成批次”，但同一 Trace
+用 Fence 窗口模式能把 19050 的 .858271 提交接到批次 475876／PresentFence_0 350347。原因是
+普通帧入口 `ContentPathIndex::observe` 只统计提交、从不执行 Fence 反查；`present_fence`
+仅在 `reverse_fence` 写入，所以该计数在普通帧下恒为零，容易被读成“没有呈现”。
+
+现把 `reverse_fence` 的单 fence 反查链提取为 `link_wait`，Fence 窗口与普通帧共用。`observe`
+对范围内每个唯一 PresentFence wait 调用它，仅当 producer 函数身份（tid、start_ns、end_ns）
+与已观测提交完全一致时把批次写回该 path；每范围最多 64 个 fence，同一提交保留最早批次。
+`presentation_claim` 仍为 false、`visual_jank_disposition` 仍为 unresolved、提交数与根因不变；
+Fence 窗口的 wait 选择、诊断原因和返回顺序保持原样，无新 ABI、配置或缓存格式。
+
+真实 donghu 的 641508：submitted 4 → fence_linked 3（350347／350348／350350；第 4 条 .958530
+的 350351 在 128 ms 窗口结束后 7.7 ms，仍不计入），线程名保持 VOutle2-V15。新增普通帧带
+Fence 的行为测试在旧库得 0、新库得 1；内容路径 12 项通过。27 个相关测试文件新旧库同为
+既有 10 项失败（`test_native_fence_time_fallback` 在旧库同样失败），无新增。候选 cc8e10df…
+（含跨窗口起点回调的 lower 修正）经 O3/Werror 增量构建；A/B 重复测量中 6 个 fence 的关联
+成本与旧库差异低于噪声（中位 1.64 s vs 1.66 s，含解析和既有调查），并受每范围 64 个
+fence 上限约束。默认 `build/perfsage_vnext.dll` 已发布为 ab4314fc…（增量 73 对象），
+原库改名保留；本机 workbench 服务仍映射旧映像，重启后才使用新库。
+
+## 2026-10-19 Unified76795 preview and text scheduler-name deployment
+
+- Current143 native sources unified in fresh isolated O3/Werror build; original16smokes plus scoped author/independent native, recovery and saved-report checks passed. Python only projects saved preview facts. Physical evidence in sole ledger.
+- Same-input real controller76795:22.463s, sampled peakUSS218714112B.31proof endpoints and Cookie Running/Runnable/Sleep/Unknown restored; causal state/count/impact/budget preserved. Old067a15.898s/209002496B versus new includes uncontrolled cache/concurrency conditions, not a performance claim.
+- Explicitly authorized local8765 now loads3445b83d; health/process/config/task retention checks passed. Rerun for new thumbnail; old reports unchanged. Existing explanation-accounting failure retained, frozen baseline unchanged. Linux/fullrepo-this-round/4000Trace and human business/visual acceptance not claimed.
+
+
+## 2026-10-19 文本 ftrace 线程名以调度 comm 为准
+
+641508 报告把 SurfaceView 生产者写成 Reade2-V17，而同一 TID 19050 的 sched_switch／wakeup
+comm 全是 VOutle2-V15；行首名称表对容器线程还会给出 ttmp-idle 占位（donghu 中 321 个有
+调度 comm 的 TID 里 33 个与行首名不一致）。原文本事实每行用行首 comm 覆盖、收尾再以行首
+表覆盖，最终名字取决于该 TID 最后一次出现，报告名可与查看器显示矛盾，且随窗口截断漂移。
+
+现在 `build_text_facts` 启用 `scheduler_comm_priority`：同 TID 的 prev_comm／next_comm／wakeup comm
+一旦观测即固定，后续行首名与行首表不再覆盖；无调度记录的线程仍回退行首名。字段解析改用
+下一个 pid 键分隔 comm，保留含空格名称（如 Acquire Fence）。SYS 与官方 Streamer 路径、
+事实 ABI 和存储格式不变；解析代次 5→6 使旧 facts 不复用。身份、统计口径、首条根因、
+内容路径门槛和呈现边界均不变，只有显示名发生变化，属于有意的输出变化。
+
+真实 donghu.ftrace 重放：19050 从 Reade2-V17 变为 VOutle2-V15，producer_tid、4 次提交、
+unresolved 状态不变（该轮 0 条 Fence 关联已由上方普通帧批次关联条目更新为 3）；
+新增参数化行为测试在旧库上复现 Reade2-V17，
+新库上 VOutle2-V15 与含空格 comm 均通过。内容路径 11 项、相关原生 63 项通过；唯一失败
+`test_native_fence_time_fallback` 期望 shader_compile 实得 Shader 编译合成帧，在旧库上同样
+失败，与本轮无关。23 个含调度 comm 的测试文件中，新旧库均为同一 10 项既有失败，无新增。
+解析代次固定值的恢复验收测试仍绑定历史候选，未替换收据；`PERFSAGE_NATIVE_LIBRARY`
+指向新库时按其设计报错。默认 build/perfsage_vnext.dll 已发布为 e9a9153f…（增量 73 对象），
+原库改名保留；本机 workbench 服务仍映射旧映像，重启后才使用新库。
+
+## 2026-10-19 Trace 缩略图的真实调度与事件锚点
+
+76795 的显示缺口来自两层：C++ 预览原来只携带主／渲染线程，报告层为依赖线程显示的
+等待关系不等于完整调度轨道；箭头没有事件引用，渲染器退回线程标题坐标，且普通 Sleep
+证据边框被隐藏。180 状态抽样还漏了两处已知等待末端。现复用已有事实索引，为已保存
+唤醒证明的端点线程补同窗口的真实状态，优先保留事件锚点，未知和截断明确披露。
+
+展示层按真实唤醒时间和正确事件类型／线程定位，不能将裁剪图边末端、普通函数或未知
+状态当作已知阻塞结束点；完整状态保持上下文，彩框只标记原生贡献区间的交集。
+组合窗口和启动裁剪同步变换标记范围。仅改变事实展示，无新 Python 求解路径、ABI、
+结论、计数、分析优先级、预算或缓存版本；跨层可选字段见架构契约，未新增 UML 类。
+
+原生仅修改 `unit_investigation.cpp`。首构建遗漏浅层调用接缝的失败保留；修订后又发现
+DFS 顺序挤占 64 条展示额度，R4 在相同上限内按深度稳定取边，保留直接关系优先和同级
+原顺序。新库 `067adaed…` 实际 O3/Werror、原 16 冒烟和 5 组生产 TU 边界通过。
+真实两源重放恢复 31 个主要唤醒证明且目标末端均可定位；CookieMonsterCl 显示
+Running／Runnable／Sleep／Unknown，原 26.209ms 解释及统计不变。128ms 显示窗中
+13.002ms 未知不是 Sleep；缩略图仍是有界采样，不声明完整显示全部状态。
+
+报告独占 8 项 Python 检查及相关 Node 套件通过。既有报告计数测试期望 2 实得 1，已用
+本轮前精确字节前像复现，保持失败和原预期，不靠冻结基线更新消除。独立验收、成本、
+制品和部署状态以原 A00 台账及 `outputs/preview-76795-20261019/` 收据为准。
+
+## 2026-10-19 小锁与无函数线程的 Sleep 调查修复
+
+本轮直接修复既有 C++ 决策与事实查询注册：低于当前范围 10% 门槛的小 Java 锁保留证据，
+但不再截断有效唤醒子链；无函数点位的线程复用原生空函数索引继续查询调度状态。
+显著锁和 joint 优先级、未知、半开范围、共享预算、取消与循环保护不变，未新增 ABI、
+缓存版本或 Python 求解分支。只修改两处原生文件，保留其余在途后像。
+
+新隔离库 `5b84403e…` 经 O3/Werror 增量构建与既有 16 项冒烟；独立 13 项决策边界、
+5 项真实 CABI／保存／报告和原 7 项依赖冒烟已实际执行通过。原 e812fe5f 输入重放中，
+76795 的 128ms 范围和原调度计数不变，57us 锁证据保留，新增 Sleep 依赖影响 26.209ms，
+缺状态分支仍未知。新增实际调查有耗时和输出增长，不宣称性能收益；详见原 A00 台账、
+`outputs/sleep-76795-20261019/` 的作者与独立验收证据。默认库和部署状态以 A00 交接为准。
+
+## 2026-10-18 G00五条核心主线核准
+
+A00核对当前源码/在途所有权，将45项实施、32个初始研究和8个独立审查登记于原台账；
+固定丢帧/启动慢/响应慢目标，P4及外围任务不作前置。V02–V05独立接续、RS2原写权保留，
+响应范围、跨范围机会、知识查询和助手执行新增合同明确为待实施，未改产品代码/缓存/ABI。
+协调依赖/所有权和7个负例通过，原A00套件9 passed，146类三视图校验通过；
+历史成果和冻结基线保留。完整变更、命令、环境失败及未决接口见[A00 G00交接](agent-tasks/sprint-20261018/A00-handoff.md#g00五条核心主线核准)。
+
+## 2026-10-18 A00 开发契约与事务台账
+
+用户指定 A00。先快照公共文档及在途源码 hash、核对 git status；不覆盖现有 OA/BR/RS2、
+报告或原生修改。新增本周唯一台账、IO 冻结、集成检查、引用核对和只读审计，明确
+jobs 事务权威与 runtime 未接管、候选/可实施/实施/收益验证的独立语义。
+A12 业务观测输入只冻结合同，尚无实现；目标 UML 明确设计状态，不冒充可运行功能。
+旧 README 的退役迁移链接与 oracle 默认保留说法修正；历史段落保留但不再授权旧路径。
+
+本轮仅文档/协调工具与独立测试，不改分析代码、ABI、缓存版本、冻结样本或生产库；
+未部署、重启、删除用户数据。实际检查结果及限制见 [A00交接](agent-tasks/sprint-20261018/A00-handoff.md)，
+本周其它模块的交付只在收到实际 handoff 和证据后更新，不能用本记录代替 A01/A16 验收。
+
+## 2026-10-17 Buffer实际代次与二级归还方案 BR1
+
+复核固定OH Acquire／Release及Fence源码，纠正“GPU必须完成后才能归还”的泛化限制：
+可以携带覆盖下游使用的未就绪release Fence归还。BufferDependencyIndex追加独立代次／
+释放前有界调用事实，旧等待packet不变；原生OptimizationEvidence复用源码完整性核验，
+委托窄的纯计算BufferReleaseSolution核对动态调用、源码审查的资源／效果合同及三语句
+变换。仅交换独立工作和Release，Buffer／Fence表达式不变，无Python求解或新增根因ID。
+既有依赖范围、预算及原第一根因／统计保持，未知与不支持的接口不晋升。
+所有修改后集中构建，62模块／12组smoke、254项实际ABI与报告、20项架构、6组JS检查
+通过；18场景同源及上一版严格对照、2份真实窗口对照通过。18个合成小单元中位数合计
+较上版增加约282ms，不宣称零开销；真实二级收益尚未验证。具体收据及外部合同信任边界见
+[BR1记录](native-buffer-release-solution.md)；未部署或实施业务补丁。
+
+## 2026-10-17 已有候选的二级证据准入 OA2
+
+新增窄的C++ OptimizationEvidence负责外部事实和不可变源码快照核验，advisor只组合
+已有机制与证据结果；未新增根因规则注册表或Python决策。捕获／额外GPU同步两种已有
+候选在完整外部事实下可输出启用者实际位置、精确变换、生效／恢复和验证，缺失仍一级。
+设备映射与运行合同由采集方担保，源码字节由原生核验，不冒充独立设备证明。可选源码
+缺失不让核心分析失败，取消保持；读取／缓存有界，不序列化原始Trace。
+
+集中验证暴露Fence的guest缺少Android平台归一，补齐guest／zhuoyitong公共映射，普通帧、
+Fence、启动继续共用规则。启动样例不足门槛按实际裁切修正样例，未改取证或10%门槛。
+61模块及12组smoke、232项实际ABI／报告、20项架构和6组JS检查通过；13场景同源禁用
+advisor对照及2份真实窗口对照的原首根因、既有解释、预算和统计相等。13个合成小场景
+中位数合计增加约124.5ms，不能宣称免费或外推吞吐。首轮构建清理失败及测试失败记录
+保留，未削弱门禁。未实施业务补丁或部署，验收与下一批具体证据缺口见
+[实施记录](native-optimization-advice.md)。
+
+## 2026-10-17 卓易通／AOSP优化方案候选 OA1
+
+复用原生已准入诊断和现有有界事实，20种经公开源码／文档核对的改法统一由
+`unit_optimization_advisor`消费`unit_optimization_knowledge`，普通帧、Fence、启动与归并
+共用；Python和报告仅投影。根因不重新识别、不新增事实查询或预算，不改变原第一条
+根因和统计。配方知识与准入职责分开，不为每种模式新增策略类或运行配置。
+特定点位必须来自诊断责任线程，同队列释放必须属于实际生产者，不能借其他线程证明。
+
+全部修改后集中构建，12组smoke和197项实际ABI／报告测试通过；7场景同源禁用模块对照、
+两份现有真实Trace窗口对照通过。6组JS验证通过。7个合成小场景中位数合计新增约50ms，
+不宣称无性能开销。没有真实业务语义／修改位置证据时保持一级和有条件的具体方案候选，
+没有自动晋升最终二级方案；未部署、未修改冻结输出。完整验收及剩余项见
+[原生优化记录](native-optimization-advice.md)。
+
+## 2026-10-17 Fence 时间回退、参与线程结论与占位归并
+
+用户反馈内部重编译重启后仍全部“原因未明确”，不能以本地未部署解释该反馈。已通过完整
+原生路径复现两处真实遗漏：关联 RenderThread 的已支持结论只保留为嵌套 thread_evidence；
+接出后又被同机制的未知占位首条吞并。共用原生补充投影消费现有有界 frame_components，
+不复制 Trace、不重开查询或预算，保留原主线程首条对象和责任分区。ConclusionMerge ABI 4
+借用标题数组，由 C++ 唯一占位分类阻止占位结论拥有确定结论的归并组；具体首根因的
+原去重和影响计量不变。Python 仅编码字段和投影，不实现另一套根因或归并规则。
+
+Fence 有真实可分析应用帧关联时优先采用关联，Buffer 后续关联命中时移除尚未查询的其他
+时间候选；没有可分析应用帧则保留初版三周期回看和半开时间匹配。时间回退来源和断点
+明确保存，未提升为送显证明。窗口报告补回代表帧次要结论、原生补充结论和未准入证据；
+impact_duration_ns 缺失时兼容毫秒，非有限／缺失值保持未知，修复报告 KeyError。
+
+最终集中回归 **268 项通过（27.09 秒）**、**12 组原生烟测通过**，4 组前端检查通过，
+128 类 UML 校验通过，未更新冻结基线。正向报告断言明确显示 shader_compile高负载及
+67.00 ms，且时间回退说明可见。显式同源测试对照库验证完整原始 primary／hypotheses、
+调度状态、责任区间、检测指标和帧计数相同，只接出既有 RT 支持结论；这不是增加根因支持。
+
+真实 2ba27644 完整原生执行约 1.73 秒，报告保留 641508／641527、时间回退和独立生产者；
+原结果／报告摘要未变。仅该有界样本，不代表吞吐或内部数据准确率。内部 Trace 无法提供，
+尚未对其实际私有样本验收，不能宣称所有未确认场景均有确定根因。模板 HTML／CSS／JS
+未因本轮修改；无部署、服务重启或自动打开报告。
+
+候选库 `outputs/fence-time-fallback-20261017/perfsage.dll`，SHA256
+`9c7ab0086849e96863ae208990d72b94b30b278951489e45f346a6da5be53390`，116 个原生构建输入
+摘要与工作区一致。并行优化建议修改曾触发构建一致性拒绝，未绕过门禁；12 组烟测成功
+之后发生临时测试 exe 文件占用清理错误，再以相同生产对象完成干净链接和构建收据，
+源码／产物摘要重新核验。pytest 退出 0，历史 pytest-3278 清理 ACL 告警仍保留，未删除该目录。
+代码、库需同步更新（归并 ABI 4，整单元 ABI 1 不变）；原解析缓存不变，没有旧 ABI 静默回退。
+验证收据及前后对照位于上述 outputs 目录。
+
 ## 2026-10-17 帧根因与报告链路统一验收
 
 原生共用 marker 分类排除 AOSP 帧封套作为具体负载根因，保留原调用和计量。Sleep 贡献
@@ -5184,3 +5415,49 @@ P4 节点输入后续：runtime.source_materialization 流式交付对象源，a
 外部实现Agent为本次Codex：核验模型提案并纠正过度推断，实际新增bionic_pi_owner_wait_chain_v1。C++仅新增精确PI owner marker解码与独立注册符号，复用同一add_observed_locks准入、等待／wake索引和上游调查；Python只负责版本准入、事实传输与路由。真实端到端正例曾暴露查询入口漏送pthread场景，修复前首个集中验证68通过／1失败记录保留；修复后pthread模块17通过，集中120项通过（101.55秒，outputs/lock-baseline-final-validation.xml）。新增库build/perfsage-lock-baseline-20261016.dll严格构建并实际加载，SHA256 8bbce4cafea74111a5639e4a1b123f27d66b05746bcc2044d3cefbafee3c5911。
 
 源码研究candidate 96aaf265e03a2aa72646f1ab3b6a8f24310faa354b3c9693f7a96ed2a3172459已通过deliver_lock_baseline绑定Agent复核、冻结候选、实际原生行为／反例／局部性能检查并保存交付收据，不是重新包装旧ART能力。2000锁源注册0.1604秒、100次查询0.00946秒为局部合成验收，不是实际Trace吞吐。完整基线仍未研究完：首批11项处置为1项新实现、2项所查片段无可观测新规则、8项需补齐上下文／Trace证据。其余419片段尚未研究，不能把库存完成当机制完成。鸿蒙task GID／TID及没有owner发射的代码明确不生成推测锁链。当前新能力需精确Bionic构建映射和审批才启用；旧legacy／ART包不启用，不自动替换默认库、重启服务或发布。没有真实设备PI正向样本、独立质量真值或4000份验收声明，其他窗口修改保持。
+
+## 2026-10-18 RS1资源方案
+
+纯输入计算与变换留在native/unit_resource_solution，源码读取/身份验证复用OptimizationEvidence，既有advisor负责准入/组合，报告只投影。无Python规则、无新查询/资源副本、无额外配置。原首根因与统计按旧库严格对照验证，实际边界与结果见[资源方案](native-resource-solutions.md)。
+
+## 2026-10-18 RS2接口冻结
+
+本阶段只为并行开发建立已验证职责的编辑边界：将列表、IO、图片现有策略移至独占
+模块，原ResourceSolution保留兼容组合职责；通用只读调用匹配、门槛/装配提取为窄support，
+列表特有Running并集留在列表模块。未增加类工厂、配置框架、根因表或Python计算。
+来源核验、准入与策略仍各负其责，方案知识/事实缓存身份不变。原始工作树快照和源码
+hash记录于outputs/rs2-bootstrap-20261018；[接口与编辑权](agent-tasks/resource-solutions-rs2/interface-freeze.md)
+已交接。标准构建已列入三个模块；尚未编译/行为回归，待所有专项交付后由Agent 4
+集中验证，不能将接口拆分本身视作已证明SOLID可替换性或整体完成。
+
+### 2026-10-18 RS2公共证据输入与源码核验（Agent 4）
+
+Python受控输入模块只做显式附件绑定、限额读取、原始字节保留和紧凑引用；C++依旧
+独占事实、机制、策略和准入。共享SourceSnapshotVerifier承担同字节hash/词法块核验，
+OptimizationEvidence保留来源/构建/作用域/策略组合，专项不各自复制文件读取器。
+无证据路径的分析身份保持不变，可选资料错误只记录缺口，取消不吞掉。
+参见[实现和待验收](agent-tasks/resource-solutions-rs2/evidence-intake.md)。代码及新增测试
+尚未构建/运行，不将接口分离或静态检查宣称为行为可替换性证明；等专项后集中验证。
+
+### 2026-10-18 RS2集中集成与行为边界
+
+三个专项交齐后，Agent 4接通原生IO索引及共享元数据输入、两组原生smoke。策略共用
+来源/源码核验、责任线程、贡献门槛和既有结论ID，不在Python实现diff/读取/像素决策。
+真实输入对照发现精确解码扩大旧IO测量和质量计数，按LSP修复为新族独立证据、旧投影
+保持原字段/端点规则；没有更新冻结基线。原首根因/统计由逐字段对照验证，不能只看
+编译或模板文本。过程失败、环境依赖、实际验收及遗留问题统一见
+[RS2集成记录](agent-tasks/resource-solutions-rs2/integration-results.md)。
+
+
+### 2026-10-19 登录页默认账号与密码长度
+
+取消密码 12 字符下限，统一保留非空与 1024 字符上限；同步注册、改密、账号管理及助手重置入口。
+默认账号 guest / guest123 在首次正确登录时通过原认证服务按事务创建，登录页提供凭证与一键登录。
+serve 和首次自行注册不再强制预先 init；已有同名账号和默认身份的后续密码、停用状态保持有效。
+无分析规则、C++ 内核、冻结基线或跨语言接口变化。行为验证覆盖首次登录、短密码、并发创建、
+同名账号保留、改密及停用；具体测试结果见本次交付说明。
+
+本次验证：认证、注册、Web 与 CLI 共 38 个用例通过（含修正测试辅助函数后的注册组重跑），
+真实前端默认登录按钮的请求与会话交接检查通过，JavaScript 语法和差异空白检查通过。
+使用 runtime/venv；Windows 沙箱下 pytest 的 mode=0700 临时目录不可访问，测试启动器仅在
+本进程将其改为继承 ACL 的 mkdir，产品代码不受影响。未更改任何冻结分析基线。

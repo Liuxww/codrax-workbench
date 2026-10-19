@@ -20,8 +20,10 @@ from .storage import Store, audit, encode, identity
 from .job_names import display_name, catalog_version_name
 
 
-def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None):
+def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None):
     store=Store(workspace).initialize(); quota=runtime_limits(limits)
+    from .evolution_collection import configure as configure_gap_collection
+    configure_gap_collection(store,evolution_gap_collection)
     from .job_progress import with_progress
     def public_job(row,allowed_actions=()):
         return base_public_job(with_progress(store.root,row),allowed_actions)
@@ -126,6 +128,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                    (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,identity('eng') if kind=='analysis' else None,now,now,scheduled_at))
         from .job_intents import enqueue
         enqueue(db,job,1,'start')
+        from .evolution_collection import freeze_job
+        freeze_job(db,job,kind,request)
         from .job_choices import creation_choices
         profile=db.execute('SELECT name FROM profiles WHERE id=? AND revision=?',(request.get('profile_id'),request.get('profile_revision'))).fetchone()
         choices=creation_choices(db,request,kind,dataset,profile['name'] if profile else None,scheduled_at)
@@ -728,7 +732,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','history_comparison_pairs','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id','kind'))
         from .case_selection import selected_cases
         cases=selected_cases(value)
         if 'test_case_names' in value:value['test_case_names']=list(cases)
@@ -772,6 +776,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if not isinstance(value['profile_id'],str) or not value['profile_id']:raise WorkbenchError('invalid_profile')
         if not isinstance(value.get('history_ids',[]),list) or len(value.get('history_ids',[]))>100:raise WorkbenchError('invalid_history_selection')
         if any(not isinstance(item,str) or not item for item in value.get('history_ids',[])):raise WorkbenchError('invalid_history_selection')
+        if 'history_comparison_pairs' in value:
+            from ..vnext.history_snapshots import validate_history_comparison_pairs
+            from ..native_unit import NativeUnitRejected
+            try:value['history_comparison_pairs']=validate_history_comparison_pairs(value['history_comparison_pairs'])
+            except NativeUnitRejected:raise WorkbenchError('invalid_history_comparison_pairs') from None
         if not isinstance(value.get('windows',[]),list) or len(value.get('windows',[]))>quota['max_files']:raise WorkbenchError('invalid_windows')
         for window in value.get('windows',[]):
             fields(window,('asset_id','start_ms','end_ms','application_name','test_case_name','operation_name','row','unit','clock_domain'),('asset_id','start_ms','end_ms','application_name'))
@@ -847,6 +856,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .job_choices import detail_choices
             result['creation_choices']=detail_choices(db,row)
             result['display_name']=display_name(db,row)
+            from .evolution_collection import read_job_status
+            gap_status=read_job_status(db,job_id)
+            if gap_status is not None:result['evolution_gap_collection']=gap_status
         projection=json.loads(row['projection'] or '{}')
         if row['kind']=='analysis' and row['status'] in ('failed','partial') and not projection.get('analysis_error_code'):
             # Older jobs did not persist the engine's failure classification.

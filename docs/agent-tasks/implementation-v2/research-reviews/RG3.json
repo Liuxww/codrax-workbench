@@ -1,0 +1,2644 @@
+{
+  "schema": "research-review-bundle/1",
+  "review_id": "RG3",
+  "topics": [
+    "RP09",
+    "RP10",
+    "RP11",
+    "RP12"
+  ],
+  "reviewer": "nuclear-startup independent /root/rg3_independent_review",
+  "first_pass": {
+    "schema": "independent-research-first-pass/1",
+    "review_id": "RG3",
+    "created": "2026-10-17T23:04:11.685865+00:00",
+    "author_proposals_read": false,
+    "source_scope": "selected control flow and emitters; not whole repository or device verification",
+    "findings": [
+      {
+        "id": "I01",
+        "topic": "RP09",
+        "judgment": "冷温热必须依赖进程是否存在、Activity 新建/附着、启动结果与启动实例；bindApplication 缺失不是热启动证明。",
+        "basis": [
+          "ActivityMetricsLogger.java:334-352",
+          "native/unit_scopes.cpp:auto_startup_scopes"
+        ],
+        "counterexample": "采集在 bind 后开始、进程重启或 Activity 重建，单点有无不能区分。"
+      },
+      {
+        "id": "I02",
+        "topic": "RP09",
+        "judgment": "既有 JIT/AppImage Running 并集规则应复用。阶段不是编译成功、必要性、IO 或可安全禁用的证明。",
+        "basis": [
+          "compiler/jit/jit_compiler.cc:176-221",
+          "runtime/class_linker.cc:1752-1785",
+          "native/public_mechanisms.cpp:35-46,128-147"
+        ],
+        "counterexample": "后台 JIT 与启动重叠却无依赖；AppImage 更新提前失败或属必要修补。"
+      },
+      {
+        "id": "I03",
+        "topic": "RP10",
+        "judgment": "provider 安装先于 Application.onCreate；初始化延后/并行必须证明首内容消费者和副作用/线程安全，不能仅因父阶段长就建议挪走。",
+        "basis": [
+          "ActivityThread.java:7786-7837"
+        ],
+        "counterexample": "首屏 provider 查询或必须主线程的初始化依赖；restricted backup 分支不装 providers。"
+      },
+      {
+        "id": "I04",
+        "topic": "RP11",
+        "judgment": "Ability、session persistentId、RS node 与进程各有生命周期，不能按包名和时间最近物理配对；BufferAvailableCallback 是注册回调且复用可不重发。",
+        "basis": [
+          "window_scene.cpp:43-79",
+          "scene_session_manager.cpp:9138-9182",
+          "ui_ability_lifecycle_manager.cpp:3635-3650"
+        ],
+        "counterexample": "多窗口同包、session 复用、通知早退、异步投递失败/缺注册映射。"
+      },
+      {
+        "id": "I05",
+        "topic": "RP12",
+        "judgment": "windows drawn、fully drawn、提交、呈现和窗口截止分别表达；ReportingFullyDrawn slice 长度不是 TTFD；已可见启动会取消 windows-drawn 测量。",
+        "basis": [
+          "ActivityMetricsLogger.java:716-719,840-854,1321-1364"
+        ],
+        "counterexample": "可见热启动、fully drawn 早到并排队到 windows drawn；窗口未关联目标 layer。"
+      },
+      {
+        "id": "I06",
+        "topic": "RP12",
+        "judgment": "当前自动/显式窗口保留 first_frame_endpoint.kind 和 presentation_claim=false 等回退语义，应复用；缺提交/目标呈现保持未知，不以窗口结束或末日志升级成功。",
+        "basis": [
+          "native/unit_scopes.cpp:auto_guest_startup_scopes",
+          "native/unit_scopes.cpp:window_startup_candidates",
+          "native/unit_presentation.cpp"
+        ],
+        "counterexample": "只有 swapBuffers 或 RS 事务结束；用户窗结束但没有绘制端点。"
+      },
+      {
+        "id": "I07",
+        "topic": "all",
+        "judgment": "阶段墙钟不等于 CPU 成本，影响不等于收益；所有新方案仅追加，不替代首根因，不修改冻结统计。",
+        "basis": [
+          "AGENTS.md",
+          "docs/architecture-v1/contracts.md"
+        ],
+        "counterexample": "不同线程并行工作双计、必要工作取消、版本身份缺失。"
+      }
+    ],
+    "sources": [
+      {
+        "repository": "base",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "path": "core/java/android/app/ActivityThread.java",
+        "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+        "sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+        "local_path": "outputs\\sprint-20261018-rg3\\auto-review\\phase1-ActivityThread.java",
+        "status": "verified_git_blob"
+      },
+      {
+        "repository": "base",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "path": "services/core/java/com/android/server/wm/ActivityMetricsLogger.java",
+        "blob": "e2b47b92f232c3dcc5eed3586610918db31b14fc",
+        "sha256": "d93278486970ae56f065132f8845facd87e4f5ca499c3c643d0f5809c54f3294",
+        "local_path": "outputs\\sprint-20261018-rg3\\auto-review\\phase1-ActivityMetricsLogger.java",
+        "status": "verified_git_blob"
+      },
+      {
+        "repository": "art",
+        "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+        "path": "compiler/jit/jit_compiler.cc",
+        "blob": "4ae3cd1f88b605012d49fabc87e1e17bbe1b4663",
+        "sha256": "03880f79625df1cc3c713375497f27c1d17a51725e1b333822e15d97c37a2a47",
+        "local_path": "outputs\\sprint-20261018-rg3\\auto-review\\phase1-jit_compiler.cc",
+        "status": "verified_git_blob"
+      },
+      {
+        "repository": "art",
+        "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+        "path": "runtime/class_linker.cc",
+        "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+        "sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+        "local_path": "outputs\\sprint-20261018-rg3\\auto-review\\phase1-class_linker.cc",
+        "status": "verified_git_blob"
+      },
+      {
+        "repository": "ability",
+        "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+        "path": "services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+        "status": "materialized_selected_ranges_not_full_review",
+        "sha256": "a622f1ed89bd4bbece4cd210adb633cbc9b859b32f3a13d76531cba114f9c51e",
+        "local_path": "outputs/pipeline-continuation-20261017/sources/ability/services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+        "verification": "raw body SHA matches preexisting independent source manifest; commit assertion inherited, not independently resolved yet"
+      },
+      {
+        "repository": "window",
+        "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+        "path": "window_scene/session_manager/src/scene_session_manager.cpp",
+        "status": "materialized_selected_ranges_not_full_review",
+        "sha256": "566f357b99def661c5bed40daf8774ca0a0d563b45a0fb4ccfffce3bc73240e5",
+        "local_path": "outputs/pipeline-continuation-20261017/sources/window/window_scene/session_manager/src/scene_session_manager.cpp",
+        "verification": "raw body SHA matches preexisting independent source manifest; commit assertion inherited, not independently resolved yet"
+      },
+      {
+        "repository": "arkui",
+        "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+        "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+        "status": "materialized_selected_ranges_not_full_review",
+        "sha256": "ac334d305e69ce42a706c56773ed2b3d7f5b1df60f54c945d34ae3f7b998b8c1",
+        "local_path": "outputs/pipeline-continuation-20261017/sources/arkui/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+        "verification": "raw body SHA matches preexisting independent source manifest; commit assertion inherited, not independently resolved yet"
+      }
+    ],
+    "production_refs": [
+      {
+        "path": "native/public_mechanisms.cpp",
+        "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290"
+      },
+      {
+        "path": "native/unit_scopes.cpp",
+        "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902"
+      },
+      {
+        "path": "native/unit_presentation.cpp",
+        "sha256": "95cd83ba73cc9de077be53f4ec5b3f55b5c1b580e3959c00d231e86a17df2785"
+      },
+      {
+        "path": "native/unit_optimization_advisor.cpp",
+        "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7"
+      },
+      {
+        "path": "src/perfsage/knowledge/public_mechanism_baseline.json",
+        "sha256": "146eec7c0028127ec68a94d08bfc9f90bea74da74ae74007e3392cbf864e2e57"
+      }
+    ]
+  },
+  "first_pass_canonical_sha256": "900bf3ea10e7cb4bdb0ee1262270e6269d19cca6245c87b163d40c48ed2777d8",
+  "reviews": [
+    {
+      "topic_id": "RP09",
+      "proposal_key": "RP09.F01",
+      "title": "启动类型只由正向证据判定：cold/warm/hot/unknown（不覆盖 startup_type）",
+      "decision": "revise",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A04",
+        "A03",
+        "A07"
+      ],
+      "author_revision": 1,
+      "author_md_sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d",
+      "author_json_sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "启动事实与冷热类型不能混用：进程在请求前已存在只证明 process_reused；activityStart 不能证明 newActivityCreated。ActivityMetricsLogger:334-352 还检查 attachedToProcess 和启动结果。Start proc 以 processName 命名，包名相同不是跨进程实例桥。",
+      "required_revision_or_evidence": "用 AMS 显式 completed-cold/warm/hot 等结果或已验证进程+Activity 代次；process_reused 与 warm 分开；不因 Start proc 缺失判类型。",
+      "next_action": "用 AMS 显式 completed-cold/warm/hot 等结果或已验证进程+Activity 代次；process_reused 与 warm 分开；不因 Start proc 缺失判类型。",
+      "counterexamples": [
+        "同包进程复用但 Activity 已存在；第二次启动误用旧 bind；采集晚起。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::auto_startup_scopes",
+        "native/unit_population.cpp::build_startup_calculations"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "services/core/java/com/android/server/am/ProcessList.java",
+          "blob": "ad47e67b93327b2ee04a190a2ad09da199eb8f7a",
+          "body_sha256": "2faefc787442d6f54c801cf21609d9319d932b39aae8156c0e5c34577b70f62e",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/am/ProcessList.java",
+          "ranges": [
+            [
+              2426,
+              2432
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/servertransaction/LaunchActivityItem.java",
+          "blob": "f2e7a4fcd50bce468ae6ea46a254bec842926098",
+          "body_sha256": "378c94a9bf36c8611a8f11ebef98350d9ebc3289cb209a1ca0ea65fd2cb417d1",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/servertransaction/LaunchActivityItem.java",
+          "ranges": [
+            [
+              214,
+              216
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/servertransaction/ResumeActivityItem.java",
+          "blob": "a28791f6684e0bd1daea3315397af0f7164468fc",
+          "body_sha256": "965e06a04fa6779d76e38067117e5e6ae2f5728f2811d86913b9bb32bd870bfa",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/servertransaction/ResumeActivityItem.java",
+          "ranges": [
+            [
+              70,
+              72
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/ActivityThread.java",
+          "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+          "body_sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/ActivityThread.java",
+          "ranges": [
+            [
+              2540,
+              2550
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityThread.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "existing:start_evidence",
+        "existing:process_start_ns",
+        "startup_type(input metadata)"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP09",
+      "proposal_key": "RP09.M01",
+      "title": "AppImage 阶段族纳入既有 art_app_image_update_cpu（Running 并集，不新增根因）",
+      "decision": "revise",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A17"
+      ],
+      "author_revision": 1,
+      "author_md_sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d",
+      "author_json_sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "AppImage 阶段族的控制分支不等价。class_linker.cc:2344 的 UpdateCodeItemAndNterp 无 app_image 守卫，却被提议并入 art_app_image_update_cpu；不能用标题/前缀提升镜像专属主张。",
+      "required_revision_or_evidence": "拆出共享 boot/app 阶段或增加正向 app_image 上下文；精确列真实拼写及 debug/校验守卫；Running 并集、旧 Updating 输出保持。",
+      "next_action": "拆出共享 boot/app 阶段或增加正向 app_image 上下文；精确列真实拼写及 debug/校验守卫；Running 并集、旧 Updating 输出保持。",
+      "counterexamples": [
+        "只有 UpdateCodeItemAndNterp 的 boot image；Verify 缺失的 user 构建。"
+      ],
+      "implementation_targets": [
+        "native/public_mechanisms.cpp::art_app_image_update",
+        "native/analysis_evidence.cpp"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              1753,
+              1829
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              2398,
+              2458
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "libartbase/base/systrace.h",
+          "blob": "c42fe86737c917b4734023c67152dd9cd7eb6e3b",
+          "body_sha256": "f78fa10ee483ca16be120c33e63d0e6f59d373a2baf4f1cfc911e3bbf42d5263",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/libartbase/base/systrace.h",
+          "ranges": [
+            [
+              50,
+              68
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-art.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "art_app_image_update_cpu"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP09",
+      "proposal_key": "RP09.M02",
+      "title": "类加载改用真实 ART 点位（DefineClass descriptor / Register*DexCache），旧正则剔除已类型化行",
+      "decision": "revise",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A17"
+      ],
+      "author_revision": 1,
+      "author_md_sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d",
+      "author_json_sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "正则与原文不一致：Register(Existing)?DexFile? 不匹配 RegisterExistingDexCache；原文4642的 __FUNCTION__ 位于 InitializeDexCache，并非提案写的 RegisterDexFile。描述符形状也不证明 ART 来源。",
+      "required_revision_or_evidence": "改成真实 DefineClass/ RegisterExistingDexCache/InitializeDexCache 语义，定义发射来源或已核调用上下文；名称冲突保持候选/未知；原旧规则不可直接删。",
+      "next_action": "改成真实 DefineClass/ RegisterExistingDexCache/InitializeDexCache 语义，定义发射来源或已核调用上下文；名称冲突保持候选/未知；原旧规则不可直接删。",
+      "counterexamples": [
+        "应用自定义 Lcom/foo/Bar;；DexCache 初始化不是类初始化；错误发射前缀。"
+      ],
+      "implementation_targets": [
+        "native/unit_supplementary_explanations.cpp",
+        "native/aosp_markers.h"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              3520,
+              3578
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              4550,
+              4642
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              3281,
+              3292
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "class_loading"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP09",
+      "proposal_key": "RP09.F02",
+      "title": "JIT 同线程边界：默认在 Jit thread pool，跨线程不归因，仅记录未归因原因",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A17"
+      ],
+      "author_revision": 1,
+      "author_md_sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d",
+      "author_json_sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d",
+      "accepted_scope": "复用既有 jit_compile，同一已授权源内追加有界的其他线程已观测/未归因诊断；不扩大责任范围。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "jit.cc:665-681、1086-1090、1437-1447 证实默认任务池与同步 first-use 分支；public_mechanisms 当前同线程 Running 限制正确。",
+      "required_revision_or_evidence": "不要求新规则；若加诊断，必须给 examined/omitted/coverage，不能全源逐帧重复扫描。",
+      "next_action": "不要求新规则；若加诊断，必须给 examined/omitted/coverage，不能全源逐帧重复扫描。",
+      "counterexamples": [
+        "后台 JIT 与启动时间重叠但没有依赖边；泛名 CompileMethod。"
+      ],
+      "implementation_targets": [
+        "native/public_mechanisms.cpp",
+        "native/unit_supplementary_explanations.cpp"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "compiler/jit/jit_compiler.cc",
+          "blob": "4ae3cd1f88b605012d49fabc87e1e17bbe1b4663",
+          "body_sha256": "03880f79625df1cc3c713375497f27c1d17a51725e1b333822e15d97c37a2a47",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/compiler/jit/jit_compiler.cc",
+          "ranges": [
+            [
+              176,
+              222
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-jit_compiler.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/jit/jit.cc",
+          "blob": "a399cafcf4684e980c1ae48560ed4c3c3ccb5789",
+          "body_sha256": "612ef8149e1a030e16bf4a2b95a95ecf31cba3b58f3b933bdc554bd6af33a4c6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/jit/jit.cc",
+          "ranges": [
+            [
+              1437,
+              1448
+            ]
+          ],
+          "commit_binding": true,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-art.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/jit/jit.cc",
+          "blob": "a399cafcf4684e980c1ae48560ed4c3c3ccb5789",
+          "body_sha256": "612ef8149e1a030e16bf4a2b95a95ecf31cba3b58f3b933bdc554bd6af33a4c6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/jit/jit.cc",
+          "ranges": [
+            [
+              657,
+              681
+            ]
+          ],
+          "commit_binding": true,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-art.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/jit/jit.cc",
+          "blob": "a399cafcf4684e980c1ae48560ed4c3c3ccb5789",
+          "body_sha256": "612ef8149e1a030e16bf4a2b95a95ecf31cba3b58f3b933bdc554bd6af33a4c6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/jit/jit.cc",
+          "ranges": [
+            [
+              1086,
+              1090
+            ]
+          ],
+          "commit_binding": true,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-art.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "jit_compile"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP09",
+      "proposal_key": "RP09.F03",
+      "title": "pre-main 阶段注解：ZygoteInit/ActivityThreadMain 与窗口外 AppImage/JIT 只作说明",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A07",
+        "A17"
+      ],
+      "author_revision": 1,
+      "author_md_sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d",
+      "author_json_sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d",
+      "accepted_scope": "仅保存已经物化、同进程同代次的 ZygoteInit/ActivityThreadMain 附加引用，标记窗内外，不加入 scope、原阶段时长和责任。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "固定 ZygoteInit:976-989 与 RuntimeInit:376-394 证实子进程 pre-main 切片闭合；ActivityThreadMain 另有边界，不等于后续 Looper 生命周期。",
+      "required_revision_or_evidence": "复用现有里程碑/附加证据，不为窗外注解新增事实查询或预算；没有进程锚就 unknown。",
+      "next_action": "复用现有里程碑/附加证据，不为窗外注解新增事实查询或预算；没有进程锚就 unknown。",
+      "counterexamples": [
+        "zygote 自身同名片；pid 复用；把窗外 AppImage 自动归到当前启动。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::auto_startup_scopes",
+        "native/unit_population.cpp::build_startup_calculations"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/com/android/internal/os/ZygoteInit.java",
+          "blob": "38dc198fa9f8e78bfb22ca3a5196b2d874408ac1",
+          "body_sha256": "d1b0d7bbd54f83ca2da8647c512a793e640f3a5f98cf44df30e16dcba591e49f",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/com/android/internal/os/ZygoteInit.java",
+          "ranges": [
+            [
+              976,
+              989
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/com/android/internal/os/ZygoteInit.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/com/android/internal/os/RuntimeInit.java",
+          "blob": "f6de3459a1f585b2618f26933ff06ed3b964913c",
+          "body_sha256": "b59b91706f2d809ec3aa37bc081d67ea064140bbede78fec569d83026647764a",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/com/android/internal/os/RuntimeInit.java",
+          "ranges": [
+            [
+              376,
+              391
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/com/android/internal/os/RuntimeInit.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/ActivityThread.java",
+          "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+          "body_sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/ActivityThread.java",
+          "ranges": [
+            [
+              9019,
+              9066
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityThread.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "startup_milestones"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP09",
+      "proposal_key": "RP09.O01",
+      "title": "首启 profile/app image 预热：官方机制前置准备，不关闭 JIT、不移动线程、不承诺收益",
+      "decision": "needs_evidence",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A05",
+        "A17"
+      ],
+      "author_revision": 1,
+      "author_md_sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d",
+      "author_json_sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "ART 有 app image/profile 相关实现不证明目标应用的官方 profile 安装/生成/命中流程与安全优化位置；当前引用没有把动作桥到准确构建能力和消费者。",
+      "required_revision_or_evidence": "A11/A05补官方安装/构建动作、版本与失效条件及 first consumer；公开合成工程可先做，不以真实设备收益作为所有开发的前置。",
+      "next_action": "A11/A05补官方安装/构建动作、版本与失效条件及 first consumer；公开合成工程可先做，不以真实设备收益作为所有开发的前置。",
+      "counterexamples": [
+        "首装无 profile、APK 更新失效、后台准备只把代价移到首操作。"
+      ],
+      "implementation_targets": [
+        "native/unit_optimization_knowledge.cpp::startup_initialization"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              1753,
+              1824
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "services/core/java/com/android/server/am/ProcessList.java",
+          "blob": "ad47e67b93327b2ee04a190a2ad09da199eb8f7a",
+          "body_sha256": "2faefc787442d6f54c801cf21609d9319d932b39aae8156c0e5c34577b70f62e",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/am/ProcessList.java",
+          "ranges": [
+            [
+              343,
+              343
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "startup_initialization"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP09",
+      "proposal_key": "RP09.R01",
+      "title": "拒绝的泛化主张：关闭 JIT、AppImage 归因、无点位即无工作等",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A05",
+        "A17"
+      ],
+      "author_revision": 1,
+      "author_md_sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d",
+      "author_json_sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d",
+      "accepted_scope": "登记排除错误推论的负向准入约束，复用现有规则；不是新增已确认根因或新的动作。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "已有源码与公共机制边界足够拒绝关闭 JIT、用更新名断言IO、缺点位即无工作等过度推断。",
+      "required_revision_or_evidence": "不重复实现既有同线程/Running约束；补证只针对尚未覆盖的反例。",
+      "next_action": "不重复实现既有同线程/Running约束；补证只针对尚未覆盖的反例。",
+      "counterexamples": [
+        "后台 JIT 同时出现、AppImage 提前失败、采集类别未开。"
+      ],
+      "implementation_targets": [
+        "native/public_mechanisms.cpp",
+        "native/unit_optimization_advisor.cpp"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "compiler/jit/jit_compiler.cc",
+          "blob": "4ae3cd1f88b605012d49fabc87e1e17bbe1b4663",
+          "body_sha256": "03880f79625df1cc3c713375497f27c1d17a51725e1b333822e15d97c37a2a47",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/compiler/jit/jit_compiler.cc",
+          "ranges": [
+            [
+              176,
+              222
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-jit_compiler.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/jit/jit.cc",
+          "blob": "a399cafcf4684e980c1ae48560ed4c3c3ccb5789",
+          "body_sha256": "612ef8149e1a030e16bf4a2b95a95ecf31cba3b58f3b933bdc554bd6af33a4c6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/jit/jit.cc",
+          "ranges": [
+            [
+              1437,
+              1448
+            ]
+          ],
+          "commit_binding": true,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-art.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              1753,
+              1824
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "services/core/java/com/android/server/am/ProcessList.java",
+          "blob": "ad47e67b93327b2ee04a190a2ad09da199eb8f7a",
+          "body_sha256": "2faefc787442d6f54c801cf21609d9319d932b39aae8156c0e5c34577b70f62e",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/am/ProcessList.java",
+          "ranges": [
+            [
+              2426,
+              2432
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP10",
+      "proposal_key": "RP10.F01",
+      "title": "五个启动切片的发射者与作用域差异，以及 makeApplication 不含 onCreate",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A07",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "81b737e4278ac846ec46782723970ff096a35e37889ce30642472a0dd77b5c99",
+      "author_json_sha256": "359deb91be39ccd9135315559f0f33ed2338619cb5be726265d43d120a40b6c7",
+      "accepted_scope": "复用 scope/里程碑能力，追加完整 makeApplication/initializeJavaContextClassLoader 事实和发射者条件；不把通用 makeApplication 一概称不含onCreate。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "ActivityThread:7790 以 null instrumentation 调 makeApplication，providers 在7830 onCreate之前；LoadedApk:1415-1511 中缓存可早退，有 instrumentation 时函数本身又可调用onCreate，因此只允许绑定 bind 路径的结论。",
+      "required_revision_or_evidence": "新注解与旧 startup_flow/统计分开；如确需重新切阶段，另列有意输出变化，不能以结构优化掩盖。",
+      "next_action": "新注解与旧 startup_flow/统计分开；如确需重新切阶段，另列有意输出变化，不能以结构优化掩盖。",
+      "counterexamples": [
+        "非null instrumentation 路径含onCreate；缓存早退；应用自定义同名Trace。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::startup_flow_from_milestones",
+        "native/unit_scopes.cpp::auto_startup_scopes"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/ActivityThread.java",
+          "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+          "body_sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/ActivityThread.java",
+          "ranges": [
+            [
+              2538,
+              2551
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityThread.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/ActivityThread.java",
+          "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+          "body_sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/ActivityThread.java",
+          "ranges": [
+            [
+              7786,
+              7830
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityThread.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/LoadedApk.java",
+          "blob": "d0949ad86e04d913c9d446110e3ea8c92f051c15",
+          "body_sha256": "eaee4a6d91ebe9e6d2e609d6a41f6f9a2b89daedd37397a818d4e0e2440de9a6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "ranges": [
+            [
+              1423,
+              1511
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/LoadedApk.java",
+          "blob": "d0949ad86e04d913c9d446110e3ea8c92f051c15",
+          "body_sha256": "eaee4a6d91ebe9e6d2e609d6a41f6f9a2b89daedd37397a818d4e0e2440de9a6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "ranges": [
+            [
+              1417,
+              1419
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/LoadedApk.java",
+          "blob": "d0949ad86e04d913c9d446110e3ea8c92f051c15",
+          "body_sha256": "eaee4a6d91ebe9e6d2e609d6a41f6f9a2b89daedd37397a818d4e0e2440de9a6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "ranges": [
+            [
+              1456,
+              1461
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/servertransaction/LaunchActivityItem.java",
+          "blob": "f2e7a4fcd50bce468ae6ea46a254bec842926098",
+          "body_sha256": "378c94a9bf36c8611a8f11ebef98350d9ebc3289cb209a1ca0ea65fd2cb417d1",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/servertransaction/LaunchActivityItem.java",
+          "ranges": [
+            [
+              216,
+              223
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/servertransaction/ResumeActivityItem.java",
+          "blob": "a28791f6684e0bd1daea3315397af0f7164468fc",
+          "body_sha256": "965e06a04fa6779d76e38067117e5e6ae2f5728f2811d86913b9bb32bd870bfa",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/servertransaction/ResumeActivityItem.java",
+          "ranges": [
+            [
+              72,
+              75
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/os/Trace.java",
+          "blob": "bf4c4d16fe19adee7675e87ade6116c55eeae436",
+          "body_sha256": "f042085c63c05a905a67cf52162dddd73eb28265b30a70f43d022b48265cc53a",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Trace.java",
+          "ranges": [
+            [
+              64,
+              68
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/public-execution-source-map.md#应用启动源码链路和可观测阶段"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP10",
+      "proposal_key": "RP10.M02",
+      "title": "声明的 startup_type 与观测开始证据不一致时只能标 unverified",
+      "decision": "revise",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A04",
+        "A03",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "81b737e4278ac846ec46782723970ff096a35e37889ce30642472a0dd77b5c99",
+      "author_json_sha256": "359deb91be39ccd9135315559f0f33ed2338619cb5be726265d43d120a40b6c7",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "采集完整也不能由 bind/activityStart 两个名称推出 cold/warm/hot 一致性。声明 cold+bind 可能仅说明起点选择，原始元数据仍必须保留。",
+      "required_revision_or_evidence": "与 RP09.F01/RP12.P04 共用显式启动结果/进程与Activity代次证据；定义冲突双方和未知/不适用边界，禁止覆盖 cohort/startup_type。",
+      "next_action": "与 RP09.F01/RP12.P04 共用显式启动结果/进程与Activity代次证据；定义冲突双方和未知/不适用边界，禁止覆盖 cohort/startup_type。",
+      "counterexamples": [
+        "旧 bind 在同Trace；窗口从 bind 后开始；进程预加载但Activity新建。"
+      ],
+      "implementation_targets": [
+        "native/unit_population.cpp::build_startup_calculations"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/ActivityThread.java",
+          "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+          "body_sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/ActivityThread.java",
+          "ranges": [
+            [
+              2538,
+              2551
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityThread.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/servertransaction/ResumeActivityItem.java",
+          "blob": "a28791f6684e0bd1daea3315397af0f7164468fc",
+          "body_sha256": "965e06a04fa6779d76e38067117e5e6ae2f5728f2811d86913b9bb32bd870bfa",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/servertransaction/ResumeActivityItem.java",
+          "ranges": [
+            [
+              72,
+              75
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-base.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "D12 analysis-depth-summary missing_facts/conflicting_evidence"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP10",
+      "proposal_key": "RP10.F03",
+      "title": "class_loading 规则的名称在固定 ART 上不存在，且 10% 门槛使其无法准入",
+      "decision": "revise",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "81b737e4278ac846ec46782723970ff096a35e37889ce30642472a0dd77b5c99",
+      "author_json_sha256": "359deb91be39ccd9135315559f0f33ed2338619cb5be726265d43d120a40b6c7",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "固定 ART 名称缺口属实，但 5ms 是候选最低门槛而非最高值；多个类加载片段可累积超过10%，不能据此说无法准入或移除已支持 vendor/应用显式点位。",
+      "required_revision_or_evidence": "删除“10%使其无法准入”的普遍断言；与 RP09.M02 统一真实名称和出处，验证Running/墙钟语义变化。",
+      "next_action": "删除“10%使其无法准入”的普遍断言；与 RP09.M02 统一真实名称和出处，验证Running/墙钟语义变化。",
+      "counterexamples": [
+        "秒级启动中500ms已观测class_loading；很多短调用累计过阈值；vendor真实同名发射。"
+      ],
+      "implementation_targets": [
+        "native/unit_supplementary_explanations.cpp",
+        "native/unit_optimization_knowledge.cpp::startup_initialization"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              3520,
+              3578
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              4550,
+              4552
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              11291,
+              11291
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "runtime/class_linker.cc",
+          "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+          "body_sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+          "ranges": [
+            [
+              1753,
+              1762
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-class_linker.cc",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/art",
+          "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+          "path": "libartbase/base/systrace.h",
+          "blob": "c42fe86737c917b4734023c67152dd9cd7eb6e3b",
+          "body_sha256": "f78fa10ee483ca16be120c33e63d0e6f59d373a2baf4f1cfc911e3bbf42d5263",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/libartbase/base/systrace.h",
+          "ranges": [
+            [
+              38,
+              44
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "git:outputs/public-code-baseline-20261015/aosp-art.git",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "E01 docs/external-knowledge-iterations.md:563-564",
+        "K01:class_loading",
+        "RP09 jit/appimage public mechanisms",
+        "RP09 delivery F-D class-loading emitter (independent same conclusion; reconcile in RG3, do not require the evidence twice)"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP10",
+      "proposal_key": "RP10.C04",
+      "title": "startup_initialization 的 startup-init-contract/1 与 C++ 适配器落点",
+      "decision": "revise",
+      "decision_semantics": "research_admission_only",
+      "owner": "A05",
+      "registry_owner": "A17",
+      "consumers": [
+        "A11",
+        "A01",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "81b737e4278ac846ec46782723970ff096a35e37889ce30642472a0dd77b5c99",
+      "author_json_sha256": "359deb91be39ccd9135315559f0f33ed2338619cb5be726265d43d120a40b6c7",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "方向符合既有RS2二级合同，但 first_consumer 如何证明首内容前未使用、变换类型/初始化顺序/错误与生命周期的不变量尚无机器可核结构；把声明字段齐全就 ready 存在越权风险。",
+      "required_revision_or_evidence": "先限一个可验证动作（如可延后可选模块），给精确效应/消费者/失效/目标代次及拒绝矩阵；复用 SourceBlockVerifier 和现有ready门。公开合成正例可用于开发，不强求真实冷启动样本作前置。",
+      "next_action": "先限一个可验证动作（如可延后可选模块），给精确效应/消费者/失效/目标代次及拒绝矩阵；复用 SourceBlockVerifier 和现有ready门。公开合成正例可用于开发，不强求真实冷启动样本作前置。",
+      "counterexamples": [
+        "安全/provider必须首用；位置哈希正确但模块首帧前被消费；成本转移首操作。"
+      ],
+      "implementation_targets": [
+        "native/unit_optimization_evidence.cpp",
+        "native/unit_source_verification.cpp",
+        "proposed native/unit_startup_solution.cpp/.h"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/LoadedApk.java",
+          "blob": "d0949ad86e04d913c9d446110e3ea8c92f051c15",
+          "body_sha256": "eaee4a6d91ebe9e6d2e609d6a41f6f9a2b89daedd37397a818d4e0e2440de9a6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "ranges": [
+            [
+              1464,
+              1480
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/ActivityThread.java",
+          "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+          "body_sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/ActivityThread.java",
+          "ranges": [
+            [
+              7786,
+              7830
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityThread.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "K01:GAP.RP10.no-l2-adapter",
+        "RS2 resource contract pattern"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP10",
+      "proposal_key": "RP10.F05",
+      "title": "资源/AssetManager/类加载器创建没有独立切片，不能从切片名计算资源耗时",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A05",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "81b737e4278ac846ec46782723970ff096a35e37889ce30642472a0dd77b5c99",
+      "author_json_sha256": "359deb91be39ccd9135315559f0f33ed2338619cb5be726265d43d120a40b6c7",
+      "accepted_scope": "复用资源事实与既有归因约束，只登记选定路径的观测分辨率；不造资源耗时数值或新规则。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "LoadedApk 已核路径的资源操作在聚合片内，没有各自独立点位；父片差值不能当资源函数CPU/IO实测。不能扩成所有资源路径均无点位。",
+      "required_revision_or_evidence": "IO身份/访问范围/真实消费者齐全才附专项解释；候选或未知不能写成已排除资源问题。",
+      "next_action": "IO身份/访问范围/真实消费者齐全才附专项解释；候选或未知不能写成已排除资源问题。",
+      "counterexamples": [
+        "应用自定义资源Trace、vendor扩展、无访问范围的dev/ino。"
+      ],
+      "implementation_targets": [
+        "native/unit_resource_solution.cpp",
+        "native/unit_io_solution.cpp"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/LoadedApk.java",
+          "blob": "d0949ad86e04d913c9d446110e3ea8c92f051c15",
+          "body_sha256": "eaee4a6d91ebe9e6d2e609d6a41f6f9a2b89daedd37397a818d4e0e2440de9a6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "ranges": [
+            [
+              1464,
+              1476
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/LoadedApk.java",
+          "blob": "d0949ad86e04d913c9d446110e3ea8c92f051c15",
+          "body_sha256": "eaee4a6d91ebe9e6d2e609d6a41f6f9a2b89daedd37397a818d4e0e2440de9a6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "ranges": [
+            [
+              1042,
+              1051
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "D16 stage-name-vs-execution constraint",
+        "docs/native-resource-solutions.md:31-34"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP10",
+      "proposal_key": "RP10.M06",
+      "title": "bind 阶段主线程上的 AMS 事务与条件性类加载器事务不可算作应用 CPU",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "81b737e4278ac846ec46782723970ff096a35e37889ce30642472a0dd77b5c99",
+      "author_json_sha256": "359deb91be39ccd9135315559f0f33ed2338619cb5be726265d43d120a40b6c7",
+      "accepted_scope": "复用现有 IPC/wait witness 和Running计量；本轮不建启动专用Binder判因规则，也不宣称所有事务同步。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "ActivityThread 先发布provider，LoadedApk 的 notifyPackageUse/addPackageDependency 有明确分支；事务存在不证明等待，更不等于整段应用CPU。",
+      "required_revision_or_evidence": "若以后做同步结论，补 AIDL/oneway、实际事务代次和等待/回复边；本次负向归因约束无需等真实样本。",
+      "next_action": "若以后做同步结论，补 AIDL/oneway、实际事务代次和等待/回复边；本次负向归因约束无需等真实样本。",
+      "counterexamples": [
+        "oneway调用；同名无matching事务；server工作双算到appCPU。"
+      ],
+      "implementation_targets": [
+        "native/public_lifecycle.cpp",
+        "native/unit_supplementary_explanations.cpp"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/ActivityThread.java",
+          "blob": "4987624be71997c03c4061b9e1eaff1998559c7f",
+          "body_sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/ActivityThread.java",
+          "ranges": [
+            [
+              8165,
+              8170
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityThread.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/app/LoadedApk.java",
+          "blob": "d0949ad86e04d913c9d446110e3ea8c92f051c15",
+          "body_sha256": "eaee4a6d91ebe9e6d2e609d6a41f6f9a2b89daedd37397a818d4e0e2440de9a6",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "ranges": [
+            [
+              870,
+              887
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/app/LoadedApk.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "K01:binder_wait",
+        "public_lifecycle IPC facts"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP11",
+      "proposal_key": "RP11.P01",
+      "title": "首帧端点按证据等级标注，不把等待结束写成送显",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A07",
+        "A04",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "fa7028e5793da29280f42ee34246644426a108c22d3b5cf0d0d4b040fdae46fc",
+      "author_json_sha256": "384a124bf8eca1dbb1a81932df729fbbff5b66bebfeaa1f80744550574f9c97e",
+      "accepted_scope": "与 RP12.P01 合并一次修投影：已知提交/绘制/相关等待分别标注；未知默认未观测；只有可信呈现合同才能称送显。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "真实调用 first_frame_label 对swapBuffers、wait end、not_observed、未来kind均返回首帧送显，已由独立 local-probe 执行证实。",
+      "required_revision_or_evidence": "复用现有kind/timestamp_source/presentation_claim，不为修标签强制重建端点。信号成功本身也不证明目标内容可见。",
+      "next_action": "复用现有kind/timestamp_source/presentation_claim，不为修标签强制重建端点。信号成功本身也不证明目标内容可见。",
+      "counterexamples": [
+        "Fence超时仍有结束；未知kind；submit不是present。"
+      ],
+      "implementation_targets": [
+        "src/perfsage/startup_milestones.py::first_frame_label",
+        "src/perfsage/startup_native_report.py::project"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "path": "sync_fence/src/sync_fence_tracker.cpp",
+          "blob": "1fefcdf21fca2caceff0006f22b20bbf59a24b08",
+          "body_sha256": "7ae8bbc696728db5227bae048ff52f0df1b1b182bebfdcee52dfef163a55c19e",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/173b05e1bd01657f1743e97bf24427a3855e7e15/sync_fence/src/sync_fence_tracker.cpp",
+          "ranges": [
+            [
+              154,
+              159
+            ],
+            [
+              239,
+              241
+            ],
+            [
+              261,
+              265
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/openharmony/graphic_graphic_surface/173b05e1bd01657f1743e97bf24427a3855e7e15/sync_fence/src/sync_fence_tracker.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "blob": "eceae1b51d68f19eda3753b130429806ff0beca7",
+          "body_sha256": "ac334d305e69ce42a706c56773ed2b3d7f5b1df60f54c945d34ae3f7b998b8c1",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "ranges": [
+            [
+              56,
+              80
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/arkui/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+          "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+          "path": "services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "blob": "6cca42aa3fff2525bf433a8672873fece1b171c7",
+          "body_sha256": "ab6fb8fad05cf8bc964dfa280fda2d9a3730d94c05c8f7e29e76df8acaa3e9f8",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/cd6063a90b273f4364a97ade0e306596e7d2042b/services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "ranges": [
+            [
+              114,
+              137
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/ability/services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        }
+      ],
+      "duplicate_of": [
+        "native presentation_claim=false semantics (no new root-cause rule)"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP11",
+      "proposal_key": "RP11.P02",
+      "title": "OH 呈现端点只接受真实绘制行，skip 行降级为未重绘",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A01",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "fa7028e5793da29280f42ee34246644426a108c22d3b5cf0d0d4b040fdae46fc",
+      "author_json_sha256": "384a124bf8eca1dbb1a81932df729fbbff5b66bebfeaa1f80744550574f9c97e",
+      "accepted_scope": "在原生既有启动端点中严格区分已核skip/真实绘制形态；保留skip事实与原有回退，禁止skip=>无呈现/正常/失败推论。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "OnDraw 原文648-653和678-683明确在skip点位后return；当前draw_re可吞这些形态。独立源码核对及pattern探针支持拒绝其作为本帧真实重绘证据。",
+      "required_revision_or_evidence": "应真实执行新C++正反例：skip同完整祖先链不产生draw端点、正常OnDraw不误伤、缺边回退；这是后续实施验收，不以设备缺样阻止修复。",
+      "next_action": "应真实执行新C++正反例：skip同完整祖先链不产生draw端点、正常OnDraw不误伤、缺边回退；这是后续实施验收，不以设备缺样阻止修复。",
+      "counterexamples": [
+        "缓存复用可呈现旧内容；filterCache skip；普通OnDraw正常匹配。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::harmony_first_application_presentation"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "blob": "b3caf4e461e37039a56cdf5a2c89a28a55dd9105",
+          "body_sha256": "0a6b3166d63cc12343fccaf16820e43cb53566b706573e3c690aafc4f86d2cde",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "ranges": [
+            [
+              648,
+              653
+            ],
+            [
+              678,
+              683
+            ],
+            [
+              695,
+              704
+            ],
+            [
+              618,
+              619
+            ],
+            [
+              625,
+              626
+            ],
+            [
+              670,
+              670
+            ],
+            [
+              572,
+              572
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/graphic/rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "blob": "b3caf4e461e37039a56cdf5a2c89a28a55dd9105",
+          "body_sha256": "0a6b3166d63cc12343fccaf16820e43cb53566b706573e3c690aafc4f86d2cde",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "ranges": [
+            [
+              616,
+              620
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/graphic/rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        }
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-audit.md section 7 (first-frame notification is not presentation)"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP11",
+      "proposal_key": "RP11.P03",
+      "title": "PresentFence 与 Waiting 的配对必须同时满足计数器域与父子嵌套",
+      "decision": "revise",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A01",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "fa7028e5793da29280f42ee34246644426a108c22d3b5cf0d0d4b040fdae46fc",
+      "author_json_sha256": "384a124bf8eca1dbb1a81932df729fbbff5b66bebfeaa1f80744550574f9c97e",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "Tracker queued/signaled 两个计数器都受fast path影响，已存在待处理fence时插入fast path可使后续Loop所读序号错位；局部唯一+没看到has-signaled不能证明计数器初值/生命周期一致。设备PresentFence_<d>又不等于公开Present Fence。",
+      "required_revision_or_evidence": "与RP07/RP04对齐实际producer/tracker生命周期和稳定fence/task身份；必须有真实域映射或完整捕获的已证counter状态。捕获缺口不等于没有fast path。",
+      "next_action": "与RP07/RP04对齐实际producer/tracker生命周期和稳定fence/task身份；必须有真实域映射或完整捕获的已证counter状态。捕获缺口不等于没有fast path。",
+      "counterexamples": [
+        "两个pending中插入已signal；Trace开始前有队列积压；并发TrackFence；重复serial。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::harmony_first_application_presentation",
+        "shared fence producer contract"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "path": "sync_fence/src/sync_fence_tracker.cpp",
+          "blob": "1fefcdf21fca2caceff0006f22b20bbf59a24b08",
+          "body_sha256": "7ae8bbc696728db5227bae048ff52f0df1b1b182bebfdcee52dfef163a55c19e",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/173b05e1bd01657f1743e97bf24427a3855e7e15/sync_fence/src/sync_fence_tracker.cpp",
+          "ranges": [
+            [
+              154,
+              159
+            ],
+            [
+              161,
+              166
+            ],
+            [
+              236,
+              266
+            ],
+            [
+              268,
+              278
+            ]
+          ],
+          "commit_binding": "fixed immutable public URL and body blob verified; not independently tree-resolved",
+          "origin": "https://raw.githubusercontent.com/openharmony/graphic_graphic_surface/173b05e1bd01657f1743e97bf24427a3855e7e15/sync_fence/src/sync_fence_tracker.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/composer/hdi_backend/src/hdi_backend.cpp",
+          "blob": "b183c00f91746bb73f87183ec08c0bd28c61bda6",
+          "body_sha256": "9cd720263461d2844f7b6539a7bbd617588bcd2fa6326da2b5e7250c4cde9371",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/composer/hdi_backend/src/hdi_backend.cpp",
+          "ranges": [
+            [
+              227,
+              227
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-audit-20261017/sources/graphic/rosen/modules/composer/hdi_backend/src/hdi_backend.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        }
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-audit.md section 3 (fence tracker counter semantics)"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP11",
+      "proposal_key": "RP11.P04",
+      "title": "Ability/Session 身份：记录可得边界并拒绝进入根因链",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A17",
+        "A03"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "fa7028e5793da29280f42ee34246644426a108c22d3b5cf0d0d4b040fdae46fc",
+      "author_json_sha256": "384a124bf8eca1dbb1a81932df729fbbff5b66bebfeaa1f80744550574f9c97e",
+      "accepted_scope": "登记选定固定版本的不可观测边与拒绝清单，复用既有未知；不新增通知根因或把所有OH版本概括为永无身份。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "已实读 callback proxy、WindowScene、SCB 和 AbilityRecord 通知链：注册/屏幕广播/持久session/Ability信息各域不同，现无足够发射桥能按名字组成实例因果。",
+      "required_revision_or_evidence": "A17按机制+缺失边+版本去重；后续获得注册/生命周期/日志身份时单独补桥。",
+      "next_action": "A17按机制+缺失边+版本去重；后续获得注册/生命周期/日志身份时单独补桥。",
+      "counterexamples": [
+        "同pid多窗口、sticky session、广播多个pid、点位发射后早退。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::auto_startup_scopes",
+        "src/perfsage/knowledge/research_pool.py"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+          "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+          "path": "services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "blob": "6cca42aa3fff2525bf433a8672873fece1b171c7",
+          "body_sha256": "ab6fb8fad05cf8bc964dfa280fda2d9a3730d94c05c8f7e29e76df8acaa3e9f8",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/cd6063a90b273f4364a97ade0e306596e7d2042b/services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "ranges": [
+            [
+              114,
+              137
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/ability/services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+          "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+          "path": "services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+          "blob": "09df17c22fbe995cd9084eb472cf27e4488a9ded",
+          "body_sha256": "a622f1ed89bd4bbece4cd210adb633cbc9b859b32f3a13d76531cba114f9c51e",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/cd6063a90b273f4364a97ade0e306596e7d2042b/services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+          "ranges": [
+            [
+              3635,
+              3650
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/ability/services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/window_window_manager.git",
+          "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+          "path": "window_scene/session_manager/src/scene_session_manager.cpp",
+          "blob": "3ed8adaf5c8df781babc5b73438d2f3f1682fb9a",
+          "body_sha256": "566f357b99def661c5bed40daf8774ca0a0d563b45a0fb4ccfffce3bc73240e5",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/3d609461bd21e7f3ca13128dc8ffc7e91e02699a/window_scene/session_manager/src/scene_session_manager.cpp",
+          "ranges": [
+            [
+              9138,
+              9183
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/window/window_scene/session_manager/src/scene_session_manager.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "blob": "eceae1b51d68f19eda3753b130429806ff0beca7",
+          "body_sha256": "ac334d305e69ce42a706c56773ed2b3d7f5b1df60f54c945d34ae3f7b998b8c1",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "ranges": [
+            [
+              43,
+              81
+            ],
+            [
+              92,
+              108
+            ],
+            [
+              150,
+              166
+            ],
+            [
+              181,
+              215
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/arkui/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service_base/src/ipc_callbacks/buffer_available_callback_proxy.cpp",
+          "blob": "05ca180a626f32d8a39fa66c1743f176ebfaf645",
+          "body_sha256": "11b5b3831f4fe5398c9112c4c99be7a053e80791af1d701ed453f797b5c0b6ac",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/ipc_callbacks/buffer_available_callback_proxy.cpp",
+          "ranges": [
+            [
+              31,
+              48
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/graphic/rosen/modules/render_service_base/src/ipc_callbacks/buffer_available_callback_proxy.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service_base/src/gfx/first_frame_notifier/rs_first_frame_notifier.cpp",
+          "blob": "869f5a0ceb9fca0843a94dc4ccdc5e914babaa32",
+          "body_sha256": "71370da2db1e293ddc16d477018f8e8eeca5c5b5a751a08e7b5007f7760f4d76",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/gfx/first_frame_notifier/rs_first_frame_notifier.cpp",
+          "ranges": [
+            [
+              28,
+              68
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-audit-20261017/sources/graphic/rosen/modules/render_service_base/src/gfx/first_frame_notifier/rs_first_frame_notifier.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        }
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-continuation.md section 3",
+        "docs/architecture-v1/render-pipeline-source-audit.md section 7"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP11",
+      "proposal_key": "RP11.P05",
+      "title": "多窗口/起始窗/复用下的首内容选择属未决问题",
+      "decision": "needs_evidence",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A03",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "fa7028e5793da29280f42ee34246644426a108c22d3b5cf0d0d4b040fdae46fc",
+      "author_json_sha256": "384a124bf8eca1dbb1a81932df729fbbff5b66bebfeaa1f80744550574f9c97e",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "现有代码确在同pid多个owned node中选最早wait；缺session/window-role到node生命周期桥，最早不等于本次目标主窗首内容。",
+      "required_revision_or_evidence": "A11会同RP32/A03提供显式目标window/session授权范围和可验证映射；可先做公开合成多节点拒绝，不要求访问私密设备。",
+      "next_action": "A11会同RP32/A03提供显式目标window/session授权范围和可验证映射；可先做公开合成多节点拒绝，不要求访问私密设备。",
+      "counterexamples": [
+        "子窗/起始窗先呈现；session复用不重发通知。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::harmony_first_application_presentation"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "blob": "eceae1b51d68f19eda3753b130429806ff0beca7",
+          "body_sha256": "ac334d305e69ce42a706c56773ed2b3d7f5b1df60f54c945d34ae3f7b998b8c1",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "ranges": [
+            [
+              56,
+              80
+            ],
+            [
+              150,
+              215
+            ],
+            [
+              386,
+              417
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/arkui/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/window_window_manager.git",
+          "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+          "path": "window_scene/session/host/src/session.cpp",
+          "blob": "23fdd529fba68352efa1504bfbbbd45e1d3e1fc4",
+          "body_sha256": "8c7e7599fdac938ac3bfa563865deb9b3e632e6561d9e06c8c94e6c05f6e9e35",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/3d609461bd21e7f3ca13128dc8ffc7e91e02699a/window_scene/session/host/src/session.cpp",
+          "ranges": [
+            [
+              4205,
+              4217
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/window/window_scene/session/host/src/session.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        },
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service_base/src/pipeline/rs_surface_render_node.cpp",
+          "blob": "93c844e33871285c3b2a0abd9bff69da1877022c",
+          "body_sha256": "c36f75a1a255e11ab4a500ccc816e651ba16e555ddd510acab7f13d034a8d7dd",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/pipeline/rs_surface_render_node.cpp",
+          "ranges": [
+            [
+              644,
+              647
+            ],
+            [
+              87,
+              111
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/graphic/rosen/modules/render_service_base/src/pipeline/rs_surface_render_node.cpp",
+          "excerpt_in_body": null,
+          "excerpt_in_ranges": null
+        }
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-continuation.md section 3 (session reuse and starting window)"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP12",
+      "proposal_key": "RP12.E01",
+      "title": "Which parts of the startup end/visibility chain are already implemented and must not be rebuilt?",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A17",
+        "A04"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "dacdfc83b13dba5996fad313be0852a41afae4ae6a7eddc5c88966162dc3cdad",
+      "author_json_sha256": "2d2f7245d28f85165a7abaff63d42872938f878db00ed17fe6842039c6d2831a",
+      "accepted_scope": "已有能力复用，无需重写启动引擎；标签误称问题单列P01，不能把整条显示语义称已正确。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "实际源码已有fallback优先级、FrameTimeline验证、未完成里程碑和混合端点聚合保护；独立复核只证实代码结构，未把作者read_not_run测试当已通过。",
+      "required_revision_or_evidence": "后续工程验收复用原测试且执行新候选；此次不加载旧DLL冒充native通过。",
+      "next_action": "后续工程验收复用原测试且执行新候选；此次不加载旧DLL冒充native通过。",
+      "counterexamples": [
+        "FrameTimeline呈现不等于目标可见；缺端点非正常。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::aosp_first_frame_endpoint",
+        "native/unit_presentation.cpp::FramePresentationIndex::validate",
+        "src/perfsage/startup_milestones.py"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/view/Choreographer.java",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "body_sha256": "cce0388dee10e9c2ddb24ff50fc4c2c211d1f7d74d3085dcd4ca38518cbd6545",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java",
+          "ranges": [
+            [
+              1001,
+              1002
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/aosp16-drawing-audit-20261017/sources/aosp-base/core/java/android/view/Choreographer.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "path": "services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "blob": "51d4078987328907d10aba8c63cf08f5c09ada1b",
+          "body_sha256": "8878dbf1e95b9023a56026a3f319c0b763bd1ef878c4fe511a45bc084147be2a",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "ranges": [
+            [
+              795,
+              873
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-audit-20261017/sources/aosp-native/services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "docs/code-maintainability-review.md:2504-2528",
+        "docs/native-layer-presentation.md"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP12",
+      "proposal_key": "RP12.P01",
+      "title": "Can the endpoint class and the scope-end basis be decided once at the fact layer so projection cannot inflate a fallback into a presentation claim?",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A07",
+        "A04",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "dacdfc83b13dba5996fad313be0852a41afae4ae6a7eddc5c88966162dc3cdad",
+      "author_json_sha256": "2d2f7245d28f85165a7abaff63d42872938f878db00ed17fe6842039c6d2831a",
+      "accepted_scope": "主登记键RP12.P01；RP11.P01为别名。投影fail-closed；有跨消费者需求时C++可另加附加等级，但不重算端点/统计。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "与 RP11.P01 为同一个实际投影缺陷。现有端点已包含足够等级字段；不必把新增endpoint_class当修复前置。",
+      "required_revision_or_evidence": "A00/A11记录展示措辞有意变化；A07只投影，若新增scope_end_basis由生产方定义兼容可选字段。",
+      "next_action": "A00/A11记录展示措辞有意变化；A07只投影，若新增scope_end_basis由生产方定义兼容可选字段。",
+      "counterexamples": [
+        "未知kind落默认送显；纯swapBuffers；相关wait结束。"
+      ],
+      "implementation_targets": [
+        "src/perfsage/startup_milestones.py::first_frame_label",
+        "native/unit_population.cpp::build_startup_calculations"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "path": "libs/gui/BLASTBufferQueue.cpp",
+          "blob": "5b0f21de917d38ca2429ec132080e4ecd15a6542",
+          "body_sha256": "47fa264627943dfba111b5e50b074adcfcb64a4257045b772e9f874617ea009b",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BLASTBufferQueue.cpp",
+          "ranges": [
+            [
+              216,
+              218
+            ],
+            [
+              520,
+              522
+            ],
+            [
+              804,
+              806
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-audit-20261017/sources/aosp-native/libs/gui/BLASTBufferQueue.cpp",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "RP12.new.endpoint-class-duplication"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP12",
+      "proposal_key": "RP12.P02",
+      "title": "When FrameTimeline evidence already proves a presented frame inside the startup scope, should the startup carry a second, additive end anchor instead of staying at draw/submission level?",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A07",
+        "A04",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "dacdfc83b13dba5996fad313be0852a41afae4ae6a7eddc5c88966162dc3cdad",
+      "author_json_sha256": "2d2f7245d28f85165a7abaff63d42872938f878db00ed17fe6842039c6d2831a",
+      "accepted_scope": "仅追加独立 first_present_endpoint，消费既有presented=true事实与scope所属frame/layer实例；保留原first_frame_endpoint和全部范围/测量。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "plan_scopes 已复用每source FramePresentationIndex 并给scope附逐frame验证；build_startup_calculations未提取其首个已验证SurfaceFrame显示端点。",
+      "required_revision_or_evidence": "明确观察端点可晚于旧scope结束但不得因此扩大责任/查询；Dropped/歧义/缺事实保持unknown；不得标目标首内容可见。",
+      "next_action": "明确观察端点可晚于旧scope结束但不得因此扩大责任/查询；Dropped/歧义/缺事实保持unknown；不得标目标首内容可见。",
+      "counterexamples": [
+        "起始窗/其他Surface；复用token；ready/present非法；无FrameTimeline。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::plan_scopes presentation loop",
+        "native/unit_population.cpp::build_startup_calculations",
+        "src/perfsage/startup_native_report.py::project"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "path": "services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "blob": "51d4078987328907d10aba8c63cf08f5c09ada1b",
+          "body_sha256": "8878dbf1e95b9023a56026a3f319c0b763bd1ef878c4fe511a45bc084147be2a",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "ranges": [
+            [
+              795,
+              873
+            ],
+            [
+              1301,
+              1356
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-audit-20261017/sources/aosp-native/services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "core/java/android/view/Choreographer.java",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "body_sha256": "cce0388dee10e9c2ddb24ff50fc4c2c211d1f7d74d3085dcd4ca38518cbd6545",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java",
+          "ranges": [
+            [
+              1001,
+              1002
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/aosp16-drawing-audit-20261017/sources/aosp-base/core/java/android/view/Choreographer.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "RP04.P03",
+        "docs/native-layer-presentation.md"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP12",
+      "proposal_key": "RP12.P03",
+      "title": "How should 'startup completion' and 'target content visible' be represented while they have no producer, so nobody later fills them with a draw end, a window end or a fully-drawn timestamp?",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A07",
+        "A04",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "dacdfc83b13dba5996fad313be0852a41afae4ae6a7eddc5c88966162dc3cdad",
+      "author_json_sha256": "2d2f7245d28f85165a7abaff63d42872938f878db00ed17fe6842039c6d2831a",
+      "accepted_scope": "可追加 completion_status=not_observed 与独立 scope_end_basis；external_window_end只作为观察边界，不成为完成已观测状态。目标内容可见另保留unknown。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "complete_ns没有自动生产者，现有门不会伪造完成数值；新增显式未知状态可防止后续拿window end代替业务完成。",
+      "required_revision_or_evidence": "无新生产者不出observed完成；现有null/数值字段与统计不动；新旧状态按单独字段投影，禁止混用。",
+      "next_action": "无新生产者不出observed完成；现有null/数值字段与统计不动；新旧状态按单独字段投影，禁止混用。",
+      "counterexamples": [
+        "只给窗口结束；仅fully drawn；complete_ns存在但证据not_observed。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp observation assembly",
+        "native/unit_population.cpp::build_startup_calculations",
+        "src/perfsage/startup_native_report.py::project"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "services/core/java/com/android/server/wm/ActivityMetricsLogger.java",
+          "blob": "e2b47b92f232c3dcc5eed3586610918db31b14fc",
+          "body_sha256": "d93278486970ae56f065132f8845facd87e4f5ca499c3c643d0f5809c54f3294",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/wm/ActivityMetricsLogger.java",
+          "ranges": [
+            [
+              1321,
+              1367
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityMetricsLogger.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "RP12.new.completion-without-producer",
+        "docs/architecture-v1/content-target-jank-design.md:34-95"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP12",
+      "proposal_key": "RP12.P04",
+      "title": "Can the AMS launch-measurement traces provide a defensible 'startup end' anchor (windows drawn, fully drawn, launch outcome) as an additive evidence layer, without pretending to be physical presentation?",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A03",
+        "A04",
+        "A07",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "dacdfc83b13dba5996fad313be0852a41afae4ae6a7eddc5c88966162dc3cdad",
+      "author_json_sha256": "2d2f7245d28f85165a7abaff63d42872938f878db00ed17fe6842039c6d2831a",
+      "accepted_scope": "仅先保存AMS原始seq/outcome、包名、类别和reportFullyDrawn处理锚；windows_drawn_proxy保持unknown，除非有明确notifyWindowsDrawn依据。不是app最初声明时间或物理呈现。",
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "ActivityMetricsLogger:219-260有seq+outcome，1683-1701是transition trace而非精确windowsDrawn；1321-1364可能延后处理fully-drawn，trace起点是处理时间。引文范围三处错位，不影响读取正确原文后的有限准入。",
+      "required_revision_or_evidence": "与RP09.F01共用一次源级索引，记录cancel/failed/same-process/relaunch；seq生命周期和同包并发歧义必须拒绝；不用realtime cookie当永久身份。",
+      "next_action": "与RP09.F01共用一次源级索引，记录cancel/failed/same-process/relaunch；seq生命周期和同包并发歧义必须拒绝；不用realtime cookie当永久身份。",
+      "counterexamples": [
+        "transition完成≠windows drawn；早到fully drawn被延后；跨包合并；已可见cancel；缺类别。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::auto_startup_scopes",
+        "native/fact_store.cpp async/instant metadata",
+        "src/perfsage/startup_native_report.py::project"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "services/core/java/com/android/server/wm/ActivityMetricsLogger.java",
+          "blob": "e2b47b92f232c3dcc5eed3586610918db31b14fc",
+          "body_sha256": "d93278486970ae56f065132f8845facd87e4f5ca499c3c643d0f5809c54f3294",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/wm/ActivityMetricsLogger.java",
+          "ranges": [
+            [
+              716,
+              719
+            ],
+            [
+              840,
+              855
+            ],
+            [
+              1072,
+              1079
+            ],
+            [
+              1321,
+              1367
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityMetricsLogger.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": false
+        },
+        {
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "path": "services/core/java/com/android/server/wm/ActivityMetricsLogger.java",
+          "blob": "e2b47b92f232c3dcc5eed3586610918db31b14fc",
+          "body_sha256": "d93278486970ae56f065132f8845facd87e4f5ca499c3c643d0f5809c54f3294",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/wm/ActivityMetricsLogger.java",
+          "ranges": [
+            [
+              216,
+              226
+            ],
+            [
+              229,
+              260
+            ],
+            [
+              1683,
+              1701
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/sprint-20261018-rg3/auto-review/phase1-ActivityMetricsLogger.java",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": false
+        }
+      ],
+      "duplicate_of": [
+        "RP09 cold/warm/hot source (overlap declared, not claimed)",
+        "docs/architecture-v1/public-execution-source-map.md:128-148",
+        "docs/architecture-v1/render-pipeline-source-continuation.md:175-182"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    },
+    {
+      "topic_id": "RP12",
+      "proposal_key": "RP12.P05",
+      "title": "Is the OH present-fence wait end a presentation claim on a build we can verify?",
+      "decision": "needs_evidence",
+      "decision_semantics": "research_admission_only",
+      "owner": "A11",
+      "registry_owner": "A17",
+      "consumers": [
+        "A10",
+        "A17"
+      ],
+      "author_revision": null,
+      "author_md_sha256": "dacdfc83b13dba5996fad313be0852a41afae4ae6a7eddc5c88966162dc3cdad",
+      "author_json_sha256": "2d2f7245d28f85165a7abaff63d42872938f878db00ed17fe6842039c6d2831a",
+      "accepted_scope": null,
+      "not_admitted": "不授予实现/原生验收/生产批准/收益验证；不得改原首根因/统计或把未知置零。",
+      "reason": "公开graphic tracker名为Present Fence，消费名为PresentFence_<display>，后者的device显示域/序号/wait结果桥尚不成立；wait结束本身不证明物理signal或目标可见。",
+      "required_revision_or_evidence": "A11/A10补确切发射者、显示/对象代次及成功/超时语义；公开源码已足够支持负向约束，无需为此编造新规则。",
+      "next_action": "A11/A10补确切发射者、显示/对象代次及成功/超时语义；公开源码已足够支持负向约束，无需为此编造新规则。",
+      "counterexamples": [
+        "timeout、batch drop、device命名差异、计数器域错配。"
+      ],
+      "implementation_targets": [
+        "native/unit_scopes.cpp::harmony_first_application_presentation"
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "blob": "b3caf4e461e37039a56cdf5a2c89a28a55dd9105",
+          "body_sha256": "0a6b3166d63cc12343fccaf16820e43cb53566b706573e3c690aafc4f86d2cde",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "ranges": [
+            [
+              694,
+              706
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-continuation-20261017/sources/graphic/rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_draw_frame.cpp",
+          "blob": "e09bf58a7847041265a2607771ea820e90198d9d",
+          "body_sha256": "1a23cb745b1bd93b3a86c2e817c6fd7033793b9010b4108409de7dd14ef55073",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_draw_frame.cpp",
+          "ranges": [
+            [
+              296,
+              299
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-audit-20261017/sources/graphic/rosen/modules/render_service/core/pipeline/render_thread/rs_draw_frame.cpp",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        },
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "body_sha256": "ea1d6899a0e0daa3f206000ec0dc18dc55aa3f82f523b8f93f1658363a045a85",
+          "body_verified": true,
+          "local_path": "outputs/sprint-20261018-rg3/auto-review/raw/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "ranges": [
+            [
+              284,
+              288
+            ]
+          ],
+          "commit_binding": false,
+          "origin": "outputs/pipeline-audit-20261017/sources/graphic/rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "excerpt_in_body": true,
+          "excerpt_in_ranges": true
+        }
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/public-execution-source-map.md:124",
+        "docs/architecture-v1/render-pipeline-source-continuation.md:281",
+        "RP07 fence identity scope"
+      ],
+      "native_tests_executed": false,
+      "real_trace_used": false
+    }
+  ],
+  "release_approval": false,
+  "native_validation": false,
+  "business_benefit_verified": false,
+  "review_group": "RG3",
+  "revision": 1,
+  "status": "review_complete",
+  "accepted_semantics": "limited research admission only; not implementation, native validation, production approval, or verified business gain",
+  "author_snapshots": [
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP09.md",
+      "sha256": "fe4fbf5e99a0abd518d887e47a624be24470b72a3ec7cd7a75f5a4e97ba8216d"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP09.json",
+      "sha256": "678692c8bdca5775d6ffef5ed706656daed61e7eabc1a2818cdd084e3968f13d"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP10.md",
+      "sha256": "81b737e4278ac846ec46782723970ff096a35e37889ce30642472a0dd77b5c99"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP10.json",
+      "sha256": "359deb91be39ccd9135315559f0f33ed2338619cb5be726265d43d120a40b6c7"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP11.md",
+      "sha256": "fa7028e5793da29280f42ee34246644426a108c22d3b5cf0d0d4b040fdae46fc"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP11.json",
+      "sha256": "384a124bf8eca1dbb1a81932df729fbbff5b66bebfeaa1f80744550574f9c97e"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP12.md",
+      "sha256": "dacdfc83b13dba5996fad313be0852a41afae4ae6a7eddc5c88966162dc3cdad"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP12.json",
+      "sha256": "2d2f7245d28f85165a7abaff63d42872938f878db00ed17fe6842039c6d2831a"
+    }
+  ],
+  "decision_counts": {
+    "accepted": 14,
+    "revise": 7,
+    "rejected": 0,
+    "needs_evidence": 3
+  },
+  "source_verification": {
+    "receipt": "outputs/sprint-20261018-rg3/auto-review/source-verification-final.json",
+    "unique_bodies": 35,
+    "verified_bodies": 35,
+    "local_tree_resolution_timeouts_retained": true,
+    "citation_range_mismatch": "RP12 source_snapshot_refs plus proposal citations show 3 range mismatches; 2 are proposal-level references in RP12.P04. Exact text exists in the file; independently checked relevant ranges 219-260,1321-1364,1683-1701. Author files untouched.",
+    "citation_receipt": "outputs/sprint-20261018-rg3/auto-review/citation-checks.json",
+    "public_remote_fallbacks": 5
+  },
+  "cross_topic_dedup": [
+    {
+      "primary": "RP12.P01",
+      "aliases": [
+        "RP11.P01"
+      ],
+      "rule": "one projection repair only"
+    },
+    {
+      "primary": "RP09.M02",
+      "aliases": [
+        "RP10.F03"
+      ],
+      "rule": "one class-loading emitter/threshold correction; neither obsolete rules nor fixed outputs removed"
+    },
+    {
+      "primary": "RP12.P04",
+      "aliases": [
+        "RP09.F01",
+        "RP10.M02"
+      ],
+      "rule": "one source-level launch evidence index, separate explicit outcomes and unknown inference"
+    }
+  ],
+  "unresolved_interfaces": [
+    {
+      "id": "RG3-U01",
+      "owner": "A11",
+      "consumers": [
+        "A07",
+        "A04",
+        "A00"
+      ],
+      "need": "optional startup endpoint annotation and fail-closed label mapping; reuse existing kind/claim first"
+    },
+    {
+      "id": "RG3-U02",
+      "owner": "A05",
+      "consumers": [
+        "A11",
+        "A01",
+        "A00"
+      ],
+      "need": "one bounded startup init action effect/consumer contract before L2 admission"
+    },
+    {
+      "id": "RG3-U03",
+      "owner": "A11",
+      "consumers": [
+        "A10",
+        "A03"
+      ],
+      "need": "actual device fence tracker domain and window/session lifecycle; unknown until supplied"
+    }
+  ],
+  "validation": {
+    "first_pass_sha256": "900bf3ea10e7cb4bdb0ee1262270e6269d19cca6245c87b163d40c48ed2777d8",
+    "source_receipt": "outputs/sprint-20261018-rg3/auto-review/source-verification-final.json",
+    "local_probe": "outputs/sprint-20261018-rg3/auto-review/local-probe.json",
+    "product_source_edited": false,
+    "frozen_baseline_edited": false,
+    "native_build_run": false,
+    "release_approved": false,
+    "business_benefit_verified": false,
+    "finished_at": "2026-10-17T23:13:35.717047+00:00",
+    "checks_run": [
+      "existing RG3 ownership and git dirty-state inspection",
+      "fixed first phase before author read, canonical hash unchanged",
+      "35 distinct raw source body blob/SHA integrity",
+      "all fixed-source proposal references resolved with line bounds and excerpt checks",
+      "31 current production reference hashes, changed population source re-read",
+      "actual current first_frame_label executed for 7 kinds",
+      "read-C++-pattern Python cross-check for 3 synthetic draw names (not native acceptance)",
+      "all 24 unique proposal IDs and MD/JSON decisions",
+      "author MD/JSON bytes unchanged"
+    ],
+    "reproducible_check": "runtime/venv/Scripts/python.exe -S outputs/sprint-20261018-rg3/auto-review/check_review.py"
+  },
+  "current_consumer_verification": {
+    "receipt": "outputs/sprint-20261018-rg3/auto-review/production-refs.json",
+    "refs": 31,
+    "same": 28,
+    "changed": [
+      {
+        "path": "native/unit_population.cpp",
+        "author_sha256": "cbef83f07a683a35d7d900c55cf2fb59cdf16d070ec04d77b2511ad890ba2e1c",
+        "current_sha256": "82169bbcd51f597c1e07d1519ba9994fda7b97d6484e6f1a2926cf6f7a640977",
+        "disposition": "current build_startup_calculations re-read: original endpoint and complete gates remain; no inference of an unchanged whole file"
+      }
+    ],
+    "missing": []
+  }
+}

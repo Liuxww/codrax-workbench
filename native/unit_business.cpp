@@ -278,7 +278,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         finding["native_frame_explanations"]=std::move(causes);
         finding["native_frame_explanation_audit"]=f(audits,id).null()?V(A{}):V(A{f(audits,id)});
     }
-    project_optimization_advice(analysis["findings"],control);
+    project_optimization_advice(analysis["findings"],control,f(manifest,"sources"));
     analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
     analysis["analysis_execution_contract"]="native-complete-unit/1";
 }

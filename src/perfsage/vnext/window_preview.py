@@ -26,6 +26,9 @@ def project_window_preview(row,current):
     for relation in view.get('relations') or []:
         relation['source_ms']+=offset;relation['target_ms']+=offset
     for mark in view.get('milestones') or []:mark['time_ms']+=offset
+    for mark in view.get('evidence_events') or []:
+        for span in mark.get('ranges') or []:
+            span['start_ms']+=offset;span['end_ms']+=offset
     tracks={(str(t['thread_key']),t['kind']):t for t in view['tracks']}
     for path,role,proof in proofs:
         tid=str(proof['thread_id']);key=(tid,'slice')

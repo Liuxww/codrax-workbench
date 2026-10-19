@@ -1,3 +1,4 @@
+#include "unit_cross_frame_opportunities.h"
 #include "analysis_unit_contract.h"
 #include "unit_json.h"
 #include "unit_completion.h"
@@ -10,6 +11,9 @@
 #include "unit_tools.h"
 #include "unit_source_projection.h"
 #include "unit_source_probe.h"
+#include "unit_work_evidence_budget.h"
+#include "unit_render_ui_rt.h"
+#include "unit_startup_observations.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -68,6 +72,25 @@ Value source_identities(const Value& manifest){
         }
         identities.emplace_back(std::move(row));
     }return identities;
+}
+// Called only after unchanged M02/M03 -> U02 -> O04/R13 consumers finish.
+// Missing trusted occupancy is an explicit denial, never a zero-prior grant.
+void append_completed_render_ui_rt(const Value& findings,const Value& unit,
+        EvidenceMemoryReservation* completed,Value& analysis,Value& payload,
+        const ControlView& control) {
+    check(control);
+    if(!completed||completed->derived_bytes>8*1024*1024||
+            completed->string_bytes>256*1024)return;
+    auto optional=project_render_ui_rt_evidence(findings,unit,*completed,control);
+    if(std::get<Object>(optional.evidence.data).empty())return;
+    auto& a=std::get<Object>(analysis.data);auto& p=std::get<Object>(payload.data);
+    if(a.count("render_ui_rt_evidence")||p.count("render_ui_rt_evidence"))
+        throw std::runtime_error("overlapping render UI/RT evidence");
+    // The projector prepays its temporary and two retained result copies.
+    const auto committed=combine_evidence_reservations(*completed,optional.reservation);
+    p.emplace("render_ui_rt_evidence",optional.evidence);
+    a.emplace("render_ui_rt_evidence",std::move(optional.evidence));
+    *completed=committed;
 }
 void validate_request(const Value& request){
     if(text(field(request,"schema"),"request.schema")!="native-analysis-unit-request/1")
@@ -469,12 +492,28 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
     stage="plan_comparisons";
     auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
+    // Fixed identity field is covered by the producer's prepaid audit header.
+    if(auto* audit=std::get_if<Object>(&comparisons.contract["frame_matching"]["matching_audit"].data)) {
+        const auto* unit_ref=std::get_if<std::string>(&request.at("unit_identity").data);
+        (*audit)["unit_ref"]=unit_ref&&unit_ref->size()<=256?Value(*unit_ref):Value();
+    }
     stage="comparison_contract";
     // The comparison planner already composes the canonical metric contract
     // with frame correspondence; do not calculate metric pairing twice.
     stage="comparison_evidence";
     auto initial_requests=materialize_requests(comparisons.evidence_requests,*queries,evidence,control);
     operation_analysis::complete_frame_comparisons(comparisons,evidence,control);
+    stage="comparison_measurements";
+    // Bind to the frozen original configuration and actual loaded artifact.
+    // No caller-provided allowance or previously saved JSON grants basic work.
+    const Value comparison_selection=Object{{"kind",request.at("kind")}};
+    const Value measurement_binding=Object{{"unit_identity",request.at("unit_identity")},
+        {"analysis_fingerprint",request.at("analysis_fingerprint")},
+        {"configuration_ref",sha256_bytes(manifest.at("config").json())},
+        {"implementation_revision",request.at("implementation").at("artifact_sha256")}};
+    operation_analysis::measure_comparison_population(sources,plan,evidence,comparisons,*queries,
+        comparison_selection,measurement_binding,budget,control);
+    check(control);
     auto rounds=I(3);
     const auto& iterative=config.at("iterative_analysis");
     if(!iterative.null()){
@@ -652,6 +691,77 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         else identity(analysis,"kind",request.at("kind"));
     }
     analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
+    stage="work_evidence";
+    WorkIdentityView work_identities;
+    work_identities.prior_reservation=combine_evidence_reservations(
+        comparisons.audit_reservation,comparisons.measurement_reservation);
+    const auto small_identity=[](const Value& value)->Value {
+        if(const auto* text=std::get_if<std::string>(&value.data))
+            return text->size()<=256?Value(*text):Value();
+        if(std::holds_alternative<I>(value.data)||std::holds_alternative<bool>(value.data))return value;
+        return Value();
+    };
+    work_identities.unit_ref=Object{{"unit_identity",small_identity(request.at("unit_identity"))},
+        {"analysis_fingerprint",small_identity(request.at("analysis_fingerprint"))},
+        {"kind",small_identity(request.at("kind"))},{"parser_revision",Value()}};
+    // Prepay the composer, collected view and return-value reference tables.
+    // SourceSet owns descriptor lifetime; source.owner owns facts only.
+    work_identities.identity_table_limited=sources.entries.size()>
+        (1024*1024)/(3*sizeof(WorkIdentityView::Source));
+    if(!work_identities.identity_table_limited) {
+        work_identities.sources.reserve(sources.entries.size());
+        for(const auto& source:sources.entries)
+            work_identities.sources.push_back({&source.descriptor,source.owner});
+    }
+    // Synchronous consumers finish before SourceSet destruction. Views do not
+    // escape/cache, and expose no Store, QueryPort or source services.
+    const Value* calculated_windows=&analysis.at("window_calculations");
+    const auto& startup_calculation=analysis.at("startup_calculations");
+    if(request.at("kind").text()=="startup"&&std::holds_alternative<Object>(startup_calculation.data))
+        calculated_windows=&startup_calculation.at("windows");
+    work_identities.population_coverage=work_population_coverage(plan,request.at("rows"),
+        *calculated_windows,analysis.at("sources"),request.at("kind").text(),control);
+    const auto work_view=collect_work_evidence(plan,evidence,investigation,work_identities,control);
+    EvidenceMemoryReservation work_projection_reservation;
+    auto work_projection=project_work_evidence(work_view,control,&work_projection_reservation);
+    EvidenceMemoryReservation o04_live;
+    const CrossFrameRawCallLookup raw_calls{&sources,[](const void* borrowed,std::size_t si,I tid,I identity)->const facts::Function* {
+        const auto& loaded=*static_cast<const SourceSet*>(borrowed);
+        if(si>=loaded.entries.size()||identity<0||!loaded.entries[si].store)return nullptr;
+        const auto& rows=loaded.entries[si].store->function_rows(tid);
+        return std::size_t(identity)<rows.size()?&rows[std::size_t(identity)]:nullptr;
+    }};
+    if(work_projection_reservation.derived_bytes) {
+        auto opportunities=discover_cross_frame_opportunities(work_view,
+            combine_evidence_reservations(work_identities.prior_reservation,work_projection_reservation),
+            manifest.at("sources"),raw_calls,control,&o04_live);
+        if(!opportunities.null())work_projection["cross_frame_opportunities"]=std::move(opportunities);
+    }
+    for(auto& field:std::get<Object>(work_projection.data)) {
+        auto& analysis_fields=std::get<Object>(analysis.data);
+        auto& receipt_fields=std::get<Object>(population.receipt.data);
+        if(analysis_fields.count(field.first)||receipt_fields.count(field.first))
+            throw std::runtime_error("overlapping work evidence projection field: "+field.first);
+        receipt_fields.emplace(field.first,field.second);
+        analysis_fields.emplace(field.first,std::move(field.second));
+    }
+
+    // Optional startup metadata comes after original U02, using actual host
+    // completed reservations; original scopes/identities/decisions stay fixed.
+    auto completed_optional_reservation=combine_evidence_reservations(
+        combine_evidence_reservations(work_identities.prior_reservation,work_projection_reservation),o04_live);
+    if(work_projection_reservation.derived_bytes&&request.at("kind").text()=="startup"&&std::holds_alternative<Object>(analysis.at("startup_calculations").data)) {
+        stage="startup_evidence";
+        const auto startup_projection=append_startup_observations(sources,
+            analysis["startup_calculations"],completed_optional_reservation,control);
+        completed_optional_reservation=combine_evidence_reservations(
+            completed_optional_reservation,startup_projection.reservation);
+        mirror_startup_observations(analysis.at("startup_calculations"),population.receipt["startup_calculations"],control);
+    }
+    // Both original U02 documents are fixed; no collector/projector replay.
+    append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
+        work_projection_reservation.derived_bytes?&completed_optional_reservation:nullptr,
+        analysis,population.receipt,control);
     text(field(analysis,"status"),"analysis.status");
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
         {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},

@@ -6,6 +6,7 @@ namespace perfsage::unit::operation_analysis {
 // request ordinary shallow measurements through the controller's query port.
 struct FrameMatchPlan {
     V document=V::object();
+    EvidenceMemoryReservation audit_reservation; // Program-prepaid optional metadata only.
     std::vector<ScopeRequest> references;
     std::map<std::size_t,V> by_target_scope;
 };
@@ -18,4 +19,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet&,const ScopePlan&,
 // Called after the controller has measured references. Unknown/partial facts
 // remain partial; normal baseline controls are not fabricated zero rows.
 void complete_frame_comparisons(ComparisonPlan&,const EvidenceSet&,const ControlView&);
+// D13 basic measurement is independent of root/deep investigation budgets.
+void measure_comparison_population(const SourceSet&,const ScopePlan&,const EvidenceSet&,
+    ComparisonPlan&,ScopeQueryPort&,const Value& frozen_selection,
+    const Value& measurement_binding,Value& budget_state,const ControlView&);
 }

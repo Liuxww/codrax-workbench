@@ -1,4 +1,4 @@
-"""CLI lifecycle failures must release ownership and never create credentials."""
+"""CLI lifecycle failures release ownership; default credentials are provisioned at login."""
 import os
 from pathlib import Path
 import secrets
@@ -17,11 +17,13 @@ def invoke(workspace, port):
                           env=environment,capture_output=True,encoding='utf-8',timeout=30)
 
 
-def test_uninitialized_cli_never_starts_anonymous_service(tmp_path):
-    result=invoke(tmp_path/'uninitialized',8765)
-    assert result.returncode!=0 and 'init' in result.stderr
+def test_uninitialized_cli_can_reach_server_without_init(tmp_path):
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0)); listener.listen(1)
+        result = invoke(tmp_path/'uninitialized', listener.getsockname()[1])
+    assert result.returncode != 0 and 'bind' in result.stderr.lower()
     with Store(tmp_path/'uninitialized').db() as db:
-        assert db.execute('SELECT count(*) FROM users').fetchone()[0]==0
+        assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 0
 
 
 def test_occupied_port_releases_dispatcher_ownership(tmp_path):

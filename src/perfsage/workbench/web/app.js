@@ -235,6 +235,7 @@ Object.assign(errors,{analysis_engine_changed:'分析引擎已变更，原任务
 Object.assign(errors,{task_must_stop_before_delete:'任务尚未停止。请先取消任务，等待退出后再删除。',task_data_in_use:'相关数据正在被其他任务使用，暂时不能删除。',task_deletion_pending:'正在清理任务数据。',task_deletion_failed:'任务数据未全部清理，请再次点击删除重试。',unsafe_deletion_path:'清理路径未通过安全检查，未删除外部文件。'});
 function registrationForm(open) {
   $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
+  $('default-login').hidden = open;
   $('login-form').hidden = open; $('register-form').hidden = !open;
   $('register-open').hidden = open; $('login-open').hidden = !open;
   $('login-password').value = ''; $('register-password').value = ''; $('register-confirm').value = '';
@@ -1185,8 +1186,8 @@ async function applyAssistantPlan(plan, generation) {
       if(execute) await runMutation(perform);else assistantConfirm(answer,'确认禁用账号',generation,perform);
     }
     else {
-      const label=node('label','新密码'), input=node('input');input.type='password';input.autocomplete='new-password';input.minLength=12;input.maxLength=1024;label.append(input);answer.append(label);
-      assistantConfirm(answer,'确认重置密码',generation,async () => {if(input.value.length<12) throw new Error('密码至少 12 个字符。');await request(`/admin/users/${encodeURIComponent(id)}/reset`,{method:'POST',body:{password:input.value}});input.value='';if(id===state.user?.id) signedOut();});
+      const label=node('label','新密码'), input=node('input');input.type='password';input.autocomplete='new-password';input.required=true;input.maxLength=1024;label.append(input);answer.append(label);
+      assistantConfirm(answer,'确认重置密码',generation,async () => {if(!input.value.length) throw new Error('密码不能为空。');await request(`/admin/users/${encodeURIComponent(id)}/reset`,{method:'POST',body:{password:input.value}});input.value='';if(id===state.user?.id) signedOut();});
     }return;
   }
   if(action === 'account') {assistantMessage(`当前登录账号：${state.user.username || state.user.id} · ${state.user.id}`);return;}
@@ -1754,6 +1755,7 @@ async function loadResources() {
   }
 }
 $('login-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {const session = await request('/login',{method:'POST',body:{username:$('login-username').value,password:$('login-password').value}}); $('login-password').value = ''; await enter(session);}));});
+$('default-login').addEventListener('click',event => guarded(() => busy(event.target,async () => {const session=await request('/login',{method:'POST',body:{username:'guest',password:'guest123'}}); await enter(session);})));
 $('register-open').addEventListener('click',() => {notice();registrationForm(true);});
 $('login-open').addEventListener('click',() => {notice();registrationForm(false);});
 $('register-form').addEventListener('submit',event => {event.preventDefault();guarded(() => busy(event.target,async () => {

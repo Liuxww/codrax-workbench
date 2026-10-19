@@ -1,0 +1,1280 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP03",
+  "bundle": {
+    "revision": 1,
+    "author": "探渲染",
+    "reviewer": "RG1 核绘制",
+    "owner": "A10 绘研",
+    "date": "2026-10-18",
+    "state": "ready_for_independent_research_review_not_production_approval"
+  },
+  "question": "同步等待/状态同步的实测边界是什么？哪些工作可以合法移位，哪些只凭GPU名词不能推断？",
+  "analysis_objectives": [
+    "frame_jank"
+  ],
+  "r00": {
+    "package_id": "R00-RP03",
+    "revision": "research-pool/1",
+    "k01_refs": [
+      "aosp_render_sync_wait",
+      "aosp_render_state_sync"
+    ],
+    "fixed_gap": "GAP.RP03.stage-no-action"
+  },
+  "source_snapshot_refs": [
+    {
+      "snapshot_id": "S1",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+      "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+      "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "S2",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "e4be5fa8d39e289fd95742b6cc21666245975892",
+      "path": "libs/hwui/renderthread/RenderProxy.cpp",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/RenderProxy.cpp",
+      "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "S3",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "d5ac99389d877f4b6742e6cbfbcdcdf68dbbeebc",
+      "path": "libs/hwui/renderthread/CanvasContext.cpp",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/CanvasContext.cpp",
+      "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "S4",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "8b4e59aa73e21d1cad96ae7e458a8a0db0b0ac26",
+      "path": "libs/hwui/RenderNode.cpp",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/RenderNode.cpp",
+      "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "S5",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "c0160705fd47a11593b88977ef8e6af5bb5dd0f3",
+      "path": "libs/hwui/DeferredLayerUpdater.cpp",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/DeferredLayerUpdater.cpp",
+      "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "R00-native-boundary",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": null,
+      "path": null,
+      "verification": "R00 pin retained; no new native/SF source claims or consumption/presentation research in this topic"
+    }
+  ],
+  "project_snapshot": {
+    "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "dirty_working_tree": true,
+    "warning": "HEAD identifies repository base only. Per-file SHA256 below fixes actual read content; concurrent changes are not owned by RP03.",
+    "files": [
+      {
+        "path": "native/public_mechanisms.cpp",
+        "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290",
+        "working_tree_git_blob": "776692f3962d1e16c74effae3e8cede872238f40"
+      },
+      {
+        "path": "native/analysis_evidence.cpp",
+        "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3",
+        "working_tree_git_blob": "772125a154c0bd9991581afe56a719ebd921a3b9"
+      },
+      {
+        "path": "native/unit_verdict_projection.cpp",
+        "sha256": "2d5d9bd553e0ed72de00daf52525e65e00aee0b0777a1af655105bc372187fc1",
+        "working_tree_git_blob": "da0e2a594f05ad008dc28034516c6c7881f21975"
+      },
+      {
+        "path": "native/unit_investigation.cpp",
+        "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+        "working_tree_git_blob": "1c8a69c7f79943cf4dd0750f0b7b22fc0c7f0275"
+      },
+      {
+        "path": "native/analysis_dependencies.cpp",
+        "sha256": "375a6869be0412eeb92ca5862229c8b284cf2d731c302045821f29e76879f534",
+        "working_tree_git_blob": "3d7d2efefd872a782bb988f0d07f57c2ca0f93e8"
+      },
+      {
+        "path": "native/decision_projection.cpp",
+        "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b",
+        "working_tree_git_blob": "7710c477b3690f8eaf96130492f14eb6603ea9ef"
+      },
+      {
+        "path": "native/unit_supplementary_explanations.cpp",
+        "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+        "working_tree_git_blob": "c1ce3a54d002eff1312e86a748f1353ed4fdbd7c"
+      },
+      {
+        "path": "native/unit_optimization_advisor.cpp",
+        "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+        "working_tree_git_blob": "042d6618367b3fa83f84eeacfdd9806ae3a29371"
+      },
+      {
+        "path": "native/unit_business.cpp",
+        "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+        "working_tree_git_blob": "3717841c3d833e116badcbd8c2d4049f354c0851"
+      },
+      {
+        "path": "native/unit_optimization_evidence.cpp",
+        "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85",
+        "working_tree_git_blob": "e89edc7ac5b085114eaa226ba768dc7aa397874b"
+      },
+      {
+        "path": "tests/test_public_mechanisms.py",
+        "sha256": "2d44dc41c897badabbe2d754037e4dcbae29c45249245e1e83e80447a8dbe0f2",
+        "working_tree_git_blob": "8faf212462a87ce54ecc91f8946b878c7bf6a8d3"
+      },
+      {
+        "path": "tests/test_r01_research.py",
+        "sha256": "eedac3e6e21814987e958d596fedcbdaba3a4ea1f656339895510f5a345550fa",
+        "working_tree_git_blob": "4d5d5402e43d3e85badb4749a8ed196e0ee2227d"
+      },
+      {
+        "path": "tests/test_native_conclusion_orthogonality.py",
+        "sha256": "d1aec93bc9c06d692d4a52c19c2bd3d1793642165e941d97a91504eaacf0124f",
+        "working_tree_git_blob": "d48700573eb148df30631eebf509e74b9a4fa6af"
+      },
+      {
+        "path": "tests/native_analysis_dependencies_smoke.cpp",
+        "sha256": "b89c2a24454df22ba88e07f498feb8a58133b0df3b6d5d9814ef2a9e2caa972b",
+        "working_tree_git_blob": "0d6d7f7f2c21afd4ba80217205ac8fbdb1932d04"
+      },
+      {
+        "path": "tests/native_parallel_2_investigation.cpp",
+        "sha256": "cfbfe178238982d4dcd18234476c3e6f5e10ae0b808cd4afcd64c1de6b42f74b",
+        "working_tree_git_blob": "c6109c138ff345153d6361645c54f104d99dd6c0"
+      },
+      {
+        "path": "tests/native_optimization_advisor.cpp",
+        "sha256": "214e13686e86d5f0bab5163422f3805c00c8f36f99223ae6345ddf58a4cec604",
+        "working_tree_git_blob": "12ded529c752edd8a9e58f54cfbdb0bd0b986583"
+      },
+      {
+        "path": "AGENTS.md",
+        "sha256": "6348e3d188e8aef4266d1943fb6e3c9fb70e2b83619b7cd09c8f94fab1040e52",
+        "working_tree_git_blob": "46e91ea2f9ae331016e6a32dbc185bb6f1422ea5"
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/README.md",
+        "sha256": "1b76ca23c1897b5adaaa849d1540e4aeb8f0edb493af80f97a14962df07b14ec",
+        "working_tree_git_blob": "b061da287e6198d74b00ba0e28900570ca5315c8"
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+        "sha256": "9b05d3c0b674b15173ae88abf22ff20fc6772b6fa1daf8d280a7cf6b8e421461",
+        "working_tree_git_blob": "e8650cf8cacc9208a1c3daae5bbfec40f34745a2"
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-parallel-checklist.md",
+        "sha256": "a6ca71a5e77b4314cb5fa9426485a072f2b1399c2607af22744bdc975d70606f",
+        "working_tree_git_blob": "d6dfb4655d8abece9b2e27b6c14ab88bfe4b6f88"
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+        "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9",
+        "working_tree_git_blob": "27b8b9d19951466a900c683cb554c38a0420ed43"
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-pool/README.md",
+        "sha256": "8063cd45b5bacc902eea3257ff39149913c279f07dd197d86e2a860152daf1ec",
+        "working_tree_git_blob": "18e5b9ff4e6157577a730ea6177677e822fb812c"
+      },
+      {
+        "path": "docs/agent-tasks/sprint-20261018/A17-handoff.md",
+        "sha256": "36fc1b341aef48096581ac9cb3bbd38dd09772c0b19612e2f4aab9b80c61d59c",
+        "working_tree_git_blob": "9819ca29afbef230a2b815e41e7d89dab472263b"
+      },
+      {
+        "path": "src/perfsage/knowledge/research_pool_index.json",
+        "sha256": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+        "working_tree_git_blob": "4a40bb118c858494368880ae7f955a9a659aa0c6"
+      },
+      {
+        "path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+        "sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+        "working_tree_git_blob": "7f3e682ff10a241a666661c6a19df993e7bdc8cc"
+      },
+      {
+        "path": "src/perfsage/knowledge/public_mechanism_baseline.json",
+        "sha256": "146eec7c0028127ec68a94d08bfc9f90bea74da74ae74007e3392cbf864e2e57",
+        "working_tree_git_blob": "59a5d6f7584efe973a11269713b98becacd5c6e3"
+      },
+      {
+        "path": "docs/architecture-v1/aosp16-p1-mechanisms.md",
+        "sha256": "4e4317343633bfa4105a06e504cd25b4b8a82853792cf96121ca8d044ca4cdc3",
+        "working_tree_git_blob": "e8d7866ab40d61b8a39a1fe7c89fe700d0b13a66"
+      },
+      {
+        "path": "docs/architecture-v1/render-pipeline-analysis-design.md",
+        "sha256": "f8388c3458db688def82096b47fc9da098c542a8523b41a55e654bc56806e769",
+        "working_tree_git_blob": "eb0d775907df9b2bf08045f260b312f8cb466465"
+      },
+      {
+        "path": "docs/architecture-v1/README.md",
+        "sha256": "1fdff16c860ccef6e4882c0950c3d671b14086bfa936e1757218631451ffca0f",
+        "working_tree_git_blob": "7469e4f3dee44066a9c5798ecdbb4c033c7d948b"
+      },
+      {
+        "path": "docs/architecture-v1/contracts.md",
+        "sha256": "0c3ad4bb01d88904e654285967119916f2f3aee758d37161193ca015a7b75fb8",
+        "working_tree_git_blob": "d05f823e736c4aec21fc1fb33e76d923a6d439c5"
+      },
+      {
+        "path": "docs/architecture-v1/migration.md",
+        "sha256": "51dcb95cbcde1e297bcb2bfe273dfa0fa7cc99c1f7924e8ec368f96fdf363cc6",
+        "working_tree_git_blob": "d37d5217b1ca9a53109803265539c8f6bb9dab10"
+      }
+    ]
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP03.stage-no-action",
+      "disposition": "no_observable_rule",
+      "reason": "阶段本身不构成动作；保留by_design，具体子机制另凭事实准入",
+      "proposal_refs": [
+        "RP03.P01.preserve-stage-only"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP03.production-stage-context",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "源码接线差距可证伪；需一致构建的正式原生行为检查",
+      "proposal_refs": [
+        "RP03.P02.verify-production-stage-context"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP03.work-shift-consumer-proof",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "缺消费者/代次/实际位置，不能ready",
+      "proposal_refs": [
+        "RP03.P03.consumer-constrained-work-shift"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP03.P01.preserve-stage-only",
+      "question_id": "GAP.RP03.stage-no-action",
+      "proposal_type": "mechanism_boundary",
+      "title": "保留阶段事实，拒绝由同步等待直接生成 GPU/删同步动作",
+      "disposition": "no_observable_rule",
+      "status": "existing_source_implementation_runtime_reverification_blocked",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            72,
+            92
+          ],
+          "exact_excerpt": "mSignal.wait(mLock);",
+          "evidence_state": "source_verified",
+          "semantics": "drawFrame queues run and waits on the condition variable; ATRACE_CALL postAndWait has no frame ID; RT DrawFrames carries FrameTimelineVsyncId. Waiting includes queue dispatch and synchronization, not GPU execution."
+        },
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            99,
+            166
+          ],
+          "exact_excerpt": "if (canUnblockUiThread) {",
+          "evidence_state": "source_verified",
+          "semantics": "syncFrameState precedes possible early unblock; normal draw and skipped-draw flush/wait paths differ; late unblock follows draw/skip and frameCompleteCallback, but hardwareBuffer flush/callback can still follow it. Neither unblock branch proves physical presentation."
+        },
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            169,
+            221
+          ],
+          "exact_excerpt": "return info.prepareTextures;",
+          "evidence_state": "source_verified",
+          "semantics": "syncFrameState makes context current, applies deferred layers, prepares the tree, records target/stopped/drop/UIRedraw flags; prepareTextures controls early unblock. Trace does not encode the returned boolean or skippedFrameReason."
+        },
+        {
+          "snapshot_id": "S3",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "d5ac99389d877f4b6742e6cbfbcdcdf68dbbeebc",
+          "path": "libs/hwui/renderthread/CanvasContext.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/CanvasContext.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            1084,
+            1095
+          ],
+          "exact_excerpt": "fence.get();",
+          "evidence_state": "source_verified",
+          "semantics": "waitOnFences waits mFrameFences; enqueueFrameWork fills this vector with CommonPool::async futures. The name does not identify a kernel/GPU sync fence. ATRACE_CALL is emitted only for nonempty mFrameFences."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/public_mechanisms.cpp",
+          "line_range": [
+            90,
+            163
+          ],
+          "symbol": "perfsage_public_mechanisms",
+          "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/public_mechanisms.cpp",
+          "line_range": [
+            49,
+            57
+          ],
+          "symbol": "perfsage_public_mechanism_role",
+          "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/analysis_evidence.cpp",
+          "line_range": [
+            711,
+            735
+          ],
+          "symbol": "EvidencePacket public_functions construction",
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/analysis_evidence.cpp",
+          "line_range": [
+            1024,
+            1058
+          ],
+          "symbol": "EvidencePacket::public_explanations",
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "line_range": [
+            749,
+            802
+          ],
+          "symbol": "query_joint_frame_evidence association/handoff",
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/analysis_dependencies.cpp",
+          "line_range": [
+            877,
+            948
+          ],
+          "symbol": "find_render_thread / plan_post_and_wait",
+          "sha256": "375a6869be0412eeb92ca5862229c8b284cf2d731c302045821f29e76879f534",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/decision_projection.cpp",
+          "line_range": [
+            130,
+            176
+          ],
+          "symbol": "perfsage_frame_handoff",
+          "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            3393,
+            3413
+          ],
+          "symbol": "investigated_causes stage exclusion",
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            194,
+            227
+          ],
+          "symbol": "advise role exclusion",
+          "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/test_public_mechanisms.py",
+          "line_range": [
+            15,
+            22
+          ],
+          "symbol": "same-frame/sleep/missing/incomplete negative cases",
+          "sha256": "2d44dc41c897badabbe2d754037e4dcbae29c45249245e1e83e80447a8dbe0f2",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/test_r01_research.py",
+          "line_range": [
+            46,
+            55
+          ],
+          "symbol": "early UI release measurement test",
+          "sha256": "eedac3e6e21814987e958d596fedcbdaba3a4ea1f656339895510f5a345550fa",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/test_native_conclusion_orthogonality.py",
+          "line_range": [
+            19,
+            37
+          ],
+          "symbol": "stage evidence retained, explain empty",
+          "sha256": "d1aec93bc9c06d692d4a52c19c2bd3d1793642165e941d97a91504eaacf0124f",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/native_analysis_dependencies_smoke.cpp",
+          "line_range": [
+            176,
+            202
+          ],
+          "symbol": "cancellation and exact handoff partition",
+          "sha256": "b89c2a24454df22ba88e07f498feb8a58133b0df3b6d5d9814ef2a9e2caa972b",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/native_parallel_2_investigation.cpp",
+          "line_range": [
+            435,
+            471
+          ],
+          "symbol": "joint actual native query and nonduplicated accounting",
+          "sha256": "cfbfe178238982d4dcd18234476c3e6f5e10ae0b808cd4afcd64c1de6b42f74b",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/native_optimization_advisor.cpp",
+          "line_range": [
+            40,
+            50
+          ],
+          "symbol": "stage-only no proposal",
+          "sha256": "214e13686e86d5f0bab5163422f3805c00c8f36f99223ae6345ddf58a4cec604",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        }
+      ],
+      "required_facts": [
+        "完整同步 B/E 和同线程调度覆盖；postAndWait 只取实测 Sleep 交集，syncFrameState 只取 Running 交集；半开区间并集与既有贡献门槛",
+        "同 source/process 的唯一主帧及 RT 帧身份；生命周期不冲突；线程名和时间相邻均不足",
+        "要解释实际 GPU 执行，另需同队列/任务/资源代次、GPU job/Fence 等证据；阶段名不能替代"
+      ],
+      "observable_edges": [
+        "UI post -> RT run 是固定源码可发生关系；本次没有真实 Trace 观测",
+        "同帧唯一关联与责任区间是现有分析合同；不能宣称已见到每次真实 signal 或设备构建等价"
+      ],
+      "causal_conditions": [
+        "阶段测得耗时并不建立本次错过显示机会的因果",
+        "延续主线程等待替换为 RT 责任区间的现有计量，不把二者相加；早释放后的 RT 尾部另有上下文范围，不回填进 UI 阻塞",
+        "role=1 阶段保留为证据，不进入独立原因或 advisor 配方；真实子调用仍可由共用状态/机制分析"
+      ],
+      "counterexamples": [
+        "prepareTextures=true 可在 context.draw 前 signal，UI 等待短而 RT/GPU 尾部仍长",
+        "prepareTextures=false 晚唤醒也不能证明整段 GPU 执行：队列、CPU、futures、调度、资源等待及回调都可贡献",
+        "skippedFrameReason 分支可能不调用 draw，仍 flush/wait；无输出目标也不能称本次成功绘制",
+        "waitOnFences 是 CommonPool futures 等待，不能据名称套用 GPU Fence 根因"
+      ],
+      "version_scope": {
+        "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown; no device inference",
+        "other_versions": "not automatically applicable",
+        "platforms": [
+          "aosp",
+          "guest only with proven Android component/identity"
+        ],
+        "oh": "not_applicable to Android handoff; no invented RenderThread"
+      },
+      "before_after_behavior": {
+        "before": "已有阶段实测、责任分区和 stage-only 排除",
+        "after": "保持原行为；仅明确研究边界与覆盖证据，不新增根因、动作、统计或缓存修订"
+      },
+      "implementation_target": {
+        "owner": "A10; U01 consumes coverage",
+        "cpp": [
+          "native/public_mechanisms.cpp",
+          "native/analysis_dependencies.cpp",
+          "native/decision_projection.cpp",
+          "native/unit_supplementary_explanations.cpp",
+          "native/unit_optimization_advisor.cpp"
+        ],
+        "python": "只保留绑定/投影；不新建规则",
+        "change": "不重复开发现有阶段识别或 GPU 完成推断；缺动作是设计边界"
+      },
+      "budget_cost": {
+        "policy": "Use existing frozen source/scope/query/node/byte allowance and ControlView cancellation. No added Trace scans, fresh child budgets, parser cache change or broad migration.",
+        "complexity": "Borrow bounded evidence and existing exact-frame association; do not copy or serialize large Trace objects.",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed"
+      },
+      "test_cases": [
+        {
+          "id": "P01+",
+          "input": "同帧、完整 postAndWait Sleep 与 syncFrameState Running；早释放与较晚 RT 结束",
+          "expected": "两个独立阶段量，causal_status=not_established；无独立阶段根因/优化动作",
+          "existing_refs": [
+            {
+              "path": "tests/test_public_mechanisms.py",
+              "line_range": [
+                15,
+                22
+              ],
+              "symbol": "same-frame/sleep/missing/incomplete negative cases",
+              "sha256": "2d44dc41c897badabbe2d754037e4dcbae29c45249245e1e83e80447a8dbe0f2",
+              "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+            },
+            {
+              "path": "tests/test_r01_research.py",
+              "line_range": [
+                46,
+                55
+              ],
+              "symbol": "early UI release measurement test",
+              "sha256": "eedac3e6e21814987e958d596fedcbdaba3a4ea1f656339895510f5a345550fa",
+              "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+            },
+            {
+              "path": "tests/test_native_conclusion_orthogonality.py",
+              "line_range": [
+                19,
+                37
+              ],
+              "symbol": "stage evidence retained, explain empty",
+              "sha256": "d1aec93bc9c06d692d4a52c19c2bd3d1793642165e941d97a91504eaacf0124f",
+              "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+            }
+          ]
+        },
+        {
+          "id": "P01-",
+          "input": "缺帧身份/错进程/重复 RT/只有 Running 的 postAndWait/不完整 B/E/异步非栈",
+          "expected": "无确定阶段或明确关联缺口；不得猜 GPU",
+          "existing_refs": [
+            {
+              "path": "tests/test_public_mechanisms.py",
+              "line_range": [
+                15,
+                22
+              ],
+              "symbol": "same-frame/sleep/missing/incomplete negative cases",
+              "sha256": "2d44dc41c897badabbe2d754037e4dcbae29c45249245e1e83e80447a8dbe0f2",
+              "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+            },
+            {
+              "path": "tests/native_analysis_dependencies_smoke.cpp",
+              "line_range": [
+                176,
+                202
+              ],
+              "symbol": "cancellation and exact handoff partition",
+              "sha256": "b89c2a24454df22ba88e07f498feb8a58133b0df3b6d5d9814ef2a9e2caa972b",
+              "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+            }
+          ]
+        },
+        {
+          "id": "P01-accounting",
+          "input": "主帧[0,1000000)，完整等待[200000,600000)",
+          "expected": "主责任600000、RT责任400000，总和1000000；OH not_applicable",
+          "existing_refs": [
+            {
+              "path": "tests/native_analysis_dependencies_smoke.cpp",
+              "line_range": [
+                176,
+                202
+              ],
+              "symbol": "cancellation and exact handoff partition",
+              "sha256": "b89c2a24454df22ba88e07f498feb8a58133b0df3b6d5d9814ef2a9e2caa972b",
+              "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+            },
+            {
+              "path": "tests/native_parallel_2_investigation.cpp",
+              "line_range": [
+                435,
+                471
+              ],
+              "symbol": "joint actual native query and nonduplicated accounting",
+              "sha256": "cfbfe178238982d4dcd18234476c3e6f5e10ae0b808cd4afcd64c1de6b42f74b",
+              "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+            }
+          ]
+        }
+      ],
+      "missing": [
+        "本次无真实 Trace、设备映射或 GPU job 观测",
+        "当前默认 DLL 与源码/知识版本不一致，本次没有通过运行态复证；既有测试代码不等于本次通过"
+      ],
+      "duplicate_of": [],
+      "increment": "复用现有边界，不申请新增阶段配方。",
+      "related_existing_refs": [
+        "K01:aosp_render_sync_wait",
+        "K01:aosp_render_state_sync"
+      ]
+    },
+    {
+      "proposal_key": "RP03.P02.verify-production-stage-context",
+      "question_id": "GAP.RP03.production-stage-context",
+      "new_gap": true,
+      "proposal_type": "fact_extraction_wiring",
+      "title": "核验正式联合调查向阶段计算传递同帧身份的接线",
+      "disposition": "needs_context",
+      "status": "source_control_flow_gap_identified_native_end_to_end_test_required",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            72,
+            92
+          ],
+          "exact_excerpt": "mSignal.wait(mLock);",
+          "evidence_state": "source_verified",
+          "semantics": "drawFrame queues run and waits on the condition variable; ATRACE_CALL postAndWait has no frame ID; RT DrawFrames carries FrameTimelineVsyncId. Waiting includes queue dispatch and synchronization, not GPU execution."
+        },
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            99,
+            166
+          ],
+          "exact_excerpt": "if (canUnblockUiThread) {",
+          "evidence_state": "source_verified",
+          "semantics": "syncFrameState precedes possible early unblock; normal draw and skipped-draw flush/wait paths differ; late unblock follows draw/skip and frameCompleteCallback, but hardwareBuffer flush/callback can still follow it. Neither unblock branch proves physical presentation."
+        },
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            169,
+            221
+          ],
+          "exact_excerpt": "return info.prepareTextures;",
+          "evidence_state": "source_verified",
+          "semantics": "syncFrameState makes context current, applies deferred layers, prepares the tree, records target/stopped/drop/UIRedraw flags; prepareTextures controls early unblock. Trace does not encode the returned boolean or skippedFrameReason."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/public_mechanisms.cpp",
+          "line_range": [
+            90,
+            163
+          ],
+          "symbol": "perfsage_public_mechanisms",
+          "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/analysis_evidence.cpp",
+          "line_range": [
+            711,
+            735
+          ],
+          "symbol": "EvidencePacket public_functions construction",
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/analysis_evidence.cpp",
+          "line_range": [
+            1024,
+            1058
+          ],
+          "symbol": "EvidencePacket::public_explanations",
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_verdict_projection.cpp",
+          "line_range": [
+            369,
+            378
+          ],
+          "symbol": "project_frame public stage context",
+          "sha256": "2d5d9bd553e0ed72de00daf52525e65e00aee0b0777a1af655105bc372187fc1",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "line_range": [
+            851,
+            885
+          ],
+          "symbol": "joint RT component scope clears frame_links",
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "line_range": [
+            2368,
+            2428
+          ],
+          "symbol": "joint component recursion and later android_frame_scope projection",
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "line_range": [
+            909,
+            955
+          ],
+          "symbol": "query_aosp_frame_context complete same-task RT tail",
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/test_r01_research.py",
+          "line_range": [
+            46,
+            55
+          ],
+          "symbol": "early UI release measurement test",
+          "sha256": "eedac3e6e21814987e958d596fedcbdaba3a4ea1f656339895510f5a345550fa",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "tests/native_parallel_2_investigation.cpp",
+          "line_range": [
+            435,
+            471
+          ],
+          "symbol": "joint actual native query and nonduplicated accounting",
+          "sha256": "cfbfe178238982d4dcd18234476c3e6f5e10ae0b808cd4afcd64c1de6b42f74b",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        }
+      ],
+      "required_facts": [
+        "从原始合成 atrace/sched 输入经正式 native_unit.execute 得到的唯一主帧/RT 关联、原始源调用引用、完整调度覆盖",
+        "显式保留原 main_tid/render_tid/frame identity 及线程生命周期的窄上下文，不能把 RT 子 scope.tid 当作 main_tid",
+        "区分 display 原窗口、责任分区和完整同任务 RT 尾部；同一阶段片段可引用但不可重复计量"
+      ],
+      "observable_edges": [
+        "源码已核：EvidencePacket 每次从当前 tid 装配 public_functions；project_frame 仅从 scope.frame_links 取得 frame/render",
+        "源码已核：联合 RT 子 scope 清空 frame_links；android_frame_scope 在递归子调查和 project_frame 之后写入 finding，不能追溯修改已经计算的 evidence.public_mechanisms",
+        "静态推断：常规只带 main link 的路径可缺 render_tid，RT 子路径可缺 frame/main 身份，现有核心阶段规则可能不产阶段见证；当前 DLL 不匹配，尚未用正式执行输出确认该缺口的覆盖范围"
+      ],
+      "causal_conditions": [
+        "这是一项阶段覆盖/接线提案，不改变同步责任分区或晋升为新因果机制",
+        "先以反例证明已有正式路径是否实际缺失；若正确端到端测试已经产出阶段证据则撤销新增实现，只保留回归证据",
+        "如需修复，复用 find_render_thread 的已验证结果，在阶段计算前通过窄类型化上下文传入原 main/render/frame；借用原始 bounded/display 证据生成阶段观测，主责任分区仍沿旧核函数",
+        "RT 尾部使用既有 query_aosp_frame_context 范围与冻结预算，缺完整关联/取消/预算则显式 partial，不扩全链路或追加自由查询"
+      ],
+      "counterexamples": [
+        "Python measure 手造 android_frame_scope 能通过，并不能证明 ScopePlan -> project_frame -> 保存的生产接线正确",
+        "仅在 finding 末尾补写 android_frame_scope，不能使此前以 -1 身份生成的阶段证据重新出现",
+        "只把 role=render 的 link 塞入 RT scope 而令 main_tid==render_tid，仍触发 linked=false；不能伪造线程身份绕过门禁",
+        "若正常负例是低于门槛或缺调度，无阶段是合法结果，不能当接线缺陷；不能为展示阶段扩大根因取证"
+      ],
+      "version_scope": {
+        "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown; no device inference",
+        "other_versions": "not automatically applicable",
+        "platforms": [
+          "aosp",
+          "guest only with proven Android component/identity"
+        ],
+        "oh": "not_applicable to Android handoff; no invented RenderThread"
+      },
+      "before_after_behavior": {
+        "before": "核心规则和独立 measure 有身份入口；正式 joint/component 路径有丢失上下文的源码证据，运行态范围待核",
+        "after": "若端到端证实，正式结果仅补足阶段证据及完整度；原首根因、顺序、population、责任计量和无动作排除保持；任何新投影字段由 A00 同步契约/UML"
+      },
+      "implementation_target": {
+        "owner": "A10 / U01-U02; A00 aligns contracts if interface changes",
+        "cpp": [
+          "native/unit_investigation.cpp::query_joint_frame_evidence and project_frame call sites",
+          "native/unit_verdict_projection.cpp::project_frame",
+          "native/analysis_evidence.cpp::EvidencePacket::public_explanations",
+          "native/public_mechanisms.cpp::perfsage_public_mechanisms (reuse, do not weaken guards)"
+        ],
+        "python": "只装配原始合成输入、调用正式 native_unit 和保存结果；不实现身份或计量规则",
+        "change": "先补正式原生行为对照；修复范围限于已验证身份上下文和阶段观测接线，不恢复通用阶段裁切改造",
+        "interface_design": "Prefer existing EvidencePacket::public_explanations(start,end,minimum,tid,frame,main,render) scalar parameters, supplied from already-proven association before projection; no new service container or duplicate rule. Contract any additional persisted relation fields with A00 before implementation."
+      },
+      "budget_cost": {
+        "policy": "Use existing frozen source/scope/query/node/byte allowance and ControlView cancellation. No added Trace scans, fresh child budgets, parser cache change or broad migration.",
+        "complexity": "Borrow bounded evidence and existing exact-frame association; do not copy or serialize large Trace objects.",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed"
+      },
+      "test_cases": [
+        {
+          "id": "P02+",
+          "input": "原始合成 doFrame 7 / postAndWait / 同进程唯一 DrawFrames 7 / syncFrameState / sched_switch；UI早返回、RT较晚结束",
+          "expected": "正式结果持久化两种可测阶段及源调用引用；阶段量按各自原始范围，责任总量不增加；不生成阶段动作"
+        },
+        {
+          "id": "P02-",
+          "input": "分别替换为错进程同号、两个候选 RT、截断 E、错代次、仅同名、低于门槛",
+          "expected": "拒绝确定关联或缺证据；不经名称最近匹配恢复"
+        },
+        {
+          "id": "P02-invariants",
+          "input": "普通帧/Fence窗口/启动中的同一可用 Android 帧关系；预算耗尽、取消、恢复、输入次序置换",
+          "expected": "共用 C++ 接线，原首条/统计/预算/缓存不改；缺身份不补零；恢复稳定；用已保存结果展示时不查Trace"
+        }
+      ],
+      "missing": [
+        "与当前源码和 public baseline 一致的新内核由实现owner构建，并验证正式 native_unit 调用；本研究不生成二进制",
+        "固定正反原始合成输入、独立预期量及保存读回证据；当前手造 fact 测试和源码推断不足以称端到端已修复",
+        "新上下文的具体签名/位置由 owner 在现有窄接口确定，跨模块改动同步 contracts/UML/行为测试"
+      ],
+      "duplicate_of": [],
+      "increment": "R00 只有 stage-no-action 的设计边界；此项新增的是核心可调用与正式消费者接线之间的可证伪差距，不是重复研究同步机制。"
+    },
+    {
+      "proposal_key": "RP03.P03.consumer-constrained-work-shift",
+      "question_id": "GAP.RP03.work-shift-consumer-proof",
+      "new_gap": true,
+      "proposal_type": "optimization_eligibility",
+      "title": "仅对已证明可分离且消费者等价的工作提出移位",
+      "disposition": "needs_context",
+      "status": "conditional_research_candidate_no_ready_action",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            99,
+            166
+          ],
+          "exact_excerpt": "if (canUnblockUiThread) {",
+          "evidence_state": "source_verified",
+          "semantics": "syncFrameState precedes possible early unblock; normal draw and skipped-draw flush/wait paths differ; late unblock follows draw/skip and frameCompleteCallback, but hardwareBuffer flush/callback can still follow it. Neither unblock branch proves physical presentation."
+        },
+        {
+          "snapshot_id": "S1",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            169,
+            221
+          ],
+          "exact_excerpt": "return info.prepareTextures;",
+          "evidence_state": "source_verified",
+          "semantics": "syncFrameState makes context current, applies deferred layers, prepares the tree, records target/stopped/drop/UIRedraw flags; prepareTextures controls early unblock. Trace does not encode the returned boolean or skippedFrameReason."
+        },
+        {
+          "snapshot_id": "S3",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "d5ac99389d877f4b6742e6cbfbcdcdf68dbbeebc",
+          "path": "libs/hwui/renderthread/CanvasContext.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/CanvasContext.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            474,
+            489
+          ],
+          "exact_excerpt": "node->prepareTree(info);",
+          "evidence_state": "source_verified",
+          "semantics": "CanvasContext imports UI timing and sets primary target MODE_FULL versus other roots MODE_RT_ONLY before node traversal; not all nodes are newly synchronized UI content."
+        },
+        {
+          "snapshot_id": "S3",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "d5ac99389d877f4b6742e6cbfbcdcdf68dbbeebc",
+          "path": "libs/hwui/renderthread/CanvasContext.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/CanvasContext.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            1084,
+            1095
+          ],
+          "exact_excerpt": "fence.get();",
+          "evidence_state": "source_verified",
+          "semantics": "waitOnFences waits mFrameFences; enqueueFrameWork fills this vector with CommonPool::async futures. The name does not identify a kernel/GPU sync fence. ATRACE_CALL is emitted only for nonempty mFrameFences."
+        },
+        {
+          "snapshot_id": "S4",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8b4e59aa73e21d1cad96ae7e458a8a0db0b0ac26",
+          "path": "libs/hwui/RenderNode.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/RenderNode.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            227,
+            283
+          ],
+          "exact_excerpt": "pushStagingPropertiesChanges(info);",
+          "evidence_state": "source_verified",
+          "semantics": "MODE_FULL consumes staging properties and display lists; animations, position callbacks, child traversal and layer updates also occur. State sync cannot be called redundant merely because the stage repeats."
+        },
+        {
+          "snapshot_id": "S4",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8b4e59aa73e21d1cad96ae7e458a8a0db0b0ac26",
+          "path": "libs/hwui/RenderNode.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/RenderNode.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            303,
+            324
+          ],
+          "exact_excerpt": "mProperties = mStagingProperties;",
+          "evidence_state": "source_verified",
+          "semantics": "Staging properties become active under dirty-field handling; moving consumption across UI mutations requires object lifetime and generation correctness."
+        },
+        {
+          "snapshot_id": "S4",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8b4e59aa73e21d1cad96ae7e458a8a0db0b0ac26",
+          "path": "libs/hwui/RenderNode.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/RenderNode.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            393,
+            405
+          ],
+          "exact_excerpt": "mDisplayList = std::move(mStagingDisplayList);",
+          "evidence_state": "source_verified",
+          "semantics": "Display-list sync updates child references, deletes prior contents and synchronizes new contents: side effects and ownership preclude treating the entire sync stage as pure worker computation."
+        },
+        {
+          "snapshot_id": "S5",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "c0160705fd47a11593b88977ef8e6af5bb5dd0f3",
+          "path": "libs/hwui/DeferredLayerUpdater.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/DeferredLayerUpdater.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            143,
+            174
+          ],
+          "exact_excerpt": "if (mUpdateTexImage) {",
+          "evidence_state": "source_verified",
+          "semantics": "Deferred layer apply may take SurfaceTexture consumer ownership and dequeue the newest input with release-fence and wait callbacks. Input consumption is not proof of an output buffer or presentation; reordering can change chosen content."
+        },
+        {
+          "snapshot_id": "S2",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "e4be5fa8d39e289fd95742b6cc21666245975892",
+          "path": "libs/hwui/renderthread/RenderProxy.cpp",
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/RenderProxy.cpp",
+          "verification": "fixed local public Git mirror; source bodies/control flow inspected",
+          "applicability": "upstream_reference_not_vendor_build_mapping",
+          "line_range": [
+            181,
+            189
+          ],
+          "exact_excerpt": "return mDrawFrameTask.drawFrame();",
+          "evidence_state": "source_verified",
+          "semantics": "RenderProxy delegates syncAndDrawFrame to the shared DrawFrameTask; destruction has a separate runSync lifetime fence and cannot be freely made asynchronous."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_investigation.cpp",
+          "line_range": [
+            909,
+            955
+          ],
+          "symbol": "query_aosp_frame_context complete same-task RT tail",
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/analysis_dependencies.cpp",
+          "line_range": [
+            877,
+            948
+          ],
+          "symbol": "find_render_thread / plan_post_and_wait",
+          "sha256": "375a6869be0412eeb92ca5862229c8b284cf2d731c302045821f29e76879f534",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            194,
+            227
+          ],
+          "symbol": "advise role exclusion",
+          "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_business.cpp",
+          "line_range": [
+            270,
+            283
+          ],
+          "symbol": "project_optimization_advice production composition",
+          "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        },
+        {
+          "path": "native/unit_optimization_evidence.cpp",
+          "line_range": [
+            110,
+            165
+          ],
+          "symbol": "existing component/source/semantic evidence gates",
+          "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85",
+          "content_identity": "working_tree_bytes; HEAD alone does not identify in-flight edits"
+        }
+      ],
+      "required_facts": [
+        "work_instance + 对象生命周期 + 内容/状态代次 + source/physical execution/clock + operation/observation + 实际目标消费者",
+        "候选工作输入何时稳定、输出由哪个消费点读取、业务必须完成的期限、线程亲和/上下文/锁/回调/副作用/取消与资源释放义务",
+        "当前可控构建的 repository/commit/path/symbol、前像摘要与真实修改块；上游 HWUI 消费位置只能作约束参考",
+        "同质正常/异常人口及 CPU Running/Runnable/等待组成；有队列就绪/实际消费端点才量移位可用窗口；缺事实保持未知"
+      ],
+      "observable_edges": [
+        "源码已证 MODE_FULL 消费 staging，而 MODE_RT_ONLY、动画、位置回调等路径不同",
+        "源码已证 DeferredLayerUpdater 可能获取输入消费者所有权/最新 buffer；不表示本次实际发生或输出已呈现",
+        "源码未发射独立的 prepareTextures 返回值、每对象代次/消费关联、signal分支标签；通用 B/E 不能还原这些事实"
+      ],
+      "causal_conditions": [
+        "首选动作范型：把已核验纯数据准备从当前关键同步路径移到更早的受控后台任务，发布不可变且同代次结果，保留 UI/RT 上原有提交与消费顺序；不把 RenderNode staging 同步整体移到任意线程",
+        "必要条件：提前已知输入；工作不依赖当前 UI/GL上下文；无外部可见副作用；取消/过期结果不发布；任务在实际消费者之前完成且不令消费者新增同步等待",
+        "消费者必须拿到同义结果与目标代次；动画/位置监听/资源归还/SurfaceTexture最新内容等义务保持；只有同输入跨帧重复证据才另考虑复用",
+        "若观察到的只是队列/调度饥饿，则工作移位可能无益或加重竞争；先复用现有根因调查，不从父阶段墙钟估算收益",
+        "ready 必须同时具备本次机制、有效修改位置、版本映射、业务等价、外部证据门禁与验证；本次不具备这些输入，不能注册新 ready 配方"
+      ],
+      "counterexamples": [
+        "把 pushStagingPropertiesChanges 移过后续 UI mutation 会读到错误代次；把 display-list move 当纯计算会破坏子节点引用和销毁顺序",
+        "RT_ONLY 动画或 position listener 需要当前帧状态，不能提前缓存成上帧结果",
+        "挪动 DeferredLayerUpdater dequeue 会改变最新输入的选择及 ownership/release-fence 协议",
+        "直接删除 postAndWait 或强行令 prepareTextures=true 会绕过对象访问/缓存条件；较短 UI 等待不证明相同画面或 GPU 完成",
+        "提前后台计算与 RT 争 CPU、纹理缓存或内存，后续消费者仍需等待，可能只移动耗时或增加长尾",
+        "无输出目标/跳帧也可能有必要同步、清理或 future 回调；未绘制不等于可删除"
+      ],
+      "version_scope": {
+        "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown; no device inference",
+        "other_versions": "not automatically applicable",
+        "platforms": [
+          "aosp",
+          "guest only with proven Android component/identity"
+        ],
+        "oh": "not_applicable to Android handoff; no invented RenderThread"
+      },
+      "before_after_behavior": {
+        "before": "候选纯准备与当前同步路径串行，只有在实际调用证据存在时成立",
+        "after": "同一输入提前计算为不可变结果，原线程在原消费点取结果；所有状态同步/资源和完成协议保留；不满足条件时拒绝 ready，明确缺事实；estimated_gain_ns=null"
+      },
+      "implementation_target": {
+        "owner": "A10 mechanism/work evidence; A05 S03 action eligibility; A00 aligns new fields",
+        "cpp": [
+          "native/analysis_evidence.cpp and native/unit_investigation.cpp: bounded work/consumer evidence through existing query composition",
+          "native/unit_optimization_evidence.cpp: implement required semantic adapter only after contract alignment",
+          "native/unit_optimization_advisor.cpp: consume qualified non-stage opportunity/diagnosis via existing composition; retain role=1 exclusion",
+          "native/unit_optimization_knowledge.cpp: only add reviewed recipe if a real supported transformation is supplied"
+        ],
+        "python": "输入解码/授权、source_contexts装配、持久化/报告；无消费者匹配或可移位性决策",
+        "actual_application_change_site": null,
+        "upstream_reference_is_not_change_site": true,
+        "change": "本次交定向补证与准入设计；未提供真实应用位置，不生成补丁/注册配方/执行应用修改"
+      },
+      "budget_cost": {
+        "policy": "Use existing frozen source/scope/query/node/byte allowance and ControlView cancellation. No added Trace scans, fresh child budgets, parser cache change or broad migration.",
+        "complexity": "在既有有界 WorkEvidenceView/索引按 work/object/generation/consumer 比较，避免逐帧扫全Trace；上限未定义的维度交U01/G00，不能自行无限扩容",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed",
+        "resource_risks": [
+          "提前计算增加驻留和峰值；要受现有字节额度约束",
+          "新增并行任务必须用已有运行额度；不得线程池套线程池"
+        ]
+      },
+      "test_cases": [
+        {
+          "id": "P03+",
+          "input": "公开最小样例中输入稳定的纯准备；同代次不可变结果；实际消费关系与精确可改前像齐全",
+          "expected": "满足全部条件才给条件性动作；执行前后输出/生命周期等价，收益另测；本次只设计不实施"
+        },
+        {
+          "id": "P03-",
+          "input": "同名不同对象/代次，UI亲和操作，SurfaceTexture最新输入、必要动画/清理、缺修改位置或消费者",
+          "expected": "needs_context/refuted，不能ready或建议删同步"
+        },
+        {
+          "id": "P03-adversarial",
+          "input": "后台任务未完成、结果过期/取消/回调异常、RT队列饥饿、正常帧同样模式、重复消费",
+          "expected": "不发布错代次，不新增消费者等待或破坏释放；候选被反证；多帧引用影响区间去重，不相加收益"
+        },
+        {
+          "id": "P03-native",
+          "input": "原始合成事件/公开样例适配->正式native->保存/恢复；缺点位/版本不适用/预算/取消",
+          "expected": "缺事实逐项可见、C++实际调用可证，Python无业务回退；独立正反例通过后才交研究准入"
+        }
+      ],
+      "missing": [
+        "具体应用/框架可控工作及已核验代码前像；本次禁止私有数据，未取得",
+        "每对象内容代次、输入就绪/任务就绪/消费端点、线程约束与副作用证据；stock三个标签不足",
+        "实际早/晚signal与skip分支可观测证据；需要公开可审的结构化发射或明确外部采集合同，不能从墙钟猜分支",
+        "固定操作/负载/构建/采集开关的正确性与性能前后对照、回退和停止条件；没有真实业务收益"
+      ],
+      "duplicate_of": [],
+      "increment": "将“可以移位”收紧为可反驳的消费者/代次/副作用合同；未发现足以直接交付新动作的输入。",
+      "related_existing_refs": [
+        "K01:GAP.RP03.stage-no-action (same exclusion retained)",
+        "existing RS2 resource adapters are reused, not reimplemented"
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "gap_id": "GAP.RP03.runtime-artifact-mismatch",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A10/A01",
+      "required": "构建当前源码匹配内核，重跑RP03所需正反例和正式调用；保留本次失败记录"
+    },
+    {
+      "gap_id": "GAP.RP03.production-stage-context",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A10",
+      "required": "P02端到端复证；如已有产出反驳静态推断则不修实现"
+    },
+    {
+      "gap_id": "GAP.RP03.work-shift-consumer-proof",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A10/A05",
+      "required": "P03列出的输入/消费代次/语义义务/实际修改点；无资料不晋升"
+    },
+    {
+      "gap_id": "GAP.RP03.signal-branch-observability",
+      "new_gap": true,
+      "state": "no_observable_rule",
+      "owner": "A10",
+      "required": "通用B/E不编码prepareTextures返回值/跳帧原因；若要确证分支需同任务结构化分支证据。无此证据不能从等待长度断言分支、缓存耗尽或GPU慢"
+    }
+  ],
+  "verification": {
+    "scope": "research only; no product source/build/baseline changes",
+    "source_read": "Fixed public local mirror bodies inspected. Web open of pinned googlesource URL returned inaccessible; no web text treated as evidence.",
+    "native_test": {
+      "command": "runtime/venv/Scripts/python.exe -B -m pytest tests/test_public_mechanisms.py tests/test_r01_research.py tests/test_native_conclusion_orthogonality.py -q -p no:cacheprovider -k 'not actual_abi and not independent_specific and not small and not threshold and not concrete and not multiple and not comparison'",
+      "result": "19 failed, 1 passed, 7 deselected in 22.17s",
+      "exit_code": 1,
+      "classification": "loaded default DLL incompatible with current source/knowledge; no behavioral pass claimed"
+    },
+    "dll": {
+      "path": "build/perfsage_vnext.dll",
+      "sha256": "f5c22ba8434ceb0952ef9bcb9bb39f2473faa8daa372ef6a61a4b32fcd18a76d",
+      "compiled_public_baseline": "48b2bd978cef95c77903642a58870f96bfb30c00dcad7baf82486019d3cf048d",
+      "expected_public_baseline": "abf1654d9f4e3770a99557cd35ae22e9254e19c474c34262b79d6f8c66d0f2d2",
+      "missing_exports": [
+        "perfsage_conclusion_impact_threshold",
+        "perfsage_public_mechanism_role"
+      ]
+    },
+    "native_build": "not performed; researcher owns only RP03.md/json; implementer must build current source and test real native path",
+    "real_trace_observed": false,
+    "business_benefit_validated": false,
+    "bundle_checks": {
+      "required_fields": "passed",
+      "proposal_keys": "unique",
+      "fixed_upstream_commit_path_blob_pairs": 5,
+      "exact_excerpt_range_checks": 16,
+      "current_project_snapshot_drift": [],
+      "note": "Research contract field check; no published production importer/schema was assumed."
+    }
+  },
+  "handoff": {
+    "to": "核绘制 / RG1",
+    "review_request": [
+      "独立核对S1早/晚唤醒与跳帧/futures边界",
+      "用r5/r7/r8核对P02生产上下文是否丢失，区分静态推断与正式输出",
+      "逐条件审P03消费者/代次/副作用反例；不给阶段本身配方"
+    ],
+    "after_acceptance": "A10接U01/U02；涉及动作交A05，知库K02去重登记；本次不改台账、不自动派发其他专题"
+  }
+}

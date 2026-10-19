@@ -188,6 +188,12 @@ public:
     std::vector<std::string> present_names;
     std::array<std::string,6> present_fields{{"display_id","layer_id","active_sequence","slot_index","refresh_hz","virtual_display"}};
     bool present_continuous=false;
+    // Text ftrace line headers carry a container/tool-side thread name that can
+    // disagree with the kernel scheduler comm for the same TID (for example a
+    // compatibility-layer media thread). When set, a comm observed in
+    // sched_switch/sched_wakeup wins over later header names for that TID; the
+    // header name remains the fallback for threads with no scheduling comm.
+    bool scheduler_comm_priority=false;
     Builder();
     void consume(Event);
     // Record a skipped/malformed source event without changing scheduler state.
@@ -208,6 +214,7 @@ private:
     std::map<std::int64_t,std::vector<std::int64_t>> process_candidates;
     std::map<std::string,std::vector<Value>> pending_io,interrupts;
     std::map<std::int64_t,Value> idle;
+    std::set<std::int64_t> scheduler_named;
     void issue(std::int64_t,const std::string&);
     void scheduler_damage(std::int64_t,const std::string&,const std::vector<std::int64_t>&,std::int64_t);
     void observe(std::int64_t,std::int64_t,std::int64_t,const std::string& = "first_observed_event");

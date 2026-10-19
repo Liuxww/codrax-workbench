@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <stdexcept>
 
 namespace perfsage::unit {
 
@@ -53,6 +54,7 @@ struct FrameDirectoryRow {
     I start_ns=0,end_ns=0;
     I application_code=-1;
     I detection_state=-1; // -1 unmeasured/unknown, 0 normal, 1 observed anomaly.
+    std::uint8_t frame_platform=0; // Actual directory row: 0 unknown, 1 AOSP, 2 Harmony.
 };
 struct FrameDirectory {
     std::vector<FrameDirectoryRow> rows; // All required frames, not just problem operations.
@@ -123,7 +125,36 @@ struct ComparisonItem {
     Value comparison=Value::object(); // Original paired/cohort/uncomparable fields.
     std::vector<FunctionDelta> function_deltas;
 };
+// Trusted host-generated PREPAID optional evidence allocations, never a client
+// quota or counters restored from saved JSON. Source/loader residency is excluded.
+// Shared limits remain 8MiB derived / 256KiB new strings. Memory never grants
+// queries: D13 derives its separate basic allowance from authorized frames.
+struct EvidenceMemoryReservation {
+    std::size_t derived_bytes=0,string_bytes=0;
+};
+// Only host-produced prepaid allocations are combined here. These limits are
+// the existing optional metadata envelope, never a user query/memory grant.
+inline EvidenceMemoryReservation combine_evidence_reservations(
+        const EvidenceMemoryReservation& a,const EvidenceMemoryReservation& b) {
+    constexpr std::size_t bytes=8*1024*1024,strings=256*1024;
+    if(a.derived_bytes>bytes||b.derived_bytes>bytes-a.derived_bytes||
+            a.string_bytes>strings||b.string_bytes>strings-a.string_bytes)
+        throw std::invalid_argument("native optional evidence reservations exceed shared envelope");
+    return {a.derived_bytes+b.derived_bytes,a.string_bytes+b.string_bytes};
+}
+// Immutable views borrowed from verified unit results, never whole-document clones.
+struct ComparisonMeasurementUnitView {
+    const Value* measurements=nullptr;
+    const Value* unit_asset_reference=nullptr;
+};
+enum class ComparisonPopulationProof {unverified,source_disjoint_units_verified};
+Value reduce_comparison_measurements(const std::vector<ComparisonMeasurementUnitView>&,
+    EvidenceMemoryReservation& measurement_reservation,
+    const EvidenceMemoryReservation& prior_reservation,const ControlView&,
+    ComparisonPopulationProof proof=ComparisonPopulationProof::unverified);
 struct ComparisonPlan {
+    EvidenceMemoryReservation audit_reservation; // M02 only; preserve original diagnostic binding.
+    EvidenceMemoryReservation measurement_reservation; // M03 only; combined by composer before U02.
     std::vector<ComparisonItem> items;
     Value contract=Value::object();
     Value operation_bindings=Value::array();
@@ -152,6 +183,71 @@ struct PopulationOutput {
     Value continuation=Value::object();
 };
 
+struct WorkIdentityView {
+    struct Source {
+        // Descriptor is borrowed from the composer's SourceSet, which must
+        // outlive all view consumers. The view must not escape execute_unit.
+        // lifetime owns underlying facts only, NOT the descriptor object.
+        const Value* descriptor=nullptr;
+        std::shared_ptr<const void> lifetime;
+    };
+    std::vector<Source> sources;
+    EvidenceMemoryReservation prior_reservation; // Already-live M02+M03 optional projections.
+    bool identity_table_limited=false; // Composer prepays all simultaneous reference copies.
+    Value unit_ref=Value::object(); // unit_identity, analysis_fingerprint, kind, parser_revision only.
+    struct PopulationCoverage {
+        enum class Status {not_recorded,incomplete,complete};
+        Status status=Status::not_recorded;
+        // These are INPUT scope/window counts, never frame denominators.
+        I requested=-1,enumerated=-1,not_examined=-1;
+        const char* unit="not_recorded";
+        const char* reason="population_enumeration_not_recorded";
+    } population_coverage;
+};
+struct WorkEvidenceView {
+    struct Scope {
+        std::size_t source_index=0,ordinal=0;
+        I tid=0,start_ns=0,end_ns=0;
+        const Value* observation=nullptr;
+        const Value* finding=nullptr;
+        std::shared_ptr<const ScopeEvidence> evidence;
+        std::size_t first_work=0,work_count=0,omitted_work=0;
+        bool control=false;
+    };
+    WorkIdentityView identities;
+    std::vector<Scope> scopes;
+    // Tight index columns borrow the immutable nine/six/two-width query rows.
+    std::vector<std::uint32_t> scope_index;
+    std::vector<std::size_t> call_index;
+    struct Relation {std::uint32_t scope_index=0;const Value* evidence=nullptr;};
+    std::vector<Relation> wakeup_sources; // Borrowed original wake edges: causal_claim stays false.
+    std::vector<std::size_t> relation_offsets; // CSR, scopes.size()+1.
+    Value normal_population=Value::object(); // Existing frozen inventory counters, not a rescan.
+    std::size_t omitted_scopes=0;
+    std::size_t unavailable_sources=0;
+    std::size_t derived_bytes=0;
+    bool capacity_limited=false;
+};
+WorkEvidenceView collect_work_evidence(const ScopePlan&,const EvidenceSet&,
+    const InvestigationResults&,const WorkIdentityView&,const ControlView&);
+WorkIdentityView::PopulationCoverage work_population_coverage(const ScopePlan&,
+    const Value& frozen_rows,const Value& native_window_rows,const Value& source_summaries,
+    const std::string& kind,const ControlView&);
+// Returns exactly analysis_depth_summary and work_evidence_summary.
+Value project_work_evidence(const WorkEvidenceView&,const ControlView&);
+// Summary references borrow original receipt fields. No whole-analysis copies.
+struct WorkEvidenceSummaryRef {
+    const Value* unit_ref=nullptr;
+    const Value* depth=nullptr;
+    const Value* work=nullptr;
+};
+Value reduce_work_evidence(const std::vector<WorkEvidenceSummaryRef>&,
+    const Value& frozen_population_ref,const ControlView&,
+    const EvidenceMemoryReservation& prior_reservation={});
+// project/reduce may return an empty Object if an invalid/exhausted host prepaid
+// reservation leaves no room for the fixed optional header. Consumers skip absent
+// fields: legacy absence means not_recorded/unknown, never normal or checked.
+
 // Agent 1. Parser/range policies are the applicable frozen config sections.
 SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     const Value& parser_policy,const ControlView&);
@@ -175,6 +271,8 @@ ComparisonPlan plan_comparisons(const SourceSet&,const ScopePlan&,const Evidence
 PopulationOutput validate_population(const ScopePlan&,const EvidenceSet&,
     const ComparisonPlan&,const InvestigationResults&,ScopeQueryPort&,
     const Value& validation_policy,Value& budget_state,const ControlView&);
+// Frozen saved-summary population only: no fact queries or live history IO.
+Value frozen_history_population(const Value& history_summary_input,const ControlView&);
 Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_input,
     const ControlView&);
 

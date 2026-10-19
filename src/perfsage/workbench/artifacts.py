@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -126,6 +127,9 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
             if outcome_status not in ('completed','partial'):raise ValueError('invalid publication outcome')
             if not record_worker_outcome(db,job_id,attempt,outcome_status,outcome_progress or {},authorized=authorized):
                 raise RuntimeError('publication owner changed inside transaction')
+        if outcome_status in ('completed','partial'):
+            from .evolution_collection import enqueue_publication
+            enqueue_publication(db,current,prepared)
     return True
 
 
@@ -191,7 +195,17 @@ def artifact_response(store,row,operation,load_id=None):
         from ..vnext.frame_explanation_assets import prepare
         from ..vnext.report import render_saved_chunks
         prepare(source)
-        html=''.join(render_saved_chunks(source,projection=_project))
+        # Producer-sanitized collection state (owner: evolution_collection).
+        # Workspace paths, bindings and evidence locations stay out of the page.
+        from .evolution_collection import read_job_status
+        try:
+            with store.db() as db:
+                gap_collection_status=read_job_status(db,row['job_id'])
+        except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
+            gap_collection_status=dict(status='unavailable',coverage='unknown',
+                reason='gap_collection_status_unavailable',error=type(exc).__name__)
+        html=''.join(render_saved_chunks(source,projection=_project,
+            gap_collection_status=gap_collection_status))
     else:
         from ..vnext.result_store import read_result
         data=_project(read_result(source))

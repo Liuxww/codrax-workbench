@@ -10,7 +10,7 @@ from .task_publication import PublicationGate
 from .execution_control import check_cancelled as _check
 from .native_checkpoints import _document, _encode, _saved, _load_outcome, _resume_state
 from .native_execution import _request, _execute_jobs, _reduce
-from .history_snapshots import freeze_marker_history, freeze_history
+from .history_snapshots import freeze_marker_history, freeze_history, history_reduction_input
 from .run_store import read_json, append_event
 from .run_control import cancellation_requested
 from .run_identity import _analysis_fingerprint
@@ -90,11 +90,17 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
         fingerprint=_analysis_fingerprint(manifest,manifest['config'].get('backend','numpy'))
         context=AnalysisContext(run,manifest,manifest['config'],manifest['config'].get('workers',8),
             manifest['config'].get('backend','numpy'),fingerprint,Catalog(run.parent/'catalog.sqlite'),perf_counter())
-        history=freeze_history(run,fingerprint,manifest['config'].get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,require_existing=True)
+        history=freeze_history(run,fingerprint,manifest['config'].get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,require_existing=True,
+            result_refs=manifest['config'].get('history_result_refs'),
+            read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
+            comparison_pairs=manifest['config'].get('history_comparison_pairs'))
+        history_input=history_reduction_input(run,manifest['config'].get('history_runs') or [],order)
         marker_history=freeze_marker_history(run,require_existing=True)
         if order.get('marker_history_sha256')!=hashlib.sha256(_encode(marker_history)).hexdigest():
             raise ValueError('native continuation marker history snapshot changed')
         manifest=dict(manifest,selected_history=history,**marker_history)
+        if 'selected_history_catalog' in history_input:
+            manifest['selected_history_catalog']=history_input['selected_history_catalog']
         if order.get('fragment_plan_sha256'):
             fragment_plan=_document(run/'native-fragment-plan.json')
             if hashlib.sha256(_encode(fragment_plan)).hexdigest()!=order['fragment_plan_sha256']:
@@ -133,13 +139,17 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
             journal['prior_node_counts']=_continuation_node_counts(base_refs,requested)
         atomic_json(journal_path,journal,ensure_ascii=False)
         root=run/'native-unit-checkpoints';references=[];started=perf_counter()
+        # One immutable metric-location index shared by every continued unit.
+        from .metric_locations import MetricLocationIndex
+        metric_records=manifest.get('metrics',[])
+        metric_index=MetricLocationIndex(metric_records)
         for reference in base_refs:
             eligible=reference.get('continuation_observation_ids') or []
             chosen=[value for value in eligible if not requested or value in requested]
             if not chosen:references.append(reference);continue
             identities={value['source_id'] for value in reference['source_identities']}
             sources=[source for source in manifest['sources'] if source['source_id'] in identities]
-            part=dict(manifest,sources=sources,metrics=batch_metrics(manifest.get('metrics',[]),sources))
+            part=dict(manifest,sources=sources,metrics=batch_metrics(metric_records,sources,index=metric_index))
             unit_id=stable_id('native-continuation',[reference['unit_identity'],journal['generation'],command])
             request=_request(part,unit_id,fingerprint,implementation,
                              continuation=_resume_state(reference))
@@ -151,7 +161,8 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
         journal['receipts']=references
         atomic_json(journal_path,journal,ensure_ascii=False)
         result=_reduce(manifest,references,fingerprint,implementation,cancelled=cancelled,
-            extra=dict(continuation_request=dict(command,generation=journal['generation']),prior_result=metadata))
+            extra=dict(continuation_request=dict(command,generation=journal['generation']),prior_result=metadata),
+            **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         if result.get('analysis_generation')!=journal['generation']:
             raise native_unit.NativeUnitRejected('native continuation omitted its result generation')
         context=AnalysisContext(run,manifest,manifest['config'],manifest['config'].get('workers',8),

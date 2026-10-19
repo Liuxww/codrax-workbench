@@ -72,6 +72,13 @@ class ObjectRef <<value>> {
   +schema_version: Version
   +access_domain: AccessDomain
 }
+class OptimizationEvidenceInput <<module>> {
+  +freeze_sources: explicit input bindings + byte-exact receipts + compact asset refs; no facts
+  +existing source_contexts inline or hash-bound bundle; no directory discovery or Trace reads
+  +source snapshots are byte-exact content-addressed local copies
+  +evidence_identities(sources): optional analysis identity; no-evidence tasks unchanged
+  +no diff / IO / sampling / root or readiness decisions in Python
+}
 AdapterSelection ..> InputAdapter : capability selection
 TraceStreamerAdapter ..|> InputAdapter : implements
 NativeTraceAdapter ..|> InputAdapter : implements
@@ -83,4 +90,5 @@ FactRef *-- SourceIdentity : 1 identity
 FactRef --> ObjectRef : immutable columns
 EvidenceRef --> FactRef : 1 versioned source
 EvidenceRef --> ClockAlignment : clock provenance
+OptimizationEvidenceInput ..> SourceIdentity : bind optional artifact to existing source identity
 @enduml

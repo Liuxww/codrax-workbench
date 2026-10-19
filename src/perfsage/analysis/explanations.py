@@ -50,8 +50,15 @@ FUNCTION_RULES=tuple((key,title,re.compile(pattern),state,source)
 
 
 def is_unresolved_placeholder(title):
-    return title in {'原因未明确','原因未明','根因未明确','原因待确认',
-                    '长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认'}
+    from perfsage.interval_ops import native_library
+    from .decision_kernel import _bound
+    import ctypes
+    library=native_library()
+    if not hasattr(library,'perfsage_conclusion_placeholder'):
+        raise RuntimeError('Conclusion placeholder contract missing; rebuild the C++ analysis library')
+    status=_bound(library,'perfsage_conclusion_placeholder',(ctypes.c_char_p,))(str(title or '').encode('utf8'))
+    if status not in (0,1):raise ValueError('Invalid conclusion label')
+    return bool(status)
 
 
 def append_explanations(existing,causes, *, preserve_primary=True,context=None):

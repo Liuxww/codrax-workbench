@@ -68,6 +68,8 @@ class HistoryComparison <<value>> {
   +limitations: ReasonSet
   +snapshot_ref: QuerySnapshotRef
   +measurement_coverage: CoverageSummary
+  +history_comparison_detail?: history-comparison-detail/1; H01 actual global producer and saved readback independently accepted; H02 difference projection separate
+  +H02 staged differences: history-comparison-differences/1; numeric_basis additive, exact int64 endpoints/wide deltas retained; unknown status is not normal; native and report acceptance pending
 }
 class ReportProjector <<service>> {
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
@@ -75,6 +77,8 @@ class ReportProjector <<service>> {
   +render(view): ArtifactRef
   +bind native calculations to frozen input rows; restore order including failed rows
   +Python envelope / audit graph only; no root, coverage or impact recomputation
+  +startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason
+  +optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]
 }
 class PreparedReportFrames <<resource>> {
   +source_identity: ArtifactGeneration?

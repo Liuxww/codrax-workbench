@@ -1,0 +1,866 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "revision": 1,
+  "topic_id": "RP32",
+  "researcher": "探响应",
+  "reviewer": "RG8 核响应",
+  "implementation_owner": "A11 启研 / A03 对帧",
+  "question": "操作触发→处理与等待→结果就绪→实际可见反馈各端点有哪些 Trace/日志证据，缺终点时如何给下界，如何把专家排查步骤变成确定性事实查询与判定？",
+  "analysis_objectives": [
+    "interaction_latency"
+  ],
+  "r00_objective_mapping": {
+    "interaction_latency": "本专题主目标：触发/就绪/可见端点与缺失端点下界",
+    "frame_jank": "只复用既有帧检测状态与首根因，不新增丢帧计量",
+    "startup": "复用启动首帧端点阶梯语义，不改启动指标"
+  },
+  "read_contracts": [
+    "AGENTS.md",
+    "docs/agent-tasks/implementation-v2/README.md",
+    "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+    "docs/agent-tasks/implementation-v2/research-parallel-checklist.md（统一合同，RP32 段）",
+    "docs/agent-tasks/implementation-v2/design-addendum.md（D12–D16）",
+    "docs/agent-tasks/implementation-v2/research-pool/README.md（R00 固定来源包）",
+    "docs/architecture-v1/content-target-jank-design.md",
+    "docs/architecture-v1/contracts.md（2026-10-18 G00 响应增量条、目录操作目录、内容生产通路关联、异步端点、非指标范围观测身份）",
+    "docs/architecture-v1/external-optimization-loop.md",
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP01.md（输入实例身份与帧归属，避免重复）"
+  ],
+  "r00_package": {
+    "index": "src/perfsage/knowledge/research_pool_index.json",
+    "sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885",
+    "note": "本专题修订时 index 的实测摘要；RP01 修订记录为 c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21，说明索引在两次交付之间被修订过。RP32 固定的是当前摘要，派发视图（package_id R00-RP32）由同一文件现读得到。",
+    "k01_refs": [],
+    "k01_conclusion": "响应范围由 G00 设计为实施边界（analysis_objective=interaction_latency + response_scope_refs），端点可见性证据尚未实现",
+    "subquestions": [
+      "GAP.RP32.visible-endpoint-evidence",
+      "GAP.RP32.interaction-latency-contract"
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "S01",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+      "path": "core/java/android/view/ViewRootImpl.java",
+      "line_range": [10468, 10572],
+      "line_ranges": [[10468, 10572], [10482, 10482], [10495, 10504], [10542, 10544]],
+      "exact_excerpt": "deliverInputEvent(q);",
+      "excerpts": [
+        {"line": 10482, "text": "mViewFrameInfo.setInputEvent(mInputEventAssigner.processEvent(q.mEvent));"},
+        {"line": 10496, "text": "Trace.asyncTraceBegin(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","},
+        {"line": 10502, "text": "q.mEvent.getEventTimeNanos() + \" id=0x\""},
+        {"line": 10543, "text": "Trace.asyncTraceEnd(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","}
+      ],
+      "sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 590536）",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java#10468",
+      "trace_observed": false
+    },
+    {
+      "id": "S02",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "a8e68b71f5cc8261142d7fa295d27f8f6b8bc5d2",
+      "path": "core/java/android/view/InputEvent.java",
+      "line_range": [190, 213],
+      "line_ranges": [[190, 213]],
+      "exact_excerpt": "in the {@link android.os.SystemClock#uptimeMillis} time base.",
+      "sha256": "c28b0de39e8232e074dc3e2e9729fd5f1e3b6b7d48f4369508e12e0b3ce991bb",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 9027）",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEvent.java#190",
+      "trace_observed": false
+    },
+    {
+      "id": "S03",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "30d9aaa4b1448858498511cb4ee4617453860c23",
+      "path": "core/java/android/view/InputEventAssigner.java",
+      "line_range": [23, 84],
+      "line_ranges": [[23, 45], [55, 84]],
+      "exact_excerpt": "return mDownEventId;",
+      "sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 3444）",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEventAssigner.java#23",
+      "trace_observed": false
+    },
+    {
+      "id": "S04",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "46f14729e5e204eac367d8506dbe37df001fc35c",
+      "path": "core/java/android/view/ViewFrameInfo.java",
+      "line_range": [35, 79],
+      "line_ranges": [[35, 79]],
+      "exact_excerpt": "frameInfo.frameInfo[FrameInfo.INPUT_EVENT_ID] = mInputEventId;",
+      "sha256": "5ed06c7f766764e5e39e4d157d947e51690811a063f4f7b5864c405fb5e4bf81",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 2354）",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewFrameInfo.java#35",
+      "trace_observed": false
+    },
+    {
+      "id": "S05",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+      "path": "core/java/android/view/Choreographer.java",
+      "line_range": [998, 1004],
+      "line_ranges": [[998, 1004]],
+      "exact_excerpt": "Trace.TRACE_TAG_VIEW, \"Choreographer#doFrame \" + timeline.mVsyncId);",
+      "sha256": "cce0388dee10e9c2ddb24ff50fc4c2c211d1f7d74d3085dcd4ca38518cbd6545",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 67741）",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java#998",
+      "trace_observed": false
+    },
+    {
+      "id": "S06",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "b1f479faadffedd22dd2f12e16f3aa965b4c8e6b",
+      "path": "libs/hwui/FrameInfo.h",
+      "line_range": [36, 45],
+      "line_ranges": [[36, 45], [99, 102]],
+      "exact_excerpt": "InputEventId,",
+      "sha256": "5257049ba2d5eb3fce214435e9d6a449249f9608516a6a6d8481c6b3b48dc8b8",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 7347）",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/FrameInfo.h#36",
+      "trace_observed": false
+    },
+    {
+      "id": "S07",
+      "repository": "https://github.com/openharmony/communication_ipc.git",
+      "commit": "aa4cde3ae634c4ddb030fcfd39a9e964e33a684c",
+      "blob": "c39c19b6f7af9a64c9dbbe3418a9c4b8b6a4ef5b",
+      "path": "ipc/native/src/core/invoker/source/hitrace_invoker.cpp",
+      "line_range": [36, 163],
+      "line_ranges": [[36, 85], [87, 102], [116, 163]],
+      "exact_excerpt": "HiTraceChain::Tracepoint(HITRACE_TP_CR, childId, \"SYNC handle=%d,code=%u\", handle, code);",
+      "sha256": "169a6f3484906c8a738b3f84baee2006633af3d0845b1d79c77035714bc289f6",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 6228）",
+      "url": "https://github.com/openharmony/communication_ipc/blob/aa4cde3ae634c4ddb030fcfd39a9e964e33a684c/ipc/native/src/core/invoker/source/hitrace_invoker.cpp",
+      "trace_observed": false
+    },
+    {
+      "id": "S08",
+      "repository": "https://github.com/openharmony/communication_ipc.git",
+      "commit": "aa4cde3ae634c4ddb030fcfd39a9e964e33a684c",
+      "blob": "1da92858e76bbf6c3fb58d6b988c16af8cf542d2",
+      "path": "ipc/native/src/core/invoker/source/binder_invoker.cpp",
+      "line_range": [174, 197],
+      "line_ranges": [[174, 197], [798, 821]],
+      "exact_excerpt": "HiTraceId childId = HitraceInvoker::TraceClientSend(handle, code, newData, flags, traceId);",
+      "sha256": "d05264ffee8a57b0759623a5576c95c850910acf0383225585d6bafc74e473f0",
+      "verification": "source_verified_not_device_observed",
+      "verification_method": "本地固定裸镜像按 commit:path 取 blob，重算 Git blob SHA1 与文件体 SHA256（字节长度 61159）；blob 1da92858 与 R00 来源目录记录一致",
+      "url": "https://github.com/openharmony/communication_ipc/blob/aa4cde3ae634c4ddb030fcfd39a9e964e33a684c/ipc/native/src/core/invoker/source/binder_invoker.cpp",
+      "trace_observed": false
+    },
+    {
+      "id": "D01",
+      "repository": "https://perfetto.dev/docs/concepts/clock-sync",
+      "commit": null,
+      "blob": null,
+      "path": "docs/concepts/clock-sync",
+      "line_range": null,
+      "exact_excerpt": "On Linux/Android, Ftrace events are emitted using the CLOCK_BOOTTIME clock, but the Android event log uses CLOCK_REALTIME. Some other data sources can use CLOCK_MONOTONIC.",
+      "verification": "official_document_semantics_only",
+      "note": "官方文档只支撑时钟域语义，不证明任何设备/采集行为；跨 trace/机器同名时钟是不同节点、需显式边",
+      "url": "https://perfetto.dev/docs/concepts/clock-sync",
+      "trace_observed": false
+    }
+  ],
+  "current_implementation_refs": [
+    {
+      "id": "C01",
+      "path": "native/analysis_unit.cpp",
+      "line_ranges": [[72, 100], [355, 380], [451, 477], [568, 700]],
+      "sha256": "66d85aa1ac7534e1c0b2585824804fdaeb94ee58b2697482913afa0e1a6f5f46",
+      "fact": "native-analysis-unit-request/1 只接受 kind=trace|fence-gap|startup；阶段顺序 load_sources→plan_scopes→measure_scopes→plan_comparisons→investigate→result_projection；请求未做未知字段拒绝（新增可选字段不会破坏旧请求，但也必须显式读取）"
+    },
+    {
+      "id": "C02",
+      "path": "native/unit_operations.cpp",
+      "line_ranges": [[24, 71], [111, 131], [148, 265], [304, 380], [543, 543]],
+      "sha256": "8e6f07c70ff5b689f0a146e83302fdd3273a1fb6c6b9d6ae2d0ece73f2479870",
+      "fact": "操作身份/半开区间绑定/最短操作优先/歧义拒绝/时钟换算与结束端点扣不确定度的唯一实现；matching_policy=same_source_half_open_interval/1"
+    },
+    {
+      "id": "C03",
+      "path": "native/unit_presentation.cpp",
+      "line_ranges": [[28, 47], [48, 99]],
+      "sha256": "95cd83ba73cc9de077be53f4ec5b3f55b5c1b580e3959c00d231e86a17df2785",
+      "fact": "唯一 presentation_claim=true 的产生点；需 frame_timeline_clock=perfetto_trace_time、唯一 display token、presented 类型、signal>=app_ready、同 token+layer 唯一；明确禁止 nearest-timestamp 回退"
+    },
+    {
+      "id": "C04",
+      "path": "native/unit_scopes.cpp",
+      "line_ranges": [[656, 746], [1040, 1075], [1172, 1174], [1810, 1945], [2165, 2231], [2386, 2412], [2926, 2962], [3265, 3279]],
+      "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+      "fact": "启动首帧端点阶梯与 Harmony 呈现链（present fence 等待结束）；fence 窗口 boundary/歧义原因；wait_return_upper_bound 与 explicit_fence_signal 语义；自动 guest 启动 observation 的 response_ns 固定写 null 且 response_evidence=desktop_presentation_not_observed（unit_scopes.cpp:2397、2405）；其它启动路径只写 response_evidence=not_observed 而无该键（:2741、:2956、:2545）；presentation_validation 按 scope.frame_links 生成"
+    },
+    {
+      "id": "C05",
+      "path": "native/unit_clock.cpp",
+      "line_ranges": [[51, 85]],
+      "sha256": "7d8ad481b4ccc42fabcecbd91a9940a1001cfa813b467522f4503522c8566b8a",
+      "fact": "唯一 clock_alignment 生产者：sync points / 文件名+capture_start（uncertainty 999999999）/ 文件名+首事件（0）/ conflicting_sync_points / wall_clock_anchor_missing / capture_start_clock_missing"
+    },
+    {
+      "id": "C06",
+      "path": "native/unit_lifecycle_facts.cpp",
+      "line_ranges": [[140, 209], [280, 300]],
+      "sha256": "ea011266dd40b91d2ff14dfdb2b89e4630fcf4de746f399e211aa144100d42b2",
+      "fact": "IPC 记录含 sent_ns/received_ns/reply_received_ns/flags 与 relationship.kind=await_result；service_boundary=request_received_to_reply_sent_not_business_only"
+    },
+    {
+      "id": "C07",
+      "path": "native/unit_supplementary_explanations.cpp",
+      "line_ranges": [[475, 480], [2618, 2648], [2803, 2840]],
+      "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+      "fact": "既有输入处理实测解释并写明：事件时间不是排队起点、异步 deliverInputEvent 不能当调用栈或已确认输入到呈现延迟；presentation/input 关系族消费者要求 relationship.kind=frame_submission/input_frame 与 waiting_thread_id"
+    },
+    {
+      "id": "C08",
+      "path": "native/aosp_markers.h",
+      "line_ranges": [[38, 59], [86, 86]],
+      "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8",
+      "fact": "已严格校验 deliverInputEvent src=0x.. eventTimeNano=.. id=0x.. 名字，但只返回布尔类别，不返回字段"
+    },
+    {
+      "id": "C09",
+      "path": "native/unit_frame_matching.cpp",
+      "line_ranges": [[255, 273]],
+      "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+      "fact": "三条既有交互事件来源：目录事件、App 线程 ACTION_*、InputDispatcher publishMotionEvent（按 inputChannel 子串匹配应用名）；ambiguous_input 时不给帧赋锚点"
+    },
+    {
+      "id": "C10",
+      "path": "native/unit_sources.cpp",
+      "line_ranges": [[844, 899], [1662, 1663]],
+      "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+      "fact": "FrameTimeline 导入列集为 id/ts/dur/upid/pid/surface_token/display_token/layer_name/present_type/on_time_finish/prediction_type/jank_type/gpu_composition/is_buffer；不含任何输入事件列；能力状态 imported_from_perfetto_sqlite|unavailable|invalid_optional_export_family"
+    },
+    {
+      "id": "C11",
+      "path": "native/scenario_investigation.cpp",
+      "line_ranges": [[71, 79]],
+      "sha256": "26404afee6804a3964057457531368618a2cf4283bce678bebc92404836b2ef5",
+      "fact": "one-way（FLAG_ONEWAY=1）不得归因远端业务执行/应答，返回明确原因码"
+    },
+    {
+      "id": "C12",
+      "path": "native/unit_optimization_knowledge.cpp",
+      "line_ranges": [[214, 223]],
+      "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4",
+      "fact": "input_critical_path 已有必要工作/附属工作拆分的前提与反例，是 O01 唯一可复用的动作知识"
+    },
+    {
+      "id": "C13",
+      "path": "src/perfsage/workbench/contracts.py",
+      "line_ranges": [[6, 7], [15, 24]],
+      "sha256": "81be57f127085d75e58ca6c8b363ab032e178c54839af6d6512dbf5e590d62a9",
+      "fact": "TASK_KINDS 只有 trace/fence-gap/startup；analysis_threshold 是既有的每检测器 ms 阈值入口（>=1ms），新增响应阈值须走 G00 登记"
+    },
+    {
+      "id": "C14",
+      "path": "src/perfsage/vnext/native_execution.py",
+      "line_ranges": [[28, 37], [94, 116]],
+      "sha256": "539ebfa9ce98cb98362b72b706173a932c5654979d8098c7d7c7b96a66031aa0",
+      "fact": "原生请求装配点（kind 透传）；已把 operation_frame_observations.alignment 逐来源写日志"
+    },
+    {
+      "id": "C15",
+      "path": "src/perfsage/vnext/run_identity.py",
+      "line_ranges": [[13, 44]],
+      "sha256": "d31cadd6c915ace3e4b8e03d8b0a234fba56f758b3c956fe9c9de33786750007",
+      "fact": "分析指纹包含 manifest.sources/metrics/present_fences/provider_events/local_scopes/comparison_context/config 与实现版本；新增响应字段必须条件化进入，缺省摘要须逐字节不变"
+    },
+    {
+      "id": "C16",
+      "path": "src/perfsage/vnext/operation_report.py",
+      "line_ranges": [[40, 90]],
+      "sha256": "1b982c6db4c64135e9bca0f11f6fba25da93fccb09b82adcccbc2f83346f20e0",
+      "fact": "操作页复用 operation_frame_observations 与 frame_comparison_scope.operation_origins；新结果族应作为附加 section 展示，不新建执行逻辑"
+    },
+    {
+      "id": "C17",
+      "path": "native/hitrace_name.h",
+      "line_ranges": [[6, 46]],
+      "sha256": "c08c76e8592f3b06b9bc8e1e18ae323d48a33e4b28cddf9fb52aa35791906f11",
+      "fact": "chain/span ID 是元数据、永不作因果边的既有约定；据此按 span 配对 CS/CR 属业务语义变更"
+    },
+    {
+      "id": "C18",
+      "path": "native/unit_window_submission.cpp",
+      "line_ranges": [[159, 185], [235, 249]],
+      "sha256": "43b01c02b0a041e4324fd69e506183462e141f684bc1c651d213300d5f1e9ed1",
+      "fact": "submitted 结论文本为“送显状态待确认”；supply_gaps 复用 operation_target_unresolved/update_requirement_unresolved/all_producer_coverage_unproven/affected_display_opportunity_unresolved"
+    }
+  ],
+  "coverage": {
+    "gap_dispositions": [
+      {
+        "gap_id": "GAP.RP32.interaction-latency-contract",
+        "disposition": "needs_context",
+        "reason": "引用编码与 interaction-latency/1 结果合同在本文具体化（F01/M01），但未实现、未合入 U-RESPONSE；不能标 implemented",
+        "proposals": ["RP32.F01", "RP32.M01"],
+        "next_task": "R14"
+      },
+      {
+        "gap_id": "GAP.RP32.visible-endpoint-evidence",
+        "disposition": "needs_context",
+        "reason": "端点阶梯与准入可实施（F03），但设备侧物理可见性、输入归属导出与目标内容绑定不可证；只能给 presented 级别与下界",
+        "proposals": ["RP32.F02", "RP32.F03", "RP32.F04"],
+        "next_task": "R14"
+      }
+    ],
+    "new_gaps": [
+      {
+        "gap": "RP32.log-source",
+        "kind": "no_observable_rule",
+        "detail": "输入侧只有 ftrace 文本/systrace-HTML/ZIP 与配置化二进制转换（trace_adapters.py:13-23、trace_converter.py:23-24），没有业务日志导入路径；业务日志的时间戳属另一时钟域。需要另行立输入来源合同，本轮不扩展。"
+      },
+      {
+        "gap": "RP32.input-attribution-export",
+        "kind": "needs_context",
+        "detail": "FrameInfo.INPUT_EVENT_ID 在源码存在（S04/S06），但本项目 FrameTimeline 导入不含输入列（C10），设备导出能力未知；与 RP01 C06 结论一致，不重复研究。"
+      },
+      {
+        "gap": "RP32.response-target-binding",
+        "kind": "not_implemented",
+        "detail": "交互操作的目标内容集合未绑定，无法判定哪个 presented 帧是本次响应；F03 定义强/弱关联与拒绝条件，但目标解析本身依赖 content-target-jank-design 第 3/4 节未完成部分。"
+      }
+    ],
+    "observed_edges": [
+      "应用侧输入投递的同步 B/E 与异步切片成对发出（S01）",
+      "输入事件 ID 在源码层写入 FrameInfo 并在 FrameTimeline SurfaceFrame 路径使用（S01/S03/S04/S06）",
+      "OH binder 同步请求有 CS/CR，one-way 无 CR（S07/S08，C11 同构约束）",
+      "FrameTimeline display actual 结束可作为唯一 presented 端点（C03 的 6 条准入）",
+      "启动首帧端点阶梯与 fence 等待上界语义（C04）",
+      "Unix 目录边界经 clock_alignment 换算并在结束端点扣不确定度（C02/C05）"
+    ],
+    "unobserved_edges": [
+      "设备侧是否导出输入归属或输入时间列",
+      "presented 之后的物理可见性（遮挡、亮度、面板时序）",
+      "私有合成器/桥接字段与商业构建点位裁剪",
+      "InputDispatcher 内部派发时延（SRC-GAP.inputflinger 不在固定来源）",
+      "业务日志（logcat/文件）是否可得"
+    ]
+  },
+  "proposals": [
+    {
+      "proposal_key": "RP32.F01",
+      "type": "fact_and_contract",
+      "title": "响应范围请求合同：analysis_objective=interaction_latency + response_scope_refs（interaction-scope-ref/1）",
+      "gap_ids": ["GAP.RP32.interaction-latency-contract"],
+      "priority": "P0",
+      "status": "designed_not_implemented",
+      "fixed_source_evidence": [
+        "docs/architecture-v1/contracts.md:18-23（响应增量沿 kind=trace，显式 objective 与非空已授权 refs；缺省不补写新字段；interaction-latency/1 保存触发、结果就绪、业务完成、可见端点；缺终点为 null，有证明才给下界）",
+        "docs/agent-tasks/implementation-v2/design-addendum.md:212-214（D12 响应慢沿触发→请求→就绪→可见真实身份链；生产接入增量不新增调度器）",
+        "C13 TASK_KINDS=('trace','fence-gap','startup')",
+        "C01 validate_request 只接受三类 kind 且不拒绝未知字段",
+        "C14 _request(kind=...) 是唯一装配点",
+        "C15 分析指纹组成"
+      ],
+      "current_implementation_refs": ["C01", "C02", "C13", "C14", "C15", "C16"],
+      "required_facts": [
+        "manifest.sources 的 source_id 集合（已授权来源）",
+        "同来源、同 scope plan 上的 operation-frame-inventory operations[].operation_id 原文",
+        "operation status ∈ {observed, clock_or_bounds_unavailable, invalid_interval, source_unresolved}",
+        "请求级 analysis_objective 取值域与 kind 组合",
+        "冻结分析身份是否随新字段变化"
+      ],
+      "causal_conditions": [
+        "analysis_objective 存在 ⇒ kind==trace 且 response_scope_refs 非空且全部通过结构校验，否则拒绝 invalid_response_scope_request",
+        "ref.source_id ∈ manifest.sources 且 ref.operation_id 与同来源 inventory identity 逐字符相等",
+        "0 匹配 ⇒ response_scope_unresolved；>1 ⇒ response_scope_ambiguous；两者 scope 置 unavailable、complete=false，不使整个 unit 失败",
+        "去重键 (kind,source_id,operation_id)，保留首次出现顺序",
+        "新字段进入分析身份时，缺省请求的指纹必须逐字节等于当前实现（否则冻结输出与缓存失效）"
+      ],
+      "counterexamples": [
+        "用目录操作名/序号或时间邻近猜操作身份",
+        "用 Trace 内帧号、vsyncId 当范围引用",
+        "引用里携带绝对时间，把应重算的边界冻结",
+        "缺省请求被顺手写入空 objective 或空 refs，改变摘要与输出",
+        "把 refs 解析失败升级为整个 unit 失败，掩盖同批其它来源的成功结果"
+      ],
+      "version_scope": {
+        "applies_to": "当前生产链（native-analysis-unit-request/1，kind=trace）",
+        "kernel_commit": "无上游依赖；操作身份与时钟语义见 C02/C05",
+        "not_applies_to": "startup/fence-gap 请求（rows 形态）；尚未合入 U-RESPONSE 的旧客户端"
+      },
+      "before_after_behavior": {
+        "before": "请求只有 kind；无 interaction_latency 结果；缺省输出与指纹为当前值",
+        "after": "带 objective+refs 的请求新增 analysis.interaction_latency section；首根因、顺序、统计、预算、范围选择与旧字段不变；缺省请求输出与指纹逐字节不变",
+        "frozen_baseline_impact": "无（新业务变化独立；缺省路径不变；不得重录冻结基线）"
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/analysis_unit.cpp::validate_request 增加可选字段结构校验与规范排序",
+          "新增 native/unit_response.cpp|h::resolve_response_scopes(plan, operations, refs, control)",
+          "native/analysis_unit.cpp::execute_unit 在 plan_comparisons 之后、result_projection 之前调用一次，写入 analysis.interaction_latency"
+        ],
+        "python": [
+          "src/perfsage/vnext/native_execution.py::_request 透传 objective/refs",
+          "src/perfsage/vnext/run_identity.py::_analysis_fingerprint 条件化纳入（缺省不加键）",
+          "workbench 请求准入（C12/R14）接受新字段，不放宽其它字段校验"
+        ],
+        "persistence": "结果随既有 analysis 结果保存，无新表；报告只读"
+      },
+      "budget_cost": {
+        "compute": "每 scope 一次 map 查找 O(log N + R)；无新增扫描",
+        "memory": "O(R) 引用与 O(scopes) 结果",
+        "budget_dimensions": "复用既有查询/节点/字节额度；不新增用户配置",
+        "cancel_resume": "沿用 unit 级取消与 checkpoint；不发布半初始化结果",
+        "measured": false
+      },
+      "test_cases": [
+        {"id": "F01-P1", "kind": "positive", "fixture": "合成 Perfetto sqlite + 目录操作（参照 tests/test_native_presentation.py 与 tests/native_main_source_adaptation.cpp）", "expect": "结果含 interaction_latency；首根因/顺序/统计不变"},
+        {"id": "F01-P2", "kind": "invariant", "fixture": "同一输入、无 objective", "expect": "结果 JSON 与指纹和改动前逐字节相等"},
+        {"id": "F01-N1", "kind": "negative", "fixture": "ref.source_id 不在 manifest", "expect": "invalid_response_scope_request 拒绝，无部分结果"},
+        {"id": "F01-N2", "kind": "negative", "fixture": "refs 空 / 含未知键 / revision 不匹配", "expect": "拒绝且错误码区分"},
+        {"id": "F01-N3", "kind": "missing_evidence", "fixture": "operation_id 在同来源无匹配", "expect": "scope unavailable、complete=false，unit 仍 succeeded"},
+        {"id": "F01-N4", "kind": "negative", "fixture": "同 identity 两条目录记录", "expect": "response_scope_ambiguous，不选其一"},
+        {"id": "F01-N5", "kind": "not_applicable", "fixture": "kind=startup 且带 objective", "expect": "拒绝 unsupported_analysis_objective"}
+      ],
+      "missing": [
+        "observation 形态的 refs（D12 原文含 observation）由 A03 定，本轮只做 operation",
+        "objective 与 startup 组合是否允许未定",
+        "U-RESPONSE 合入前 canonical 编码仍属设计"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "research_ready_design_increment"
+    },
+    {
+      "proposal_key": "RP32.F02",
+      "type": "fact",
+      "title": "触发锚点：只用同步投递边界（trace 时钟），设备 eventTimeNano 单独成域并给三源强度",
+      "gap_ids": ["GAP.RP32.visible-endpoint-evidence", "RP32.input-attribution-export"],
+      "priority": "P0",
+      "status": "designed_not_implemented",
+      "fixed_source_evidence": [
+        "S01:10495-10504 同步 B/E 名含 src/eventTimeNano/id；S01:10542-10544 异步切片在 finishInputEvent 内结束",
+        "S02:190-213 eventTimeNano 属 SystemClock.uptimeMillis 时基，纳秒精度不保证纳秒准确",
+        "S03:23-45 输入归属反例序列；S03:65-84 归属实现",
+        "S04:43-47 写入 FrameInfo.INPUT_EVENT_ID；S06:41/99-102 字段索引与 0 值语义",
+        "D01 ftrace=CLOCK_BOOTTIME、event log=CLOCK_REALTIME、其它可为 CLOCK_MONOTONIC，跨 trace 时钟是不同节点",
+        "C08 名字已校验但未投影字段；C07 已写死禁用规则；C09 三源抽取与 ambiguous_input"
+      ],
+      "current_implementation_refs": ["C07", "C08", "C09", "C10", "C15"],
+      "required_facts": [
+        "同线程完整同步切片（end>start，按半开区间 [start,end) 使用）与名字字段（id_hex、event_time_ns、src）",
+        "线程/进程与进程代次（避免同 id 跨代次合并）",
+        "来源 clock_alignment",
+        "帧目录（用于后续端点），不在此提案内消费"
+      ],
+      "causal_conditions": [
+        "恰好一条同步 mark 落入 [scope.start,scope.end) ⇒ trigger.status=observed，trigger.start_ns=sync_start_ns（trace 时钟）",
+        "多条 ⇒ trigger_ambiguous；零条 ⇒ trigger_not_observed；两者延迟 unavailable",
+        "event_time_ns 只写 device_event_time_ns 且 device_clock=uptime_monotonic、comparable_to_trace=false；无映射时记 clock_mapping_missing",
+        "三源强度：同步 B/E 强；App 线程 ACTION_* 中；publishMotionEvent 通道名子串 弱；后两者不单独升级为 observed",
+        "同 id 出现在不同进程代次 ⇒ 保留两条并标歧义，不按最近时间消歧"
+      ],
+      "counterexamples": [
+        "DOWN→VSYNC1→MOVE1→MOVE2：MOVE 不归任何帧（S03）",
+        "一帧吸收多个输入事件，不能要求每事件一帧",
+        "把异步 deliverInputEvent 结束当可见反馈（C07 明令禁止）",
+        "把 eventTimeNano 与 trace 时间直接相减（D01/S02 时基不同）",
+        "publishMotionEvent 的 inputChannel 子串命中另一个窗口",
+        "输入 finish 但目标 Surface 无更新（RP01 F01-N3）"
+      ],
+      "version_scope": {
+        "applies_to": "AOSP base 99b01a65cc4c104933788b3143285ab6bae65827 的应用侧投递（android-16 线）",
+        "not_applies_to": "OH ArkUI 输入链（本包未固定来源）；services/inputflinger 派发段（SRC-GAP.inputflinger）",
+        "device_unknown": "设备是否开启 TRACE_TAG_VIEW、是否裁剪该点位、时钟是否挂起漂移"
+      },
+      "before_after_behavior": {
+        "before": "只有 input_input_handler 的实测 Running 解释；无触发实例字段",
+        "after": "新增触发事实族与两个时间字段；既有解释与根因不变；无触发时不产生延迟结论",
+        "frozen_baseline_impact": "无（只追加证据）"
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/aosp_markers.h 旁新增窄解析（返回 id_hex/event_time_ns/src），保留旧布尔语义",
+          "新增紧凑输入索引（与 native/unit_window_submission.cpp::WindowSubmissionIndex 同范式：一次线程序遍历 + 每线程有序 + 前缀上界二分）",
+          "native/unit_response.cpp 消费；不进入 Python 事实"
+        ],
+        "python": "只运输与投影；不解析名字、不判歧义"
+      },
+      "budget_cost": {
+        "compute": "一次 O(总函数行) 建索引，每 scope O(log k + m)",
+        "memory": "O(marks) 紧凑行，不复制调用树",
+        "cancel": "每 4096 行检查取消（沿用 WindowSubmissionIndex 范式）",
+        "measured": false
+      },
+      "test_cases": [
+        {"id": "F02-P1", "kind": "positive", "fixture": "合成 trace_marker 同步 B/E，带 src/eventTimeNano/id；操作窗口覆盖", "expect": "trigger observed；device_event_time_ns 单独字段且 comparable_to_trace=false"},
+        {"id": "F02-P2", "kind": "positive", "fixture": "同一线程两条 mark，仅第二条在窗口内", "expect": "选定第二条；第一条作邻近事实保留"},
+        {"id": "F02-N1", "kind": "negative", "fixture": "两条 mark 均在窗口内", "expect": "trigger_ambiguous；延迟 unavailable"},
+        {"id": "F02-N2", "kind": "negative", "fixture": "只有 publishMotionEvent", "expect": "不产生 observed 触发（弱源）"},
+        {"id": "F02-N3", "kind": "negative", "fixture": "同 id 不同进程代次", "expect": "保留两条并标歧义"},
+        {"id": "F02-N4", "kind": "missing_evidence", "fixture": "无任何输入点位", "expect": "trigger_not_observed + 缺口，不输出延迟"}
+      ],
+      "missing": [
+        "设备是否导出输入归属（RP32.input-attribution-export）",
+        "APP 线程 ACTION_* 名字的实际发射者与语义（本包未固定，只能中强度）",
+        "SRC-GAP.inputflinger 未纳入"
+      ],
+      "duplicate_of": "RP01.F01（输入实例身份与帧归属）——本提案不重做身份模型，只固定响应触发点选择、时钟域分离与三源强度；实现时应直接消费 RP01 产物",
+      "knowledge_state": "research_ready_design_increment"
+    },
+    {
+      "proposal_key": "RP32.F03",
+      "type": "fact_and_matching",
+      "title": "可见端点阶梯、目标绑定强度与缺终点下界",
+      "gap_ids": ["GAP.RP32.visible-endpoint-evidence", "RP32.response-target-binding"],
+      "priority": "P0",
+      "status": "designed_not_implemented",
+      "fixed_source_evidence": [
+        "C03 frame-presentation/1 唯一 presentation_claim=true 及其 6 条拒绝条件",
+        "C04 启动首帧端点阶梯（swapBuffers/draw_end/QueuedBuffer/present_fence_wait_end/not_observed）与 present fence 等待上界语义",
+        "C18 submitted 结论为“送显状态待确认”与 supply_gaps 缺口 ID",
+        "docs/architecture-v1/content-target-jank-design.md:58-94（生产/消费/提交/呈现分层；缺后续证据只到批次；不能用主线程缺失代替未送显）",
+        "D01 时钟域差异"
+      ],
+      "current_implementation_refs": ["C03", "C04", "C18"],
+      "required_facts": [
+        "presented 帧的 present_ns、timestamp_source、timeliness",
+        "显式 present signal 时间（present_signals 或导入观察）",
+        "present fence 等待区间（wait_return_upper_bound）",
+        "提交证据（swapBuffers/draw_end/QueuedBuffer）",
+        "目标内容绑定（content_path_validation/submission_summaries）",
+        "帧检测状态（normal/anomaly/unmeasured）",
+        "冻结范围末端"
+      ],
+      "causal_conditions": [
+        "visible.status=presented 仅当 association_strength=strong：presentation_claim=true 且目标绑定成立",
+        "弱关联：同进程、冻结区间内唯一 presented 帧 ⇒ latency.status=lower_bound，basis=weak_association",
+        "无端点：latency.status=lower_bound，basis=missing_endpoint，值=最后一条已观测证据时间 − trigger.start_ns",
+        "present_type=Dropped Frame ⇒ visible.status=dropped，不计 presented",
+        "fence 等待返回只作信号时间上界（upper_bound_ns），不得当 present_ns",
+        "端点搜索上界=冻结范围末端；到达上界只报 range_exhausted_before_feedback"
+      ],
+      "counterexamples": [
+        "视频/其它图层持续更新而 UI 点击迟到（content-target-jank-design 第 4 节）",
+        "display token 复用或同名 layer：presentation_claim 必须 unresolved",
+        "swapBuffers 完成但进程被杀或未提交",
+        "把 fence 等待返回当信号时间，或把上界当延迟",
+        "多个 presented 候选时按最近时间选一个",
+        "目标未绑定却输出 observed 延迟"
+      ],
+      "version_scope": {
+        "applies_to": "当前原生呈现验证与启动端点实现（C03/C04）",
+        "requires": "frame_timeline_clock=perfetto_trace_time 且有 display frame 才可能 presented",
+        "not_applies_to": "无 Perfetto 导出、无 present_signals 元数据、Harmony 私有合成器字段"
+      },
+      "before_after_behavior": {
+        "before": "启动有端点阶梯；交互没有端点角色与下界口径",
+        "after": "交互响应复用同一阶梯与语义；新增 association_strength 与下界字段；不改变既有 presentation_validation 结果与启动指标",
+        "frozen_baseline_impact": "无（同一语义，仅新增消费）"
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_response.cpp 复用语料：FramePresentationIndex、startup 端点构造函数、present_signals 元数据读取",
+          "将 C04 的端点构造抽为可复用窄函数（保持既有启动调用点行为不变）",
+          "结果写 interaction_latency.scopes[].visible/latency"
+        ],
+        "python": "只投影，不改写端点状态"
+      },
+      "budget_cost": {
+        "compute": "每来源一次 FramePresentationIndex（既有）；每 scope 有界查询",
+        "memory": "复用既有索引，不新增全量副本",
+        "measured": false
+      },
+      "test_cases": [
+        {"id": "F03-P1", "kind": "positive", "fixture": "FrameTimeline app+display 行 + 目标层唯一", "expect": "presented、claim=true、latency=present-trigger"},
+        {"id": "F03-N1", "kind": "missing_evidence", "fixture": "缺 display frame", "expect": "unresolved；latency lower_bound；basis=missing_endpoint"},
+        {"id": "F03-N2", "kind": "negative", "fixture": "present_type=Dropped Frame", "expect": "dropped，不计 presented"},
+        {"id": "F03-N3", "kind": "negative", "fixture": "只有 H:Waiting for PresentFence", "expect": "upper_bound 语义，presentation_claim=false"},
+        {"id": "F03-N4", "kind": "negative", "fixture": "同进程两个 presented 帧", "expect": "ambiguous，不选最近"},
+        {"id": "F03-N5", "kind": "not_applicable", "fixture": "无 frame_timeline（clock 非 perfetto_trace_time）", "expect": "presented 不可得，只到提交级端点"}
+      ],
+      "missing": [
+        "物理可见性/遮挡/亮度不可证",
+        "交互目标内容绑定未实现（RP32.response-target-binding）",
+        "输入归属导出未证，故强弱分级无法全部升级为 strong"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "research_ready_design_increment"
+    },
+    {
+      "proposal_key": "RP32.F04",
+      "type": "matching_and_clock",
+      "title": "跨实例与跨时钟边界：同源才允许物理延迟，跨源只比较业务身份",
+      "gap_ids": ["GAP.RP32.interaction-latency-contract"],
+      "priority": "P0",
+      "status": "designed_not_implemented",
+      "fixed_source_evidence": [
+        "C05 唯一 clock_alignment 生产者与状态",
+        "C02 unix→trace 换算与结束端点扣不确定度",
+        "D01 跨 trace/机器同名时钟是不同节点，需显式边",
+        "docs/architecture-v1/contracts.md:471-501（目录操作目录与多 Trace 匹配：各来源各自 clock_alignment，不任选一份来源）",
+        "docs/architecture-v1/external-optimization-loop.md:84（跨采集无公共时钟时比较行为序列与归一化测量）",
+        "docs/agent-tasks/implementation-v2/design-addendum.md:212（跨 Trace/日志需可信实例与时钟映射，缺少时不物理拼链）"
+      ],
+      "current_implementation_refs": ["C01", "C02", "C05"],
+      "required_facts": [
+        "每个 source 的 source_id/sha256/clock_alignment",
+        "操作边界的时间域（time_domain/unix/trace）",
+        "uncertainty_ns 与 offset_ns"
+      ],
+      "causal_conditions": [
+        "trigger 与 endpoint 同一 source_id ⇒ 允许 latency.observed",
+        "跨 source ⇒ 只输出各来源独立事实与 cross_source_physical_chain_unavailable；不得相减",
+        "Unix 边界只在 clock_alignment.status=aligned 时换算；缺失即 clock_anchor_unavailable（scope 降级）",
+        "结束端点向内扣 uncertainty_ns；不得把 uncertainty 当 0",
+        "结果保留 clock 对象（status/origin/offset/uncertainty）供审计"
+      ],
+      "counterexamples": [
+        "用上传时间或文件修改时间补时钟映射",
+        "把两个采集的 trace_ns 直接相减",
+        "同一 source_id 不同 sha256 混用",
+        "把 uncertainty=999999999 的对齐当作精确对齐"
+      ],
+      "version_scope": {
+        "applies_to": "unit_clock.cpp 覆盖的所有来源与目录操作匹配路径",
+        "not_applies_to": "无 clock_alignment 的手工构造事实（测试夹具需显式标注）"
+      },
+      "before_after_behavior": {
+        "before": "帧级分析按来源隔离；操作匹配已要求同源",
+        "after": "响应链显式声明同源要求并输出拒绝码；不改变既有匹配结果",
+        "frozen_baseline_impact": "无"
+      },
+      "implementation_target": {
+        "cpp": "native/unit_response.cpp 开头做来源一致性判定并复用 C05 状态；错误码进入 coverage.reasons",
+        "python": "只透传 clock 状态，不自行换算"
+      },
+      "budget_cost": {
+        "compute": "O(scopes) 判定",
+        "memory": "O(1)",
+        "measured": false
+      },
+      "test_cases": [
+        {"id": "F04-P1", "kind": "positive", "fixture": "单来源 + aligned", "expect": "允许 observed 延迟并带 clock 对象"},
+        {"id": "F04-N1", "kind": "negative", "fixture": "触发在 A、端点在 B", "expect": "无 observed 延迟 + 拒绝码"},
+        {"id": "F04-N2", "kind": "positive", "fixture": "目录 Unix 边界 + aligned(uncertainty>0)", "expect": "结束边界向内收，匹配数不增加"},
+        {"id": "F04-N3", "kind": "missing_evidence", "fixture": "status=wall_clock_anchor_missing", "expect": "scope 降级，不产生 0 值"}
+      ],
+      "missing": [
+        "跨设备的同名时钟边（trace manifest）不在本轮范围",
+        "设备侧 clock_sync_points 是否采集未证"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "research_ready_design_increment"
+    },
+    {
+      "proposal_key": "RP32.M01",
+      "type": "mechanism_and_result",
+      "title": "interaction-latency/1 合成结果、结构性判定（含流畅但慢响应）与停止条件",
+      "gap_ids": ["GAP.RP32.interaction-latency-contract", "GAP.RP32.visible-endpoint-evidence"],
+      "priority": "P1",
+      "status": "designed_not_implemented",
+      "fixed_source_evidence": [
+        "docs/architecture-v1/contracts.md:21-23（interaction-latency/1 保存触发/结果就绪/业务完成/可见端点；缺终点 null，有证明才下界）",
+        "docs/agent-tasks/implementation-v2/design-addendum.md:212（无反馈端点只能报已观测区间或下界；不能拿最后一条日志、函数返回或窗口结束伪造用户感知延迟）",
+        "C04 自动 guest 启动 observation 的 response_ns 固定写 null、response_evidence=desktop_presentation_not_observed（unit_scopes.cpp:2397、2405），其它启动路径只写 response_evidence=not_observed；completion_evidence 可取 not_observed/startup_observation_end（现有“缺终点不填值”写法先例）",
+        "C07 relationship 消费者与追加解释位置",
+        "AGENTS.md:16-18（原始第一条根因名称/顺序/统计保留，新增只追加解释）"
+      ],
+      "current_implementation_refs": ["C01", "C04", "C07", "C16"],
+      "required_facts": [
+        "F01 解析后的 scope 与窗口",
+        "F02 触发事实",
+        "FQ5 IPC 应答事实（可选）",
+        "F03 端点事实与强度",
+        "帧检测状态与冻结范围末端"
+      ],
+      "causal_conditions": [
+        "结果族 schema=interaction-latency/1，causal_claim=false，作为 analysis 的附加 section",
+        "每 scope 输出 trigger/processing/result_ready/business_completion/visible/latency/frame_states/verdict/missing/counterevidence",
+        "latency.status ∈ observed|lower_bound|unavailable；任何数值缺失为 null，绝不填 0",
+        "verdict 只做结构判定：presented 强关联=response_observed；弱关联=response_candidate；无端点且区间内有 measured 帧且 0 anomaly=feedback_not_observed_no_jank_in_window；有 anomaly 帧=不新增根因，只记延迟事实",
+        "预算/取消 ⇒ partial、complete=false，原因入 coverage",
+        "同一工作区间被多 scope 引用时按区间并集只计一次"
+      ],
+      "counterexamples": [
+        "把 business_completion 或 reply_received 当可见反馈",
+        "unmeasured 帧计入正常帧",
+        "无端点却输出 observed 延迟",
+        "把父区间当段、重复累加为多重延迟",
+        "首根因被响应结论覆写或重排",
+        "以未验证的毫秒阈值生成“慢响应”二分标签"
+      ],
+      "version_scope": {
+        "applies_to": "带 objective 的 trace 请求",
+        "not_applies_to": "缺省 trace/startup/fence-gap 结果形状"
+      },
+      "before_after_behavior": {
+        "before": "无响应结果族；报告只有帧/操作/启动结论",
+        "after": "新增附加结果族与报告 section；既有 finding/统计/排序不变；缺省路径无变化",
+        "frozen_baseline_impact": "无（业务增量单独验收）"
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_response.cpp 合成并返回文档",
+          "native/analysis_unit.cpp 挂到 analysis.interaction_latency；result_projection 不改旧字段",
+          "可选：把响应结论作为追加解释交给 C07 的 records 消费者（relationship.kind 复用既有族，不新增根因）"
+        ],
+        "python": "src/perfsage/vnext/operation_report.py 增加只读 section；报告只读保存结果，不读 Trace",
+        "schema": "interaction-latency/1（scopes[]/coverage/complete/algorithm_revision/causal_claim=false）"
+      },
+      "budget_cost": {
+        "compute": "O(scopes × (段查询 + 端点查询))，全部走既有索引",
+        "memory": "O(scopes) 结果对象",
+        "measured": false
+      },
+      "test_cases": [
+        {"id": "M01-P1", "kind": "positive", "fixture": "触发+presented 强关联", "expect": "observed，from/to 正确，claim=false"},
+        {"id": "M01-P2", "kind": "missing_evidence", "fixture": "触发但无端点", "expect": "lower_bound + basis=missing_endpoint，ns>0 或 null（不填 0）"},
+        {"id": "M01-P3", "kind": "positive", "fixture": "无 jank 帧且无端点", "expect": "feedback_not_observed_no_jank_in_window"},
+        {"id": "M01-N1", "kind": "invariant", "fixture": "存在既有首根因", "expect": "首根因/顺序/统计不变，响应只追加"},
+        {"id": "M01-N2", "kind": "negative", "fixture": "预算耗尽/取消", "expect": "partial、complete=false、原因明确"},
+        {"id": "M01-N3", "kind": "invariant", "fixture": "两 scope 共享同一工作区间", "expect": "延迟不重复累加"},
+        {"id": "M01-N4", "kind": "negative", "fixture": "帧全部 unmeasured", "expect": "verdict unresolved，不判正常"}
+      ],
+      "missing": [
+        "是否新增经 G00 登记的响应时长阈值（本轮不做，避免伪造二分标签）",
+        "追加解释的 record 族命名与 waiting_thread_id 语义（需与 C07 现有消费者对齐）"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "research_ready_design_increment"
+    },
+    {
+      "proposal_key": "RP32.O01",
+      "type": "optimization_condition",
+      "title": "响应段到既有动作候选的门：只在端点与段证据充分时接 input_critical_path / input_input_handler",
+      "gap_ids": ["GAP.RP32.interaction-latency-contract"],
+      "priority": "P1",
+      "status": "designed_not_implemented",
+      "fixed_source_evidence": [
+        "C12 input_critical_path 的必要/附属拆分前提与反例（含“完整结果就是目标”“不能把等待网络的时长都当客户端可省收益”）",
+        "C07 input_input_handler 的实测口径与禁用条件",
+        "docs/architecture-v1/external-optimization-loop.md:108-120（产物层次：已测量现象/已支持诊断/调查计划/可实施方案/已验证优化）",
+        "docs/architecture-v1/external-optimization-loop.md:143（不强制每帧产出建议，不为凑数量给弱方案）",
+        "docs/agent-tasks/implementation-v2/design-addendum.md:256-266（D15：必要工作/可消除工作→机制→动作→正确性条件；缺依据 compatible_unknown，不相加收益）"
+      ],
+      "current_implementation_refs": ["C07", "C12"],
+      "required_facts": [
+        "已解析的触发与端点（F02/F03）",
+        "段级实测 Running/Waiting 区间与其 owner",
+        "该段对应机制的适用条件与反例集合",
+        "动作目标位置/前像或明确 unknown"
+      ],
+      "causal_conditions": [
+        "五条门同时成立才产出 candidate/conditions_required：端点与触发已解析、延迟归因到具体段、段有实测证据、机制未被反例否定、能说明该工作非必需或可拆分",
+        "收益字段留空；状态不得升级到 ready/implemented/validated",
+        "端点缺失或歧义 ⇒ 不产动作，只产补证缺口",
+        "两动作移除同一段 ⇒ 不双计；互斥动作只展示不合并"
+      ],
+      "counterexamples": [
+        "点击回调本身必须执行",
+        "同步 IPC 应答是正确性要求",
+        "部分结果会误导用户或破坏事务（C12 反例）",
+        "网络等待不全是客户端可省收益",
+        "把整段父区间时间承诺为收益"
+      ],
+      "version_scope": {
+        "applies_to": "既有 advisor 组合点与 input_critical_path 知识条目",
+        "not_applies_to": "尚无证据的响应段；未绑定实际修改位置的场景"
+      },
+      "before_after_behavior": {
+        "before": "input_critical_path 可由既有候选触发，但与响应段证据无连接",
+        "after": "仅在响应段证据充分时把段引用接到既有候选；不新增模板、不新增机制 ID、不改 proposal_id 算法",
+        "frozen_baseline_impact": "无"
+      },
+      "implementation_target": {
+        "cpp": "native/unit_optimization_advisor.cpp 消费 interaction_latency 段（只读），不新增知识条目",
+        "python": "报告层展示 candidate 与缺口，不推算收益"
+      },
+      "budget_cost": {
+        "compute": "O(候选 × 段)",
+        "memory": "O(候选)",
+        "measured": false
+      },
+      "test_cases": [
+        {"id": "O01-P1", "kind": "positive", "fixture": "input_input_handler 主导且可证明非必需", "expect": "candidate/conditions_required，收益为空"},
+        {"id": "O01-N1", "kind": "missing_evidence", "fixture": "端点缺失", "expect": "无动作，只有缺口"},
+        {"id": "O01-N2", "kind": "negative", "fixture": "反例命中（必要工作）", "expect": "不产动作"},
+        {"id": "O01-N3", "kind": "negative", "fixture": "两动作移除同一段", "expect": "不双计，标 overlapping_work_refs"}
+      ],
+      "missing": [
+        "段到机制的直接映射需与 A11 的原生调查输出对齐",
+        "实际可修改位置与验证计划由开方 A05 落地"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "research_ready_design_increment"
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "RP32.U1",
+      "question": "设备导出是否含输入归属或输入时间列（FrameInfo.INPUT_EVENT_ID / FrameTimeline 输入列）？",
+      "needed_input": "一次授权采集的导出 schema（列名）或明确不支持",
+      "blocking": ["RP32.F03 的 strong 关联", "RP32.M01 的 observed 判定"]
+    },
+    {
+      "id": "RP32.U2",
+      "question": "交互操作的目标内容集合如何绑定？",
+      "needed_input": "content-target-jank-design 第 3/4 节的实现映射（目标窗口/图层/内容实例）",
+      "blocking": ["RP32.F03 strong 关联", "RP32.M01 verdict"]
+    },
+    {
+      "id": "RP32.U3",
+      "question": "响应时长是否需要一个经 G00 登记的检测阈值？",
+      "needed_input": "业务口径与阈值归属决定（本轮不新增用户配置）",
+      "blocking": ["RP32.M01 的二分标签（当前只做结构判定）"]
+    },
+    {
+      "id": "RP32.U4",
+      "question": "App 线程 ACTION_* 名字的实际发射者与语义？",
+      "needed_input": "固定来源包纳入对应上游路径或设备侧证据",
+      "blocking": ["RP32.F02 中强度源升级"]
+    },
+    {
+      "id": "RP32.U5",
+      "question": "业务日志是否进入分析范围？",
+      "needed_input": "输入来源合同（当前无日志导入路径）",
+      "blocking": ["日志作为端点证据"]
+    }
+  ],
+  "verification": {
+    "executed": false,
+    "what_was_checked": [
+      "完整阅读 AGENTS.md、implementation-v2 README、priority-and-depth、research-parallel-checklist（RP32/RG8 段）、design-addendum D12–D16、research-deliveries README、research-pool README",
+      "读取 content-target-jank-design.md、contracts.md 相关章节、external-optimization-loop.md",
+      "用 research_pool.dispatch_view 现读 RP32 包并确认 validate() 为空",
+      "核对生产代码：analysis_unit.cpp、unit_operations.cpp、unit_presentation.cpp、unit_scopes.cpp、unit_clock.cpp、unit_lifecycle_facts.cpp、unit_supplementary_explanations.cpp、unit_optimization_knowledge.cpp、unit_sources.cpp、unit_frame_matching.cpp、unit_window_submission.cpp、fact_store.cpp、aosp_markers.h、hitrace_name.h、scenario_investigation.cpp",
+      "核对 Python：workbench/contracts.py、vnext/native_execution.py、vnext/run_identity.py、vnext/window_tasks.py、vnext/operation_report.py、operation_timeline.py、trace_adapters.py、vnext/trace_converter.py",
+      "固定镜像按 commit:path 取 blob 并重算 SHA1/SHA256（S01–S08）；S08 blob 与 R00 记录一致；S01 body SHA256 与 RP01 记录一致",
+      "Perfetto 官方时钟文档语义核对（D01）"
+    ],
+    "not_executed": [
+      "未构建、未运行任何测试或产品分析",
+      "未使用真实 Trace",
+      "未验证设备导出 schema、时钟对齐或可见性"
+    ],
+    "frozen_outputs_untouched": true
+  },
+  "revision_history": [
+    {
+      "revision": 1,
+      "date": "2026-10-18",
+      "change": "首版：复用清单、六项提案（F01/F02/F03/F04/M01/O01）、两个 R00 子题处置与三个新 gap",
+      "basis": "R00-RP32 派发视图（当前 index 摘要 420fb2be…）"
+    }
+  ]
+}

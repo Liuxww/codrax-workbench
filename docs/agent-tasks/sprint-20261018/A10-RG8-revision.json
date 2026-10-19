@@ -1,0 +1,557 @@
+{
+  "schema": "a10-rg8-revision/1",
+  "owner": "A10",
+  "status": "submitted_for_RG8_rereview_via_shared_handoff",
+  "review_acceptance_received": false,
+  "input_review": {
+    "path": "docs/agent-tasks/implementation-v2/research-reviews/RG8.json",
+    "sha256": "282de1c6cbfb694344b8a0269523eb2b22892768dd52c6cc36d0bf8c9642afb3",
+    "fold": "top-level then ordered append_only_rounds, last proposal_key wins"
+  },
+  "items": [
+    {
+      "proposal_key": "RP29.F01.image-decoder-trace-identity.v1",
+      "owner": "A10",
+      "input_review_row": {
+        "topic_id": "RP29",
+        "proposal_key": "RP29.F01.image-decoder-trace-identity.v1",
+        "title": "解码身份行与时序",
+        "decision": "revise",
+        "decision_semantics": "research_admission_only",
+        "review_revision": 4,
+        "owner": "A10",
+        "registry_owner": "A17",
+        "author_revision": 1,
+        "author_md_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+        "author_json_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+        "accepted_scope": null,
+        "reason": "原文 ID# 可提取来源/当时尺寸，但不能支持作者的 setter/完整输入身份结论。ImageDecoder.java:2117-2122 仅按 desired!=encoded 决定是否写 dw/dh；setter(原尺寸)同样不写。:1860-1865 先建立 ID# 再 computeDensity，:1949-1952 仍可改变目标。Markdown §5.3 的 bound_decode 包含 ID# 判定方向与 JSON/真实 Java→JNI 包含链相反。",
+        "original_basis": [
+          "AOSP base@99b01a65cc4c104933788b3143285ab6bae65827 graphics/java/android/graphics/ImageDecoder.java blob 419929a390072169e3aa6c0b4167d54426d38a97:1179-1187,1857-1865,1905-1953,2109-2153",
+          "native/unit_image_solution.cpp::bind_decode",
+          "RP29.md §5.3 / RP29.json F01"
+        ],
+        "counterexamples": [
+          "显式 setTargetSize(encoded_w,encoded_h) 无 dw/dh。",
+          "资源密度调整发生在 ID# 之后。",
+          "同 URI 内容变化/截断碰撞不等于同有效输入。",
+          "ID# 在 JNI 外层，不是 JNI 内层。"
+        ],
+        "missing_evidence": [
+          "字段完整/来源完整/有效输入身份必须分开；没有资源代次仍 unknown。",
+          "≤192 字节必须计容器/字符串/多候选；取消与截断按现有预算。"
+        ],
+        "required_revision": [
+          "纠正包含方向和“未设尺寸”表述，标明 pre_density 阶段。",
+          "补 setter=原尺寸、密度变化、截断同名/嵌套重入反例；共享严格 C++ 解析器并保留旧度量/统计。"
+        ],
+        "duplicate_of": null,
+        "analysis_objectives": [
+          "frame_jank",
+          "startup_delay",
+          "interaction_latency"
+        ],
+        "current_consumers": [
+          "A10 U01/U02",
+          "A17 K02"
+        ],
+        "next_action": "将逐条件返修/补证交作者及 owner；未准入在线规则。",
+        "implementation_state": "not_assessed",
+        "native_validation": "not_run",
+        "trace_validation": "not_run",
+        "release_approved": false,
+        "benefit": null,
+        "handoff": {
+          "recipients": [
+            "知库 A17",
+            "A10"
+          ],
+          "status": "ready_for_handoff_transport_unavailable"
+        },
+        "review_round": 4
+      },
+      "revision_status": "research_correction_and_evidence_submitted",
+      "online_rule_admitted": false,
+      "formal_trace_to_native_acceptance": "not_run_no_new_rule_implemented",
+      "benefit": null,
+      "remaining_edges": [
+        {
+          "edge": "source display -> effective content/config/generation",
+          "owner": "A05 F02 consumer; A00/A01 public evidence producer alignment",
+          "status": "unknown until independent identity witness"
+        },
+        {
+          "edge": "base pin -> libutils/capture build",
+          "owner": "A17 fixed-source/build registration",
+          "status": "unknown device manifest/build-id"
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP29.F03.texture-upload-caller-witness.v1",
+      "owner": "A10",
+      "input_review_row": {
+        "topic_id": "RP29",
+        "proposal_key": "RP29.F03.texture-upload-caller-witness.v1",
+        "title": "硬件位图准备与上传证据",
+        "decision": "revise",
+        "decision_semantics": "research_admission_only",
+        "review_revision": 4,
+        "owner": "A10",
+        "registry_owner": "A17",
+        "author_revision": 1,
+        "author_md_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+        "author_json_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+        "accepted_scope": null,
+        "reason": "allocateHardwareBitmap 的调用侧准备可观测，但不能整段映射为现有 texture_upload。固定源码:448-465 包含格式判定、转换、分配和提前失败，:470 才上传；即使从未进入上传也会有外层段。当前 typed 标题为“纹理上传占用关键帧”，仅补 detail 不能消除错误分类。原文 Vulkan 的 ATRACE_CALL 位于 lambda(:247-248)，作者把函数名直接认定 onUploadHardwareBitmap 也需核宏展开。",
+        "original_basis": [
+          "HardwareBitmapUploader.cpp@99b01a65cc4c104933788b3143285ab6bae65827 blob 236c3736816e0b5962294200b4e795110043d673:187-225,244-274,442-475",
+          "native/aosp_markers.h::work",
+          "native/unit_supplementary_explanations.cpp::definitions / aosp_work_candidates"
+        ],
+        "counterexamples": [
+          "format.valid=false 或分配失败，无上传，仍有 allocate 段。",
+          "makeHwCompatible 的 CPU 不是纯上传。",
+          "仅上传线程活动不能按邻近拼到调用者。"
+        ],
+        "missing_evidence": [
+          "真实跨线程请求/等待关系；pipeline 与业务实例；宏展开的实际发射名。"
+        ],
+        "required_revision": [
+          "拆清准备事实与实际上传机制，不能用更宽外层段覆盖旧类型。",
+          "补格式/分配失败、同调用嵌套去重、错线程、Vulkan/GL、预算/取消；成本与等待分轴，不估 GPU 收益。"
+        ],
+        "duplicate_of": null,
+        "analysis_objectives": [
+          "frame_jank",
+          "startup_delay",
+          "interaction_latency"
+        ],
+        "current_consumers": [
+          "A10 U01/U02",
+          "A17 K02"
+        ],
+        "next_action": "将逐条件返修/补证交作者及 owner；未准入在线规则。",
+        "implementation_state": "not_assessed",
+        "native_validation": "not_run",
+        "trace_validation": "not_run",
+        "release_approved": false,
+        "benefit": null,
+        "handoff": {
+          "recipients": [
+            "知库 A17",
+            "A10"
+          ],
+          "status": "ready_for_handoff_transport_unavailable"
+        },
+        "review_round": 4
+      },
+      "revision_status": "research_correction_and_evidence_submitted",
+      "online_rule_admitted": false,
+      "formal_trace_to_native_acceptance": "not_run_no_new_rule_implemented",
+      "benefit": null,
+      "remaining_edges": [
+        {
+          "edge": "caller request -> upload worker -> API result -> Buffer/Surface generation",
+          "owner": "A00/A01 evidence interface producer, A05 action consumer",
+          "status": "no complete request identity in the inspected markers"
+        },
+        {
+          "edge": "macro reference -> deployed compiler/transport/backend/Skia",
+          "owner": "A17 build/source mapping",
+          "status": "reference header/Android-target IR proven; device mapping unknown"
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP30.R02",
+      "owner": "A10",
+      "input_review_row": {
+        "topic_id": "RP30",
+        "proposal_key": "RP30.R02",
+        "title": "并集耗时除次数的成本投影",
+        "decision": "revise",
+        "decision_semantics": "research_admission_only",
+        "review_revision": 4,
+        "owner": "A10",
+        "registry_owner": "A17",
+        "author_revision": 1,
+        "author_md_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+        "author_json_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+        "accepted_scope": null,
+        "reason": "impact 是所有命中调用与状态交集的区间并集；calls 是命中 marker 数，分子去重而分母没有业务执行身份，不能直接命名为 unit_cost。逻辑反例已执行：单 marker[0,10) union=10、calls=1→10；同一工作增加内层[2,8)后 union仍10、calls=2→5，实际工作未改善。窗口裁剪还会混入不完整业务执行。",
+        "original_basis": [
+          "native/supplementary_work.cpp::record / emit",
+          "native/unit_supplementary_explanations.cpp::function_work_causes",
+          "docs/agent-tasks/implementation-v2/design-addendum.md::D13"
+        ],
+        "counterexamples": [
+          "嵌套 marker 使所谓单次成本减半。",
+          "相同业务执行被不同范围裁剪。",
+          "相同比值也可能同时改变规模和算法。"
+        ],
+        "missing_evidence": [
+          "同质完整业务次数、inclusive/exclusive口径、规模/字节/元素、观测覆盖、来源与执行代次。"
+        ],
+        "required_revision": [
+          "可保留原 calls 和 union impact 附加投影；只有独立执行计数与同口径成本成立才输出单位成本。",
+          "补嵌套/递归/裁剪/异负载/缺覆盖测试；未知值 null，不新增归因。"
+        ],
+        "duplicate_of": "与 RP16/M03 的次数-成本事实合同协同，不独立演进第二口径",
+        "analysis_objectives": [
+          "frame_jank",
+          "startup_delay",
+          "interaction_latency"
+        ],
+        "current_consumers": [
+          "A10 U01/U02",
+          "A17 K02"
+        ],
+        "next_action": "将逐条件返修/补证交作者及 owner；未准入在线规则。",
+        "implementation_state": "not_assessed",
+        "native_validation": "not_run",
+        "trace_validation": "not_run",
+        "release_approved": false,
+        "benefit": null,
+        "handoff": {
+          "recipients": [
+            "知库 A17",
+            "A10"
+          ],
+          "status": "ready_for_handoff_transport_unavailable"
+        },
+        "review_round": 4
+      },
+      "revision_status": "research_correction_and_evidence_submitted",
+      "online_rule_admitted": false,
+      "formal_trace_to_native_acceptance": "not_run_no_new_rule_implemented",
+      "benefit": null,
+      "remaining_edges": [
+        {
+          "edge": "marker counts -> complete business executions and homogeneous size",
+          "owner": "A03/M03/RP16 metric producer; A00 contract; A05 consumer",
+          "status": "unknown; unit_cost null"
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP30.R03",
+      "owner": "A10",
+      "input_review_row": {
+        "topic_id": "RP30",
+        "proposal_key": "RP30.R03",
+        "title": "共享分类表与两路职责",
+        "decision": "revise",
+        "decision_semantics": "research_admission_only",
+        "review_revision": 4,
+        "owner": "A10",
+        "registry_owner": "A17",
+        "author_revision": 1,
+        "author_md_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+        "author_json_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+        "accepted_scope": null,
+        "reason": "共享 C++ 分类表可研究，但“结构重构输出等价”与“把 A 收紧到 B、减少 supports”互相冲突。当前 A 是 stack&&original.closed，B 使用 marker_complete/非栈/同线程条件；两个消费者的输入与语义不是天然同一数值。抽表不等于共享编译后的 regex；B 在每次 function_work_causes 中 patterns.emplace_back，不能承诺构造从26恒定降到13。新增低门槛诊断计数也是输出结构变化。",
+        "original_basis": [
+          "native/analysis_evidence.cpp::supplementary_mask（70-86）及 stack&&original.closed 分支",
+          "native/unit_supplementary_explanations.cpp::function_work_causes（2915-2936）",
+          "native/unit_verdict_projection.cpp::append_supports",
+          "AGENTS.md::结构重构不改输出"
+        ],
+        "counterexamples": [
+          "原始closed但裁剪完整度不同，两路支持结果可不同。",
+          "只搬字符串表仍各自构造regex。"
+        ],
+        "missing_evidence": [
+          "逐路准入/计量/输出等价契约，低门槛计数单列结构需求，真实构造/驻留成本。"
+        ],
+        "required_revision": [
+          "先仅共享原样元数据，保持各路准入/排序/预算；有意收紧另列业务提案和前后差异。",
+          "不重录冻结基线；用真实两入口及不完整/async/错线程反例验证替换性。"
+        ],
+        "duplicate_of": null,
+        "analysis_objectives": [
+          "frame_jank",
+          "startup_delay",
+          "interaction_latency"
+        ],
+        "current_consumers": [
+          "A10 U01/U02",
+          "A17 K02"
+        ],
+        "next_action": "将逐条件返修/补证交作者及 owner；未准入在线规则。",
+        "implementation_state": "not_assessed",
+        "native_validation": "not_run",
+        "trace_validation": "not_run",
+        "release_approved": false,
+        "benefit": null,
+        "handoff": {
+          "recipients": [
+            "知库 A17",
+            "A10"
+          ],
+          "status": "ready_for_handoff_transport_unavailable"
+        },
+        "review_round": 4
+      },
+      "revision_status": "research_correction_and_evidence_submitted",
+      "online_rule_admitted": false,
+      "formal_trace_to_native_acceptance": "not_run_no_new_rule_implemented",
+      "benefit": null,
+      "remaining_edges": [
+        {
+          "edge": "metadata refactor -> actual two-route behavior and memory/lifetime acceptance",
+          "owner": "RS2-2 analysis_evidence; RS2-4 unit_supplementary_explanations; A00 confirms exact function handoff",
+          "status": "no production refactor; supports tightening/counters/cache are separate changes"
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP30.R05",
+      "owner": "A10",
+      "input_review_row": {
+        "topic_id": "RP30",
+        "proposal_key": "RP30.R05",
+        "title": "数据符号扩展与语义覆盖",
+        "decision": "needs_evidence",
+        "decision_semantics": "research_admission_only",
+        "review_revision": 4,
+        "owner": "A10",
+        "registry_owner": "A17",
+        "author_revision": 1,
+        "author_md_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+        "author_json_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+        "accepted_scope": null,
+        "reason": "S01-S03 只有固定 blob/短声明而无作者行号；本轮可独立核 commit:path 的三条 blob 身份，原文网页均读取失败，未确认完整发射控制流。crypto 的摘要/AEAD 无对应固定依赖源码。MD 还包含 Gson.fromJson/Moshi.adapter，而 JSON 没有这两项；adapter 创建不自动证明解析。旧 ID 不变的测试预期可直接反驳：原 JSON.parse[0,2)再命中新 JsonReader[3,7)后 json_parse union由2变6。新增同类符号不一定新增ID，而会改现有ID计量。",
+        "original_basis": [
+          "native/unit_supplementary_explanations.cpp::work_rules / function_work_causes",
+          "native/analysis_evidence.cpp::supplementary_mask",
+          "RP30.md §7 R05 与 RP30.json::RP30.R05",
+          "AOSP base@99b01a65cc4c104933788b3143285ab6bae65827 JsonReader blob38439ca0b52f6387f0111c8254fd7ac6c455a67b / JsonWriter blob1075d4b028e3293b9de4b89e0d1b4b18f7bae3b3 / Parcel blob8a64dd67ace9f0ecb39a3a26835689c1cfe7b6b1（仅身份已核）"
+        ],
+        "counterexamples": [
+          "新旧符号同帧命中同ID，旧calls/impact会增加。",
+          "peek/flush/close/adapter 需要核缓存/IO/构建分支，名称不足以定义纯解析/序列化成本。",
+          "扩大正则仍有每次 regex_search 和潜在构造成本。"
+        ],
+        "missing_evidence": [
+          "逐符号原始源码/发射/构建/方法语义、边界及负例；摘要/AEAD对应库固定版本；MD/JSON统一。"
+        ],
+        "required_revision": [
+          "先随 R04 补可观测契约，再按证实的符号子集提业务变更。",
+          "准确列旧ID数值可能变化的范围，不能要求“只新增ID”；完整旧路径无新增命中时才要求逐值等价。"
+        ],
+        "duplicate_of": "RP30.R04 的后续，不重复把缺口登记当已实现规则",
+        "analysis_objectives": [
+          "frame_jank",
+          "startup_delay",
+          "interaction_latency"
+        ],
+        "current_consumers": [
+          "A10 U01/U02",
+          "A17 K02"
+        ],
+        "next_action": "将逐条件返修/补证交作者及 owner；未准入在线规则。",
+        "implementation_state": "not_assessed",
+        "native_validation": "not_run",
+        "trace_validation": "not_run",
+        "release_approved": false,
+        "benefit": null,
+        "handoff": {
+          "recipients": [
+            "知库 A17",
+            "A10"
+          ],
+          "status": "ready_for_handoff_transport_unavailable"
+        },
+        "review_round": 4
+      },
+      "revision_status": "research_correction_and_evidence_submitted",
+      "online_rule_admitted": false,
+      "formal_trace_to_native_acceptance": "not_run_no_new_rule_implemented",
+      "benefit": null,
+      "remaining_edges": [
+        {
+          "edge": "fixed API -> emitted marker/captured sample -> deployed symbols/provider",
+          "owner": "A17 registration/build mapping; A10 consumes; A05 action gate",
+          "status": "41 APIs have source presence, MessageDigest.doFinal absent; all direct capture/build bridges unknown"
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP31.P05",
+      "owner": "A10",
+      "input_review_row": {
+        "topic_id": "RP31",
+        "proposal_key": "RP31.P05",
+        "title": "中断压力：测量已成立，唯一缺口是中断来源归属",
+        "decision": "needs_evidence",
+        "decision_semantics": "research_admission_only",
+        "owner": "A10",
+        "registry_owner": "A17",
+        "author_revision": 1,
+        "author_md_sha256": "fdf87910072245c49dd0cd84128a669842fb0059134527c840b10dfba0c7ea54",
+        "author_json_sha256": "af962ee11f0a9e820b8196a5969faf359ad4714f6209b57f0fd6f6ba4d91727b",
+        "accepted_scope": null,
+        "reason": "当前analysis_evidence.cpp确实按同CPU/目标Running/scope交集统计interrupt，coverage完整度另列；decision_projection阈值存在，复用即可。作者没有固定设备irq原文/handler映射，不能把“唯一缺口”当完整调查，也没有量化新增逐行字段驻留。中断分支与数据接入应交A10，不以RP31主题owner接管fact_store。",
+        "not_admitted": "不准自动关中断/绑核；不按vector名称推设备责任或只以delta>0证明可优化；不宣称新增字段无驻留成本。",
+        "current_consumers": [
+          "native/fact_store.cpp::interrupt_intervals producer",
+          "native/analysis_evidence.cpp:238–265/679–700",
+          "native/decision_projection.cpp::perfsage_running_branch",
+          "native/unit_sources.cpp::interrupt_payload export capability"
+        ],
+        "counterexamples": [
+          "同vector可由不同设备/handler共享；软中断嵌套、丢entry/exit或不完整采集使精确贡献未知。",
+          "必须触发的tick/IPI和唤醒链不等于可安全合并/降频。"
+        ],
+        "missing_evidence": [
+          "固定kernel commit:path/tracepoint字段",
+          "handler/device映射与捕获完整性",
+          "必要触发约束、真实动作位置/验证和按行字节成本"
+        ],
+        "research_state": "needs_evidence",
+        "implementation_state": "not_assessed",
+        "native_validation": "not_run",
+        "release_approved": false,
+        "benefit": null,
+        "runtime_applicability": "unknown",
+        "capture_observation": "unobserved",
+        "source_receipts": [
+          "outputs/sprint-20261018-rg8/auto-review/source-verification.json",
+          "outputs/sprint-20261018-rg8/auto-review/production-refs.json"
+        ],
+        "dedupe_axes": {
+          "mechanism": "RP31.P05",
+          "missing_condition": "固定kernel commit:path/tracepoint字段 | handler/device映射与捕获完整性 | 必要触发约束、真实动作位置/验证和按行字节成本",
+          "version_domain": "fixed-originals-and-working-tree-RG8-20261018",
+          "fact_capability": "read_only_source_no_trace"
+        },
+        "next_action": "A17 仅登记限定裁决；由 A10 按下列边界接续，公共头/注册交 A01，不自动执行业务修改。",
+        "duplicate_of": null,
+        "minimum_revision2_question": "补固定irq/softirq/ipi发射源及同vector多handler/丢端点反例；列出现有完整/partial覆盖分别允许的观测与动作，不改旧阈值；说明解析、事实持久化/版本、A10消费与内存上限。",
+        "review_revision": 4,
+        "confirmation_of_review_revision": 1,
+        "confirmation_reason": "保留既有同CPU/目标Running交集测量；来源字段/设备irq正文和可控策略仍缺。重复观测/配对差只能限制退化主张，不能给所有诊断增加新前置。",
+        "rechecked_original_basis": [
+          "native/analysis_evidence.cpp::interrupt_totals",
+          "native/decision_projection.cpp::interrupt branch",
+          "RP31 source device-kernel-irq unresolved"
+        ],
+        "author_binding_unchanged": true,
+        "review_kind": "confirmation_not_new_capability",
+        "handoff": {
+          "recipients": [
+            "知库 A17",
+            "A10"
+          ],
+          "status": "reconfirmation_ready_transport_unavailable",
+          "prior_intake": "此前 K02 已登记的限定裁决保留；本轮未重写注册器或发送确认。"
+        },
+        "review_round": 4
+      },
+      "revision_status": "research_correction_and_evidence_submitted",
+      "online_rule_admitted": false,
+      "formal_trace_to_native_acceptance": "not_run_no_new_rule_implemented",
+      "benefit": null,
+      "remaining_edges": [
+        {
+          "edge": "raw irq name/ret -> stored handler witness",
+          "owner": "RS2-2 fact_store/analysis_evidence; RS2-4 unit_sources; A00 exact function handoff. A01-V04 Store::save and A02-V03 load_sources reservations do not transfer IRQ parsing",
+          "status": "current parser does not preserve these fields"
+        },
+        {
+          "edge": "handler -> device/kernel build -> controllable action",
+          "owner": "A17 source/build registration; A05 action gate",
+          "status": "device evidence unavailable; actions not executable"
+        }
+      ]
+    }
+  ],
+  "verified_source_count": 32,
+  "source_receipt": "outputs/sprint-20261018-a10/rg8-revision/verified-sources.json",
+  "symbol_inventory": {
+    "count": 42,
+    "utf8_bytes": 64409,
+    "sha256": "da8497df9f376a057e57846339cd6cea3ff6277a1b25fdc61837c0b9a1bd3634",
+    "not_present_in_fixed_source": [
+      "MessageDigest.doFinal"
+    ]
+  },
+  "actual_calls": {
+    "supplementary": "new executable built from current supplementary_work.cpp + interval_sets.cpp -> ABI2 packed inputs -> columns; four actual assertions",
+    "compact": "unchanged extracted CompactRows::append + real header; isolated allocation population, not full Store/Trace acceptance",
+    "regex": "unchanged extracted WorkRule table; warmed isolated construction/search models, not deployed optimization",
+    "macro": "sealed Trace.h + stubbed transport; aarch64/armv7 Android-target IR, not device capture"
+  },
+  "interfaces": {
+    "supplementary_work_abi": 2,
+    "production_contract_change": false,
+    "cache_version_change": false,
+    "budget_change": false,
+    "frozen_baseline_changed": false
+  },
+  "internal_design_limits": {
+    "rows_per_witness_class": 4096,
+    "candidates_per_row": 4,
+    "nesting_depth": 32,
+    "source_pool_bytes": 262144,
+    "requested_payload_cap_bytes": 2097152,
+    "public_budget_mapping": "not approved; no main investigation expansion"
+  },
+  "production_source_hashes_at_probe": {
+    "native/supplementary_work.cpp": "e0a15b526351ea7f30d5c4ca58e99fcd28a220d13c885ab8d329a0642dc72d5a",
+    "native/supplementary_work.h": "ccfd753cb39874fe99008955db1323c67c794b4e908cb0ff68bd5d22a1a15224",
+    "native/interval_sets.cpp": "31618820108dbee1f97b0698f9ec8e08619e6e84350b2309d092a47bd5bf52c1",
+    "native/interval_sets.h": "d28459061af392a76674a449e3051f18c69930fbdafe09fd92465da51d9e7947",
+    "native/fact_store.cpp": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+    "native/fact_store.h": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+    "native/unit_supplementary_explanations.cpp": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+    "native/analysis_evidence.cpp": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3",
+    "src/perfsage/vnext/build_native.py": "b2be5c8b31fef7369cbee4798c0b6a1b957269e47ff2cae60be481fface029cf"
+  },
+  "current_source_drift_since_probe": [],
+  "author_inputs": {
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP30.md": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP30.json": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP31.md": "fdf87910072245c49dd0cd84128a669842fb0059134527c840b10dfba0c7ea54",
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP31.json": "af962ee11f0a9e820b8196a5969faf359ad4714f6209b57f0fd6f6ba4d91727b"
+  },
+  "ownership_authority": {
+    "ledger_sha256": "962b7a732be957f3ea39c4cfca14f9962c66a0b20df05474e9ac94986794a6b9",
+    "fact_store_and_analysis_evidence": "RS2-2",
+    "unit_sources_and_unit_supplementary_explanations": "RS2-4",
+    "unit_image_solution": "RS2-3",
+    "whole_file_transfer": false
+  },
+  "scope": {
+    "production_written": false,
+    "author_or_RG8_files_written": false,
+    "A17_registry_written": false,
+    "old_dll_loaded": false,
+    "python_business_fallback": false,
+    "business_app_modified": false,
+    "report_opened": false,
+    "published": false,
+    "R14_resumed": false
+  },
+  "checks": {
+    "fixed_source_count": true,
+    "all_source_bytes_match": true,
+    "all_items_in_current_review": true,
+    "native_build_and_run": true,
+    "native_source_drift_absent_during_probe": true,
+    "macro_two_android_targets": true,
+    "symbol_inventory_unified": true,
+    "symbols_not_admitted": true,
+    "kernel_counterexamples": true,
+    "regex_models_same_search_and_hits": true,
+    "witness_payload_under_internal_gate": true,
+    "design_counterexample_count": true,
+    "python_artifacts_parse": true,
+    "local_links_resolve": true,
+    "no_doc_trailing_spaces": true
+  },
+  "link_errors": []
+}

@@ -1,6 +1,20 @@
 <section id="page-root-cause" class="report-page">
-  <div class="page-heading"><div><h1>根因分析</h1><p>结合帧差异结论或目标帧问题，查看具体证据与优化建议。</p></div></div>
-  {% if not report_data.overview.core_issues %}
+  <div class="page-heading"><div><h1>根因分析</h1><p>从具体问题查看责任对象、逐帧证据、检查边界与下一步；同帧可以存在多个机制。</p></div></div>
+  {% if report_data.root_cause_evidence %}
+  <section class="panel root-evidence-panel" aria-label="根因证据与检查边界">
+    <div id="rootEvidenceSummary" class="root-evidence-summary"></div>
+    <p class="root-evidence-note">影响采用已保存的并集统计，同一帧的多个机制不能直接相加。单帧有支持证据，不代表整个问题已完成全量验证。</p>
+    <div class="root-evidence-toolbar">
+      <label>查找问题或对象<input id="rootEvidenceSearch" type="search" placeholder="结论、线程、函数、应用或机制" /></label>
+      <span id="rootEvidenceCount" aria-live="polite"></span>
+    </div>
+    <div id="rootEvidenceCases" class="root-evidence-cases"></div>
+    <div id="rootEvidencePager" class="pagination"></div>
+    <div id="rootEvidenceUngrouped"></div>
+  </section>
+  {% include "partials/root_measurements.html" %}
+  {% include "partials/root_saved_evidence.html" %}
+  {% elif not report_data.overview.core_issues %}
   <section class="panel"><div class="empty-state">当前数据尚无可汇总的具体根因；已发现的跨帧规律会在应用分析中单独展示，不计作根因。</div></section>
   {% endif %}
   <section class="panel solution-panel">
@@ -15,6 +29,7 @@
     <div id="rootCauseSolutionList" class="solution-list"></div>
   </section>
   <section class="panel"><div id="rootCauseAnalysisList" class="solution-list"></div></section>
+  {% if not report_data.root_cause_evidence %}
   <section id="progressiveRootCausePanel" class="panel progressive-panel" hidden>
     <div class="panel-header"><div><div class="panel-kicker">跨帧取证</div>
       <h2>实际问题与处理办法</h2>
@@ -22,5 +37,6 @@
     </div></div>
     <div id="progressiveRootCause"></div>
   </section>
+  {% endif %}
   <section class="panel system-insight-panel"><div id="crossScopeRootCause"></div></section>
 </section>

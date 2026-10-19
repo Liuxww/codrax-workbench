@@ -1,3 +1,8 @@
+#include <cstddef>
+#include "unit_cross_frame_opportunities.h"
+#include "unit_startup_observations.h"
+#include "unit_work_evidence_budget.h"
+#include "unit_history_differences.h"
 #include "unit_operations_detail.h"
 #include "marker_semantics.h"
 #include "unit_json.h"
@@ -24,6 +29,97 @@ extern "C" int perfsage_fence_explanation_coverage(const std::int64_t*,std::size
 
 namespace perfsage::unit::operation_analysis {
 namespace {
+
+// Catalog provenance is separate from per-mechanism evidence completeness.
+// Only an explicitly frozen, complete selected directory permits negative
+// membership claims ("new" among those directories, never globally new).
+V history_catalog_coverage(const V* catalog,const V* selected,const V* revisions) {
+    const auto fail=[](){throw std::invalid_argument("invalid frozen historical revision catalog");};
+    std::set<std::string> expected;
+    A selected_values,covered,missing,reasons;
+    if(const auto* runs=array(selected))for(const auto& run:*runs) {
+        const auto id=string(&run);
+        if(id.empty()||!expected.insert(id).second)fail();
+        selected_values.push_back(run);
+    }
+    V result=O{{"schema","history-revision-catalog-coverage/1"},
+        {"selected_runs",V(selected_values)},{"complete",false},{"status","not_recorded"},
+        {"covered_runs",A{}},{"missing_runs",V(selected_values)},{"reasons",A{}}};
+    if(!catalog)return result;
+    if(!object(catalog)||str(*catalog,"schema")!="history-revision-catalog/1"||
+       str(*catalog,"snapshot_identity").empty())fail();
+    const auto* catalog_runs=array(get(*catalog,"selected_runs"));
+    if(!catalog_runs)fail();
+    std::set<std::string> declared;
+    for(const auto& run:*catalog_runs) {
+        const auto id=string(&run);if(id.empty()||!declared.insert(id).second)fail();
+    }
+    if(declared!=expected)fail();
+    result["snapshot_identity"]=copy(get(*catalog,"snapshot_identity"));
+    if(str(*catalog,"status")=="not_recorded")return result;
+    if(str(*catalog,"status")!="frozen"||str(*catalog,"catalog_id").empty())fail();
+    const auto* rows=array(get(*catalog,"runs"));if(!rows)fail();
+    std::map<std::string,std::set<std::string>> revision_ids;
+    for(const auto& id:expected)revision_ids.emplace(id,std::set<std::string>{});
+    if(const auto* values=array(revisions))for(const auto& revision:*values) {
+        const auto id=str(revision,"revision_id"),run=str(revision,"run_id");
+        if(id.empty()||!expected.count(run)||!revision_ids[run].insert(id).second)fail();
+    }
+    std::set<std::string> seen;
+    for(const auto& row:*rows) {
+        const auto run=str(row,"run_id");
+        if(!expected.count(run)||!seen.insert(run).second)fail();
+        const auto* ids=array(get(row,"revision_ids"));if(!ids)fail();
+        std::set<std::string> found;
+        for(const auto& value:*ids) {
+            const auto id=string(&value);if(id.empty()||!found.insert(id).second)fail();
+        }
+        if(found!=revision_ids[run])fail();
+        const auto* record=get(row,"run_record");
+        const auto* analyzed=get(row,"analysis_stage");
+        const auto* published=get(row,"publication_stage");
+        const auto status=record?str(*record,"status"):std::string();
+        const bool terminal=status=="completed"||status=="succeeded"||status=="partial";
+        const auto run_watermark=record?num_at(*record,"updated"):std::nullopt;
+        const auto analysis_watermark=analyzed?num_at(*analyzed,"updated"):std::nullopt;
+        const auto publication_watermark=published?num_at(*published,"updated"):std::nullopt;
+        bool within_watermark=run_watermark&&analysis_watermark&&publication_watermark&&
+            std::isfinite(*run_watermark)&&std::isfinite(*analysis_watermark)&&std::isfinite(*publication_watermark)&&
+            *analysis_watermark<=*publication_watermark&&*publication_watermark<=*run_watermark;
+        const auto* records=array(get(row,"revision_records"));if(!records)fail();
+        std::set<std::string> recorded;
+        for(const auto& revision:*records) {
+            const auto id=str(revision,"revision_id");
+            if(!found.count(id)||!recorded.insert(id).second)fail();
+            const auto created=num_at(revision,"created");
+            within_watermark=within_watermark&&created&&std::isfinite(*created)&&
+                analysis_watermark&&*created<=*analysis_watermark;
+        }
+        if(recorded!=found)fail();
+        const bool complete=object(record)&&terminal&&object(analyzed)&&object(published)&&within_watermark&&
+            str(*analyzed,"status")==status&&str(*published,"status")==status&&
+            !str(*analyzed,"artifact").empty()&&!str(*published,"artifact").empty();
+        if(complete)covered.emplace_back(run);
+        else {
+            missing.emplace_back(run);
+            reasons.emplace_back(O{{"run_id",run},{"reason",!object(record)?"run_not_in_catalog":
+                !terminal?"run_not_terminal":!within_watermark?"revision_outside_publication_watermark":
+                    "publication_not_recorded"}});
+        }
+    }
+    if(seen!=expected)fail();
+    const bool complete=missing.empty();
+    result["complete"]=complete;result["status"]=complete?"complete":"partial";
+    result["covered_runs"]=V(std::move(covered));result["missing_runs"]=V(std::move(missing));
+    result["reasons"]=V(std::move(reasons));return result;
+}
+
+bool history_catalog_complete(const V& coverage) {
+    const auto* value=get(coverage,"complete");
+    const auto* complete=value?std::get_if<bool>(&value->data):nullptr;
+    return complete&&*complete;
+}
+
 const std::array<const char*,5> kStateNames{{"running","runnable","sleep","d","io"}};
 struct CandidateRow {
     std::size_t index=0;
@@ -555,8 +651,13 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
             {"purpose",scope.purpose},{"side",side.empty()?V():V(side)},
             {"metric_kind",observation_metric_kind(observation,scope.purpose)}});
     }
+    // The production controller passes its manifest directly. Explicit
+    // comparison callers may wrap that SAME document; use one view for all
+    // fields, and never treat a malformed explicit wrapper as absent history.
     const V* manifest=get(comparison_input,"manifest");
-    const V* selected_history=manifest?get(*manifest,"selected_history"):get(comparison_input,"selected_history");
+    if(manifest&&!object(manifest))throw std::invalid_argument("comparison manifest must be an object");
+    if(!manifest)manifest=&comparison_input;
+    const V* selected_history=get(*manifest,"selected_history");
     if(selected_history&&!array(selected_history))
         throw std::invalid_argument("selected history must be the frozen revision array");
     const auto* history_config=manifest?get(*manifest,"config"):nullptr;
@@ -646,6 +747,8 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         {"selected_history_runs",V(std::move(selected_history_runs))},
         {"selected_history_query_budget",history_budget_value},
         {"history_dataset_id",dataset_id},{"history_evidence_snapshot",evidence_snapshot}});
+    if(manifest)if(const auto* catalog=get(*manifest,"selected_history_catalog"))
+        output.deep_investigation["selected_history_catalog"]=*catalog;
     if(selected_history)output.deep_investigation["selected_history_review_schema"]="selected-history-review/1";
     return output;
 }
@@ -711,11 +814,26 @@ V history_candidate_identity(const V& candidate,const V& observation) {
     const auto platform=scope?first_string(*scope,{"platform"}):std::string();
     const auto application=scope?first_string(*scope,{"application","application_name","app_name"}):std::string();
     const auto identity_metric=saved_identity&&object(saved_identity)?get(*saved_identity,"metric_definition"):nullptr;
+    const auto* observed_rule=get(payload,"rule_version");
+    if(!observed_rule) {
+        // A finding projection may omit this metadata while retaining the
+        // exact original scope. Recover only that already-frozen value;
+        // explicit flat null/unknown must never be repaired from elsewhere.
+        const auto* identity=get(observation,"scope_identity");
+        const auto* original=identity?get(*identity,"observation"):nullptr;
+        const auto id=observation_id(observation),source=observation_source_id(observation);
+        const auto tid=int_at(observation,"thread_id"),start=int_at(observation,"start_ns"),end=int_at(observation,"end_ns");
+        if(identity&&object(identity)&&original&&object(original)&&!id.empty()&&!source.empty()&&
+           observation_id(*original)==id&&observation_source_id(*original)==source&&tid&&start&&end&&
+           int_at(*identity,"thread_id")==tid&&int_at(*identity,"start_ns")==start&&int_at(*identity,"end_ns")==end)
+            observed_rule=get(metric_payload(*original),"rule_version");
+    }
+    const auto effective_rule=rule.empty()?copy(observed_rule):V(rule);
     O result{{"mechanism",saved_identity&&object(saved_identity)?copy(get(*saved_identity,"mechanism")):
             V(first_string(candidate,{"mechanism"}))},
         {"metric_definition",identity_metric?copy(identity_metric):std::move(metric)},
         {"object",object_name.empty()?V():V(object_name)},
-        {"rule_version",rule.empty()?copy(get(payload,"rule_version")):V(rule)},
+        {"rule_version",string(&effective_rule)=="unknown"?V():effective_rule},
         {"normalization","problem-match/1"}};
     result["platform"]=saved_identity&&object(saved_identity)?copy(get(*saved_identity,"platform")):
         platform.empty()?V():V(platform);
@@ -737,6 +855,45 @@ std::string history_comparison(const V& candidate,const V& previous) {
     return copy(get(candidate,"rule_version")).json()==copy(get(previous,"rule_version")).json()&&
         copy(get(candidate,"normalization")).json()==copy(get(previous,"normalization")).json()?"exact":"compatible";
 }
+
+// A history review is a distinct request over an existing physical scope, not
+// a second identity for the original jank/root observation. Stable request IDs
+// preserve exact query/continuation matching without weakening the root guard.
+std::string history_review_observation_id(const V& plan,const std::string& revision,
+        const std::string& original_id,const ScopeDescriptor& scope) {
+    const auto* catalog=get(plan,"selected_history_catalog");
+    return stable_identity("history-review-observation",V(A{
+        copy(get(plan,"history_dataset_id")),copy(get(plan,"history_evidence_snapshot")),
+        catalog?copy(get(*catalog,"snapshot_identity")):V(),V(revision),V(original_id),
+        scope_identity_value(scope)}));
+}
+std::string history_review_source_observation(const ScopeRequest& request,
+        const ScopePlan& scopes,const V& plan) {
+    const auto schema=str(request.identity,"history_review_schema");
+    const auto original_id=str(request.identity,"history_original_observation_id");
+    if(schema.empty()&&original_id.empty())return str(request.identity,"observation_id"); // Explicit legacy request.
+    if(schema!="history-review-observation/1"||original_id.empty())
+        throw std::invalid_argument("invalid historical review source identity");
+    const auto revision=str(request.identity,"historical_revision_id");
+    const auto* revisions=array(get(plan,"selected_history"));
+    if(revision.empty()||!revisions||std::none_of(revisions->begin(),revisions->end(),[&](const V& row){
+            return str(row,"revision_id")==revision;}))
+        throw std::invalid_argument("historical review revision is outside the frozen selection");
+    const ScopeDescriptor* original_scope=nullptr;
+    for(const auto& scope:scopes.scopes)if(observation_id(scope.observation)==original_id) {
+        if(original_scope)throw std::invalid_argument("historical review source observation is ambiguous");
+        original_scope=&scope;
+    }
+    if(!original_scope||original_scope->source_index!=request.source_index||original_scope->tid!=request.tid||
+       request.ranges.size()!=1||request.ranges[0].tid!=original_scope->tid||
+       request.ranges[0].start_ns!=original_scope->start_ns||request.ranges[0].end_ns!=original_scope->end_ns||
+       copy(get(request.identity,"original_scope_identity")).json()!=scope_identity_value(*original_scope).json()||
+       copy(get(request.identity,"original_observation")).json()!=original_scope->observation.json()||
+       str(request.identity,"observation_id")!=history_review_observation_id(plan,revision,original_id,*original_scope))
+        throw std::invalid_argument("historical review differs from its frozen original scope");
+    return original_id;
+}
+
 // Reconstruct the public pairing catalogue from already resolved operation
 // records. Matching remains owned by the frame matcher; this is its input audit.
 void project_frame_pairing_catalogue(V& result,const V& manifest) {
@@ -832,6 +989,9 @@ void project_group_history(V& result,const V& manifest) {
     std::map<std::string,std::vector<const V*>> finding_by_observation;
     if(findings)for(const auto& finding:*findings)
         finding_by_observation[str(finding,"observation_id")].push_back(&finding);
+    const auto catalog=history_catalog_coverage(get(manifest,"selected_history_catalog"),
+        history?get(*history,"selected_runs"):nullptr,revisions?get(manifest,"selected_history"):nullptr);
+    const bool directory_complete=history_catalog_complete(catalog);
     for(auto& group:*values) {
         A candidates,previous_runs,previous_impacts;std::set<std::string> exact_problems,known_runs;
         std::map<std::string,V> impacts;
@@ -892,11 +1052,14 @@ void project_group_history(V& result,const V& manifest) {
         }
         const bool requested=selected&&!selected->empty();
         const auto status=!requested?"not_requested":exact_problems.size()>1?"ambiguous":
-            !exact_problems.empty()?"known":compatible?"compatible":insufficient?"insufficient":incompatible?"incompatible":"new";
+            !exact_problems.empty()?"known":compatible?"compatible":insufficient?"insufficient":
+            !directory_complete?"unknown":incompatible?"incompatible":"new";
         V projected=O{{"status",status},{"selected_runs",selected?V(*selected):V(A{})},
             {"previous_runs",V(std::move(previous_runs))},{"previous_impacts",V(std::move(previous_impacts))},
             {"match_version","problem-match/1"},{"candidates",V(std::move(candidates))}};
         if(exact_problems.size()==1){projected["match_status"]="exact";projected["problem_id"]=*exact_problems.begin();}
+        if(requested)projected["catalog_coverage"]=O{{"status",copy(get(catalog,"status"))},
+            {"complete",copy(get(catalog,"complete"))},{"snapshot_identity",copy(get(catalog,"snapshot_identity"))}};
         group["history"]=std::move(projected);
     }
 }
@@ -970,6 +1133,249 @@ void merge_record_array(V& destination,const V& source,const char* field) {
     for(const auto& row:*existing)seen.insert(row.json());
     for(const auto& row:*incoming)if(seen.insert(row.json()).second)existing->push_back(row);
 }
+
+// M02 global output owns only bounded references to already verified immutable
+// unit assets. Full optional details remain authoritative in those unit assets.
+bool matching_optional_field(std::string_view name) {
+    for(const auto* field:{"target_frame_key","baseline_frame_key","target_frame_ref","baseline_frame_ref",
+            "similarity_components","event_segment","segment_basis","position_evidence","position_conflict_baseline_frame_key",
+            "anchor_evidence","sequence_coverage","match_audit_group_id","ambiguous","near_candidate_count",
+            "near_candidates_omitted","near_candidates_truncated","near_candidate_frame_keys","audit_evidence_status","sub_reason",
+            "work_measurement_comparison"})
+        if(name==field)return true;
+    return false;
+}
+V matching_legacy_row(const V& value) {
+    O out;if(const auto* fields=object(&value))for(const auto& field:*fields)
+        if(!matching_optional_field(field.first))out.emplace(field.first,field.second);
+    return V(std::move(out));
+}
+V matching_legacy_document(const V& value) {
+    O out;if(const auto* fields=object(&value))for(const auto& field:*fields) {
+        if(field.first=="matching_audit"||field.first=="empty_correspondence_reason")continue;
+        if(field.first=="rows") {
+            A rows;if(const auto* input=array(&field.second)){rows.reserve(input->size());for(const auto& row:*input)rows.push_back(matching_legacy_row(row));}
+            out[field.first]=std::move(rows);
+        }else out.emplace(field.first,field.second);
+    }
+    return V(std::move(out));
+}
+V measurement_legacy_comparison(const V& value) {
+    if(!object(&value))return copy_without_unit_render_metadata(value);
+    O out;if(const auto* fields=object(&value))for(const auto& field:*fields)
+        if(field.first!="work_measurement_comparison"&&field.first!="render_ui_rt_evidence"&&field.first!="render_wait_chain")out.emplace(field.first,copy_without_unit_render_metadata(field.second));
+    return V(std::move(out));
+}
+V measurement_legacy_business_row(const V& value) {
+    if(!object(&value))return copy_without_unit_render_metadata(value);
+    O out;if(const auto* fields=object(&value))for(const auto& field:*fields)
+        if(field.first!="work_measurement_comparison"&&field.first!="render_ui_rt_evidence"&&field.first!="render_wait_chain")out.emplace(field.first,
+            field.first=="comparison"?measurement_legacy_comparison(field.second):copy_without_unit_render_metadata(field.second));
+    return V(std::move(out));
+}
+V measurement_legacy_business_rows(const V& value) {
+    if(!array(&value))return copy_without_unit_render_metadata(value);
+    A out;if(const auto* rows=array(&value)){out.reserve(rows->size());
+        for(const auto& row:*rows)out.push_back(measurement_legacy_business_row(row));}
+    return V(std::move(out));
+}
+V matching_legacy_contract(const V& value) {
+    O out;if(const auto* fields=object(&value))for(const auto& field:*fields) {
+        if(field.first=="comparison_measurements"||field.first=="render_ui_rt_evidence"||field.first=="render_wait_chain")continue;
+        out.emplace(field.first,field.first=="frame_matching"?matching_legacy_document(field.second):
+            field.first=="frame_matches"?measurement_legacy_business_rows(field.second):copy_without_unit_render_metadata(field.second));
+    }
+    return V(std::move(out));
+}
+V matching_legacy_analysis(const V& value) {
+    // Replace existing clones, without retaining unit-only optional metadata.
+    O out;if(const auto* fields=object(&value))for(const auto& field:*fields) {
+        if(field.first=="render_ui_rt_evidence"||field.first=="render_wait_chain")continue;
+        out.emplace(field.first,field.first=="comparison_contract"?matching_legacy_contract(field.second):
+            field.first=="startup_calculations"?legacy_startup_calculations(field.second):
+            (field.first=="findings"||field.first=="scope_findings"||field.first=="scope_views"||
+             field.first=="operation_comparisons")?measurement_legacy_business_rows(field.second):copy_without_unit_render_metadata(field.second));
+    }
+    return V(std::move(out));
+}
+
+const std::string* matching_text(const V* value) {
+    return value?std::get_if<std::string>(&value->data):nullptr;
+}
+// Called only after strict receipt/implementation/source ownership validation.
+// The full source_id disjointness proof belongs to that existing reducer pass.
+V global_comparison_measurements(const A& references,const A& original_references,
+        const EvidenceMemoryReservation& prior,EvidenceMemoryReservation& reservation,const ControlView& control) {
+    bool present=false;
+    const auto measurements=[](const V& reference)->const V* {
+        const auto* analysis=get(reference,"analysis");const auto* contract=analysis?get(*analysis,"comparison_contract"):nullptr;
+        return contract?get(*contract,"comparison_measurements"):nullptr;
+    };
+    for(const auto& reference:references)if(measurements(reference)){present=true;break;}
+    if(!present)return V(); // Legacy receipts never gain synthetic measurements.
+    constexpr std::size_t max_views=8192;
+    const auto count=references.size();
+    if(count!=original_references.size())throw std::runtime_error("comparison unit reference order changed");
+    if(count>max_views) {
+        // Do not allocate an unbounded pointer table or inherit the first unit.
+        constexpr std::size_t bytes=16*1024,strings=2048;
+        if(prior.derived_bytes>8*1024*1024-bytes||prior.string_bytes>256*1024-strings)return V();
+        reservation={bytes,strings};
+        return O{{"schema","comparison-measurements/1"},{"scope","unit_asset_references"},
+            {"status","unavailable"},{"reason","unit_reference_table_capacity_exceeded"},
+            {"population",V()},{"population_aggregation","unavailable"},
+            {"omitted_unit_reference_inputs",I(count)},{"unit_refs",A{}},{"pair_comparisons",A{}},
+            {"causal_claim",false}};
+    }
+    // One existing input position table, one order column and one keep byte.
+    // Prepay every capacity BEFORE allocation. All scalar keys remain borrowed.
+    const auto prepaid=count*(sizeof(ComparisonMeasurementUnitView)+sizeof(std::size_t)+sizeof(unsigned char))+
+        sizeof(std::vector<ComparisonMeasurementUnitView>)+sizeof(std::vector<std::size_t>)+
+        sizeof(std::vector<unsigned char>)+4096u;
+    if(prepaid>512*1024||prior.derived_bytes>8*1024*1024-prepaid)return V();
+    reservation={prepaid,0};
+    std::vector<ComparisonMeasurementUnitView> views;views.reserve(count);
+    std::vector<std::size_t> order;order.reserve(count);
+    std::vector<unsigned char> keep;keep.reserve(count);keep.assign(count,0);
+    const auto receipt=[](const V& reference)->const V& {
+        const auto* wrapped=get(reference,"receipt");return wrapped&&object(wrapped)?*wrapped:reference;
+    };
+    const auto unit_key=[&](std::size_t position)->const std::string& {
+        const auto* value=get(receipt(references[position]),"unit_identity");
+        const auto* key=value?std::get_if<std::string>(&value->data):nullptr;
+        if(!key||key->empty())throw std::runtime_error("verified comparison unit identity unavailable");
+        return *key;
+    };
+    for(std::size_t n=0;n<count;++n){if((n&4095u)==0u)check_cancelled(control);
+        views.push_back({measurements(references[n]),&original_references[n]});order.push_back(n);}
+    if(views.capacity()!=count||order.capacity()!=count||keep.capacity()!=count)
+        throw std::runtime_error("comparison reference table allocation exceeds prepaid capacity");
+    std::sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){
+        const auto& x=unit_key(a);const auto& y=unit_key(b);return x==y?a<b:x<y;});
+    const std::string* previous=nullptr;
+    for(const auto position:order){const auto& key=unit_key(position);
+        if(!previous||*previous!=key){keep[position]=1;previous=&key;}}
+    std::size_t output=0;
+    for(std::size_t n=0;n<count;++n)if(keep[n])views[output++]=views[n];
+    views.resize(output); // Preserve original request order after deduplication.
+    // Embedded/legacy fixture receipts lack the production file/source binding
+    // proof. Their measurements remain readable without granting full coverage.
+    const bool verified_files=std::all_of(original_references.begin(),original_references.end(),
+        [](const V& reference){return str(reference,"schema")=="native-analysis-unit-reference/1";});
+    auto result=reduce_comparison_measurements(views,reservation,prior,control,verified_files?
+        ComparisonPopulationProof::source_disjoint_units_verified:ComparisonPopulationProof::unverified);
+    if(result.null())reservation={};
+    return result;
+}
+
+// Structural presence probe only. It grants no facts, lifetime or budget.
+bool recorded_startup_optional_document(const V& reference,const ControlView& control) {
+    const V* calculation=nullptr;
+    if(const auto* analysis=get(reference,"analysis"))calculation=get(*analysis,"startup_calculations");
+    if(!calculation||calculation->null()) {
+        const V* receipt=&reference;
+        if(const auto* wrapped=get(reference,"receipt");wrapped&&object(wrapped))receipt=wrapped;
+        if(const auto* payload=get(*receipt,"payload"))calculation=get(*payload,"startup_calculations");
+    }
+    if(!calculation)return false;
+    if(const auto* summary=get(*calculation,"startup_evidence_summary");summary&&
+       str(*summary,"schema")=="startup-evidence-summary/1")return true;
+    if(const auto* entries=array(get(*calculation,"startups"))) {
+        std::size_t inspected=0;
+        for(const auto& row:*entries) {
+            if((inspected&31u)==0)check_cancelled(control);
+            if(inspected++>=8192)break;
+            if(const auto* evidence=get(row,"startup_evidence");evidence&&
+               str(*evidence,"schema")=="startup-evidence/1")return true;
+        }
+    }
+    return false;
+}
+// Prepay the future OLD M02/M03/U02 obligations before allocating R13's
+// pointer table. This conservative bridge is replaced by real stage own values
+// as the pipeline advances; it is not charged a second time or serialized.
+bool startup_capture_host_prior(std::size_t unique_unit_upper_bound,
+        std::size_t work_reference_capacity,const EvidenceMemoryReservation& history_header,
+        EvidenceMemoryReservation& prior) {
+    constexpr std::size_t bytes=8*1024*1024,strings=256*1024;
+    constexpr std::size_t matching_cap=512*1024,measurement_cap=512*1024;
+    constexpr std::size_t serialized_body=1024*1024-4096;
+    if(history_header.derived_bytes>bytes||history_header.string_bytes>strings)return false;
+    std::size_t ceiling=history_header.derived_bytes;
+    const auto add=[&](std::size_t n) {
+        if(n>bytes-ceiling)return false;
+        ceiling+=n;return true;
+    };
+    if(work_reference_capacity>bytes/sizeof(WorkEvidenceSummaryRef))return false;
+    const auto slots=std::min<std::size_t>(8192,unique_unit_upper_bound);
+    if(slots>bytes/(2*sizeof(V)))return false;
+    // Every old U02 admission has memory <=6*serialized admission, except
+    // the fixed header/reference table and the separately reserved Value slots.
+    // complete row 12288/(2048+...) <=6; missing 1024/256=4;
+    // normal chars <=2*escaped chars. No assumption of unconditional64KiB slack.
+    if(!add(matching_cap)||!add(measurement_cap)||!add(16384)||
+       !add(work_reference_capacity*sizeof(WorkEvidenceSummaryRef))||
+       !add(slots*2*sizeof(V))||!add(6*serialized_body))return false;
+    prior={ceiling,strings}; // All legacy strings prepaid; the table uses zero.
+    return true;
+}
+
+struct GlobalMatchingAuditCollector {
+    A references;EvidenceMemoryReservation prepaid;
+    I eligible=0,unavailable=0,omitted=0,legacy=0;
+    bool active=false;
+    void consume(const V& reference,const V& analysis,const V& receipt,
+            const EvidenceMemoryReservation& host_prior={}) {
+        const auto* contract=get(analysis,"comparison_contract");
+        const auto* matching=contract?get(*contract,"frame_matching"):nullptr;
+        const auto* audit=matching?get(*matching,"matching_audit"):nullptr;
+        if(!audit||!object(audit)){++legacy;return;}
+        const auto verify_shared_host=[&](std::size_t own_bytes,std::size_t own_strings) {
+            if(host_prior.derived_bytes>8*1024*1024||host_prior.string_bytes>256*1024||
+               own_bytes>8*1024*1024-host_prior.derived_bytes||
+               own_strings>256*1024-host_prior.string_bytes)
+                throw std::invalid_argument("invalid matching audit host reservation");
+        };
+        if(!active){verify_shared_host(32*1024,8*1024);active=true;prepaid={32*1024,8*1024};}
+        ++eligible;
+        const auto* unit=matching_text(get(receipt,"unit_identity"));
+        const auto* path=matching_text(get(reference,"path"));
+        const auto* digest=matching_text(get(reference,"sha256"));
+        const auto* ref_unit=matching_text(get(reference,"unit_identity"));
+        const auto* ref_schema=matching_text(get(reference,"schema"));
+        const auto* audit_unit=matching_text(get(*audit,"unit_ref"));
+        const auto* revision=matching_text(get(*audit,"revision"));
+        const bool available=revision&&*revision=="frame-matching-audit/1"&&unit&&audit_unit&&*unit==*audit_unit&&
+            path&&digest&&ref_unit&&*unit==*ref_unit&&ref_schema&&*ref_schema=="native-analysis-unit-reference/1";
+        if(!available){++unavailable;return;}
+        if(unit->size()>256||path->size()>256||digest->size()>256){++omitted;return;}
+        // Include both unit string occurrences, every fixed key and fixed value.
+        constexpr std::size_t fixed_text=sizeof("unit_refstatusasset_refschemapathsha256unit_identitysectionavailablenative-analysis-unit-reference/1/analysis/comparison_contract/frame_matching")-1;
+        const auto text=2*unit->size()+path->size()+digest->size()+fixed_text;
+        // Fixed seven outer/asset fields. Nodes, four live Value copies and four
+        // escaped serializer buffers are prepaid from this ONE global envelope.
+        const auto node=sizeof(O::value_type)+4*sizeof(void*)+32;
+        const auto memory=4*(10*node+2*sizeof(V)+2*text+10*32)+4*(6*text+256);
+        const auto strings=4*text;
+        if(references.size()>=1024||
+                memory>512*1024-prepaid.derived_bytes||strings>64*1024-prepaid.string_bytes){++omitted;return;}
+        verify_shared_host(prepaid.derived_bytes+memory,prepaid.string_bytes+strings);
+        prepaid.derived_bytes+=memory;prepaid.string_bytes+=strings;
+        references.emplace_back(O{{"unit_ref",*unit},{"status","available"},
+            {"asset_ref",O{{"schema","native-analysis-unit-reference/1"},{"path",*path},{"sha256",*digest},{"unit_identity",*unit}}},
+            {"section","/analysis/comparison_contract/frame_matching"}});
+    }
+    V project() {
+        if(!active)return V();
+        return O{{"revision","frame-matching-audit/1"},{"causal_claim",false},
+            {"scope","unit_asset_references"},{"unit_refs",std::move(references)},
+            {"eligible_units",eligible},{"unavailable_units",unavailable},{"omitted_units",omitted},{"not_recorded_units",legacy},
+            {"truncated",omitted!=0||unavailable!=0||legacy!=0},{"full_unit_audits_inline",false},
+            {"mechanism_check_complete",V()},{"reserved_derived_bytes",I(prepaid.derived_bytes)},
+            {"reserved_string_bytes",I(prepaid.string_bytes)}};
+    }
+};
+
 void merge_unit_frame_contracts(V& destination,const std::vector<V>& analyses) {
     A rows,pairs,limitations,references;std::map<std::string,V> rows_by_id,pairs_by_id,refs_by_id;
     std::set<std::string> limitation_ids;std::map<std::string,V> profiles;
@@ -1604,6 +2010,9 @@ V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
     const auto decoded=decode_checkpoint_evidence(checkpoint);
     const auto* facts=get(decoded,"facts");const auto* evidence=get(decoded,"evidence");
     const auto* investigation=get(decoded,"investigation");
+    const auto legacy_investigation_copy=[](const V* value)->V {
+        return value?copy_without_unit_render_metadata(*value):V();
+    };
     if(!facts||!object(facts)||!evidence||!object(evidence)||!investigation||!object(investigation))
         throw std::invalid_argument("decoded derived checkpoint omits facts, evidence, or investigation");
     const auto* source_rows=array(get(*facts,"sources"));
@@ -1704,8 +2113,8 @@ V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
     V analysis=O{{"schema","perfsage-vnext-analysis/1"},{"status","partial"},
         {"run_id",copy(get(*manifest,"run_id"))},{"analysis_fingerprint",expected_fingerprint},
         {"sources",V(*source_rows)},{"metrics",copy(get(*facts,"metrics"))},
-        {"findings",copy(get(*investigation,"findings"))},{"decisions",copy(get(*investigation,"decisions"))},
-        {"optimizations",copy(get(*investigation,"optimizations"))},
+        {"findings",legacy_investigation_copy(get(*investigation,"findings"))},{"decisions",legacy_investigation_copy(get(*investigation,"decisions"))},
+        {"optimizations",legacy_investigation_copy(get(*investigation,"optimizations"))},
         {"comparison_contract",copy(get(*facts,"contract"))},{"ledgers",V::object()},
         {"legacy_checkpoint",true}};
     for(const auto* field:{"sources","metrics","findings","decisions","optimizations"})
@@ -1772,7 +2181,7 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
         }
         return V(std::move(result));
     }
-    V result=analyses.front();
+    V result=copy_without_unit_render_metadata(analyses.front());
     if(!object(&result))throw std::invalid_argument("unit business analysis must be an object");
     // Inventory counts are additive only across distinct source identities.
     // Do not leave the first shard's totals in a multi-execution report.
@@ -2153,7 +2562,7 @@ V build_startup_calculations(const ScopePlan& scopes,const ComparisonPlan& compa
             row["complete_basis"]="external_Excel_interval_end";
             row["durations_ms"]=O{{"complete",double(end-start)/1000000.}};
         }
-        for(const auto* field:{"desktop_association","presentation_links","first_frame_evidence",
+        for(const auto* field:{"application_environment","desktop_association","presentation_links","first_frame_evidence",
                 "response_evidence","completion_evidence","first_draw_evidence",
                 "stop_at_first_frame_requested","presentation_endpoint_status"}) {
             const auto* value=get(scope.observation,field);if(!value)value=get(payload,field);
@@ -2526,7 +2935,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     std::set<std::string> history_requested_observations;
     std::set<std::string> materialized_history_observations;
     for(const auto& item:evidence.additional)if(str(item.request.identity,"purpose")=="history_review") {
-        const auto id=str(item.request.identity,"observation_id");
+        const auto id=history_review_source_observation(item.request,scopes,comparisons.deep_investigation_plan);
         if(!id.empty())materialized_history_observations.insert(id);
     }
     const auto* history_rows=array(get(comparisons.deep_investigation_plan,"selected_history"));
@@ -2589,17 +2998,24 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             bool already_requested=false;
             for(const auto& extra:evidence.additional)
                 if(str(extra.request.identity,"purpose")=="history_review"&&
-                   str(extra.request.identity,"observation_id")==id&&extra.evidence)already_requested=true;
+                   history_review_source_observation(extra.request,scopes,comparisons.deep_investigation_plan)==id&&
+                   extra.evidence)already_requested=true;
             if(already_requested||history_requested_observations.count(id)||requested_ids.count(id))continue;
             if(history_requested_count>=static_cast<std::size_t>(history_budget))continue;
             auto request=query_request(descriptor,id,"all");
+            request.identity["history_review_schema"]="history-review-observation/1";
+            request.identity["history_original_observation_id"]=id;
+            request.identity["observation_id"]=history_review_observation_id(
+                comparisons.deep_investigation_plan,revision_id,id,descriptor);
+            request.identity["selection_hint"]=O{{"selected",false}};
             request.identity["purpose"]="history_review";
             request.identity["side"]="target";
             request.identity["metric_kind"]="jank";
             request.identity["historical_revision_id"]=revision_id;
             request.identity["request_role"]="selected_history_review";
+            requested_ids.insert(str(request.identity,"observation_id"));
             output.next_requests.push_back(std::move(request));
-            requested_ids.insert(id);history_requested_observations.insert(id);++history_requested_count;
+            history_requested_observations.insert(id);++history_requested_count;
         }
     }
     const auto* selected_runs=array(get(comparisons.deep_investigation_plan,"selected_history_runs"));
@@ -2608,7 +3024,8 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     std::map<std::string,const V*> history_finding_by_observation;
     std::map<std::string,const EvidenceSet::Additional*> history_extra_by_observation;
     for(const auto& extra:evidence.additional)if(str(extra.request.identity,"purpose")=="history_review") {
-        const auto id=str(extra.request.identity,"observation_id");if(id.empty())continue;
+        const auto id=history_review_source_observation(extra.request,scopes,comparisons.deep_investigation_plan);
+        if(id.empty())continue;
         history_query_results.insert(id);history_extra_by_observation.emplace(id,&extra);
         const auto found=requested_findings.find(extra.request.identity.json());
         if(found!=requested_findings.end())history_finding_by_observation.emplace(id,found->second);
@@ -2709,11 +3126,20 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     const bool has_pending_history=std::any_of(output.next_requests.begin(),output.next_requests.end(),[](const auto& request) {
         return str(request.identity,"purpose")=="history_review";
     });
+    const auto history_catalog=history_catalog_coverage(
+        get(comparisons.deep_investigation_plan,"selected_history_catalog"),
+        get(comparisons.deep_investigation_plan,"selected_history_runs"),history_rows_for_review?get(comparisons.deep_investigation_plan,"selected_history"):nullptr);
     V selected_history_review=V(O{{"version","selected-history-review/1"},
-        {"status",!history_requested?V("not_requested"):(has_pending_history||history_retryable)?V("pending"):V("checked")},
+        {"status",!history_requested?V("not_requested"):(has_pending_history||history_retryable)?V("pending"):
+            history_catalog_complete(history_catalog)?V("checked"):V("unknown")},
         {"selected_runs",V(std::move(selected_run_values))},{"reviews",V(std::move(selected_history_reviews))},
         {"queries",static_cast<std::int64_t>(history_query_results.size())},{"max_queries",history_budget},
         {"persistence_requests",V(std::move(persistence_receipts))}});
+    if(history_requested) {
+        selected_history_review["catalog_coverage"]=history_catalog;
+        selected_history_review["status_scope"]="catalog_coverage_and_review_attempts";
+        selected_history_review["absence_is_not_resolution"]=true;
+    }
     const bool terminal=output.next_requests.empty();
     output.complete=terminal;
     A requested_value;for(const auto& id:requested_ids)requested_value.emplace_back(id);
@@ -3358,11 +3784,180 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     return output;
 }
 
-V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const ControlView& control) {
+// Operation alignment diagnostics: the producer already saves per-source
+// directory counts, clock alignment scalars and frame reason counts in
+// operation-frame-observations/1.alignment[]. The reducer carries those saved
+// values into the global row instead of rebuilding it from three counters.
+//
+// Authority and composition:
+//   * source/side/source_index keep their existing derivation from the verified
+//     source identity table and the frozen manifest order. A row never grants
+//     itself a side, an index or source membership.
+//   * the eight diagnostics are reported for a source bound to a declared
+//     identity. An unbound source keeps the legacy counters and reports every
+//     diagnostic as unknown (null).
+//   * every alignment row contributes to the legacy observed/matched/unmatched
+//     counters exactly as before. Duplicate rows inside one unit are neither
+//     skipped nor resolved by preferring one row.
+//   * a diagnostic is reported only when every contributing row carries the
+//     same valid value. Missing, invalid and conflicting values are unknown
+//     (null): nothing is filled by arrival order and no row wins.
+//   * retained state is bounded by construction: scalar text is at most
+//     kAlignmentScalarText, reason keys are limited in count and length before
+//     allocation, and no per-unit identity table or copied container is kept.
+constexpr std::size_t kAlignmentScalarText=128;
+constexpr std::size_t kAlignmentReasonKeys=16;
+constexpr std::size_t kAlignmentReasonText=64;
+
+// Exact value identity for validated diagnostic scalars (text, integer, null).
+bool alignment_identical(const V& left,const V& right) {
+    if(left.data.index()!=right.data.index())return false;
+    if(const auto* text=std::get_if<std::string>(&left.data))
+        return *text==std::get<std::string>(right.data);
+    if(const auto* number=std::get_if<std::int64_t>(&left.data))
+        return *number==std::get<std::int64_t>(right.data);
+    return true;
+}
+
+enum class AlignmentScalarForm {text,integer,count};
+
+// One saved diagnostic scalar. A producer-typed value is either text, a signed
+// nanosecond integer or a nonnegative count; every other form is invalid and
+// therefore unknown. Missing and conflicting contributions are unknown too.
+struct AlignmentScalar {
+    explicit AlignmentScalar(AlignmentScalarForm shape):form(shape) {}
+    AlignmentScalarForm form;
+    bool seen=false,absent=false,conflict=false;
+    V value;
+    bool valid(const V& incoming)const {
+        if(incoming.null())return true;
+        if(form==AlignmentScalarForm::text) {
+            const auto* text=std::get_if<std::string>(&incoming.data);
+            return text&&text->size()<=kAlignmentScalarText;
+        }
+        const auto* number=std::get_if<std::int64_t>(&incoming.data);
+        return number&&(form==AlignmentScalarForm::integer||*number>=0);
+    }
+    void observe(const V* incoming) {
+        if(!incoming||!valid(*incoming)){absent=true;return;}
+        if(!seen){seen=true;value=*incoming;return;}
+        if(!alignment_identical(value,*incoming))conflict=true;
+    }
+    bool authoritative()const{return seen&&!absent&&!conflict;}
+};
+
+bool alignment_add(std::int64_t left,std::int64_t right,std::int64_t& result) {
+    if((right>0&&left>(std::numeric_limits<std::int64_t>::max)()-right)||
+       (right<0&&left<(std::numeric_limits<std::int64_t>::min)()-right))return false;
+    result=left+right;return true;
+}
+
+// A nonnegative directory count. Missing, negative, non-integer and overflowing
+// contributions are unknown; a count is never assumed to be zero.
+struct AlignmentCount {
+    std::int64_t total=0;
+    bool reported=false,invalid=false,overflow=false;
+    void observe(const V* incoming) {
+        const auto* number=incoming?std::get_if<std::int64_t>(&incoming->data):nullptr;
+        if(!number||*number<0){invalid=true;return;}
+        std::int64_t next=0;
+        if(!alignment_add(total,*number,next)){overflow=true;return;}
+        total=next;reported=true;
+    }
+    bool authoritative()const{return reported&&!invalid&&!overflow;}
+};
+
+// Per-source frame reason counts. Keys are bounded in count and length before
+// insertion, so an inconsistent payload cannot retain an unbounded map.
+struct AlignmentReasons {
+    std::map<std::string,std::int64_t> counts;
+    bool reported=false,invalid=false,overflow=false;
+    void observe(const V* incoming) {
+        const auto* entries=object(incoming);
+        if(!entries){invalid=true;return;}
+        for(const auto& entry:*entries) {
+            const auto* number=std::get_if<std::int64_t>(&entry.second.data);
+            if(!number||*number<0||entry.first.empty()||entry.first.size()>kAlignmentReasonText) {
+                invalid=true;return;
+            }
+            const auto known=counts.find(entry.first);
+            if(known==counts.end()&&counts.size()>=kAlignmentReasonKeys){invalid=true;return;}
+            std::int64_t next=0;
+            if(!alignment_add(known==counts.end()?0:known->second,*number,next)){overflow=true;return;}
+            counts[entry.first]=next;
+        }
+        reported=true;
+    }
+    bool authoritative()const{return reported&&!invalid&&!overflow;}
+};
+
+struct OperationAlignmentAggregate {
+    std::int64_t observed=0,matched=0,unmatched=0;
+    AlignmentCount catalog_records,bound_records,eligible_records;
+    AlignmentReasons reasons;
+    AlignmentScalar clock_status{AlignmentScalarForm::text};
+    AlignmentScalar clock_origin{AlignmentScalarForm::text};
+    AlignmentScalar offset_ns{AlignmentScalarForm::integer};
+    AlignmentScalar uncertainty_ns{AlignmentScalarForm::count};
+};
+
+void merge_operation_alignment(OperationAlignmentAggregate& aggregate,const V& row) {
+    aggregate.observed+=int_at(row,"observed").value_or(0);
+    aggregate.matched+=int_at(row,"matched").value_or(0);
+    aggregate.unmatched+=int_at(row,"unmatched").value_or(0);
+    aggregate.catalog_records.observe(get(row,"catalog_records"));
+    aggregate.bound_records.observe(get(row,"bound_records"));
+    aggregate.eligible_records.observe(get(row,"eligible_records"));
+    aggregate.reasons.observe(get(row,"reasons"));
+    aggregate.clock_status.observe(get(row,"clock_status"));
+    aggregate.clock_origin.observe(get(row,"clock_origin"));
+    aggregate.offset_ns.observe(get(row,"offset_ns"));
+    aggregate.uncertainty_ns.observe(get(row,"uncertainty_ns"));
+}
+
+// Rebuild the global row from the saved unit diagnostics. The seven legacy
+// fields keep their original producers and values; the eight restored fields
+// appear only for a source bound to a declared identity.
+V project_operation_alignment(const OperationAlignmentAggregate& aggregate,
+        const std::string& source_id,bool bound,const std::string& identity_side,
+        const V& source_index) {
+    const auto saved=[&](const AlignmentScalar& field) {
+        return bound&&field.authoritative()?field.value:V();
+    };
+    const auto count=[&](const AlignmentCount& field) {
+        return bound&&field.authoritative()?V(field.total):V();
+    };
+    V reasons;
+    if(bound&&aggregate.reasons.authoritative()) {
+        O saved_reasons;
+        for(const auto& entry:aggregate.reasons.counts)
+            saved_reasons.emplace(entry.first,V(entry.second));
+        reasons=V(std::move(saved_reasons));
+    }
+    return V(O{{"source_id",source_id},{"source_index",source_index},
+        {"side",identity_side.empty()?V():V(identity_side)},
+        {"observed",aggregate.observed},{"matched",aggregate.matched},
+        {"unmatched",aggregate.unmatched},{"raw_available",aggregate.observed>0},
+        {"catalog_records",count(aggregate.catalog_records)},
+        {"bound_records",count(aggregate.bound_records)},
+        {"eligible_records",count(aggregate.eligible_records)},
+        {"clock_status",saved(aggregate.clock_status)},
+        {"clock_origin",saved(aggregate.clock_origin)},
+        {"offset_ns",saved(aggregate.offset_ns)},
+        {"uncertainty_ns",saved(aggregate.uncertainty_ns)},
+        {"reasons",std::move(reasons)}});
+}
+
+V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const ControlView& control,
+        const EvidenceMemoryReservation& history_header={},EvidenceMemoryReservation* completed_reservation=nullptr) {
+    if(completed_reservation)*completed_reservation={};
     check_cancelled(control);
     const auto* input_references=array(&ordered_receipt_refs);
     if(!input_references)throw std::invalid_argument("ordered receipt references must be an array");
-    A resolved_references;std::vector<V> business_analyses;
+    A resolved_references;std::vector<V> business_analyses;GlobalMatchingAuditCollector matching_audit;
+    bool all_references_source_bound=true;
+    std::vector<WorkEvidenceSummaryRef> work_summary_refs;
+    work_summary_refs.reserve(8192);bool work_summary_refs_limited=false;
     const auto expected_fingerprint=first_string(frozen_input,{"analysis_fingerprint"});
     const auto* manifest=get(frozen_input,"manifest");
     const auto* frozen_selected_history=manifest?get(*manifest,"selected_history"):nullptr;
@@ -3398,6 +3993,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         const auto& reference=(*input_references)[position];
         const auto schema=str(reference,"schema");
         if(schema=="native-derived-receipt-reference/1") {
+            all_references_source_bound=false;
             resolved_references.push_back(legacy_case_checkpoint_unit(reference,frozen_input,
                 manifest_sources,manifest_source_order));
             continue;
@@ -3420,15 +4016,16 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             if(!implementation||!same_json(get(reference,"implementation"),implementation))
                 throw std::invalid_argument("native unit reference implementation differs from frozen input");
             if(!has(frozen_input,"kind"))throw std::invalid_argument("native unit references require frozen analysis kind");
-            const auto outcome=read_verified_receipt(reference);
+            // Validate in place, then transfer both nodes to resolved_value.
+            auto outcome=read_verified_receipt(reference);
             if(str(outcome,"schema")!="native-analysis-unit-result/1")
                 throw std::invalid_argument("verified outcome has an unsupported native result schema");
             const auto unit=first_string(reference,{"unit_identity"});
             const auto fingerprint=first_string(reference,{"analysis_fingerprint"});
             if(unit.empty()||str(outcome,"unit_identity")!=unit||str(outcome,"analysis_fingerprint")!=fingerprint)
                 throw std::invalid_argument("verified outcome identity differs from its file reference");
-            const auto* receipt=get(outcome,"receipt");
-            const auto* analysis=get(outcome,"analysis");
+            auto* receipt=get(outcome,"receipt");
+            auto* analysis=get(outcome,"analysis");
             if(!receipt||!analysis||!object(analysis)||str(*receipt,"schema")!="native-analysis-unit-receipt/1"||
                str(*receipt,"unit_identity")!=unit||str(*receipt,"analysis_fingerprint")!=fingerprint)
                 throw std::invalid_argument("verified outcome omits its matching business analysis or receipt");
@@ -3469,22 +4066,42 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                     throw std::invalid_argument("verified outcome source identity is outside frozen manifest");
                 first_source=false;prior_source_order=source_order->second;
             }
-            resolved_references.emplace_back(O{{"receipt",*receipt},{"analysis",*analysis}});
+            O verified;
+            verified.emplace("receipt",std::move(*receipt));
+            verified.emplace("analysis",std::move(*analysis));
+            resolved_references.emplace_back(std::move(verified));
             continue;
         }
         if(schema!="native-analysis-unit-receipt/1")
             throw std::invalid_argument("receipt reference has an unsupported schema");
         // Embedded receipts are retained for focused native unit fixtures;
         // production references always pass through the verified-file path.
-        resolved_references.push_back(reference);
+        all_references_source_bound=false;
+        resolved_references.push_back(copy_without_unit_render_metadata(reference));
     }
     V resolved_value(std::move(resolved_references));
     const auto* references=array(&resolved_value);
     if(!references)throw std::logic_error("resolved receipt array was not constructed");
-    struct SavedUnit {std::string fingerprint,receipt,analysis;};
+    // Borrow only from immutable resolved_value, alive through all reducers.
+    struct SavedUnit {std::string fingerprint;const V* receipt=nullptr;const V* analysis=nullptr;};
     std::map<std::string,SavedUnit> seen;
     std::map<std::string,std::string> source_unit_owner;
-    A accepted,source_identities;
+    A source_identities;std::vector<const V*> accepted_receipts;
+    StartupEvidenceUnitCollector startup_evidence_units;
+    EvidenceMemoryReservation startup_capture_prior;
+    // For successful registered-file reductions, every unique unit has at
+    // least one authorized source and the unchanged owner pass rejects source
+    // sharing. Duplicates therefore do not consume this upper bound.
+    const auto startup_unit_upper_bound=all_references_source_bound?
+        std::min(references->size(),manifest_sources.size()):references->size();
+    bool startup_host_grant=str(frozen_input,"kind")=="startup"&&
+        startup_capture_host_prior(startup_unit_upper_bound,work_summary_refs.capacity(),
+            history_header,startup_capture_prior);
+    constexpr std::size_t startup_table_upper=sizeof(std::array<const V*,8192>)+sizeof(std::size_t)+
+        alignof(std::max_align_t)+sizeof(StartupEvidenceUnitCollector)+96;
+    startup_host_grant=startup_host_grant&&startup_table_upper<=8*1024*1024-startup_capture_prior.derived_bytes;
+    struct StartupSeenAdvance {std::size_t nodes=0,key_bytes=0,peak_bytes=0;bool attempted=false,complete=true;};
+    StartupSeenAdvance startup_seen_advance;
     std::set<std::string> all_targets;
     std::set<std::string> all_baselines;
     std::map<std::string,std::int64_t> target_durations;
@@ -3496,7 +4113,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     std::map<std::string,V> unassigned_frames;
     std::map<std::string,V> operation_observation_rows;
     std::map<std::string,V> operation_observation_coverage;
-    std::map<std::string,std::array<std::int64_t,3>> operation_observation_alignment;
+    std::map<std::string,OperationAlignmentAggregate> operation_observation_alignment;
     std::map<std::string,V> base_measurement_scopes,deep_initial_requests,selected_history_rows;
     std::string operation_observation_mode;
     std::map<std::string,V> saved_legacy_patterns;
@@ -3539,22 +4156,80 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         const auto* payload=get(*receipt,"payload");
         if(unit.empty()||fingerprint.empty()||!payload||!object(payload))
             throw std::invalid_argument("receipt identity or payload is incomplete");
-        const auto receipt_json=receipt->json();
         const auto* business_analysis=get(reference,"analysis");
-        const auto analysis_json=business_analysis?business_analysis->json():std::string();
-        if(const auto previous=seen.find(unit);previous!=seen.end()) {
-            if(previous->second.fingerprint!=fingerprint||previous->second.receipt!=receipt_json||
-               previous->second.analysis!=analysis_json)
+        const auto& input_reference=(*input_references)[position];
+        const V* validation_receipt=receipt;
+        const V* validation_analysis=business_analysis;
+        if(str(input_reference,"schema")=="native-analysis-unit-receipt/1") {
+            validation_receipt=&input_reference;
+            if(const auto* wrapped=get(input_reference,"receipt");wrapped&&object(wrapped))validation_receipt=wrapped;
+            validation_analysis=get(input_reference,"analysis");
+        }
+        if(const auto previous=seen.find(unit);previous!=seen.end()&&!previous->second.fingerprint.empty()) {
+            // Empty fingerprints are unvalidated R13 placeholders, excluded above.
+            // Preserve fingerprint/receipt/analysis conflict order for finite JSON inputs.
+            if(previous->second.fingerprint!=fingerprint||
+               previous->second.receipt->json()!=validation_receipt->json()||
+               !(previous->second.analysis==validation_analysis||
+                 (previous->second.analysis&&validation_analysis&&
+                  previous->second.analysis->json()==validation_analysis->json())))
                 throw std::runtime_error("conflicting duplicate analysis unit receipt: "+unit);
             continue;
         }
-        seen.emplace(unit,SavedUnit{fingerprint,receipt_json,analysis_json});
-        if(business_analysis&&object(business_analysis)) {
-            business_analyses.push_back(*business_analysis);
-            if(const auto* contract=get(*business_analysis,"comparison_contract");contract&&object(contract))
-                case_comparison_contracts.push_back(*contract);
+        auto seen_slot=seen.find(unit);
+        if(seen_slot==seen.end())seen.emplace(unit,SavedUnit{fingerprint,validation_receipt,validation_analysis});
+        else seen_slot->second=SavedUnit{fingerprint,validation_receipt,validation_analysis};
+        if(!startup_host_grant&&!startup_seen_advance.attempted&&
+           str(frozen_input,"kind")=="startup"&&recorded_startup_optional_document(reference,control)) {
+            startup_seen_advance.attempted=true;
+            // Reuse the SAME primary map. Empty fingerprint is an unvalidated
+            // placeholder, never a successful unit, receipt or authority.
+            for(std::size_t scan=0;scan<references->size();++scan) {
+                if((scan&31u)==0)check_cancelled(control);
+                const V* candidate=&(*references)[scan];
+                if(const auto* wrapped=get(*candidate,"receipt");wrapped&&object(wrapped))candidate=wrapped;
+                // Borrow raw strings. All other representations use the exact
+                // original first_string equivalence (int/double/bool included).
+                const auto* raw_key=matching_text(get(*candidate,"unit_identity"));
+                const std::string normalized=raw_key?std::string():first_string(*candidate,{"unit_identity"});
+                const auto& key=raw_key?*raw_key:normalized;
+                if(key.empty()){startup_seen_advance.complete=false;continue;}
+                if(seen.find(key)!=seen.end())continue;
+                if(seen.size()>=8192){startup_seen_advance.complete=false;break;}
+                // These ARE the original main-business map nodes; fill them
+                // in place later. No second identity table or key copy exists.
+                constexpr auto node_upper=sizeof(std::pair<const std::string,SavedUnit>)+4*sizeof(void*)+96;
+                if(key.size()>((std::numeric_limits<std::size_t>::max)()-node_upper-32)/2||
+                   startup_seen_advance.peak_bytes>(std::numeric_limits<std::size_t>::max)()-node_upper-2*key.size()-32) {
+                    startup_seen_advance.complete=false;break;
+                }
+                seen.emplace(key,SavedUnit{});
+                ++startup_seen_advance.nodes;startup_seen_advance.key_bytes+=key.size();
+                startup_seen_advance.peak_bytes+=node_upper+2*key.size()+32;
+            }
+            if(startup_seen_advance.complete) {
+                startup_host_grant=startup_capture_host_prior(seen.size(),work_summary_refs.capacity(),
+                    history_header,startup_capture_prior);
+                startup_host_grant=startup_host_grant&&startup_table_upper<=8*1024*1024-startup_capture_prior.derived_bytes;
+            }
         }
-        accepted.push_back(*receipt);
+        if(str(frozen_input,"kind")=="startup")
+            startup_evidence_units.capture(reference,startup_capture_prior,control,
+                startup_host_grant?StartupEvidenceHostBudgetProof::complete_prior_verified:
+                    StartupEvidenceHostBudgetProof::unavailable);
+        if(business_analysis&&object(business_analysis)) {
+            matching_audit.consume((*input_references)[position],*business_analysis,*receipt,
+                combine_evidence_reservations(history_header,startup_evidence_units.reservation()));
+            business_analyses.push_back(matching_legacy_analysis(*business_analysis));
+            if(const auto* contract=get(*business_analysis,"comparison_contract");contract&&object(contract))
+                case_comparison_contracts.push_back(matching_legacy_contract(*contract));
+        }
+        accepted_receipts.push_back(receipt);
+        // Borrowed pointers remain valid: resolved_value owns the validated
+        // receipt documents and is immutable until this reduction returns.
+        if(work_summary_refs.size()<8192)work_summary_refs.push_back({get(*receipt,"unit_identity"),
+            get(*payload,"analysis_depth_summary"),get(*payload,"work_evidence_summary")});
+        else work_summary_refs_limited=true;
         const auto* source_rows=array(get(*receipt,"source_identities"));
         std::set<std::string> unit_source_ids;
         if(source_rows)for(const auto& source:*source_rows) {
@@ -3587,7 +4262,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             for(const auto& member:unique_strings(get(row,"affected_observation_ids")))grouped_members[id].insert(member);
         }
         if(const auto* rows=array(get(*payload,"scope_views")))for(const auto& source_row:*rows) {
-            auto row=source_row;const auto source_id=first_string(row,{"source_id"});
+            auto row=measurement_legacy_business_row(source_row);const auto source_id=first_string(row,{"source_id"});
             rebase_source_index(row,source_id,manifest_source_order);
             auto key=source_id+"|"+first_string(row,{"observation_id"});
             if(key=="|")key=unit+"|scope:"+string(get(row,"scope_index"));
@@ -3701,6 +4376,11 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                     if(!inserted&&found->second.json()!=row.json())
                         found->second["merge_status"]="conflicting_duplicate_request_identity";
                 }
+            if(const auto* catalog=get(*plan,"selected_history_catalog")) {
+                const auto* frozen_catalog=manifest?get(*manifest,"selected_history_catalog"):nullptr;
+                if(!frozen_catalog||catalog->json()!=frozen_catalog->json())
+                    throw std::invalid_argument("unit revision catalog differs from the frozen snapshot");
+            }
             const auto* selected_plan=get(*plan,"selected_history");
             const auto* rows=array(selected_plan);
             if(selected_plan&&!rows)throw std::invalid_argument("unit selected history is not a revision array");
@@ -3752,10 +4432,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             }
             if(const auto* rows=array(get(*operation_observations,"alignment")))for(const auto& row:*rows) {
                 const auto source=first_string(row,{"source_id"});if(source.empty())continue;
-                auto& aggregate=operation_observation_alignment[source];
-                aggregate[0]+=int_at(row,"observed").value_or(0);
-                aggregate[1]+=int_at(row,"matched").value_or(0);
-                aggregate[2]+=int_at(row,"unmatched").value_or(0);
+                merge_operation_alignment(operation_observation_alignment[source],row);
             }
         }
         if(truthy(get(*payload,"legacy_checkpoint")))
@@ -3816,8 +4493,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             for(const auto& baseline_id:unique_strings(get(*comparison,"baseline_observation_ids")))all_baselines.insert(baseline_id);
             if(const auto baseline_id=first_string(*comparison,{"baseline_observation_id"});!baseline_id.empty())all_baselines.insert(baseline_id);
             const auto found=comparison_by_target.find(id);
-            if(found==comparison_by_target.end())comparison_by_target.emplace(id,*comparison);
-            else if(found->second.json()!=comparison->json())
+            if(found==comparison_by_target.end())comparison_by_target.emplace(id,measurement_legacy_comparison(*comparison));
+            else if(found->second.json()!=measurement_legacy_comparison(*comparison).json())
                 found->second=V(O{{"status","uncomparable"},{"reason","conflicting_duplicate_observation"},
                     {"target_observation_id",id},{"causal_claim",false}});
         }
@@ -4766,16 +5443,16 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         if(first_string(row,{"operation_id"}).empty())++operation_observation_unscoped;
     }
     for(const auto& [key,row]:operation_observation_coverage){(void)key;global_operation_coverage.push_back(row);}
-    for(const auto& [source,counts]:operation_observation_alignment) {
-        std::string side;
+    for(const auto& [source,aggregate]:operation_observation_alignment) {
+        std::string side;bool bound=false;
         for(const auto& identity:source_identities)if(first_string(identity,{"source_id"})==source) {
-            side=first_string(identity,{"side"});break;
+            side=first_string(identity,{"side"});bound=true;break;
         }
         const auto order=manifest_source_order.find(source);
-        global_operation_alignment.emplace_back(O{{"source_id",source},
-            {"source_index",order==manifest_source_order.end()?V():V(static_cast<std::int64_t>(order->second))},
-            {"side",side.empty()?V():V(side)},{"observed",counts[0]},{"matched",counts[1]},
-            {"unmatched",counts[2]},{"raw_available",counts[0]>0}});
+        const auto global_source_index=order==manifest_source_order.end()?V():
+            V(static_cast<std::int64_t>(order->second));
+        global_operation_alignment.emplace_back(project_operation_alignment(aggregate,source,bound,side,
+            global_source_index));
     }
     std::stable_sort(global_operation_coverage.begin(),global_operation_coverage.end(),[](const V& left,const V& right) {
         const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
@@ -4895,13 +5572,22 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     }
     const bool history_was_requested=!selected_history_run_set.empty()||has_pending_history||
         !global_history.empty()||!legacy_persistence_receipts.empty();
+    const auto global_history_catalog=history_catalog_coverage(
+        global_manifest?get(*global_manifest,"selected_history_catalog"):nullptr,
+        get(deep_plan,"selected_history_runs"),frozen_selected_history);
     V global_history_reviews_value=O{{"version","selected-history-review/1"},
-        {"status",!history_was_requested?V("not_requested"):has_pending_history?V("pending"):V("checked")},
+        {"status",!history_was_requested?V("not_requested"):has_pending_history?V("pending"):
+            history_catalog_complete(global_history_catalog)?V("checked"):V("unknown")},
         {"selected_runs",V(std::move(selected_history_run_order))},{"reviews",V(std::move(global_history_reviews))},
         {"queries",static_cast<std::int64_t>(std::max<std::size_t>(history_query_ids.size(),
             static_cast<std::size_t>(std::max<std::int64_t>(0,legacy_history_query_count))))},
         {"max_queries",global_history_budget},{"persistence_requests",V(std::move(global_history_persistence_requests))},
         {"prior_persistence_receipts",V(std::move(legacy_persistence_receipts))}};
+    if(history_was_requested) {
+        global_history_reviews_value["catalog_coverage"]=global_history_catalog;
+        global_history_reviews_value["status_scope"]="catalog_coverage_and_review_attempts";
+        global_history_reviews_value["absence_is_not_resolution"]=true;
+    }
     V operation_inventory_result=O{{"schema","operation-frame-inventory/1"},
         {"operations",V(std::move(operation_rows))},{"unassigned_frame_observations",V(std::move(unassigned_rows))},
         {"operation_frame_observations",operation_observations},
@@ -4910,6 +5596,14 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"frame_count",operation_frame_count},{"assigned_frames",assigned_frames},
         {"unassigned_frames",static_cast<std::int64_t>(unassigned_frames.size())},
         {"normal_frames",normal_frames},{"anomaly_frames",anomaly_frames},{"unknown_frames",unknown_frames}};
+    // Publish the same legacy projection in first-accepted order. Full
+    // resolved documents remain alive for M03/U02/R13; no authority from output.
+    A receipt_index;
+    receipt_index.reserve(accepted_receipts.size());
+    for(std::size_t index=0;index<accepted_receipts.size();++index) {
+        if((index&31u)==0)check_cancelled(control);
+        receipt_index.push_back(legacy_startup_receipt(*accepted_receipts[index]));
+    }
     V reduction=V(O{{"schema","native-analysis-unit-reduction/1"},
         {"status",result_status},{"unit_count",static_cast<std::int64_t>(seen.size())},
         {"units",V(std::move(units))},{"source_identities",V(std::move(source_identities))},
@@ -4934,12 +5628,84 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"target_observation_count",static_cast<std::int64_t>(all_targets.size())},
         {"baseline_observation_ids",V(std::move(baseline_ids_value))},
         {"baseline_observation_count",static_cast<std::int64_t>(all_baselines.size())},
-        {"receipt_index",V(std::move(accepted))},
+        {"receipt_index",V(std::move(receipt_index))},
         {"frozen_input_identity",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
+    const auto summary_identity=[](const V* value)->V {
+        if(!value)return V();
+        if(const auto* text=std::get_if<std::string>(&value->data))return text->size()<=256?V(*text):V();
+        return V();
+    };
+    if(startup_seen_advance.attempted) {
+        std::size_t completed_key_bytes=0;
+        for(const auto& entry:seen) {
+            check_cancelled(control);
+            if(entry.second.fingerprint.empty())
+                throw std::logic_error("startup host preallocation left an unvalidated unit placeholder");
+            completed_key_bytes+=entry.first.size();
+        }
+        if(startup_seen_advance.nodes>seen.size()||startup_seen_advance.key_bytes>completed_key_bytes)
+            throw std::logic_error("startup host preallocation map ownership changed");
+    }
+    EvidenceMemoryReservation measurement_reservation;
+    const auto matching_prior=combine_evidence_reservations(
+        combine_evidence_reservations(matching_audit.prepaid,history_header),startup_evidence_units.reservation());
+    // Explicit H02 mode reserves the live caller ref table while M03 is built.
+    // U02's existing meter counts this same table itself, so it is not added a
+    // second time when U02 is later combined into the completed reservation.
+    const EvidenceMemoryReservation history_reference_reservation=(history_header.derived_bytes||startup_evidence_units.reservation().derived_bytes)?
+        EvidenceMemoryReservation{work_summary_refs.capacity()*sizeof(WorkEvidenceSummaryRef),0}:EvidenceMemoryReservation{};
+    const auto measurement_prior=combine_evidence_reservations(matching_prior,history_reference_reservation);
+    // The preceding pass has rejected conflicting unit receipts and source IDs
+    // assigned to different units. Only now pass the trusted disjointness proof.
+    auto comparison_measurements=global_comparison_measurements(*references,*input_references,
+        measurement_prior,measurement_reservation,control);
+    if(!comparison_measurements.null())reduction["comparison_contract"]=O{{"comparison_measurements",std::move(comparison_measurements)}};
+    const auto combined_reservation=combine_evidence_reservations(matching_prior,measurement_reservation);
+    EvidenceMemoryReservation work_reservation;
+    auto work_summaries=reduce_work_evidence(work_summary_refs,
+        O{{"analysis_fingerprint",summary_identity(get(frozen_input,"analysis_fingerprint"))},
+          {"kind",summary_identity(get(frozen_input,"kind"))},
+          {"reference_table_limited",work_summary_refs_limited},
+          {"expected_source_count",I(manifest&&array(get(*manifest,"sources"))?array(get(*manifest,"sources"))->size():0)},
+          {"excluded_source_count",I(array(get(frozen_input,"excluded_sources"))?array(get(frozen_input,"excluded_sources"))->size():0)}},control,combined_reservation,&work_reservation);
+    auto completed_optional_reservation=combine_evidence_reservations(combined_reservation,work_reservation);
+    EvidenceMemoryReservation o04_reduction_live;
+    if(work_reservation.derived_bytes) {
+        auto opportunities=reduce_cross_frame_opportunities(resolved_value,
+            work_summaries.at("analysis_depth_summary").at("population_ref"),control,
+            completed_optional_reservation,&o04_reduction_live);
+        if(!opportunities.null())reduction["cross_frame_opportunities"]=std::move(opportunities);
+    }
+    // O04 borrowed the unchanged original U02 output. Transfer rather than add
+    // a third live U02 tree: its real own meter prepays two persistent copies.
+    for(auto& field:std::get<O>(work_summaries.data))reduction[field.first]=std::move(field.second);
+    completed_optional_reservation=combine_evidence_reservations(completed_optional_reservation,o04_reduction_live);
+    if(completed_reservation)*completed_reservation=completed_optional_reservation;
     if(!object(get(frozen_input,"manifest")))return reduction;
     auto result=compose_business_result(business_analyses,reduction,frozen_input);
+    if(str(frozen_input,"kind")=="startup"&&object(get(result,"startup_calculations"))) {
+        const auto startup_projection=merge_startup_observations(startup_evidence_units.view(),
+            result["startup_calculations"],completed_optional_reservation,control,
+            StartupEvidenceProof::source_disjoint_units_verified);
+        completed_optional_reservation=combine_evidence_reservations(completed_optional_reservation,startup_projection.reservation);
+    }
+    if(completed_reservation)*completed_reservation=completed_optional_reservation;
+    if(const auto* contract=get(reduction,"comparison_contract"))
+        if(const auto* summary=get(*contract,"comparison_measurements")) {
+            if(!object(get(result,"comparison_contract")))result["comparison_contract"]=V::object();
+            result["comparison_contract"]["comparison_measurements"]=*summary;
+        }
+    // matching_legacy_contract has removed all unit-only M03 authorities: an
+    // absent global field remains absent rather than becoming first-unit data.
+    auto matching_summary=matching_audit.project();
+    if(!matching_summary.null()&&object(get(result,"comparison_contract")))
+        result["comparison_contract"]["frame_matching"]["matching_audit"]=std::move(matching_summary);
     for(const auto* field:{"unit_count","units","receipt_index","source_identities",
             "target_source_count","baseline_source_count","case_comparison_contracts"})result[field]=copy(get(reduction,field));
+    for(const auto* field:{"analysis_depth_summary","work_evidence_summary","cross_frame_opportunities"}) {
+        if(const auto* summary=get(reduction,field))result[field]=*summary;
+        else std::get<O>(result.data).erase(field); // Never inherit first-unit audit as global coverage.
+    }
     return result;
 }
 
@@ -4955,11 +5721,53 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
 }
 Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_input,
         const ControlView& control) {
-    auto result=operation_analysis::reduce_receipts(ordered_receipt_refs,frozen_input,control);
+    return reduce_receipts(ordered_receipt_refs,frozen_input,control,nullptr);
+}
+Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_input,
+        const ControlView& control,EvidenceMemoryReservation* completed) {
+    if(completed)*completed={};
+    const auto* history=operation_analysis::get(frozen_input,"history_summary_input");
+    const bool history_pairs=history&&operation_analysis::get(*history,"comparison_pairs");
+    EvidenceMemoryReservation completed_reservation;
+    const auto history_header=history_pairs?history_difference_header_reservation(*history):EvidenceMemoryReservation{};
+    // Always capture the SAME old implementation's completed reservations.
+    // The no-H02 branch still has exactly its original zero history prior.
+    auto result=operation_analysis::reduce_receipts(ordered_receipt_refs,frozen_input,control,
+        history_header,&completed_reservation);
+    // History is a run-level frozen population, never a sum of case copies.
+    if(const auto* input=operation_analysis::get(frozen_input,"history_summary_input")) {
+        const auto detail=frozen_history_population(*input,control);
+        const auto require_same=[&](const Value& contract) {
+            const auto* previous=operation_analysis::get(contract,"history_comparison_detail");
+            if(!previous)return;
+            operation_analysis::check_cancelled(control);
+            if(operation_analysis::str(*previous,"snapshot_identity")!=
+                    operation_analysis::str(detail,"snapshot_identity"))
+                throw std::invalid_argument("conflicting frozen historical summary snapshot");
+            if(previous->json()!=detail.json())
+                throw std::invalid_argument("conflicting frozen historical summary population");
+        };
+        if(const auto* cases=operation_analysis::array(operation_analysis::get(result,"case_comparison_contracts")))
+            for(const auto& contract:*cases)require_same(contract);
+        if(const auto* contract=operation_analysis::get(result,"comparison_contract"))require_same(*contract);
+        if(!operation_analysis::object(operation_analysis::get(result,"comparison_contract")))
+            result["comparison_contract"]=Value::object();
+        result["comparison_contract"]["history_comparison_detail"]=detail;
+        if(history_pairs) {
+            EvidenceMemoryReservation historical_reservation;
+            auto differences=frozen_history_differences(*input,detail,completed_reservation,
+                historical_reservation,control);
+            result["comparison_contract"]["history_comparison_differences"]=std::move(differences);
+            completed_reservation=combine_evidence_reservations(completed_reservation,historical_reservation);
+        }
+    }
     if(std::holds_alternative<facts::Object>(frozen_input.data)) {
         const auto& manifest=frozen_input.at("manifest");
         if(std::holds_alternative<facts::Object>(manifest.data))project_native_frame_explanations(result,manifest,control);
     }
+    // No global unit identity or new aggregate contract is minted here. UIRT
+    // unit documents stay in their original assets; WAIT remains default-deny.
+    if(completed)*completed=completed_reservation;
     return result;
 }
 }

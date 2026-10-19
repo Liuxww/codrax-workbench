@@ -7,6 +7,7 @@ skinparam defaultFontName Microsoft YaHei
 left to right direction
 class CodeKnowledgeService <<service>> {
   +lookup_marker(marker, version, actor): CodeEvidenceRef
+  +research_pool.reviewed_decisions(snapshot, owner, decision, latest): reviewed-research-query/1 (implemented metadata only)
   +trace_execution_path(frame_or_startup, components): versioned production/consumption/wait graph (target)
   +retrieve(query, actor, code_version): KnowledgeBundleRef
   +inventory_changed_blobs(repository, commit, access_domain): SourceInventory
@@ -54,6 +55,11 @@ class RepairProposal <<value>> {
   +risks: RiskSet
   +verification_plan: TestPlan
   +rollback_plan / validation_refs: comparable correctness/performance proof (target)
+  +runtime status=candidate or proposed; readiness=conditions_required or ready_for_implementation
+  +runtime preconditions condition/status/required: trace_evidence_binding, thread_lifetime_and_scope, reviewed_build_mapping, business_completion_contract, source_content; unknown until final gate
+  +runtime source_content_verified false for candidate, true for ready; device/source approval not implied
+  +runtime ready capture_disable kind=configuration; kind does not grant readiness
+  +implementation and validated gain: separately bound receipts (design); never implied by readiness
 }
 class EvolutionWorkflow <<service>> {
   +propose(change, counterexamples): StrategyCandidate
@@ -147,6 +153,26 @@ class PrivateImplementationTask <<value>> {
   +source_review: SourceReview
   +release_approved: FalseUntilIndependentGate
 }
+class ResearchProposalBundle <<value>> {
+  +topic / fixed source snapshots / observable facts and conditions
+  +counterexamples / version scope / implementation target / budget / tests
+  +independent accepted/revise/rejected/needs_evidence review
+  +accepted research is not implementation, release or benefit proof
+}
+class SavedAuditGapCollector <<service>> {
+  +evolution.gap_collection.register_binding(store,binding): immutable binding_id
+  +collect_published(store,result, binding_id,artifact_sha256,run_id,receipt_dir): bounded receipt
+  +formal top audit or equal explicit legacy nested audit; conflict is partial
+  +native source snapshot and reviewed route pins; no automatic strategy activation
+}
+class WorkbenchGapDelivery <<service>> {
+  +deployment optional evolution_gap_collection: existing workspace + fixed binding_id
+  +queued/freeze_job: same task transaction, immutable selection
+  +publish_job/enqueue_publication: authorized completed/partial outcome transaction
+  +GapCollectionPump: bounded pending scan, consume outside writer
+  +read_job_status: authorized redacted GET job extension
+  +namespace full digest, OS lock, persisted cursor; five attempts; busy free
+}
 EvolutionWorkflow ..> PrivateImplementationTask : isolated agent handoff
 EvolutionWorkflow ..> AnalysisExtensionManifest : approved artifact target
 ExtensionHostPort ..> AnalysisExtensionManifest : approved registration target
@@ -164,4 +190,9 @@ EvolutionWorkflow ..> ShadowEvaluator : independent validation
 EvolutionWorkflow ..> ReleaseRegistry : approval / rollback
 ReplayEvaluator ..> EvaluationReport : produces
 ShadowEvaluator ..> EvaluationReport : produces
+EvolutionWorkflow ..> ResearchProposalBundle : R00/RP/RG source-to-deterministic-code research (target)
+ResearchProposalBundle ..> StrategyCandidate : reviewed evidence; no automatic activation (target)
+WorkbenchGapDelivery ..> SavedAuditGapCollector : saved authorized result + frozen binding; actual composition
+SavedAuditGapCollector ..> EvolutionWorkflow : gap research ledger; no automatic activation
+SavedAuditGapCollector ..> RepairProposal : reads native audit only; never changes proposal readiness
 @enduml

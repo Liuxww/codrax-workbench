@@ -85,7 +85,10 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     try:
         return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,
             load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
-                context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard),
+                context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
+                result_refs=context.config.get('history_result_refs'),
+                read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
+                comparison_pairs=context.config.get('history_comparison_pairs')),
             publish=partial(publish_trace,context))
     except NativeUnitCancelled as exc:
         raise AnalysisCancelled(str(exc)) from exc
@@ -219,7 +222,10 @@ def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
 
     return publish_receipts(context.execution_input(),receipts,batch_count,excluded=excluded,
         load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
-            context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard),
+            context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
+                result_refs=context.config.get('history_result_refs'),
+                read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
+                comparison_pairs=context.config.get('history_comparison_pairs')),
         publish=partial(publish_trace,context))
 
 

@@ -41,6 +41,8 @@ class Scheduler:
         self.result_cleanup=ResultCleanup(store)
         from .job_intents import ControlIntentDelivery
         self.control_intents=ControlIntentDelivery(store.db,self._send_cancel_intent)
+        from .evolution_collection import GapCollectionPump
+        self.gap_collection=GapCollectionPump(store)
     def start(self,background=True):
         with self.guard:
             if self.started:return self
@@ -362,6 +364,7 @@ class Scheduler:
     def tick(self):
         with self.guard:
             if not self.started:return
+            self.gap_collection.kick()
             self._poll()
             from .version_lifecycle import cleanup_finished
             cleanup_finished(self.store)
@@ -436,4 +439,4 @@ class Scheduler:
         while self.active and time.monotonic()<deadline:self.tick();time.sleep(.1)
         with self.guard:
             for item in self.active.values():item['tree'].terminate()
-            self._poll();self.result_cleanup.close();self.output_sampler.close();self.lock.close();self.started=False
+            self._poll();self.result_cleanup.close();self.output_sampler.close();self.gap_collection.close();self.lock.close();self.started=False

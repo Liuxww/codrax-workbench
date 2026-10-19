@@ -1,0 +1,15 @@
+{
+  "schema": "perfsage-local-tool/1",
+  "jank_mode": "frame_duration",
+  "data_directory": "F:\\Pythonproject\\PerfSage\\a03-m01-build\\scratch\\case-001",
+  "side": "target",
+  "sources": [
+    {
+      "source_id": "source-2b4b8727d962cb4a",
+      "side": "target",
+      "trace_path": "F:\\Pythonproject\\PerfSage\\a03-m01-build\\scratch\\case-001\\target.ftrace",
+      "trace_id": "target.ftrace",
+      "sha256": "0029c7a8dab0ed4df2529a7845d032dc0e643d19dd373b8ef7f766a884d4e1ab"
+    }
+  ]
+}

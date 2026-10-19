@@ -1,5 +1,644 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-19 启动阶段卡片的独立首帧端点
+
+报告继续只读原生保存的启动事实。`startup_phase_data.phase_status` 在缺少响应边界、
+但已有受支持的 observed 应用首帧端点时，显示自启动开始至该端点的耗时，明确端点为
+提交、绘制完成或关联 Fence 等待结束。该卡片使用 `status=observed_from_start` 和
+`time_origin=自启动开始`；不把它解释为桌面送显至应用首帧的分段耗时。
+响应和完成缺证据仍为 null/not_observed，附 `reason`；真实阶段齐全时沿用原分段口径。
+时间轴的未知区间、原始根因、统计、缓存和原生接口保持原样，不重新查询或推断边界。
+行为验证见 `tests/test_startup_phase_status_projection.py` 和前端证据渲染测试。
+
+## 2026-10-19 根因与业务范围证据展示
+
+`root_cause_report.project_root_cause_evidence` 在共同保存报告接点
+`report._render_projected` 只读已有分组、逐帧结论、hypothesis-validation/1矩阵和
+已脱敏的责任/方案投影，产出报告专用 `root-cause-evidence/1`。不写分析结果、
+不读取Trace、不调用求解器、不重新分组/决策/计算归因并集，不改变首根因与统计。
+`cases` 保留原分组ID/顺序；`samples` 以观测身份关联已有对象、影响、检查与缺口；
+`scope_views` 只是应用/用例/操作的明确范围目录，不是新的问题聚类或全量人口统计。
+缺少范围归属的记录不进入其他范围；缺值保持未知，不用0、正常或已排除代替。
+
+反证、不适用、未检查、证据不足分别展示。反证只针对保存记录中的样本和机制；
+没有完整机制目录/检查记录时不声称已检查所有机制，不以其他机制成立排除当前机制。
+原因码仅解释既有缺口；不从静态registry的missing_events推断当前缺事件或最可能根因。
+每条解释显示已保存的影响时长，不相加为总体，也不将帧匹配当作因果或工作可比证明。
+
+根因页、应用页、用例页、操作页消费同一窄投影及现有方案/测量结果。
+取消独立saved-evidence页；原已保存证据schema不变，批次级历史、完整度和采集状态
+在根因页折叠标明“批次范围”，不能复制成应用/用例/操作自己的结论。
+概览页撤去双侧基础测量区块，保持原主要问题、指标与分布设计。
+列表最多200组、每范围6个样本、每样本12条检查、全页4096个唯一详情；
+省略明细明确披露，不据有界展示推算总体。现有帧分析搜索复用观测身份下钻。
+此处属于既有ReportRenderer的数据投影与模板职责，无新增内核/跨语言ABI/缓存代次
+或架构类；UML不为模板辅助函数增加包装类型。业务判定继续归C++。
+
+详细证据使用独立 `frame_evidence_summary`，由已有逐帧投影循环有界收集，不扩充
+统计用 `_frame_summary`，不新增一次完整预览遍历。启动仅在已有明确scope中补入
+范围目录，不伪造逐帧身份或帧下钻。重复组成员去重后再选择样本，未知不变正常。
+帧页删除双侧工作测量及泛化优化建议的展示；原保存字段不删除。处理建议只呈现
+原生已标明ready_for_implementation且明确位置、变更、验证的前两项；缺前提或
+仅candidate不输出建议，不从研究准入推断实施或收益，风险折叠保留。
+
+缩略图 `conclusionFocus` 只读已保存evidence/selection及启动阶段证据标记，保留
+相关线程和已绑定的真实wakeup；不绘制全部阻塞/flow关系。保留线程的完整已有
+调度状态，不把未绘制当作已排除，不改已保存预览事实和取证预算。箭头继续按真实
+状态端点定位。旧记录缺少标记契约则明确披露无法筛选，不猜测结论关联。
+
+## 2026-10-19 文本线程名与缩略图统一验收
+
+文本 ftrace 的 `build_text_facts` 启用内部 `Builder.scheduler_comm_priority`：同一 TID 已有
+有效 `prev_comm/next_comm/wakeup comm` 时，后续行首名和收尾名称表不能覆盖它；无有效调度名
+仍回退行首名，含空格 comm 保持完整。不同 TID 不因同名关联。此处修正显示名来源，不改变
+线程／进程整数身份、调度区间、取证额度或根因规则；名称变化是单列的有意输出变化。
+
+`native-fact-parser/2` 的 `parser_generation` 从 5 升到 6，事实存储代次仍为 4，原生 ABI
+不变。旧代次事实不得被当成新代次恢复成功；原恢复收据和冻结预期保持原样，使用新代次的
+实际冷导入及跨进程恢复验收。统一候选必须同时绑定这三处来源修复和已验收的缩略图修复。
+内部 Builder 策略没有新增跨语言接口或目标架构类，UML 类型不重复扩充。
+
+## 2026-10-19 普通帧内的 PresentFence 批次关联
+
+普通帧／雷达 finding 的 `content_path_validation` 复用 `ContentPathIndex::link_wait`：对范围内
+每个唯一 PresentFence wait 按既有 Binder／queue／sequence／cycle／批次门禁反查，仅当反查
+得到的 producer 函数身份（thread_id、start_ns、end_ns）与已观测提交完全一致时，才把
+`present_fence`、`queue_id`、`buffer_sequence`、`composition`、`commit` 等写入该 path。
+`presentation_claim` 仍为 false、`visual_jank_disposition` 仍为 unresolved、`submitted_frame_count`
+不变；不新增正常分类，不把批次关联升级为逐 Buffer 及时呈现，也不据 Fence 反推丢帧。
+
+每个分析范围最多处理 64 个 fence（120Hz 下超过半秒），超出的 fence 不参与本次关联但仍
+保留在原始路径；同一提交匹配到多个批次时保留最早的一个。Fence 窗口模式继续使用
+`reverse_fence`，其 wait 选择、诊断原因和返回顺序不变；两条入口共用同一条反查链，
+不复制规则、不新增 C ABI 或跨语言字段。
+
+## 2026-10-19 Trace 缩略图调度与唤醒锚点
+
+`unit_investigation.cpp::frame_preview` 是有界预览事实的生产者，继续使用
+`native-frame-preview-facts/1`；`native_preview_projection.preview_window` 只转换相对单位，
+`legacy_report_adapter._marked_sleep_wakeup_chain` 组合已保存的证明引用，
+`static/frame_trace_evidence.js` 按具体事件绘制。没有新的求解 ABI、请求字段、缓存版本或类。
+
+在已保存 Sleep 图引用的原始唤醒事件中，按 TID、waker 和 `source_lines` 回查真实时间，
+不能把经过裁剪的图边 `end_ns` 当成唤醒时刻。沿用最多 64 关系、每线程 180 状态的展示上限；
+关系按已有图的深度稳定选取，近端先于深层上下文，同级保持原顺序，避免深层边挤掉主线程
+的已知唤醒证明；这只约束展示额度，不改变求解优先级或图中原始关系。
+已选关系的阻塞末端与已知发起状态优先保留，再抽样上下文。仅为这些关系端点补当前显示窗口
+内的实际调度轨道，不新增根因调查或节点额度，不遍历无关线程／完整 Trace。
+
+预览可选字段为 `coverage_complete`、`unavailable_relation_count`，轨道 `coverage` 继续表达
+`requested_ns/known_ns/unknown_ns/complete`；关系复用 `source_lines` 并可保存
+`source_event_id/target_event_id/source_anchor_status/target_anchor_status/wait_start_ns`。
+缺状态显示未知，缺目标不能绑定无关状态或线程标题；关系区间注解保持 `annotation_only`
+且不作为完整调度轨道。截断和未定位关系必须披露，不把有界缩略图声称为完整事实。
+
+报告中的 `evidence_events[].ranges` 是可选的相对毫秒展示范围，只标记原生归因区间与
+已保存状态的交集；不改变原状态长度或结论影响时长。组合窗口和启动裁剪须同步平移／裁剪
+这些范围。箭头止于真实唤醒／等待结束时刻，不移动到等待开始或条中点；相邻箭头可合并，
+但必须保留成员、真实端点和合并数量，不产生平均时间。旧保存预览可继续作有限展示，
+不能由缺失轨道反推整段 Sleep、零工作或锁归属。
+
+## 2026-10-19 Sleep 子链与零函数线程的局部修复
+
+用户已要求修复小 Java 锁截断后续 Sleep 调查及零函数线程被跳过的问题；
+此处是本轮实施合同，实际构建、76795 同输入重放与部署结果仍以原 A00 台账为准。
+不新增跨语言 ABI、请求字段、类或预算；复用 `DependencySource`、
+`PreparedDependencyFrame` 与共同帧内核，Python 只编排和保存／报告。
+
+普通非 joint 路径中，若已有合法子节点、已观测到正的 blocker 贡献，且 Java 锁的
+实测影响低于当前范围既有的 10% 结论门槛，锁证据继续保留，但不能独占 Sleep 分支、
+阻止既有唤醒子链计算。不再要求子节点贡献大于小锁；显著锁、joint 既有比较、无子节点、
+无合法范围时长的原有优先级保持。此修复不将唤醒关系自动视作根因，也不降低影响门槛。
+
+线程缺少函数点位不构成跳过其调度取证的条件。存在有效状态来源时，既有原生空函数索引
+应进入同一查询、builder、帧内核与投影。函数工作内容仍为未知；没有状态／身份／覆盖证明
+则继续未知或不充分，不能由空数组推断工作量为零。保持半开范围、共享节点与深度额度、
+取消、循环保护、收据和恢复身份；不得增加另一套 Python 调度规则或扩大原始取证范围。
+
+验证须实际执行新原生库，覆盖小锁与较小子贡献、10% 边界、显著锁、joint、零函数调度、
+缺状态、取消与预算；用原76795输入重放并核对范围、调度计数及旧保存结果未被修改。
+这是有意修正的调查路径行为，旧冻结期望与原有失败记录保留。
+
+## 2026-10-18 H02-R2：冻结历史数值比较的暂存合同
+
+本节登记已独立审查的候选合同，不表示已经合入、构建或上线。固定作者修订为
+`h02/rev2/delivery.json`（b6737008…），独审为
+`G02-H02-R2-REVIEW/delivery.json`（37692dd0…）：12项accepted_staged、2项needs_evidence。
+实际新库55 CABI/23 typed、保存读回与局部成本尚未执行；原R1预算指控已撤回。
+
+生产方为A04的C++ `unit_history_differences.cpp::frozen_history_differences`，A01仅在原全局
+归并接点调用；输入仍是显式冻结的 `history-summary-input/1` 和同快照H01人口/可比性结果。
+丢帧端点读取原 `metric.count`，启动端点读取原 `metric.measurement.value`；禁止从已转为
+浮点显示值的H01 `member.value`重建。H01原人口、正常/未知/不可比状态及输出保持。
+Python只保存/装配；A07/P01报告只读数值，不在Python或JavaScript重新计算差值或可比性。
+
+输出 `history-comparison-differences/1` 仍使用既有字段
+`baseline_value/target_value/absolute_difference/relative_difference/measurement_change`，
+只追加 `numeric_basis`：`unavailable`、`int64_delta_exact_relative_binary64`、
+`mixed_exact_integer_saved_binary64`、`saved_binary64`、`unsafe_integer_float_precision`。
+旧结果没有numeric_basis时保持未记录，不能默认精确。I/I端点保留int64，先作带溢出检查的
+整数减法，以整数符号判方向；绝对差在±2^53内沿用安全浮点JSON值，更宽则保留int64字面。
+比例明确为binary64近似。整数与浮点混算只允许整数绝对值不超过2^53，超出时
+`numeric_precision_unavailable`、两差null、变化unknown，有限原始端点保留。
+F/F按有限非负saved_binary64计算，不引入另一套十进制/TwoSum比较规则。
+
+缺值、非数值、负值、非有限端点保持 `measurement_unavailable`；零基线为
+`zero_baseline`，保留已知绝对差和方向、比例null。`relative_overflow`及防御状态
+`relative_precision_unavailable`只让比例未知，不抹掉已知绝对差；未知不能变成0/正常/未变化。
+保存/报告消费须保持宽整数精度；尤其不能先经JavaScript Number舍入再显示或保存，也不能
+把新增状态归为measured。当前此下游闭环待P01/独立安装态验证，不能仅凭源码无消费者宣布通过。
+
+输入/schema身份、ABI1、事实缓存代次、旧预算、授权、取消、首根因与冻结基线均不变。
+这是精度修正带来的明确数值/状态差异，不是结构重构豁免；核验仍须绑定新的实际原生候选。
+公共头/注册/全局接线归A01，原V05归并和RS2编辑权不转移。外部作者的规范停写证明仍待补齐。
+
+## 2026-10-18 K02 成熟子集：固定研究裁决查询
+
+核准A17追加 `research_pool.reviewed_decisions(root=None, owner=None, decision=None,
+latest=True, snapshot=None)`，仅提供研究元数据，不激活分析规则。返回
+`reviewed-research-query/1`，字段为 snapshot_id、revision、filters、total、decisions；
+snapshot_id绑定规范不可变 `reviewed-research-intake/1` 内容，total只表示筛选后条目数，
+不是实现或知识覆盖率。latest仅在所选快照内选择修订，不追当前作者或全局最新文件。
+本批有界读取（1MiB）及有限条目，复用既有知识模块，不另建服务/动态插件框架。
+
+生产方是独立RG裁决与A17注册器，消费者先为A00确定性调度查询，再由对应实现owner使用。
+每条绑定review/author摘要、修订、limited accepted_scope/not_admitted、四维缺口身份、
+精确消费者及未决合同；研究准入、代码实施、原生验证、发布批准、业务收益分别保存。
+RG1原裁决及二次修订保留，不能因原作者后来变化重写旧判断；初始32研究包/ID/固定版本及
+原receipt查询不变。已有重复能力交复用证据，不为accepted再写第二套规则。
+
+`register_batch(directory,batch,previous=None)`显式从previous建立不可变新快照并返回路径；
+同batch/revision同正文重放幂等，异正文在写入前拒绝。并发分支返回各自固定标识，不声称
+已经合并为全局最新，不覆盖旧快照。无可变latest指针；后续合并须显式引用双方并验证冲突。
+知识条目缺事实保持unknown，研究accepted不等于implemented/approved/active。
+原RG1–RG4与RG5–RG8已收裁决的成熟登记子集已有作者及独立验收，不表示所有知识或机制完成。
+`snapshot`可用既有dict/显式文件，新增64位小写SHA字符串仅按内容身份查询已验证包内批次前缀，
+不扫描外部目录或选择latest；不属于当前前缀的并发分支仍须显式提供原快照。未知ID拒绝。
+精确旧快照的规范批次必须不变，hash相符才返回；非accepted裁决保留原accepted_scope的null/
+空值，只有accepted必须非空，不为通过校验虚造准入。该窄增量已实际登记并经A00独立104项
+检查通过：当时revision5固定26fc1e5b…，旧78b449…仍可精确读为revision3；89条历史事件、
+87个当前提案只是研究元数据。未来新登记不可重写这两个固定身份或据此自动激活规则。
+
+随后6批已真实追加RG5 r1/r2/r3、RG6已收19项、RG7的27项及RG8已收12项，当批固定身份
+`150ec762deda3f602a747f054b33436e473b0a57d29b86def5944609171dec20`，revision11，
+174历史事件/170当前提案（86accepted/52revise/32needs_evidence）。原26/78精确内容不变，
+RP18的revise/revise/limited accepted三次修订同时保存。RP24/RP29/RP30首轮未收，保持人工
+待交，不补造裁决或记失败。此登记仍是研究状态，未实现项明确not_assessed/not_run。
+
+当批资产916269字节，既有1MiB/256事件硬限不变，无新增分页/取消API；助手消费仍须另作
+有界摘要，不把完整查询直接灌模型。作者121项检查通过；A00独立587项查询/文件绑定检查及
+隔离安装态查询通过，收据`outputs/sprint-20261018-a00/auto-intake/rg5678-registration-intake.json`。
+首轮118通过/1失败发现错误复制作者SHA，原候选a27…和失败XML保留，修正从26显式建立新
+分支，不覆盖旧对象。RP20实际8错误声明/8唯一路径；原去重来源表5条false标记是其中另3条
+先按其他专题的正确声明核验，不是8声明去重成5路径。验证SHA绑定实际正文，错误声明单列。
+
+再追加唯一RG7-RP25-R2限定准入，当前revision12固定身份为
+`d28a561aeba4506c47d07d5702919e34701d2acdd6b1b0eaba4d95fc08d77a42`，资产942787字节，
+175历史事件/170当前提案（87accepted/51revise/32needs_evidence）。原revision11及全部旧批次
+精确不变，RP25.P2原rev1 revise与rev2 accepted分别保留。准入只包含原样点/明确不可比，
+implementation_state仍not_assessed、native_validation仍not_run，无规则激活或生产批准。
+作者128项最终通过，原两轮126通过/2个过时默认快照预期失败保留；这些研究元数据测试
+改为显式原snapshot11查询，保留原6/86计数及完整保存状态的相等比较。未改冻结分析输出。
+A00实际源查询43项、独立-I安装态查询13项及最终收件17项通过，wheel/target/source摘要
+一致；收据为`outputs/sprint-20261018-a00/auto-intake/rp25-registration-acceptance.json`。
+
+## 2026-10-18 RS2-4：运行身份的事实缓存持久化边界
+
+这是已核准并由RS2-4原owner实施的窄修复合同；41c295候选已完成作者18项和独立磁盘恢复核验。输入 file_identity/
+local_copy_identity 允许精确的大整数，不代表通用 Trace fact scalar 允许 IdentityInteger。
+既有 persist_recovery 将输入身份直接写入 Store.metadata，可能在保存前被严格标量校验
+拒绝；该 operational cache 写失败与分析检查点恢复、源是否实际观测分开。
+
+仅内部 `Store.metadata.native_recovery_identity` 新写入两字段对象：
+`{schema: native-recovery-identity-envelope/1, canonical_json: identity.json()}`。
+canonical_json 是 C++ 原有规范 JSON 的不透明字符串，不重新解析成事实、不截断、不转浮点。
+读端检查对象、精确两字段、schema 和字符串类型，与 expected.json() 字节相等才匹配。
+旧无根 schema 的 small-integer 身份对象仍按原有 JSON 字节等值规则读取；未知 envelope
+版本、缺字段、额外字段、篡改及来源/策略不符均不复用，沿既有显式恢复失败路径处理。
+
+外部 `native-fact-asset/1.identity`、请求及来源身份保持原形，generic fact scalar 校验不放宽。
+fact store generation 4、既有 native-fact-parser/2 的内部 parser_generation=5 不变；它不是
+全局 TRACE_PARSER_VERSION（当前 /22），也不改变 TRACE_FACT_VERSION（当前 /21）或 ABI。
+新旧缓存兼容、旧库遇新 metadata 安全拒绝、真实新进程磁盘恢复及原分析事实/结论等价需实测；
+不能用分析检查点命中或进程内会话命中代替。RS2-4 原 owner 仅改 unit_sources 的该持久化
+边界，fact_store/公共 Value 与 V03/V04 重构编辑权不转移；核验范围是该缓存修复，不代表全仓、真实规模或业务效果已验收。
+
+## 2026-10-18 H01：冻结历史摘要与全局归并接线边界
+
+本增量核准已有生产方及消费边界。全局原生挂钩与A02正式装配已有作者及A16独立子集验收；
+跨Catalog修订目录修复经c55实际失败后补齐manifest形状、复查身份及原规则元数据消费；新
+f086候选15 smoke和80项作者检查通过，A16独立22场景最终通过；只接收下述成熟子集，不据此宣布整个H01完成。A04 已在
+`history_snapshots.freeze_history` 的原子冻结文件 `native-history-input/1` 内追加
+`result_summaries` 与 `summary_identity`，不改变原问题修订 identity 算法。只读入口
+`frozen_history_summary(run)` 返回 `history-summary-input/1`，字段为
+`snapshot_identity/selected_runs/selected_revisions/results/status`；旧快照为
+`not_recorded`、results=[]，不读取最新历史补齐。每条 saved result 的 result_revision
+仅为精简摘要内容身份，不是完整 analysis.json 摘要或数据库/文件跨介质原子事务证明。
+单条历史结果缺失/损坏单独记 unavailable；冻结摘要身份损坏则拒绝，不能改成正常。
+
+已有 C++ `unit_comparison.cpp::historical_population` 经 `plan_comparisons` 的显式
+`history_summary_input` 生成 `comparison_contract.history_comparison_detail`
+（`history-comparison-detail/1`），保留正常、未知和不可比人口。它只读取冻结摘要，
+不读 Trace，不计算 H02 差值；metric record 样本与帧分母分列，缺坐标不因 null==null
+成为可比。正式 `native_execution`/`run_continuation` 与 `mode_execution` 已传递该摘要；
+作者检查覆盖实际控制台facade、保存/报告/恢复和派生发布；A16已实际独立验证成熟子集，用户真实效果仍待核验。
+
+正式接线为：A02 冻结/恢复同一信封，只在全局 reduce 的 frozen_input 中装配
+`history_summary_input`；A01 在全局归并调用一次 A04 的共用原生人口计算。禁止给每个
+case 复制完整历史、逐 unit 重算或相加历史分母。空目标、全部改善和正常历史仍保留
+人口；同一执行内冲突快照明确拒绝。没有历史选择时不补新字段，不改变原请求身份。
+计算结果按原保存/发布链持久化，A07 只读，不在 Python 或报告重建 cohort/差值。
+
+U-HISTORY 原生合入点已对齐：`Value frozen_history_population(const Value&, const ControlView&)`
+由 analysis_unit_contract.h 声明，在 unit_comparison.cpp 薄委托原算法。外层 reduce_receipts
+只在显式 frozen_input.history_summary_input 存在时全局调用一次；已有 case/global detail
+的 snapshot_identity 缺失、异值或同身份异规范正文均拒绝，不相加或静默覆盖。缺全局输入
+完全保留旧行为。该三文件窄挂钩由 A01 实施，新9fee候选实际构建、14 smoke和48项局部
+原生检查通过；A02六文件装配112项及后续IO/真实frontier/双侧AB派生发布通过。以上是作者
+检查，不能替代A16独立验收，也不代表目录覆盖缺口已修复。
+已有算法直接提取复用，不新增第二套规则。A04 拥有独占计算，A01 拥有公共头/注册/全局挂钩，
+A02 拥有请求/检查点/续查装配，V05 原归并所有权保持且仅交还该窄挂钩。独立验收须验证
+1/2/N 个 case 不倍增历史人口、同快照恢复、空目标、旧快照和冲突拒绝。
+不改变 request/1、reduce/1、ABI、事实缓存、首根因、旧统计、预算或冻结输出基线。
+
+### H01 注册产物定位与冻结IO（已接线，9fee快照独立子集验收通过）
+
+`worker.submit_analysis`从明确授权的history_ids及published artifacts登记生成内部
+`configuration.history_result_refs`：精确engine_run_id映射到null或`{path,sha256}`。客户端/
+profile中同名字段先清除；按已保存任务kind选取原有analysis.json或result.json，不猜目录、
+不选latest。`freeze_history(...,result_refs=None)`仅在首次冻结时核对登记SHA及读前后身份；
+未登记/原件缺失为局部unavailable，摘要或读中身份篡改拒绝，取消、超时和资源异常照原异常
+传播。工作台路径约束复用现有受控读取，不把其他IO失败静默视为缺失。
+
+模式结果若缺嵌入run_id，仅在摘要中绑定已授权的登记engine_run_id并记录
+`provenance=from_registered_artifact`；已提供的错误身份拒绝，不改原结果文件或伪造人口。
+`native-unit-order`可选保存history_summary_identity，续查对照已冻快照；旧顺序/旧快照仍按
+原快照恢复，未记录摘要保持not_recorded，不读取当前历史补齐。每case不复制历史人口，
+全局只归并一次。result_summaries可用不等于问题修订目录已覆盖。
+
+### H01 修订目录覆盖（f086成熟子集独立验收通过）
+
+新增小信封`history-revision-catalog/1`来自Catalog同一个显式只读事务：catalog_id、
+selected_runs，以及每run的run_record、analyze/complete stage状态/发布artifact/updated、
+精确revision_ids与revision_records的created水位。冻结独立revision_catalog_identity，
+旧snapshot未记录覆盖时不读live目录。A04负责提出并实现Catalog/冻结IO及C++完整性判断，
+A02按窄字段装配，A01合入公共边界。模式无该Catalog登记时仍未知，不能用已登记报告替代。
+
+C++核对所选run与修订精确覆盖、终态和发布水位，才允许无匹配分支判new或总检查标checked。
+目录缺失/不可比/证据不足保留unknown；已有正向匹配事实保留，但不补造反证或正常。
+目录枚举完整只证明选定目录已读取，不证明对应机制被完整检查，不增加查询或改变原根因。
+顶级checked附带`status_scope=catalog_coverage_and_review_attempts`和
+`absence_is_not_resolution=true`，只表示目录覆盖与复查尝试结束；每revision原有
+`mechanism_check.complete=false`保持，不能解释为机制充分检查/已排除。缺适用观测仍为
+insufficient/applicable_observation_missing。c55实际失败及新测试夹具错误原件保留，A01按精确
+单TU补丁合入三修，f086新候选作者80项全过；“同一观测不能换用途”的RS2保护未放宽，
+未进入复查不写checked。A16独立行为验证已接收此成熟子集，旧9fee仍仅是改动前人口装配的历史验收快照。
+
+本轮内部请求增量已在f086作者及独立检查执行：`build_population_plans`对正式直接manifest与显式
+`{manifest: object}`只借用同一规范视图；显式非object包装拒绝，不当作“未选择历史”。
+历史复查请求追加`history_review_schema=history-review-observation/1`与
+`history_original_observation_id`，复查observation_id由冻结run/evidence/catalog身份、
+revision及原观测/原scope确定。保留既有original_scope_identity/original_observation，
+消费时核对所选revision、source/thread/半开区间及精确原scope，再回连原观测。
+查询/续查仍按精确request_identity绑定，历史预算与checked按原观测去重；selection显式
+false，复查不增加异常人口、确认影响或优化收益。不改RS2的原观测身份冲突保护，不允许
+通过换purpose复用原帧身份；显式旧复查请求仅按既有兼容分支读取。以上只增加内部请求字段，
+不改公开请求/收据版本或缓存身份；正向例需有实际冻结机制版本，缺版本的原始自动帧不因此晋升。
+同一返修还核对分组的机制版本：若finding平面字段确实未投影，但其精确scope identity中已有
+匹配原观测/source/thread/区间的冻结metric.rule_version，消费该原值。平面显式null/unknown
+不补齐，真实缺版本保持insufficient；不得拿adaptive分组revision当机制规则版本。此元数据
+恢复不重算事实或改原首根因，须用实际新候选验证版本保留、未知反例与历史正向匹配。
+自动帧本来没有机制rule_version的场景仍为insufficient；本轮不会凭当前分组revision或
+当前库身份填造旧机制版本。真实自动机制版本的生产/兼容设计由A10/A01与A04继续对齐。
+已有输出的明确审计变化：deep_investigation_plan的history_dataset_id与
+history_evidence_snapshot现在读取真实manifest冻结身份，不再沿漏读后的空run推导。
+原首根因、统计、预算未变，不宣称原analysis逐字段完全相等。另保留旧operation_inventory
+审计mode的两形状差异：direct为native、wrapped为实际检测模式；未将这项旧标签差异扩大
+成全量比较/操作规则修复，不依该标签判断平台、完整性或正常。
+
+## 2026-10-18 U02：共同工作证据的成熟有界子集
+
+当前补丁由A01受控合入，正式f086候选真实构建、15 smoke和80项集中作者检查已通过；
+A16独立22场景及9组C++边界检查最终通过，U02整体仍partial，仅接收有界子集。
+计算在`native/unit_work_evidence.cpp`，不在Python重建工作、匹配或完整度判断。
+公共声明在analysis_unit_contract.h，execute_unit在原调查/业务投影之后追加：
+
+- `collect_work_evidence(ScopePlan,EvidenceSet,InvestigationResults,WorkIdentityView,ControlView)`
+- `work_population_coverage(ScopePlan,frozen_rows,native_window_rows,source_summaries,kind,ControlView)`
+- `project_work_evidence(WorkEvidenceView,ControlView)`
+- `reduce_work_evidence(vector<WorkEvidenceSummaryRef>,frozen_population_ref,ControlView)`
+
+WorkIdentityView只借source descriptor中固定primitive身份字段；source.owner仅保持底层事实，
+descriptor的实际寿命由execute_unit栈上的SourceSet保证，视图不得逃逸或缓存。借用既有
+ScopeEvidence的9列调用、6列状态、2列原始调用索引，不复制Trace/事件树、不传Store/QueryPort。
+归并引用由不可变resolved_value持有，继续复用原seen与source_unit_owner的去重/冲突拒绝。
+
+analysis与同代receipt.payload追加`analysis-depth-summary/1`、`work-evidence-summary/1`，
+全局只保留小摘要和原收据引用，报告/恢复读取保存结果。Python沿既有投影/保存链透传附加字段。
+原首根因、顺序、计数、取证范围、预算不变；新增事实查询额度0。contains只表示嵌套，已有
+wakeup边保留observed_wakeup_source且causal_claim=false；原始线程调度轴不能与联合UI/RT
+责任时长相加。source-local调用编号不是跨源执行/对象/队列身份，未知代次/关联字段为null。
+
+population_coverage为complete/incomplete/not_recorded，计量单位显式为input_window或
+frame_observation，不能混用。窗口以冻结row身份、已保存计算及真实ScopePlan准入对账，
+outside/unresolved/未准入为未检查；Trace依据已测库存分区与异常scope覆盖，成功status
+不是完整枚举证明。自动startup尚无该完整枚举证明，保持not_recorded，不补正常或零。
+同source/side/observation的全部必要scope按最弱完整度归并；normal基础人口实测不等于
+机制反证已调查，normal.examined可为null。附加supported/partial/unexplained只表示当前
+责任链调查完整度，不覆盖原primary.status；examined的“至少一个scope实际测量且调查”
+也不能作为机制fully_checked。缺人口/必要scope时精确数为null，有证明的下界独立保存。
+
+先计费再reserve/构造：scope256 work/512 edge、单元8192 work/16384 edge；派生总8MiB
+包含存活引用副本和双份持久Value，新增字符串256KiB。单对附加摘要本轮上限1MiB，primitive
+字符串256字节、decision IDs/hypotheses32、source_lines最多2整数、global摘要引用8192。
+截断/长身份只使附加摘要partial/not_recorded，不让合法原分析失败；真正旧输入错误仍拒绝。
+`projection_reserved_bytes`是保守预缴，不能冒充进程树USS。超过容量保留原完整findings/
+receipt_index和冻结人口引用，不能把保留明细子集称全集；旧收据缺字段为not_recorded/unknown。
+
+U01流式后续shard及自动startup完整枚举尚未实现，不以此成熟子集通过宣布整U02完成。
+builder及pyproject显式登记新cpp，保留原RS2源；公共接线/注册由A01，私有计算owner仍A10。
+request/result/receipt、ABI及事实/解析缓存版本不变。实际新库、保存恢复、安装态和相关成本
+另由作者/独立工程检查登记，不以语法检查、旧DLL或Python回退计入完成。
+
+### M02 / U02 共同预算增量（固定候选成熟子集已独立验收）
+
+程序内窄值类型为`EvidenceMemoryReservation{size_t derived_bytes=0,string_bytes=0}`。
+A03从`plan_frame_matches`经`FrameMatchPlan.audit_reservation`、
+`ComparisonPlan.audit_reservation`生产预缴；A10的`WorkIdentityView.prior_reservation`
+及`reduce_work_evidence(refs,frozen_population_ref,control,const EvidenceMemoryReservation&={})`
+消费。公共声明/组合和最终构建归A01；A03/A10只交独占暂存补丁，不接管RS2或V05。
+
+唯一共享派生上限仍为8MiB、字符串256KiB，M02在其中占用的子上限为512KiB/64KiB，
+不是另授额度或用户配置。预缴必须在分配前按真实live容器/字符串及已知输出副本保守计算；
+不得用事后JSON长度、saved receipt自报额度、随意副本倍率或各unit上限相加证明全局有界。
+旧不可变输入、loader与原业务工作集不属于该新增派生cap，不能冒充进程USS已限制。
+global须先计算本轮全局预缴再调用U02 reduce，不复制完整analysis求预算。
+
+完整新增匹配审计只存unit `comparison_contract.frame_matching`权威行与matching_audit；
+原by_target_scope、ComparisonItem、finding/frame_matches业务行不携带多份新增audit。
+使用既有target_observation_id关联明细。global只保存有界、可解析的unit资产/section引用及
+omitted；若无实际持久资产引用则显式unavailable/omitted，不虚构链接或复制全部unit audit。
+原配对、顺序、score、阈值与首根因保持；M02歧义quality纠错属于另列的有意业务修正。
+
+缺省零预缴须保持f086 U02整个输出逐字段相同，不插空字段。非零的自有成本与shared
+prepaid/total字段分列；它们是保守预留，不是实测RSS/USS。超额时附加摘要partial/unknown；
+连固定头都无法准入或预缴溢出则返回空Object，沿旧读端解释为not_recorded/unknown。
+global必须擦除从首unit继承的两个U02摘要，避免缺全局摘要时冒充全局覆盖。原非法列/来源/
+范围继续拒绝，取消继续传播，不能借容量保护吞掉旧输入错误。原ABI/缓存/查询预算不变。
+
+A01按精确前像合入并实际构建6c1ab84f…/b042ec15…候选，保留unit_population原CRLF；
+15项原生smoke、17组同生产对象作者检查和最终172项集中作者检查通过。A16独立最终20项
+加前次已通过且源码/对象未变的primitive1项，合计21个唯一场景、8组C++边界检查通过。
+实际直接调用41execute/16reduce含2次预期坏资产拒绝，成功返回55份文档；另有4种缓存
+试验16execute/12reduce。Root1381项独立收件核验通过，429项来源与68个O3对象/584依赖
+绑定保留。旧失败与夹具修订均单列保存，不重生冻结输出。旧render/OH完整候选名单和理由
+保留，新near_candidate_frame_keys仅为有界附加审计；多近候选quality低为已声明业务修正。
+这是固定候选成熟子集验收，不代表4000份规模、完整V01/U02或真实业务收益验收；默认库
+与服务未替换。依据m02-independent-intake.json及原审批/CAS收据。
+
+### f086独立验收记录及边界
+
+固定候选SHA为`f0867e7691bcea46873857a82b8a576d50d5d49396329484c23cab952e0eba3e`。
+A16实际完成28次execute、24次reduce和9组同生产对象C++检查；22个不同场景最终通过。
+首轮21通过/1新测试水位断言失败，精确修正断言后单项重跑通过，原失败保留，不计成23场景。
+旧revision的insufficient不得被目录过期顶层unknown覆盖；没有适用观测仍证据不足。
+接收范围为H01目录/冻结规则版本消费、U02有界工作摘要、R13绘制/提交/关联等待端点区分。
+原生在途取消、完整启动人口、流式续片、全机制/HTTP/真实规模/USS及业务收益未据此验收。
+完整证据见`outputs/sprint-20261018-a00/auto-intake/r2-independent-intake.json`；
+未替换默认库或重启服务。后续源码修改须绑定新候选，不继承该417文件快照的通过结论。
+
+### V01测量成熟子集（已接真实原生，细阶段仍未观测）
+
+`scripts/workbench_benchmark.py`默认native模式要求显式`--native-library`，仅在独占工作区
+运行真实业务编排与候选原生库。四种路径分别为冷解析完整任务、fact资产恢复重算、检查点
+恢复重归并、已保存整结果复用；最后一项不调用原生，不能算解析提速。输入/配置/库/来源和
+缓存命中状态固定，每轮保留所有样本与逐叶输出差异，不取单次最优值。共享USS只用
+`process_resources.sample_tree`，未知不以RSS或0替代；峰值是已采worker子树观测，未见短命
+子进程或采样间峰值未证明，不能称真实进程树绝对峰值。OS冷缓存没有受控清空。
+
+当前可量测source准备、整个execute/reduce、检查点/报告保存；parse/fact恢复/index/matching/
+investigation内部阶段无独立计时，保持null/not_recorded，不将execute整体时长填为parse。
+事实恢复全字段差异保持native_output_equal=false，只将严格schema路径的recovery_status
+从saved到reused分类为cache_metadata_change，另列business_equal；检查点保持全字段比较。
+未知路径/值、source变化或错误阶段不能被该规则排除。原恢复读端缺_document导入已复用
+已有native_checkpoints读取函数修好，不引入新求解器或在benchmark注入helper伪造恢复。
+
+作者20项全过；A00另起独占CLI实际执行2次重复、双来源各3帧，完成8execute/6reduce，
+128项收件/审计核验通过，精确f086及本轮Python版本绑定。收据v01-mature-intake.json只接收
+这一测量子集，细阶段、真实规模/业务收益与绝对峰值尚未验收，V01整体不标完成。
+
+新6c候选的global匹配审计引用真实unit资产，fact恢复的物理path/SHA与关联预留量会变化。
+V01本轮窄增量仅在实际checkpoint保存返回的登记集合内，读取benchmark自有规范普通文件，
+复用既有不可变读端核验完整字节SHA、身份、section及完整unit结果。只有原缓存状态叶变化
+和精确定位变化获证后，才能把每个asset的path/SHA、匹配审计两项预留量与work摘要四项
+shared成本叶分类为asset_relocation_metadata；其它字段仍完整比较。shared预留、own及总量
+关系和固定audit/1路径字节变化须一致且在既有上限内，此核验不在Python实现预算分配或
+授予执行权限。未知schema、缺/坏资产、身份/覆盖/顺序/结果变化均保持不等，不豁免整棵
+matching_audit或work摘要。保留native_output_equal=false、全部逐叶diff及额外验证耗时；
+checkpoint比较无新增例外。精确补丁已受控合入，当前429来源绑定下172项作者检查全部通过，
+真实16execute/12reduce及16份unit资产已核验；565项作者收件检查通过。A16随后实际
+独立执行4种缓存路径并核对原始返回/坏资产拒绝/结果清理后引用；Root1381项收件核验
+通过。V01成熟增量已接收，细阶段耗时、绝对进程树峰值及真实规模仍未验收。
+
+### M03 双侧基础测量：工程接线独立验收通过，缓存试验单列
+
+生产方为A03的unit_comparison.cpp；A01拥有unit_investigation.*现有joint查询窄导出、
+analysis_unit_contract.h及analysis_unit.cpp组合接缝；A07只投影已有报告，不在Python
+计算CPU/次数差异。19个精确目标已按前像合入，134项原生源码冻结；首次正式
+O3/jobs4构建因一处循环缩进Werror失败，单独补括号后的3bc528d4…及首轮249项中的
+244通过/5失败原件保留。修正小型来源未知行的前置计费后，新隔离r2候选1041003f…
+构建及15项烟测通过；32KiB/4096来源子限额、共同预算及unknown语义未提高或放宽。
+当前104r2作者287项及独立25个唯一场景、8组同69个O3生产对象边界检查通过；
+root核验205份产物和1123项指纹，M-B至M-E工程接线已接收。不以旧6c/3bc DLL
+代替当前验证，也不将工程通过称为全仓、真实4000份或收益验收。
+r2离线安装源码包的134项原生源/头及报告资源已独立逐字节核对，不代替业务验收。
+
+V01双侧四缓存A实际出现2个单位仅1个保留引用，第二引用超既定64KiB字符串预算；
+严格证明返回not_established，原始差异及A/B裁决保留。global两对测量完整不等于
+单位引用覆盖完整；不得提高预算、缩小试验或将unknown转成正常来取得通过。
+V01输入旁录与后续补充证明独立验收，不阻塞已满足完成检查的H02工程依赖。
+
+新增comparison-measurements/1绑定固定source/side、测量修订、配置/实现、原生scope和
+选择引用。trace模式使用已准入双侧FrameDirectory全体，包括正常、异常与未测量；窗口/
+启动限既有授权范围。按source/tid/source_call/帧身份/半开范围去重，不能以异常白名单
+代替基础人口。未配对或歧义仍保留人口测量，不能伪造正式pair或物理跨采集时间轴。
+
+工作次数、实测Running CPU、单位成本、Runnable及等待分别记录；父函数墙钟不当CPU，
+主/RT复用现有postAndWait责任替换，不简单相加。有效完整计数和负载/版本可比才给单位
+成本比较；未知侧不填零，完整改善需有双侧检测人口依据；分位数不得平均批次P95。
+
+本增量明确新增基础测量取证，而非重构冒充不变预算。宿主从冻结、已授权的去重人口N
+派生最多3N条owner-query上界，仅覆盖原main及现有责任链的main/RT，不自动扩关联范围。
+已有精确证据优先复用，不要求每帧执行3次；索引/有序范围复用且逐帧流式释放，禁止全量
+两两扫描或保留每帧完整metadata。旧deep/reference额度、wakeup节点/深度和原根因查询
+保持不变；本额度不接受客户端或saved JSON自授。固定选择/身份、实际消耗/复用、取消/
+partial与恢复去重须保存；恢复不得以旧回执重新授予更多身份。取消沿既有unit异常
+传播，不新增逐帧checkpoint：未完成unit保留可恢复事实并按同一冻结人口重放，
+已完成unit复用不可变结果；预算不足的已完成输出可标partial。
+
+派生摘要预缴为M03自身最多512KiB/64KiB字符串，仍在共同8MiB/256KiB之内：M02后
+M03再U02，先按4份live文档及2份最坏转义缓冲预缴再构造；固定scratch、引用表、
+排序借用列/省略计数均有界。该部分已审查合入，实际新候选边界执行仍待完成；不是
+来源事实/索引或进程RSS上限。global只引用真实保存unit资产，缺引用明确不可用，不能
+把各unit上限累加成全局预算。预算拒绝保留unmeasured/unknown，不影响旧finding计数。
+
+索引已接线约束：ComparisonFrameWorkIndex复用现有函数与marker身份语法，原生
+公共resolver只提取窄borrowed候选重载，旧Store接口继续委托同一实现。查询原source_call
+正长行与按原条件补全的零长候选必须与旧扫描集合等价，重复行、祖先、闭合/半开边界及
+歧义均保留。不得复制Store/函数名称或另写postAndWait决策。M03所有当前live源索引及
+预构造/排序/临时候选合计固定32MiB，逐来源释放；它是新增来源查询索引成本，与派生
+摘要8MiB独立计账，不代表进程总内存上限。超限保留joint未知，不退回无界逐帧全源扫描。
+
+M02原audit_reservation不改语义；M03新增独立measurement_reservation，再由可信宿主
+checked合并为U02 prior。全局剥unit新增大明细前，必须保留同一共同cap内有界的原生
+pair差异/真实unit摘要和资产引用，供现有报告纯投影消费；不能以保存了不可消费引用
+冒充控制台已可用。未证全局人口去重时population=null/not_aggregated，按unit显示已测
+人口；缺资产与省略单列。现有reducer先验证完整unit回执、unit去重和source独占，
+之后显式传ComparisonPopulationProof::source_disjoint_units_verified才checked累加
+固定人口标量；inline/旧回执无证明不聚合，不以第一个unit冒充全局。次数差与单次
+CPU差各有状态，CPU不可比不抹掉已测次数差。
+
+实际生产调用：analysis_unit.cpp -> operation_analysis::measure_comparison_population；
+comparison_basic借用现有joint责任链与数值查询。FrameDirectoryRow新增原生识别后的
+frame_platform(0未知/1AOSP/2OH)，结构64到72字节；此8字节/帧为来源目录成本，
+不是摘要512KiB内成本，不以容器OH平台覆盖AOSP帧。新TU已注册builder及源码包。
+全局comparison-measurements/1保留真实unit资产、unit_summary及有界
+work-measurement-comparison/1；报告经prepare缓存与既有适配器只做查找/投影。
+缓存校验器仅在完整资产/摘要/pair/覆盖证明后认可物理路径/SHA及固定预缴delta，
+M02为4ΔL字符串/32ΔL派生，M03为8ΔL/32ΔL；完整rawdiff与严格分类器保留，
+checkpoint恢复无此豁免。该补丁经R1全量正文驻留、R2分配前容量检查两次独立返工，
+最终72个唯一IO场景独立通过后精确合入；只保留当前unit pair、不二次读资产，不把IO
+工程检查当作新候选四缓存业务等价。实际新候选集中回归与独立验收仍待完成。
+
+性能工程入口的双侧试验显式使用既有baseline/source_bindings；缺省单侧不变。
+paired分支要求metrics为对象列表，target/baseline严格归属，缺失、null或非法side
+计unknown_side_metrics，任意未知数非零不能判测量覆盖完整；目标吞吐仍只计目标。
+该校验已独立反例复审、精确合入，未修改匹配或根因规则。完整引用试验与容量省略
+反例分别保留，省略pair或unit引用的样本仍not_established，不以缩小样本替换原负例。
+接线和局部测试不代替新候选真实execute/reduce、保存恢复、完整报告消费及独立
+正反例/成本验收；未变更原首根因、既有计数、默认库或服务。
+
+### RP25.P2修订2：原样点研究准入，数值区间比较未准入
+
+独立RG7-RP25-R2仅准入有界原始sched_stat_wait点事实与明确不可比状态；原修订1的revise
+及旧快照保留。拟议sched-wait-accounting-sample/1仍为待实施合同，不是已注册API。A10
+核对原事件序号、载荷目标任务、原始u64/引用、采集时钟域、缺口与借用生命周期，A01负责
+公共头/事件登记及text/SYS生产接口对齐，A00/A01/A02再核缓存内容身份。缺省保留
+accounting_span=null、comparison_status=not_comparable、window_wait_ns=null；未知任务代次
+不妨碍保存合法原点，但不允许跨代比较。载荷目标不得用行头发射任务替代；非法点不能破坏
+既有调度状态连续性。不得timestamp-delay回推、按窗裁剪/分摊或相邻样本差分，不从点数、
+delay和或缺事件推断等待人口、零/正常、机制支持/反证或充分检查。完整span/时钟/reset/
+覆盖生产者尚缺，扩展比较继续禁用；原Running/Runnable、首根因、顺序及统计不改变。
+本次只有研究裁决，局部实施设计/私有探针另行推进，未执行正式原生接线或真实Trace验收。
+
+## 2026-10-18 G00：五条核心主线增量核准
+
+开发合同 `implementation-v2-core/1` 核准 [D00–D18](../agent-tasks/implementation-v2/design-addendum.md)
+与[实际生产/消费映射](../agent-tasks/sprint-20261018/g00-design-map.md)。业务目标为丢帧、启动慢、
+操作响应慢；五条主线为知识蒸馏、多范围机会/方案、匹配比较、单机效率/内存、控制台助手。
+P1/P2/P3/P5/P6 按这些主线落实，P4 暂缓且不作前置。B/T/X/Z/C01/C02/P02 与不活动角色
+移出当前派发；下文旧成果、I01–I07 和 RS2 合同保留，不代表恢复这些外围开发。
+
+现有原生 request/1、reduce/1、perfsage-vnext-analysis/1、repair-proposal/1 与 proposal_id 的旧分支、
+匹配基数、首根因/统计、预算、缓存和 ABI 不因文档核准改变。新增产物是待实施合同：
+analysis-depth-summary/1、cross-frame-opportunities/1、optimization-action-plan/1、
+旧 portfolio 下 opportunity_view: optimization-opportunity-view/1（opportunity-grouping/1）、
+比较中的 history_comparison_detail、gap-delivery-link/1 和 research-proposal-bundle/1。
+正式分析阶段可在冻结范围/预算中有界补证；发布/报告只读保存结果，不能重读 Trace 判因。
+
+响应增量沿现有 kind=trace，以显式 analysis_objective=interaction_latency 和非空、已授权
+response_scope_refs 进入。缺省不补写新字段、不改变旧请求冻结身份。引用绑定真实来源、执行和
+operation/observation/response scope 修订；禁止名称猜测、末条日志或窗口结束自动作反馈终点。
+interaction-latency/1 分别保存触发、结果就绪、业务完成、可见端点及证据；缺终点延迟为 null，
+有证明才给下界。R14/A11 原生核验与结果、C12/A13 准入/助手、N02/A02 请求/保存/恢复、
+P01/A07 表单/报告；canonical 引用编码/精确签名在 U-RESPONSE 合入前仍是设计。
+
+跨范围候选不依赖已有 proposal，不伪造单帧 finding/diagnosis。候选状态
+supported_pattern/needs_evidence/refuted 与旧 finding、调查完整度和方案 readiness 分开。
+反证需针对当前机制完整检查；发现其它机制不是反证。多范围建议的真实 subject/ID 映射由
+A05 与 A06/A01/A02/A07 对齐 U-OPPORTUNITY，原单帧分支继续复用。candidate/proposed 不扩为
+implemented/validated；可实施、已实施与收益验证分别读真实收据，重叠影响/收益不相加。
+
+助手新增 assistant-knowledge-query/1、assistant-knowledge-result/1 的宿主登记资产、固定快照、
+有界分页；禁止任意主机路径和全量 candidate_summaries 灌模型。研究、源码核验、实现、开发/独立
+验证、批准、激活、当前适用分开。assistant-operation-plan/1 与 assistant-operation-receipt/1
+绑定 actor/session/action/参数摘要/目标修订/有效期/request_key。非幂等动作的副作用和幂等收据
+须在原业务事务提交，执行前复核确认；jobs/job_intents 仍是任务权威。C13 有限步骤恢复复用业务引用，
+不另建分析调度器。共享登录工作区和演进审批权限继续分开。
+
+唯一任务状态、G00-ready、RS2 保护和未决接口见原 ledger。45 项实施与 32 RP/8 RG 均有唯一 owner；
+V02–V05 是独立工作者，公共头/注册归 A01，RS2 交还前无编辑权。U-WORK、U-RESPONSE、
+U-OPPORTUNITY、U-KNOWLEDGE、U-ASSISTANT、U-RS2 只约束各自未冻结合入点。
+成熟子集可先接线，最终完成仍需本任务全部前置；不等待全部研究、无时间门禁。
+本修订不宣布上述新 API、计算或持久化已实现；实现时同步精确合同、UML 与行为检查。
+
+## 2026-10-18 A00 首轮 IO 与当前实施优先级
+
+本轮冻结 [sprint-20261018-io/1](../agent-tasks/sprint-20261018/io-freeze.md)，
+状态／文件所有权／接口变更见 [唯一台账](../agent-tasks/sprint-20261018/ledger.json)。
+这是增量协调，不改变 ABI、事实缓存、取证范围、预算和原首根因／计数，也不宣布目标架构完成。
+当前 jobs/job_intents 仍为控制台任务权威；runtime 接管须 A02/A14 明确单一裁决者并验收。
+下文按日期保存的 CLI／oracle／在线模型迁移计划属于历史，不授权恢复已退役路径；
+当前正式链和只读历史边界见 [实现架构](../architecture-implementation.md)。
+
+A12 的 codrax-business-observations/1 首轮输入合同已冻结，解析／授权／保存由 Python，
+候选排序与性能关联计算由 C++，A13 接 HTTP，A07 接只读展示；代码尚未交付，不宣称可调用。
+相近时间／同应用／合法引用只构成候选或身份命中，不是性能因果。新关联保留修订血缘。
+repair-proposal/1 的 candidate 与 proposed/ready_for_implementation 沿用现有语义，
+已实施和收益验证必须另有绑定收据，不能由报告或模型升级状态。portfolio 不进入丢帧分母。
+独立开发验证、整库构建、真实业务效果及发布批准分别记录；P5/P6 的离线门禁继续有效。
+
+## 2026-10-17 Buffer代次与归还方案 BR1
+
+BufferDependencyIndex追加独立buffer_release_facts，按已观察Acquire父子点位与首次Release
+核对宿主队列／sequence／代次，释放前工作限制在既有依赖贡献范围。旧buffer_backpressure、
+根因／首条、半开区间、预算及统计保持；没有增加Python事实或静默回退。
+optimization-evidence/1可携带buffer-release-contract/1及change_site；C++将实测调用、
+精确资源代次、源码hash和审查方担保的最后CPU使用／Fence覆盖／独立性／错误路径合同
+联合准入二级，代码变换原样传递同一release Fence，不要求其已发信号，不声明收益。
+未满足保持一级；AOSP裸点位、Attach、共享Buffer等缺乏身份时不晋升。
+C ABI与解析事实缓存不变，建议知识版本更新为optimization-knowledge/3-buffer-handoff。
+详见[实施与验收](../native-buffer-release-solution.md)。
+
+## 2026-10-17 有证据时的二级优化方案 OA2
+
+sources[].optimization_evidence为可选、冻结的外部事实，非新运行配置；包括来源hash、
+线程生命周期／半开有效期、精确组件构建映射、运行输出合同、进程配置快照和启用者
+源码文件hash／位置。C++负责与实际诊断见证交叉检查及只读源码完整性验证；Python
+只装配，报告只投影。采集方担保设备／业务映射，原生不冒充独立设备认证。
+首批只将已存在的捕获／强制GPU同步改法晋升二级，缺失／冲突保留一级，附属源码
+不可用不终止核心分析。原根因／预算／统计／事实缓存与C ABI不变。
+repair-proposal/1新增可选code_changes、solution_evidence_refs／digest、source_content_verified、
+presentation、applicability／evidence_trust；方案版本更新，不改变根因ID。status=proposed、
+readiness=ready_for_implementation不代表已实施、效果验证或发布批准；收益仍null。
+字段、信任边界和集中验收见[原生优化记录](../native-optimization-advice.md)。
+
+### S01：现有条件与动作投影的精确词汇
+
+`project_optimization_advice(findings, control, sources)`仍消费同一OptimizationEvidence
+最终准入，不新增查询、不改变首根因/计数/知识版本、repair-proposal/1或proposal_id。
+20配方的条件映射不等于20种二级能力：6种已有适配器，其余14种缺适配器时保持
+semantic_evidence_adapter_not_implemented，不能因研究或条件表存在而晋升。
+
+既有preconditions数组增加五个condition值：trace_evidence_binding、
+thread_lifetime_and_scope、reviewed_build_mapping、business_completion_contract、
+source_content，形状仍condition/status/required。未最终ready时这些行保持unknown，
+不从短路检查猜测各项已通过；最终ready仅投影同一验证器结果为
+verified_from_bound_external_facts。采集方担保构建/业务映射，源码内容核验不等于
+设备部署认证。candidate的source_content_verified显式false，ready为true；
+device_source_location_verified与code_change_approved仍false，原三个unresolved_gaps
+聚合键保留，不另立准入状态。
+
+有意动作分类修正仅为已ready的capture_disable：实际before/after为
+`setprop debug.hwui.capture_skp_enabled true`/`setprop debug.hwui.capture_skp_enabled false`
+时kind=configuration；未核验候选及其它代码变换仍code，kind不能反推ready。
+proposed/ready_for_implementation不代表已实施/批准/收益验证，
+expected_effect.validated=false、estimated_gain_ns=null；上游参考和实际位置分角色。
+本节同步已存在原生投影，未新增策略或接口版本；当前r2已独立执行S-A/B/C代表
+4场景/6次execute，214项来源/原始收据核对通过；原159项源等价证据复用不重复累加。
+该接收只关闭S01条件/投影任务，不代表14种缺适配器已实现、专项全部集成或收益证明；
+显式interaction_latency入口仍归R14/C12/N02/P01，不借此宣称已经接通。
+
 ## 2026-10-17 Fence 无关联时的时间回退与保存结论
 
 窗口范围规划先保留真实 Fence／Buffer 应用帧关联；没有可分析应用帧时，使用既有三个刷新
@@ -9,8 +648,14 @@ fence_reverse／buffer_producer_reverse／fixed_lookback，显式线程窗口保
 frame_decision 追加 matching_method、time_fallback_used、fallback_reason、matching_note；
 时间命中是找帧成功，不是逐 Buffer 送显或 Fence 因果证明，不改变阈值、预算和根因规则。
 Python 仅投影上述注记与代表帧已经保存的次要结论、补充结论和未准入证据，不重新分析。
+同帧关联参与线程的已支持原生结论通过共用 participant_verdict_causes 投影为补充说明，
+不再只留在 thread_evidence 嵌套对象。保留主线程原首条、精确责任区间、原门槛、约束和
+原统计；没有真实关联的同期线程不能进入。只借用现有有界子调查，不复制 Trace 或增加预算。
 旧证据可能只保存 impact_duration_ms，缺失／非有限时长不得按零补齐或触发报告 KeyError。
-报告保持原模板；未准入证据只在原详情显示，不提升为确定根因。公开 C ABI／事实缓存不变。
+报告保持原模板；未准入证据只在原详情显示，不提升为确定根因。整单元 ABI 1／事实缓存不变。
+结论归并 ABI 升级为 4，names 后增加借用 titles 数组，由 C++ 唯一的占位标签分类阻止
+未知占位项吞掉同机制的确定结论；原具体首根因去重和计量不变。Python 只传标题与身份，
+显示层也委托 perfsage_conclusion_placeholder；旧库明确要求重建，不默认回退。
 
 ## 2026-10-17 两级研究与原生优化候选 OA1
 
@@ -61,6 +706,8 @@ frame_identity 是已观测应用帧号；observed_content_paths 保留独立提
 不能借此绕过身份。只有通过 queue／sequence／周期／Binder／批次门禁的 content_paths
 才能画相应关联，独立观测无 UI 连线，PresentFence 批次关系不提升为逐 Buffer 及时送显。
 原报告 HTML、CSS 与布局不改，仅接回已有字段并投影新增原生证据；解析缓存与公开 C ABI 不变。
+文本 ftrace 的线程名以同 TID 的 sched_switch／sched_wakeup comm 为准，行首名称表仅在无调度记录时
+回退；两个名称冲突不改线程／进程身份、统计口径或根因，只决定显示名。
 
 ## 2026-10-17 共用 Buffer 背压取证
 
@@ -204,7 +851,7 @@ Fence、普通帧与原生补充证据共用它；cache／索引跳转不作为�
 来源引用，原首个 transaction_flag／端点对应不串接到后来事务。索引保持精确 unsigned 整数，
 范围为半开区间；同索引后续提交界定新代次，取消在原生扫描与查询中继续检查。
 原 C ABI 布局不变，兼容元组导出遇 ProcessCommand 也委托共同选择语义，不在 Python 决策。
-详见 [字段、源码与验收](../native-rs-transaction-selection.md)。
+详见 [字段、源码与验收](../native-guest-rs-link-audit.md)。
 
 ## 2026-10-17 NativeWindow 与 EGL 提交入口
 
@@ -567,7 +1214,7 @@ Python `native_execution` 仅冻结输入、获取工作文件、租用原槽位
 续查恢复原预算，只按 C++ 声明的资格派发；提交日志覆盖结果保存但索引未更新的
 崩溃窗口。未完成或仍有续查前沿的任务保留必要事实。缺少证明不能视为可清理。
 
-真实字段归属见 [主控制器 IO](../agent-tasks/native-completion-integration-io.md)。
+真实字段归属见 [主控制器 IO](../agent-tasks/sprint-20261018/io-freeze.md)。
 trace 保持 perfsage-vnext-analysis/1、启动保持 startup-preview-1、Fence 保持原
 windows 格式；缺少核心业务字段拒绝发布。协议新增不改变业务缓存版本或冻结输出。
 ABI/doctor 通过不代表完整行为验收，当前仍在集成。
@@ -911,7 +1558,7 @@ DeliveryCycle ABI 1 借用 int64 的 N×10 阶段列、UTF-8 CompThread 点位�
 
 ## 确定性与补充结论的统一合并（2026-10-15）
 
-RuleEngine.merge_conclusions 通过 ConclusionMerge ABI 3 接收统一机制 ID、归属类型、因果身份、标签身份及紧凑 Trace marker 引用；C++ 返回首个 owner、合并动作与规范 ID 的来源位置。根因 ID 的唯一别名注册表在 C++，确定性、scheduler_state 包装及补充机制共享。blocker_ 只表达来源，不能产生另一组公开根因 ID；原内部 ID 变更时保存在 original_root_cause_id。Java 锁按 java_monitor、art_runtime_lock、mixed_java_locks 区分机制，具体 lock_group 与事件保留为证据。
+RuleEngine.merge_conclusions 通过 ConclusionMerge ABI 4 接收统一机制 ID、只读标题、归属类型、因果身份、标签身份及紧凑 Trace marker 引用；C++ 返回首个 owner、合并动作与规范 ID 的来源位置。未知占位标题不参与确定结论的归并组，避免吞掉已支持结论；具体首根因仍保留。根因 ID 的唯一别名注册表在 C++，确定性、scheduler_state 包装及补充机制共享。blocker_ 只表达来源，不能产生另一组公开根因 ID；原内部 ID 变更时保存在 original_root_cause_id。Java 锁按 java_monitor、art_runtime_lock、mixed_java_locks 区分机制，具体 lock_group 与事件保留为证据。
 
 去重键为单帧内的规范 root_cause_id，不再包含 scope、线程、请求、锁组或完整证据身份。frame_thread 表示当前主线程、已匹配 RenderThread／CompThread；blocking_dependency 表示阻塞这些线程的上游依赖，未知关联为 unresolved。Python 只装配实际身份，C++ 判定归属并统一归并；不把邻近线程猜为阻塞来源。同 ID 的多个归属／线程／请求／锁位置全部保留在详情、root_cause_scopes、root_cause_thread_ids 等字段，不重复输出结论。归并标签不证明不同事实属于同一事件，不补全缺失证据或升级原结论可信度；不完整 marker 与冲突请求元数据不能禁用同 ID 去重。模型候选仍不混入确定性结论。通用机制升级后 C++ 再收敛新出现的相同 ID，最终 owner 扁平指向最早条目；不同帧独立处理。
 
@@ -1777,7 +2424,7 @@ Running 源、等待图、Sleep 源和查询会话；同一 Trace 的后续窗�
 
 ### 整单元迁移设计与三方接口（2026-10-16，待实施）
 
-后续完整迁移采用 [统一实施设计](../native-analysis-completion-plan.md) 和
+后续完整迁移采用 [统一实施设计](../architecture-implementation.md) 和
 `native/analysis_unit_contract.h`；声明落地不表示这些函数已有实现或生产调用。
 来源／范围、查询／调查、比较／统计分别由三个 Agent 负责，主 Agent 统一装配。
 共享头文件由主 Agent 独占修改，各模块不得另建平行协议。
@@ -2031,3 +2678,179 @@ C++ 统一以半开分析范围时长的 10%（纳秒向上取整）检查结论
 provider-only 启动求解入口退役并明确拒绝执行，不能忽略它的范围而改走自动启动。
 保存的报告、旧解析缓存读端、检查点身份与取消／恢复协议继续保留。
 原生业务冻结测试继续运行，旧私有阶段对象摘要作为历史产物保留且字节不可变。
+
+### 2026-10-18 RS1资源方案
+
+可选optimization-evidence/1增加list_update、pread_reuse、bitmap_sampling合同；字段、原生线程/调用绑定、构建映射、未知语义和信任边界以[资源方案契约](../native-resource-solutions.md)为准。ResourceSolution仅在既有机制准入后提供纯原生参数比较/变换，复用OptimizationEvidence的有界源码读取。普通帧/Fence/启动共用；不改首根因、范围、统计、查询预算、事实身份、取消恢复；Python不计算。方案知识版本4，不扩20种配方。
+
+### 2026-10-18 RS2专项接口冻结
+
+ResourceSolution保留旧签名和recipe路由，现有三策略分别移至ListSolution、IoSolution、
+ImageSolution；只读借用调用匹配、公共门槛和装配复用ResourceSolutionSupport。
+context始终是整个optimization_evidence，三接口返回仍为SolutionEvidence，最终源码/构建/
+生命周期核验由OptimizationEvidence持有。接口及编辑权以[RS2冻结说明](../agent-tasks/resource-solutions-rs2/interface-freeze.md)为准。
+这次拆分不升级缓存/方案知识，不改变原首根因或统计；三个专项开始独立开发，构建、
+行为对照和性能仍待交付后集中完成，不以RS1结果认定新结构已验证。
+
+### 2026-10-18 RS2显式证据输入与共享源码核验（待验收）
+
+现有source_contexts可携带optimization_evidence或带path/sha256的
+optimization_evidence_ref。Python只在授权data_directory内读取显式资料、核对输入hash、
+冻结来源绑定和源码字节；不读取Trace重建事实，不补业务授权/构建/机制证据。
+sources以optimization-evidence-asset/1传收据路径、SHA256和精确字节数；C++按需读取，
+核对optimization-evidence-input/1及source_id/trace_sha256，再进入既有/1机制准入。
+直接原生调用的内联合同兼容；与asset同时存在按歧义拒绝。无证据不改变旧分析身份，
+有证据条件性增加分析身份绑定；不升级Trace缓存，source.sha256沿用其既有身份语义。
+SourceSnapshotVerifier只管有界源码字节、UTF-8、hash和精确块核验，公开词法未能明确的
+情况保持未知；构建/作用域/生命周期及策略资格仍在OptimizationEvidence及专项策略。
+缺失/损坏辅助资料不改变Trace状态或原首根因、统计、取证范围、预算；取消仍传播。
+字段、限额、恢复和未覆盖边界见[接入契约](../agent-tasks/resource-solutions-rs2/evidence-intake.md)。
+代码及生产接入测试已写，未构建/运行，等待专项交付后统一验收。
+
+### 2026-10-18 RS2专项统一接入
+
+列表list-update-contract/2、pread-reuse-contract/2、ImageDecoder目标尺寸/相邻解码
+合同通过既有ResourceSolution路由进入共用OptimizationEvidence；原/1语义及知识版本
+不变。细节和来源见[三个专项交接](../agent-tasks/resource-solutions-rs2/README.md)。
+SourceQueryGeneration按需创建IoAccessIndex，使用同一source-local mutex序列化索引
+初始化/可变查询标志；仅在既有D-IO scopes内追加kernel_wait_context.block_requests、
+file_accesses、access_evidence。每查询最多投影256条，溢出显式标记；不增加取证窗口、
+不把完成线程当等待责任主体，不把块设备范围当文件pread偏移，不叠加旧影响时长。
+
+block_requests持久化于既有generation 4通用metadata；无端点不合成时长，旧存储缺族
+为unavailable。覆盖声明追加新族；新请求质量只记block_request_quality及该族覆盖，
+不改变旧quality_count/continuation完整性或io_intervals测量口径。旧io_intervals继续
+仅接受其原显式字段与原端点规则；位置化解码/error事件只丰富新族，不自动扩旧统计。
+因此事实身份升级至trace-facts/21-precise-block-requests、解析身份至
+trace-parser/22-precise-block-requests，避免把缺新事实的旧缓存误认作已检查；旧结果
+保留读端，不改冻结输出基线。缓存升级是新增事实的有意变化，不是结构拆分的副作用。
+
+集中构建、对照、失败和未完成项见[集成记录](../agent-tasks/resource-solutions-rs2/integration-results.md)。
+
+
+## 2026-10-18 E01：已保存原生审计的有界缺口收集
+
+本增量只负责配置、保存结果解码、投递和恢复，不决定根因或重读Trace。
+生产方为 `native/unit_optimization_advisor.cpp::project_optimization_advice` 的
+finding顶层 `native_optimization_audit`；消费者为
+`evolution.gap_collection.collect_published -> gaps.observe`。旧nested格式显式兼容；
+双份相等处理一次，冲突或类型错误保持partial，不转成无缺口。审计覆盖仅为finding审计，
+不代表全部范围已检查，也不激活策略、执行研究或修改业务应用。
+
+可选 `workbench-deployment/1.evolution_gap_collection={workspace,binding_id}` 由运维
+指定项目内已有EvolutionStore及不可变256KiB内绑定；绑定钉住source snapshot、
+objective、routing revision和经审查topic/实现目标，不能从模型文本、HTTP路径或HEAD推断。
+缺配置为not_configured。CLI沿现有settings透传，不新增平行服务或新数据库表。
+
+`app.queued`在既有任务创建事务冻结workbench-gap-job/1；重跑/恢复不追新配置。
+`artifacts.publish_job`只在completed/partial实际outcome与artifact授权的同一事务
+写pending；仅注册artifact的兼容调用不制造投递。Scheduler的同实例单后台pump负责
+分批消费，tick只kick；普通分析状态不由收集结果覆盖。现有GET job在既有授权下附加
+脱敏状态，不暴露服务器路径、绑定identity或代码证据。
+
+沿settings保存configuration/job/pending/receipt/job-status/namespace，单值128KiB，
+每次只读有界32行待办、每批128 findings。namespace由完整EvolutionStore/run/artifact/
+绑定身份摘要构成，短目录保留完整碰撞校验；同namespace真实OS锁防止游标竞争。
+首批验证完整注册结果SHA，后续按固定文件身份和ResultFindings块校验，不重复hash整份结果。
+每finding最多32 gaps/64 evidence refs，超限显式记录，不推断未处理部分正常。
+
+目录、路径校验、锁打开/获取及普通读取失败均进入同一有限记账：最多5次，退避上限60秒；
+真实busy不扣次数，长IO在writer外，提交时重读pending/reference/due防止并发重复扣费。
+MemoryError、取消及控制异常传播；未取得的锁不由本层解锁。收集终态failed保存独立回执，
+不将原分析任务改失败。Windows真实symlink权限1314在本机未验，不能以分支测试冒称OS通过。
+
+版本为analysis-gap-collection-binding/1、analysis-gap-collection-receipt/1及
+workbench-gap-selection/1、workbench-gap-job/1、workbench-gap-delivery/1；ABI、
+缓存和既有数据库schema不变。A16原15场景与R1修复8场景独立通过；正式源码合入及
+安装态验证另行登记，暂存验收不冒充部署完成。
+
+
+## 当前执行范围 execution-scope/2（用户收敛）
+
+用户明确“操作响应慢先不管，只考虑丢帧和应用启动”。五条建设主线继续，但当前业务目标
+只有jank与startup。R14及C12/N02/P01中的interaction objective、响应scope、反馈端点和
+响应指标实现/验收暂停，不作为K02/C12/N02/I01前置；不删除已交设计或将暂停记失败。
+原丢帧/启动任务保持行为，未实现响应能力不能因合同存在而对外宣称可用。操作身份、
+执行周期与操作级对比仍用于帧/启动归属。恢复响应主线须用户明确指示；不自动重新派发。
+
+E01的正式八文件已按前像合入，私有wheel481资源/483包源/134原生源核验；安装态4项
+全部通过，实际1次当前104r2 execute产生审计，完成保存、发布、后台pump、恢复去重和
+授权GET401/200脱敏，原分析completed不变。79模块均来自私有target。原前两次因
+仓库conftest路径切回src被provenance守卫拒绝，证据保留；正式结果只采用修订后的实际
+安装路径验证，不冒称Linux、隔离全部第三方或真实设备收益通过。
+
+
+### 下一批业务开发输入合同：O05与RP29.F01（设计增量，未实施）
+
+O05-NORMAL-HISTORY沿cross-frame-opportunities/1追加可选comparison_evidence，
+包含validator_revision/claim/status/comparison_ref/comparability/coverage/evidence_refs/missing/
+interpretation_changed。coverage的eligible/examined/unknown/omitted未知为null；
+status为supported_pattern/needs_evidence/refuted/not_evaluated。正常对照只反驳异常特有主张
+时，不改已证实模式存在的candidate.status；仅针对原模式必要条件的完整反证才可改其状态。
+候选ID、直接证据、根因/计数与旧字段类型不变；计算用C++借用冻结摘要和host真实预算。
+
+R12-IMAGE-IDENTITY按限定accepted RP29.F01实现严格ID#解析及同来源/线程生命周期/
+直接包含绑定，field_complete/source_complete/effective_input_identity_known分开。
+pre-density desired不代native measured output，展示文本hash不代内容身份；
+缺新增元数据保留旧已验证ImageDecoder目标/复用路径。新模块及原消费者hook交下一批，
+实际typed字段/ABI按原公共owner核准后合入，当前不是可调用新API或已实现收益。
+
+# 单帧运行时研究蒸馏增量（G00，待实施）
+
+`R12-ART-GC` 和 `R12-ART-JIT` 属于已准入 RP28 的下一批隔离实现，
+不是当前源码能力或新原生验收通过的声明。计算留在既有 C++ EvidencePacket/机制组合，
+外部作者只交共享文件精确补丁，铸核负责正式接线；Python 不添加运行时规则。
+
+- GC 执行与等待可并存，分别按既有 Running/等待交集并集计量，不能因已有等待丢执行。
+  增加固定 ART 真实发射名称属于显式业务增量；保留旧成功路径、原首根因与统计。
+- `art-gc-observation/1` 是独立可选证据摘要，不加入会将所有非等待行当执行的旧 gc 数组。
+  由同来源/同线程生命周期/完整原始栈身份证明 GC 父调用与暂停子调用；
+  `stw_observed_intervals`/`stw_observed_ns` 只表示已观测子集。
+  完整总量与 `non_stw_intervals`/`non_stw_ns` 受 coverage.status/missing 约束，缺覆盖为 null。
+  非暂停区间不是 CPU，暂停窗口不自动构成其他线程的受影响时长或新增已确认影响。
+  不准入 RP28.P04 跨线程推断，不凭缺暂停事件判零。
+- ART JIT 复用现有 method/kind/dex、同分析线程、完整切片、Running 并集条件，
+  收敛旧泛名候选入口并去重；不新增第二引擎或 TrimMaps 根因。
+  裸名误收修正与新增 GC 名称命中须单列业务差异，冻结基线不更新。
+
+新增证据须走既有预算/取消和保存恢复，只追加有证据的解释；预算不足不得丢原结果。
+独占任务书、精确消费者及原生正反例要求见 implementation-v2/deepseek-dispatch 两份任务书。
+
+### O05独立审计保存增量（A00核准设计，尚未实施/集成）
+
+unit/global 的原生 `analysis` 可追加可选 `opportunity_validation` 叶，值复用已有
+`opportunity-validation/1` 审计，不改O04候选原coverage、missing、capacity_limited或status。
+该叶由C++ validator及其unit/global真实消费者生产，沿既有收据/结果保存；Python存储与报告只读。
+旧结果缺叶语义为not_recorded，不静默补算；audit/schema存在不等于完成证明或宿主预算授权。
+所有暂存、返回树和保持副本先由既有host授权。无法容纳时仅用已预付有界降级形状或省略此可选叶，
+不得先分配完整树再披露超额，不把未知写成零。最终接线与缺叶兼容、取消/分配异常原子性须行为验证。
+
+额外control取证不证明正常帧，baseline reference可能仍为异常帧。只复用逐观测正常性、检查完成及
+可信比较事实；缺人口/检查/维度时保留needs_evidence。本轮不准跨观测正常反证的partial例外，
+不批准新的冷热/软件版本生产系统或广播全局M03状态，字符串presence与采集签名不代维度相等。
+原模式直接证据和首根因/计数不变。本增量只开放最小保存接点，不代表O05 R3已实现或验收通过。
+
+### WAIT-HOST-R2 owner保持期（窄C++设计核准，待实施/独验）
+
+既有无owner输出槽的execute_unit入口保留；新增受控C++重载可接收
+`std::unique_ptr<RenderWaitHostLedger>&`，全局内部wrapper可用同等输出槽指针。
+显式传入、初值为空的unique_ptr是合法输出位置；无槽才默认拒绝新增WAIT附件，
+不能覆盖已有未释放owner。输出槽不是预算授权，仍须验证原消费者实际完成reservation及可信unit/reduce身份。
+内部组合点的程序常量可标记受控入口，但不能代替真实额度、条目或owner检查，不能从JSON取许可。
+
+owner必须保持至本次native-owned结果树、引用副本和输出文本销毁；CABI Output的字段/析构顺序、
+异常及释放函数须验证，正反公开入口都要真实执行。跨CABI后的Python/存储开销沿既有运行预算，
+不宣称native owner跟踪任意外部副本。既有ABI1与JSON合同不因此改变；精确实现及新增引用保存语义仍待独审，
+不把仅有重载或默认拒绝当作已接通。原分析、首因/计数/取证范围和共享总额/优先级保持。
+
+
+### 工作台账号接入（2026-10-19）
+
+认证和会话属于 Python 接入层，不进入 C++ 分析内核。密码允许 1–1024 个字符，
+用户名仍为非空且最多 128 个字符；注册、改密及重置共用校验。
+登录页公开默认账号 guest / guest123，并通过原有 POST /login 一键登录。
+首次正确登录时事务性创建默认身份并保存 default_login_account 标记，无需先运行 init；
+全新工作区也允许直接注册普通账号。
+不覆盖已有同名账号，不恢复已停用账号或重置其密码。默认身份无强制改密要求，
+共享工作区权限、Argon2 哈希、限流、Cookie、CSRF、会话过期及撤销沿用现有契约。
+HTTP 字段、跨语言接口和分析输出不变。公开默认账号意味着能够访问服务的用户可登录共享工作区。

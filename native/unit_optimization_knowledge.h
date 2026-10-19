@@ -24,5 +24,5 @@ struct Recipe {
 };
 struct Recipes {const Recipe* data;std::size_t size;};
 Recipes reviewed_recipes() noexcept;
-constexpr std::string_view knowledge_revision="optimization-knowledge/1-aosp-guest";
+constexpr std::string_view knowledge_revision="optimization-knowledge/4-resource-solutions";
 }

@@ -17,6 +17,253 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     if (values.map(String).includes(String(current))) el.value = current;
   };
 
+  // --- saved core evidence: read-only projection, bounded DOM, no recomputation ---
+  // Every helper below returns raw text; escaping happens only at the HTML sink
+  // (`esc` for text, `sceTable` for cells) so no saved value is double escaped.
+  const SCE_PAGE_SIZES={history:8,responsibility:10,solutions:20};
+  const scePageState={history:1,responsibility:1,solutions:1};
+  const SCE_MISSING='未记录';
+  const SCE_LABELS={not_recorded:'未记录',redacted:'已脱敏',unavailable:'不可用',
+    recorded:'已记录',partially_recorded:'部分记录',partial:'部分记录',complete:'完整',collected:'已采集',
+    pending:'待处理',failed:'失败',deferred:'已推迟',busy:'占用中',stale:'已过期',
+    configured:'已配置',not_configured:'未配置',not_applicable:'不适用',
+    unknown:'未知',comparable:'可比',incomparable:'不可比',
+    conditions_required:'条件待补',ready_for_implementation:'已就绪',
+    proposed:'已提出',candidate:'候选',supported:'已支持',unexplained:'未解释',
+    observed:'已观测',observed_problem:'已观测问题',normal_control:'正常对照'};
+
+  function sceBlock(id,markup){const el=document.getElementById(id);if(el)el.innerHTML=markup;return el;}
+  function sceObject(value){return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
+  function sceRows(value){return Array.isArray(value)?value:[];}
+  function sceText(value){return value===null||value===undefined||value===''?SCE_MISSING:String(value);}
+  function sceWord(value){if(value===null||value===undefined||value==='')return SCE_MISSING;return SCE_LABELS[value]||String(value);}
+  function sceNum(value){return typeof value==='number'&&Number.isFinite(value)?String(value):SCE_MISSING;}
+  function sceNumLower(value,complete){return typeof value==='number'&&Number.isFinite(value)?(complete?'':'≥')+String(value):SCE_MISSING;}
+  function sceBool(value){return value===true?'是':value===false?'否':SCE_MISSING;}
+  function sceTokens(values){const rows=sceRows(values).filter(v=>v!==null&&v!==undefined&&v!=='');return rows.length?rows.map(String).join('、'):SCE_MISSING;}
+  function sceNote(value){return `<p class="muted">${esc(value)}</p>`;}
+  function sceTable(headers,rows){
+    if(!rows.length)return '';
+    return `<div class="table-wrap"><table class="data-table"><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(cells=>`<tr>${cells.map(c=>`<td>${esc(c==null?SCE_MISSING:c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  }
+  function scePageRows(rows,section){
+    const size=SCE_PAGE_SIZES[section],pages=Math.max(1,Math.ceil(rows.length/size));
+    const page=Math.min(Math.max(1,scePageState[section]),pages);
+    scePageState[section]=page;
+    return {page,size,pages,visible:rows.slice((page-1)*size,page*size)};
+  }
+  function scePager(id,section,count,unit,render){
+    const el=document.getElementById(id);
+    if(!el)return;
+    const pages=Math.max(1,Math.ceil(count/SCE_PAGE_SIZES[section]));
+    if(pages<=1){el.innerHTML='';return;}
+    const page=Math.min(scePageState[section],pages);
+    el.innerHTML=`<button type="button" class="pager-btn" data-sce-page-prev="1" ${page<=1?'disabled':''}>上一页</button>`+
+      `<span class="pager-status">${esc(page)} / ${esc(pages)} · 共 ${esc(count)} ${esc(unit)}</span>`+
+      `<button type="button" class="pager-btn" data-sce-page-next="1" ${page>=pages?'disabled':''}>下一页</button>`;
+    el.querySelector('[data-sce-page-prev]')?.addEventListener('click',()=>{scePageState[section]=page-1;render();});
+    el.querySelector('[data-sce-page-next]')?.addEventListener('click',()=>{scePageState[section]=page+1;render();});
+  }
+  function sceCard(label,value,foot){
+    return `<article class="metric-card"><div class="metric-label">${esc(label)}</div><div class="metric-value">${esc(value)}</div><div class="metric-footnote">${esc(foot)}</div></article>`;
+  }
+  function sceDrillDown(key){
+    return key?`<p><button type="button" class="pager-btn" data-sce-frame="${esc(key)}">在帧分析中查看</button></p>`:'';
+  }
+
+  function sceHistoryView(){
+    const h=sceObject(REPORT_DATA?.saved_core_evidence?.history);
+    const cohorts=sceRows(h.cohorts);
+    const render=()=>{
+      const {page,pages,visible}=scePageRows(cohorts,'history');
+      let markup=`<p>修订状态：${esc(sceWord(h.input_status||h.status))}${h.reason?` · ${esc(h.reason)}`:''}；快照：${esc(sceText(h.snapshot_identity))}；选中运行 ${esc(sceText(h.selected_run_count))} 个、修订 ${esc(sceText(h.selected_revision_count))} 个。</p>`;
+      if(!cohorts.length){
+        markup+=sceNote(h.status==='not_recorded'
+          ? '未保存历史冻结修订（旧结果或未选择历史），记为未记录；不代表没有历史退化。'
+          : h.status==='unavailable'
+            ? `历史冻结修订不可用：${sceText(h.reason)}。`
+            : '已保存历史修订中没有可比群体。');
+        sceBlock('sceHistory',markup);
+        scePager('sceHistoryPager','history',0,'群体',render);
+        return;
+      }
+      markup+=sceNote(`可比群体 ${sceText(h.comparable_cohorts)} 个，部分可比 ${sceText(h.partial_cohorts)} 个；已测样本 ${sceText(h.measured_samples)}，正常样本 ${sceText(h.normal_samples)}，未知样本 ${sceText(h.unknown_samples)}。`);
+      markup+=visible.map((cohort,index)=>{
+        const dims=sceObject(cohort.dimensions),scope=sceObject(dims.scope);
+        const members=sceRows(cohort.members);
+        const memberTable=members.length
+          ? sceTable(['运行','结果修订','指标','数值'],members.map(m=>[sceText(m.run_id),sceText(m.result_revision),sceText(m.metric_id),sceNum(m.value)]))
+          : sceNote('样本明细未保存；不代表没有样本。');
+        return `<details class="analysis-result-evidence" ${index===0?'open':''}><summary>${esc(sceText(cohort.cohort_id))} · ${esc(sceWord(cohort.status))}</summary>`+
+          sceTable(['维度','值'],[
+            ['硬件',dims.hardware],['刷新策略',dims.refresh_policy],['刷新率',dims.refresh_hz],['侧',dims.side],
+            ['产品',scope.product],['平台',scope.platform],['场景',scope.scenario],
+            ['指标定义',dims.metric==null?SCE_MISSING:JSON.stringify(dims.metric)],['采样签名',dims.sampling],['范围覆盖',sceWord(dims.coverage)]])+
+          `<p>样本 ${esc(sceNum(cohort.sample_count))}；已测 ${esc(sceNum(cohort.measured_samples))}；正常 ${esc(sceNum(cohort.normal_samples))}；未知 ${esc(sceNum(cohort.unknown_samples))}。</p>`+
+          `<p class="muted">缺失维度：${esc(sceTokens(cohort.missing))}；分母依据：${esc(sceText(cohort.denominator_basis))}。</p>`+
+          memberTable+`</details>`;
+      }).join('');
+      const populations=sceRows(h.populations),unavailable=sceRows(h.unavailable);
+      if(populations.length||unavailable.length){
+        markup+=`<details><summary>冻结人口与不可用摘要</summary>`+
+          (populations.length?sceTable(['运行','结果修订','帧人口','覆盖'],populations.map(p=>[
+            sceText(p.run_id),sceText(p.result_revision),
+            JSON.stringify(sceObject(p.frame_population)),JSON.stringify(sceObject(p.coverage))])):'')+
+          (unavailable.length?sceTable(['运行','原因'],unavailable.map(u=>[sceText(u.run_id),sceWord(u.reason)])):'')+`</details>`;
+      }
+      if(sceRows(h.limitations).length)markup+=sceNote(`限制：${sceTokens(h.limitations)}。`);
+      markup+=sceNote(`本页${pages>1?` ${page} / ${pages} `:' '}只展示已冻结摘要；缺失维度按部分可比处理，不默认兼容，也不把未测样本当作正常。`);
+      sceBlock('sceHistory',markup);
+      scePager('sceHistoryPager','history',cohorts.length,'群体',render);
+    };
+    render();
+  }
+
+  function sceResponsibilityView(){
+    const r=sceObject(REPORT_DATA?.saved_core_evidence?.responsibility);
+    const scopes=sceRows(r.scopes);
+    const render=()=>{
+      const complete=r.complete===true;
+      let markup=`<p>调查完整度状态：${esc(sceWord(r.status))}${r.reason?` · ${esc(r.reason)}`:''}；原生摘要：${esc(sceWord(r.native_status))}；完整：${esc(sceBool(r.complete))}；容量受限：${esc(sceBool(r.capacity_limited))}；未记录单元 ${esc(sceNum(r.unrecorded_units))}；计数未知单元 ${esc(sceNum(r.unknown_count_units))}。</p>`;
+      const counts=sceObject(r.counts);
+      const countKeys=['eligible','examined','not_examined','supported','partial','unexplained'];
+      if(Object.keys(counts).length){
+        markup+=sceTable(['准入','已调查','未调查','已支持','部分','未解释'],
+          [countKeys.map(key=>sceNumLower(counts[key],complete))]);
+        markup+=sceNote(`计数口径：${sceText(r.count_unit)}；未知计数显示为未记录，不按 0 处理。`);
+      }else{
+        markup+=sceNote('调查计数未保存，记为未记录；不代表已全部调查或没有缺口。');
+      }
+      const gaps=sceObject(r.gap_counts);
+      const gapRows=Object.keys(gaps).map(key=>[key,sceNumLower(gaps[key],r.gap_counts_status==='recorded')]);
+      markup+=`<p>缺口类别：${esc(sceWord(r.gap_counts_status))}；原生省略范围：${esc(sceNum(r.native_scopes_omitted))}；本页省略范围：${esc(sceNum(r.scopes_omitted))}；范围明细位置：${esc(sceText(r.scope_records_location))}。</p>`+
+        sceTable(['缺口类别','次数'],gapRows.length?gapRows:[['未记录','未记录']]);
+      const normal=sceObject(r.normal_population);
+      if(Object.keys(normal).length)markup+=sceNote(`正常基线人口：${JSON.stringify(normal)}`);
+      const units=sceRows(r.units);
+      if(units.length){
+        markup+=`<details><summary>逐单元摘要（${esc(units.length)} 个${r.units_omitted?`，另省略 ${esc(r.units_omitted)} 个`:''}）</summary>`+
+          sceTable(['单元','状态','完整','准入','已调查','已支持','部分','未解释','摘要引用'],
+            units.map(unit=>{const c=sceObject(unit.counts),ref=sceObject(unit.summary_ref);
+              return [sceText(unit.unit_identity),sceWord(unit.status),sceBool(unit.complete),
+                sceNum(c.eligible),sceNum(c.examined),sceNum(c.supported),sceNum(c.partial),sceNum(c.unexplained),
+                `${sceText(ref.container)} · ${sceTokens(ref.fields)}`];}))+`</details>`;
+      }else{
+        markup+=sceNote('未保存逐单元摘要，记为未记录；不代表没有单元。');
+      }
+      if(scopes.length){
+        const {visible}=scePageRows(scopes,'responsibility');
+        markup+=visible.map(scope=>`<details class="analysis-result-evidence"><summary>${esc(sceWord(scope.side))} · ${esc(sceText(scope.observation_id))} · ${esc(sceWord(scope.status))}</summary>`+
+          `<p>评估：${esc(sceWord(scope.assessment))}；已调查：${esc(sceBool(scope.examined))}；线程：${esc(sceNum(scope.thread_id))}；停止原因：${esc(sceWord(scope.stop_reason))}。</p>`+
+          `<p>缺事实：${esc(sceTokens(sceObject(scope.gaps).missing_facts))}</p>`+
+          `<p>缺关系：${esc(sceTokens(sceObject(scope.gaps).missing_relations))}</p>`+
+          `<p>缺规则：${esc(sceTokens(sceObject(scope.gaps).unsupported_rules))}</p>`+
+          `<p>预算限制：${esc(sceTokens(sceObject(scope.gaps).budget_limited))}；冲突证据：${esc(sceTokens(sceObject(scope.gaps).conflicting_evidence))}</p>`+
+          `<p class="muted">责任证据引用：${esc(sceTokens(scope.responsibility_paths))}；事实引用：${esc(sceTokens(scope.fact_refs))}。</p>`+
+          sceDrillDown(scope.observation_id)+`</details>`).join('');
+        markup+=sceNote('范围缺口只表示调查完整度，不改变原首根因或原 supported 语义。');
+        sceBlock('sceResponsibility',markup);
+        scePager('sceResponsibilityPager','responsibility',scopes.length,'范围',render);
+      }else{
+        markup+=sceNote(r.scope_records_location
+          ? `逐范围缺口保存在 ${sceText(r.scope_records_location)}，本页不加载单元收据，因此范围缺口明细记为未记录。`
+          : '未保存逐范围缺口明细，记为未记录；不代表没有缺口。');
+        sceBlock('sceResponsibility',markup);
+        scePager('sceResponsibilityPager','responsibility',0,'范围',render);
+      }
+    };
+    render();
+  }
+
+  function sceSolutionsView(){
+    const s=sceObject(REPORT_DATA?.saved_core_evidence?.solutions);
+    const rows=sceRows(s.rows);
+    const labels={candidate:'候选（条件待补）',ready:'已就绪（门禁满足）',implemented:'已实施',benefit_verified:'收益已验证',unrecorded:'状态未记录'};
+    const render=()=>{
+      const counts=sceObject(s.counts);
+      sceBlock('sceSolutionSummary',
+        sceCard('候选',sceNumLower(counts.candidate,s.complete===true),'条件未全部满足，不可直接实施')+
+        sceCard('已就绪',sceNumLower(counts.ready,s.complete===true),'门禁满足；收益仍未验证')+
+        sceCard('已实施',sceNum(counts.implemented),'无已保存实施收据即未知')+
+        sceCard('收益已验证',sceNum(counts.benefit_verified),'无独立业务验证即未知'));
+      let markup=`<p>方案状态：${esc(sceWord(s.status))}${s.reason?` · ${esc(s.reason)}`:''}；扫描帧 ${esc(sceText(s.frames_scanned))}；未扫描 ${esc(sceText(s.frames_unscanned))}；含方案帧 ${esc(sceText(s.recorded_frames))}；未记录方案帧 ${esc(sceText(s.unrecorded_frames))}；知识修订：${esc(sceText(s.knowledge_revision))}。</p>`;
+      if(!rows.length){
+        markup+=sceNote(s.status==='not_recorded'
+          ? '未保存方案建议（旧结果），记为未记录；不代表没有可优化点。'
+          : '已保存方案建议中没有候选或就绪方案；实施与收益仍为未记录。');
+        sceBlock('sceSolutions',markup);
+        scePager('sceSolutionPager','solutions',0,'方案',render);
+        return;
+      }
+      if(s.complete!==true)markup+=sceNote('部分帧未扫描或明细被裁剪，候选/就绪计数仅为下界。');
+      markup+=sceNote('研究候选或就绪状态不等于已实施，也不等于收益已验证；实施与收益只认独立保存的收据与业务验证引用。');
+      const {visible}=scePageRows(rows,'solutions');
+      markup+=visible.map(row=>
+        `<details class="analysis-result-evidence"><summary>${esc(sceWord(labels[row.state]||row.state))} · ${esc(sceText(row.title))}</summary>`+
+          `<p>方案：${esc(sceText(row.proposal_id))}；配方：${esc(sceText(row.recipe_id))}；根因：${esc(sceText(row.root_cause_id))}；研究等级：${esc(sceNum(row.research_level))} / 目标 ${esc(sceNum(row.target_research_level))}。</p>`+
+          `<p>原生状态：${esc(sceWord(row.status))}；就绪：${esc(sceWord(row.readiness))}；展示：${esc(sceText(row.presentation_status))}。</p>`+
+          `<p>未解决前提：${esc(sceTokens(row.unresolved_gaps))}；诊断引用：${esc(sceTokens(row.diagnosis_refs))}。</p>`+
+          `<p>实施：${esc(sceWord(row.implemented))}；收益验证：${esc(sceWord(row.benefit_verified))}；源码内容核验：${esc(sceBool(row.source_content_verified))}；改动批准：${esc(sceBool(row.code_change_approved))}。</p>`+
+          (row.presentation_note?sceNote(row.presentation_note):'')+
+          sceDrillDown(row.frame_key)+`</details>`).join('');
+      if(s.rows_omitted)markup+=sceNote(`另有 ${s.rows_omitted} 条方案明细未在页面展示；不改变上方已保存状态。`);
+      sceBlock('sceSolutions',markup);
+      scePager('sceSolutionPager','solutions',rows.length,'方案',render);
+    };
+    render();
+  }
+
+  function sceGapCollectionView(){
+    const g=sceObject(REPORT_DATA?.saved_core_evidence?.gap_collection);
+    const counters=sceObject(g.counters);
+    let markup=`<p>采集状态：${esc(sceWord(g.state||g.status))}；覆盖：${esc(sceWord(g.coverage))}；原因：${esc(sceWord(g.reason))}${g.error?`；错误：${esc(sceWord(g.error))}`:''}。</p>`;
+    markup+=sceTable(['计数','值'],Object.keys(counters).map(key=>[key,sceNum(counters[key])]));
+    markup+=sceNote(g.status==='not_recorded'
+      ? '未保存缺口采集状态，记为未记录；不代表没有缺口，也不代表相关能力已实现或已批准。'
+      : '采集只覆盖已保存原生审计缺口的有界范围；collected 不代表完整调查、研究完成、实施、批准或业务收益。');
+    sceBlock('sceGapCollection',markup);
+  }
+
+  function sceLimitationsView(){
+    const panel=document.getElementById('sceLimitationsPanel');
+    const items=sceRows(REPORT_DATA?.saved_core_evidence?.limitations);
+    if(!panel)return;
+    if(!items.length){panel.hidden=true;return;}
+    panel.hidden=false;
+    sceBlock('sceLimitations',`<ul>${items.map(item=>`<li>${esc(item)}</li>`).join('')}</ul>`);
+  }
+
+  function renderSavedCoreEvidence(){
+    if(!document.getElementById('page-root-cause'))return;
+    sceHistoryView();
+    sceResponsibilityView();
+    sceSolutionsView();
+    sceGapCollectionView();
+    sceLimitationsView();
+  }
+
+  (function bindSavedCoreEvidence(){
+    ['page-root-cause','page-application','page-test-case','page-operation'].forEach(id=>{
+    const page=document.getElementById(id);
+    if(!page)return;
+    page.addEventListener('click',event=>{
+      const button=event.target?.closest?.('[data-sce-frame]');
+      if(!button)return;
+      const key=button.dataset.sceFrame;
+      const search=document.getElementById('frSearch');
+      if(!key||!search)return;
+      // An evidence reference identifies one sample, independent of prior filters.
+      [fra,frc,fro,frr,frm,frb].filter(Boolean).forEach(input=>{input.value='';});
+      if(frEvidence)frEvidence.checked=false;
+      cascadeFrame();
+      search.value=key;
+      if(typeof showPage==='function')showPage('frame');
+      if(frameUiReady)renderFrames();
+    });
+    });
+  })();
+  // --- end saved core evidence ---
+
   // Page navigation
   const tabs = document.querySelectorAll("[data-page-target]");
   const pages = document.querySelectorAll(".report-page");
@@ -25,10 +272,12 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     tabs.forEach(t => t.classList.toggle("active", t.dataset.pageTarget === name));
     if (history.replaceState) history.replaceState(null, "", `#${name}`);
     if(name==='frame'&&frameUiReady)renderFrames();
+    if(name==='root-cause')renderSavedCoreEvidence();
   }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));
   const initial = location.hash.replace("#","") || (REPORT_DATA.frame?.evidence_preview_only?'frame':'overview');
   if (["overview","root-cause","application","test-case","operation","frame"].includes(initial)) showPage(initial);
+  if(initial==='saved-evidence')showPage('root-cause');
 
   // Overview
   const ov = REPORT_DATA.overview || {};
@@ -244,22 +493,28 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function optimizationProposalList(proposals){
-    const rows=Array.isArray(proposals)?proposals:[];
+    // Native readiness remains authoritative. This only decides whether an
+    // already saved proposal has enough concrete content for a compact card.
+    const text=value=>typeof value==='string'?value.trim():'';
+    const rows=(Array.isArray(proposals)?proposals:[]).filter(p=>
+      p?.readiness==='ready_for_implementation' && text(p.change_target) &&
+      text(p.before_after_behavior?.after) &&
+      (Array.isArray(p.verification_plan)&&p.verification_plan.some(v=>text(v))) &&
+      (p.preconditions==null||Array.isArray(p.preconditions)) &&
+      !(p.preconditions||[]).some(c=>!c||['unknown','failed','unverified'].includes(c.status)));
     if(!rows.length)return '';
-    return `<div class="analysis-result-group"><div class="analysis-result-group-title">优化方案候选</div>${rows.map(p=>{
-      const behavior=p.before_after_behavior||{};
-      const conditions=(p.preconditions||[]).filter(c=>c.status==='unknown'&&c.required);
-      const locations=(p.component_locations||[]).filter(c=>/^https:\/\/(?:github\.com|android\.googlesource\.com|developer\.android\.com|source\.android\.com|www\.sqlite\.org)\//.test(c.url||''));
-      return `<details class="analysis-result-evidence"><summary>${esc(p.title||'方案候选')} · 条件待核实</summary>
-        <p>${esc(p.goal||'')}</p><p><strong>适用情形：</strong>${esc(behavior.before||'')}</p>
-        <p><strong>修改位置：</strong>${esc(p.change_target||'')}</p><p><strong>修改方向：</strong>${esc(behavior.after||'')}</p>
-        ${conditions.length?`<p><strong>实施前确认：</strong></p><ul>${conditions.map(c=>`<li>${esc(c.required)}</li>`).join('')}</ul>`:''}
-        ${(p.counterexamples||[]).map(c=>`<p><strong>不适用：</strong>${esc(c)}</p>`).join('')}
-        ${(p.verification_plan||[]).map(c=>`<p><strong>验证：</strong>${esc(c)}</p>`).join('')}
-        ${(p.risks||[]).map(c=>`<p><strong>代价与风险：</strong>${esc(c)}</p>`).join('')}
-        ${locations.map(c=>`<p><a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">上游参考依据</a>；尚未核验为当前业务修改位置。</p>`).join('')}
-        <p class="muted">已保留原始原因；方案条件尚未全部确认，未实施修改，也未验证优化收益。</p></details>`;
-    }).join('')}</div>`;
+    const compact=value=>{const raw=text(value);return raw.length>240?raw.slice(0,240)+'…':raw;};
+    return `<section class="analysis-result-group"><div class="analysis-result-group-title">处理建议</div>${rows.slice(0,2).map(p=>{
+      const action=text(p.before_after_behavior.after),verify=p.verification_plan.find(v=>text(v));
+      const boundaries=[...(Array.isArray(p.counterexamples)?p.counterexamples:[]),
+        ...(Array.isArray(p.risks)?p.risks:[])].filter(v=>text(v));
+      return `<article class="frame-actionable-advice"><strong>${esc(p.title||'具体处理建议')}</strong>
+        <p><b>改哪里：</b>${esc(p.change_target)}</p>
+        <p><b>怎么改：</b><span title="${esc(action)}">${esc(compact(action))}</span></p>
+        <p><b>怎么验：</b><span title="${esc(verify)}">${esc(compact(verify))}</span></p>
+        ${boundaries.length?`<details><summary>适用边界与风险</summary>${boundaries.map(v=>`<p>${esc(v)}</p>`).join('')}</details>`:''}
+        <small>具备实施条件；未记录实施和收益验证。</small></article>`;
+    }).join('')}${rows.length>2?'<p class="muted">其余具体方案保留在已保存结果中，此处仅列前两项。</p>':''}</section>`;
   }
 
   function sourceCodeGuidance(cause){
@@ -390,35 +645,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return `<span class="solution-citations" aria-label="参考依据">${citations}</span>`;
   }
 
-  function frameSolutionList(item){
-    const frameKey=String(item?.frame_key||item?.target?.frame_key||"");
-    if(!frameKey)return "";
-    const rows=[...(REPORT_DATA?.solutions?.frame?.[frameKey]||[])].sort(
-      (a,b)=>Number(b.affected_frames||0)-Number(a.affected_frames||0)
-    ).slice(0,1);
-    if(!rows.length)return "";
-    return `<section class="frame-solution-group">
-      <div class="frame-solution-group-title">优化建议</div>
-      <div class="frame-solution-list">${rows.map(s=>{
-        const gain=s.optimizable_ms||{};
-        const citations=stepCitations(s);
-        const matchScore=matchScoreMarkup(s);
-        const insufficient=s.recommendation_mode==="insufficient";
-        const action=insufficient?"":String(s.actions?.[0]?.change||"");
-        const codeChange=codeChangesMarkup(s.code_changes,true);
-        return `<article class="frame-suggestion-card">
-          <div class="frame-suggestion-copy">
-            <h3>${esc(recommendationPrefix(s.recommendation_mode))}${esc(s.title||"优化建议")}<span class="frame-gain-inline">预计优化时长 ${esc(gainRangeText(gain,item?.target?.frame_duration_ms))}</span></h3>
-            ${action?`<p><strong class="solution-step-label">第一步：</strong>${esc(action)}${citations(s.actions[0])}</p>`:""}
-            ${insufficient?'<p class="solution-insufficient">当前证据不足以形成具体、可执行的优化建议。</p>':""}
-            ${researchInspirationMarkup(s.research_inspirations,true)}
-            ${codeChange}
-          </div>
-        </article>`;
-      }).join("")}</div>
-    </section>`;
-  }
-
   function gainRangeText(gain,frameDuration){
     let low=Number(gain?.low),high=Number(gain?.high);
     if(!Number.isFinite(low)||!Number.isFinite(high))return "暂无法估算";
@@ -540,7 +766,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
-          ${i.processing_status?'':frameSolutionList(i)}
         ${crossFrameInsightList(i)}
       </div>
     </article>`;

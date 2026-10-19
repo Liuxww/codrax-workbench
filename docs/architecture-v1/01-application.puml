@@ -23,6 +23,8 @@ class AnalysisRequest <<value>> {
   +test_case_names: string[]? (exact cases; all executions; legacy scalar accepted)
   +comparison: ComparisonSpec
   +configuration: ConfigSnapshot
+  +analysis_objective?: interaction_latency (G00 design; absent preserves trace)
+  +response_scope_refs?: authorized operation/response revisions (G00 design)
 }
 class ConfigSnapshot <<value>> {
   +semantic_versions: VersionSet
@@ -115,6 +117,28 @@ class JobProgressSnapshot <<module>> {
   +with_progress(root, row): safe live projection
   +terminal snapshot persisted in status transaction
 }
+class BusinessObservationBatch <<value>> {
+  +schema / import_key / records: immutable deidentified input (design)
+  +record_id / kind / context? / time_window? / references?: preserve missing and conflicts
+  +feedback text or finite aggregate metric; references are not causal proof
+}
+class BusinessObservationImport <<service>> {
+  +admit(batch, actor): BatchRef (design)
+  +validate authorized references; preserve import and association revisions (design)
+  +candidate similarity / ranking / performance association: C++ compact port (design)
+}
+class AssistantKnowledgeQuery <<value>> {
+  +registered source IDs / filters / bounded page / continuation
+  +fixed snapshot and access domain; versioned source refs
+  +research / implemented / verified / approved / activated / applicable states
+  +read only; no arbitrary host paths or corpus in prompt
+}
+class AssistantOperationPlan <<value>> {
+  +actor/session/action/parameter digest/target revisions/expiry/request_key
+  +server auto/review; revalidate confirmation before effect
+  +same business transaction binds idempotence and effect
+  +finite recoverable steps use jobs/datasets/artifacts authority
+}
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
 AnalysisApplication ..> TaskRepository : submit / cancel
@@ -137,4 +161,10 @@ ConsoleActionExecutor ..> InputPreparationPort : existing input admission APIs
 ConsoleActionExecutor ..> ActorContext : session and conversation fence
 AnalysisApplication ..> UploadSink : direct upload admission
 AnalysisApplication ..> JobProgressSnapshot : live progress read only
+AnalysisApplication ..> BusinessObservationImport : A12/A13 design only
+BusinessObservationImport ..> BusinessObservationBatch : frozen deidentified input (design)
+BusinessObservationImport ..> AuthorizationPort : reference authorization (design)
+ConsoleIntentRouter ..> AssistantKnowledgeQuery : C11 bounded research/knowledge lookup (target)
+ConsoleActionExecutor ..> AssistantOperationPlan : C12/C13 confirmed recoverable effects (target)
+AssistantOperationPlan ..> AnalysisApplication : reuse original business authority (target)
 @enduml

@@ -1,5 +1,9 @@
 # Buffer 背压责任链：卓易通与 AOSP
 
+后续代次、最后CPU使用／独立工作与正确Fence的二级实现见
+[BR1记录](native-buffer-release-solution.md)。释放可携带未就绪的Fence；不能将“GPU未完成”
+一概当成禁止归还的条件，也不从Release结束推导Fence信号时间。
+
 2026-10-17。共用 C++ 局部实现；不是对所有设备的 Buffer 生命周期或 GPU 执行覆盖声明。
 
 ## 固定公开源码核对

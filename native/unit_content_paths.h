@@ -1,5 +1,6 @@
 #pragma once
 #include "analysis_unit_contract.h"
+#include <map>
 #include <set>
 
 namespace perfsage::unit {
@@ -24,6 +25,12 @@ public:
     Value observe(I pid,I start_ns,I end_ns,const ControlView&) const;
 private:
     struct Data;
+    // Backward chain for one observed PresentFence wait. The Fence-window entry
+    // and in-window submission association share it, so both apply the same
+    // Binder/queue/sequence/cycle/batch gates.
+    std::vector<ContentProducer> link_wait(const facts::Function& wait,I lower_ns,I end_ns,
+        const std::string& application,const std::set<I>& confirmed_application_pids,
+        std::map<std::string,I>& rejected,const ControlView&,std::string* failure) const;
     std::shared_ptr<const Data> data_;
 };
 // Aggregate native submission witnesses in [start,end), not displayed frames

@@ -1,0 +1,1059 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "revision": 1,
+  "topic_id": "RP14",
+  "researcher": "探序列",
+  "reviewer": "RG4 核对比",
+  "implementation_owner": "A03 对帧",
+  "question": "现有匹配代价/特征、歧义与拒绝、保序配对基数是什么？插入缺帧与正常基线如何不破坏配对？",
+  "analysis_objectives": [
+    "jank",
+    "interaction_latency"
+  ],
+  "r00_objective_mapping": {
+    "jank": "帧对应与正常基线人口（D13 匹配驱动双侧对比）",
+    "interaction_latency": "输入/生命周期锚点后的行为序列与拒绝（D12 响应范围）",
+    "startup": "不在本专题；启动帧对应复用同一入口，未单列证据"
+  },
+  "read_contracts": [
+    "AGENTS.md",
+    "docs/agent-tasks/implementation-v2/README.md",
+    "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+    "docs/agent-tasks/implementation-v2/research-parallel-checklist.md（统一产物合同 research-proposal-bundle/1）",
+    "docs/agent-tasks/implementation-v2/design-addendum.md D12–D16",
+    "docs/agent-tasks/implementation-v2/research-pool/README.md（R00 research-pool/1）",
+    "docs/agent-tasks/implementation-v2/research-deliveries/README.md",
+    "docs/architecture-v1/contracts.md",
+    "docs/architecture-v1/README.md",
+    "docs/agent-tasks/implementation-v2/work-items.md M01–M03",
+    "docs/agent-tasks/sprint-20261018/A03-handoff.md",
+    "docs/code-maintainability-review.md（行为匹配与事件片历史结论）"
+  ],
+  "r00_package": {
+    "index": "src/perfsage/knowledge/research_pool_index.json",
+    "revision": "research-pool/1",
+    "package_id": "R00-RP14",
+    "k01_refs": [],
+    "gap_ids": [
+      "GAP.RP14.score-not-accuracy"
+    ],
+    "sources": [],
+    "documents": [],
+    "project_refs": [
+      "native/sequence_matching.cpp",
+      "native/unit_frame_matching.cpp",
+      "docs/architecture-v1/contracts.md"
+    ],
+    "boundary_note": "R00 声明本专题无固定上游来源；所有点位语义由项目正则定义，设备/构建事实未知。"
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "C01",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "native/sequence_matching.cpp",
+      "worktree": "unmodified",
+      "blob": "bc0cb482113731205f78054e4588ed87a9b049ce",
+      "sha256": "3d1c1ada068820400c84661b7926295e3953343e26de5768d789c8118d6bf515",
+      "line_ranges": [
+        [9, 17],
+        [23, 53],
+        [55, 68],
+        [70, 107]
+      ],
+      "exact_excerpt": "const double score=available?.38*r[0]+.50*anchors+.08*duration+.04*risk:",
+      "kind": "project_native_kernel"
+    },
+    {
+      "id": "C02",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "native/unit_frame_matching.cpp",
+      "worktree": "unmodified",
+      "blob": "36369855c04281316fd564a63f560f8ffcd8fc83",
+      "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+      "line_ranges": [
+        [23, 25],
+        [47, 51],
+        [52, 59],
+        [62, 75],
+        [76, 92],
+        [93, 115],
+        [116, 143],
+        [145, 166],
+        [169, 191],
+        [192, 274],
+        [277, 361]
+      ],
+      "exact_excerpt": "{\"reason\",b.empty()?\"baseline_population_empty\":!ranked||ranked->empty()?\"no_compatible_candidates\":admitted?\"order_or_candidate_ambiguity\":\"insufficient_identity_or_position_evidence\"}",
+      "kind": "project_native_matching"
+    },
+    {
+      "id": "C03",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "native/unit_frame_matching.h",
+      "worktree": "unmodified",
+      "blob": "3d779d2262f08207f070405da4e15d7dab1b3824",
+      "sha256": "8fe91ee58d6b937ec7e2d13a782df46d477ed9f2f1d5e501812b82c950056a6e",
+      "line_ranges": [[1, 21]],
+      "exact_excerpt": "V match_frame_population(const V& target,const V& baseline,const V& selected,",
+      "kind": "project_native_header"
+    },
+    {
+      "id": "C04",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "native/unit_comparison.cpp",
+      "worktree": "modified_uncommitted",
+      "blob": "d75f74948f05de2ce47eb4f1632ad870f5308b03",
+      "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+      "line_ranges": [
+        [496, 528],
+        [615, 658],
+        [749, 763],
+        [807, 855]
+      ],
+      "exact_excerpt": "auto frames=plan_frame_matches(sources,scopes,operations,comparison_basis,control);",
+      "kind": "project_native_comparison"
+    },
+    {
+      "id": "C05",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "native/unit_population.cpp",
+      "worktree": "unmodified",
+      "blob": "bd0e2bd008aaa01fab2def49be193f4ac8f9e7de",
+      "sha256": "cbef83f07a683a35d7d900c55cf2fb59cdf16d070ec04d77b2511ad890ba2e1c",
+      "line_ranges": [[973, 1018]],
+      "exact_excerpt": "else if(str(matching,\"schema\")!=str(*part,\"schema\")||str(matching,\"algorithm\")!=str(*part,\"algorithm\"))",
+      "kind": "project_native_reduce"
+    },
+    {
+      "id": "C06",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "native/unit_frame_explanations.cpp",
+      "worktree": "unmodified",
+      "blob": "e9193022c484995f762da3ea95170d3eca81e0f4",
+      "sha256": "d193cba99e1e3efecba105dbdec4d783f01ace5f36e43577cf7bf45e6b39209c",
+      "line_ranges": [
+        [219, 239],
+        [241, 256]
+      ],
+      "exact_excerpt": "for(const auto& names:values)for(const auto& name:names)counts[name]=checked_add(integer_or(field(counts,name)),1);",
+      "kind": "project_native_history"
+    },
+    {
+      "id": "C07",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "native/unit_scopes.cpp",
+      "worktree": "unmodified",
+      "blob": "80a73e5129ad16e1758047cf646885f80a8d5ebe",
+      "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+      "line_ranges": [
+        [1406, 1412],
+        [3061, 3061],
+        [3197, 3218]
+      ],
+      "exact_excerpt": "ScopePlan plan;auto directory=std::make_shared<FrameDirectory>();plan.frames=directory;",
+      "kind": "project_native_frames"
+    },
+    {
+      "id": "C08",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "src/perfsage/vnext/history_snapshots.py",
+      "worktree": "modified_uncommitted",
+      "blob": "49c8f2aba790abb0e2f1910808645576d1b64a29",
+      "sha256": "c6c7e28e295d01924e7cc9f979cf27a8af166fb1632fdbd38476e3420166a7f5",
+      "line_ranges": [[82, 107]],
+      "exact_excerpt": "snapshot=dict(frame_marker_history=history,frame_marker_batches=batches)",
+      "kind": "project_python_history"
+    },
+    {
+      "id": "C09",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "src/perfsage/frame_marker_statistics.py",
+      "worktree": "unmodified",
+      "blob": "6f6b7895067169bd680e84be2ee5162c9ae55b84",
+      "sha256": "219f8f462bb8e3e12c981d1bdfc8dffc756083343030794c22ed0b07f26a429f",
+      "line_ranges": [
+        [15, 27],
+        [46, 60],
+        [76, 87],
+        [90, 104]
+      ],
+      "exact_excerpt": "weights[name] = 0 if n >= 8 and p >= .8 or hn >= 32 and historical >= .8 else min(1, math.log((n+1)/(count+1))/math.log(max(2,n+1)) + .15)",
+      "kind": "project_python_weights",
+      "note": "rarity_weights 只被测试引用，不在生产匹配路径；与 C++ prepare() 公式不同。"
+    },
+    {
+      "id": "C10",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "tests/test_frame_matching_field_audit.py",
+      "worktree": "untracked_A03_M01",
+      "sha256": "348994946407ac0955a54aefeacb599927b6e149ebb1b538cb422fcc369e0fdb",
+      "line_ranges": [
+        [110, 205],
+        [245, 283],
+        [285, 337],
+        [340, 384]
+      ],
+      "exact_excerpt": "def test_ambiguous_duplicate_baseline_frames_are_not_flagged_today(tmp_path):",
+      "kind": "project_test"
+    },
+    {
+      "id": "C11",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "tests/test_native_frame_matching_parity.py",
+      "worktree": "unmodified",
+      "blob": "8a0f9d847515ea520a41a92f98aa8c1dd547087f",
+      "sha256": "59e5f979053d30924b0cd991ba8763d5e5d90fdf4eea76c37753e76918895aba",
+      "line_ranges": [
+        [71, 98],
+        [107, 148]
+      ],
+      "exact_excerpt": "assert comparison['frame_match']['reason'] == 'target_frame_not_located'",
+      "kind": "project_test"
+    },
+    {
+      "id": "C12",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "tests/test_operation_frame_matching.py",
+      "worktree": "unmodified",
+      "blob": "a06712259a9af2cb81ea886b42ab6691e7db2044",
+      "sha256": "135ab8677073bd868ab6451befa9c846069eb2ca4dac1d66d019dcc75cd477b2",
+      "line_ranges": [
+        [23, 34],
+        [70, 114]
+      ],
+      "exact_excerpt": "expected=.38*.6+.50*math.exp(-.5*.1**2)+.08*.75+.04",
+      "kind": "project_test"
+    },
+    {
+      "id": "C13",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "docs/architecture-v1/contracts.md",
+      "worktree": "modified_uncommitted",
+      "blob": "d9f4465a5453555ae2de48ac99e92db6c8424426",
+      "sha256": "6d6a7228b91bc0f4f00ebcdecd8c07c37d9cc828d5271fe76aae5929b9e93c5a",
+      "line_ranges": [
+        [912, 926],
+        [1034, 1034],
+        [1358, 1358]
+      ],
+      "exact_excerpt": "相同身份的全部目标和基线片段进入一次单调、无交叉、无重复占用的帧对应；正常基线绘制帧也纳入。",
+      "kind": "project_contract"
+    },
+    {
+      "id": "C14",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "docs/architecture-v1/README.md",
+      "worktree": "modified_uncommitted",
+      "blob": "7469e4f3dee44066a9c5798ecdbb4c033c7d948b",
+      "sha256": "1fdff16c860ccef6e4882c0950c3d671b14086bfa936e1757218631451ffca0f",
+      "line_ranges": [[103, 107]],
+      "exact_excerpt": "匹配使用事件锚点、行为序列和版本化传统模型。",
+      "kind": "project_architecture"
+    },
+    {
+      "id": "C15",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "docs/code-maintainability-review.md",
+      "worktree": "unmodified",
+      "blob": "abbe9490332880d2505b186e59d37c947778c11e",
+      "sha256": "866401e316ee17ea77038afdc5002db320fef8aa666e04fb8daab0d65898d5a3",
+      "line_ranges": [[2232, 2254]],
+      "exact_excerpt": "`event_segment_population_matching/2`：在已对齐事件片内，增加实际前序帧行为加权LCS（允许插入、删除，不按帧序号硬配）。",
+      "kind": "project_change_note"
+    },
+    {
+      "id": "C16",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "docs/agent-tasks/sprint-20261018/A03-handoff.md",
+      "worktree": "unmodified",
+      "blob": "0b3f7ff3254f392d9b29d61471927b404132bed1",
+      "sha256": "d23fd4ce87cd48af2c5be6c143b6d83167a09010dcc07f44f4bedcc42e8f1907",
+      "line_ranges": [
+        [36, 77],
+        [79, 115],
+        [137, 166]
+      ],
+      "exact_excerpt": "歧义只覆盖 render/harmony；主线程重复候选不标注、不降 quality。",
+      "kind": "project_handoff"
+    },
+    {
+      "id": "C17",
+      "repository": "local://PerfSage",
+      "commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+      "path": "docs/agent-tasks/implementation-v2/work-items.md",
+      "worktree": "unmodified",
+      "blob": "c5018f1a20c9570b8edaa5471dc1771f18fb63a6",
+      "sha256": "9873f70fa7973edb9fd4a660f6fc478c153289c12691130593409c149fa3f263",
+      "line_ranges": [
+        [88, 97],
+        [132, 152]
+      ],
+      "exact_excerpt": "仅修已定位缺口，保留现有正式保序配对基数、序列/操作约束和歧义候选",
+      "kind": "project_work_item"
+    }
+  ],
+  "current_implementation_refs": [
+    {
+      "id": "I01",
+      "path": "native/unit_frame_matching.cpp::plan_frame_matches",
+      "line_range": [277, 361],
+      "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+      "role": "生产入口：分组、人口、逐组匹配、发布白名单、两个丢弃点（:355 detection_state、:356 采集覆盖）。"
+    },
+    {
+      "id": "I02",
+      "path": "native/unit_frame_matching.cpp::match_frame_population",
+      "line_range": [169, 191],
+      "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+      "role": "代价融合、门禁、歧义、位置路径、保序配对调用。"
+    },
+    {
+      "id": "I03",
+      "path": "native/sequence_matching.cpp::perfsage_ordered_pairs / perfsage_weighted_lcs / perfsage_operation_candidates / perfsage_operation_marker_weights",
+      "line_range": [9, 107],
+      "sha256": "3d1c1ada068820400c84661b7926295e3953343e26de5768d789c8118d6bf515",
+      "role": "原生内核：单调一一匹配、序列 LCS、操作候选权重、帧入口权重剔除。"
+    },
+    {
+      "id": "I04",
+      "path": "native/unit_comparison.cpp::plan_comparisons / complete_frame_comparisons",
+      "line_range": [496, 855],
+      "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+      "role": "消费匹配：发布 comparison_contract、按实测覆盖 paired/paired_frames、预算拒绝不申请引用。"
+    },
+    {
+      "id": "I05",
+      "path": "native/unit_population.cpp::merge_unit_frame_contracts",
+      "line_range": [973, 1018],
+      "sha256": "cbef83f07a683a35d7d900c55cf2fb59cdf16d070ec04d77b2511ad890ba2e1c",
+      "role": "多单元归并：第一份文档对象获胜，新增文档级字段默认被丢弃。"
+    }
+  ],
+  "coverage": [
+    {
+      "gap_id": "GAP.RP14.score-not-accuracy",
+      "question": "匹配 score 不是准确率；缺独立标注验证",
+      "disposition": "needs_context",
+      "verified": "score 是加权相似度；文档级无 accuracy/precision；行 reason 明示“非准确率”（unit_frame_matching.cpp:178；tests/test_frame_matching_field_audit.py:290-299 与本次实测一致）。",
+      "not_verified": "精确率/召回/校准需要 G02/A16 的独立标注样本；本轮无真实 Trace，未关闭缺口。",
+      "next_task": "G02"
+    },
+    {
+      "gap_id": "GAP.RP14.ordinal-semantics",
+      "disposition": "needs_context",
+      "verified": "交互序号硬拒绝、生命周期序号只丢证据（源码 + 合成实测）。",
+      "next_task": "M02（先补原因）；业务修订需独立样本"
+    },
+    {
+      "gap_id": "GAP.RP14.capture-coverage-guard",
+      "disposition": "implemented_evidence_pending_fix",
+      "verified": "守卫误拒绝已在合成生产链复现（resume_extra_base）。",
+      "next_task": "M02（P05）"
+    },
+    {
+      "gap_id": "GAP.RP14.ambiguity-publication",
+      "disposition": "needs_context",
+      "verified": "歧义判据过窄、off-by-one、枚举不可达；主线程重复基线不标注。",
+      "next_task": "M02（与 M02.4 合并）"
+    },
+    {
+      "gap_id": "GAP.RP14.identity-coverage",
+      "disposition": "needs_context",
+      "verified": "aggregate 缺项不进分母；单侧点位经归一化成为惩罚。",
+      "next_task": "M02（P01）"
+    },
+    {
+      "gap_id": "GAP.RP14.unmeasured-baseline-population",
+      "disposition": "needs_context",
+      "verified": "源码可发生（plan.frames=directory；发布层 :355 在 DP 后过滤），本轮未构造样本。",
+      "next_task": "M02/G02（P04 样本）"
+    },
+    {
+      "gap_id": "GAP.RP14.group-history-order",
+      "disposition": "needs_context",
+      "verified": "源码可发生（:338/:348/:354 逐组回灌历史），本轮未构造历史≥32 的双组样本。",
+      "next_task": "M02（P06）"
+    },
+    {
+      "gap_id": "GAP.RP14.algorithm-version-token",
+      "disposition": "needs_context",
+      "verified": "发布 tag 与内部匹配器版本不一致（源码+实测 algorithm 恒为 exact_operation_frame_correspondence/3）。",
+      "next_task": "M02（P07，与 M02.3 合并）"
+    },
+    {
+      "gap_id": "GAP.RP14.model-boundary",
+      "disposition": "rejected_claims",
+      "verified": "现有 DP 已是单调最大权一一匹配；Hungarian/DTW/监督校准在当前合同与无标签条件下不成立。",
+      "next_task": "E04（仅未来版本化模型）"
+    },
+    {
+      "gap_id": "GAP.RP14.pair-work-observability",
+      "disposition": "needs_context",
+      "verified": "每对相似度与 n×m 矩阵、n 行 Similarity、ordered_pairs 的 n*(m+1) 字节均无发布计数、无配对预算。",
+      "next_task": "V01/M02（P09）"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP14.P01.identity-coverage",
+      "type": "fact_and_matching",
+      "title": "身份分按“存在的组件”归一：覆盖度不进分母，单侧点位经归一化是惩罚",
+      "gap_ids": ["GAP.RP14.identity-coverage"],
+      "priority": "P1",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C02", "line_ranges": [[47, 51], [108, 112], [178, 178]]},
+        {"ref": "C15", "line_ranges": [[2247, 2247]]}
+      ],
+      "current_implementation_refs": ["I01", "I02"],
+      "required_facts": [
+        "每对候选实际参与的组件名与系数（main/render/main_context/render_context/sequence/event_sequence/position/interaction/lifecycle/time/animation_context）",
+        "单侧点位权重之和与双侧共享权重之和",
+        "同组人口 N 与每个点位的 df（决定权重）"
+      ],
+      "causal_conditions": [
+        "至少一个组件非空；只有 main/render 向量非空才产生余弦；sequence 需要 Σw>0。",
+        "aggregate 的分母只累加“在 coefficients 中存在且 components 中出现”的系数。",
+        "余弦与加权 LCS 的分母包含单侧 token/名称权重，因此单侧点位降低同一对应的相似度。"
+      ],
+      "counterexamples": [
+        "只有 {lifecycle:1,time:0.9} 的候选 identity=(0.05+0.09)/0.15≈0.933，高于 {main:0.8} 的 0.8：证据更少反而更高分。",
+        "目标新增一个只在本侧出现的点位 Z：Z 权重越高，余弦与 LCS 越低；但 Z 不应产生身份匹配（与 code-maintainability-review.md:2247 的表述冲突）。",
+        "两个点位总在同一批帧共现时，multiplicity 的 sqrt 降权会让两者都变弱（prepare 的重数惩罚）。"
+      ],
+      "version_scope": {
+        "platform": "AOSP 16 合成 ftrace（项目解析层）",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2（内部），发布 tag exact_operation_frame_correspondence/3",
+        "excluded": ["OH/guest 平台", "真实采集", "跨采集物理时间轴"]
+      },
+      "before_after_behavior": {
+        "before": "覆盖度不可见；一个 1 组件候选与 10 组件候选的分数不可比较，单侧点位惩罚无法核对。",
+        "after": "仅追加 identity_coverage 与 single_side_weight_ratio；score、阈值、配对基数、algorithm 语义不变。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:51 aggregate 旁新增只读计数（不改返回值）",
+        "native/unit_frame_matching.cpp:178 把计数拷进 match 行",
+        "native/unit_frame_matching.cpp:357 发布白名单追加两字段；unit_population.cpp:989-1017 归并按 M02.6 处理"
+      ],
+      "budget_cost": {
+        "query": "零新增查询；只在已有 components 上计数",
+        "storage": "每匹配行两个标量（≤ 少量字节）",
+        "limits": "不加预算、不改取消语义"
+      },
+      "test_cases": [
+        {"id": "P01-P1", "polarity": "positive", "fixture": "同场两个候选：A 只有 main=0.9；B 有 main/sequence/position 且均<0.9", "expected": "identity_coverage A=1、B=3；score 与现状逐位相同", "execution": "not_run_research_specification"},
+        {"id": "P01-P2", "polarity": "negative", "fixture": "目标独有点位 Z 权重>0，基线无 Z", "expected": "single_side_weight_ratio>0 且 score 下降；不产生新配对、不改变拒绝原因", "execution": "not_run_research_specification"},
+        {"id": "P01-P3", "polarity": "regression", "fixture": "A03 field audit 的 plain/inserted 两例", "expected": "score 仍为 1.0/0.8455，quality/basis 不变", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "真实数据中“稀疏特征高分”与“单侧点位惩罚”的实际频率",
+        "若要把单侧权重从分母剔除，属于分数语义变化，需独立业务修订与对照"
+      ],
+      "duplicate_of": ["M02.item2:similarity_components"],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "synthetic_production_chain_only",
+        "mechanism": "source_verified_unobserved_frequency",
+        "production": "not_implemented_by_this_delivery"
+      }
+    },
+    {
+      "proposal_key": "RP14.P02.ambiguity-publication",
+      "type": "matching",
+      "title": "歧义带、原因枚举与 alternatives 的 off-by-one",
+      "gap_ids": ["GAP.RP14.ambiguity-publication"],
+      "priority": "P1",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C02", "line_ranges": [[181, 181], [185, 185], [189, 189]]},
+        {"ref": "C10", "line_ranges": [[267, 283]]},
+        {"ref": "C11", "line_ranges": [[115, 158]]}
+      ],
+      "current_implementation_refs": ["I01", "I02", "I05"],
+      "required_facts": [
+        "每 target 的有效候选分数、time 分量与基线键（已存在于 candidates，未发布）",
+        "近分阈值使用 score 还是 identity_score",
+        "基线帧的平台/render 身份（决定当前 alternatives 是否覆盖）"
+      ],
+      "causal_conditions": [
+        "ambiguous 需 top1/top2 的 score 与 time 同时差 <1e-8，且目标不是 render。",
+        "alternatives 只收 render||platform==harmony 的 |Δscore|<=.03 候选，且以 size()>1 判定（含被选中的自身）。",
+        "quality 仅在 background_count>=64&&!separable 或位置冲突时为 low。"
+      ],
+      "counterexamples": [
+        "本次 base_dup：两个同行为 AOSP 主线程基线帧，输出 score=1.0、quality=medium、equivalent_baseline_frame_keys=[]，歧义被当作唯一对应。",
+        "两个 1e-8 同分候选（目标非 render）：全部置 -inf，最终原因写成 insufficient_identity_or_position_evidence，而不是歧义。",
+        "主线程基线 + 恰好 1 个 render 近分候选：alternatives.size()==1，不标注；render 基线 + 1 个其它近分候选：标注。阈值不对称。"
+      ],
+      "version_scope": {
+        "platform": "AOSP 16 合成 ftrace",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2",
+        "excluded": ["真实 render/harmony 歧义样本", "OH 平台"]
+      },
+      "before_after_behavior": {
+        "before": "歧义不可见或被写成“证据不足”；主线程重复基线 quality=medium。",
+        "after": "发布 ambiguity{margin, runner_up_score, candidate_count}；近分候选排除自身后 >=1 即标注并 quality=low；枚举增加 ambiguous_candidates，order_or_candidate_ambiguity 更名为 zero_score_candidate 或删除。配对基数不变。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:181 计算 margin 与候选数",
+        "native/unit_frame_matching.cpp:185 修正 alternatives 集合与判定",
+        "native/unit_frame_matching.cpp:189 稳定原因枚举",
+        "native/unit_frame_matching.cpp:357 发布；unit_population.cpp:989-1017 同步文档字段一致性"
+      ],
+      "budget_cost": {
+        "query": "零新增查询；复用已算 candidates",
+        "storage": "每匹配行一个歧义对象（≤4 标量）",
+        "limits": "候选列表沿用有界规则（≤5）"
+      },
+      "test_cases": [
+        {"id": "P02-P1", "polarity": "positive", "fixture": "两同分候选（1e-8）", "expected": "ambiguity.candidate_count=2、quality=low；原因为 ambiguous_candidates（或明确保留为歧义类）", "execution": "not_run_research_specification"},
+        {"id": "P02-P2", "polarity": "positive", "fixture": "主线程基线 + 1 个 render 近分候选（|Δ|=0.02）", "expected": "标注等价键且 quality=low；配对仍是行为路径", "execution": "not_run_research_specification"},
+        {"id": "P02-P3", "polarity": "negative", "fixture": "|Δ|>=0.04 的两个候选", "expected": "不标注、quality 不变、配对不变", "execution": "not_run_research_specification"},
+        {"id": "P02-P4", "polarity": "regression", "fixture": "base_dup（现存现状记录）", "expected": "新契约下断言 ambiguity 与 quality=low，替换今天的“不标注”断言", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "独立样本证明放宽歧义标注不会把正常的一对一匹配误降为低可信",
+        "render/harmony 近分候选的真实构造样本（A03 标为 G02 缺失）"
+      ],
+      "duplicate_of": ["M02.item4:ambiguity-all-near-candidates", "M02.item1:unmatched-evidence"],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "synthetic_production_chain_only",
+        "mechanism": "source_verified_and_synthetic_observed",
+        "production": "not_implemented_by_this_delivery"
+      }
+    },
+    {
+      "proposal_key": "RP14.P03.ordinal-semantics",
+      "type": "matching",
+      "title": "交互序号是硬门禁、生命周期序号只丢证据：先补原因，再单列业务修订",
+      "gap_ids": ["GAP.RP14.ordinal-semantics"],
+      "priority": "P0",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C02", "line_ranges": [[62, 75], [106, 107], [178, 178], [189, 189], [271, 273]]},
+        {"ref": "C13", "line_ranges": [[918, 920]]}
+      ],
+      "current_implementation_refs": ["I01", "I02"],
+      "required_facts": [
+        "_interaction_v2.anchor = (kind, ordinal)；ordinal 为单采集内按 kind 递增",
+        "_lifecycle_anchor = (kind, ordinal)；_semantic_events.identity = (kind, meaning, ordinal)",
+        "每帧的候选失败来源（交互/语义/阶段/位置）以细分原因发布"
+      ],
+      "causal_conditions": [
+        "同一操作在两侧的同 kind 输入次数不同（重试、二次确认、通知后返回），且目标帧在额外输入之后。",
+        "语义事件只在 meaning 非空且时间戳唯一时进入 _semantic_events，因此事件导出器提供语义时冲突更早出现。",
+        "interaction_compatible 与 similarity 都要求完整元组相等；gesture 豁免在 similarity 内失效。"
+      ],
+      "counterexamples": [
+        "本次 click_extra：目标 2 次点击、帧在第 2 次之后 → 不配对，原因 frame_matcher_no_reliable_pair；无法区分“序号不同”与“行为不同”。",
+        "本次 resume_extra：目标多一次 resume → 仍配对但 lifecycle 证据消失，score 1.0→0.9154；序号差异在同一流程里是软证据。",
+        "目标多一次同 kind 点击但帧在第一次点击之后：anchor 仍为 (click,1)，可正常配对——说明拒绝只在“序号已变化”的帧上发生，位置相关的召回损失是一段而不是一点。"
+      ],
+      "version_scope": {
+        "platform": "AOSP 16 合成 ftrace",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2",
+        "excluded": ["OH/guest 输入链", "真实用户手势序列", "跨采集实例身份"]
+      },
+      "before_after_behavior": {
+        "before": "序号不同 → 全部候选 incompatible，发布原因 frame_matcher_no_reliable_pair。",
+        "after_step1": "配对基数不变；未匹配证据发布 interaction_ordinal_mismatch / semantic_identity_mismatch / phase_kind_mismatch，可审计。",
+        "after_step2": "（需业务修订）交互身份从（kind,ordinal）改为同 kind+meaning 的单调对应；改 exact-operation-population 指纹与旧结果可比性，必须独立正反例与冻结对照。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:70-75 与 :178 记录失败来源（不改判定）",
+        "native/unit_frame_matching.cpp:107 gesture 豁免改为一致（删除或在 similarity 内生效）",
+        "native/unit_frame_matching.cpp:189 与 :357 发布细分原因",
+        "若做 step2：:107 与 contracts.md:914-920 同步，analysis fingerprint 版本变更"
+      ],
+      "budget_cost": {
+        "query": "零新增查询；失败来源在已算的 compatible[] 上记录",
+        "storage": "每未匹配行一个原因枚举",
+        "limits": "不改变候选数量与取消"
+      },
+      "test_cases": [
+        {"id": "P03-P1", "polarity": "positive", "fixture": "双侧各 1 次同 kind 点击（click_same）", "expected": "配对且 interaction=(click,1)、置信度可发布", "execution": "synthetic_production_chain_passed_this_delivery"},
+        {"id": "P03-P2", "polarity": "negative", "fixture": "目标 2 次点击、帧在第 2 次之后（click_extra）", "expected": "不配对，未匹配原因为 interaction_ordinal_mismatch；无基线引用", "execution": "synthetic_production_chain_observed_unmatched"},
+        {"id": "P03-P3", "polarity": "negative", "fixture": "目标多一次 resume（resume_extra）", "expected": "仍配对但 lifecycle 证据缺失；断言不是硬拒绝，且原因为软证据缺失", "execution": "synthetic_production_chain_passed_this_delivery"},
+        {"id": "P03-P4", "polarity": "revision", "fixture": "同 kind 不同序号、单调对应的独立样本", "expected": "（未来）可配对且必须有反例证明不是“提高匹配数=提高准确率”", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "独立标注样本证明“同 kind 不同序号”在真实业务中应当配对（当前只是可发生）",
+        "业务方对“操作内额外输入”是否属于同一次操作的判定"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "synthetic_production_chain_only",
+        "mechanism": "source_verified_and_synthetic_observed",
+        "production": "not_implemented_by_this_delivery"
+      }
+    },
+    {
+      "proposal_key": "RP14.P04.unmeasured-baseline-slot",
+      "type": "matching",
+      "title": "未测量基线帧参与 1:1 名额，发布层才丢弃：可能产生假 unmatched",
+      "gap_ids": ["GAP.RP14.unmeasured-baseline-population"],
+      "priority": "P1",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C07", "line_ranges": [[3061, 3061], [3197, 3218]]},
+        {"ref": "C02", "line_ranges": [[210, 212], [340, 341], [355, 359]]}
+      ],
+      "current_implementation_refs": ["I01", "I02"],
+      "required_facts": [
+        "帧目录（含 detection_state=-1）与各指标覆盖的帧集合",
+        "每组人口成员及其 detection_state",
+        "DP 选中但发布丢弃的基线帧键"
+      ],
+      "causal_conditions": [
+        "plan.frames 指向整个帧目录，未测量帧因此进入 prepare/populate/similarity。",
+        "发布层在 DP 之后才过滤 detection_state<0，且不标记 completed，最终兜底为 frame_matcher_no_reliable_pair。",
+        "指标只覆盖子区间（外部指标/窗口/操作窗口）时才会出现未测量帧。"
+      ],
+      "counterexamples": [
+        "待实测：基线有已测正常帧 A（行为不同）与未测帧 B（行为与目标相同）；B 赢得 1:1 名额后被丢弃 → 目标 unmatched，而 A 从未作为基线使用。",
+        "同一 capture 内混合指标覆盖（帧在窗口外）时，正常基线的可比性取决于是否恰好有未测量帧排在前面。"
+      ],
+      "version_scope": {
+        "platform": "AOSP 16 合成 ftrace + 外部指标（待构造）",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2",
+        "excluded": ["OH 窗口", "启动范围", "真实指标导出"]
+      },
+      "before_after_behavior": {
+        "before": "未测量帧参与匹配；被选中即丢弃，target 得到假 unmatched，正常基线可能未被使用。",
+        "after_norev": "不改变人口：发布 baseline_unmeasured_selected 与可选 measured_fallback（basis=measured_fallback），仍不改变配对基数。",
+        "after_rev": "（需业务修订）把未测量帧从候选人口剔除，配对基数变化，须独立对照。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:340 populate 时保留 detection_state 到 prepared 行",
+        "native/unit_frame_matching.cpp:355-359 区分“选中但未测量”与“真的没有候选”",
+        "native/unit_scopes.cpp:3205 复用未测量计数；contracts.md:914-926 补语义"
+      ],
+      "budget_cost": {
+        "query": "零新增查询；state 已在帧目录里",
+        "storage": "每行一个枚举 + 可选 fallback 键",
+        "limits": "不改变 DP 规模；若做修订版剔除，需评估人口变化"
+      },
+      "test_cases": [
+        {"id": "P04-P1", "polarity": "negative", "fixture": "基线含未测量帧且其得分最高，另有已测正常帧", "expected": "现状为假 unmatched；修复后发布具体原因/fallback，且不重复占用同帧", "execution": "not_run_research_specification"},
+        {"id": "P04-P2", "polarity": "positive", "fixture": "无未测量帧", "expected": "输出与现状逐字节相同", "execution": "not_run_research_specification"},
+        {"id": "P04-P3", "polarity": "negative", "fixture": "基线全部未测量", "expected": "明确“无已测基线”，不伪装成行为不可比", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "构造外部指标只覆盖子区间的真实输入格式（本轮未跑通 create_run 的 metrics 路径）",
+        "未测量帧在真实采集中的比例"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "not_observed",
+        "mechanism": "source_verified_unobserved",
+        "production": "not_implemented_by_this_delivery"
+      }
+    },
+    {
+      "proposal_key": "RP14.P05.capture-coverage-guard",
+      "type": "matching",
+      "title": "采集覆盖守卫用双侧“最近标记距离”比较，会丢弃已配对的正常基线",
+      "gap_ids": ["GAP.RP14.capture-coverage-guard"],
+      "priority": "P0",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C02", "line_ranges": [[355, 357]]},
+        {"ref": "C11", "line_ranges": [[71, 98]]}
+      ],
+      "current_implementation_refs": ["I01", "I04"],
+      "required_facts": [
+        "双侧最近一次 ActivityResume/ActivityStart/bindApplication 的时间与采集末尾",
+        "该标记是否可配对（唯一、同 kind/meaning）",
+        "匹配结果在守卫前后的状态"
+      ],
+      "causal_conditions": [
+        "仅非操作组且扩展名为 .ftrace/.systrace/.trace 时执行。",
+        "tf.start - ta > bs.last - ba + 100ms 成立即丢弃并写 baseline_capture_not_covered（bs.last 为基线事实库最后事件时间，不是文件末尾）。",
+        "基线 capture 在目标帧之后还有更晚的生命周期标记时，ba 变晚、右侧变小，最易触发。"
+      ],
+      "counterexamples": [
+        "本次 resume_extra_base：双侧行为组件一致（同一对应若可发布则为满分身份），仅基线多一次更晚 resume → reason=baseline_capture_not_covered、counts.unmatched=1、无引用。",
+        "目标多一次更晚 resume（resume_extra）时守卫不触发（方向不对称），同一现象在两侧产生不同后果。"
+      ],
+      "version_scope": {
+        "platform": "AOSP 16 合成 ftrace",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2",
+        "excluded": ["真实采集截断样本", "OH/harmony 采集"]
+      },
+      "before_after_behavior": {
+        "before": "合法基线被拒绝，报告 unmatched，改善/对比结论失真。",
+        "after": "守卫只在存在可配对同一事件时比较覆盖；否则保留匹配并发布 coverage_assumption=unverified（或 baseline_lifecycle_diverged），quality 可降。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:356 的守卫（采集覆盖）",
+        "native/unit_frame_matching.cpp:357 的 reference 发布保持不变",
+        "contracts.md:914-926 正常基线语义；tests/test_native_frame_matching_parity.py 增加相邻反例"
+      ],
+      "budget_cost": {
+        "query": "零新增查询；标记时间已在 store 索引里",
+        "storage": "每行一个枚举",
+        "limits": "不改变查询预算；旧结果中该类行会翻转，属有意业务变化，需单列与冻结对照"
+      },
+      "test_cases": [
+        {"id": "P05-P1", "polarity": "positive", "fixture": "基线确实在目标帧之前截断（无更晚标记）", "expected": "仍 baseline_capture_not_covered", "execution": "not_run_research_specification"},
+        {"id": "P05-P2", "polarity": "negative", "fixture": "基线多一次更晚 resume（resume_extra_base）", "expected": "不再拒绝；发布 coverage_assumption 或 baseline_lifecycle_diverged；配对保留", "execution": "synthetic_production_chain_observed_rejection"},
+        {"id": "P05-P3", "polarity": "regression", "fixture": "无生命周期标记", "expected": "行为与现状一致", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "真实采集截断与“用户再次切前台”两类样本的区分依据",
+        "业务方对“基线生命周期分叉”是否应降低可信度的决定"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "synthetic_production_chain_only",
+        "mechanism": "source_verified_and_synthetic_observed",
+        "production": "not_implemented_by_this_delivery"
+      }
+    },
+    {
+      "proposal_key": "RP14.P06.group-history-order",
+      "type": "matching",
+      "title": "组间 marker 历史逐组回灌，使结果依赖无关组的顺序/存在",
+      "gap_ids": ["GAP.RP14.group-history-order"],
+      "priority": "P1",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C02", "line_ranges": [[76, 92], [338, 354]]},
+        {"ref": "C06", "line_ranges": [[219, 239]]},
+        {"ref": "C08", "line_ranges": [[82, 107]]},
+        {"ref": "C09", "line_ranges": [[46, 60], [76, 87]]}
+      ],
+      "current_implementation_refs": ["I01"],
+      "required_facts": [
+        "冻结输入 frame_marker_history（per app/role 的 \"\" 总数与 name df）",
+        "本次运行产生的 marker_profiles 及其 digest",
+        "组顺序与每组权重"
+      ],
+      "causal_conditions": [
+        "准备阶段历史只在 frames>=32 时参与，且用 min(local, old) 只能降权。",
+        "plan_frame_matches 每处理完一组就 effective_frame_marker_history 回写并传给下一组。",
+        "同 app 的持久学习累积到 >=32 帧是常态（history_snapshots.freeze_marker_history 读 SQLite 全量）。"
+      ],
+      "counterexamples": [
+        "待实测：同一 target/baseline 组单独运行 vs 前面多一个无关组，历史>=32 时分数变化（阈值附近可翻转配对）。",
+        "输入/完成顺序变化应产生一致结论（D13/D14 稳定要求），当前无法保证。"
+      ],
+      "version_scope": {
+        "platform": "AOSP 16 合成 ftrace（历史合成的 SQLite）",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2",
+        "excluded": ["跨单元归并顺序", "真实长期学习库"]
+      },
+      "before_after_behavior": {
+        "before": "组 i 的权重依赖组 1..i-1 是否被处理及其结果。",
+        "after": "权重只用冻结输入历史 + 本组人口；本次 profiles 只持久化/供下次学习，并发布 history_source=frozen。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:338 读取冻结历史",
+        "native/unit_frame_matching.cpp:348 调用点传不变历史",
+        "native/unit_frame_matching.cpp:354 把回写移到组循环之后（仅用于持久化输出）"
+      ],
+      "budget_cost": {
+        "query": "零新增查询",
+        "storage": "零新增（history 对象已存在）",
+        "limits": "失去本次运行内的即时学习，需在报告中说明；可按两阶段预扫描实现而保留学习"
+      },
+      "test_cases": [
+        {"id": "P06-P1", "polarity": "positive", "fixture": "两组顺序交换（历史>=32）", "expected": "公共组 rows/score 完全一致", "execution": "not_run_research_specification"},
+        {"id": "P06-P2", "polarity": "negative", "fixture": "旧实现同场景", "expected": "出现分数差异（作为反例记录，不写成期望值）", "execution": "not_run_research_specification"},
+        {"id": "P06-P3", "polarity": "regression", "fixture": "单组运行、历史>=32", "expected": "分数与现状一致", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "真实长期学习库中 frames>=32 的覆盖率",
+        "两阶段预扫描对内存/时延的成本（V01）"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "not_observed",
+        "mechanism": "source_verified_unobserved",
+        "production": "not_implemented_by_this_delivery"
+      }
+    },
+    {
+      "proposal_key": "RP14.P07.algorithm-version-token",
+      "type": "version_contract",
+      "title": "发布 algorithm 恒为 exact_operation_frame_correspondence/3，真实匹配器版本 dual_route_frame_correspondence/2 不可见",
+      "gap_ids": ["GAP.RP14.algorithm-version-token"],
+      "priority": "P1",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C02", "line_ranges": [[190, 190], [289, 289], [360, 360]]},
+        {"ref": "C05", "line_ranges": [[989, 991]]},
+        {"ref": "C17", "line_ranges": [[132, 141]]}
+      ],
+      "current_implementation_refs": ["I01", "I05"],
+      "required_facts": [
+        "内部匹配器版本常量与发布 tag 的对应关系",
+        "多单元合并的冲突键（schema/algorithm）",
+        "测试侧 Python 合并的 schema/algorithm 常量"
+      ],
+      "causal_conditions": [
+        "两处文档都写死 exact_operation_frame_correspondence/3。",
+        "内部返回 dual_route_frame_correspondence/2 只在 match_frame_population 的返回值里，未发布。",
+        "merge 只比较字符串；frame_comparison_scope.py 的测试合并写 case-operation-frame-correspondence/3。"
+      ],
+      "counterexamples": [
+        "把内部匹配器从 /2 改成 /3 而不改发布 tag：持久 analysis.json 字节不变，无法审计版本。",
+        "三个 token 同时存在时，跨单元/跨用例合并的冲突检测覆盖不到真实算法差异。"
+      ],
+      "version_scope": {
+        "platform": "全部平台（发布字段语义）",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2 vs exact_operation_frame_correspondence/3 vs case-operation-frame-correspondence/3",
+        "excluded": ["解析缓存版本", "analysis fingerprint 的 exact-operation-population/3 语义"]
+      },
+      "before_after_behavior": {
+        "before": "结果无法判断使用了哪个匹配器；版本变更不可审计。",
+        "after": "发布 algorithm 等于真实匹配器版本；algorithm_detail{name,version,time_sigma_us,time_decay_us,minimum_similarity,population_model} 随 M02.3 发布；合并冲突覆盖 name/version；测试合并 token 统一或删除。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:190 与 :289/:360 共用同一常量",
+        "native/unit_population.cpp:989-991 冲突检测覆盖 version",
+        "src/perfsage/vnext/frame_comparison_scope.py:34 测试侧 token 对齐"
+      ],
+      "budget_cost": {
+        "query": "零新增查询",
+        "storage": "algorithm_detail 少量标量；可能触发旧结果字节差异，需按新版本发布"
+      },
+      "test_cases": [
+        {"id": "P07-P1", "polarity": "positive", "fixture": "发布文档 algorithm", "expected": "等于内部匹配器版本常量", "execution": "not_run_research_specification"},
+        {"id": "P07-P2", "polarity": "negative", "fixture": "两 unit 的 version 只差一位", "expected": "合并报冲突，不静默取第一份", "execution": "not_run_research_specification"},
+        {"id": "P07-P3", "polarity": "regression", "fixture": "旧结果读回", "expected": "不改写旧结果；新任务使用新版本", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "版本变更是否需要 analysis fingerprint 同步（G00/A00 决定）",
+        "旧冻结结果的兼容读取策略"
+      ],
+      "duplicate_of": ["M02.item3:algorithm-detail"],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "synthetic_production_chain_only",
+        "mechanism": "source_verified_and_synthetic_observed",
+        "production": "not_implemented_by_this_delivery"
+      }
+    },
+    {
+      "proposal_key": "RP14.P08.traditional-model-boundary",
+      "type": "matching_decision",
+      "title": "现有 DP 已是单调最大权一一匹配 + 加权 LCS；拒绝 Hungarian/DTW/无标签校准",
+      "gap_ids": ["GAP.RP14.model-boundary"],
+      "priority": "P2",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C01", "line_ranges": [[55, 68], [70, 107]]},
+        {"ref": "C13", "line_ranges": [[914, 920]]},
+        {"ref": "C14", "line_ranges": [[107, 107]]},
+        {"ref": "C10", "line_ranges": [[340, 384]]}
+      ],
+      "current_implementation_refs": ["I03"],
+      "required_facts": [
+        "配对基数合同：单调、无交叉、无重复占用",
+        "现有门禁/决胜/不可用语义",
+        "是否有独立标注样本（无）"
+      ],
+      "causal_conditions": [
+        "DP 的最优性是“给定分数矩阵的最大权和单调一一子集”。",
+        "Hungarian 允许交叉；DTW 允许时间伸缩但仍需保持单调一一，否则改变基数。",
+        "监督校准需要开发/独立样本与冻结门槛（E04/E05）。"
+      ],
+      "counterexamples": [
+        "交叉矩阵 [[0,1],[1,0]]：DP 只给 1 条配对；Hungarian 会给 2 条交叉配对，违反 contracts.md:914。",
+        "一条基线被两个目标同时消费在 DP 下不可能；DTW/序列重排若实现不当会产生该结果。",
+        "无标签时任何“置信概率/准确率”字段都不成立（GAP.RP14.score-not-accuracy）。"
+      ],
+      "version_scope": {
+        "platform": "全部平台",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2",
+        "excluded": ["E04 版控制品", "未来 matching model revision"]
+      },
+      "before_after_behavior": {
+        "before": "研究建议容易滑向“换模型提高匹配数”。",
+        "after": "明确短期不换模型族；若未来做时间伸缩，必须保持单调一一、作为新 model revision 冻结、开发/独立样本分离，并回归旧结果不变。"
+      },
+      "implementation_target": [
+        "不改代码；结论交 G00/A00 记录到 contracts 与 future E04 说明",
+        "若进入 E04：新 model revision 绑定 C01 内核与 C02 融合参数"
+      ],
+      "budget_cost": {
+        "query": "零",
+        "storage": "零",
+        "limits": "不改变任何预算"
+      },
+      "test_cases": [
+        {"id": "P08-P1", "polarity": "positive", "fixture": "交叉矩阵", "expected": "DP 只返回 1 条单调配对（既有用例）", "execution": "synthetic_kernel_passed_this_delivery"},
+        {"id": "P08-P2", "polarity": "negative", "fixture": "若引入 DTW：一条基线两目标", "expected": "必须被拒绝；否则违反基数合同", "execution": "not_run_research_specification"},
+        {"id": "P08-P3", "polarity": "negative", "fixture": "无标签数据要求输出准确率", "expected": "拒绝；只能报告相似度与覆盖", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "独立样本是否显示“单调但时间伸缩”确有收益",
+        "G02 的精确率/召回口径"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "synthetic_kernel_only",
+        "mechanism": "contract_argument",
+        "production": "no_change_proposed"
+      }
+    },
+    {
+      "proposal_key": "RP14.P09.pair-work-observability",
+      "type": "observability",
+      "title": "发布配对工作量计数（examined/compatible/valid/selected），不改预算",
+      "gap_ids": ["GAP.RP14.pair-work-observability"],
+      "priority": "P2",
+      "status": "research_revision_pending_RG4",
+      "fixed_source_evidence": [
+        {"ref": "C02", "line_ranges": [[177, 190]]},
+        {"ref": "C01", "line_ranges": [[70, 107]]}
+      ],
+      "current_implementation_refs": ["I01", "I02", "I03"],
+      "required_facts": [
+        "每组 target 数、基线帧数、compatible 对数、valid 候选数、选中对数",
+        "取消/预算拒绝是否发生在匹配前后"
+      ],
+      "causal_conditions": [
+        "相似度只对 compatible 对计算，但 compatible 检查本身是 n×m。",
+        "facts 持有 n 行 Similarity（含 map 与 reasons），ordered_pairs 分配 n*(m+1) 字节。",
+        "没有配对数量预算，只有每个 target 的 check_cancelled。"
+      ],
+      "counterexamples": [
+        "大基线人口（同一 source/thread 全部帧）时，工作量为 O(n×m)，但结果里看不到检查了多少对。",
+        "max_comparison_candidates 只限制比较候选，不限制匹配工作量；把两者混为一谈会低估匹配阶段成本。"
+      ],
+      "version_scope": {
+        "platform": "全部平台",
+        "actual_build": "unknown",
+        "algorithm": "dual_route_frame_correspondence/2",
+        "excluded": ["4000 份规模实测（V01）"]
+      },
+      "before_after_behavior": {
+        "before": "匹配阶段成本不可从结果审计。",
+        "after": "文档追加 pair_work 整数计数；预算、取消、配对基数不变。"
+      },
+      "implementation_target": [
+        "native/unit_frame_matching.cpp:177-184 计数",
+        "native/unit_frame_matching.cpp:360 发布",
+        "native/unit_population.cpp:989-1017 合并一致性"
+      ],
+      "budget_cost": {
+        "query": "零新增查询",
+        "storage": "5 个整数/组",
+        "limits": "不新增预算；仅为 V01 提供分组成本"
+      },
+      "test_cases": [
+        {"id": "P09-P1", "polarity": "positive", "fixture": "2 target × 3 基线", "expected": "examined=6、compatible<=6、selected<=2", "execution": "not_run_research_specification"},
+        {"id": "P09-P2", "polarity": "negative", "fixture": "max_comparison_candidates 拒绝", "expected": "匹配工作量仍如实计数，不因比较预算清零", "execution": "not_run_research_specification"}
+      ],
+      "missing": [
+        "真实规模下 n×m 的分布（V01）",
+        "是否需要配对预算（D12/D17 独立决定）"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_project_bytes",
+        "project": "inspected_working_tree",
+        "trace": "not_observed",
+        "mechanism": "source_verified_unobserved",
+        "production": "not_implemented_by_this_delivery"
+      }
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "U01",
+      "topic": "独立标注验证（G02/A16）",
+      "detail": "score/拒绝/歧义/覆盖必须一起报告；当前无真实 Trace，无法给出精确率/召回。"
+    },
+    {
+      "id": "U02",
+      "topic": "wall-clock 对齐分支",
+      "detail": "clock_alignment.status=aligned 且 uncertainty_ns=0 的跨 Trace 归一分支只有代码路径，无样本（A03 也如此记录）。"
+    },
+    {
+      "id": "U03",
+      "topic": "未测量基线帧样本",
+      "detail": "需要外部指标只覆盖子区间的输入；本轮未跑通 create_run 的 metrics 导入路径。"
+    },
+    {
+      "id": "U04",
+      "topic": "组间历史顺序样本",
+      "detail": "需要历史>=32 的双组单元；本轮只做源码核对。"
+    },
+    {
+      "id": "U05",
+      "topic": "Python rarity_weights 与 C++ prepare 的分歧",
+      "detail": "src/perfsage/frame_marker_statistics.py:90-104 的公式只被测试引用，且与 prepare()（log 比值、无 +.15、历史只取 min）不同；属两套规则风险，建议 A03/A17 明确删除或作为 oracle 冻结。本轮未改。"
+    },
+    {
+      "id": "U06",
+      "topic": "点位发射的设备事实",
+      "detail": "R00 无固定上游来源；Choreographer#doFrame/ActivityResume/ACTION_*/H:scene 均为项目正则，设备构建是否发射未知。"
+    },
+    {
+      "id": "U07",
+      "topic": "多单元新增文档字段",
+      "detail": "merge_unit_frame_contracts 第一份文档对象获胜，P01/P02/P07/P09 的新字段需按 M02.6 处理，否则被静默丢弃。"
+    }
+  ],
+  "verification": {
+    "public_source_integrity": "本专题无固定上游来源；项目字节以 HEAD 4ea9247 + git blob + SHA-256 固定，见 source_snapshot_refs。",
+    "product_tests_run": "未运行仓库测试套件（pytest 临时目录权限受限，见 A03 记录）；本轮用同格式合成 ftrace 走真实生产链跑了 12 个场景，并直接调用内核 ABI 做小样本验证。",
+    "artifact_checks": [
+      "原生库 = a03-m01-build/perfsage-m01.dll（M01 候选）；其构建清单的 unit_frame_matching.cpp/sequence_matching.cpp/unit_frame_explanations.cpp 哈希与当前工作树一致，unit_comparison.cpp 哈希不一致（构建后新增 historical_population 增量）。",
+      "内核小样本：perfsage_ordered_pairs 对角/交叉/3→1 复用/minimum 门禁/零分/同分；perfsage_weighted_lcs 恒等/插入/空；perfsage_operation_candidates 弱身份+等锚点被接纳、锚点不匹配、非语义拒绝。",
+      "JSON 自检：json.load 通过；proposal_key 唯一；每条 proposal 含 checklist 要求的全部字段。"
+    ],
+    "not_completed": [
+      "真实 Trace、真实业务效果、4000 份规模、OH/guest 平台、render/harmony 歧义样本、wall-clock 对齐样本",
+      "P04/P06 的实测样本",
+      "P03 step2 的业务修订"
+    ],
+    "implemented_by_this_delivery": "无。本交付只写 RP14.md 与 RP14.json，未改产品源码/共享知识/台账/冻结基线，未发布。",
+    "write_scope": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP14.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP14.json"
+    ],
+    "scratch_cleanup": "本次合成脚本与运行目录位于 .rp14-tmp/，交付前删除；不是产品依赖，也不是交付物。"
+  }
+}

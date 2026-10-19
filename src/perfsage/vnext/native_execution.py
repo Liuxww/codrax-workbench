@@ -14,13 +14,13 @@ from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
-from .native_checkpoints import _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state
+from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, stage_derived_receipts
 from .source_preparation import prepare_sources, release_sources
 from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
 from .run_control import _raise_if_cancelled, cancellation_requested, memory_headroom
 from .execution_control import check_cancelled as _check
-from .history_snapshots import freeze_marker_history, record_marker_profiles
+from .history_snapshots import freeze_marker_history, record_marker_profiles, history_reduction_input, history_order_identity
 
 LOG=logging.getLogger('perfsage.vnext')
 
@@ -147,11 +147,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     return references
 
 
-def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None):
+def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None):
     request=dict(schema='native-analysis-unit-reduce/1', receipts=references,
                  frozen_input=dict(manifest=manifest, kind=kind, analysis_fingerprint=fingerprint,
                                    implementation=implementation, excluded_sources=list(excluded)))
     if extra:request['frozen_input'].update(extra)
+    if history_summary is not None:request['frozen_input']['history_summary_input']=history_summary
     result=native_unit.reduce(request, cancelled=cancelled)
     if not isinstance(result,dict):raise native_unit.NativeUnitRejected('native reduction returned a non-object calculation')
     if kind=='trace' and (result.get('run_id') != manifest['run_id'] or
@@ -178,12 +179,17 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
     run=context.run; manifest=context.manifest; fingerprint=context.analysis_fingerprint
     admitted, excluded=partition_parse_sources(manifest['sources'], context.config.get('trace_conversion'))
     batches=source_batches(admitted, manifest.get('local_scopes') or [], context.config.get('trace_conversion'))
+    # One immutable metric-location index per run: every per-source and per-batch
+    # lookup below reuses it instead of rebuilding the metric catalog per unit.
+    from .metric_locations import MetricLocationIndex
+    metric_records=manifest.get('metrics',[])
+    metric_index=MetricLocationIndex(metric_records)
     # Unlabelled MAD selection and its representative budget are run-wide.
     # Inventory and global planning precede the original bounded case units;
     # never keep every Trace's parsed Store alive to calculate a threshold.
     unlabelled=(context.config.get('jank_detection',{}).get('mode')=='external' and
                 context.config.get('inputs',{}).get('unlabelled_fallback') is not False and
-                any(not batch_metrics(manifest.get('metrics',[]),[source]) for source in admitted))
+                any(not batch_metrics(metric_records,[source],index=metric_index) for source in admitted))
     if not any(row.get('side')=='baseline' for row in admitted):
         batches=[dict(batch, sources=batch['sources'][offset:offset+context.workers])
                  for batch in batches if not batch['case_identities']
@@ -202,12 +208,16 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
     gate=PublicationGate(run.parent, run.name, filename='native-execution.lock')
     with gate.hold():
         history=load_history()
+        history_input=history_reduction_input(run,context.config.get('history_runs') or [],
+            _document(run/'native-unit-order.json') if (run/'native-unit-order.json').is_file() else None)
+        if 'selected_history_catalog' in history_input:
+            manifest=dict(manifest,selected_history_catalog=history_input['selected_history_catalog'])
         marker_history=freeze_marker_history(run)
         fragment_plan=None;planning_assets={};planning_metrics=[]
         if unlabelled:
             inventory_jobs=[]
             for source in admitted:
-                part=dict(manifest,sources=[source],metrics=batch_metrics(manifest.get('metrics',[]),[source]))
+                part=dict(manifest,sources=[source],metrics=batch_metrics(metric_records,[source],index=metric_index))
                 identity=stable_id('fragment-inventory',[fingerprint,source['source_id']])
                 request=_request(part,identity,fingerprint,implementation)
                 request['planning_mode']='fragment_inventory'
@@ -231,7 +241,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                     planning_assets[asset['source_id']]=asset
         for batch in batches:
             unit_id=stable_id('case-batch', [fingerprint, [row['source_id'] for row in batch['sources']]])
-            part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(manifest.get('metrics', []), batch['sources']),
+            part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(metric_records, batch['sources'], index=metric_index),
                       selected_history=history,**marker_history)
             if fragment_plan is not None:part['fragment_plan']=fragment_plan
             request=_request(part, unit_id, fingerprint, implementation)
@@ -249,6 +259,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             check()
             atomic_json(run/'native-unit-order.json', dict(schema='native-analysis-unit-order/1',
                         analysis_fingerprint=fingerprint, implementation=implementation, receipts=references,
+                        **history_order_identity(history_input),
                         marker_history_sha256=hashlib.sha256(_encode(marker_history)).hexdigest(),
                         fragment_plan_sha256=(hashlib.sha256(_encode(fragment_plan)).hexdigest()
                                               if fragment_plan is not None else None)), ensure_ascii=False)
@@ -258,7 +269,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,selected_history=history,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=_reduce(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded)
+                       cancelled=lambda: (check() or False), excluded=excluded, **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
         result['stage_metrics']=stage_metrics
         result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
@@ -289,12 +300,17 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
             lineage.append({key:row[key] for key in ('unit_identity','analysis_fingerprint','run_id','implementation','source_identities')})
 
     history=load_history()
+    history_input=history_reduction_input(context.run,context.manifest['config'].get('history_runs') or [])
 
-    result=_reduce(dict(context.manifest,selected_history=history),references,context.analysis_fingerprint,implementation,
+    reduction_manifest=dict(context.manifest,selected_history=history)
+    if 'selected_history_catalog' in history_input:
+        reduction_manifest['selected_history_catalog']=history_input['selected_history_catalog']
+    result=_reduce(reduction_manifest,references,context.analysis_fingerprint,implementation,
 
         cancelled=lambda:cancellation_requested(context.run),excluded=excluded,
 
-        extra=dict(receipt_lineage=lineage))
+        extra=dict(receipt_lineage=lineage),
+        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
 
     result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)
 

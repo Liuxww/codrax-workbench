@@ -22,7 +22,9 @@
         "scope: ScopeSelection",
         "test_case_names: string[]? (exact cases; all executions; legacy scalar accepted)",
         "comparison: ComparisonSpec",
-        "configuration: ConfigSnapshot"
+        "configuration: ConfigSnapshot",
+        "analysis_objective?: interaction_latency (G00 design; absent preserves trace)",
+        "response_scope_refs?: authorized operation/response revisions (G00 design)"
       ]
     },
     "ConfigSnapshot": {
@@ -40,7 +42,8 @@
         "job_names.display_name(metadata): source label frozen at submission; read-only legacy projection",
         "cancel(task, actor): CancelReceipt",
         "resume(task, actor): TaskRef"
-      ]
+      ],
+      "implementation": "production workbench.app + worker/tasks; jobs/job_intents single authority; native execution; sprint external client/observation input pending"
     },
     "AuthorizationPort": {
       "kind": "interface",
@@ -518,16 +521,18 @@
         "buffer_dependency_candidate(ScopeEvidence): typed wait admission",
         "investigate(scope, evidence, sleep_graphs, constraints, control): buffer-backpressure/1",
         "queue identity + exact wake + release scope: resource relief witness, not entire-delay ownership",
-        "buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union"
+        "buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union",
+        "release_facts(packet, scope, control): observed generation + bounded pre-release work; old wait verdict unchanged"
       ]
     },
     "OptimizationAdvisor": {
       "kind": "cpp",
       "implementation": "native/unit_optimization_advisor.h/.cpp; admitted diagnoses and existing bounded evidence only; no queries or root mutation",
       "members": [
-        "project_optimization_advice(findings, control): repair-proposal/1 candidates and level-1 fallback audit",
+        "project_optimization_advice(findings, control, source_descriptors): native proposals; optional bound evidence admits level 2",
         "optimization_portfolio(analysis, control): unique opportunity references, no gain sums or cross-scope causality",
-        "target research level 2; unknown business semantics / exclusions / actual location retain level 1"
+        "source-verified enablement + caller-attested build/run contract; missing facts retain level 1",
+        "typed opportunity admission: G00 design, U-OPPORTUNITY pending; no fake diagnosis"
       ]
     },
     "OptimizationKnowledge": {
@@ -535,7 +540,7 @@
       "implementation": "native/unit_optimization_knowledge.h/.cpp; offline reviewed immutable recipes, not another root registry",
       "members": [
         "reviewed_recipes(): bounded const Recipe range",
-        "knowledge_revision: optimization-knowledge/1-aosp-guest",
+        "knowledge_revision: optimization-knowledge/4-resource-solutions",
         "concrete before/after, semantic requirements, exclusions, verification, risk and primary references"
       ]
     },
@@ -600,7 +605,7 @@
         "measure_scope_diagnostics(stack flags, states): DiagnosticCounts",
         "evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts",
         "conclusion_identity(id, lock_kind, participant, dependency): RootIdScope",
-        "merge_conclusions(frameIds, provenance, markers): UniqueConclusionOwnersAndIds",
+        "merge_conclusions(frameIds, titles, provenance, markers): ABI 4; unknown placeholders cannot own supported conclusions",
         "evaluate_public_mechanisms(exact_states, complete_markers, frame_identity): SupplementaryEvidence",
         "measure_ffrt_executor_running(complete_sync_marker, analysis_tid): MeasuredContribution",
         "parse_transaction_batches(names): AtomicPidUint64Members",
@@ -790,13 +795,15 @@
       "kind": "service",
       "members": [
         "lookup_marker(marker, version, actor): CodeEvidenceRef",
+        "research_pool.reviewed_decisions(snapshot, owner, decision, latest): reviewed-research-query/1 (implemented metadata only)",
         "trace_execution_path(frame_or_startup, components): versioned production/consumption/wait graph (target)",
         "retrieve(query, actor, code_version): KnowledgeBundleRef",
         "inventory_changed_blobs(repository, commit, access_domain): SourceInventory",
         "inventory_initial_lock_sources(pinned_components, explicit_paths): FullLineCoverageManifest",
         "freeze_research_packet(source_refs, limits): ResearchPacket",
         "select_frozen_capability(snapshot, source_digest, component_build): ApplicableCapabilityOrGap"
-      ]
+      ],
+      "implementation": "K02 immutable reviewed_decisions/register/query metadata independently verified. Current revision12 d28a561a:175 history/170 current research proposals; exact old revision11 150ec762,revision5 26fc1e5b and revision3 78b449 remain unchanged. RP25.P2 rev1 revise and limited raw-point rev2 accepted coexist, no native implementation/release/benefit approval. Actual128 metadata tests and separate source/installed queries passed. Asset942787B remains within1MiB/256events; initial32 unchanged. Unknown ID rejects; other branches require explicit original snapshot. Other knowledge target methods are not implemented by this metadata subset."
     },
     "CodeRepositoryPort": {
       "kind": "interface",
@@ -826,7 +833,7 @@
     },
     "RepairProposal": {
       "kind": "value",
-      "implementation": "OA1 repair-proposal/1 native candidates only; final actionable solution and validated device code mapping remain incomplete",
+      "implementation": "BR1/OA2 plus S01 final condition projection: six actual L2 adapters, fourteen explicitly unknown. S01 independently accepted104r2 four scenarios/six execute; S02 three resource strategies plus BR1 independently passed complete/missing/wrong-source/wrong-thread16 executes and4 direct C ABI preset-cancel code5. No in-flight cancellation or device/benefit claim.",
       "members": [
         "code_version: CodeVersion",
         "scope_refs: frame/startup/operation/case/application/version instances (target)",
@@ -840,7 +847,12 @@
         "impact_basis / expected_effect: measured contribution != optimization space != validated gain (target)",
         "risks: RiskSet",
         "verification_plan: TestPlan",
-        "rollback_plan / validation_refs: comparable correctness/performance proof (target)"
+        "rollback_plan / validation_refs: comparable correctness/performance proof (target)",
+        "runtime status=candidate or proposed; readiness=conditions_required or ready_for_implementation",
+        "runtime preconditions condition/status/required: trace_evidence_binding, thread_lifetime_and_scope, reviewed_build_mapping, business_completion_contract, source_content; unknown until final gate",
+        "runtime source_content_verified false for candidate, true for ready; device/source approval not implied",
+        "runtime ready capture_disable kind=configuration; kind does not grant readiness",
+        "implementation and validated gain: separately bound receipts (design); never implied by readiness"
       ]
     },
     "EvolutionWorkflow": {
@@ -871,7 +883,8 @@
         "approve_package(package, evaluation, operator, channel): ApprovalRecord",
         "activate_or_rollback(channel, expected_generation, approved_package): ChannelHead",
         "freeze_runtime_view(channel, component_builds, source_builds): ImmutableSnapshotRef"
-      ]
+      ],
+      "implementation": "offline packages/quality/approval/channel exist; isolated implementation and whole sprint acceptance remain separately gated; no ordinary online root LLM"
     },
     "AnalysisInvestigationIR": {
       "kind": "value",
@@ -971,7 +984,8 @@
         "query(spec, actor): HistoryComparisonRef",
         "compare(spec, actor): HistoryComparison",
         "investigate_regression(comparison): InvestigationTask?"
-      ]
+      ],
+      "implementation": "H01 independently accepted scoped engineering: prior source-bound directory/frontier subsets retained; current104r2 twelve closing scenarios passed, actual frozen legacy-format restoration through global_reduce and saved readback. Normal denominators and missing dimensions stay separate; resume never follows live latest. Automatic rule version absent remains unknown; H02 is separate."
     },
     "HistoryQuerySpec": {
       "kind": "value",
@@ -1053,8 +1067,11 @@
         "causal_status: CausalStatus",
         "limitations: ReasonSet",
         "snapshot_ref: QuerySnapshotRef",
-        "measurement_coverage: CoverageSummary"
-      ]
+        "measurement_coverage: CoverageSummary",
+        "history_comparison_detail?: history-comparison-detail/1; H01 actual global producer and saved readback independently accepted; H02 difference projection separate",
+        "H02 staged differences: history-comparison-differences/1; numeric_basis additive, exact int64 endpoints/wide deltas retained; unknown status is not normal; native and report acceptance pending"
+      ],
+      "implementation": "H01 current104r2 actual global_reduce consumes frozen summaries once; selected runs/revisions and registered assets remain bound; no live fallback. Twelve current closing scenarios independently passed; old extension-free /1 sample is synthetic, not a historical release archive. Missing metadata stays unknown; H02 differences remain separate."
     },
     "ReportProjector": {
       "kind": "service",
@@ -1063,7 +1080,9 @@
         "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
         "render(view): ArtifactRef",
         "bind native calculations to frozen input rows; restore order including failed rows",
-        "Python envelope / audit graph only; no root, coverage or impact recomputation"
+        "Python envelope / audit graph only; no root, coverage or impact recomputation",
+        "startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason",
+        "optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]"
       ]
     },
     "PreparedReportFrames": {
@@ -1082,7 +1101,8 @@
         "aggregate(cohort_refs, query): AggregateResult",
         "estimate(cohort_refs, findings): ImpactRange",
         "compare(cohort_refs): RegressionCandidates"
-      ]
+      ],
+      "implementation": "H01 current104r2 actual global_reduce consumes frozen summaries once; selected runs/revisions and registered assets remain bound; no live fallback. Twelve current closing scenarios independently passed; old extension-free /1 sample is synthetic, not a historical release archive. Missing metadata stays unknown; H02 differences remain separate."
     },
     "LocalHistoryComputeClient": {
       "kind": "adapter",
@@ -1245,7 +1265,9 @@
         "assemble_selected_scope(source, window): compact columns",
         "bind(existing_frame_kernel): native evidence inputs",
         "project(native_verdicts): conclusion evidence; no further queries",
-        "public_explanations(scope): measured stage roles; no independent causal admission"
+        "public_explanations(scope): measured stage roles; no independent causal admission",
+        "RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null",
+        "RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference"
       ]
     },
     "NativeFactStore": {
@@ -1262,8 +1284,10 @@
         "source_clock_alignment: native filename / first event / explicit sync metadata",
         "official export supplement: selected raw SYS metadata; no duplicate full scheduler/function store",
         "filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets",
-        "per-family coverage; source-line / SQLite-row / SYS-byte-offset references stay distinct"
-      ]
+        "per-family coverage; source-line / SQLite-row / SYS-byte-offset references stay distinct",
+        "block_requests: observed issue/completion, direction, errors; legacy missing family remains unavailable"
+      ],
+      "implementation": "RS2-4 unit_sources operational native-recovery-identity-envelope/1 opaque canonical JSON; strict generic scalar/external asset identity unchanged; candidate41c295 author18 and independent disk-restore checks accepted (not default deployed)"
     },
     "DependencySource": {
       "kind": "cpp",
@@ -1305,7 +1329,9 @@
         "receipt lineage: original run / configuration / source / implementation",
         "diagnostics: timing and quality; not causal proof",
         "scope_views: receipt measurements; final public dimension groups retain native_scope_measurements",
-        "diagnostics.additional_scope_request_counts: actual measured requests by purpose"
+        "diagnostics.additional_scope_request_counts: actual measured requests by purpose",
+        "optional analysis.opportunity_validation: opportunity-validation/1 [O05-R3 approved design; integration pending; absent=not_recorded; no durable budget grant]",
+        "WAIT-HOST-R2 design: explicit empty native owner outslot valid; no-slot refuses optional attachment; owner outlives native tree/ref/text [integration pending]"
       ]
     },
     "NativeFrameWorkFacts": {
@@ -1318,6 +1344,7 @@
       "kind": "cpp",
       "members": [
         "supplementary_frame_explanations(cohort, policy): ordered additions",
+        "participant_verdict_causes(linked frame components): saved supported verdicts; original primary and budgets unchanged",
         "AOSP source work: CPU / blocking unions by participant; pinned guidance; no stage-wall GPU claims",
         "merge_frame_explanations(existing, causes, context): shared numeric merger",
         "project_blocking_evidence(merged causes, finding): existing scoped worker results; no new query",
@@ -1335,6 +1362,254 @@
       "members": [
         "project_native_frame_explanations(result, manifest): saved report decisions",
         "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary"
+      ]
+    },
+    "OptimizationEvidence": {
+      "kind": "cpp",
+      "implementation": "native/unit_optimization_evidence.h/.cpp; source/scope/build/semantic binding; delegates byte/block checks to SourceSnapshotVerifier",
+      "members": [
+        "resolve(recipe, finding, tid, witnesses, control): SolutionEvidence",
+        "exact source hash / scope / thread lifetime / component revision / intent / actual enablement expression",
+        "caller attests build and run facts; native verifies source bytes; unavailable evidence retains level 1",
+        "buffer-release-contract/1 + native generation/work + same-Fence source block: optional tier-2 handoff plan",
+        "resource contracts + native call bindings + shared bounded source block verifier: list / pread / BitmapFactory",
+        "source intake diagnostics stay optional; ready strategy still requires final shared verification",
+        "hash-bound auxiliary context cache <=16 MiB / 1024; direct inline /1 remains compatible"
+      ]
+    },
+    "BufferReleaseSolution": {
+      "kind": "cpp",
+      "implementation": "native/unit_buffer_solution.h/.cpp; pure admission, no Trace queries or root mutation",
+      "members": [
+        "prepare_buffer_release_change(witnesses, context, control): SolutionEvidence",
+        "observed acquire / release generation; last-CPU-use and independent-work call bindings",
+        "caller-reviewed resource / Fence / effect / error contracts; same Fence expression preserved",
+        "work-wait overlap is a reference; never an estimated gain or added root impact"
+      ]
+    },
+    "ResourceSolution": {
+      "kind": "cpp",
+      "implementation": "native/unit_resource_solution.h/.cpp; compatibility router only; three independent pure strategies",
+      "members": [
+        "prepare_resource_change(recipe, finding, tid, context, control): SolutionEvidence",
+        "stable recipe order; entire optimization_evidence context; no root decisions or new queries",
+        "dispatch list / IO / image; source verification remains in OptimizationEvidence"
+      ]
+    },
+    "ListSolution": {
+      "kind": "cpp",
+      "implementation": "native/unit_list_solution.h/.cpp; list-update-contract/1 compatible; /2 stable-identity structural + multi-range change calculation",
+      "members": [
+        "prepare_list_change(finding, tid, context, control): SolutionEvidence",
+        "read-only bounded native finding + entire external context",
+        "caller-reviewed semantics; final source verification remains shared"
+      ]
+    },
+    "IoSolution": {
+      "kind": "cpp",
+      "implementation": "native/unit_io_solution.h/.cpp; pread-reuse-contract/1 compatible; /2 adjacent-range merge with short/error fallback",
+      "members": [
+        "prepare_io_change(finding, tid, context, control): SolutionEvidence",
+        "read-only bounded native finding + entire external context",
+        "caller-reviewed semantics; final source verification remains shared"
+      ]
+    },
+    "ImageSolution": {
+      "kind": "cpp",
+      "implementation": "native/unit_image_solution.h/.cpp; BitmapFactory /1 compatible; measured ImageDecoder target pixels and adjacent decode reuse",
+      "members": [
+        "prepare_image_change(finding, tid, context, control): SolutionEvidence",
+        "read-only bounded native finding + entire external context",
+        "caller-reviewed semantics; final source verification remains shared",
+        "RP29.F01 design-only:strictID# producer andsame-thread parent evidence;three completeness axes;old verified decoder route retained"
+      ]
+    },
+    "ResourceSolutionSupport": {
+      "kind": "cpp",
+      "implementation": "native/unit_resource_solution_support.h; header-only inline borrowed views and pure helpers; Agent 4 ownership",
+      "members": [
+        "call / locate: exact complete synchronous call binding; borrowed lifetime",
+        "threshold: shared conclusion_impact_threshold; cancellation propagates",
+        "failure / ready: optional solution assembly; no root mutation or gain estimate"
+      ]
+    },
+    "SourceSnapshotVerifier": {
+      "kind": "cpp",
+      "implementation": "native/unit_source_verification.h/.cpp; bounded immutable source bytes only, no Trace queries or semantic decisions",
+      "members": [
+        "verify_block(site, expected, shell, transformation, control): empty on match, else gap reason",
+        "same-byte SHA256 / UTF8 / NUL / exact line block / unsupported lexical forms",
+        "<=1 MiB per file; <=16 MiB / 1024 cached entries; cancellation propagates",
+        "symbol and deployed build remain caller-attested, not AST verified"
+      ]
+    },
+    "OptimizationEvidenceInput": {
+      "kind": "module",
+      "implementation": "src/perfsage/vnext/optimization_evidence_input.py; explicit metadata ingestion and task-owned byte retention only",
+      "members": [
+        "freeze_sources: explicit input bindings + byte-exact receipts + compact asset refs; no facts",
+        "existing source_contexts inline or hash-bound bundle; no directory discovery or Trace reads",
+        "source snapshots are byte-exact content-addressed local copies",
+        "evidence_identities(sources): optional analysis identity; no-evidence tasks unchanged",
+        "no diff / IO / sampling / root or readiness decisions in Python"
+      ]
+    },
+    "BusinessObservationBatch": {
+      "kind": "value",
+      "implementation": "design only: codrax-business-observations/1 frozen input; A12 not delivered",
+      "members": [
+        "schema / import_key / records: immutable deidentified input (design)",
+        "record_id / kind / context? / time_window? / references?: preserve missing and conflicts",
+        "feedback text or finite aggregate metric; references are not causal proof"
+      ]
+    },
+    "BusinessObservationImport": {
+      "kind": "service",
+      "implementation": "design only: A12 Python admission/storage; A13 HTTP; A01 C++ association; no runtime implementation asserted",
+      "members": [
+        "admit(batch, actor): BatchRef (design)",
+        "validate authorized references; preserve import and association revisions (design)",
+        "candidate similarity / ranking / performance association: C++ compact port (design)"
+      ]
+    },
+    "EvidenceMemoryReservation": {
+      "kind": "cpp",
+      "implementation": "M02/U02 contract applied by A01 and built in exact6c1ab84f candidate. Host computes allocations before construction; M02 <=512KiB derived/64KiB strings inside one shared8MiB/256KiB cap. Default zero preserves old fields; saved/client budget claims are not trusted.15 native smokes/17 author production-object groups passed. Initial132 tests122passed/10failed retained; exact fixture/benchmark-only repairs now172passed with429 inputs stable. Independent21unique scenarios/8same-production-object groups accepted; root1381checks/429source pins. Historical exact6c proof only, no real-scale or default-library release.",
+      "members": [
+        "size_t derived_bytes = 0",
+        "size_t string_bytes = 0",
+        "FrameMatchPlan.audit_reservation -> ComparisonPlan.audit_reservation (exact6c mature subset independently accepted)",
+        "WorkIdentityView.prior_reservation; reduce_work_evidence fourth argument (exact6c mature subset independently accepted)",
+        "WAIT-HOST-R2 design: actual completed prior + trusted unit/reduce owner; outputslot/program flag is not quota; original shared limit/priority preserved"
+      ]
+    },
+    "WorkEvidenceView": {
+      "kind": "cpp",
+      "implementation": "U02 f086 bounded subset independently accepted in22 mature scenarios/9 primitive groups,0 new queries; borrowed columns, tri-state population and <=1MiB summary pair under8MiB derived/256KiB strings. Streaming shards and full automatic-startup inventory not implemented. M02 shared prepayment now applied and formally built in6c1ab84f: EvidenceMemoryReservation in WorkIdentityView.prior_reservation; M02 subcap512KiB/64KiB inside common cap.17 same-production-object author groups and repaired concentrated172 tests passed,429 inputs stable; independent21unique scenarios/8groups accepted with root1381checks; full streaming/scale remains unimplemented. A01 unique public-header/composition/build owner.",
+      "members": [
+        "source / physical_execution / clock / scope / work identities",
+        "object lifetime / content generation / task queue Buffer / real consumer",
+        "metric axis + half-open intervals + relations + coverage",
+        "borrow existing query generation; frozen budget; no event JSON copy"
+      ]
+    },
+    "CrossFrameOpportunity": {
+      "kind": "value",
+      "implementation": "G00 target cross-frame-opportunities/1; O04-O06 not yet implemented",
+      "members": [
+        "candidate_id / detector_revision / pattern_id / population_ref",
+        "real scope/member/work refs; conditions and counterevidence",
+        "supported_pattern | needs_evidence | refuted (candidate only)",
+        "impact_basis / comparison_ref / coverage; no fabricated finding",
+        "O05 design-only:optional comparison_evidence separates pattern existence from anomaly-specific claim;not native-integrated",
+        "O05-R3 design: separate saved audit leaf; preserve original coverage/missing/capacity/status; incomplete normal/comparability proof stays needs_evidence"
+      ]
+    },
+    "InteractionLatencyResult": {
+      "kind": "value",
+      "implementation": "Target design retained; interaction-latency implementation and acceptance paused by explicit human scope revision2026-10-18. No runtime capability claimed.",
+      "members": [
+        "explicit authorized response scope refs and revisions",
+        "trigger / ready / business complete / visible endpoint EvidenceRefs",
+        "measured latency nullable; proven lower bound separately",
+        "responsibility path + missing + coverage; no last-log endpoint"
+      ]
+    },
+    "OptimizationActionPlan": {
+      "kind": "value",
+      "implementation": "G00 target optimization-action-plan/1; S04 not yet implemented",
+      "members": [
+        "real candidate/proposal refs; mutually_exclusive / requires",
+        "overlapping_work_refs / compatible_unknown",
+        "verification_plan / rollback_plan / limitations",
+        "candidate, implementation and measured benefit remain distinct"
+      ]
+    },
+    "AssistantKnowledgeQuery": {
+      "kind": "value",
+      "implementation": "G00 target assistant-knowledge-query/1 and result/1; C11 not yet implemented",
+      "members": [
+        "registered source IDs / filters / bounded page / continuation",
+        "fixed snapshot and access domain; versioned source refs",
+        "research / implemented / verified / approved / activated / applicable states",
+        "read only; no arbitrary host paths or corpus in prompt"
+      ]
+    },
+    "AssistantOperationPlan": {
+      "kind": "value",
+      "implementation": "G00 target assistant-operation-plan/1 and receipt/1; C12/C13 not yet implemented",
+      "members": [
+        "actor/session/action/parameter digest/target revisions/expiry/request_key",
+        "server auto/review; revalidate confirmation before effect",
+        "same business transaction binds idempotence and effect",
+        "finite recoverable steps use jobs/datasets/artifacts authority"
+      ]
+    },
+    "ResearchProposalBundle": {
+      "kind": "value",
+      "implementation": "G00 research-proposal-bundle/1 work product; RP/RG not production executable code",
+      "members": [
+        "topic / fixed source snapshots / observable facts and conditions",
+        "counterexamples / version scope / implementation target / budget / tests",
+        "independent accepted/revise/rejected/needs_evidence review",
+        "accepted research is not implementation, release or benefit proof"
+      ]
+    },
+    "IoAccessIndex": {
+      "kind": "cpp",
+      "implementation": "native/analysis_evidence.h/.cpp; compact block request / official file access indexes",
+      "members": [
+        "requests / file_accesses: same-thread exact half-open scopes; explicit bounded truncation",
+        "in_flight: only observed issue and completion; unknown endpoints remain unknown",
+        "block device range is not a file offset; no inference of wait owner or pread result",
+        "source-local lifetime; cancellation; no raw Trace rescans"
+      ]
+    },
+    "SourceQueryGeneration": {
+      "kind": "cpp",
+      "implementation": "native/unit_investigation.cpp; native per-source query ownership",
+      "members": [
+        "source-local lazy IoAccessIndex under existing mutex; query limit 256 + explicit overflow flag",
+        "same existing D-IO scopes; append kernel_wait_context; old io_requests / root / statistics unchanged",
+        "borrow immutable NativeFactStore; release index with source generation"
+      ]
+    },
+    "ComparisonMeasurementBatch": {
+      "kind": "value",
+      "implementation": "M03 actual104r2/55d source wired and independently accepted M-B through M-E:25 unique cases plus8 typed groups using69 O3 production objects;205 sealed artifacts and1123 guards verified. Author287 passed. V01 paired four-cache A remains not_established due bounded64KiB unit-ref truncation; no budget increase, default release, real4000 or business benefit claim.",
+      "members": [
+        "analysis_unit.cpp -> measure_comparison_population; comparison-measurements/1 binding",
+        "all authorized normal/anomalous/unmeasured directory frames; unavailable is not zero",
+        "count / exclusive Running / Runnable / waits / unit-cost axes; existing postAndWait ownership",
+        "trusted <=3N basic queries with exact reuse; no baseline => zero new foundation queries",
+        "M03 <=512KiB/64KiB prepaid after M02, before U02, within shared8MiB/256KiB",
+        "ComparisonFrameWorkIndex source-live fixed32MiB, borrowed candidates and zero-point equivalence",
+        "actual frame_platform 0/1/2; directory64->72B; source residency separate from derived cap",
+        "checked scalar sum only after typed source_disjoint_units_verified; inline legacy unknown",
+        "real saved unit refs and bounded pair authority -> existing prepared report cache and pure projection",
+        "cancel unfinished unit via existing exception; completed immutable unit recovery, no new per-frame checkpoint"
+      ]
+    },
+    "SavedAuditGapCollector": {
+      "kind": "service",
+      "implementation": "E01 exact A09 rev2/A13 rev3 applied after independent23 distinct staged scenarios; actual private wheel path4 cases passed, fresh104r2 native audit and indexed publish/store readback. Python saved audit IO only, no native decision changes or automatic strategy activation.",
+      "members": [
+        "evolution.gap_collection.register_binding(store,binding): immutable binding_id",
+        "collect_published(store,result, binding_id,artifact_sha256,run_id,receipt_dir): bounded receipt",
+        "formal top audit or equal explicit legacy nested audit; conflict is partial",
+        "native source snapshot and reviewed route pins; no automatic strategy activation"
+      ]
+    },
+    "WorkbenchGapDelivery": {
+      "kind": "service",
+      "implementation": "E01 source wired and actual private wheel tested: same task/publication transaction, scheduler-owned pump, finite ordinary IO retry, authorized redacted GET and restore idempotence. No new DB table, default environment change or service deployment.",
+      "members": [
+        "deployment optional evolution_gap_collection: existing workspace + fixed binding_id",
+        "queued/freeze_job: same task transaction, immutable selection",
+        "publish_job/enqueue_publication: authorized completed/partial outcome transaction",
+        "GapCollectionPump: bounded pending scan, consume outside writer",
+        "read_job_status: authorized redacted GET job extension",
+        "namespace full digest, OS lock, persisted cursor; five attempts; busy free"
       ]
     }
   },
@@ -1461,7 +1736,11 @@
         "ConsoleCommand",
         "ConsoleActionExecutor",
         "UploadSink",
-        "JobProgressSnapshot"
+        "JobProgressSnapshot",
+        "BusinessObservationBatch",
+        "BusinessObservationImport",
+        "AssistantKnowledgeQuery",
+        "AssistantOperationPlan"
       ],
       "edges": [
         [
@@ -1595,6 +1874,42 @@
           "JobProgressSnapshot",
           "dependency",
           "live progress read only"
+        ],
+        [
+          "AnalysisApplication",
+          "BusinessObservationImport",
+          "dependency",
+          "A12/A13 design only"
+        ],
+        [
+          "BusinessObservationImport",
+          "BusinessObservationBatch",
+          "dependency",
+          "frozen deidentified input (design)"
+        ],
+        [
+          "BusinessObservationImport",
+          "AuthorizationPort",
+          "dependency",
+          "reference authorization (design)"
+        ],
+        [
+          "ConsoleIntentRouter",
+          "AssistantKnowledgeQuery",
+          "dependency",
+          "C11 bounded research/knowledge lookup (target)"
+        ],
+        [
+          "ConsoleActionExecutor",
+          "AssistantOperationPlan",
+          "dependency",
+          "C12/C13 confirmed recoverable effects (target)"
+        ],
+        [
+          "AssistantOperationPlan",
+          "AnalysisApplication",
+          "dependency",
+          "reuse original business authority (target)"
         ]
       ]
     },
@@ -1834,7 +2149,8 @@
         "FactRef",
         "ClockAlignment",
         "EvidenceRef",
-        "ObjectRef"
+        "ObjectRef",
+        "OptimizationEvidenceInput"
       ],
       "edges": [
         [
@@ -1902,6 +2218,12 @@
           "ClockAlignment",
           "association",
           "clock provenance"
+        ],
+        [
+          "OptimizationEvidenceInput",
+          "SourceIdentity",
+          "dependency",
+          "bind optional artifact to existing source identity"
         ]
       ]
     },
@@ -1918,6 +2240,7 @@
         "BufferDependencyIndex",
         "OptimizationAdvisor",
         "OptimizationKnowledge",
+        "OptimizationEvidence",
         "MatchingEngine",
         "RuleEngine",
         "DependencyInvestigator",
@@ -1936,7 +2259,22 @@
         "NativeFrameSupplementary",
         "NativeFrameWorkExplanation",
         "NativeExplanationProjection",
-        "FramePresentationIndex"
+        "FramePresentationIndex",
+        "BufferReleaseSolution",
+        "ResourceSolution",
+        "ListSolution",
+        "IoSolution",
+        "ImageSolution",
+        "ResourceSolutionSupport",
+        "SourceSnapshotVerifier",
+        "WorkEvidenceView",
+        "EvidenceMemoryReservation",
+        "CrossFrameOpportunity",
+        "InteractionLatencyResult",
+        "OptimizationActionPlan",
+        "IoAccessIndex",
+        "SourceQueryGeneration",
+        "ComparisonMeasurementBatch"
       ],
       "edges": [
         [
@@ -2190,6 +2528,156 @@
           "NativeExplanationProjection",
           "dependency",
           "publish complete decisions"
+        ],
+        [
+          "OptimizationAdvisor",
+          "OptimizationEvidence",
+          "dependency",
+          "optional scoped facts and immutable source validation"
+        ],
+        [
+          "OptimizationEvidence",
+          "BufferReleaseSolution",
+          "dependency",
+          "native resource evidence and source-reviewed handoff contract"
+        ],
+        [
+          "OptimizationEvidence",
+          "ResourceSolution",
+          "dependency",
+          "native bindings and bounded semantic input transformation"
+        ],
+        [
+          "ResourceSolution",
+          "ListSolution",
+          "dependency",
+          "stable strategy signature / borrowed finding"
+        ],
+        [
+          "ListSolution",
+          "ResourceSolutionSupport",
+          "dependency",
+          "shared narrow pure helpers"
+        ],
+        [
+          "ResourceSolution",
+          "IoSolution",
+          "dependency",
+          "stable strategy signature / borrowed finding"
+        ],
+        [
+          "IoSolution",
+          "ResourceSolutionSupport",
+          "dependency",
+          "shared narrow pure helpers"
+        ],
+        [
+          "ResourceSolution",
+          "ImageSolution",
+          "dependency",
+          "stable strategy signature / borrowed finding"
+        ],
+        [
+          "ImageSolution",
+          "ResourceSolutionSupport",
+          "dependency",
+          "shared narrow pure helpers"
+        ],
+        [
+          "OptimizationEvidence",
+          "SourceSnapshotVerifier",
+          "dependency",
+          "bounded source byte and exact block verification"
+        ],
+        [
+          "DependencyInvestigator",
+          "WorkEvidenceView",
+          "dependency",
+          "U02 bounded shared evidence (accepted subset)"
+        ],
+        [
+          "WorkEvidenceView",
+          "NativeFactStore",
+          "dependency",
+          "borrow immutable source generation (accepted subset)"
+        ],
+        [
+          "WorkEvidenceView",
+          "EvidenceMemoryReservation",
+          "dependency",
+          "host prepayment shared with M02 (exact6c mature subset independently accepted)"
+        ],
+        [
+          "CrossFrameOpportunity",
+          "WorkEvidenceView",
+          "dependency",
+          "O04 evidence before proposal (target)"
+        ],
+        [
+          "ScopePlanner",
+          "InteractionLatencyResult",
+          "dependency",
+          "R14 explicit response endpoint scope (target)"
+        ],
+        [
+          "InteractionLatencyResult",
+          "WorkEvidenceView",
+          "dependency",
+          "real responsibility chain (target)"
+        ],
+        [
+          "OptimizationAdvisor",
+          "CrossFrameOpportunity",
+          "dependency",
+          "S03 typed subject after contract alignment (target)"
+        ],
+        [
+          "OptimizationAdvisor",
+          "OptimizationActionPlan",
+          "dependency",
+          "S04 compatible actions and verification (target)"
+        ],
+        [
+          "KernelSession",
+          "SourceQueryGeneration",
+          "dependency",
+          "per-source query lifecycle"
+        ],
+        [
+          "SourceQueryGeneration",
+          "IoAccessIndex",
+          "composition",
+          "lazy source-local access evidence"
+        ],
+        [
+          "SourceQueryGeneration",
+          "NativeFactStore",
+          "dependency",
+          "borrow immutable facts"
+        ],
+        [
+          "IoAccessIndex",
+          "NativeFactStore",
+          "dependency",
+          "build indexes once from existing facts"
+        ],
+        [
+          "MatchingEngine",
+          "ComparisonMeasurementBatch",
+          "dependency",
+          "M03 frozen paired/all-population measures (104r2 scoped engineering accepted; V01 full-cache proof separate)"
+        ],
+        [
+          "ComparisonMeasurementBatch",
+          "SourceQueryGeneration",
+          "dependency",
+          "reuse compact indexed queries and joint work (source wired; newcandidate verification pending)"
+        ],
+        [
+          "ComparisonMeasurementBatch",
+          "EvidenceMemoryReservation",
+          "dependency",
+          "M03 shared prepaid summary, not source residency (104r2 scoped engineering accepted; V01 full-cache proof separate)"
         ]
       ]
     },
@@ -2305,7 +2793,10 @@
         "AnalysisInvestigationIR",
         "AnalysisExtensionManifest",
         "ExtensionHostPort",
-        "PrivateImplementationTask"
+        "PrivateImplementationTask",
+        "ResearchProposalBundle",
+        "SavedAuditGapCollector",
+        "WorkbenchGapDelivery"
       ],
       "edges": [
         [
@@ -2409,6 +2900,36 @@
           "EvaluationReport",
           "dependency",
           "produces"
+        ],
+        [
+          "EvolutionWorkflow",
+          "ResearchProposalBundle",
+          "dependency",
+          "R00/RP/RG source-to-deterministic-code research (target)"
+        ],
+        [
+          "ResearchProposalBundle",
+          "StrategyCandidate",
+          "dependency",
+          "reviewed evidence; no automatic activation (target)"
+        ],
+        [
+          "WorkbenchGapDelivery",
+          "SavedAuditGapCollector",
+          "dependency",
+          "saved authorized result + frozen binding; actual composition"
+        ],
+        [
+          "SavedAuditGapCollector",
+          "EvolutionWorkflow",
+          "dependency",
+          "gap research ledger; no automatic activation"
+        ],
+        [
+          "SavedAuditGapCollector",
+          "RepairProposal",
+          "dependency",
+          "reads native audit only; never changes proposal readiness"
         ]
       ]
     },
@@ -2580,5 +3101,25 @@
       ]
     }
   ],
-  "contract_revision": "v1.1-review-contracts"
+  "contract_revision": "v1.1-review-contracts",
+  "implementation_snapshot": {
+    "date": "2026-10-18",
+    "ledger": "../agent-tasks/sprint-20261018/ledger.json",
+    "io_freeze": "../agent-tasks/sprint-20261018/io-freeze.md",
+    "authority": "production workbench jobs; runtime controller switch pending; native decisions only; offline P5/P6 retained",
+    "g00_core_contract": {
+      "revision": "implementation-v2-core/1",
+      "mapping": "docs/agent-tasks/sprint-20261018/g00-design-map.md",
+      "state": "design_approval_not_product_implementation",
+      "dispatch": "ledger tasks[].subtasks[]; five tracks; P4 deferred; RS2 ownership preserved"
+    },
+    "active_business_objectives": [
+      "jank",
+      "startup"
+    ],
+    "deferred_business_objectives": {
+      "interaction_latency": "Explicit human pause; retained design only, no implementation prerequisite"
+    },
+    "concurrent_cpp_writes": "Human confirmed external C++ sessions active; preserve current worktree. Final unified build/native validation waits for stable exact source.104r2 receipts remain fixed-snapshot evidence, not current mixed-source proof."
+  }
 }

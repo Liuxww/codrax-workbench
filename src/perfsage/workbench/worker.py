@@ -221,6 +221,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             semantic_version='prepared-directory-map/1',executable=sys.executable)
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]
+    config.pop('history_result_refs',None)
+    config.pop('history_comparison_pairs',None)
     if request.get('mode') and request.get('kind','trace')!='startup':
         config['jank_detection']=dict(config.get('jank_detection',{}),mode=request['mode'])
     from .contracts import analysis_threshold,duration_threshold
@@ -231,17 +233,36 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if 'fence_gap_threshold_ms' in request:
         config['jank_detection']=dict(config.get('jank_detection',{}),fence_gap_ms=analysis_threshold(request['fence_gap_threshold_ms']))
     if request.get('history_ids'):
-        history=[]
+        history=[];result_refs={}
         with store.db() as db:
             for history_id in request['history_ids']:
-                prior=db.execute("SELECT engine_run_id,status FROM jobs WHERE id=? AND project_id=?",(history_id,job['project_id'])).fetchone()
+                prior=db.execute("SELECT engine_run_id,status,request FROM jobs WHERE id=? AND project_id=?",(history_id,job['project_id'])).fetchone()
                 if not prior or prior['status'] not in ('completed','partial') or not prior['engine_run_id']:
                     raise ValueError('history_unavailable')
                 from .result_archives import summary as archive_summary
                 if archive_summary(db,history_id)['state'] not in ('local','archive_failed'):
                     raise WorkbenchError('history_results_archived',409,message='引用的历史结果已归档，请先加载结果再提交分析。')
-                history.append(prior['engine_run_id'])
-        config['history_runs']=history
+                run_id=prior['engine_run_id']
+                name='analysis.json' if json.loads(prior['request']).get('kind','trace')=='trace' else 'result.json'
+                artifact=db.execute("SELECT path,sha256 FROM artifacts WHERE job_id=? AND project_id=? AND name=? AND state='published'",
+                    (history_id,job['project_id'],name)).fetchone()
+                reference=None
+                if artifact:
+                    from .artifacts import _controlled
+                    try:
+                        reference=dict(path=str(_controlled(store,job['project_id'],artifact['path'])),sha256=artifact['sha256'])
+                    except WorkbenchError as exc:
+                        if exc.code!='input_unavailable' or not isinstance(exc.__cause__,FileNotFoundError):raise
+                        # A deleted registered result is missing, never a path guess.
+                        reference=None
+                if run_id in result_refs and result_refs[run_id]!=reference:raise ValueError('history_result_reference_conflict')
+                history.append(run_id);result_refs[run_id]=reference
+        config['history_runs']=list(dict.fromkeys(history))
+        config['history_result_refs']=result_refs
+    if 'history_comparison_pairs' in request:
+        from ..vnext.history_snapshots import validate_history_comparison_pairs
+        config['history_comparison_pairs']=validate_history_comparison_pairs(
+            request['history_comparison_pairs'],config['history_runs'])
     save_projection(store,job['id'],job['attempt'],'submit',frozen_entries=len(entries))
     if cancellation_requested(store,job['id'],job['attempt']):return None
     if planned_sources is not None:

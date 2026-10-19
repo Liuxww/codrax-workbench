@@ -1,0 +1,941 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP28",
+  "title": "GC、编译、类加载与运行时行为",
+  "author": "探运行时",
+  "date": "2026-10-18",
+  "timezone": "Asia/Shanghai",
+  "revision": 1,
+  "status": "research_submitted_for_review",
+  "reviewer": "RG7",
+  "implementation_owner": "A11",
+  "secondary_implementation_owner": "A05",
+  "business_objectives": ["jank", "startup"],
+  "analysis_objectives": ["frame_jank", "startup_delay", "interaction_latency"],
+  "objective_note": "R00 目标为 jank/startup；按 D12，运行时等待若落在操作到可见反馈的真实链上，只作为解释追加，不新增交互类根因 ID。",
+  "r00": {
+    "package_id": "R00-RP28",
+    "revision": "research-pool/1",
+    "question": "STW/并发回收、分配等待、编译装载的观测边界是什么？哪些是应用运行时必要工作，哪些可优化？",
+    "boundary_respected": {
+      "written": ["docs/agent-tasks/implementation-v2/research-deliveries/RP28.md", "docs/agent-tasks/implementation-v2/research-deliveries/RP28.json"],
+      "not_written": ["产品源码", "src/perfsage/knowledge/**", "台账", "其他 Agent 产物", "冻结基线"],
+      "not_read": ["真实 Trace", "私有源码", "设备配置", "密钥"]
+    },
+    "source_visibility_limitation": "aosp-art 与 oh-runtime 本地镜像为 partial clone(blob:none)，补拉 blob 在沙箱内被拒；正文按同一 commit 经官方公开 URL 取得，路径存在性用 git ls-tree 校验，镜像 HEAD 与该 commit 一致。"
+  },
+  "context_refs": [
+    "docs/architecture-v1/public-execution-source-map.md",
+    "docs/architecture-v1/optimization-conclusion-mapping.md",
+    "docs/architecture-v1/optimization-patterns.md",
+    "docs/native-optimization-advice.md",
+    "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+    "src/perfsage/knowledge/research_pool_index.json",
+    "src/perfsage/knowledge/public_mechanism_baseline.json"
+  ],
+  "existing_capability_reused": [
+    {
+      "capability": "GC 证据分等待/执行两类并分别与 Sleep/Running 求交",
+      "refs": ["native/analysis_evidence.cpp:53-59", "native/analysis_evidence.cpp:743-756", "native/mechanism_investigation.cpp:31-88"],
+      "verdict": "reuse_unchanged",
+      "note": "本页只扩名字空间与新增事实族，不重写交集语义。"
+    },
+    {
+      "capability": "gc_completion_wait/runtime_gc_pause/runtime_pause 归一为 gc_pause",
+      "refs": ["native/decision_projection.cpp:25", "docs/architecture-v1/optimization-conclusion-mapping.md"],
+      "verdict": "reuse_unchanged",
+      "note": "别名与首条根因口径不动。"
+    },
+    {
+      "capability": "证据文案已声明等待/并发不等于全局停顿",
+      "refs": ["native/unit_supplementary_explanations.cpp:3485-3491"],
+      "verdict": "reuse_and_support_with_facts",
+      "note": "P02 把这两句从声明变成可判事实。"
+    },
+    {
+      "capability": "ART JIT 标记三段式身份",
+      "refs": ["native/public_mechanisms.cpp:35-44", "native/public_mechanisms.cpp:134"],
+      "verdict": "reuse_unchanged",
+      "note": "P06 只对齐 supplementary 里另一套不一致正则。"
+    },
+    {
+      "capability": "AppImage 更新阶段身份",
+      "refs": ["native/public_mechanisms.cpp:45-47", "src/perfsage/knowledge/public_mechanism_baseline.json"],
+      "verdict": "reuse_unchanged"
+    },
+    {
+      "capability": "allocation_lifetime 配方 P12.01/.02/.04",
+      "refs": ["native/unit_optimization_knowledge.cpp:164-173"],
+      "verdict": "reuse_unchanged_missing_adapter",
+      "note": "缺的是二级适配器，配方本身不改。"
+    }
+  ],
+  "source_snapshot_refs": [
+    {
+      "snapshot_id": "ART-GC-RUN",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/garbage_collector.cc",
+      "lines": [[194, 235], [415, 437]],
+      "blob": "14556c5a27df7d2d9b0da6a7fc2e55a295f46fb7",
+      "sha256": "73affdb3b370b978fcda60d1fa3ff13e90c3e859ba4b58aa22698b78f1cae314",
+      "control_flow_and_emission": "Run() 首行 ScopedTrace(\"%s %s GC\" % PrettyCause(cause), GetName())；RunPhases() 在其内；ScopedPause 构造调用 ThreadList::SuspendAll(__FUNCTION__) 故 cause 恒为 ScopedPause，析构 RegisterPause 后 ResumeAll。",
+      "exact_excerpt": "ScopedTrace trace(android::base::StringPrintf(\"%s %s GC\", PrettyCause(gc_cause), GetName()));"
+    },
+    {
+      "snapshot_id": "ART-GC-CAUSE",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/gc_cause.cc",
+      "lines": [[31, 49]],
+      "blob": "ec213e50e8d1db53b363f2f5863e6d750ead07fe",
+      "sha256": "9918d8bb559d47bca41db5de2347306b7271c4bedc073c6e77a86bc1148b7397",
+      "control_flow_and_emission": "PrettyCause 的闭集字面，同时用于 atrace 名与 logcat 行首。",
+      "exact_excerpt": "case kGcCauseForAlloc: return \"Alloc\"; ... case kGcCauseForNativeAlloc: return \"NativeAlloc\"; ... case kGcCauseProfileSaver: return \"ProfileSaver\";"
+    },
+    {
+      "snapshot_id": "ART-GC-HEAP",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/heap.cc",
+      "lines": [[825, 875], [1978, 2030], [2059, 2081], [2947, 2991], [3686, 3730]],
+      "blob": "dcb25a08d72c477a892a49f1dbab09661d58b2ed",
+      "sha256": "f1635ed14755bd32ad1b490ed4f1b07d12e12aa520bfb5dc565fb14be19eabe1",
+      "control_flow_and_emission": "collector 实例化与 name_prefix(young)；AllocObjectWithAllocator 慢路径 WaitForGcToComplete(ForAlloc) 与 CollectGarbageInternal(ForAlloc) 在分配线程同步执行；OOME 兜底最多 5 次全堆 GC；LogGC 的 logcat 行含 paused/total 但条件输出；WaitForGcToComplete 发 SCOPED_TRACE \"GC: Wait For Completion <cause>\"。",
+      "exact_excerpt": "SCOPED_TRACE << \"GC: Wait For Completion \" << cause;  /  CollectGarbageInternal(tried_type, kGcCauseForAlloc, false, starting_gc_num + 1)"
+    },
+    {
+      "snapshot_id": "ART-THREADLIST-STW",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/thread_list.cc",
+      "lines": [[867, 925], [1053, 1074]],
+      "blob": "60e3d727f3202b77dbd9b33c32f981b1c8d9077b",
+      "sha256": "ef1f730092fe19c65fdf08b4f2bdee68d055139593291f3553c15edd3536e3c2",
+      "control_flow_and_emission": "SuspendAll 先开 \"Suspending mutator threads\"（到达全停的等待），取得 mutator_lock 后再 ATraceBegin(\"Mutator threads suspended for \"+cause)；ResumeAll 开头 ATraceEnd() 配对；两段语义不同。",
+      "exact_excerpt": "ATraceBegin((std::string(\"Mutator threads suspended for \") + cause).c_str());  /  ATraceEnd();  // Matching \"Mutator threads suspended ...\" in SuspendAll."
+    },
+    {
+      "snapshot_id": "ART-CC",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/concurrent_copying.cc",
+      "lines": [[73, 75], [238, 246], [2062, 2078]],
+      "blob": "f666a8f6cc02a45350ee153d7481f1447bb6a9cf",
+      "sha256": "d53719196c15dbe977837b6c8f74ef8d87f971e5e4a08fd64c87a71bdaa0033d",
+      "control_flow_and_emission": "name = name_prefix + \"concurrent copying\"；ScopedPause 在 CopyingPhase 与 RevokeThreadLocalMarkStacks 内构造，STW 窗口因此嵌套于外层 GC 区间。",
+      "exact_excerpt": ": GarbageCollector(heap, name_prefix + (name_prefix.empty() ? \"\" : \" \") + \"concurrent copying\")"
+    },
+    {
+      "snapshot_id": "ART-CMC",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/mark_compact.cc",
+      "lines": [[453, 454], [481, 482]],
+      "blob": "82f5e1baf5230804cb05cd9c6e86cc9242aa29e0",
+      "sha256": "5f9505c2e718ed8794bc3a094bded9f42795390975b8d2dd34b05c3453cbee01",
+      "control_flow_and_emission": "两个 CMC collector 名，均不以字面 \"mark compact\" 开头。",
+      "exact_excerpt": ": GarbageCollector(heap, \"young concurrent mark compact\")  /  : GarbageCollector(heap, \"concurrent mark compact\")"
+    },
+    {
+      "snapshot_id": "ART-SEMISPACE",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/semi_space.cc",
+      "lines": [[80, 83]],
+      "blob": "9ec44fa765a404980815756f9585da0eb49c7aef",
+      "sha256": "c585dd599165fd074f7d049d7f15008cfe1393d1c4a73e1e1553ef3ef56d839f",
+      "control_flow_and_emission": "collector 名为 semispace（无连字符），与现有规则字面 semi-space 不一致。",
+      "exact_excerpt": ": GarbageCollector(heap, name_prefix + (name_prefix.empty() ? \"\" : \" \") + \"semispace\")"
+    },
+    {
+      "snapshot_id": "ART-MARKSWEEP",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/mark_sweep.cc",
+      "lines": [[93, 95]],
+      "blob": "918e97fb966535440622221240c1fbb06bd98831",
+      "sha256": "dc04a8cf27b6ffdcc34eaa1465a9f04ce3b4d8fc0aea3ef2def70b739dfb7804",
+      "control_flow_and_emission": "concurrent mark sweep / mark sweep。",
+      "exact_excerpt": ": GarbageCollector(heap, name_prefix + (is_concurrent ? \"concurrent mark sweep\" : \"mark sweep\"))"
+    },
+    {
+      "snapshot_id": "ART-PARTIAL-MS",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/partial_mark_sweep.cc",
+      "lines": [[27, 28]],
+      "blob": "dc6d99e1dc5472a6a805181e5a9d5c4b2e0c9ece",
+      "sha256": "e5cccd8ab182c1d06d59cbc8245af259a63fa3bbae31a024edcb92d75ee3f4d1",
+      "control_flow_and_emission": "加 \"partial \" 前缀。",
+      "exact_excerpt": ": MarkSweep(heap, is_concurrent, name_prefix.empty() ? \"partial \" : name_prefix)"
+    },
+    {
+      "snapshot_id": "ART-STICKY-MS",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/sticky_mark_sweep.cc",
+      "lines": [[31, 32]],
+      "blob": "96c13229c03399ca1a4a6fdb51ef87f6ce00b8c1",
+      "sha256": "44313fa1c0d3cebc57cb22308ac67474991df502c90c6d6e71d15e0f5f13c659",
+      "control_flow_and_emission": "加 \"sticky \" 前缀，叠加 partial 后为 \"sticky \"（覆盖 partial）。",
+      "exact_excerpt": ": PartialMarkSweep(heap, is_concurrent, name_prefix.empty() ? \"sticky \" : name_prefix)"
+    },
+    {
+      "snapshot_id": "ART-GC-HEADER",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/collector/garbage_collector.h",
+      "lines": [[73, 81]],
+      "blob": "1f697fd596ffa743d0322d22319d03a784a09ec7",
+      "sha256": "b18c3640dde26021ebc5267b0032e6918285d7f56fbfce5f9d3042468669a9bd",
+      "control_flow_and_emission": "GetName() 返回构造传入的 name_，即运行时字面不是类型名。",
+      "exact_excerpt": "const char* GetName() const { return name_.c_str(); }"
+    },
+    {
+      "snapshot_id": "ART-HEAP-INL",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/gc/heap-inl.h",
+      "lines": [[45, 115]],
+      "blob": "b309dfad06819a02751d5cb8d999589165e4bc2f",
+      "sha256": "f507deffa50b639b80da452ae6f2aad5bea2ca13a8334f3b850d16a6c3350cf6",
+      "control_flow_and_emission": "分配模板入口，函数体内无 ScopedTrace，故 alloc site 无 trace 点位。",
+      "exact_excerpt": "inline mirror::Object* Heap::AllocObjectWithAllocator(Thread* self, ObjPtr<mirror::Class> klass, size_t byte_count, AllocatorType allocator, const PreFenceVisitor& pre_fence_visitor)"
+    },
+    {
+      "snapshot_id": "ART-RUNTIME-DEFAULT-GC",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/runtime.cc",
+      "lines": [[1788, 1789], [1810, 1810]],
+      "blob": "d6c11628feaf9422dbaceba4c82bd0e6224e6b90",
+      "sha256": "cfd9fb7f24e211718c43f32f5d571d821a6757b126c0758d9b0827a4b48dcbd7",
+      "control_flow_and_emission": "读屏障开启时前台 CC、后台 CCBackground；否则按 -Xgc 选项。决定常见标记是 young concurrent copying。",
+      "exact_excerpt": "gUseReadBarrier ? BackgroundGcOption(gc::kCollectorTypeCCBackground) : (gUseUserfaultfd ? BackgroundGcOption(gc::kCollectorTypeCMCBackground) : ...)  /  gUseReadBarrier ? gc::kCollectorTypeCC : xgc_option.collector_type_"
+    },
+    {
+      "snapshot_id": "ART-JIT",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "compiler/jit/jit_compiler.cc",
+      "lines": [[176, 222]],
+      "blob": "4ae3cd1f88b605012d49fabc87e1e17bbe1b4663",
+      "sha256": "03880f79625df1cc3c713375497f27c1d17a51725e1b333822e15d97c37a2a47",
+      "control_flow_and_emission": "SCOPED_TRACE 输出 \"JIT compiling <method> (kind=<n>) from <dex loc>\"；同函数末尾在编译队列为空时做 TrimMaps，仅有 TimingLogger 无 atrace 标记。",
+      "exact_excerpt": "SCOPED_TRACE << \"JIT compiling \" << method->PrettyMethod() << \" (kind=\" << compilation_kind << \")\" << \" from \" << method->GetDexFile()->GetLocation();"
+    },
+    {
+      "snapshot_id": "ART-CLASSLINKER",
+      "repo_id": "aosp-art",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "path": "runtime/class_linker.cc",
+      "lines": [[1753, 1762], [3520, 3520], [3570, 3578], [4550, 4552], [4618, 4642], [11290, 11291]],
+      "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+      "sha256": "17b7b002b230136f5f40d49cfad0316b9dbcda52dc5a5f2a5ad9629680289b88",
+      "control_flow_and_emission": "AppImage:Updating 在 Update 首行（失败分支仍在区间内）；ClassLinker::DefineClass 在 CanLoadClasses 检查通过后以类描述符为名开 ScopedTrace，cache-hit 加载不经过它；ClassLinker::FindClass 两个重载内无任何 trace；另有 RegisterExistingDexCache/RegisterDexFile <location> 与 GetHoldingClassOfCopiedMethod 三点。全文件仅 11 处 trace。",
+      "exact_excerpt": "ScopedTrace trace(descriptor);  (DefineClass, :3578)  /  ScopedTrace app_image_timing(\"AppImage:Updating\");"
+    },
+    {
+      "snapshot_id": "OH-FULLGC",
+      "repo_id": "oh-runtime",
+      "repository": "https://github.com/openharmony/arkcompiler_ets_runtime",
+      "commit": "35b51e259efb5e5e6f762250c7add4941ceae757",
+      "path": "ecmascript/mem/full_gc.cpp",
+      "lines": [[30, 47], [82, 83], [115, 116], [126, 127], [171, 172]],
+      "blob": "0d259170c7c3d94ae283fb4995a2cf0994a7c5f7",
+      "sha256": "299a3effde107dae8b2746e05c4ca7dcfb1c1b13120c4ebf34edf519dfbf4a6f",
+      "control_flow_and_emission": "ECMA_BYTRACE_NAME(HITRACE_LEVEL_COMMERCIAL, HITRACE_TAG_ARK, \"FullGC::RunPhases;GCReason<n>;Sensitive<n>;IsInBackground<n>;Startup<n>;Young<b>;Old<b>;huge<b>;NonMov<b>;TotCommit<b>;ObjSizeBeforeSensitive<b>\"); 子阶段名 FullGC::Initialize/Mark/Sweep/Finish；CMC 构建下 FullGC 被 ASSERT 禁用。",
+      "exact_excerpt": "ECMA_BYTRACE_NAME(HITRACE_LEVEL_COMMERCIAL, HITRACE_TAG_ARK, (\"FullGC::RunPhases;GCReason\" + std::to_string(static_cast<int>(gcStats->GetGCReason())) + \";Sensitive\" ...).c_str(), \"\");"
+    },
+    {
+      "snapshot_id": "OH-HEAP-WAIT",
+      "repo_id": "oh-runtime",
+      "repository": "https://github.com/openharmony/arkcompiler_ets_runtime",
+      "commit": "35b51e259efb5e5e6f762250c7add4941ceae757",
+      "path": "ecmascript/mem/heap.cpp",
+      "lines": [[381, 391], [1902, 1925]],
+      "blob": "93e332b1108d339b8edc20ad43950548e82c4442",
+      "sha256": "190ffb1335a5c1863680038376031190830642e4510f414ba7b58d5b501d942e",
+      "control_flow_and_emission": "WaitGCFinished 先 ThreadSuspensionScope 再发 \"SuspendTime::WaitGCFinished\" 并在 condvar 上等待（等待语义非 STW）；CheckOngoingConcurrentMarkingImpl 在分配路径上让 mutator 线程同步 ProcessMarkStack 并等待并发标记结束，标记名为调用方传入的动态 traceName。",
+      "exact_excerpt": "ECMA_BYTRACE_NAME(HITRACE_LEVEL_COMMERCIAL, HITRACE_TAG_ARK, \"SuspendTime::WaitGCFinished\", \"\");"
+    },
+    {
+      "snapshot_id": "OH-GCSTATS",
+      "repo_id": "oh-runtime",
+      "repository": "https://github.com/openharmony/arkcompiler_ets_runtime",
+      "commit": "35b51e259efb5e5e6f762250c7add4941ceae757",
+      "path": "ecmascript/mem/gc_stats.h",
+      "lines": [[68, 69]],
+      "blob": "a7aed23b8165d227710dbbb56a6c700ff607d0b4",
+      "sha256": "452c36c0886972b3cc3ff68f678a1db9346bf967a06a872aa91ee072970fa96b",
+      "control_flow_and_emission": "TRACE_GC 只是 GCStats::Scope 计时对象，不产生 trace 标记。",
+      "exact_excerpt": "#define TRACE_GC(scope_id, gc_stats) [[maybe_unused]] GCStats::Scope sp(scope_id, gc_stats)"
+    },
+    {
+      "snapshot_id": "OH-CONCURRENT-MARKER",
+      "repo_id": "oh-runtime",
+      "repository": "https://github.com/openharmony/arkcompiler_ets_runtime",
+      "commit": "35b51e259efb5e5e6f762250c7add4941ceae757",
+      "path": "ecmascript/mem/concurrent_marker.cpp",
+      "lines": [[81, 83], [111, 111], [193, 193]],
+      "blob": "6b44d77b0e5b6352a52ceffd348c1600386d0616",
+      "sha256": "7564ffc4bbeabcd6930f21c63ea678580b0bcb6323b3b2a2c5ddefe11560de80",
+      "control_flow_and_emission": "并发标记与 ReMark 的 ECMA_BYTRACE_NAME 点位，以及 GC::MarkOldToNew。",
+      "exact_excerpt": "ECMA_BYTRACE_NAME(HITRACE_LEVEL_COMMERCIAL, HITRACE_TAG_ARK, \"GC::MarkOldToNew\", \"\");"
+    },
+    {
+      "snapshot_id": "OH-RUNTIME-LOCK",
+      "repo_id": "oh-runtime",
+      "repository": "https://github.com/openharmony/arkcompiler_ets_runtime",
+      "commit": "35b51e259efb5e5e6f762250c7add4941ceae757",
+      "path": "ecmascript/runtime_lock.cpp",
+      "lines": [[20, 26]],
+      "blob": "7ccac15310399902a6fc93fa3cf7d403ae0bc24a",
+      "sha256": "27ae30ae0af396e8fda37d71fcd83a696f9f95b56112231b99a1000e323a5271",
+      "control_flow_and_emission": "R00 声明为 runtime_lock.cc，实际文件为 .cpp 且仅 26 行，转调 RuntimeLock，无 trace 发射。",
+      "exact_excerpt": "RuntimeLockHolder::RuntimeLockHolder(JSThread *thread, Mutex &mtx) : thread_(thread), mtx_(mtx) { RuntimeLock(thread_, mtx_); }"
+    },
+    {
+      "snapshot_id": "HITRACE-LEVEL-FILTER",
+      "repo_id": "oh-hitrace",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "lines": [[69, 69], [206, 212], [719, 733]],
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "sha256": "40f04095a9a5ea5791e9a71e2d6758ecab4f495e885eded6dfaee8e032cecac0",
+      "control_flow_and_emission": "级别门槛来自系统参数 TRACE_LEVEL_THRESHOLD（代码默认 HITRACE_LEVEL_MAX）；AddHitraceMeterMarker 在 level < threshold 时直接 return；HITRACE_TAG_COMMERCIAL 会把 level 提升为 COMMERCIAL。",
+      "exact_excerpt": "if ((traceMarker.level < g_levelThreshold) || (traceMarker.tag == HITRACE_TAG_APP && g_appTagMatchPid > 0 && g_appTagMatchPid != traceMarker.pid)) { return; }"
+    },
+    {
+      "snapshot_id": "HITRACE-LEVEL-ENUM",
+      "repo_id": "oh-hitrace",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/include/hitrace_meter/hitrace_meter_c.h",
+      "lines": [[27, 31]],
+      "blob": "0183ae51bf8a18c80571be1a7724ea9323054593",
+      "sha256": "86e220f745dfdf7e49a83ae8768afa47fe63f12ddea04ff5bf5b0145d73c3af3",
+      "control_flow_and_emission": "输出级别枚举，COMMERCIAL 为最高值 3。",
+      "exact_excerpt": "HITRACE_LEVEL_DEBUG = 0, HITRACE_LEVEL_INFO = 1, HITRACE_LEVEL_CRITICAL = 2, HITRACE_LEVEL_COMMERCIAL = 3, HITRACE_LEVEL_MAX = HITRACE_LEVEL_COMMERCIAL,"
+    },
+    {
+      "snapshot_id": "HITRACE-COMMERCIAL-TAG",
+      "repo_id": "oh-hitrace",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/include/hitrace_meter/hitrace_meter.h",
+      "lines": [[94, 94]],
+      "blob": "65f0990341c6bee1369699b6f7858b55439cce57",
+      "sha256": "c0ce21881484a25d9aacd2b2ffd7b596941c8f634643aacea13cec01b9879f1e",
+      "control_flow_and_emission": "商业版本 tag 位定义。",
+      "exact_excerpt": "constexpr uint64_t HITRACE_TAG_COMMERCIAL = (1ULL << 5); // Tag for commercial version."
+    }
+  ],
+  "coverage": [
+    {
+      "entry": "gc_marker_identity_art",
+      "existing": "gc_kind 两族(等待/执行)已实现，名字空间不全",
+      "proposal_refs": ["RP28.P01"],
+      "unobserved": ["本轮无真实 Trace，未在样本上确认发射"]
+    },
+    {
+      "entry": "stw_vs_concurrent_art",
+      "existing": "kind=2 收 STW 名但 gc_workers 从未填充，最终丢弃",
+      "proposal_refs": ["RP28.P02"],
+      "unobserved": ["并发 GC 线程 CPU", "其他线程被冻结时长"]
+    },
+    {
+      "entry": "allocation_trigger_identity_art",
+      "existing": "gc_execution 只有 Running 交集，无 cause/执行身份",
+      "proposal_refs": ["RP28.P03"],
+      "unobserved": ["alloc site（ART 无点位）", "等待对方的真实 cause（只在 logcat）"]
+    },
+    {
+      "entry": "runtime_stop_the_world_adapter",
+      "existing": "消费者存在，生产者不存在",
+      "proposal_refs": ["RP28.P04"],
+      "unobserved": ["跨线程 affected_tids 的完整证明"]
+    },
+    {
+      "entry": "gc_marker_identity_oh",
+      "existing": "零覆盖",
+      "proposal_refs": ["RP28.P05"],
+      "unobserved": ["TRACE_LEVEL_THRESHOLD 实际值", "动态 traceName 的调用方常量集", "CMC 构建名空间"]
+    },
+    {
+      "entry": "jit_boundary",
+      "existing": "public_mechanisms 正确；supplementary 正则不匹配",
+      "proposal_refs": ["RP28.P06"],
+      "unobserved": ["TrimMaps 尾段（无标记）", "编译线程池身份"]
+    },
+    {
+      "entry": "class_loading_boundary",
+      "existing": "词法规则过宽；DefineClass 的描述符切片未被识别",
+      "proposal_refs": ["RP28.P07"],
+      "unobserved": ["按类量化加载成本", "DefineClass 的 dex/加载器身份", "FindClass 与 cache-hit 路径点位"]
+    },
+    {
+      "entry": "art_runtime_lock_monitor",
+      "existing": "归 RP26（同 RG7）",
+      "proposal_refs": [],
+      "unobserved": ["本页不提案，避免两套锁规则"]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP28.P01",
+      "question_id": "GAP.RP28.gc-marker-name-space",
+      "title": "ART GC 外层标记名空间补全",
+      "type": "fact_rule_repair",
+      "problem": "execution 规则把 cause 与 collector 写成 5+5 项固定字面，且三项与固定版本源码不一致，真实 GC 运行被漏识别。",
+      "status": "source_verified",
+      "disposition": "implementable",
+      "fixed_source_evidence": [
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/garbage_collector.cc:194-195", "fact": "标记名恒为 <PrettyCause> <GetName()> GC"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/gc_cause.cc:31-49", "fact": "cause 闭集 19 个字面（None 除外 18）"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/mark_compact.cc:453-454,481-482", "fact": "young concurrent mark compact / concurrent mark compact"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/semi_space.cc:80-83", "fact": "semispace（无连字符）"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/mark_sweep.cc:93-95", "fact": "concurrent mark sweep / mark sweep"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/partial_mark_sweep.cc:27-28", "fact": "partial 前缀"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/sticky_mark_sweep.cc:31-32", "fact": "sticky 前缀"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/concurrent_copying.cc:73-75 + runtime/gc/heap.cc:848-859", "fact": "concurrent copying / young concurrent copying"},
+        {"ref": "aosp-art@ed6c006/runtime/runtime.cc:1788-1789,1810", "fact": "读屏障下默认 CC/CCBackground"}
+      ],
+      "current_implementation_refs": [
+        "native/analysis_evidence.cpp:53-59",
+        "native/analysis_evidence.cpp:81-82",
+        "native/analysis_evidence.cpp:743-756",
+        "native/unit_supplementary_explanations.cpp:317-319",
+        "native/mechanism_investigation.cpp:43-58"
+      ],
+      "required_facts": ["关键线程函数名原文（已剥 HiTrace 封套）", "marker_complete", "stack", "半开区间 start/end", "该函数所属 tid", "Running 状态区间"],
+      "observable_edges": ["atrace B/E 或完整 slice", "source_call_id/source_line 定位"],
+      "causal_conditions": [
+        "C1 名匹配 ^(<cause>) ((young|partial|sticky) )?(<collector>) GC$，cause/collector 取固定 commit 的闭集",
+        "C2 该函数在 analyzed thread 且 closed",
+        "C3 impact = union(Running ∩ interval) >= explanation_min_duration_ms"
+      ],
+      "counterexamples": [
+        "GC CopyingPhase / ProcessMarkStack. / FullGC::Mark 等阶段名不是外层 GC",
+        "其他线程的 GC 区间不得计入关键线程",
+        "None … GC 不会出现（kGcCauseNone 不传给 CollectGarbageInternal），不要为其建分支",
+        "采集端名字截断不改变前缀判定，但不得据此补全 cause"
+      ],
+      "version_scope": {
+        "aosp_art": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3 (25Q2-release / android-16 分支)",
+        "applies_to": "ART 使用 GarbageCollector::Run + PrettyCause 形态的版本",
+        "not_applies_to": "改用其他 trace 命名或删去 PrettyCause 前缀的私有运行时"
+      },
+      "before_after_behavior": {
+        "before": "young CMC、semispace、sticky/partial MS、非 5 项 cause 的 GC 不进入 evidence.gc，不产生 gc_execution",
+        "after": "上述 GC 追加为 gc_execution（supplementary）；gc_pause 首条、次序、人口与统计口径不变",
+        "change_class": "有意的能力变化（false negative 修复），需在实施设计里声明"
+      },
+      "implementation_target": "native/analysis_evidence.cpp::gc_kind 改为 cause/collector 闭集字面表（保留 ends_with(\" GC\") 快判）；unit_supplementary_explanations.cpp 的 runtime_pause 规则不动",
+      "budget_cost": {
+        "asymptotic": "O(1) 每函数名（闭集比较表）",
+        "new_queries": "none",
+        "memory": "闭集常量表，KB 级",
+        "budget_decision_order": "不变"
+      },
+      "test_cases": {
+        "positive": ["Alloc young concurrent mark compact GC", "HomogeneousSpaceCompact semispace GC", "ProfileSaver concurrent copying GC", "sticky mark sweep GC", "ClassLinker concurrent copying GC"],
+        "negative": ["GC CopyingPhase", "Suspending mutator threads", "Alloc concurrent copying", "None concurrent copying GC", "FullGC::RunPhases;GCReason2;..."],
+        "regression": ["GC: Wait For Completion Alloc 仍为 gc_completion_wait", "gc_pause 首条与次序不变", "subthreshold Running 不产生结论"]
+      },
+      "missing": ["真实 Trace 上的发射确认（本轮禁止）", "换版本后需按 gc_cause.cc/collector 构造重新核闭集"],
+      "duplicate_of": null,
+      "increment_over_existing": "现有规则只覆盖 5 cause × 4 collector 写法；本提案用固定 commit 的真实闭集替换，并给出 3 处字面错误的逐条证据。",
+      "optimization_action": {
+        "kind": "reduce_unnecessary_work",
+        "readiness": "condition_not_met_by_evidence_alone",
+        "note": "本提案先修事实与识别；真正的优化动作由已有 allocation_lifetime/P12 配方在获得 alloc site 后才能判。"
+      }
+    },
+    {
+      "proposal_key": "RP28.P02",
+      "question_id": "GAP.RP28.pause-vs-concurrent-cpu",
+      "title": "STW 窗口独立事实与「非 STW 部分」",
+      "type": "mechanism_fact",
+      "problem": "无法回答「这段 GC 里有多少是 STW」；证据文案已声称等待/并发不等于停顿，但 STW 事实被丢弃。",
+      "status": "source_verified",
+      "disposition": "implementable",
+      "fixed_source_evidence": [
+        {"ref": "aosp-art@ed6c006/runtime/thread_list.cc:876,918,1061,1074", "fact": "Suspending mutator threads 是到达暂停的等待；Mutator threads suspended for <cause> 才是暂停区间，ResumeAll 开头 ATraceEnd 配对"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/garbage_collector.cc:415-437", "fact": "ScopedPause 构造 SuspendAll(__FUNCTION__) ⇒ GC 的 cause 恒为 ScopedPause；析构 RegisterPause 后 ResumeAll"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/garbage_collector.cc:206,224-229", "fact": "RunPhases 在 Run 内、ScopedPause 在 RunPhases 内，故同线程嵌套；全暂停时 RegisterPause(duration)"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/concurrent_copying.cc:238-246,2062-2078", "fact": "ScopedPause 实例点"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/mark_compact.cc:857,5199 / mark_sweep.cc:145,150", "fact": "其它 collector 的 ScopedPause 实例点"}
+      ],
+      "current_implementation_refs": [
+        "native/analysis_evidence.cpp:57",
+        "native/analysis_evidence.cpp:743-756",
+        "native/analysis_evidence.cpp:945",
+        "native/mechanism_investigation.cpp:39-41,67-87",
+        "native/analysis_evidence.h:115",
+        "native/unit_supplementary_explanations.cpp:3464-3495"
+      ],
+      "required_facts": ["STW B/E 配对区间与 tid", "同 tid 的 GC 外层区间", "B/E 栈嵌套次序"],
+      "observable_edges": ["ATraceBegin/ATraceEnd 配对", "同线程区间包含关系"],
+      "causal_conditions": [
+        "C1 W 名匹配 ^Mutator threads suspended for (.+)$ 且在同一 tid 的 B/E 栈上完成配对",
+        "C2 存在同 tid 外层 GC O 使 O.start<=W.start 且 W.end<=O.end ⇒ W 计入该次 GC 的 STW",
+        "C3 STW(gc)=union(W ∩ O)；NON_STW(gc)=O \\ STW(gc)，仅为区间差不是 CPU",
+        "C4 cause != ScopedPause 且不被任何 GC 外层包含 ⇒ runtime_suspend_all，不进 GC 事实族",
+        "C5 缺配对（截断/缺 E）⇒ STW=unknown，不得用 O 代替"
+      ],
+      "counterexamples": [
+        "Suspending mutator threads 是到达暂停的等待，不计入 STW",
+        "嵌套 SuspendAll 必须按 B/E 栈配对，不能按名字就近配对",
+        "RegisterPause 在 ResumeAll 之前（析构里），logcat paused 与 trace W 端点不可互相换算",
+        "全暂停 GC 的 paused=total 不代表每次都存在 W",
+        "W 的时长不是其他线程被冻结的时长"
+      ],
+      "version_scope": {
+        "aosp_art": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+        "applies_to": "ThreadList::SuspendAll 以 ATraceBegin 发 Mutator threads suspended 的版本",
+        "not_applies_to": "无该标记的版本或采集端丢弃 B/E 的情形"
+      },
+      "before_after_behavior": {
+        "before": "kind=2 的 STW 名只用于从未填充的 gc_workers，最终被丢弃；只有文案声明",
+        "after": "新增 gc_stw 事实族与 NON_STW 区间差；gc_execution/gc_pause 数值不变",
+        "change_class": "纯追加（新事实族）"
+      },
+      "implementation_target": "native/analysis_evidence.cpp 新增 kind 3 与 gc_stw 输出；native/mechanism_investigation.cpp::gc 新增列；native/unit_verdict_projection.cpp:670-707 追加 STW 摘要",
+      "budget_cost": {
+        "asymptotic": "O(事件数) 每 tid 一次 B/E 栈扫描",
+        "new_queries": "none（复用已读函数与状态区间）",
+        "memory": "与 gc_functions 同阶",
+        "budget_decision_order": "不变"
+      },
+      "test_cases": {
+        "positive": ["Alloc concurrent copying GC 内含两个 …for ScopedPause 窗口 ⇒ STW=并集、NON_STW=外层−STW、gc_execution 不变"],
+        "negative": ["只有 Mutator threads suspended for Heap::PerformHomogeneousSpaceCompact 且无外层 GC ⇒ runtime_suspend_all", "只有 Suspending mutator threads ⇒ 无 STW", "缺 E 的窗口 ⇒ STW=unknown"],
+        "regression": ["嵌套窗口不重复计入", "STW 不作 gc_execution", "首条根因与区间并集规则不变"]
+      },
+      "missing": ["并发 GC worker CPU：需要同进程 GC 线程角色与 GC 实例身份或 logcat paused/total，均不在现有采集", "W 端点与 logcat paused 的差值量化"],
+      "duplicate_of": null,
+      "increment_over_existing": "首次把 STW 作为可判事实（含嵌套证明与反例），并明确它与「并发 CPU」不可互换。"
+    },
+    {
+      "proposal_key": "RP28.P03",
+      "question_id": "GAP.RP28.allocation-wait-identity",
+      "title": "谁在跑 GC：cause→执行身份与重复触发",
+      "type": "mechanism_fact",
+      "problem": "gc_execution 只说明该线程在区间内 Running，不区分自跑 GC 与 GC 守护线程；一次分配的多次 GC 尝试也未表达。",
+      "status": "source_verified",
+      "disposition": "implementable_partial",
+      "fixed_source_evidence": [
+        {"ref": "aosp-art@ed6c006/runtime/gc/heap.cc:1980-1981", "fact": "分配失败先 WaitForGcToComplete(ForAlloc)"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/heap.cc:2027-2030", "fact": "CollectGarbageInternal(tried_type, ForAlloc, ...) 在分配线程同步执行"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/heap.cc:2059-2081", "fact": "OOME 兜底 do/while 最多 kMaxGcAttempts=5 次全堆 GC（清软引用）"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/heap.cc:3686-3730", "fact": "WaitForGcToCompleteLocked：trace 为 GC: Wait For Completion <cause>；对方 cause 只进 logcat"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/heap.cc:3701-3708,3722-3727", "fact": "非 GC 线程跑集合即 running_collection_is_blocking_=true（仅 VLOG/logcat）"},
+        {"ref": "aosp-art@ed6c006/runtime/gc/collector/garbage_collector.cc:194-195", "fact": "cause 出现在外层标记名第一位"}
+      ],
+      "current_implementation_refs": [
+        "native/analysis_evidence.cpp:743-756,942-966",
+        "native/mechanism_investigation.cpp:43-58",
+        "native/unit_verdict_projection.cpp:670-707",
+        "native/unit_supplementary_explanations.cpp:3485-3491"
+      ],
+      "required_facts": ["外层标记的 cause", "该区间的 tid", "analyzed tid", "同一 tid 上相邻 Alloc 区间"],
+      "observable_edges": ["标记名第一位枚举", "区间并集"],
+      "causal_conditions": [
+        "C1 从外层名解析 cause 并落为 gc_cause",
+        "C2 cause ∈ {Alloc,NativeAlloc} 且区间在 analyzed thread ⇒ gc_self_run=true，区间内 Running∪Sleep 均为该线程自身阻塞",
+        "C3 cause == Background 且区间在 analyzed thread ⇒ 该线程是运行时 GC 线程，其 Running 不归入应用关键帧成本",
+        "C4 同一 analyzed thread 上相邻 Alloc 区间保留为多个 gc_attempt，影响按并集计不求和",
+        "C5 GC: Wait For Completion <cause> 的 cause 表示「我要做什么」，对方 cause 在 trace 侧不可得 ⇒ unknown"
+      ],
+      "counterexamples": [
+        "Background 区间出现在 analyzed thread 且该线程就是 HeapTaskDaemon（阻塞分析递归到依赖线程时）",
+        "一次分配 5 次全堆 GC 只证明 5 次回收尝试，不证明 5 次业务 GC 决策",
+        "Explicit（Runtime.gc()）由调用线程执行，不等于分配压力",
+        "CollectorTransition 是收集器切换，不等于用户可见回收压力"
+      ],
+      "version_scope": {
+        "aosp_art": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+        "applies_to": "AllocObjectWithAllocator 慢路径以 ForAlloc 同步跑 GC 并带 OOME 重试的版本",
+        "not_applies_to": "把分配 GC 移到独立线程或改变 cause 命名的私有运行时"
+      },
+      "before_after_behavior": {
+        "before": "gc_execution 无 cause/身份；连续 GC 尝试被并成一个数值",
+        "after": "追加 gc_cause/gc_self_run/gc_attempts 详情；gc_pause/gc_execution 主数值与首条根因不变",
+        "change_class": "纯追加"
+      },
+      "implementation_target": "native/analysis_evidence.cpp 解析 cause 进 gc 证据；native/mechanism_investigation.cpp::gc 按 cause 分支；native/unit_verdict_projection.cpp:670-707 追加详情",
+      "budget_cost": {
+        "asymptotic": "O(1) 每区间（枚举比较）",
+        "new_queries": "none",
+        "memory": "每区间一个 cause 字段",
+        "budget_decision_order": "不变"
+      },
+      "test_cases": {
+        "positive": ["Alloc concurrent copying GC 在 UI tid ⇒ cause=Alloc、self_run=true", "3 个重叠 Alloc 区间 ⇒ attempts=3 且影响=并集"],
+        "negative": ["Background … GC 在 HeapTaskDaemon 且 UI tid 无 GC ⇒ 不给 UI 加成本", "GC: Wait For Completion NativeAlloc ⇒ 只给等待"],
+        "regression": ["CollectorTransition 不新增用户可见根因", "并集不重复计时长"]
+      },
+      "missing": ["alloc site：ART 在 AllocObjectWithAllocator 无 trace 点位（heap-inl.h:45-115），需 Java 侧分配采样/perfetto 分配源/配置级采集，属新范围", "等待对方的真实 cause（仅 logcat）"],
+      "duplicate_of": null,
+      "increment_over_existing": "把「谁在跑 GC」变成可由标记名判定的条件，并给出一次分配多次 GC 的区间计量规则。"
+    },
+    {
+      "proposal_key": "RP28.P04",
+      "question_id": "GAP.RP28.no-l2-adapter",
+      "title": "runtime/stop_the_world 的 L2 适配器",
+      "type": "adapter_implementation",
+      "problem": "scenario_evidence 的 runtime 家族有消费者、无生产者，allocation_lifetime 无法获得二级证据。",
+      "status": "source_verified",
+      "disposition": "implementable",
+      "fixed_source_evidence": [
+        {"ref": "project/native/unit_supplementary_explanations.cpp:2761-2770", "fact": "消费者读取 family=runtime、kind=stop_the_world、affected_tids，产出 runtime_gc_pause"},
+        {"ref": "project/native/unit_lifecycle_facts.cpp:142-396", "fact": "records 只组装 ipc/lock/resource_limit 与显式 scenario_records，无 runtime"},
+        {"ref": "project/native/unit_supplementary_explanations.cpp:2630-2636", "fact": "消费者校验 relationship.kind/identity/evidence_refs/intervals 齐全"},
+        {"ref": "aosp-art@ed6c006/runtime/thread_list.cc:918,1061", "fact": "STW 窗口来源（同 P02）"},
+        {"ref": "aosp-art@ed6c006/runtime/thread_list.cc:1090", "fact": "kSuspensionImmune 在 ResumeAllInternal 才清除，说明并非所有线程都参与暂停"}
+      ],
+      "current_implementation_refs": [
+        "native/unit_supplementary_explanations.cpp:2761-2770",
+        "native/unit_lifecycle_facts.cpp:103,142-212,277-306,393-396",
+        "native/unit_optimization_knowledge.cpp:164-173"
+      ],
+      "required_facts": ["STW 窗口及其发射 tid", "analyzed tid", "analyzed tid 在窗口两端的调度状态跳变"],
+      "observable_edges": ["B/E 配对窗口", "同 tid 状态跳变"],
+      "causal_conditions": [
+        "C1 产出 family=runtime, kind=stop_the_world, start_ns/end_ns 为裁剪后的 W",
+        "C2 affected_tids 仅在 (a) analyzed==发射 tid（gc_stw_same_thread）或 (b) analyzed!=发射 tid 但两端各有调度状态跳变（gc_stw_scheduler_boundary）时写入",
+        "C3 都不满足 ⇒ 不写该 tid，audit 记 affected_tid_unproven",
+        "C4 relationship.kind=gc_pause、waiting_thread_id=analyzed tid、identity 与 evidence_refs 齐备"
+      ],
+      "counterexamples": [
+        "ART 只暂停 Runnable/holding mutator lock 的线程；kSuspensionImmune 与未注册 native 线程不受影响，「在窗口内」不等于被暂停",
+        "debugger/其他 cause 的 SuspendAll 不得当 GC 停顿",
+        "窗口跨越 analyzed tid 的 D/IO 等待时不得整段算成 GC 造成"
+      ],
+      "version_scope": {
+        "aosp_art": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+        "project": "与 P02 同时落地；无 P02 则无输入"
+      },
+      "before_after_behavior": {
+        "before": "runtime 记录永不产生，runtime_gc_pause 分支不可达",
+        "after": "满足 C2 时产生 runtime_gc_pause（→gc_pause）；不满足时保持缺失并记 audit",
+        "change_class": "纯追加（补可达分支），但会新增 gc_pause 证据来源，需行为测试"
+      },
+      "implementation_target": "native/unit_lifecycle_facts.cpp::query_bounded 新增 runtime 分支（受既有 256 条记录预算与 complete=false 截断约束）",
+      "budget_cost": {
+        "asymptotic": "O(窗口数 × 状态跳变) 每 analyzed tid",
+        "new_queries": "none（复用 states 与 gc_stw）",
+        "memory": "受 256 条记录预算约束",
+        "budget_decision_order": "沿用既有截断与 audit"
+      },
+      "test_cases": {
+        "positive": ["UI tid 自跑 Alloc GC 且窗口在 UI tid ⇒ runtime 记录 + runtime_gc_pause", "窗口在 HeapTaskDaemon、UI tid 两端有状态跳变 ⇒ affected_tids=[ui]"],
+        "negative": ["UI tid 全程 Running（native 免疫）⇒ 不写 affected，audit=affected_tid_unproven", "窗口无外层 GC ⇒ 无 runtime 记录"],
+        "regression": ["ipc/lock/task/resource_limit 记录不变", "256 条预算截断仍记 complete=false"]
+      },
+      "missing": ["跨线程 affected_tids 的完整证明（只能边界对齐，不能穷举）", "suspension-immune 的线程级事实（trace 侧无该标志）"],
+      "duplicate_of": null,
+      "increment_over_existing": "把「有消费者无生产者」变成可实现的窄适配器，并把不可证明的 affected_tids 明确留缺。"
+    },
+    {
+      "proposal_key": "RP28.P05",
+      "question_id": "GAP.RP28.oh-runtime-gc",
+      "title": "OH ArkTS GC 与等待标记",
+      "type": "mechanism_fact",
+      "problem": "现有 OH 规则全是 ART 名字，对 ArkTS 的 GC 标记零覆盖。",
+      "status": "source_verified",
+      "disposition": "implementable",
+      "fixed_source_evidence": [
+        {"ref": "oh-runtime@35b51e2/ecmascript/mem/full_gc.cpp:34-45", "fact": "结构化标记 FullGC::RunPhases;GCReason<n>;Sensitive;IsInBackground;Startup;Young;Old;huge;NonMov;TotCommit;ObjSizeBeforeSensitive"},
+        {"ref": "oh-runtime@35b51e2/ecmascript/mem/full_gc.cpp:82,115,126,171", "fact": "FullGC::Initialize/Mark/Sweep/Finish 子阶段"},
+        {"ref": "oh-runtime@35b51e2/ecmascript/mem/full_gc.cpp:32", "fact": "CMC 构建下 FullGC 被 ASSERT 禁用"},
+        {"ref": "oh-runtime@35b51e2/ecmascript/mem/heap.cpp:381-391", "fact": "SuspendTime::WaitGCFinished 是 condvar 等待"},
+        {"ref": "oh-runtime@35b51e2/ecmascript/mem/heap.cpp:1902-1925", "fact": "分配路径可同步 ProcessMarkStack 并等待并发标记结束，名为调用方动态 traceName"},
+        {"ref": "oh-runtime@35b51e2/ecmascript/mem/concurrent_marker.cpp:193", "fact": "GC::MarkOldToNew"},
+        {"ref": "oh-hitrace@0f54bbf/interfaces/native/innerkits/src/hitrace_meter.cpp:725-733", "fact": "level < g_levelThreshold 直接丢弃；COMMERCIAL tag 会把 level 提升为 COMMERCIAL"},
+        {"ref": "oh-hitrace@0f54bbf/interfaces/native/innerkits/include/hitrace_meter/hitrace_meter_c.h:27-31", "fact": "DEBUG0 INFO1 CRITICAL2 COMMERCIAL3"}
+      ],
+      "current_implementation_refs": [
+        "native/unit_supplementary_explanations.cpp:2890-2896",
+        "native/unit_supplementary_explanations.cpp:2880-2903",
+        "native/unit_supplementary_explanations.cpp:2568-2580",
+        "native/hitrace_name.h:7-45"
+      ],
+      "required_facts": ["OH GC 标记名及其分号字段", "级别门槛是否允许 COMMERCIAL", "外层 GC 与子阶段的包含关系"],
+      "observable_edges": ["ECMA_BYTRACE_NAME 的 HiTrace 标记（COMMERCIAL 级）", "字段截断边界"],
+      "causal_conditions": [
+        "C1 名以 FullGC::RunPhases;GCReason 开头 ⇒ 解析 GCReason/Sensitive/IsInBackground/Startup/Young/Old/huge/NonMov/TotCommit/ObjSizeBeforeSensitive",
+        "C2 IsInBackground1 ⇒ gc_trigger=background，与用户操作触发互斥",
+        "C3 SuspendTime::WaitGCFinished ⇒ gc_completion_wait（OH 族），只算等待",
+        "C4 FullGC::Initialize|Mark|Sweep|Finish 与 GC::MarkOldToNew 只在外层存在时做归属",
+        "C5 动态 traceName 仅在能追到调用方常量名时判定，否则 unknown",
+        "C6 仅在确认 TRACE_LEVEL_THRESHOLD 允许 COMMERCIAL 时才可据「无标记」下结论，否则标 harvest_level_unknown"
+      ],
+      "counterexamples": [
+        "CMC 构建 FullGC 被禁用，该名不出现不能推出无 GC",
+        "ECMA_BYTRACE_NAME 可被构建裁剪",
+        "TRACE_GC 只是计时对象不是标记",
+        "分号字段可能被采集长度截断，只能解析完整出现的字段"
+      ],
+      "version_scope": {
+        "oh_runtime": "35b51e259efb5e5e6f762250c7add4941ceae757 (OpenHarmony-6.0-Release 镜像 HEAD)",
+        "oh_hitrace": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+        "not_applies_to": "CMC 默认开启且 FullGC 被禁用的构建（需另核 CMC 名空间）"
+      },
+      "before_after_behavior": {
+        "before": "OH GC 完全不可见（0 覆盖）",
+        "after": "新增 oh_gc_full/oh_gc_wait 两条工作规则与字段事实；ART 规则不受影响",
+        "change_class": "纯追加（新平台族）"
+      },
+      "implementation_target": "native/analysis_evidence.cpp 新增 OH GC 名字族与字段解析（独立于 ART 的 gc_kind 分支）；native/unit_supplementary_explanations.cpp 新增 work_rules 与 work_titles 条目",
+      "budget_cost": {
+        "asymptotic": "O(1) 前缀比较 + 有界 10 字段切分",
+        "new_queries": "none",
+        "memory": "每标记一条小结构",
+        "budget_decision_order": "不变"
+      },
+      "test_cases": {
+        "positive": ["FullGC::RunPhases;GCReason2;Sensitive0;IsInBackground1;Startup0;Young…;TotCommit… ⇒ 字段正确、gc_trigger=background", "SuspendTime::WaitGCFinished ⇒ gc_completion_wait"],
+        "negative": ["FullGC::Mark 单独出现无外层 ⇒ 只留阶段", "名字被截断成 FullGC::RunPhases;GCReason2;Sens ⇒ 余字段 unknown"],
+        "regression": ["ART gc 证据不变", "hitrace_name 剥封套逻辑不改"]
+      },
+      "missing": ["设备 TRACE_LEVEL_THRESHOLD 实际值", "ecmascript/taskpool 与 ecmascript/compiler 的固定点位（本轮未取到）", "CMC 构建的 GC 名空间", "动态 traceName 的调用方常量集"],
+      "duplicate_of": null,
+      "increment_over_existing": "首次给出 OH ArkTS GC 的可解析名与采集前提；现有 OH 规则对之完全无效。"
+    },
+    {
+      "proposal_key": "RP28.P06",
+      "question_id": "GAP.RP28.jit-observability-boundary",
+      "title": "JIT 观测边界与 TrimMaps 不可观测",
+      "type": "rule_consistency_repair",
+      "problem": "同一 jit_compile 有两套不一致识别；每方法 TrimMaps 重复触发被静默计入编译时长且无点位。",
+      "status": "source_verified",
+      "disposition": "implementable_plus_no_observable_rule",
+      "fixed_source_evidence": [
+        {"ref": "aosp-art@ed6c006/compiler/jit/jit_compiler.cc:176-181", "fact": "SCOPED_TRACE \"JIT compiling <method> (kind=<n>) from <dex location>\""},
+        {"ref": "aosp-art@ed6c006/compiler/jit/jit_compiler.cc:213-218", "fact": "编译队列为空时 TrimMaps，只有 TimingLogger 无 atrace 标记"},
+        {"ref": "aosp-art@ed6c006/compiler/jit/jit_compiler.cc:195-199", "fact": "kind 区分 OSR/optimized/baseline，单位成本不可混算"}
+      ],
+      "current_implementation_refs": [
+        "native/public_mechanisms.cpp:35-44,134",
+        "native/unit_supplementary_explanations.cpp:320-323",
+        "src/perfsage/knowledge/public_mechanism_baseline.json"
+      ],
+      "required_facts": ["方法名、kind、dex location 三段齐全", "标记所在 tid 与 analyzed tid 一致"],
+      "observable_edges": ["SCOPED_TRACE 完整 slice"],
+      "causal_conditions": [
+        "C1 jit_compile 只认三段齐全且 tid==analyzed tid（沿用 public_mechanisms 规则）",
+        "C2 supplementary 的 jit_compile 正则改为与 art_jit_execution 同一字面，消除双规则",
+        "C3 TrimMaps 不建规则：无 atrace 标记，属不可观测"
+      ],
+      "counterexamples": [
+        "JIT 通常在 JIT 线程池执行，非关键线程上的 JIT 不给帧计成本",
+        "PrettyMethod/dex location 可含空格与 /，不能用空格切分",
+        "kind 不同（OSR/optimized/baseline）不得混算单位成本"
+      ],
+      "version_scope": {
+        "aosp_art": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3"
+      },
+      "before_after_behavior": {
+        "before": "supplementary 正则匹配不到真实名，且会误收 CompileMethod/JitCompiler 裸名",
+        "after": "两套识别收敛为同一字面；TrimMaps 明确不建规则",
+        "change_class": "规则一致性修复（可能减少少量误收）"
+      },
+      "implementation_target": "native/unit_supplementary_explanations.cpp:320-323 正则对齐 art_jit_execution；public_mechanisms.cpp 不动",
+      "budget_cost": {"asymptotic": "不增", "new_queries": "none", "memory": "不增", "budget_decision_order": "不变"},
+      "test_cases": {
+        "positive": ["JIT compiling com.foo.Bar#baz (kind=1) from /data/app/base.apk ⇒ 一条 jit_compile"],
+        "negative": ["JIT compiling X（无 kind/from）不识别", "CompileMethod 裸名不识别", "TrimMaps 不新增根因"],
+        "regression": ["art_jit_execution 现有行为不变"]
+      },
+      "missing": ["TrimMaps 尾段（no_observable_rule）", "编译线程身份（需跨线程证据）"],
+      "duplicate_of": null,
+      "increment_over_existing": "指出并收敛同一机制的两套识别，明确 TrimMaps 不可观测而不硬造规则。"
+    },
+    {
+      "proposal_key": "RP28.P07",
+      "question_id": "GAP.RP28.class-loading-boundary",
+      "title": "类加载观测边界",
+      "type": "rule_scope_repair",
+      "problem": "class_loading 词法规则既漏掉真实可观测的 DefineClass（名字是类描述符），又会把符号名/Java 方法名当成点位证据。",
+      "status": "source_verified",
+      "disposition": "implementable_plus_no_observable_rule",
+      "fixed_source_evidence": [
+        {"ref": "aosp-art@ed6c006/runtime/class_linker.cc:3520,3578", "fact": "ClassLinker::DefineClass 在 CanLoadClasses 检查后 ScopedTrace trace(descriptor)，名字就是类描述符"},
+        {"ref": "aosp-art@ed6c006/runtime/class_linker.cc:3570-3576", "fact": "CanLoadClasses 失败提前返回，不到 3578，故无标记"},
+        {"ref": "aosp-art@ed6c006/runtime/class_linker.cc:3281,3292", "fact": "ClassLinker::FindClass 两个重载内无任何 SCOPED_TRACE/ScopedTrace/ATraceBegin"},
+        {"ref": "aosp-art@ed6c006/runtime/class_linker.cc:1753-1762", "fact": "AppImageLoadingHelper::Update 首行 ScopedTrace(\"AppImage:Updating\")"},
+        {"ref": "aosp-art@ed6c006/runtime/class_linker.cc:1769-1771", "fact": "失败分支仍在区间内 ⇒ 区间存在不证明成功"},
+        {"ref": "aosp-art@ed6c006/runtime/class_linker.cc:4550-4552,4618-4642,11290-11291", "fact": "RegisterExistingDexCache / RegisterDexFile <location> / GetHoldingClassOfCopiedMethod 三个可观测点"},
+        {"ref": "aosp-art@ed6c006/runtime/class_linker.cc 全文检索", "fact": "全文件仅 11 处 trace，无一在 FindClass 内"}
+      ],
+      "current_implementation_refs": [
+        "native/unit_supplementary_explanations.cpp:352-354",
+        "native/public_mechanisms.cpp:45-47",
+        "src/perfsage/knowledge/public_mechanism_baseline.json"
+      ],
+      "required_facts": ["可观测粗阶段名", "dex location 身份", "完整切片标记", "类描述符形状校验"],
+      "observable_edges": ["AppImage:* 阶段", "RegisterExistingDexCache/RegisterDexFile <location>", "DefineClass 的描述符名切片"],
+      "causal_conditions": [
+        "C1 AppImage:Updating 与各 AppImage:* 子阶段作为粗阶段事实，可归属启动区间",
+        "C2 RegisterExistingDexCache <location> / RegisterDexFile <location> 以 <location> 作 dex 身份，不合并多 dex",
+        "C3 名形如 ^\\[*(?:L[^;]+;|[BCDFIJSZ])$ 的完整切片只记「类定义事实」，不得直接产出 class_loading 根因（无 dex、无加载器、无类别前缀）",
+        "C4 词法命中 ClassLoader.loadClass 只能作为符号证据，不能作为点位证据",
+        "C5 阶段区间存在不证明更新/加载成功"
+      ],
+      "counterexamples": [
+        "命中 dex cache 的类加载不经过 DefineClass，没有标记不等于没有加载",
+        "AppImage:Updating 失败返回 false 但区间照发",
+        "描述符形状可能出现在业务自定义 trace 名中，需完整切片与同线程上下文，不能只靠正则",
+        "dex2oat 是另一进程的编译产物生成，不是本进程类加载",
+        "FindClass 是最热查找路径却完全无标记"
+      ],
+      "version_scope": {
+        "aosp_art": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+        "not_applies_to": "改变 DefineClass 发射或删去 descriptor trace 的私有运行时"
+      },
+      "before_after_behavior": {
+        "before": "class_loading 可能由未验证的符号名触发；DefineClass 的描述符切片完全不被识别",
+        "after": "只接受 AppImage:*/RegisterExistingDexCache/RegisterDexFile/GetHoldingClass 前缀；描述符切片降为事实不入根因词表",
+        "change_class": "规则收紧（可能减少产出的 class_loading），并明确新增事实的边界"
+      },
+      "implementation_target": "native/unit_supplementary_explanations.cpp:352-354 规则加前缀白名单；描述符形状不入根因词表",
+      "budget_cost": {"asymptotic": "不增", "new_queries": "none", "memory": "不增", "budget_decision_order": "不变"},
+      "test_cases": {
+        "positive": ["AppImage:Updating ⇒ 粗阶段", "RegisterExistingDexCache base.apk ⇒ 以 base.apk 为身份", "Lcom/example/Foo; 完整切片 ⇒ 记类定义事实但不产根因"],
+        "negative": ["ClassLoader.loadClass 单独出现不产根因", "AppImage:Verify 在外层之外不做父子归属"],
+        "regression": ["art_app_image_update_cpu 不变"]
+      },
+      "missing": ["FindClass 与 cache-hit 路径无点位（no_observable_rule）", "按类量化加载成本需新采集（Java 侧 class load 采样或 -verbose:class 日志）", "DefineClass 切片的 dex/加载器身份"],
+      "duplicate_of": null,
+      "increment_over_existing": "把类加载拆成「可观测粗阶段 / 可观测但无身份的类定义 / 不可观测的查找」三层，纠正「per-class 完全不可观测」与「per-class 可当根因」两种同样错误的说法。"
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "GAP.RP28.pause-vs-concurrent-cpu",
+      "disposition": "partially_closed",
+      "closed_part": "STW interval（RP28.P02）",
+      "still_missing": "concurrent worker cpu：需要同进程 GC 线程的 Running 与 GC 实例身份，或 logcat paused/total；现有采集两者皆无",
+      "required_input": "新采集范围（跨线程 GC 角色）或 logcat 摄取",
+      "owner": "A11 + A01",
+      "not_closed": true
+    },
+    {
+      "id": "GAP.RP28.allocation-wait-identity",
+      "disposition": "partially_closed",
+      "closed_part": "wait reason 的「分配触发/等待他人」语义（RP28.P03）",
+      "still_missing": "alloc site：ART 在 AllocObjectWithAllocator 无 trace 点位",
+      "required_input": "Java 侧分配采样 / perfetto 分配源 / 配置级采集，属新业务范围",
+      "owner": "A11",
+      "not_closed": true
+    },
+    {
+      "id": "GAP.RP28.no-l2-adapter",
+      "disposition": "closable_by_implementation",
+      "closed_part": "适配器位置、消费者契约与发射条件已固定（RP28.P04）",
+      "still_missing": "实现与行为测试",
+      "required_input": "S01/A11 落地 native/unit_lifecycle_facts.cpp",
+      "owner": "A11 + S01",
+      "not_closed": true
+    },
+    {
+      "id": "RP28.decision.waits-suppress-execution",
+      "disposition": "needs_g00_decision",
+      "missing": "mechanism_investigation.cpp:61-65 在同一线程并存等待与执行时只输出等待、丢弃 executing；是否为刻意去重未知",
+      "evidence": "native/mechanism_investigation.cpp:59-65",
+      "required_input": "G00/A11 判定是否为有意设计；若修正则属有意业务变化并改冻结输出，需单独批准与对照",
+      "owner": "A11 + G00",
+      "not_closed": true
+    },
+    {
+      "id": "RP28.decision.gc-workers-field",
+      "disposition": "needs_schema_decision",
+      "missing": "analysis_evidence.h:115 的 gc_workers/gc_segments 永久为空；unit_supplementary_explanations.cpp:3495 硬编码空数组",
+      "evidence": "native/analysis_evidence.h:115, native/unit_supplementary_explanations.cpp:3495",
+      "required_input": "明确空值语义为 unknown 还是 not_applicable，避免读者把空数组当「没有并发工作」",
+      "owner": "A11 + G00",
+      "not_closed": true
+    },
+    {
+      "id": "RP28.source-index.runtime-lock-path",
+      "disposition": "needs_context",
+      "missing": "R00 声明 ecmascript/runtime_lock.cc，实际为 ecmascript/runtime_lock.cpp（26 行，无 trace 发射）",
+      "required_input": "R00 索引路径更正",
+      "owner": "A17",
+      "not_closed": true
+    },
+    {
+      "id": "RP28.gap.oh-compiler-points",
+      "disposition": "new_gap",
+      "missing": "OH ecmascript/taskpool 与 ecmascript/compiler 缺少可引用的固定 trace 点位（compilation_driver.cpp 内无 ECMA_BYTRACE/HITRACE）",
+      "required_input": "定点补查；可并入 RP09/RP10 或作为 RP28 子题",
+      "owner": "A11",
+      "not_closed": true
+    },
+    {
+      "id": "SRC-GAP.device-builds",
+      "disposition": "needs_context",
+      "missing": "设备/厂商构建与公开 commit 的映射；ART 默认 collector、OH TRACE_LEVEL_THRESHOLD 均属设备事实",
+      "required_input": "授权后的真实构建映射与采集配置",
+      "owner": "A17/A11",
+      "not_closed": true
+    }
+  ],
+  "verification": {
+    "source_read": "AOSP ART 与 OH runtime/hitrace 正文按 commit 固定并计算 blob+sha256；路径用 git ls-tree 校验，镜像 HEAD 与引用 commit 一致",
+    "not_executed": ["C++ 构建", "行为回归", "真实 Trace 回放", "发布"],
+    "claim_levels": {
+      "source_verified": "本页所有机制/条件/反例均引固定源码正文",
+      "source_possible_only": "所有「会发射」的判断属此类，未经真实 Trace 确认",
+      "observed": "无（本轮禁止真实 Trace）",
+      "unknown": "第 10 节未观测边"
+    }
+  },
+  "handoff": {
+    "review": "RG7 核系统",
+    "implementation_order": ["RP28.P01", "RP28.P06", "RP28.P07", "RP28.P02", "RP28.P03", "RP28.P04", "RP28.P05"],
+    "per_proposal_requirements": ["真实 C++ 调用路径", "正反例行为测试", "冻结输出影响声明（纯追加 vs 有意业务变化）", "gc_pause 首条根因不变性对照"],
+    "blocked_by": []
+  },
+  "synthetic_raw_examples": [
+    {
+      "id": "example.art.gc.markers.positive",
+      "note": "合成名称，仅用于规则对照；不是真实 Trace",
+      "names": ["Alloc concurrent copying GC", "Alloc young concurrent copying GC", "Background young concurrent mark compact GC", "HomogeneousSpaceCompact semispace GC", "sticky mark sweep GC", "ProfileSaver concurrent copying GC"]
+    },
+    {
+      "id": "example.art.gc.markers.negative",
+      "note": "合成名称，仅用于排除条件",
+      "names": ["GC CopyingPhase", "ProcessMarkStack.", "Suspending mutator threads", "Alloc concurrent copying", "None concurrent copying GC", "GC: Wait For Completion Alloc"]
+    },
+    {
+      "id": "example.art.stw",
+      "note": "STW 与到达暂停的区分",
+      "names": ["Suspending mutator threads", "Mutator threads suspended for ScopedPause", "Mutator threads suspended for Heap::PerformHomogeneousSpaceCompact", "Resuming mutator threads"]
+    },
+    {
+      "id": "example.oh.gc",
+      "note": "OH ArkTS 结构化名",
+      "names": ["FullGC::RunPhases;GCReason2;Sensitive0;IsInBackground1;Startup0;Young4194304;Old8388608;huge0;NonMov65536;TotCommit12582912;ObjSizeBeforeSensitive0", "FullGC::Initialize", "GC::MarkOldToNew", "SuspendTime::WaitGCFinished", "SmartGC: warm startup GC restrain start"]
+    }
+  ]
+}

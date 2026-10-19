@@ -253,6 +253,16 @@ host 调度 TGID 17267、应用 print PID 37722 与前述应用一致。它不�
 已证实的职责是该 SurfaceView 的生产／队列提交；名称、VDecod2 交互与约 33ms 内容节奏支持
 “视频输出工作线程”的判断，但没有线程创建栈／播放器源码，不指定具体实现类或声称正在做解码。
 
+该样例同时暴露了名称来源问题：行首名称表在容器线程上会给出占位名（如 `ttmp-idle`）或与
+内核 comm 不一致的标签（本文件 321 个有调度 comm 的 TID 中 33 个不一致），而查看器展示的
+是 sched comm。文本 ftrace 的线程名因此以同 TID 的 `prev_comm`／`next_comm`／wakeup `comm`
+为准，行首名只在没有调度记录时回退；两者冲突只影响显示，不改变 TID／进程身份、统计或根因。
+
+同一帧的普通帧结论也会在范围内逐个 PresentFence 反查并复用第 5 节链路：641508 的 4 次提交
+中 3 次（`PresentFence_0` 350347／350348／350350）可关联到 475876／475878／475881 批次，
+第 4 次（.958530）的 350351 在 128 ms 窗口结束后 7.7 ms。该关联仍只是批次证据，
+`presentation_claim` 保持 false，逐 Buffer 及时呈现不因此成立。
+
 固定 AOSP native/libs/gui/BLASTBufferQueue.cpp:90–92 的 BBQ_TRACE 用函数名、mName、
 mNumFrameAvailable、mNumAcquired 生成 onFrameAvailable - ... (f:...,a:...)；
 :751–801 在锁内先发 Trace，随后才增加 mNumFrameAvailable；:596、614 在成功获取后更新两个计数，

@@ -23,7 +23,11 @@ def chart(chain,details):
                 target['events'].append(event)
         for original in view.get('relations') or []:
             relations.append(dict(original,source_ms=original['source_ms']+offset,target_ms=original['target_ms']+offset))
-        if index<3 and not overview:marked.extend(deepcopy(view.get('evidence_events') or []))
+        if index<3 and not overview:
+            for marker in deepcopy(view.get('evidence_events') or []):
+                for span in marker.get('ranges') or []:
+                    span['start_ms']+=offset;span['end_ms']+=offset
+                marked.append(marker)
     if not tracks:return None
     for track in tracks.values():
         unique={(event['id'],event['start_ms'],event['end_ms']):event for event in track['events']}

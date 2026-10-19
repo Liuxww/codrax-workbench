@@ -34,7 +34,8 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
                     continue
                 if (request.get('mode','frame_duration')!=value.get('mode','frame_duration') or
                         request.get('frame_platform','all')!=value.get('frame_platform','all') or
-                        request.get('history_ids',[])!=value.get('history_ids',[])):
+                        request.get('history_ids',[])!=value.get('history_ids',[]) or
+                        request.get('history_comparison_pairs')!=value.get('history_comparison_pairs')):
                     continue
                 # Backfill only when the engine's frozen metadata proves compatibility.
                 catalog = execution_workspace(store, dict(job)) / 'catalog.sqlite'
@@ -107,6 +108,8 @@ def analysis_identity(db, project, request, engine_revision):
                     frame_platform=request.get('frame_platform', 'all'),
                     history_ids=request.get('history_ids', []), windows=windows,
                     inputs=inputs, engine_revision=engine_revision)
+    if 'history_comparison_pairs' in request:
+        semantic['history_comparison_pairs']=request['history_comparison_pairs']
     return 'analysis-reuse:' + project + ':' + request_digest(semantic)
 
 

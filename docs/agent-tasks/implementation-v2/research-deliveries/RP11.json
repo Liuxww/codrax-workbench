@@ -1,0 +1,1356 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP11",
+  "title": "OH Ability/Session 启动链：实例桥接、复用、多窗口与首内容",
+  "author": "探Ability",
+  "date": "2026-10-18",
+  "timezone": "Asia/Shanghai",
+  "status": "research_for_RG3_review",
+  "reviewer": {
+    "id": "RG3",
+    "name": "核启动"
+  },
+  "implementation_owner": "A11 启研",
+  "business_objectives": [
+    "startup"
+  ],
+  "analysis_objectives": [
+    "startup_delay"
+  ],
+  "source_snapshot_refs": [
+    {
+      "snapshot_id": "G-visitor",
+      "repo_id": "G",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "54c715fe15e6b1406cf045c2334cbe6c62856d43",
+      "sha256": "ba13a5c1e4ff393a976295f568598d10e6ffa9c5af8bbb39b501604542e21c5e",
+      "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_uni_render_visitor.cpp",
+      "lines": [
+        [871, 871],
+        [1261, 1262],
+        [1096, 1101],
+        [3579, 3588]
+      ],
+      "control_flow_and_emission": "Prepare 阶段收集 IsUIBufferAvailable 节点 id（1261-1262），TryNotifyUIBufferAvailable（3579-3588）逐节点调用；QuickPrepare 点位（1096-1101）打印 ExtractPid(node.GetId()) 作为 pid。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_uni_render_visitor.cpp",
+      "verification": "git cat-file -e <commit>:<path>; git show explicit commit; blob = rev-parse commit:path; sha256 over blob bytes",
+      "review_scope": "selected functions/emitters only; not whole repository"
+    },
+    {
+      "snapshot_id": "G-node",
+      "repo_id": "G",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "93c844e33871285c3b2a0abd9bff69da1877022c",
+      "sha256": "c36f75a1a255e11ab4a500ccc816e651ba16e555ddd510acab7f13d034a8d7dd",
+      "path": "rosen/modules/render_service_base/src/pipeline/rs_surface_render_node.cpp",
+      "lines": [
+        [60, 85],
+        [87, 111],
+        [624, 648],
+        [1721, 1742],
+        [1762, 1765]
+      ],
+      "control_flow_and_emission": "CheckRootNodeReadyToDraw（60-73，帧宽高与 GetEnableRender）与 CheckScbReadyToDraw（75-85，帧宽高）判定几何可绘制；IsFirstFrameReadyToDraw 遍历子树（87-111）；IsUIBufferAvailable 三条件（644-647）；NotifyUIBufferAvailable 入口点位在早退之前（1723-1727），实际发送才发 done 点位（1732-1734）。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/pipeline/rs_surface_render_node.cpp",
+      "verification": "git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "selected functions only"
+    },
+    {
+      "snapshot_id": "G-drawable",
+      "repo_id": "G",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "b3caf4e461e37039a56cdf5a2c89a28a55dd9105",
+      "sha256": "0a6b3166d63cc12343fccaf16820e43cb53566b706573e3c690aafc4f86d2cde",
+      "path": "rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+      "lines": [
+        [572, 572],
+        [618, 619],
+        [625, 626],
+        [648, 653],
+        [670, 670],
+        [678, 683],
+        [695, 704]
+      ],
+      "control_flow_and_emission": "真实绘制点位（695-704，OnDraw[..](..), id:..）；filterCache occlusion skip（648-653）与 occlusion skip（678-682）同样在 OnDraw[...] 后带 id:；SkipDraw/镜像/硬光标/should not paint 形态不同。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+      "verification": "git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "OnDraw emitter family only"
+    },
+    {
+      "snapshot_id": "G-cbproxy",
+      "repo_id": "G",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "05ca180a626f32d8a39fa66c1743f176ebfaf645",
+      "sha256": "11b5b3831f4fe5398c9112c4c99be7a053e80791af1d701ed453f797b5c0b6ac",
+      "path": "rosen/modules/render_service_base/src/ipc_callbacks/buffer_available_callback_proxy.cpp",
+      "lines": [
+        [31, 48]
+      ],
+      "control_flow_and_emission": "OnBufferAvailable 只写接口 token，TF_ASYNC 发送 ON_BUFFER_AVAILABLE；消息不含 nodeId 或 Buffer sequence。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/ipc_callbacks/buffer_available_callback_proxy.cpp",
+      "verification": "git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "proxy only"
+    },
+    {
+      "snapshot_id": "G-notifier",
+      "repo_id": "G",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "869f5a0ceb9fca0843a94dc4ccdc5e914babaa32",
+      "sha256": "71370da2db1e293ddc16d477018f8e8eeca5c5b5a751a08e7b5007f7760f4d76",
+      "path": "rosen/modules/render_service_base/src/gfx/first_frame_notifier/rs_first_frame_notifier.cpp",
+      "lines": [
+        [28, 41],
+        [43, 55],
+        [57, 68],
+        [70, 74]
+      ],
+      "control_flow_and_emission": "回调按 pid 注册（39）；OnFirstFrameCommitCallback 取 steady_clock 时间作 timestamp 并广播给所有回调（46-54）；触发集合为 screenId（57-68，投递后台线程）。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/gfx/first_frame_notifier/rs_first_frame_notifier.cpp",
+      "verification": "git show explicit commit; blob/sha256 cross-checked; full 75-line file reviewed",
+      "review_scope": "whole file"
+    },
+    {
+      "snapshot_id": "G-common",
+      "repo_id": "G",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "97b641719832a2b46085f2634899ccb66b8201c6",
+      "sha256": "6776d436c24801e6b84c33426b75ca8ecc4b8e7eab6b481688be17700ab2ba4f",
+      "path": "rosen/modules/render_service_base/include/common/rs_common_def.h",
+      "lines": [
+        [614, 618]
+      ],
+      "control_flow_and_emission": "ExtractPid 取 nodeId 高 32 位作为 pid；nodeId 与 pid 不是两个独立观测。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/include/common/rs_common_def.h",
+      "verification": "git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "definition range only"
+    },
+    {
+      "snapshot_id": "G-hdi",
+      "repo_id": "G",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "b183c00f91746bb73f87183ec08c0bd28c61bda6",
+      "sha256": "9cd720263461d2844f7b6539a7bbd617588bcd2fa6326da2b5e7250c4cde9371",
+      "path": "rosen/modules/composer/hdi_backend/src/hdi_backend.cpp",
+      "lines": [
+        [227, 227]
+      ],
+      "control_flow_and_emission": "static SyncFenceTracker presentFenceThread(\"Present Fence\") 单实例、名字含空格无显示号；设备 PresentFence_<d> 的显示号不由此产生。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/composer/hdi_backend/src/hdi_backend.cpp",
+      "verification": "git grep explicit commit for SyncFenceTracker(\"Present Fence\"); blob/sha256 computed for the file",
+      "review_scope": "tracker construction line only; Repaint body taken from project fence audit, not re-reviewed line by line here"
+    },
+    {
+      "snapshot_id": "S-tracker",
+      "repo_id": "S",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "blob": null,
+      "sha256": "7ae8bbc696728db5227bae048ff52f0df1b1b182bebfdcee52dfef163a55c19e",
+      "path": "sync_fence/src/sync_fence_tracker.cpp",
+      "lines": [
+        [154, 166],
+        [236, 266],
+        [268, 278]
+      ],
+      "control_flow_and_emission": "已 signal 的 fence 只发 has signaled 并直接返回，不投等待任务（154-159）；placeholder 用 fencesQueued_（161）；Loop 用 fencesSignaled_ 发 Waiting for（239-241）；WaitFence 超时/错误只记日志，随后仍递增 signaled 并关闭 slice（261-265）。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/pipeline-audit-20261017/sources/surface",
+      "url": "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/sync_fence/src/sync_fence_tracker.cpp",
+      "verification": "raw.githubusercontent fetch at explicit commit reviewed for control flow and emitter strings; line numbers cross-checked against the project materialized copy whose sha256 is recorded; upstream blob id not computed (no local Git mirror)",
+      "review_scope": "TrackFence/Loop/WaitFence only"
+    },
+    {
+      "snapshot_id": "K-scene",
+      "repo_id": "K",
+      "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+      "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "blob": "eceae1b51d68f19eda3753b130429806ff0beca7",
+      "sha256": "ac334d305e69ce42a706c56773ed2b3d7f5b1df60f54c945d34ae3f7b998b8c1",
+      "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+      "lines": [
+        [43, 81],
+        [92, 108],
+        [150, 166],
+        [181, 215],
+        [386, 417]
+      ],
+      "control_flow_and_emission": "callback_ 先发 BufferAvailableCallback[id:persistentId]（59），再过 GetBufferAvailable 粘滞门才 NotifyCompleteFirstFrameDrawing（62-65）；起始窗/Anco 快照/新窗口分支（69-79）；leash 节点名与 SetLeashPersistentId（98-106）；OnAttachTo* 点位与 InsertSurfaceNodeId（155-156、187-211）；UI 任务内再次早退（412-416）。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/public-code-baseline-20261015/arkui.git",
+      "url": "https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+      "verification": "mirror HEAD equals pinned commit; git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "WindowScene selected functions only"
+    },
+    {
+      "snapshot_id": "A-mainthread",
+      "repo_id": "A",
+      "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+      "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+      "blob": "8be19d6b03461eade677cd446859c364141b2472",
+      "sha256": "752b406800ca5dea0d38951479379b9019785f9885b9bc0f535fa7ec55144f87",
+      "path": "frameworks/native/appkit/app/main_thread.cpp",
+      "lines": [
+        [733, 750],
+        [805, 836],
+        [1477, 1484],
+        [2473, 2499]
+      ],
+      "control_flow_and_emission": "ScheduleLaunchApplication 点位用 HITRACE_TAG_APP/__PRETTY_FUNCTION__ 只包住 PostTask（733-750）；ScheduleLaunchAbility 用 HITRACE_TAG_ABILITY_MANAGER（805-836，task 尾 SetVsyncLazyMode(true)）；HandleLaunchApplication 点位出现后可能因 CheckForHandleLaunchApplication 失败早退（1477-1484）；HandleLaunchAbility 名称拼成 __PRETTY_FUNCTION__+\"##\"+bundleName（2477-2484），随后才因 IsApplicationReady 失败返回（2496-2499）。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/external-knowledge-e02/ability-runtime.git",
+      "url": "https://github.com/openharmony/ability_ability_runtime/blob/cd6063a90b273f4364a97ade0e306596e7d2042b/frameworks/native/appkit/app/main_thread.cpp",
+      "verification": "project public mirror contains the pinned commit; git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "selected functions only; not whole file"
+    },
+    {
+      "snapshot_id": "A-lcm",
+      "repo_id": "A",
+      "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+      "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+      "blob": "09df17c22fbe995cd9084eb472cf27e4488a9ded",
+      "sha256": "a622f1ed89bd4bbece4cd210adb633cbc9b859b32f3a13d76531cba114f9c51e",
+      "path": "services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+      "lines": [
+        [3635, 3650]
+      ],
+      "control_flow_and_emission": "CompleteFirstFrameDrawing(sessionId) 按 id 取 AbilityRecord，空则警告返回；否则置 CompleteFirstFrameDrawing 并通知首帧观察者与 AA 终止等待。无 HiTrace。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/external-knowledge-e02/ability-runtime.git",
+      "url": "https://github.com/openharmony/ability_ability_runtime/blob/cd6063a90b273f4364a97ade0e306596e7d2042b/services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+      "verification": "git show explicit commit; sha256 equals the digest recorded by the project continuation study",
+      "review_scope": "function only"
+    },
+    {
+      "snapshot_id": "A-observer",
+      "repo_id": "A",
+      "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+      "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+      "blob": "6cca42aa3fff2525bf433a8672873fece1b171c7",
+      "sha256": "ab6fb8fad05cf8bc964dfa280fda2d9a3730d94c05c8f7e29e76df8acaa3e9f8",
+      "path": "services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+      "lines": [
+        [114, 137]
+      ],
+      "control_flow_and_emission": "首帧载荷只有 bundleName/moduleName/abilityName/appIndex/coldStart 后通知观察者；无 sessionId/nodeId/timestamp，无 HiTrace。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/external-knowledge-e02/ability-runtime.git",
+      "url": "https://github.com/openharmony/ability_ability_runtime/blob/cd6063a90b273f4364a97ade0e306596e7d2042b/services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+      "verification": "full file content fetched from raw.githubusercontent at the pinned commit and compared with the project mirror; blob/sha256 cross-checked",
+      "review_scope": "OnAbilityFirstFrameState and registration paths"
+    },
+    {
+      "snapshot_id": "W-ssm",
+      "repo_id": "W",
+      "repository": "https://github.com/openharmony/window_window_manager.git",
+      "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+      "blob": "3ed8adaf5c8df781babc5b73438d2f3f1682fb9a",
+      "sha256": "566f357b99def661c5bed40daf8774ca0a0d563b45a0fb4ccfffce3bc73240e5",
+      "path": "window_scene/session_manager/src/scene_session_manager.cpp",
+      "lines": [
+        [9138, 9183]
+      ],
+      "control_flow_and_emission": "按 persistentId 查 SceneSession（空则返回），把 AbilityManagerClient::CompleteFirstFrameDrawing 包成 eventHandler_ 任务 \"wms:CompleteFirstFrameDrawing\"（9161-9167），另投 CREATED 生命周期与预加载；leash 节点参与虚拟屏跳过（9178-9181）。函数内无 HiTrace。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/external-knowledge-e02/window-manager.git",
+      "url": "https://github.com/openharmony/window_window_manager/blob/3d609461bd21e7f3ca13128dc8ffc7e91e02699a/window_scene/session_manager/src/scene_session_manager.cpp",
+      "verification": "project public mirror contains the pinned commit; git show explicit commit; sha256 equals the digest recorded by the project continuation study",
+      "review_scope": "function only"
+    },
+    {
+      "snapshot_id": "W-session",
+      "repo_id": "W",
+      "repository": "https://github.com/openharmony/window_window_manager.git",
+      "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+      "blob": "23fdd529fba68352efa1504bfbbbd45e1d3e1fc4",
+      "sha256": "8c7e7599fdac938ac3bfa563865deb9b3e632e6561d9e06c8c94e6c05f6e9e35",
+      "path": "window_scene/session/host/src/session.cpp",
+      "lines": [
+        [1572, 1586],
+        [4205, 4217]
+      ],
+      "control_flow_and_emission": "DrawingCompleted 需 IsSystemAppCall 才分发 listener（1572-1586）；SetBufferAvailable 写入持久 bufferAvailable_ 并调用变更回调（4205-4212），GetBufferAvailable 返回该粘滞位。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/external-knowledge-e02/window-manager.git",
+      "url": "https://github.com/openharmony/window_window_manager/blob/3d609461bd21e7f3ca13128dc8ffc7e91e02699a/window_scene/session/host/src/session.cpp",
+      "verification": "git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "two functions only"
+    },
+    {
+      "snapshot_id": "W-impl",
+      "repo_id": "W",
+      "repository": "https://github.com/openharmony/window_window_manager.git",
+      "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+      "blob": "376c4603110bee0136ba6c7487ecbaae83fff4db",
+      "sha256": "608e5a1c01fb6a88322a1a3809837de50caee8e78f3d5316fa9e0b535dcd0bad",
+      "path": "wm/src/window_scene_session_impl.cpp",
+      "lines": [
+        [1815, 1830]
+      ],
+      "control_flow_and_emission": "NotifyDrawingCompleted 只在主窗类型下转 hostSession->DrawingCompleted()。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "mirror": "outputs/external-knowledge-e02/window-manager.git",
+      "url": "https://github.com/openharmony/window_window_manager/blob/3d609461bd21e7f3ca13128dc8ffc7e91e02699a/wm/src/window_scene_session_impl.cpp",
+      "verification": "git show explicit commit; blob/sha256 cross-checked",
+      "review_scope": "function only"
+    }
+  ],
+  "context_refs": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "6348e3d188e8aef4266d1943fb6e3c9fb70e2b83619b7cd09c8f94fab1040e52",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/README.md",
+      "sha256": "1b76ca23c1897b5adaaa849d1540e4aeb8f0edb493af80f97a14962df07b14ec",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+      "sha256": "9b05d3c0b674b15173ae88abf22ff20fc6772b6fa1daf8d280a7cf6b8e421461",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-parallel-checklist.md",
+      "sha256": "ec3e3c34d79cc8459c8fa10f3def4b3feec84849f6648c3f314b3ddfcde7c210",
+      "read_scope": "full contract sections plus RP11 dispatch block"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+      "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9",
+      "read_scope": "full (D12-D16 in particular)"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-pool/README.md",
+      "sha256": "8063cd45b5bacc902eea3257ff39149913c279f07dd197d86e2a860152daf1ec",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/architecture-v1/render-pipeline-source-continuation.md",
+      "sha256": "1502bc3424ad0f8b5541383d442b50f10eea0af943f0166dac9a1cb493a4dc32",
+      "read_scope": "full; section 3 reused as existing conclusion"
+    },
+    {
+      "path": "docs/architecture-v1/render-pipeline-source-audit.md",
+      "sha256": "86aaa30e2ca27347d0d9b7eb1d6b673f19cc9a2090f73a89cc6bb9bbf9ef4fa9",
+      "read_scope": "full; sections 3 and 7 reused as existing conclusion"
+    },
+    {
+      "path": "docs/architecture-v1/public-execution-source-map.md",
+      "sha256": "1e6965ea0460f05985e9a7ccff477e89630c2bf0e270287325a0b005431f370d",
+      "read_scope": "full; OpenHarmony startup chain table and G03 gap reused"
+    },
+    {
+      "path": "src/perfsage/knowledge/research_pool_index.json",
+      "sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885",
+      "read_scope": "read-only via research_pool.dispatch_view('RP11')"
+    },
+    {
+      "path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+      "sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+      "read_scope": "read-only via research_pool.k01 for the RP11 gap"
+    }
+  ],
+  "r00": {
+    "package_id": "R00-RP11",
+    "revision": "research-pool/1",
+    "validation_issues": [],
+    "gap_refs": [
+      "GAP.RP11.ability-session-identity"
+    ],
+    "required_facts_from_gap": [
+      "ability instance",
+      "window token"
+    ],
+    "source_gap": {
+      "id": "SRC-GAP.oh-ability",
+      "status": "partially_resolved",
+      "resolution": "pinned commits for ability_ability_runtime (cd6063a9...) and window_window_manager (3d609461...) already exist in project architecture studies and in project public mirrors outputs/external-knowledge-e02/*.git; exact functions re-read this round. Device/build equivalence still unknown, so the gap is not closed."
+    },
+    "reconciliation": "Existing capability already bridges pid to RS nodeId and RS commit to PresentFence wait with presentation_claim=false. The deliverable adds admission/rejection/labelling rules and explicitly refuses to consume the first-content callback family. No shared state, ledger or frozen baseline edited."
+  },
+  "coverage": [
+    {
+      "entry": "oh_startup_auto_guest",
+      "existing": "unit_scopes.cpp auto_guest_startup_scopes: desktop click association, AOSP lifecycle stages, owned submissions, fallback endpoints",
+      "proposal_refs": ["RP11.P01", "RP11.P05"],
+      "unobserved": [
+        "session identity",
+        "main vs sub window selection"
+      ]
+    },
+    {
+      "entry": "oh_startup_window_explicit",
+      "existing": "window_startup_candidates with platform gate, milestones and submission endpoint",
+      "proposal_refs": ["RP11.P01"],
+      "unobserved": [
+        "system-side schedule boundaries"
+      ]
+    },
+    {
+      "entry": "oh_first_content_presentation_endpoint",
+      "existing": "harmony_first_application_presentation PresentFence wait end with presentation_claim=false; unexercised by tests",
+      "proposal_refs": ["RP11.P02", "RP11.P03"],
+      "unobserved": [
+        "CommitLayers slice containing Fence tracking",
+        "device PresentFence_<d> emitter and serial domain"
+      ]
+    },
+    {
+      "entry": "oh_startup_jsuiability_seed",
+      "existing": "unit_scopes.cpp 2852-2965: JsUIAbility::OnStart/OnForeground seed, 3s back-walk to HandleLaunchApplication/JsAbilityStage::OnCreate, app name parsed from HandleLaunchAbility##<bundle>, same presentation helper",
+      "proposal_refs": ["RP11.P01", "RP11.P04", "RP11.P05"],
+      "unobserved": [
+        "name truncation of the ## suffix on device",
+        "session identity",
+        "main vs sub window selection"
+      ]
+    },
+    {
+      "entry": "oh_first_content_callback_family",
+      "existing": "not consumed anywhere in native/ or src/ (verified by search); project docs already state callback is not presentation",
+      "proposal_refs": ["RP11.P04"],
+      "unobserved": [
+        "device capture of BufferAvailableCallback/OnAttachTo*",
+        "ability first-frame observer logs"
+      ]
+    },
+    {
+      "entry": "ability_session_window_identity",
+      "existing": "pid (nodeId high bits), persistentId (ArkUI traces and WM logs), FrameNode id, screenId; no emitted edge between session and RS node",
+      "proposal_refs": ["RP11.P04", "RP11.P05"],
+      "unobserved": [
+        "ability instance identity in Trace",
+        "session to RS node emitted bridge"
+      ]
+    },
+    {
+      "entry": "startup_endpoint_labelling",
+      "existing": "first_frame_label defaults unlisted kinds to the presentation label",
+      "proposal_refs": ["RP11.P01"],
+      "unobserved": [
+        "approved display wording for wait-end endpoints"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP11.P01",
+      "question_id": "R00-RP11.P01",
+      "title": "首帧端点按证据等级标注，不把等待结束写成送显",
+      "type": "fact_matching_label_grading",
+      "problem": "startup_milestones.py:first_frame_label 只排除两种提交类 kind，其余（含 application_swapBuffers_fallback、application_buffer_submission_not_present_fence、application_correlated_present_fence_wait_end）统一显示为“首帧送显”，与原生 presentation_claim=false 矛盾。",
+      "status": "proposed_not_implemented",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "S-tracker",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": null,
+          "path": "sync_fence/src/sync_fence_tracker.cpp",
+          "lines": [[154, 159], [239, 241], [261, 265]],
+          "control_flow_and_emission": "快路只发 has signaled 且不产生 Waiting slice；等待结束可能是超时或错误，随后仍关闭 slice。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "K-scene",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "eceae1b51d68f19eda3753b130429806ff0beca7",
+          "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "lines": [[56, 80]],
+          "control_flow_and_emission": "回调点位在粘滞门前发射，分支可为起始窗/快照/新窗口。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "A-observer",
+          "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+          "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+          "blob": "6cca42aa3fff2525bf433a8672873fece1b171c7",
+          "path": "services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "lines": [[114, 137]],
+          "control_flow_and_emission": "首帧观察者载荷无帧/会话/时间身份。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/startup_milestones.py",
+          "lines": [[12, 17]],
+          "sha256": "f610655eacb9beeaae65575e7e947a79361f123dcedb782ff68dcaa51ea8b941",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "src/perfsage/startup_native_report.py",
+          "lines": [[61, 66], [83, 85]],
+          "sha256": "feb6966d3478b5daf61783ac7a362942b19ec66d9309d6005b1e83ef0ef3823b",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [[2380, 2413], [2934, 2951]],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "endpoint kind",
+        "endpoint timestamp_source",
+        "endpoint presentation_claim",
+        "whether a has-signaled fast path occurred for that display"
+      ],
+      "observable_edges": [
+        "native endpoint object keeps kind/timestamp_source/presentation_claim through native-startup-calculations/1 projection",
+        "report label is a projection of milestone_evidence.first_frame"
+      ],
+      "causal_conditions": [
+        "only an endpoint with successful signal evidence may be described as presented",
+        "wait end without result evidence is a last observed wait, not a presentation",
+        "submission kinds are never presentation"
+      ],
+      "counterexamples": [
+        "WaitFence timeout or error still closes the Waiting slice",
+        "fence already signalled produces no Waiting slice at all, so the presentation endpoint is silently unavailable",
+        "screen-level first-frame notification delivered to unrelated pids",
+        "BufferAvailableCallback emitted while the sticky gate or starting-window branch is taken"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "S": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "K": "36e564869291f147d2675c1098dae483eca47ba5",
+          "A": "cd6063a90b273f4364a97ade0e306596e7d2042b"
+        },
+        "device_applicability": "unknown until build/capture mapping verified",
+        "not_claimed": ["real trace occurrence", "business benefit"]
+      },
+      "before_after_behavior": {
+        "before": "提交类与等待结束端点均可被展示成“首帧送显”",
+        "after": "标签区分绘制完成/提交/相关 PresentFence 等待结束/送显；数值 first_frame_us、阶段切分与首条根因不变",
+        "legacy_invariants": [
+          "首条根因名称/顺序/统计不变",
+          "首帧数值与半开区间不重算",
+          "旧冻结基线不因回归失败重生成",
+          "展示口径变化须作为有意业务变更单独登记"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [],
+        "python": "src/perfsage/startup_milestones.py::first_frame_label and startup_report.py wording table only (projection)",
+        "change": "map each endpoint kind to its evidence grade; keep numbers untouched",
+        "owner": "A11; display wording business change approved with A04/A00"
+      },
+      "budget_cost": {
+        "time": "none (pure projection)",
+        "memory": "none",
+        "budget": "no new query or scan",
+        "measured": false,
+        "performance_benefit": "not applicable"
+      },
+      "test_cases": [
+        {
+          "test_id": "P01-positive",
+          "kind": "positive",
+          "input": "endpoint rows for kinds application_correlated_present_fence_wait_end, application_RS_transaction_not_present_fence, application_QueuedBuffer_not_present_fence, application_draw_completed_fallback, application_swapBuffers_fallback",
+          "expected": "each maps to its own grade label; only a successful-signal kind may read as presented; first_frame_us unchanged",
+          "status": "designed_not_run",
+          "required_path": "saved native startup result -> startup_native_report.project -> startup_report labels; no fabricated JSON"
+        },
+        {
+          "test_id": "P01-negative",
+          "kind": "negative",
+          "input": "present_fence_wait_end row whose presentation_claim is false and whose wait slice could be a timeout",
+          "expected": "must not be labelled as 首帧送显; keeps wait-end wording and unknown signal",
+          "status": "designed_not_run",
+          "required_path": "same as positive"
+        },
+        {
+          "test_id": "P01-invariants",
+          "kind": "regression",
+          "input": "existing startup fixtures including tests/fixtures/startup-harmony.ftrace",
+          "expected": "durations_ms.first_frame, stages, first root cause and statistics identical; only label text differs; frozen baseline not regenerated",
+          "status": "designed_not_run",
+          "required_path": "pytest startup/native startup contract suites after owner implementation"
+        }
+      ],
+      "missing": [
+        "approved user-facing wording for the wait-end grade",
+        "confirmation whether device captures emit the has-signaled fast path at all"
+      ],
+      "duplicate_of": [
+        "native presentation_claim=false semantics (no new root-cause rule)"
+      ],
+      "increment_over_existing": "Turns an existing native evidence flag into a graded label instead of a default presentation label",
+      "optimization_action": null,
+      "optimization_readiness": "no optimisation action; label correctness only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP11.P02",
+      "question_id": "R00-RP11.P02",
+      "title": "OH 呈现端点只接受真实绘制行，skip 行降级为未重绘",
+      "type": "mechanism_admission",
+      "problem": "harmony_first_application_presentation 的 draw 正则会同时匹配 occlusion skip 与 filterCache occlusion skip 形态，把本帧未重绘（复用旧内容）的节点当作首内容绘制。",
+      "status": "proposed_not_implemented",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "G-drawable",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b3caf4e461e37039a56cdf5a2c89a28a55dd9105",
+          "path": "rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "lines": [[648, 653], [678, 683], [695, 704], [618, 619], [625, 626], [670, 670], [572, 572]],
+          "control_flow_and_emission": "真实绘制在 695-704；filterCache/occlusion skip 在 648-653 与 678-683，均在 OnDraw[...] 后带 id: 后早退；SkipDraw/镜像/硬光标/should not paint 形态不同。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "G-drawable",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b3caf4e461e37039a56cdf5a2c89a28a55dd9105",
+          "path": "rosen/modules/render_service/core/drawable/rs_surface_render_node_drawable.cpp",
+          "lines": [[616, 620]],
+          "control_flow_and_emission": "SkipDraw 早退分支：SetDrawSkipType 后发 SkipDraw 点位并 return，未进入实际绘制。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [[656, 746], [2373, 2385], [2926, 2942]],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "OnDraw row text incl. skip sentinels",
+        "draw row parent chain: Render vsyncId -> CommitLayers -> PresentFence",
+        "node ownership derived from QuickPrepare pid (nodeId high bits)"
+      ],
+      "observable_edges": [
+        "real draw -> render vsyncId -> commit -> fence -> wait",
+        "skip draw -> same ancestors but no drawing work"
+      ],
+      "causal_conditions": [
+        "only a real OnDraw row may serve as this frame's content drawing",
+        "skip rows may only state that the node was not redrawn this frame",
+        "absence of a real draw keeps endpoint not_observed with an explicit reason"
+      ],
+      "counterexamples": [
+        "occlusion skip followed by a full commit/fence/wait",
+        "filterCache occlusion skip",
+        "SkipDraw [name] Id: uppercase form (currently excluded only by case sensitivity)",
+        "mirror/screenshot skip",
+        "cache reuse without a new draw"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "G": "0fa4396a14a9717472a45ca45f184338760f720a"
+        },
+        "device_applicability": "unknown; device builds may emit additional emitter variants",
+        "not_claimed": ["real trace occurrence", "optimisation benefit"]
+      },
+      "before_after_behavior": {
+        "before": "skip rows can be selected as the presented first content",
+        "after": "skip rows are retained as evidence of no redraw; endpoint falls back to the existing submission endpoint with an explicit reason",
+        "legacy_invariants": [
+          "真实绘制形态结果不变",
+          "首条根因/统计/半开区间/取消/预算不变",
+          "不按节点名或最近时间替代身份"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_scopes.cpp::harmony_first_application_presentation (OnDraw regex set and candidate admission)"
+        ],
+        "python": "none",
+        "change": "classify OnDraw rows (real vs skip variants) and admit only real draws for the presentation endpoint",
+        "owner": "A11"
+      },
+      "budget_cost": {
+        "time": "same single pass; constant-time substring classification per OnDraw row",
+        "memory": "no new index; reuse existing point references",
+        "budget": "existing frozen scope/cancel limits unchanged",
+        "measured": false,
+        "performance_benefit": "not applicable (correctness)"
+      },
+      "test_cases": [
+        {
+          "test_id": "P02-positive",
+          "kind": "positive",
+          "input": "synthetic OH trace: QuickPrepare pid, real 'RSSurfaceRenderNodeDrawable::OnDraw[name](0, 0, 1080, 2340), id:N, alpha:[...]' row, ancestor 'Render vsyncId:K', 'CommitLayers ... vsyncId:K', 'PresentFence_0 5', 'Waiting for PresentFence_0 5'",
+          "expected": "endpoint observed with kind application_correlated_present_fence_wait_end and presentation_claim=false",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw text -> native Store -> ScopePlanner -> startup calculations; no Python business fallback"
+        },
+        {
+          "test_id": "P02-negative",
+          "kind": "negative",
+          "input": "same trace but the OnDraw row is '... OnDraw[name](...) occlusion skip, id:N ...' (and separately '... filterCache occlusion skip, id:N ...')",
+          "expected": "endpoint not selected; reason names the skip class; falls back to application_RS_transaction_not_present_fence submission endpoint",
+          "status": "designed_not_run",
+          "required_path": "same as positive"
+        },
+        {
+          "test_id": "P02-invariants",
+          "kind": "regression",
+          "input": "tests/fixtures/startup-harmony.ftrace and window startup fixture",
+          "expected": "existing assertion (kind application_RS_transaction_not_present_fence) unchanged; first root cause and statistics unchanged",
+          "status": "designed_not_run",
+          "required_path": "tests/test_native_parallel_1_sources_scopes.py after owner implementation"
+        }
+      ],
+      "missing": [
+        "whether device builds emit skip variants inside the same slice",
+        "actual node name field content for the main window"
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-audit.md section 7 (first-frame notification is not presentation)"
+      ],
+      "increment_over_existing": "Adds admission criteria to an existing native endpoint; no new endpoint or decision engine",
+      "optimization_action": null,
+      "optimization_readiness": "no application transform; evidence-correctness only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP11.P03",
+      "question_id": "R00-RP11.P03",
+      "title": "PresentFence 与 Waiting 的配对必须同时满足计数器域与父子嵌套",
+      "type": "mechanism_matching_hardening",
+      "problem": "现实现按 (display, serial) 数字相等匹配 placeholder 与等待，但两者来自 fencesQueued_ 与 fencesSignaled_ 两个计数器域，且 fence 必须是 CommitLayers 后代这一前提未证：Fence 监测发生在 Repaint（项目审计文档记录的路径；本轮只复核了 hdi_backend.cpp:227 的 tracker 构造行）。",
+      "status": "proposed_not_implemented",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "S-tracker",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": null,
+          "path": "sync_fence/src/sync_fence_tracker.cpp",
+          "lines": [[154, 159], [161, 166], [236, 266], [268, 278]],
+          "control_flow_and_emission": "has signaled 只递增两个计数器并返回；placeholder 用 fencesQueued_；Waiting 用 fencesSignaled_；超时/错误只记日志。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "G-hdi",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b183c00f91746bb73f87183ec08c0bd28c61bda6",
+          "path": "rosen/modules/composer/hdi_backend/src/hdi_backend.cpp",
+          "lines": [[227, 227]],
+          "control_flow_and_emission": "Present Fence tracker 为单一静态实例，名字无显示号；设备 PresentFence_<d> 的 d 不由此产生。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [[656, 746]],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "single placeholder per (display, serial) in the observation interval",
+        "single wait slice per key",
+        "no has-signaled row for that display before the wait",
+        "fence row is a descendant of a CommitLayers row in the actual build"
+      ],
+      "observable_edges": [
+        "commit -> fence placeholders within Repaint",
+        "fence placeholder -> wait slice only when the fence was pending"
+      ],
+      "causal_conditions": [
+        "pairing requires unique serial domain and proven parent nesting",
+        "any doubt yields not_observed with a reason, never a nearest-time guess",
+        "a closed wait slice is not an indication of a successful signal"
+      ],
+      "counterexamples": [
+        "fast path advances signaled while queued lags",
+        "two commits sharing a serial on the same display",
+        "wait timeout or error closing the slice",
+        "Repaint executed outside the CommitLayers trace scope (parent chain breaks)"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "S": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "G": "0fa4396a14a9717472a45ca45f184338760f720a"
+        },
+        "device_applicability": "unknown; device tracker naming and nesting must be evidenced",
+        "not_claimed": ["device PresentFence serial semantics", "real trace occurrence"]
+      },
+      "before_after_behavior": {
+        "before": "serial equality alone can bind a wait to a fence whose counters diverged, or never bind at all",
+        "after": "ambiguous keys degrade to unknown plus the existing submission endpoint; unique and no-fast-path cases unchanged",
+        "legacy_invariants": [
+          "首条根因/统计不变",
+          "半开区间与排序不变",
+          "取消/预算/恢复约定不变",
+          "不新增 fence 规则体系（与 RP04/RP07 共用）"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_scopes.cpp::harmony_first_application_presentation (fence/wait pairing and candidate admission)"
+        ],
+        "python": "none",
+        "change": "require serial-domain uniqueness, absence of an intervening has-signaled row, and proven CommitLayers ancestry before emitting the endpoint",
+        "owner": "A11; fence semantics co-review with RP04/RP07 owners"
+      },
+      "budget_cost": {
+        "time": "existing indexes; per-candidate uniqueness check over already collected points",
+        "memory": "no copy of Trace; reuse point references and keys",
+        "budget": "existing frozen limits; no new budget dimension",
+        "measured": false,
+        "performance_benefit": "not applicable (correctness)"
+      },
+      "test_cases": [
+        {
+          "test_id": "P03-positive",
+          "kind": "positive",
+          "input": "single placeholder + single wait + no has-signaled row + fence nested under CommitLayers",
+          "expected": "endpoint observed as today; presentation_claim=false",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw text -> native Store -> startup calculations"
+        },
+        {
+          "test_id": "P03-negative-a",
+          "kind": "negative",
+          "input": "has-signaled row for the same display between commit and wait while a backlog exists",
+          "expected": "pairing_ambiguous; endpoint not_observed with reason; submission endpoint retained",
+          "status": "designed_not_run",
+          "required_path": "same as positive"
+        },
+        {
+          "test_id": "P03-negative-b",
+          "kind": "negative",
+          "input": "two waits with the same (display, serial) key, or placeholder and CommitLayers as siblings",
+          "expected": "no candidate selected; reason states duplicate key or broken ancestry",
+          "status": "designed_not_run",
+          "required_path": "same as positive"
+        }
+      ],
+      "missing": [
+        "device trace showing whether Repaint/fence tracking is nested inside CommitLayers",
+        "device naming/serial domain for PresentFence_<d>",
+        "whether has-signaled rows appear in device captures"
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-audit.md section 3 (fence tracker counter semantics)"
+      ],
+      "increment_over_existing": "Restricts an existing native endpoint to provable pairings; no new fact type",
+      "optimization_action": null,
+      "optimization_readiness": "no optimisation action; endpoint validity only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP11.P04",
+      "question_id": "R00-RP11.P04",
+      "title": "Ability/Session 身份：记录可得边界并拒绝进入根因链",
+      "type": "fact_evidence_boundary",
+      "problem": "R00 要求 ability instance 与 window token，但 Trace 里 ability 侧无身份载荷、session 侧只有 persistentId 且没有到 RS 节点的发射边；容易被后续实现误接成呈现证据。",
+      "status": "fact_recorded_no_code",
+      "disposition": "no_observable_rule",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "A-observer",
+          "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+          "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+          "blob": "6cca42aa3fff2525bf433a8672873fece1b171c7",
+          "path": "services/abilitymgr/src/ability_first_frame_state_observer_manager.cpp",
+          "lines": [[114, 137]],
+          "control_flow_and_emission": "载荷只有 bundle/module/ability/appIndex/coldStart；仅 HiLog。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "A-lcm",
+          "repository": "https://github.com/openharmony/ability_ability_runtime.git",
+          "commit": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+          "blob": "09df17c22fbe995cd9084eb472cf27e4488a9ded",
+          "path": "services/abilitymgr/src/scene_board/ui_ability_lifecycle_manager.cpp",
+          "lines": [[3635, 3650]],
+          "control_flow_and_emission": "按 id 取 AbilityRecord 后置状态并通知观察者；无 Trace。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "W-ssm",
+          "repository": "https://github.com/openharmony/window_window_manager.git",
+          "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+          "blob": "3ed8adaf5c8df781babc5b73438d2f3f1682fb9a",
+          "path": "window_scene/session_manager/src/scene_session_manager.cpp",
+          "lines": [[9138, 9183]],
+          "control_flow_and_emission": "persistentId 查表 + 异步任务调用 AbilityManagerClient；任务名不是点位，函数内无 HiTrace。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "K-scene",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "eceae1b51d68f19eda3753b130429806ff0beca7",
+          "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "lines": [[43, 81], [92, 108], [150, 166], [181, 215]],
+          "control_flow_and_emission": "persistentId 出现在点位与节点名中；persistentId 到 RS nodeId 只通过 InsertSurfaceNodeId/名称，不是发射身份。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "G-cbproxy",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "05ca180a626f32d8a39fa66c1743f176ebfaf645",
+          "path": "rosen/modules/render_service_base/src/ipc_callbacks/buffer_available_callback_proxy.cpp",
+          "lines": [[31, 48]],
+          "control_flow_and_emission": "回调消息无节点/缓冲身份。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "G-notifier",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "869f5a0ceb9fca0843a94dc4ccdc5e914babaa32",
+          "path": "rosen/modules/render_service_base/src/gfx/first_frame_notifier/rs_first_frame_notifier.cpp",
+          "lines": [[28, 68]],
+          "control_flow_and_emission": "按 pid 注册、按 screenId 触发、时间取回调执行时刻。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [[656, 746], [2443, 2475], [2866, 2906], [2934, 2951]],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "no ability/node/session id in the first-frame notification payload",
+        "no emitted edge between persistentId and RS nodeId",
+        "pid is derived from RS nodeId high bits",
+        "application name is only available as a parsed name field (HandleLaunchAbility##<bundleName>)"
+      ],
+      "observable_edges": [
+        "nodeId -> pid (ExtractPid)",
+        "persistentId -> FrameNode id (ArkUI trace) and -> leash surface node (code only)"
+      ],
+      "causal_conditions": [
+        "callbacks and observer notifications are not presentation evidence",
+        "node names are names, not identities",
+        "missing identity is recorded as unknown, not as an absent presentation"
+      ],
+      "counterexamples": [
+        "Anco snapshot branch in WindowScene",
+        "starting window branch removing the start window",
+        "session reuse with a sticky bufferAvailable_ flag",
+        "screen-level notification delivered to several registered pids",
+        "HandleLaunchApplication slice emitted then early-returning",
+        "HandleLaunchAbility##<bundle> slice emitted before the IsApplicationReady check returns"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "A": "cd6063a90b273f4364a97ade0e306596e7d2042b",
+          "W": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+          "K": "36e564869291f147d2675c1098dae483eca47ba5",
+          "G": "0fa4396a14a9717472a45ca45f184338760f720a"
+        },
+        "device_applicability": "unknown; public commits do not prove the commercial build",
+        "not_claimed": ["commercial HarmonyOS equivalence", "absence of vendor emissions"]
+      },
+      "before_after_behavior": {
+        "before": "no consumer, but no explicit prohibition either",
+        "after": "documented domain inventory plus rejection list; any future consumer must supply an emitted session-to-node edge",
+        "legacy_invariants": [
+          "不新增根因规则",
+          "不改首条结论与统计",
+          "不把未发射写成不存在，只写不可见"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [],
+        "python": "none",
+        "change": "no product change; record boundary and rejection list for K02 applicability and future admission tests",
+        "owner": "A11 with A17 (knowledge applicability)"
+      },
+      "budget_cost": {
+        "time": "none",
+        "memory": "none",
+        "budget": "not applicable",
+        "measured": false,
+        "performance_benefit": "not applicable"
+      },
+      "test_cases": [
+        {
+          "test_id": "P04-guard",
+          "kind": "negative",
+          "input": "static contract check over native/ and src/ that no path maps BufferAvailableCallback / NotifyUIBufferAvailable / FirstFrameCommit / CompleteFirstFrameDrawing to presentation_claim true",
+          "expected": "check fails if such a mapping is introduced; today it passes (zero references found)",
+          "status": "designed_not_run",
+          "required_path": "repository search or contract test in CI; no product code change"
+        }
+      ],
+      "missing": [
+        "capture tag list actually enabled on devices (app/ability_manager/window_manager/graphic_agp/ace)",
+        "whether ArkUI BufferAvailableCallback appears in device captures",
+        "whether ability first-frame observer logs are collected"
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-continuation.md section 3",
+        "docs/architecture-v1/render-pipeline-source-audit.md section 7"
+      ],
+      "increment_over_existing": "Adds the exact SCB/ability payload and emission facts, and an explicit rejection list with a guard test",
+      "optimization_action": null,
+      "optimization_readiness": "no action; identity is unavailable",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP11.P05",
+      "question_id": "R00-RP11.P05",
+      "title": "多窗口/起始窗/复用下的首内容选择属未决问题",
+      "type": "matching_open_question",
+      "problem": "OH 呈现端点在 pid 拥有的全部 RS 节点中取最早等待结束；同一 pid 可同时拥有主窗 leash 节点、子窗节点与起始窗/快照语义，现实现无法区分。",
+      "status": "needs_evidence",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "K-scene",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "eceae1b51d68f19eda3753b130429806ff0beca7",
+          "path": "frameworks/core/components_ng/pattern/window_scene/scene/window_scene.cpp",
+          "lines": [[56, 80], [150, 215], [386, 417]],
+          "control_flow_and_emission": "起始窗/Anco 快照/新窗口分支与 UI 任务内二次早退；主窗建 leash 节点，子窗直接使用 session surface node。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "W-session",
+          "repository": "https://github.com/openharmony/window_window_manager.git",
+          "commit": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+          "blob": "23fdd529fba68352efa1504bfbbbd45e1d3e1fc4",
+          "path": "window_scene/session/host/src/session.cpp",
+          "lines": [[4205, 4217]],
+          "control_flow_and_emission": "bufferAvailable_ 为粘滞位，复用会话不会再次跨门。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "G-node",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "93c844e33871285c3b2a0abd9bff69da1877022c",
+          "path": "rosen/modules/render_service_base/src/pipeline/rs_surface_render_node.cpp",
+          "lines": [[644, 647], [87, 111]],
+          "control_flow_and_emission": "首帧可绘制按 AppWindow/ScbScreen/UIExtension 与子树可绘制判定，多个节点可同时满足。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [[656, 746], [2373, 2424]],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "whether more than one owned node produces a PresentFence wait in the startup interval",
+        "session identity sufficient to separate main window / sub window / starting window / snapshot",
+        "whether reuse suppresses a second first-content notification"
+      ],
+      "observable_edges": [
+        "per-node wait end is observable; window role is not"
+      ],
+      "causal_conditions": [
+        "earliest wait selection is only valid if the pid owns a single relevant node in the interval",
+        "no rule may select a main window by name, size, nodeId order or nearest time"
+      ],
+      "counterexamples": [
+        "sub window presents before the main window",
+        "starting window or Anco snapshot presents first",
+        "reused session with no second notification yields not_observed"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "K": "36e564869291f147d2675c1098dae483eca47ba5",
+          "W": "3d609461bd21e7f3ca13128dc8ffc7e91e02699a",
+          "G": "0fa4396a14a9717472a45ca45f184338760f720a"
+        },
+        "device_applicability": "unknown; requires multi-window capture evidence",
+        "not_claimed": ["that the current selection is wrong on any device", "that reuse always suppresses the notification"]
+      },
+      "before_after_behavior": {
+        "before": "single-relevant-node assumption is implicit",
+        "after": "assumption stated as a to-be-falsified condition; until falsified or proven, multi-window evidence is recorded as unknown rather than resolved by naming heuristics",
+        "legacy_invariants": [
+          "不新增选择规则",
+          "不改现有端点 kind 集合",
+          "缺身份时端点保持未观测并保留提交端点"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_scopes.cpp::harmony_first_application_presentation (only after evidence)"
+        ],
+        "python": "none",
+        "change": "no change now; blocked on session identity (P04)",
+        "owner": "A11; device evidence request to U01/G00"
+      },
+      "budget_cost": {
+        "time": "not applicable until evidence exists",
+        "memory": "not applicable",
+        "budget": "any future candidate enumeration must reuse existing frozen limits",
+        "measured": false,
+        "performance_benefit": "not applicable"
+      },
+      "test_cases": [
+        {
+          "test_id": "P05-question",
+          "kind": "negative",
+          "input": "synthetic trace with two owned nodes of the same pid, sub window waiting earlier than main window",
+          "expected": "records the ambiguous selection and does not claim the main window's first content; current behaviour is measured, not endorsed",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw text -> native Store -> startup calculations"
+        }
+      ],
+      "missing": [
+        "multi-window/starting-window capture evidence",
+        "session identity bridge",
+        "whether device reuse ever re-fires the first-content notification"
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/render-pipeline-source-continuation.md section 3 (session reuse and starting window)"
+      ],
+      "increment_over_existing": "Names the single-relevant-node assumption and the falsifying capture instead of adding a heuristic",
+      "optimization_action": null,
+      "optimization_readiness": "blocked on evidence",
+      "trace_observed": false
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "RP11.U-commitlslayers-nesting",
+      "disposition": "needs_context",
+      "source_refs": ["G-hdi", "S-tracker"],
+      "implementation_ref": "native/unit_scopes.cpp:656-746",
+      "question": "Does the device CommitLayers slice contain the PresentFence tracking call chain (Repaint), i.e. is the ancestor requirement ever satisfiable?",
+      "counterexample_design": "synthetic trace where PresentFence placeholder is a sibling of CommitLayers; expect not_observed with explicit reason",
+      "missing": ["device trace nesting evidence", "native raw-input reproduction"],
+      "owner": "A11 with RP04 owner; device facts via U01/G00"
+    },
+    {
+      "id": "RP11.U-device-fence-naming",
+      "disposition": "needs_context",
+      "source_refs": ["G-hdi", "S-tracker"],
+      "question": "Who emits PresentFence_<d> on devices, what is d, and is the serial the signaled or queued counter?",
+      "missing": ["device emitter and serial domain", "fast-path capture evidence"],
+      "owner": "A11/RP04"
+    },
+    {
+      "id": "RP11.U-capture-tags",
+      "disposition": "needs_context",
+      "question": "Which HiTrace tags are enabled in the captures used for startup analysis (app, ability_manager, window_manager, graphic_agp, ace)?",
+      "missing": ["capture configuration list from the collection side", "evidence whether BufferAvailableCallback/OnAttachTo* appear at all"],
+      "owner": "U01/G00"
+    },
+    {
+      "id": "RP11.U-ability-instance",
+      "disposition": "no_observable_rule",
+      "source_refs": ["A-observer", "A-lcm"],
+      "implementation_ref": null,
+      "question": "ability instance identity is not in Trace; only bundle/module/ability/appIndex/coldStart in a log-side observer payload",
+      "missing": ["an emitted identity if a vendor build provides one"],
+      "owner": "A11/A17; do not invent a rule"
+    },
+    {
+      "id": "RP11.U-window-token",
+      "disposition": "needs_context",
+      "source_refs": ["K-scene", "W-ssm"],
+      "question": "window token (persistentId) is emitted in ArkUI points but has no emitted edge to RS nodeId; only code-level InsertSurfaceNodeId and node naming",
+      "required_input": "a build whose emission carries both session and RS node id, or an explicit statement that only the two sides are available",
+      "owner": "A11/A17"
+    },
+    {
+      "id": "RP11.U-vsynclazy",
+      "disposition": "needs_context",
+      "source_refs": ["A-mainthread"],
+      "question": "MainThread::ScheduleLaunchAbility sets EventHandler::SetVsyncLazyMode(true) after HandleLaunchAbility (main_thread.cpp:834); frame-request semantics before first content are not interpreted here",
+      "missing": ["EventHandler lazy vsync implementation and its effect on first-frame scheduling"],
+      "owner": "A11/RP32; no optimisation proposal allowed before evidence"
+    },
+    {
+      "id": "RP11.U-native-startup-phases",
+      "disposition": "needs_context",
+      "source_refs": ["A-mainthread"],
+      "question": "ExtNativeStartupManager::RunPhaseTasks(SchedulerPhase::PostLaunchApplication) (main_thread.cpp:747-748) exposes an app-visible startup phase mechanism; its phase set and observability are unknown",
+      "missing": ["phase enumeration and any trace/log emission", "possible overlap with RP10 initialisation responsibilities"],
+      "owner": "RP10/A11"
+    },
+    {
+      "id": "RP11.U-name-format",
+      "disposition": "needs_context",
+      "source_refs": ["A-mainthread"],
+      "implementation_ref": "native/unit_scopes.cpp:2894-2906",
+      "question": "Is the HandleLaunchAbility##<bundleName> suffix stable in captures (separator, empty bundle when want is null, parameter list of __PRETTY_FUNCTION__, name length limits)?",
+      "counterexample_design": "synthetic rows with '##' and an empty suffix, and with a truncated name; production must fall back to the thread name without inventing an application identity",
+      "missing": ["HiTrace name length/truncation behaviour on devices"],
+      "owner": "A11; capture facts via U01/G00"
+    },
+    {
+      "id": "RP11.U-engineering",
+      "disposition": "needs_context",
+      "missing": "native build and behaviour checks for P02/P03 plus a wording approval for P01; real business effect not tested",
+      "owner": "A11/A16"
+    }
+  ],
+  "verification": {
+    "performed": [
+      "all requested contracts and four architecture documents read",
+      "R00 dispatch_view('RP11') read-only and validate() returned []",
+      "git cat-file -e / git show at five pinned commits for the cited paths",
+      "blob ids via git rev-parse <commit>:<path> and sha256 over blob bytes for G and K files",
+      "sha256 over project mirrors for A and W files; three of them equal the digests recorded by the project continuation study",
+      "raw.githubusercontent fetch at the same commits for sync_fence_tracker.cpp and ability_first_frame_state_observer_manager.cpp, compared with project materialized copies",
+      "production consumers and existing test sources read",
+      "repository search confirming zero consumers of the first-content callback family"
+    ],
+    "tests_executed": false,
+    "native_built": false,
+    "real_trace_read": false,
+    "private_material_read": false,
+    "internal_llm_called": false,
+    "published": false,
+    "new_agents_started": false,
+    "source_occurrence_is_not_trace_observation": true,
+    "worktree_mutations": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP11.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP11.json"
+    ],
+    "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "baseline_commit_note": "working tree had pre-existing modifications by other agents; production file identities are pinned by sha256, not by HEAD",
+    "structural_validation": "passed: required fields present, 15 source snapshot refs with commit/path/lines, project refs with sha256, five proposals with fixed evidence and tests, unresolved items dispositioned",
+    "markdown_sha256": "fa7028e5793da29280f42ee34246644426a108c22d3b5cf0d0d4b040fdae46fc"
+  },
+  "handoff": {
+    "to": "RG3 核启动",
+    "after_review": "accepted subset -> A11; display wording (P01) -> A04/A00 business change; capture tags and device facts -> U01/G00; K02 updates the gap later",
+    "acceptance_is_not": "product correctness, business gain or production approval",
+    "must_not_be_read_as": "that the current implementation reports a false presentation verdict on real devices; P02/P03 are admission defects provable from source, P05 is an open question"
+  },
+  "synthetic_raw_examples": [
+    {
+      "id": "RP11.fixture.oh-present-fence-real",
+      "status": "designed_not_run",
+      "proposal_ref": "RP11.P02",
+      "scope": {
+        "source": "synthetic-oh",
+        "platform": "openharmony",
+        "process_incarnation": "4001:1"
+      },
+      "raw_lines": [
+        "RSMainThread-300 (300) [000] .... 1.000000000: print: B|300|RSUniRender::QuickPrepare:[WindowScene_app4001] nodeId[4294967297] pid[4001] nodeType[0] subTreeDirty[1], crossDisplay:[0]",
+        "RSMainThread-300 (300) [000] .... 1.002000000: print: E",
+        "RSRenderThread-301 (300) [001] .... 1.004000000: print: B|300|Render vsyncId:7001",
+        "RSSurfaceDrawable-301 (300) [001] .... 1.005000000: print: B|300|RSSurfaceRenderNodeDrawable::OnDraw[WindowScene_app4001](0, 0, 1080, 2340), id:4294967297, alpha:[1.000000], preSub:[0]",
+        "RSSurfaceDrawable-301 (300) [001] .... 1.006000000: print: E",
+        "RSSurfaceDrawable-301 (300) [001] .... 1.007000000: print: E",
+        "CompThread-302 (300) [002] .... 1.010000000: print: B|300|CommitLayers rate:60 now:10000000 vsyncId:7001",
+        "CompThread-302 (300) [002] .... 1.020000000: print: E",
+        "CompThread-302 (300) [002] .... 1.021000000: print: S|300|PresentFence_0 5",
+        "FenceWait-303 (300) [003] .... 1.030000000: print: B|300|Waiting for PresentFence_0 5",
+        "FenceWait-303 (300) [003] .... 1.040000000: print: E"
+      ],
+      "expected": "endpoint observed with kind application_correlated_present_fence_wait_end, presentation_claim=false, node id 4294967297 maps to pid 4001",
+      "negative_mutation": "replace the OnDraw row with '... OnDraw[...](0, 0, 1080, 2340) occlusion skip, id:4294967297 ...' and the endpoint must become not_observed with an explicit skip reason"
+    },
+    {
+      "id": "RP11.fixture.oh-present-fence-fastpath",
+      "status": "designed_not_run",
+      "proposal_ref": "RP11.P03",
+      "scope": {
+        "source": "synthetic-oh",
+        "platform": "openharmony",
+        "process_incarnation": "4001:1"
+      },
+      "raw_lines": [
+        "CompThread-302 (300) [002] .... 1.010000000: print: B|300|CommitLayers rate:60 now:10000000 vsyncId:7001",
+        "CompThread-302 (300) [002] .... 1.020000000: print: E",
+        "CompThread-302 (300) [002] .... 1.021000000: print: PresentFence_0 5 has signaled",
+        "CompThread-302 (300) [002] .... 1.022000000: print: S|300|PresentFence_0 6",
+        "FenceWait-303 (300) [003] .... 1.030000000: print: B|300|Waiting for PresentFence_0 5",
+        "FenceWait-303 (300) [003] .... 1.040000000: print: E"
+      ],
+      "expected": "the wait for serial 5 must not be paired with the pending placeholder 6 nor with the has-signaled row; endpoint not_observed with pairing_ambiguous/fast_path reason",
+      "note": "shows the two counter domains and the fast path from sync_fence_tracker.cpp:154-159 and 239-241"
+    },
+    {
+      "id": "RP11.fixture.oh-buffer-available-no-callback",
+      "status": "designed_not_run",
+      "proposal_ref": "RP11.P04",
+      "scope": {
+        "source": "synthetic-oh",
+        "platform": "openharmony",
+        "process_incarnation": "4001:1"
+      },
+      "raw_lines": [
+        "RSMainThread-300 (300) [000] .... 1.000000000: print: RSSurfaceRenderNode::NotifyUIBufferAvailable id:4294967297 bufferAvailable:1 waitUifirst:0",
+        "ArkUI-400 (400) [001] .... 1.050000000: print: BufferAvailableCallback[id:123456]"
+      ],
+      "expected": "no presentation endpoint and no causal edge; the first row is an early return (already notified) and the second is emitted regardless of the sticky gate; both must remain non-evidence for presentation",
+      "negative_mutation": "adding a 'NotifyUIBufferAvailable done. id:4294967297' row still only proves a callback was invoked, never that pixels were shown"
+    }
+  ]
+}

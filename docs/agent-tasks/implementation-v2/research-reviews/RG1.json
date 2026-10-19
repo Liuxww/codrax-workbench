@@ -1,0 +1,750 @@
+{
+  "schema": "independent-research-review/1",
+  "review_group": "RG1",
+  "reviewer": "核绘制",
+  "scope": [
+    "RP01",
+    "RP02",
+    "RP03",
+    "RP04"
+  ],
+  "accepted_semantics": "research_admission_only_not_product_approval_or_business_truth",
+  "independent_phase": {
+    "saved_before_author_read": true,
+    "artifact": "docs/agent-tasks/implementation-v2/research-reviews/RG1.md",
+    "immutable_section": "第一阶段"
+  },
+  "review_rounds": [
+    {
+      "topic_id": "RP03",
+      "author_revision": 1,
+      "date": "2026-10-18",
+      "status": "reviewed_with_evidence_requests",
+      "runtime_validation": "not_performed_by_reviewer; author reports mismatched DLL, 19 failed/1 passed/7 deselected",
+      "source_checks": "5 upstream files; 16 exact excerpts and blob identities verified; 16 distinct current implementation references match author SHA256",
+      "decisions": [
+        {
+          "proposal_key": "RP03.P01.preserve-stage-only",
+          "decision": "accepted",
+          "basis_refs": [
+            "DrawFrameTask.cpp:82-166",
+            "native/public_mechanisms.cpp:52-57,119-142",
+            "native/unit_optimization_advisor.cpp:213"
+          ],
+          "rationale": "Existing stage-only boundary is supported; no new action or GPU/presentation inference.",
+          "duplicate_or_overlap": [
+            "K01:aosp_render_sync_wait",
+            "K01:aosp_render_state_sync"
+          ],
+          "required_fields_or_evidence": [
+            "Keep stage-no-action by_design; current-build runtime revalidation remains an engineering gap"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "UI wait equals full RT/GPU duration",
+            "stage name is an optimization action"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP03.P02.verify-production-stage-context",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "native/unit_investigation.cpp:851-885,2368-2428",
+            "native/unit_verdict_projection.cpp:369-378"
+          ],
+          "rationale": "Static context-loss hypothesis is credible; coverage and necessity of a fix remain unverified on the actual production path.",
+          "duplicate_or_overlap": [
+            "Existing query_aosp_frame_context RT-tail query"
+          ],
+          "required_fields_or_evidence": [
+            "Matching source/build digest",
+            "Raw synthetic atrace/sched to native_unit and saved readback with independent expected measures",
+            "Check whether responsibility partition already removes UI Sleep; identity alone may be insufficient",
+            "Negative cases, all three entrances, budget/cancel/resume and a path that disproves the hypothesis"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Static code proves every runtime path is broken",
+            "Duplicate scan or fresh child budget",
+            "Weaken identity guards"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP03.P03.consumer-constrained-work-shift",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "RenderNode.cpp:227-283,303-324,393-405",
+            "DeferredLayerUpdater.cpp:143-174"
+          ],
+          "rationale": "Consumer restrictions are supported, but no concrete controllable work or safe change site establishes an actionable transformation.",
+          "duplicate_or_overlap": [
+            "D15 action eligibility",
+            "RS2 resource transformations by actual work identity"
+          ],
+          "required_fields_or_evidence": [
+            "Public minimal controllable work and source preimage",
+            "Object generation and ready/consumer edges",
+            "Thread affinity, effects, cancellation and release contracts",
+            "Normal controls, stop/rollback conditions and cost"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Upstream consumer location equals deployed change site",
+            "Measured impact equals benefit",
+            "Latest-input consumption, animation or destruction is pure movable computation"
+          ],
+          "owners": [
+            "A17",
+            "A10",
+            "A05"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        }
+      ],
+      "delivery_status": "artifact_and_user_visible_handoff_only; thread messaging tools unavailable",
+      "author_artifact_snapshot_at_final_audit": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP03.md",
+          "sha256": "a4caa446bddfcf703db7e046dc79cba535729fd178626478b5c40fb5f7c7fa2c"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP03.json",
+          "sha256": "8b596bb45b6090678b6cdbdd067a22d0feae9866626368fef262ee5c8fed63b6"
+        }
+      ]
+    },
+    {
+      "topic_id": "RP02",
+      "author_revision": 1,
+      "date": "2026-10-18",
+      "status": "reviewed_with_evidence_requests",
+      "source_checks": {
+        "upstream_files": 7,
+        "exact_excerpt_checks": 21,
+        "issues": [],
+        "project_reference_count": 17,
+        "project_drift": []
+      },
+      "author_artifacts": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP02.md",
+          "sha256": "8a864e4fdd83395d46c14bf555818337c5ad474e13c17ddff0714c143588e5c2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP02.json",
+          "sha256": "9ae5be7cc3298680074db6501dc76f7f10097092ccfc73ddf2495fed9e3a7dc2"
+        }
+      ],
+      "decisions": [
+        {
+          "proposal_key": "RP02.view-effective-input.v1",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "ViewRootImpl.java:3047-3055,5072-5131",
+            "View.java:28290-28319",
+            "native/unit_supplementary_explanations.cpp:634-670"
+          ],
+          "duplicate_or_overlap": [
+            "traversal_updates",
+            "D14 same-effective-input contract; coordinate RP17"
+          ],
+          "required_fields_or_evidence": [
+            "Concrete raw identity/invalidation emitter and adapter contract; distinguish internal corrective pass from callback",
+            "Complete setter guard predicate, source preimage and obligations; public executable counterexamples",
+            "Freeze identity/byte caps and unknown/partial behavior before new queries"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Request count is execution count",
+            "Same value proves safe skip",
+            "Frame/thread identity proves same root"
+          ],
+          "owners": [
+            "A17",
+            "A10",
+            "A05"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP02.compose-phase-input.v1",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "Recomposer.kt:582-703",
+            "AndroidComposeView.android.kt:1517-1547,1614-1671"
+          ],
+          "duplicate_or_overlap": [
+            "compose_recomposition",
+            "compose_layout",
+            "SRC-GAP.compose public-source pin correction"
+          ],
+          "required_fields_or_evidence": [
+            "Review SnapshotStateObserver/delegate at fixed reference and show minimal emitted identity/dependency path",
+            "Specify input preservation and actual CPP consumer for raw public fixture",
+            "Keep target APK runtime/ui/compiler mapping unknown until supplied"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Outer phase proves full redundant recomposition",
+            "Matching labels identify scope or input",
+            "Public reference pin proves APK compatibility"
+          ],
+          "owners": [
+            "A17",
+            "A10",
+            "A05"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP02.text-layout-key.v1",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "StaticLayout.java:709-770,826-856",
+            "native/unit_optimization_evidence.cpp:44-51"
+          ],
+          "duplicate_or_overlap": [
+            "text_layout",
+            "text_reuse"
+          ],
+          "required_fields_or_evidence": [
+            "One public supported constructor/wrapper with audited complete parameter closure",
+            "Safe retained layout ownership, immutable dependencies and invalidation",
+            "Actual source preimage and narrow verifier syntax; raw extraction and target correctness fixture"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Same text is same layout",
+            "Reuse Builder or mutable DynamicLayout",
+            "Observed CPU impact is saved latency"
+          ],
+          "owners": [
+            "A17",
+            "A10",
+            "A05"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP02.rs2-list-reuse.v1",
+          "decision": "accepted",
+          "basis_refs": [
+            "RecyclerView.java:2202-2237,7992-8016,8294-8298",
+            "native/unit_list_solution.cpp:207-230",
+            "docs/agent-tasks/resource-solutions-rs2/integration-results.md"
+          ],
+          "duplicate_or_overlap": [
+            "rv_incremental",
+            "RS2:list-update-contract/2"
+          ],
+          "required_fields_or_evidence": [
+            "No new list strategy; retain historical failure and unknown application/observer evidence",
+            "Do not mark all gaps implemented or engineering tests passed this review"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "FullInvalidate proves notifyDataSetChanged",
+            "Delete zero-change notification",
+            "ViewType identifies item or adapter"
+          ],
+          "owners": [
+            "A17",
+            "A10",
+            "A05"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        }
+      ],
+      "runtime_validation": "not_run; historical RS2 486 passed and one report-title failure remains historical",
+      "delivery_status": "artifact_and_user_visible_handoff_only; thread messaging tools unavailable",
+      "author_artifact_snapshot_at_final_audit": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP02.md",
+          "sha256": "8a864e4fdd83395d46c14bf555818337c5ad474e13c17ddff0714c143588e5c2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP02.json",
+          "sha256": "9ae5be7cc3298680074db6501dc76f7f10097092ccfc73ddf2495fed9e3a7dc2"
+        }
+      ]
+    },
+    {
+      "topic_id": "RP01",
+      "author_revision": 1,
+      "date": "2026-10-18",
+      "status": "reviewed_revision_and_evidence_requests",
+      "current_project_hashes": "11/11 match author snapshot",
+      "runtime_validation": "not_run",
+      "author_artifacts": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP01.md",
+          "sha256": "7f9345e5a9e3133b4ea1a84fa8da645cb81367c4d37d398a928362d47931c847"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP01.json",
+          "sha256": "951fb28fd86f8ff29ac0e5d7fb0d2c683537fdf5baba508025325ac31826839a"
+        }
+      ],
+      "decisions": [
+        {
+          "proposal_key": "RP01.F01",
+          "decision": "revise",
+          "basis_refs": [
+            "ViewRootImpl.java:10495-10539",
+            "native/aosp_markers.h::input_delivery",
+            "native/unit_supplementary_explanations.cpp::linked_stage_causes"
+          ],
+          "duplicate_or_overlap": [
+            "input_input_handler",
+            "existing:event_frame_identity_consumer"
+          ],
+          "required_fields_or_evidence": [
+            "Add structured observable_edges",
+            "Separate representative selected FrameInfo input from complete consumed input set; selected ID cannot infer other MOVE physical edges",
+            "Independently accessible InputEventAssigner/ViewFrameInfo and ID semantics bodies",
+            "Raw B/E S/F bit-pattern, lifecycle/collision fixtures into real native consumer"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "One ID per frame enumerates every consumed input",
+            "MOVE ordinal proves physical frame identity",
+            "Async finish proves presentation"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP01.F02",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "CombinedMessageQueue/MessageQueue.java:234-256,1284-1316,2747-2783",
+            "Looper.java:194-263",
+            "native/unit_sources.cpp::coverage_metadata"
+          ],
+          "duplicate_or_overlap": [
+            "RP31 message lifecycle boundary",
+            "RP25 Runnable evidence boundary"
+          ],
+          "required_fields_or_evidence": [
+            "Fixed public exported flow/args/track schema and namespace",
+            "Raw input to CPP consumer and persistence/recovery fixture",
+            "Queue/process incarnation, wrap/loss/exception/direct-dispatch cases",
+            "Structured observable_edges and explicit unavailable capabilities"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "send is enqueue-complete",
+            "due is eligible or Runnable",
+            "No send means no message"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP01.M01",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "native/unit_investigation.cpp:909-970,2481-2514",
+            "native/unit_investigation.cpp:967,2506"
+          ],
+          "duplicate_or_overlap": [
+            "Existing query_aosp_frame_context bounded lookback",
+            "RP18/RP31 explicit predecessor relation; coordinate only"
+          ],
+          "required_fields_or_evidence": [
+            "Same-Looper message identity and published/eligible lower bound",
+            "Unique receive, capture continuity, barrier eligibility and occupancy overlap",
+            "Raw positive/negative extraction and consumer references",
+            "Explicit intentional business-change validation for changed supplementary supported text"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "preceding_application_frame proves data dependency",
+            "All pre-frame work delayed current frame",
+            "Successful send or enqueue return alone proves still queued at later time"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP01.O01",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "native/unit_optimization_knowledge.cpp:214-223",
+            "native/unit_optimization_advisor.cpp:194-264"
+          ],
+          "duplicate_or_overlap": [
+            "input_critical_path",
+            "RP03.P03 consumer-constrained work shift",
+            "RP17/RP19 discovery"
+          ],
+          "required_fields_or_evidence": [
+            "Concrete controllable work/build/source preimage",
+            "Required first-feedback and completion obligations/all consumers",
+            "Error/cancel/effect correctness and rollback checks",
+            "Normal controls and independent measured benefit if ever claimed"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Stage label is a concrete optimization",
+            "Thread switch automatically saves latency",
+            "Impact or post count proves benefit"
+          ],
+          "owners": [
+            "A17",
+            "A10",
+            "A05"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        }
+      ],
+      "delivery_status": "artifact_and_user_visible_handoff_only; thread messaging tools unavailable",
+      "author_artifact_snapshot_at_final_audit": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP01.md",
+          "sha256": "7f9345e5a9e3133b4ea1a84fa8da645cb81367c4d37d398a928362d47931c847"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP01.json",
+          "sha256": "951fb28fd86f8ff29ac0e5d7fb0d2c683537fdf5baba508025325ac31826839a"
+        }
+      ]
+    },
+    {
+      "topic_id": "RP04",
+      "author_revision": 1,
+      "date": "2026-10-18",
+      "status": "reviewed_revision_and_evidence_requests",
+      "source_checks": {
+        "direct_upstream_blobs_sha256_verified": [
+          "S01",
+          "S02",
+          "S03",
+          "S04",
+          "S05",
+          "S06",
+          "S07",
+          "S08",
+          "S09"
+        ],
+        "unreverified_due_to_git_read_timeout": [
+          "S10",
+          "S11"
+        ],
+        "limitation": "OH RS claims retained as unconfirmed in this review; historical documentation is not a fresh body verification"
+      },
+      "runtime_validation": "not_run",
+      "author_artifacts": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP04.md",
+          "sha256": "c8f9553cd5aa5f95194e632e44864799639b751ce85debb8c5ab1a7818d9d98b"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP04.json",
+          "sha256": "476125bfde8a2740b92f5b012aad296b9b090ad7d6ff837e577c650de9681df8"
+        }
+      ],
+      "decisions": [
+        {
+          "proposal_key": "RP04.P01",
+          "decision": "accepted",
+          "basis_refs": [
+            "BufferQueueConsumer.cpp:482-568",
+            "surface/src/buffer_queue.cpp:903-927,1118-1150",
+            "native/unit_buffer_dependencies.cpp:162-366",
+            "native/unit_buffer_solution.cpp:24-78"
+          ],
+          "duplicate_or_overlap": [
+            "K01:bufferqueue_wait",
+            "K01:buffer_release",
+            "BR1:docs/native-buffer-release-solution.md"
+          ],
+          "required_fields_or_evidence": [
+            "Reuse only existing reviewed subset; no fresh implementation",
+            "Current-build/runtime or device effect remain unverified; external effect contract cannot be self-proven by Trace"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Release/final wake assigns whole delay to releaser",
+            "Pending Fence prohibits release",
+            "Wait/work overlap is saved latency"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP04.P02",
+          "decision": "revise",
+          "basis_refs": [
+            "surface/src/buffer_queue.cpp:73-78",
+            "native/unit_content_paths.cpp:25-45,67-91,188,222-243,396,424-428",
+            "native/analysis_unit_contract.h:I"
+          ],
+          "duplicate_or_overlap": [
+            "BufferDependencyIndex unsigned parsing behavior"
+          ],
+          "required_fields_or_evidence": [
+            "Resolve supported queue allocator domain and contract requirement before calling this a supported-input defect",
+            "Audit exact queue_id JSON and JS/Python/persistence consumers, including >2^53 but <=INT64_MAX",
+            "Choose validity/identity representation and explicit compatibility plan; no silent numeric/string change",
+            "Raw upper-bound fixtures, lower-domain equivalence, real native build and parser/index cost"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Signed mismatch proves high-bit device occurrence",
+            "Upstream uint64 spelling proves conventional PID allocator reaches full domain",
+            "JSON integer shape alone guarantees consumer exactness"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP04.P03",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "SurfaceFlinger.cpp:3271-3311",
+            "CompositionEngine/src/Output.cpp:1652-1687",
+            "FrameTimeline.cpp:795-871,1053-1082,1142-1166",
+            "native/unit_presentation.cpp:28-100"
+          ],
+          "duplicate_or_overlap": [
+            "Existing standard SQLite FramePresentationIndex",
+            "GAP.RP04.multi-output-association",
+            "GAP.RP04.queue-layer-fence-identity"
+          ],
+          "required_fields_or_evidence": [
+            "Concrete bounded structured emitter/schema/capture capability and raw fixture with exact queue/layer/output incarnation",
+            "Stable role-specific Fence dup/merge/signal graph and full LayerFE/backend audit for claimed subset",
+            "Actual controllable build mapping or clearly upstream-only collection design",
+            "Preserve current unique-token guards and unknown target visibility; freeze bytes/event caps"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Pacesetter time applies to every display",
+            "Duplicate display token rows prove legal fan-out",
+            "Acquire/Commit/Release proves target-visible feedback"
+          ],
+          "owners": [
+            "A17",
+            "A10"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        },
+        {
+          "proposal_key": "RP04.P04",
+          "decision": "needs_evidence",
+          "basis_refs": [
+            "BufferQueueProducer.cpp:342-469",
+            "BLASTBufferQueue.cpp:476-711",
+            "native/unit_buffer_dependencies.cpp::investigate/release_facts",
+            "D14/O04"
+          ],
+          "duplicate_or_overlap": [
+            "RP18 predecessor backlog research; coordination required",
+            "D14/O04 backlog detector",
+            "BR1 action admission"
+          ],
+          "required_fields_or_evidence": [
+            "Explicit generation-to-predecessor-work/frame bridge",
+            "Actual blocking predicate, occupancy/readiness and capture continuity",
+            "Frozen normal+abnormal population and capacity/byte contract",
+            "Raw extraction-to-native candidate positive/negative/partial/recovery fixtures"
+          ],
+          "conflicts_or_rejected_inferences": [
+            "Same queue/sequence or nearby frame is predecessor causality",
+            "Stuffing label alone proves earlier app frame responsibility",
+            "Victim waits plus worker cost are additive savings"
+          ],
+          "owners": [
+            "A17",
+            "A10",
+            "A06"
+          ],
+          "product_approved": false,
+          "business_benefit_validated": false
+        }
+      ],
+      "delivery_status": "artifact_and_user_visible_handoff_only; thread messaging tools unavailable",
+      "author_artifact_snapshot_at_final_audit": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP04.md",
+          "sha256": "c8f9553cd5aa5f95194e632e44864799639b751ce85debb8c5ab1a7818d9d98b"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP04.json",
+          "sha256": "476125bfde8a2740b92f5b012aad296b9b090ad7d6ff837e577c650de9681df8"
+        }
+      ]
+    }
+  ],
+  "revision2_reviews": [
+    {
+      "topic_id": "RP01",
+      "author_revision": 2,
+      "date": "2026-10-18",
+      "author_artifacts": [
+        {"path": "docs/agent-tasks/implementation-v2/research-deliveries/RP01.md", "sha256": "7089adc0db3f62f3b0e70e4a4fd42a981315fbf90b7099f9ff38851348bf594c"},
+        {"path": "docs/agent-tasks/implementation-v2/research-deliveries/RP01.json", "sha256": "b6add47a60afb30bf4cb2ed38c93cd4bc371d0e771fc03f49bee8b64c160a7d4"}
+      ],
+      "decisions": [
+        {
+          "proposal_key": "RP01.F01",
+          "decision": "needs_evidence",
+          "scope": "revision2 representative-input and consumed-input separation; no overwrite of revision1 revise decision",
+          "independently_checked": [
+            "Revision2 Markdown distinguishes handling occurrence, representative_input, consumed_inputs and presented endpoints",
+            "Four proposals list fourteen observable edge IDs with emission/capture/adapter/consumer boundaries; capture remains unknown, not observed",
+            "Revision2 labels thirty fixtures as not executed and describes explicit parser/fact/index revision admission"
+          ],
+          "source_limit": "This reviewer did not independently obtain the full pinned S09 InputEvent.java, S10 InputEventAssigner.java, or S11 ViewFrameInfo.java bodies in this round. Author pack extraction and SHA receipts are author evidence, not a successful reviewer body check.",
+          "admission_vs_engineering": "Independent pinned-source verification and concrete export/consumer semantics are research-admission gaps. Native implementation, raw fixture execution, restore and cost tests are subsequent engineering acceptance, not a circular precondition to admit a fully specified research boundary.",
+          "required_fields_or_evidence": [
+            "Independent full pinned S09-S11 blob/body verification and selected assignment flow before closing the upstream source gap",
+            "Freeze actual FrameInfo export schema, selected-input semantics and raw extraction capability with A10/A01",
+            "Raw B/E/S/F plus scheduler/lifecycle inputs to actual native consumer and saved readback; u32 cookie, collision, absent export, partial and recovery cases",
+            "Do not inject representative_input into the existing strong event_frame_identity causal consumer as if complete consumption were proven"
+          ],
+          "handoff": {"primary_owner": "A10", "contract_owner": "A01", "registration_owner": "A17", "ready_subset": "Research boundary and adapter contract refinement only; synchronous input_input_handler is existing reuse, not new development; no new causal rule ready"},
+          "product_approved": false,
+          "business_benefit_validated": false
+        }
+      ],
+      "unchanged_proposal_decisions": {"RP01.F02": "needs_evidence", "RP01.M01": "needs_evidence", "RP01.O01": "needs_evidence"},
+      "runtime_validation": "not_run; no native build, actual raw fixture, private Trace or device validation by reviewer"
+    },
+    {
+      "topic_id": "RP04",
+      "author_revision": 2,
+      "date": "2026-10-18",
+      "author_artifacts": [
+        {"path": "docs/agent-tasks/implementation-v2/research-deliveries/RP04.md", "sha256": "b8dbe7465a334ee057b4d641b5d5f8ae1405a2c4a0798e669f82631a3f440326"},
+        {"path": "docs/agent-tasks/implementation-v2/research-deliveries/RP04.json", "sha256": "6d971c29c0ae5e4396ea3a6c43c43f8b49d6fb87382bd14a78420224a1b2d66f"}
+      ],
+      "decisions": [
+        {
+          "proposal_key": "RP04.P02",
+          "decision": "needs_evidence",
+          "scope": "revision2 exact decimal phase1 proposal and separately gated full-uint64 phase2; no overwrite of revision1 revise decision",
+          "independently_checked": [
+            "native/unit_json.cpp Parser::number/value enables out-of-I64 IdentityInteger only below file_identity/local_copy_identity keys; queue_id has no such generic privilege",
+            "native/fact_store.h Value::integer rejects IdentityInteger and Value::text extracts only std::string",
+            "native/fact_store.cpp put_value and validate_value reject durable IdentityInteger",
+            "native/unit_content_paths.cpp uses signed I capture, Flush/Acquired queue and tuple keys; evidence queue_id is selected->queue",
+            "native/unit_buffer_dependencies.cpp keeps queue_id as string and includes it in resource/generation identities",
+            "Revision2 explicitly separates conditional positive-PID factory bound from unproven device/high-bit occurrence and proposes additive queue_id_decimal without silently changing legacy field"
+          ],
+          "required_fields_or_evidence": [
+            "A10/A01 approve exact additive content-queue-identity/1, result capability and restore fingerprint contract before implementation",
+            "Current-source actual native raw input -> execute -> save -> C++ receipt/reduce -> Python/report readback, including 2^53-1,2^53,2^53+1,INT64_MAX and malformed full-token grammar",
+            "Full uint64 phase2 separately needs exact supported allocator/GetRealPid/build contract; no high-bit device incident established",
+            "Measure same-build parser/index/checkpoint cost and memory; author language fixture and static code checks do not replace native validation"
+          ],
+          "handoff": {"primary_owner": "A10", "contract_owner": "A01", "save_restore_owner": "A02", "report_owner": "A07", "registration_owner": "A17", "ready_subset": "Contract refinement and bounded exact-identity validation; existing string dependency identity is reuse; no new supported domain or released behavior approved"},
+          "language_fixture_status": "Author Python/Node in-memory fixture reported; not independently executed by this reviewer, not native or product runtime evidence",
+          "admission_vs_engineering": "Full unsigned support domain and exact cross-consumer contract remain admission gaps. Limited signed-domain additive decimal proposal may enter A10/A01 local implementation design. Actual native/save/restore and performance tests are subsequent engineering acceptance, not an indefinite research-admission prerequisite.",
+          "product_approved": false,
+          "business_benefit_validated": false
+        }
+      ],
+      "unchanged_proposal_decisions": {"RP04.P01": "accepted", "RP04.P03": "needs_evidence", "RP04.P04": "needs_evidence"},
+      "runtime_validation": "not_run; no source change/build, native or device verification by reviewer"
+    }
+  ],
+  "revision2_verification": {
+    "status": "passed_document_and_hash_checks_only",
+    "historical_proposal_count": 15,
+    "historical_counts_unchanged": {"accepted": 3, "revise": 2, "needs_evidence": 10},
+    "revision2_decision_count": 2,
+    "revision2_counts": {"needs_evidence": 2},
+    "author_artifact_sha256_checks": 4,
+    "md_json_decisions_and_bindings_consistent": true,
+    "RP01_observable_edge_count": 14,
+    "actual_native_validation": "not_run",
+    "independent_S09_S11_full_body_verification": "not_completed"
+  },
+  "verification_addenda": [
+    {
+      "date": "2026-10-18",
+      "kind": "project_snapshot_audit",
+      "topic_id": "RP04",
+      "checked": 19,
+      "drift": [],
+      "note": "Current working tree bytes, not deployed artifact; earlier invalid path-key probe produced no hash conclusion"
+    },
+    {
+      "date": "2026-10-18",
+      "kind": "final_source_and_contract_audit",
+      "RP01": {
+        "verified_blob_sha_excerpt": [
+          "S01",
+          "S02",
+          "S03",
+          "S04",
+          "S05",
+          "S06",
+          "S07",
+          "S08",
+          "S12",
+          "S13",
+          "S14"
+        ],
+        "unreverified_git_timeout": [
+          "S09 InputEvent.java",
+          "S10 InputEventAssigner.java",
+          "S11 ViewFrameInfo.java"
+        ],
+        "web_attempts": "fixed official and raw GitHub pages unavailable; no failed fetch counted as evidence",
+        "required_bundle_supplement": "observable_edges per proposal with emission/capture/adapter/consumer and source-only vs observed status; cache/parser/fact extension identity policy must be explicit, no silent stale cache reuse"
+      },
+      "RP03": {
+        "source_pairs": 5,
+        "exact_excerpt_checks": 16,
+        "current_distinct_file_hash_matches": 16
+      },
+      "review_limits": [
+        "no product code/build or runtime test performed",
+        "no real Trace/private source/config read",
+        "no deployment, automatic report opening or production approval",
+        "thread messaging tools unavailable; recipients named in artifacts, actual registration/receipt unconfirmed"
+      ]
+    },
+    {
+      "date": "2026-10-18",
+      "kind": "bundle_consistency",
+      "proposal_count": 15,
+      "counts": {
+        "accepted": 3,
+        "needs_evidence": 10,
+        "revise": 2
+      },
+      "all_author_proposal_keys_covered_once": true,
+      "md_contains_all_keys": true,
+      "status": "passed"
+    }
+  ]
+}

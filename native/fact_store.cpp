@@ -192,10 +192,116 @@ static void append(Value& metadata,const char* family,std::int64_t tid,Value row
     auto i=mapping.find(key);if(i==mapping.end())i=mapping.emplace(key,Value::array()).first;
     i->second.push(std::move(row));
 }
+namespace {
+// Exact, observed-only layout of the two documented positional block request
+// print layouts. Nothing is inferred from missing tokens.
+struct BlockTextLayout {
+    std::string dev,rwbs,cmd,comm;
+    std::uint64_t sector=0,nr_sector=0,bytes=0;
+    std::int64_t error=0;
+    bool device_observed=false,rwbs_observed=false,command_observed=false,sector_observed=false,
+        nr_sector_observed=false,bytes_observed=false,completion_value_observed=false,comm_observed=false;
+};
+static void block_skip_spaces(const std::string& body,std::size_t& cursor) {
+    while(cursor<body.size()&&std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+}
+// Reject digits that cannot stay inside signed 64-bit arithmetic. The request
+// then keeps its range unobserved instead of wrapping.
+static bool block_scan_unsigned(const std::string& body,std::size_t& cursor,std::uint64_t& value) {
+    block_skip_spaces(body,cursor);
+    const auto begin=cursor;std::uint64_t result=0;
+    const auto limit=std::uint64_t((std::numeric_limits<std::int64_t>::max)());
+    while(cursor<body.size()&&body[cursor]>='0'&&body[cursor]<='9') {
+        const auto digit=std::uint64_t(body[cursor]-'0');
+        if(result>limit/10||result*10+digit>limit)return false;
+        result=result*10+digit;++cursor;
+    }
+    if(cursor==begin)return false;value=result;return true;
+}
+static bool block_expect(const std::string& body,std::size_t& cursor,char expected) {
+    block_skip_spaces(body,cursor);
+    if(cursor>=body.size()||body[cursor]!=expected)return false;
+    ++cursor;return true;
+}
+// block_rq class:  "MAJOR,MINOR RWBS BYTES (CMD) SECTOR + NR_SECTOR [COMM]"
+// block_rq_completion: "MAJOR,MINOR RWBS (CMD) SECTOR + NR_SECTOR [ERROR]"
+static bool parse_block_rq_layout(const std::string& body,bool completion,BlockTextLayout& out) {
+    std::size_t cursor=0;
+    block_skip_spaces(body,cursor);
+    std::uint64_t major=0,minor=0;
+    if(!block_scan_unsigned(body,cursor,major))return false;
+    if(cursor>=body.size()||(body[cursor]!=':'&&body[cursor]!=','))return false;
+    ++cursor;
+    if(!block_scan_unsigned(body,cursor,minor))return false;
+    out.dev=std::to_string(major)+":"+std::to_string(minor);out.device_observed=true;
+    block_skip_spaces(body,cursor);
+    const auto rwbs_begin=cursor;
+    while(cursor<body.size()&&body[cursor]>='A'&&body[cursor]<='Z'&&cursor-rwbs_begin<8)++cursor;
+    if(cursor==rwbs_begin)return false;
+    out.rwbs=body.substr(rwbs_begin,cursor-rwbs_begin);out.rwbs_observed=true;
+    if(!completion) {
+        block_skip_spaces(body,cursor);
+        if(!block_scan_unsigned(body,cursor,out.bytes))return false;
+        out.bytes_observed=true;
+    }
+    if(!block_expect(body,cursor,'('))return false;
+    const auto command_begin=cursor;
+    while(cursor<body.size()&&body[cursor]!=')'&&body[cursor]!='('&&cursor-command_begin<256)++cursor;
+    if(cursor>=body.size()||body[cursor]!=')')return false;
+    out.cmd=body.substr(command_begin,cursor-command_begin);out.command_observed=true;++cursor;
+    if(!block_scan_unsigned(body,cursor,out.sector))return false;
+    out.sector_observed=true;
+    if(!block_expect(body,cursor,'+'))return false;
+    if(!block_scan_unsigned(body,cursor,out.nr_sector))return false;
+    out.nr_sector_observed=true;
+    if(!block_expect(body,cursor,'['))return false;
+    const auto tail_begin=cursor;
+    while(cursor<body.size()&&body[cursor]!=']'&&cursor-tail_begin<256)++cursor;
+    if(cursor>=body.size()||body[cursor]!=']')return false;
+    const auto tail=body.substr(tail_begin,cursor-tail_begin);++cursor;
+    block_skip_spaces(body,cursor);
+    if(cursor!=body.size())return false;
+    if(completion) {
+        std::uint64_t magnitude=0;std::size_t value_cursor=0;bool negative=false;
+        if(!tail.empty()&&tail[0]=='-'){negative=true;value_cursor=1;}
+        if(!block_scan_unsigned(tail,value_cursor,magnitude)||value_cursor!=tail.size())return false;
+        if(!negative&&magnitude>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))return false;
+        out.error=negative?std::int64_t(0)-std::int64_t(magnitude):std::int64_t(magnitude);
+        out.completion_value_observed=true;
+    }else{out.comm=tail;out.comm_observed=true;}
+    return true;
+}
+// 0 read, 1 write, 2 discard, 3 flush, 4 other, -1 unknown. Letters come from
+// the kernel's blk_fill_rwbs; merging them into a direction is a projection,
+// not a new observation, so an unrecognized letter stays unknown.
+static std::int64_t block_request_direction(const std::string& rwbs) {
+    if(rwbs.empty())return -1;
+    bool read=false,write=false,discard=false,flush=false;
+    for(const char letter:rwbs)switch(letter) {
+        case 'R':case 'A':read=true;break;
+        case 'W':write=true;break;
+        case 'D':discard=true;break;
+        case 'F':flush=true;break;
+        case 'N':case 'M':case 'S':break;
+        default:return -1;
+    }
+    if(discard)return 2;if(write)return 1;if(read)return 0;if(flush)return 3;return 4;
+}
+// New access-fact quality is independent of the frozen legacy measurement
+// coverage. Missing request endpoints must remain visible without changing
+// the old source quality count or the old io_intervals accounting.
+void block_quality(Store& store,std::int64_t line,const std::string& reason) {
+    auto& q=store.metadata["block_request_quality"];
+    if(q.null())q=Object{{"count",0},{"samples",Array{}}};
+    q["count"]=q.at("count").integer()+1;
+    if(q.at("samples").items().size()<20)q["samples"].push(Object{{"line",line},{"reason",reason}});
+}
+
+}
 Builder::Builder(){
     for(const char* family:{"priorities","next_info","cpu_frequencies","cpu_frequency_limits","blocked_reasons","thread_lifecycles"})
         store.metadata[family]=Value::object();
-    for(const char* family:{"binder_events","io_intervals","filemap_events","interrupt_intervals","cpu_idle_intervals",
+    for(const char* family:{"binder_events","io_intervals","block_requests","filemap_events","interrupt_intervals","cpu_idle_intervals",
                             "present_signals","clock_sync_points","async_marker_endpoints","instant_markers","quality"})store.metadata[family]=Value::array();
     store.metadata["nonquantitative_state_counts"]=Value::object();
     store.metadata["present_fence_adapter"]=Object{{"event_names",Array{}},{"display_field","display_id"},
@@ -236,7 +342,11 @@ void Builder::consume(Event e){
     last_cpu[e.cpu]=e.stamp;observe(e.tid,e.stamp,e.line);
     // A shortened ftrace emitter must not erase a name already recorded in
     // metadata or scheduler comms. This is identity recovery, not app guessing.
-    if(!e.name.empty()&&e.name!="<...>")store.names[e.tid]=e.name;
+    // Text headers take priority only while no kernel scheduler comm was seen
+    // for the TID; after that the header is the weaker container-side label.
+    if(!e.name.empty()&&e.name!="<...>") {
+        if(!scheduler_comm_priority||!scheduler_named.count(e.tid))store.names[e.tid]=e.name;
+    }
     else store.names.emplace(e.tid,e.name);
     try{event(e);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
         if(e.kind.rfind("sched_",0)==0||e.kind=="binder_set_priority")scheduler_damage(e.line,error.what(),{e.tid},e.cpu);
@@ -300,7 +410,10 @@ void Builder::event(Event& e){
         observe(prev,t,l);observe(nxt,t,l);
         for(const auto& entry:{std::pair<std::int64_t,const char*>{prev,"prev_comm"},{nxt,"next_comm"}}) {
             const auto recorded=field(f,entry.second).text();
-            if(entry.first>0&&!recorded.empty()&&recorded!="<...>")store.names[entry.first]=recorded;
+            if(entry.first>0&&!recorded.empty()&&recorded!="<...>") {
+                store.names[entry.first]=recorded;
+                if(scheduler_comm_priority)scheduler_named.insert(entry.first);
+            }
         }
         if(!pp.null())store.timelines["priorities"][prev].push_back({t,pp.integer(),0,l,0});
         if(!np.null())store.timelines["priorities"][nxt].push_back({t,np.integer(),0,l,0});
@@ -326,6 +439,12 @@ void Builder::event(Event& e){
     }else if(k=="sched_wakeup"||k=="sched_wakeup_new"||k=="sched_waking"){
         const auto target=number(f,"pid",true).integer();observe(target,t,l);const auto success=number(f,"success");
         if(!success.null()&&success.integer()!=1){if(success.integer()==0)return;throw std::runtime_error("invalid wakeup success");}
+        if(scheduler_comm_priority) {
+            const auto recorded=field(f,"comm").text();
+            if(target>0&&!recorded.empty()&&recorded!="<...>") {
+                store.names[target]=recorded;scheduler_named.insert(target);
+            }
+        }
         const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
         const bool wait=old.state==3||old.state==4;
         store.wakes[target].push_back({t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
@@ -422,16 +541,116 @@ void Builder::event(Event& e){
         store.metadata["binder_events"].push(Object{{"timestamp_ns",t},{"event",k},{"transaction",id},{"emitter_tid",tid},
             {"dest_proc",number(f,"dest_proc")},{"dest_thread",number(f,"dest_thread")},{"reply",number(f,"reply")},
             {"flags",number(f,"flags",false,0)},{"source_line",l}});
-    }else if(k=="block_rq_issue"||k=="block_rq_insert"||k=="block_rq_complete"){
-        const auto dev=field(f,"dev"),sector=number(f,"sector");if(dev.null()||sector.null())return;
-        const auto nr=number(f,"nr_sector");const auto key=dev.text()+":"+sector.json()+":"+nr.json();auto& pending=pending_io[key];
-        if(k=="block_rq_issue")pending.emplace_back(Object{{"start_ns",t},{"issuer_tid",tid},{"dev",dev},{"sector",sector},
-            {"nr_sector",nr},{"source_line",l},{"event",k}});
-        else if(k=="block_rq_complete"){
-            if(pending.size()==1){auto row=std::move(pending.back());pending.clear();row["end_ns"]=t;row["complete_tid"]=tid;
-                row["complete_line"]=l;row["relation_kind"]="typed_block_issue_complete";store.metadata["io_intervals"].push(std::move(row));}
-            else if(!pending.empty()){issue(l,"block_rq_complete_ambiguous_pending_identity");pending.clear();}
-            else issue(l,"block_rq_complete_without_unique_issue");
+    }else if(k=="block_rq_issue"||k=="block_rq_insert"||k=="block_rq_complete"||k=="block_rq_error"){
+        // Preserve the original typed-field measurement projection exactly.
+        // Positional decoding and error endpoints enrich block_requests only;
+        // they must not silently enlarge io_intervals or its measured duration.
+        if(k!="block_rq_error") {
+            const auto legacy_dev=field(f,"dev"),legacy_sector=number(f,"sector");
+            if(!legacy_dev.null()&&!legacy_sector.null()) {
+                const auto nr=number(f,"nr_sector");
+                auto& previous=pending_io["legacy:"+legacy_dev.text()+":"+legacy_sector.json()+":"+nr.json()];
+                if(k=="block_rq_issue")previous.emplace_back(Object{{"start_ns",t},{"issuer_tid",tid},
+                    {"dev",legacy_dev},{"sector",legacy_sector},{"nr_sector",nr},{"source_line",l},{"event",k}});
+                else if(k=="block_rq_complete") {
+                    if(previous.size()==1) {
+                        auto row=std::move(previous.back());previous.clear();row["end_ns"]=t;row["complete_tid"]=tid;
+                        row["complete_line"]=l;row["relation_kind"]="typed_block_issue_complete";
+                        store.metadata["io_intervals"].push(std::move(row));
+                    } else if(!previous.empty()) {issue(l,"block_rq_complete_ambiguous_pending_identity");previous.clear();}
+                    else issue(l,"block_rq_complete_without_unique_issue");
+                }
+            }
+        }
+        // Issue/completion carry the same request identity but are different
+        // observations: the issuer thread is not the completion thread, and a
+        // completion without a decodable issue is not a measured latency.
+        // Typed fields arrive from supported field dictionaries; text ftrace
+        // prints the request positionally, so recover only the documented
+        // layouts. Anything else stays unknown instead of being guessed.
+        const bool completion=k=="block_rq_complete"||k=="block_rq_error";
+        // Builder initializes the family; a directly constructed Store may not.
+        if(store.metadata["block_requests"].null())store.metadata["block_requests"]=Value::array();
+        auto dev=field(f,"dev");if(dev.null())dev=field(f,"s_dev");
+        auto sector=number(f,"sector");
+        auto nr=number(f,"nr_sector");
+        BlockTextLayout text_layout;
+        if((dev.null()||sector.null()||nr.null())&&parse_block_rq_layout(e.body,completion,text_layout)) {
+            if(dev.null()&&text_layout.device_observed)dev=text_layout.dev;
+            if(sector.null()&&text_layout.sector_observed)sector=Value(std::int64_t(text_layout.sector));
+            if(nr.null()&&text_layout.nr_sector_observed)nr=Value(std::int64_t(text_layout.nr_sector));
+            if(!f.count("rwbs")&&text_layout.rwbs_observed)f["rwbs"]=text_layout.rwbs;
+            if(!f.count("cmd")&&text_layout.command_observed)f["cmd"]=text_layout.cmd;
+            if(!f.count("comm")&&text_layout.comm_observed)f["comm"]=text_layout.comm;
+            if(!f.count("bytes")&&text_layout.bytes_observed)f["bytes"]=std::to_string(text_layout.bytes);
+            if(!f.count("error")&&text_layout.completion_value_observed)
+                f["error"]=std::to_string(text_layout.error);
+        }
+        if(dev.null()||sector.null()||nr.null()) {block_quality(store,l,k+"_request_range_not_decodable");return;}
+        // Normalize only the separator spelling so block device identity from
+        // the same kernel is comparable; never resolve it to a file system path.
+        auto device=dev.text();
+        const auto comma=device.find(',');
+        if(comma!=std::string::npos)device=std::string(device,0,comma)+":"+device.substr(comma+1);
+        const auto key="request:"+device+":"+sector.json()+":"+nr.json();auto& pending=pending_io[key];
+        const auto direction=block_request_direction(field(f,"rwbs").text());
+        if(k=="block_rq_issue") {
+            Value request=Object{{"start_ns",t},{"issuer_tid",tid},{"dev",device},{"sector",sector},{"nr_sector",nr},
+                {"source_line",l},{"event",k},{"status","issued"},{"completion_observed",false},
+                {"direction",direction},{"device_role","block_device"},
+                {"range_unit","512_byte_sector"}};
+            const auto bytes=number(f,"bytes");if(!bytes.null())request["bytes"]=bytes;
+            const auto command=field(f,"cmd");if(!command.null()&&!command.text().empty())request["cmd"]=command;
+            const auto comm=field(f,"comm");if(!comm.null()&&!comm.text().empty())request["comm"]=comm;
+            const auto rwbs=field(f,"rwbs");if(!rwbs.null()&&!rwbs.text().empty())request["rwbs"]=rwbs;
+            // Sector to byte offsets is exact integer arithmetic; a value that
+            // would leave signed 64-bit range stays unobserved rather than clamped.
+            const auto sector_value=sector.integer(-1),nr_value=nr.integer(-1);
+            if(sector_value>=0&&sector_value<=(std::numeric_limits<std::int64_t>::max)()/512)
+                request["offset_bytes"]=sector_value*512;
+            else if(sector_value>=0)block_quality(store,l,"block_rq_offset_exceeds_signed_integer_range");
+            if(nr_value>=0&&nr_value<=(std::numeric_limits<std::int64_t>::max)()/512)
+                request["length_bytes"]=nr_value*512;
+            else if(nr_value>=0)block_quality(store,l,"block_rq_length_exceeds_signed_integer_range");
+            auto& requests=store.metadata["block_requests"].items();
+            pending.emplace_back(Object{{"index",std::int64_t(requests.size())}});
+            requests.push_back(std::move(request));
+        }else if(completion) {
+            Value completion_value=field(f,"error");
+            if(!completion_value.null()&&!completion_value.text().empty()) {
+                std::int64_t parsed=0;
+                completion_value=parse_integer(completion_value.text(),parsed)?Value(parsed):completion_value;
+            }else completion_value=Value();
+            if(pending.size()==1) {
+                auto entry=std::move(pending.back());pending.clear();
+                auto& requests=store.metadata["block_requests"].items();
+                const auto index=std::size_t(entry.at("index").integer(-1));
+                if(index<requests.size()) {
+                    auto& request=requests[index];
+                    request["end_ns"]=t;request["complete_tid"]=tid;request["complete_line"]=l;
+                    request["status"]="complete";request["completion_observed"]=true;
+                    if(!completion_value.null())request["error"]=completion_value;
+                    const auto rwbs=field(f,"rwbs");if(!rwbs.null()&&!rwbs.text().empty())request["rwbs"]=rwbs;
+                }
+            }else if(!pending.empty()) {
+                // Several identical request identities are pending: no unique
+                // completion relation exists, so keep every issue as unknown.
+                for(auto& entry:pending) {
+                    auto& requests=store.metadata["block_requests"].items();
+                    const auto index=std::size_t(entry.at("index").integer(-1));
+                    if(index<requests.size())requests[index]["status"]="completion_ambiguous";
+                }
+                block_quality(store,l,"block_rq_complete_ambiguous_pending_identity");pending.clear();
+            }else {
+                Value orphan=Object{{"start_ns",t},{"issuer_tid",tid},{"dev",device},{"sector",sector},{"nr_sector",nr},
+                    {"source_line",l},{"event",k},{"status","complete_without_issue"},{"completion_observed",true},
+                    {"complete_tid",tid},{"complete_line",l},{"direction",direction},
+                    {"device_role","block_device"},{"range_unit","512_byte_sector"}};
+                if(!completion_value.null())orphan["error"]=completion_value;
+                const auto rwbs=field(f,"rwbs");if(!rwbs.null()&&!rwbs.text().empty())orphan["rwbs"]=rwbs;
+                store.metadata["block_requests"].push(std::move(orphan));
+                block_quality(store,l,"block_rq_complete_without_unique_issue");
+            }
         }
     }else if(k=="mm_filemap_add_to_page_cache"){
         // Text ftrace also uses space-separated dev/ino, not key=value.
@@ -490,11 +709,20 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     if(store.open_markers)issue(std::int64_t(store.line_count),"unclosed_markers_at_eof");
     if(std::any_of(interrupts.begin(),interrupts.end(),[](const auto& row){return !row.second.empty();}))
         issue(std::int64_t(store.line_count),"unclosed_interrupt_endpoints_at_eof");
+    // A request whose completion was never observed keeps its exact range and
+    // issuer, but no latency: the two endpoints are different observations.
+    for(const auto& family:pending_io)if(family.first.rfind("request:",0)==0&&!family.second.empty()) {
+        block_quality(store,std::int64_t(store.line_count),"block_rq_issue_without_observed_completion");
+        break;
+    }
     if(!idle.empty())issue(std::int64_t(store.line_count),"unclosed_cpu_idle_endpoints_at_eof");
     for(const auto& row:names) {
         const auto recorded=replace_invalid_utf8(row.second);const auto found=store.names.find(row.first);
         // SYS task-name metadata is authoritative; scheduler comms are a
         // fallback only when the supplied identity table/header has no name.
+        // For text ftrace the supplied table is the header name table, which
+        // loses to an observed kernel scheduler comm in scheduler_comm_priority.
+        if(scheduler_comm_priority&&scheduler_named.count(row.first))continue;
         if(found==store.names.end())store.names.emplace(row.first,recorded);
         else if(!recorded.empty()&&recorded!="<...>")found->second=recorded;
     }
@@ -934,6 +1162,32 @@ static void validate_store(const Store& store){
            (row.path_resolution==0&&!has_path)||(row.path_resolution==2&&row.path_id!=-1))
             throw std::runtime_error("invalid BIO sample in fact store");
     }
+    // Block request rows are typed access facts, not file accesses: a device
+    // sector range never becomes a file offset and a completion endpoint stays
+    // unobserved when the producer did not emit it.
+    if(const auto* value=std::get_if<Array>(&store.metadata.at("block_requests").data))
+        for(const auto& row:*value) {
+            const auto* request=std::get_if<Object>(&row.data);
+            if(!request)throw std::runtime_error("invalid block request fact in fact store");
+            const auto start=row.at("start_ns").integer(-1),issuer=row.at("issuer_tid").integer(-1);
+            const auto sector=row.at("sector").integer(-1),nr=row.at("nr_sector").integer(-1);
+            const auto line=row.at("source_line").integer(-1);
+            const auto status=row.at("status").text(),device=row.at("dev").text();
+            const bool known_status=status=="issued"||status=="complete"||status=="completion_ambiguous"||
+                status=="complete_without_issue";
+            if(start<0||issuer<0||sector<0||nr<0||line<0||!known_status||!valid_utf8(device))
+                throw std::runtime_error("invalid block request fact in fact store");
+            if(status=="complete") {
+                const auto end=row.at("end_ns").integer(-1),complete_tid=row.at("complete_tid").integer(-1);
+                if(end<start||complete_tid<0)throw std::runtime_error("invalid block request completion in fact store");
+            }
+            for(const char* key:{"offset_bytes","length_bytes","bytes"}) {
+                const auto& observed=row.at(key);
+                if(observed.null())continue;
+                if(observed.data.index()!=2||observed.integer(-1)<0)
+                    throw std::runtime_error("invalid block request range in fact store");
+            }
+        }
 }
 void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     if(cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");

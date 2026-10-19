@@ -213,7 +213,9 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
     for(std::size_t pos=0;pos<tids.size();++pos)state_positions.emplace(tids[pos],I(pos));
     for(I tid:tids) {
         check_cancel(request);
-        const auto& functions=store.function_rows(tid);if(functions.empty())continue;
+        // Scheduler evidence is independently queryable. A missing function
+        // stack must not hide this thread from a measured wakeup dependency.
+        const auto& functions=store.function_rows(tid);
         void* query_handle=nullptr;
         if(lookup){query_handle=lookup(tid);if(!query_handle)throw NativeFailure("borrowed native thread index unavailable");}
         else {
@@ -873,9 +875,10 @@ Value FrameResponsibilityPlan::project() const {
 }
 
 I application_frame_identity(const std::string& name) {return app_frame_id(name);}
+I render_frame_identity(const std::string& name) {return render_frame_id(name);}
 
 RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,I identity,
-        I start,I end) {
+        I start,I end,const std::vector<FrameFunctionRef>& rows) {
     RenderThreadAssociation result;
     if(main_tid<=0||identity<0||start<0||end<=start||end>kMaxExact) {
         result.status="invalid_association_request";return result;
@@ -883,11 +886,13 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
     const auto* process=store.process_id(main_tid);
     if(!process){result.status="process_identity_unavailable";return result;}
     std::vector<I> candidates;
-    for(const auto& [tid,functions]:store.function_threads()) {
-        if(tid==main_tid)continue;
+    for(const auto& candidate:rows) {
+        if(!candidate.function)throw std::invalid_argument("null frame function candidate");
+        const I tid=candidate.thread_id;if(tid==main_tid)continue;
         const auto* owner=store.process_id(tid);
         if(!owner||*owner!=*process)continue;
-        for(const auto& row:functions)if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity) {
+        const auto& row=*candidate.function;
+        if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity) {
             candidates.push_back(tid);
             result.start_ns=std::max(start,row.start);result.end_ns=std::min(end,row.end);
             result.task_start_ns=row.start;result.task_end_ns=row.end;
@@ -897,9 +902,26 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
     if(candidates.size()!=1){result.status="render_thread_ambiguous";return result;}
     result.status="linked";result.thread_id=candidates.front();return result;
 }
+RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,I identity,
+        I start,I end) {
+    // This compatibility adapter retains the original iteration order. It does
+    // not expose a second resolver or change duplicate-row ambiguity.
+    std::vector<FrameFunctionRef> rows;
+    if(main_tid>0&&identity>=0&&start>=0&&end>start&&end<=kMaxExact&&store.process_id(main_tid))
+        for(const auto& [tid,functions]:store.function_threads()) {
+            if(tid==main_tid)continue;
+            const auto* owner=store.process_id(tid);
+            if(!owner||*owner!=*store.process_id(main_tid))continue;
+            for(const auto& row:functions)if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity)
+                rows.push_back({tid,&row});
+        }
+    return find_render_thread(store,main_tid,identity,start,end,rows);
+}
 
 FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,I render_tid,
-        I start,I end,I requested_identity,FramePlatform platform) {
+        I start,I end,I requested_identity,FramePlatform platform,
+        const std::vector<const facts::Function*>& main_candidates,
+        const std::vector<const facts::Function*>& render_candidates) {
     FrameResponsibilityPlan result;result.main_tid=main_tid;result.render_tid=render_tid;
     result.start_ns=start;result.end_ns=end;
     if(start<0||end<=start||end>kMaxExact||main_tid<=0||render_tid<=0||main_tid==render_tid||requested_identity<-1)
@@ -908,7 +930,9 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
     const auto* main_process=store.process_id(main_tid);const auto* render_process=store.process_id(render_tid);
     if(!main_process||!render_process||*main_process!=*render_process){result.status="association_unavailable";return result;}
     std::vector<const facts::Function*> main_functions,render_functions;std::vector<I> identities;
-    for(const auto& row:store.function_rows(main_tid))if(row.start<end&&row.end>start) {
+    for(const auto* candidate:main_candidates) {
+        if(!candidate)throw std::invalid_argument("null main frame function candidate");
+        const auto& row=*candidate;if(!(row.start<end&&row.end>start))continue;
         main_functions.push_back(&row);
         const auto id=row.closed?app_frame_id(row.name):-1;
         if(id>=0)identities.push_back(id);
@@ -917,8 +941,12 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
     I identity=requested_identity;
     if(identity<0){if(identities.size()!=1){result.status="frame_identity_unavailable";return result;}identity=identities.front();}
     if(!std::binary_search(identities.begin(),identities.end(),identity)){result.status="frame_identity_unavailable";return result;}
-    for(const auto& row:store.function_rows(render_tid))if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity)
-        render_functions.push_back(&row);
+    for(const auto* candidate:render_candidates) {
+        if(!candidate)throw std::invalid_argument("null render frame function candidate");
+        const auto& row=*candidate;
+        if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity)
+            render_functions.push_back(&row);
+    }
     if(render_functions.size()!=1){result.status="renderer_frame_ambiguous";return result;}
     std::vector<I> rows;std::vector<std::string> names;std::vector<const char*> name_ptrs;std::vector<std::size_t> name_sizes;
     rows.reserve(main_functions.size()*4);names.reserve(main_functions.size());
@@ -945,6 +973,23 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
         result.main_owned_ns=0;result.render_owned_ns=0;return result;
     }
     result.status="linked";return result;
+}
+
+FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,I render_tid,
+        I start,I end,I requested_identity,FramePlatform platform) {
+    std::vector<const facts::Function*> main_candidates,render_candidates;
+    // Preserve original validation and fast not-applicable paths before collecting.
+    if(start>=0&&end>start&&end<=kMaxExact&&main_tid>0&&render_tid>0&&main_tid!=render_tid&&
+            requested_identity>=-1&&platform!=FramePlatform::harmony) {
+        const auto* main_process=store.process_id(main_tid);const auto* render_process=store.process_id(render_tid);
+        if(main_process&&render_process&&*main_process==*render_process) {
+            for(const auto& row:store.function_rows(main_tid))if(row.start<end&&row.end>start)main_candidates.push_back(&row);
+            for(const auto& row:store.function_rows(render_tid))if(row.closed&&row.start<end&&row.end>start)
+                render_candidates.push_back(&row);
+        }
+    }
+    return plan_post_and_wait(store,main_tid,render_tid,start,end,requested_identity,platform,
+        main_candidates,render_candidates);
 }
 
 }

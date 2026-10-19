@@ -2,6 +2,26 @@
 
 唯一产品入口是工作台控制台。`workbench/cli.py` 承担服务与运维入口，`workbench/app.py` 提供 HTTP 接口，`scheduler.py` 与 `worker.py` 执行任务。独立分析 CLI 和早期内部主控／Provider V2 分析路径已退役。
 
+## 2026-10-18 实际职责与本周协调
+
+本周任务与状态见 [A00 唯一台账](agent-tasks/sprint-20261018/ledger.json)，
+[最小 IO](agent-tasks/sprint-20261018/io-freeze.md) 明确字段生产方与事务边界。
+现有代码不等于本周验收通过；集群控制台切换及新业务导入尚无本周交付证据。
+普通任务使用 deterministic-native/1，不引入在线 LLM 根因；P5/P6 离线演进保留。
+
+G00已核准[核心设计增量](agent-tasks/sprint-20261018/g00-design-map.md)：只服务丢帧、启动慢、
+操作响应慢的五条主线。WorkEvidence、跨范围候选/动作、显式response范围与助手知识/操作计划仍属
+待实施合同；当前源码已有的单帧建议、匹配、检查点及助手单步动作继续复用。45项实施及研究池在
+原台账，RS2编辑权保护；P4暂缓，当前没有切换调度权威或部署。
+
+vnext 中已存在的职责拆分：run_admission 冻结输入；engine/task facade 粗粒度编排；
+source_preparation 管来源文件 IO；native_execution 只装配原生请求与有序归并；
+native_checkpoints/run_store/history_snapshots 管持久收据和显式历史；run_publication
+管理结果提交，report_publication 管 HTML／资产。NativeRun 不包含 Catalog；
+Python 不在这些模块中重做匹配或根因。该拆分代码尚待 A02 的本周实际链验证。
+控制台外部终态仍由 workbench.job_authority/artifacts.publish_job 裁决，内部 window_task
+是计算检查点；runtime repository/workflow 的生产接管不得形成第二任务权威。
+
 | 层次 | 实现 | 职责 |
 | --- | --- | --- |
 | 接入与托管 | `workbench/inputs.py`、版本与共享目录模块 | 上传、下载、身份登记、生命周期 |

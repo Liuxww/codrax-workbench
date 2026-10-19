@@ -1,6 +1,7 @@
 """Operator-owned HTTP boundary settings; bind remains loopback only."""
 import ipaddress
 import json
+import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 from .contracts import LIMITS,WorkbenchError,fields
@@ -23,7 +24,7 @@ def load_deployment(path,port):
     if len(data)>65536:raise WorkbenchError('deployment_too_large')
     try:value=json.loads(data)
     except ValueError:raise WorkbenchError('invalid_deployment') from None
-    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax','version_source','shared_directories','result_archive_root'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
+    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax','version_source','shared_directories','result_archive_root','evolution_gap_collection'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
     if value['schema']!='workbench-deployment/1' or type(value['secure_cookies']) is not bool:raise WorkbenchError('invalid_deployment')
     hosts=value['allowed_hosts'];origins=value['allowed_origins']
     intranet=value.get('allow_intranet_http',False)
@@ -58,6 +59,13 @@ def load_deployment(path,port):
     fields(limits,LIMITS)
     if any(type(number) is not int or number<=0 for number in limits.values()):raise WorkbenchError('invalid_deployment_limits')
     settings=dict(hosts=tuple(hosts),origins=tuple(origins),secure=value['secure_cookies'],limits=limits)
+    if 'evolution_gap_collection' in value:
+        from .evolution_collection import validate_configuration
+        config_path=Path(path).resolve()
+        project_root=config_path.parent.parent.parent if config_path.parent.name=='config' and config_path.parent.parent.name=='runtime' else config_path.parent
+        try:settings['evolution_gap_collection']=validate_configuration(value['evolution_gap_collection'],project_root)
+        except (ValueError,OSError,KeyError,TypeError,sqlite3.Error) as exc:
+            raise WorkbenchError('invalid_evolution_gap_collection',message='演进收集配置必须引用项目内已存在的知识工作区和固定绑定。') from exc
     if 'result_archive_root' in value:
         if not isinstance(value['result_archive_root'],str) or not Path(value['result_archive_root']).is_absolute():raise WorkbenchError('invalid_archive_root')
         settings['result_archive_root']=value['result_archive_root']

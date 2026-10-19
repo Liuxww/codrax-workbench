@@ -1,0 +1,15 @@
+{
+  "schema": "perfsage-local-tool/1",
+  "jank_mode": "frame_duration",
+  "data_directory": "F:\\Pythonproject\\PerfSage\\a03-m01-build\\scratch\\reference-fields",
+  "side": "target",
+  "sources": [
+    {
+      "source_id": "source-149efc53644609f2",
+      "side": "target",
+      "trace_path": "F:\\Pythonproject\\PerfSage\\a03-m01-build\\scratch\\reference-fields\\target.ftrace",
+      "trace_id": "target.ftrace",
+      "sha256": "0029c7a8dab0ed4df2529a7845d032dc0e643d19dd373b8ef7f766a884d4e1ab"
+    }
+  ]
+}

@@ -1,0 +1,124 @@
+{
+  "schema": "perfsage-vnext-analysis/1",
+  "analysis_mode": "single_dataset",
+  "engine": "g02-platform-saved-fixture",
+  "report_contract": "saved",
+  "jank_detection": {"mode": "frame_duration", "frame_duration_ms": 20},
+  "sources": [
+    {"source_id": "g02-platform-source", "side": "target", "status": "observed", "path": "synthetic://platform-mixed"}
+  ],
+  "metrics": [
+    {"metric_id": "g02-metric-1", "metric_kind": "jank", "side": "target", "count": 1,
+     "scope": {"application": "com.example.a", "platform": "aosp", "thread_name": "com.example.a"}},
+    {"metric_id": "g02-metric-2", "metric_kind": "jank", "side": "target", "count": 1,
+     "scope": {"application": "com.example.b", "platform": "aosp", "thread_name": "com.example.b"}},
+    {"metric_id": "g02-metric-3", "metric_kind": "jank", "side": "target", "count": 1,
+     "scope": {"application": "com.example.b", "platform": "openharmony", "thread_name": "com.example.b"}}
+  ],
+  "findings": [
+    {
+      "observation_id": "g02-observation-1",
+      "metric_id": "g02-metric-1",
+      "metric_kind": "jank",
+      "side": "target",
+      "count": 1,
+      "thread_id": 100,
+      "source_id": "g02-platform-source",
+      "start_ns": 1000000000,
+      "end_ns": 1050000000,
+      "top_function": "Choreographer#doFrame 1",
+      "scope": {"application": "com.example.a", "platform": "aosp", "do_frame_vsync_id": 1},
+      "result": {
+        "thread_name": "com.example.a",
+        "process_name": "com.example.a",
+        "states_ns": {"running": 50000000},
+        "frame_trace_window": {
+          "duration_ms": 50,
+          "tracks": [
+            {"thread_key": "100", "thread_name": "com.example.a", "kind": "state",
+             "events": [{"name": "Running", "start_ms": 0, "end_ms": 50, "depth": 0}]}
+          ]
+        }
+      },
+      "hypotheses": [
+        {"status": "supported", "mechanism": "function_load", "function": "measure",
+         "function_detail": {"name": "measure", "calls": 2, "exclusive_running_ns": 20000000}}
+      ]
+    },
+    {
+      "observation_id": "g02-observation-2",
+      "metric_id": "g02-metric-2",
+      "metric_kind": "jank",
+      "side": "target",
+      "count": 1,
+      "thread_id": 200,
+      "source_id": "g02-platform-source",
+      "start_ns": 1200000000,
+      "end_ns": 1240000000,
+      "top_function": "Choreographer#doFrame 2",
+      "scope": {"application": "com.example.b", "platform": "aosp", "do_frame_vsync_id": 2},
+      "result": {
+        "thread_name": "com.example.b",
+        "process_name": "com.example.b",
+        "states_ns": {},
+        "frame_trace_window": {
+          "duration_ms": 40,
+          "tracks": [
+            {"thread_key": "200", "thread_name": "com.example.b", "kind": "state",
+             "events": [{"name": "Unmeasured", "start_ms": 0, "end_ms": 40, "depth": 0}]}
+          ]
+        }
+      },
+      "hypotheses": [{"status": "candidate", "mechanism": "unknown"}]
+    },
+    {
+      "observation_id": "g02-observation-3",
+      "metric_id": "g02-metric-3",
+      "metric_kind": "jank",
+      "side": "target",
+      "count": 1,
+      "thread_id": 300,
+      "source_id": "g02-platform-source",
+      "start_ns": 1300000000,
+      "end_ns": 1335000000,
+      "top_function": "H:OnVsyncEvent now:1300000000",
+      "scope": {"application": "com.example.b", "platform": "openharmony", "vsync_id": 3},
+      "result": {
+        "thread_name": "com.example.b",
+        "process_name": "com.example.b",
+        "states_ns": {},
+        "frame_trace_window": {
+          "duration_ms": 35,
+          "tracks": [
+            {"thread_key": "300", "thread_name": "com.example.b", "kind": "state",
+             "events": [{"name": "Unmeasured", "start_ms": 0, "end_ms": 35, "depth": 0}]}
+          ]
+        }
+      },
+      "hypotheses": [{"status": "candidate", "mechanism": "unknown"}]
+    }
+  ],
+  "groups": [
+    {"id": "g02-group-1", "status": "supported", "mechanism": "function_load",
+     "members": ["g02-observation-1"], "affected_metric_count": 1,
+     "independent_observations": 1, "independent_sources": 1}
+  ],
+  "formal_groups": [],
+  "optimizations": [],
+  "cross_frame_patterns": [],
+  "ledgers": {
+    "overall": {"target": 3, "baseline": 0},
+    "by_metric_kind": {"jank": {"target": 3, "baseline": 0, "target_samples": 3}}
+  },
+  "comparison_contract": {"method": "single_dataset", "reasons": [], "limitations": []},
+  "coverage": {"sources": 1, "analyzed": 1, "failed": 0},
+  "scope_views": {},
+  "decisions": [],
+  "hypothesis_validation": {"target_jank_frames": 3, "explained_target_frames": 1,
+    "unexplained_target_observation_ids": ["g02-observation-2", "g02-observation-3"],
+    "matrix": []},
+  "impact_attribution": {"target_jank_frames": 3, "explained_union_frames": 1,
+    "unexplained_frames": 2, "accounting_complete": true, "problems": []},
+  "grouping_coverage": {},
+  "analysis_pruning": {"baseline_statistics_scope": "not_applicable"}
+}

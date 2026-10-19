@@ -324,6 +324,120 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
     check(control);data_=std::move(data);
 }
 
+std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& wait,I lower,
+        I end,const std::string& application,const std::set<I>& confirmed_application_pids,
+        std::map<std::string,I>& rejected,const ControlView& control,std::string* failure) const {
+    std::vector<ContentProducer> result;
+    const auto fail=[&](const char* reason) {
+        if(failure)*failure=reason;return std::vector<ContentProducer>{};
+    };
+    const auto& d=*data_;
+    if(d.pid(wait.tid)<=0)return fail("present_fence_process_identity_unavailable");
+    const I display=capture(wait.name,R"(PresentFence_([0-9]+))"),serial=capture(wait.name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+    if(display<0||serial<0)return fail("present_fence_key_unavailable");
+    const Function* composition=nullptr;
+    const auto fences=d.fence_keys.find({d.pid(wait.tid),display,serial});
+    if(fences==d.fence_keys.end())return fail("submission_present_fence_key_unmatched");
+    for(const auto* fence:fences->second)if(fence->start>=lower&&fence->start<end) {
+        const auto* task=d.enclosing(d.compositions,fence->tid,fence->start,true);
+        // The public hardware-thread CommitLayers scope covers Repaint. An
+        // exact typed fence marker nested there supplies the batch context
+        // even when this implementation emits no ProcessComposerFrame scope.
+        if(!task&&!d.enclosing(d.compositions,fence->tid,fence->start))
+            task=d.enclosing(d.commits,fence->tid,fence->start,true);
+        if(!task){++rejected["composition_call_context_unavailable"];continue;}
+        if(task->start<lower){++rejected["composition_outside_lookback"];continue;}
+        if(composition&&composition!=task)return fail("composition_call_context_ambiguous");composition=task;
+    }
+    if(!composition)return fail("composition_for_selected_fence_unresolved");
+    const Function* commit=nullptr;
+    const auto commits=d.commits.find(composition->tid);
+    if(commits==d.commits.end())return fail("commit_layers_not_observed_on_composition_thread");
+    auto commit_row=std::lower_bound(commits->second.rows.begin(),commits->second.rows.end(),composition->start,
+        [](const auto* row,I stamp){return row->start<stamp;});
+    for(;commit_row!=commits->second.rows.end()&&(*commit_row)->start<composition->end;++commit_row) {
+        if(commit)return fail("commit_layers_context_ambiguous");commit=*commit_row;
+    }
+    if(!commit)return fail("commit_layers_not_observed_in_composition");
+    const I cycle=capture(commit->name,R"(now:\s*([0-9]+))");
+    if(cycle<0)return fail("commit_cycle_identity_unavailable");
+    std::set<std::tuple<I,I,I,I,I,I>> seen;
+    const auto acquisitions=d.acquisition_cycles.find(cycle);
+    if(acquisitions==d.acquisition_cycles.end())return fail("rs_acquisition_for_commit_cycle_unavailable");
+    for(const auto* acquired:acquisitions->second) {
+        const auto& acquisition=*acquired;
+        check(control);
+        if(acquisition.cycle!=cycle||d.pid(acquisition.call->tid)!=d.pid(commit->tid)||acquisition.call->start>=commit->start) {
+            ++rejected["acquisition_process_or_cycle_context_mismatch"];continue;
+        }
+        const Flush* selected=nullptr;
+        const auto flushes=d.flush_ids.find({d.pid(acquisition.call->tid),acquisition.queue,acquisition.sequence});
+        if(flushes!=d.flush_ids.end()) {
+            auto cursor=std::lower_bound(flushes->second.begin(),flushes->second.end(),acquisition.call->start,
+                [](const auto* flush,I stamp){return flush->call->start<stamp;});
+            if(cursor!=flushes->second.begin()){--cursor;if((*cursor)->call->start>=lower)selected=*cursor;}
+        }
+        const auto commit_name=perfsage::hitrace_name(commit->name);
+        if(!selected){++rejected["queue_sequence_flush_generation_unavailable_in_lookback"];continue;}
+        if(selected->name.empty()){++rejected["flush_surface_identity_unavailable"];continue;}
+        if(commit_name.find("Names:"+selected->name+",zorder:")==std::string_view::npos&&
+             commit_name.find(","+selected->name+",zorder:")==std::string_view::npos) {
+            ++rejected["surface_not_confirmed_in_commit_batch"];continue;
+        }
+        Array edges;std::string failure_text;
+        const auto* producer=d.producer(selected->call->tid,selected->call->start,edges,control,&failure_text);
+        if(!producer){++rejected[failure_text];continue;}
+        if(producer->start<lower||producer->start>=end){++rejected["producer_outside_analysis_lookback"];continue;}
+        auto linked=d.describe(*producer,std::move(edges));
+        if(linked.pid<=0){++rejected["producer_process_identity_unavailable"];continue;}
+        const auto* callback=d.enclosing(d.callbacks,producer->tid,producer->start);
+        const auto* app=d.store->thread_name(linked.pid);
+        const auto packages=d.application_packages.find(linked.pid);
+        const bool exact_package=packages!=d.application_packages.end()&&packages->second.size()==1&&packages->second.count(application);
+        const bool package_filter=application.find('.')!=std::string::npos&&
+            std::all_of(application.begin(),application.end(),[](unsigned char c){return std::isalnum(c)||c=='.'||c=='_';});
+        const bool confirmed_process=!package_filter&&confirmed_application_pids.size()==1&&confirmed_application_pids.count(linked.pid);
+        if(!application.empty()&&!confirmed_process&&(!callback||callback_package(*callback)!=application)&&
+            (!app||*app!=application)&&!exact_package){++rejected["application_identity_not_confirmed"];continue;}
+        if(!seen.emplace(linked.tid,linked.start_ns,linked.end_ns,selected->queue,
+            selected->sequence,selected->call->start).second)continue;
+        linked.evidence["flush"]=proof(*selected->call);linked.evidence["acquire"]=proof(*acquisition.call);
+        if(acquisition.queue_call)linked.evidence["acquire_queue"]=proof(*acquisition.queue_call);
+        linked.evidence["queue_id"]=selected->queue;linked.evidence["buffer_sequence"]=selected->sequence;
+        linked.evidence["submission_generation_ns"]=selected->call->start;
+        linked.evidence["composition"]=proof(*composition);linked.evidence["commit"]=proof(*commit);
+        linked.evidence["composition_context"]=has(*composition,"CommitLayers ")?"commit_layers_scope":"process_composer_scope";
+        linked.evidence["present_fence"]=proof(wait);linked.evidence["surface_name"]=selected->name;
+        linked.evidence["association"]="binder_queue_sequence_cycle_batch";
+        linked.evidence["application_identity_basis"]=confirmed_process?"selected_frame_recorded_process":"recorded_package_or_process_name";
+        linked.evidence["submission_witness"]="consumer_acquired";
+        if(!acquisition.node.empty()) {
+            linked.evidence["consumer_node"]=Object{{"node_id",acquisition.node},{"parent_node_id",acquisition.parent},
+                {"source",proof(*acquisition.call)},{"status","acquired_node_observed"}};
+            const auto group=d.node_draws.find({d.pid(acquisition.call->tid),acquisition.node});
+            Array work;
+            if(group!=d.node_draws.end())for(auto cursor=std::lower_bound(group->second.begin(),group->second.end(),acquisition.call->start,
+                [](const auto* row,I stamp){return row->start<stamp;});cursor!=group->second.end()&&(*cursor)->start<commit->start;++cursor) {
+                const auto* draw=*cursor;check(control);
+                const auto* render=d.enclosing(d.rs_renders,draw->tid,draw->start,true);
+                if(!render||draw->end>render->end)continue;
+                static const std::regex vsync(R"(vsyncId:\s*([0-9]+))");
+                const auto identity=[](const Function& f){
+                    const auto name=perfsage::hitrace_name(f.name);std::match_results<std::string_view::const_iterator> m;
+                    return std::regex_search(name.begin(),name.end(),m,vsync)?m[1].str():std::string();
+                };
+                if(identity(*render).empty()||identity(*render)!=identity(*commit))continue;
+                work.push_back(proof(*draw));
+            }
+            if(!work.empty())linked.evidence["consumer_node"]["render_work"]=std::move(work);
+        }
+        linked.evidence["gaps"]=Array{"target_operation_visibility_unresolved","per_buffer_presentation_unresolved"};
+        result.push_back(std::move(linked));
+    }
+    std::stable_sort(result.begin(),result.end(),[](const auto& a,const auto& b){return std::tie(a.start_ns,a.tid)<std::tie(b.start_ns,b.tid);});
+    return result;
+}
+
 std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I lookback,
         const std::string& application,const ControlView& control,Value* diagnostics,
         const std::set<I>& confirmed_application_pids) const {
@@ -354,109 +468,9 @@ std::vector<ContentProducer> ContentPathIndex::reverse_fence(I start,I end,I loo
         if(!wait||row->start>wait->start)wait=row;
     }
     if(!wait)return finish("present_fence_wait_not_observed_in_window");
-    if(d.pid(wait->tid)<=0)return finish("present_fence_process_identity_unavailable");
-    const I display=capture(wait->name,R"(PresentFence_([0-9]+))"),serial=capture(wait->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
-    if(display<0||serial<0)return finish("present_fence_key_unavailable");
-    const Function* composition=nullptr;
-    const auto fences=d.fence_keys.find({d.pid(wait->tid),display,serial});
-    if(fences==d.fence_keys.end())return finish("submission_present_fence_key_unmatched");
-    for(const auto* fence:fences->second)if(fence->start>=lower&&fence->start<end) {
-        const auto* task=d.enclosing(d.compositions,fence->tid,fence->start,true);
-        // The public hardware-thread CommitLayers scope covers Repaint. An
-        // exact typed fence marker nested there supplies the batch context
-        // even when this implementation emits no ProcessComposerFrame scope.
-        if(!task&&!d.enclosing(d.compositions,fence->tid,fence->start))
-            task=d.enclosing(d.commits,fence->tid,fence->start,true);
-        if(!task){++rejected["composition_call_context_unavailable"];continue;}
-        if(task->start<lower){++rejected["composition_outside_lookback"];continue;}
-        if(composition&&composition!=task)return finish("composition_call_context_ambiguous");composition=task;
-    }
-    if(!composition)return finish("composition_for_selected_fence_unresolved");
-    const Function* commit=nullptr;
-    const auto commits=d.commits.find(composition->tid);
-    if(commits==d.commits.end())return finish("commit_layers_not_observed_on_composition_thread");
-    auto commit_row=std::lower_bound(commits->second.rows.begin(),commits->second.rows.end(),composition->start,
-        [](const auto* row,I stamp){return row->start<stamp;});
-    for(;commit_row!=commits->second.rows.end()&&(*commit_row)->start<composition->end;++commit_row) {
-        if(commit)return finish("commit_layers_context_ambiguous");commit=*commit_row;
-    }
-    if(!commit)return finish("commit_layers_not_observed_in_composition");
-    const I cycle=capture(commit->name,R"(now:\s*([0-9]+))");
-    if(cycle<0)return finish("commit_cycle_identity_unavailable");
-    std::set<std::tuple<I,I,I,I,I,I>> seen;
-    const auto acquisitions=d.acquisition_cycles.find(cycle);
-    if(acquisitions==d.acquisition_cycles.end())return finish("rs_acquisition_for_commit_cycle_unavailable");
-    for(const auto* acquired:acquisitions->second) {
-        const auto& acquisition=*acquired;
-        check(control);
-        if(acquisition.cycle!=cycle||d.pid(acquisition.call->tid)!=d.pid(commit->tid)||acquisition.call->start>=commit->start) {
-            ++rejected["acquisition_process_or_cycle_context_mismatch"];continue;
-        }
-        const Flush* selected=nullptr;
-        const auto flushes=d.flush_ids.find({d.pid(acquisition.call->tid),acquisition.queue,acquisition.sequence});
-        if(flushes!=d.flush_ids.end()) {
-            auto cursor=std::lower_bound(flushes->second.begin(),flushes->second.end(),acquisition.call->start,
-                [](const auto* flush,I stamp){return flush->call->start<stamp;});
-            if(cursor!=flushes->second.begin()){--cursor;if((*cursor)->call->start>=lower)selected=*cursor;}
-        }
-        const auto commit_name=perfsage::hitrace_name(commit->name);
-        if(!selected){++rejected["queue_sequence_flush_generation_unavailable_in_lookback"];continue;}
-        if(selected->name.empty()){++rejected["flush_surface_identity_unavailable"];continue;}
-        if(commit_name.find("Names:"+selected->name+",zorder:")==std::string_view::npos&&
-             commit_name.find(","+selected->name+",zorder:")==std::string_view::npos) {
-            ++rejected["surface_not_confirmed_in_commit_batch"];continue;
-        }
-        Array edges;std::string failure;
-        const auto* producer=d.producer(selected->call->tid,selected->call->start,edges,control,&failure);
-        if(!producer){++rejected[failure];continue;}
-        if(producer->start<lower||producer->start>=end){++rejected["producer_outside_analysis_lookback"];continue;}
-        auto linked=d.describe(*producer,std::move(edges));
-        if(linked.pid<=0){++rejected["producer_process_identity_unavailable"];continue;}
-        const auto* callback=d.enclosing(d.callbacks,producer->tid,producer->start);
-        const auto* app=d.store->thread_name(linked.pid);
-        const auto packages=d.application_packages.find(linked.pid);
-        const bool exact_package=packages!=d.application_packages.end()&&packages->second.size()==1&&packages->second.count(application);
-        const bool package_filter=application.find('.')!=std::string::npos&&
-            std::all_of(application.begin(),application.end(),[](unsigned char c){return std::isalnum(c)||c=='.'||c=='_';});
-        const bool confirmed_process=!package_filter&&confirmed_application_pids.size()==1&&confirmed_application_pids.count(linked.pid);
-        if(!application.empty()&&!confirmed_process&&(!callback||callback_package(*callback)!=application)&&
-            (!app||*app!=application)&&!exact_package){++rejected["application_identity_not_confirmed"];continue;}
-        if(!seen.emplace(linked.tid,linked.start_ns,linked.end_ns,selected->queue,
-            selected->sequence,selected->call->start).second)continue;
-        linked.evidence["flush"]=proof(*selected->call);linked.evidence["acquire"]=proof(*acquisition.call);
-        if(acquisition.queue_call)linked.evidence["acquire_queue"]=proof(*acquisition.queue_call);
-        linked.evidence["queue_id"]=selected->queue;linked.evidence["buffer_sequence"]=selected->sequence;
-        linked.evidence["submission_generation_ns"]=selected->call->start;
-        linked.evidence["composition"]=proof(*composition);linked.evidence["commit"]=proof(*commit);
-        linked.evidence["composition_context"]=has(*composition,"CommitLayers ")?"commit_layers_scope":"process_composer_scope";
-        linked.evidence["present_fence"]=proof(*wait);linked.evidence["surface_name"]=selected->name;
-        linked.evidence["association"]="binder_queue_sequence_cycle_batch";
-        linked.evidence["application_identity_basis"]=confirmed_process?"selected_frame_recorded_process":"recorded_package_or_process_name";
-        linked.evidence["submission_witness"]="consumer_acquired";
-        if(!acquisition.node.empty()) {
-            linked.evidence["consumer_node"]=Object{{"node_id",acquisition.node},{"parent_node_id",acquisition.parent},
-                {"source",proof(*acquisition.call)},{"status","acquired_node_observed"}};
-            const auto group=d.node_draws.find({d.pid(acquisition.call->tid),acquisition.node});
-            Array work;
-            if(group!=d.node_draws.end())for(auto cursor=std::lower_bound(group->second.begin(),group->second.end(),acquisition.call->start,
-                [](const auto* row,I stamp){return row->start<stamp;});cursor!=group->second.end()&&(*cursor)->start<commit->start;++cursor) {
-                const auto* draw=*cursor;check(control);
-                const auto* render=d.enclosing(d.rs_renders,draw->tid,draw->start,true);
-                if(!render||draw->end>render->end)continue;
-                static const std::regex vsync(R"(vsyncId:\s*([0-9]+))");
-                const auto identity=[](const Function& f){
-                    const auto name=perfsage::hitrace_name(f.name);std::match_results<std::string_view::const_iterator> m;
-                    return std::regex_search(name.begin(),name.end(),m,vsync)?m[1].str():std::string();
-                };
-                if(identity(*render).empty()||identity(*render)!=identity(*commit))continue;
-                work.push_back(proof(*draw));
-            }
-            if(!work.empty())linked.evidence["consumer_node"]["render_work"]=std::move(work);
-        }
-        linked.evidence["gaps"]=Array{"target_operation_visibility_unresolved","per_buffer_presentation_unresolved"};
-        result.push_back(std::move(linked));
-    }
-    std::stable_sort(result.begin(),result.end(),[](const auto& a,const auto& b){return std::tie(a.start_ns,a.tid)<std::tie(b.start_ns,b.tid);});
+    std::string failure;
+    result=link_wait(*wait,lower,end,application,confirmed_application_pids,rejected,control,&failure);
+    if(!failure.empty())return finish(failure.c_str());
     return finish(result.empty()?"no_proven_producer_for_selected_batch":"buffer_producers_linked");
 }
 
@@ -472,6 +486,62 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
             if(path!="surfaceview_blast"&&path!="renderthread_self_driven"&&path!="native_egl")continue;
             if(!seen.emplace(producer.tid,(*cursor)->start,(*cursor)->end,path).second)continue;
             paths.push_back(std::move(producer.evidence));
+        }
+    }
+    // PresentFence waits inside the same scope are the observable batch
+    // endpoints. Reuse the Fence-window chain per wait, then attach a batch
+    // only to the submission whose QueueBuffer function it actually reached.
+    // This adds batch evidence; per-buffer timely presentation stays unclaimed.
+    if(pid>0&&start>=0&&end>start&&!paths.empty()) {
+        // A submission can sit in a callback that started just before the
+        // scope; bound the chain by the earliest enclosing task, not by the
+        // scope start, so an in-scope QueueBuffer is not rejected.
+        I lower=start;
+        for(const auto& path:paths) {
+            const I task_start=field(field(path,"task"),"start_ns").integer(-1);
+            if(task_start>=0&&task_start<lower)lower=task_start;
+        }
+        std::vector<const Function*> waits;std::set<std::pair<I,I>> seen_waits;
+        const auto first=std::upper_bound(d.wait_prefix_end.begin(),d.wait_prefix_end.end(),start);
+        for(std::size_t i=std::size_t(first-d.wait_prefix_end.begin());i<d.waits.size();++i) {
+            const auto* row=d.waits[i];if(row->start>=end)break;if(row->end<=start)continue;
+            const auto key=std::make_pair(capture(row->name,R"(PresentFence_([0-9]+))"),
+                capture(row->name,R"(PresentFence_[0-9]+\s+([0-9]+))"));
+            if(key.first<0||key.second<0||!seen_waits.insert(key).second)continue;
+            waits.push_back(row);
+        }
+        // 64 fences cover more than half a second at 120 Hz; keep one scope's
+        // association work bounded instead of turning it into a full scan.
+        constexpr std::size_t max_fence_links=64;
+        if(waits.size()>max_fence_links)waits.resize(max_fence_links);
+        std::map<std::string,I> rejected;
+        for(const auto* wait:waits) {
+            check(control);std::string failure;
+            auto linked=link_wait(*wait,lower,end,"",{},rejected,control,&failure);
+            if(!failure.empty())continue;
+            for(auto& row:linked) {
+                check(control);if(row.pid!=pid)continue;
+                const auto& produced=field(row.evidence,"producer");
+                const I producer_tid=field(produced,"thread_id").integer(-1);
+                const I producer_start=field(produced,"start_ns").integer(-1);
+                const I producer_end=field(produced,"end_ns").integer(-1);
+                if(producer_tid<=0||producer_start<0||producer_end<=producer_start)continue;
+                for(auto& path:paths) {
+                    if(field(path,"producer_tid").integer(-1)!=producer_tid)continue;
+                    const auto& proven=field(path,"producer");
+                    if(field(proven,"start_ns").integer(-1)!=producer_start||
+                       field(proven,"end_ns").integer(-1)!=producer_end)continue;
+                    // Keep the earliest batch that carried this submission.
+                    const auto& existing=field(path,"present_fence");
+                    if(!existing.null()&&field(existing,"start_ns").integer(-1)<=wait->start)break;
+                    for(const auto* key:{"flush","acquire","acquire_queue","queue_id","buffer_sequence",
+                        "submission_generation_ns","composition","commit","composition_context","present_fence",
+                        "surface_name","association","application_identity_basis","submission_witness",
+                        "consumer_node","edges","gaps"})
+                        if(!row.evidence.at(key).null())path[key]=row.evidence.at(key);
+                    break;
+                }
+            }
         }
     }
     const auto summaries=summarize_content_submissions(Value(paths),start,end,control);

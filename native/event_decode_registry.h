@@ -21,6 +21,7 @@ inline constexpr EventSpec analysis_events[]={
     {"block_rq_issue",analysis_payload|export_supplement},
     {"block_rq_insert",analysis_payload|export_supplement},
     {"block_rq_complete",analysis_payload|export_supplement},
+    {"block_rq_error",analysis_payload|export_supplement},
     {"mm_filemap_add_to_page_cache",analysis_payload|export_supplement|text_body_payload},
     {"irq_handler_entry",analysis_payload|export_supplement},{"irq_handler_exit",analysis_payload|export_supplement},
     {"softirq_entry",analysis_payload|export_supplement},{"softirq_exit",analysis_payload|export_supplement},
@@ -44,5 +45,7 @@ inline constexpr bool supplemental_header(std::string_view name) noexcept {
         if(name.substr(0,std::string_view(prefix).size())==prefix)return true;
     return false;
 }
-inline constexpr const char* event_registry_version="analysis-event-payloads/1";
+// Payload coverage grew with the block_rq_error completion observation; the
+// number is a per-build diagnostic, never a durable fact/cache identity.
+inline constexpr const char* event_registry_version="analysis-event-payloads/2";
 }

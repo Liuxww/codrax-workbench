@@ -93,6 +93,10 @@ def _comparison_summary(result,metric_kind):
 
 def _report_profile(result, findings):
     """Describe report semantics without changing the established UI style."""
+    from .paired_frame_report import project_comparison_measurements, index_work_comparisons
+    work_measurements = project_comparison_measurements(result)
+    extras = ({'_saved_work_comparison_lookup': index_work_comparisons(work_measurements),
+               '_saved_work_measurements': work_measurements} if work_measurements is not None else {})
     kinds={str(row.get('metric_kind')) for row in result.get('metrics',[]) if row.get('metric_kind')}
     detection=result.get('jank_detection') or {}
     if detection.get('mode') and detection['mode']!='external':kinds.add('jank')
@@ -112,13 +116,13 @@ def _report_profile(result, findings):
     has_baseline=result.get('analysis_mode')!='single_dataset'
     if kinds=={'startup'}:
         metric=result.get('ledgers',{}).get('by_metric_kind',{}).get('startup',{})
-        return dict(pages=pages,metric_kind='startup',metric_kinds=['startup'],has_baseline=has_baseline,
+        return dict(**extras,pages=pages,metric_kind='startup',metric_kinds=['startup'],has_baseline=has_baseline,
             report_name='codrax分析报告',report_subtitle='应用启动性能分析',target_metric_label='启动耗时中位数' if not has_baseline else '目标启动耗时中位数',
             baseline_metric_label='基线启动耗时中位数',delta_metric_label='启动耗时变化',
             metric_unit=metric.get('unit',''),metric_digits=2,impact_unit='次启动',
             impact_total=metric.get('target_samples',0),
             show_application_distribution=has_application,show_case_distribution=False)
-    return dict(pages=pages,metric_kind='jank' if 'jank' in kinds else 'generic',metric_kinds=sorted(kinds),
+    return dict(**extras,pages=pages,metric_kind='jank' if 'jank' in kinds else 'generic',metric_kinds=sorted(kinds),
         has_baseline=has_baseline,report_name='codrax分析报告',
         report_subtitle='目标版本与基线版本对比' if has_baseline else '单组性能数据分析',
         target_metric_label='目标版本丢帧' if has_baseline else '丢帧总数',baseline_metric_label='基线版本丢帧',
@@ -139,6 +143,10 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     frame_start=int(finding.get('start_ns') or 0)
     frame_end=int(finding.get('end_ns') or frame_start)
     frame_start,frame_end=(finding.get('result') or {}).get('frame_analysis_interval_ns') or (frame_start,frame_end)
+    # A composed/window chart can start before the analyzed frame. Its saved
+    # origin, rather than the finding's start, owns all relative event times.
+    frame_start=int(window.get('start_ns',frame_start))
+    frame_end=int(window.get('end_ns',frame_end))
     if frame_end<=frame_start:return None
     duration=(frame_end-frame_start)/1e6
     available_tracks=window.get('tracks') or []
@@ -150,6 +158,12 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     thread_names={str(main):main_track.get('thread_name') or str(main),
                   str(blocker):detail.get('blocker_thread_name') or str(blocker)}
     extra_tracks={};marked=[];relations=[];seen_edges=set();seen_states=set();seen_marks=set()
+    wake_facts={}
+    for relation in window.get('relations') or []:
+        if relation.get('kind')=='wakeup' and relation.get('source_lines'):
+            key=(str(relation['source_thread']),str(relation['target_thread']),
+                 tuple(relation['source_lines']))
+            wake_facts[key]=relation
 
     def ms(stamp):return min(duration,max(0,(int(stamp)-frame_start)/1e6))
     def add_event(tid,kind,event,name):
@@ -168,6 +182,21 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
         right=frame_start+int(float(event.get('end_ms') or 0)*1e6)
         return any(min(right,int(row['end_ns']))>max(left,int(row['start_ns']))
                    for row in intervals)
+
+    def state_anchor(tid,stamp,*,wait_state=None):
+        events=[event for track in tracks if track.get('kind')=='state' and
+                str(track.get('thread_key'))==str(tid)
+                for event in track.get('events') or []]
+        if wait_state is not None:
+            # A wake points to the end of its recorded wait, never to an
+            # arbitrary nearby wait or to the following Runnable interval.
+            return next((event for event in events
+                if str(event.get('name') or '').lower()==wait_state and
+                abs(frame_start+round(float(event['end_ms'])*1e6)-stamp)<=1),None)
+        return next((event for event in events
+            if str(event.get('name') or '').lower()=='running' and
+               frame_start+round(float(event['start_ms'])*1e6)<=stamp<=
+               frame_start+round(float(event['end_ms'])*1e6)),None)
 
     def supporting_state_names(mechanism):
         if mechanism.startswith('network_'):
@@ -236,35 +265,49 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                         seen_states.add(event['id']);mark(event['id'],'主线程 Sleep 等待')
         for edge_index,edge in enumerate(path):
             wakee=int(edge['wakee_tid']);waker=int(edge['waker_tid'])
-            left=ms(edge['start_ns']);right=ms(edge['end_ns'])
+            native_wake=wake_facts.get((str(waker),str(wakee),tuple(edge.get('source_lines') or [])))
+            # New previews resolve a graph reference against the actual source
+            # wake event. A cropped graph end is not its timestamp. For older
+            # saved previews the graph remains an explicitly limited fallback.
+            if 'unavailable_relation_count' in window and native_wake is None:continue
+            stamp=(frame_start+round(float(native_wake['target_ms'])*1e6)
+                   if native_wake is not None else int(edge['end_ns']))
+            # Cropping an edge is not evidence of a wake at the crop boundary.
+            if stamp<frame_start or stamp>frame_end:continue
+            left=ms(edge['start_ns']);right=ms(stamp)
             if right<=left:continue
-            identity=(wakee,waker,int(edge['start_ns']),int(edge['end_ns']))
+            identity=(wakee,waker,int(edge['start_ns']),stamp)
             if identity in seen_edges:continue
             seen_edges.add(identity)
             wait_id='sleep-wait:%d:%d' % (segment_index,edge_index)
-            if wakee!=main:
-                actual=[event for track in tracks if track.get('kind')=='state' and
-                        str(track.get('thread_key'))==str(wakee)
-                        for event in track.get('events') or []
-                        if str(event.get('name') or '').lower()=='sleep' and
-                        min(right,float(event.get('end_ms') or 0))>max(left,float(event.get('start_ms') or 0))]
-                if actual:
-                    for event in actual:mark(event['id'],'关联线程等待区间')
-                else:
-                    add_event(wakee,'dependency',dict(id=wait_id,name='等待唤醒',
-                        start_ms=left,end_ms=right,depth=0), '关联线程等待区间')
+            wait_state=str(edge.get('wait_state') or 'sleep').lower()
+            target=state_anchor(wakee,stamp,wait_state=wait_state)
+            if target is not None:
+                mark(target['id'],'主线程 Sleep 等待' if wakee==main else '关联线程等待区间')
+            else:
+                # Older bounded previews may lack the actual state row. Keep
+                # this graph-proven wait separate from scheduler-state facts.
+                target=dict(id=wait_id,name='等待唤醒（关系区间）',start_ms=left,
+                    end_ms=right,depth=0,annotation_only=True,
+                    clipped=int(edge['start_ns'])<frame_start)
+                add_event(wakee,'dependency',target,'已观测等待关系（非完整调度轨道）')
             wake_id='sleep-wake:%d:%d' % (segment_index,edge_index)
             add_event(waker,'wakeup',dict(id=wake_id,name='发出唤醒',
                 start_ms=right,end_ms=right,depth=0), '唤醒事件')
+            source=state_anchor(waker,stamp)
             relations.append(dict(id='sleep-relation:%d:%d' % (segment_index,edge_index),
                 kind='wakeup',source_thread=str(waker),target_thread=str(wakee),
+                source_event_id=source['id'] if source is not None else wake_id,
+                target_event_id=target['id'],
                 source_ms=right,target_ms=right,
                 label='%s 唤醒 %s' % (thread_names.get(str(waker),waker),thread_names.get(str(wakee),wakee)),
                 evidence_id=','.join(str(value) for value in edge.get('source_lines') or [])))
     if relations:
         nested=detail.get('root_cause') or {}
         mechanism=nested.get('mechanism')
-        blocker_intervals=detail.get('intervals') or [
+        top=analysis.get('top_blocker') or {}
+        blocker_intervals=detail.get('intervals') or (
+            top.get('intervals') if top.get('thread_id')==blocker else None) or [
             dict(start_ns=segment['start_ns'],end_ns=segment['end_ns'])
             for segment in analysis.get('segments') or []
             if any(int(row.get('thread_id') or -1)==blocker for row in segment.get('blocker_ranking') or [])]
@@ -279,6 +322,14 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                 if not overlaps(event,blocker_intervals):continue
                 if track.get('kind')=='state' and str(event.get('name') or '').lower() in state_names:
                     mark(event['id'],cause_label+'：'+str(event['name']))
+                    # Keep the full state as context, but outline only its
+                    # intersection with native-attributed contribution spans.
+                    marker=next(row for row in marked if row['id']==event['id'])
+                    marker['ranges']=[dict(start_ms=max(float(event['start_ms']),ms(row['start_ns'])),
+                        end_ms=min(float(event['end_ms']),ms(row['end_ns'])))
+                        for row in blocker_intervals
+                        if min(float(event['end_ms']),ms(row['end_ns']))>
+                           max(float(event['start_ms']),ms(row['start_ns']))]
                 elif track.get('kind')=='slice' and mechanism=='function_load':
                     function=str(nested.get('function') or (nested.get('function_detail') or {}).get('name') or '')
                     if function and event.get('name')==function:
@@ -291,6 +342,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     window['evidence_events']=marked
     window['evidence_kind']='wakeup_chain'
     window['evidence_cause']=_hypothesis_title(hypothesis)
+    window['event_count']=sum(len(track.get('events') or []) for track in window['tracks'])
     from ..analysis.network import add_network_tracks
     return add_network_tracks(window,frame_start,frame_end,[hypothesis])
 
@@ -1044,6 +1096,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                            content_paths=finding.get('content_paths') or [],
                            presentation_validation=finding.get('presentation_validation') or {},
                            comparison_summary='', comparison_evidence=[]))
+        if 'work_measurement_comparison' in comparison or '_saved_work_comparison_lookup' in profile:
+            from .paired_frame_report import saved_frame_work_comparison
+            frames[-1]['work_measurement_comparison']=saved_frame_work_comparison(
+                finding, comparison, profile.get('_saved_work_comparison_lookup'), baseline=baseline)
         if finding.get('operation_alignment'):
             frames[-1]['operation_alignment']=dict(finding['operation_alignment'])
         if baseline and baseline.get('operation_alignment'):
@@ -1327,7 +1383,7 @@ def _project_pending_cases(all_groups, groups, by_id):
 
 def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotals,
                      frames, group_cases: GroupCases, roots: FrameCauseSummary,
-                     pattern_cases, accounting: ReportAccounting, pending_compat):
+                     pattern_cases, accounting: ReportAccounting, pending_compat, work_measurements=None):
     """Assemble the established pages from already projected sections."""
     progressive = group_cases.progressive
     has_baseline = profile['has_baseline']
@@ -1371,8 +1427,13 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
         target_sample_count=totals.impact, explained_jank_count=accounting.explained_jank,
         unresolved_jank_count=max(0, totals.target - accounting.explained_jank)
         if profile['metric_kind'] == 'jank' else None)
+    from .paired_frame_report import project_comparison_measurements
+    if work_measurements is None:
+        work_measurements = project_comparison_measurements(result)
     return dict(
-        report_layout=profile, comparison_audit=comparison_summary,
+        **({'comparison_work_measurements': work_measurements} if work_measurements is not None else {}),
+        report_layout={key:value for key,value in profile.items() if key not in
+            ('_saved_work_comparison_lookup','_saved_work_measurements')}, comparison_audit=comparison_summary,
         cross_scope_mining=dict(
             quality_gate={}, insights=[], frame_insights={}, thresholds={},
             global_attribution=accounting.global_attribution,
@@ -1419,6 +1480,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     findings = recover_application_labels(findings,result.get('sources') or [],allow_recovery=False)
     by_id = {row['observation_id']: row for row in findings}
     profile = _report_profile(result, findings)
+    work_measurements = profile.get('_saved_work_measurements')
     if result.get('problem_aggregation_version')=='supported-mechanism-overview/1':profile['problem_overview_enabled']=True
     formal_groups = result.get('formal_groups') or []
     groups = formal_groups or [group for group in result.get('groups', [])
@@ -1448,7 +1510,9 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
             min(link.get('end_ns',0),row.get('end_ns',0))>
             max(link.get('start_ns',0),row.get('start_ns',0))
             for link in timeline.get('frame_links') or []))
-        if (scope.get('do_frame_vsync_id') is not None or scope.get('frame_association') in
+        if (scope.get('do_frame_vsync_id') is not None or
+                (scope.get('platform') in ('harmony','openharmony') and _frame_vsync(row) is not None) or
+                scope.get('frame_association') in
                 ('do_frame_ancestor','unique_same_thread_containing_do_frame','receive_vsync_ancestor') or linked):
             display_members.add(row['observation_id'])
     unmatched_frame_reasons = {row['target_observation_id']: row.get('reason')
@@ -1505,7 +1569,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
                                   global_attribution, validation_by_application)
     report = _assemble_report(result=result, profile=profile, comparison_summary=comparison_summary,
                             totals=totals, frames=frames, group_cases=group_cases, roots=roots, pattern_cases=pattern_cases,
-                            accounting=accounting, pending_compat=pending_compat)
+                            accounting=accounting, pending_compat=pending_compat, work_measurements=work_measurements)
     if profile['metric_kind']=='jank' and profile.get('problem_overview_enabled'):
         from .problem_overview import aggregate
         core,distribution=aggregate(frames,by_id,target_total)

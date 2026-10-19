@@ -56,7 +56,7 @@ def latency_comparison_html(label, comparison):
 def optimization_proposals_markup(proposals):
     """Render saved native candidates without selecting or promoting a plan."""
     if not proposals:return ''
-    markup='<h3>优化方案候选</h3>'
+    markup='<h3>优化建议</h3>'
     for proposal in proposals:
         behavior=proposal.get('before_after_behavior') or {}
         conditions=[c.get('required') for c in proposal.get('preconditions') or []
@@ -67,9 +67,11 @@ def optimization_proposals_markup(proposals):
             ['验证','；'.join(proposal.get('verification_plan') or [])],
             ['上游参考依据','；'.join(c.get('url','') for c in proposal.get('component_locations') or [])],
             ['代价与风险','；'.join(proposal.get('risks') or [])]]
-        markup+='<details><summary>'+e(proposal.get('title','方案候选'))+' · 条件待核实</summary>'
+        details.extend(['生效与恢复',change.get('activation','')] for change in proposal.get('code_changes') or [])
+        presentation=proposal.get('presentation') or {}
+        markup+='<details><summary>'+e(proposal.get('title','方案候选'))+' · '+e(presentation.get('status','条件待核实'))+'</summary>'
         markup+=table(['项目','内容'],[[e(k),e(v)] for k,v in details])
-        markup+='<p>已保留原始原因；方案条件尚未全部确认，未实施修改，也未验证优化收益。</p></details>'
+        markup+='<p>已保留原始原因；'+e(presentation.get('note','方案条件尚未全部确认，未实施修改，也未验证优化收益。'))+'</p></details>'
     return markup
 
 

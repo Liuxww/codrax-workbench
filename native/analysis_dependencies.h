@@ -171,6 +171,19 @@ std::int64_t application_frame_identity(const std::string&);
 RenderThreadAssociation find_render_thread(const facts::Store&,std::int64_t main_tid,
     std::int64_t frame_identity,std::int64_t start_ns,std::int64_t end_ns);
 
+// Borrowed overlap candidates. Producers preserve original (tid,row) order and
+// duplicate rows; the shared resolver still owns all process/identity decisions.
+struct FrameFunctionRef {std::int64_t thread_id=0;const facts::Function* function=nullptr;};
+std::int64_t render_frame_identity(const std::string&);
+RenderThreadAssociation find_render_thread(const facts::Store&,std::int64_t main_tid,
+    std::int64_t frame_identity,std::int64_t start_ns,std::int64_t end_ns,
+    const std::vector<FrameFunctionRef>&);
+FrameResponsibilityPlan plan_post_and_wait(const facts::Store&,std::int64_t main_tid,
+    std::int64_t render_tid,std::int64_t start_ns,std::int64_t end_ns,
+    std::int64_t frame_identity,FramePlatform,
+    const std::vector<const facts::Function*>& main_candidates,
+    const std::vector<const facts::Function*>& render_candidates);
+
 // Match exactly one complete same-process AOSP frame on each thread, then use
 // the existing native postAndWait partition kernel. Returned half-open slices
 // are disjoint and sum to the frame window; no caller adds thread durations.

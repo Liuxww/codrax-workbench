@@ -249,7 +249,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             }
             if(kind.empty())continue;
             const auto row_index=output.size();
-            output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start,fn.end,app_code,-1});
+            output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start,fn.end,app_code,-1,
+                std::uint8_t(kind=="aosp"?1:2)});
             found.push_back({row_index,thread.first,identity,fn.start,fn.end,std::int64_t(index),pid?*pid:-1,fn.name,kind});
         }
     }
@@ -656,6 +657,10 @@ struct HarmonyPresentationResult {I timestamp_ns=-1;Value evidence=Value::object
 HarmonyPresentationResult harmony_first_application_presentation(const Store& store,I process_id,I start,I upper) {
     static const std::regex owner_re(R"(QuickPrepare:.*?nodeId\[([^\]]+)\].*?pid\[([0-9]+)\])");
     static const std::regex draw_re(R"(RSSurfaceRenderNodeDrawable::OnDraw\[.*?\].*?\bid:([^\s,\]]+))");
+    // These emitted OnDraw records precede an early return, not a redraw.
+    // Match the suffix outside the surface name so a name containing "skip"
+    // cannot disqualify an otherwise ordinary draw.
+    static const std::regex draw_skip_re(R"(RSSurfaceRenderNodeDrawable::OnDraw\[.*?\]\([^)]*\)\s+(?:filterCache\s+)?occlusion skip,\s*id:)");
     static const std::regex render_re(R"(\bRender vsyncId:([0-9]+))");
     static const std::regex commit_re(R"(CommitLayers\b.*?vsyncId:([0-9]+))");
     static const std::regex fence_re(R"((?:^|:)PresentFence_([0-9]+)\s+([0-9]+)\b)");
@@ -673,7 +678,9 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
                     owned_nodes.insert(match[1].str());
             }
             const HarmonyPointRef point{thread.first,index,&row};
-            if(std::regex_search(row.name,match,draw_re))draws[match[1].str()].push_back(point);
+            if(std::regex_search(row.name,match,draw_re)&&
+               (row.name.find("occlusion skip,")==std::string::npos||
+                !std::regex_search(row.name,draw_skip_re)))draws[match[1].str()].push_back(point);
             if(std::regex_search(row.name,match,commit_re))commits[match[1].str()].push_back(point);
             if(std::regex_search(row.name,match,fence_re))fences[{match[1].str(),match[2].str()}].push_back(point);
             if(std::regex_search(row.name,match,wait_re))waits[{match[1].str(),match[2].str()}].push_back(point);
@@ -2870,10 +2877,44 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
             for(auto& item:by_thread) {
                 auto& seeds=item.second;
                 std::stable_sort(seeds.begin(),seeds.end(),[](const auto* a,const auto* b){return a->start<b->start;});
-                bool has_start=false;
-                for(const auto* seed:seeds)if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos)has_start=true;
-                if(has_start)seeds.erase(std::remove_if(seeds.begin(),seeds.end(),[](const auto* seed){
-                    return seed->name.find("JsUIAbility::OnStart")==std::string::npos;
+                // A process/thread is not a launch occurrence. Keep foreground-only
+                // launches unless an actual synchronous call ancestry proves that
+                // this callback belongs to a uniquely observed OnStart invocation.
+                const auto& functions=store.function_rows(item.first);
+                const auto ownership=[&](const Function& seed) {
+                    std::pair<I,bool> result{-1,false};
+                    I parent=seed.parent;std::size_t hops=0;
+                    while(parent>=0&&std::uint64_t(parent)<functions.size()) {
+                        check_cancelled(control);
+                        if(++hops>functions.size())return std::pair<I,bool>{-1,false};
+                        const auto& ancestor=functions[std::size_t(parent)];
+                        if(!ancestor.closed||ancestor.asynchronous||ancestor.tid!=seed.tid||
+                           ancestor.start>seed.start||ancestor.end<seed.end)
+                            return std::pair<I,bool>{-1,false};
+                        if(ancestor.name.find("JsUIAbility::OnStart")!=std::string::npos)
+                            result.second=true;
+                        if(result.first<0&&ancestor.name.find("HandleLaunchAbility")!=std::string::npos) {
+                            const auto split=ancestor.name.rfind("##");
+                            if(split!=std::string::npos&&split+2<ancestor.name.size())result.first=parent;
+                        }
+                        parent=ancestor.parent;
+                    }
+                    return result;
+                };
+                std::map<I,std::pair<std::size_t,I>> owning_starts;
+                for(const auto* seed:seeds)if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos) {
+                    const auto owner=ownership(*seed);
+                    if(owner.first>=0) {
+                        auto& entry=owning_starts[owner.first];++entry.first;entry.second=seed->start;
+                    }
+                }
+                seeds.erase(std::remove_if(seeds.begin(),seeds.end(),[&](const auto* seed){
+                    if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos)return false;
+                    const auto owner=ownership(*seed);
+                    if(owner.second)return true;
+                    const auto started=owning_starts.find(owner.first);
+                    return owner.first>=0&&started!=owning_starts.end()&&started->second.first==1&&
+                        started->second.second<=seed->start;
                 }),seeds.end());
                 for(std::size_t index=0;index<seeds.size();++index) {
                     check_cancelled(control);
@@ -2901,8 +2942,65 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         }
                     }
                     if(application_name.empty()) {
-                        const auto* name=store.thread_name(tid);
-                        application_name=name?*name:std::string();
+                        // Naming evidence may precede the measured OnStart scope.
+                        // Keep its range unchanged: only reuse an owned ancestor
+                        // or one unique completed launch in this lifecycle segment.
+                        const Function* named_launch=nullptr;
+                        const auto owner=ownership(*seed);
+                        if(owner.first>=0)named_launch=&functions[std::size_t(owner.first)];
+                        else if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos) {
+                            I naming_floor=prior_floor;
+                            for(const auto& lifecycle:functions) {
+                                check_cancelled(control);
+                                if(!lifecycle.closed||lifecycle.asynchronous||lifecycle.tid!=tid||
+                                   lifecycle.pid!=seed->pid||lifecycle.end>seed->start)continue;
+                                if(lifecycle.name.find("JsUIAbility::OnStart")!=std::string::npos||
+                                   lifecycle.name.find("JsUIAbility::OnForeground")!=std::string::npos||
+                                   lifecycle.name.find("JsUIAbility::OnStop")!=std::string::npos||
+                                   lifecycle.name.find("JsUIAbility::OnDestroy")!=std::string::npos)
+                                    naming_floor=std::max(naming_floor,lifecycle.end);
+                            }
+                            bool ambiguous=false;
+                            for(const auto& lifecycle:functions) {
+                                check_cancelled(control);
+                                if(!lifecycle.closed||lifecycle.asynchronous||lifecycle.tid!=tid||
+                                   lifecycle.pid!=seed->pid||lifecycle.end<lifecycle.start||
+                                   lifecycle.start<naming_floor||lifecycle.end>seed->start||
+                                   lifecycle.name.find("HandleLaunchAbility")==std::string::npos)continue;
+                                const auto split=lifecycle.name.rfind("##");
+                                if(split==std::string::npos||split+2>=lifecycle.name.size())continue;
+                                if(named_launch){ambiguous=true;break;}
+                                named_launch=&lifecycle;
+                            }
+                            if(ambiguous)named_launch=nullptr;
+                        }
+                        // Explicit thread-incarnation boundaries must also
+                        // separate naming, even when the numeric TID/PID is reused.
+                        if(named_launch) {
+                            const auto* lifetimes=std::get_if<Object>(&store.metadata.at("thread_lifecycles").data);
+                            if(lifetimes) {
+                                const auto life=lifetimes->find(std::to_string(tid));
+                                const auto* rows=life==lifetimes->end()?nullptr:std::get_if<Array>(&life->second.data);
+                                if(rows)for(const auto& row:*rows) {
+                                    check_cancelled(control);
+                                    if(!std::holds_alternative<Object>(row.data))continue;
+                                    for(const auto* key:{"start_ns","end_ns"}) {
+                                        const auto* boundary=std::get_if<I>(&row.at(key).data);
+                                        if(named_launch&&boundary&&*boundary>named_launch->start&&*boundary<=seed->start)
+                                            named_launch=nullptr;
+                                    }
+                                }
+                            }
+                        }
+                        if(named_launch&&named_launch->tid==tid&&named_launch->pid==seed->pid) {
+                            application_name=named_launch->name.substr(named_launch->name.rfind("##")+2);
+                            const auto end=application_name.find_first_of(" \t\r\n");
+                            if(end!=std::string::npos)application_name.resize(end);
+                        }
+                        if(application_name.empty()) {
+                            const auto* name=store.thread_name(tid);
+                            application_name=name?*name:std::string();
+                        }
                     }
                     if(startup_shell_assistant(application_name)||
                        startup_desktop_name(application_name,desktop_exclusions)||

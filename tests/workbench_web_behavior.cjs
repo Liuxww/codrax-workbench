@@ -37,6 +37,18 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  const originalEnter=run('enter'), originalRoute=route;
+  route=async path=>path==='/login'?{body:{user:{username:'guest'},csrf:'default-csrf'}}:originalRoute(path);
+  run('enter=async session=>{globalThis.defaultSession=session;}');
+  await get('default-login').listeners.click({target:get('default-login')});
+  const defaultRequest=calls.find(call=>call.path==='/login');
+  assert.deepEqual(JSON.parse(defaultRequest.body),{username:'guest',password:'guest123'});
+  assert.equal(context.defaultSession.user.username,'guest');
+  assert.equal(context.defaultSession.csrf,'default-csrf');
+  run('registrationForm(true)');assert.equal(get('default-login').hidden,true);
+  run('registrationForm(false)');assert.equal(get('default-login').hidden,false);
+  context.originalEnter=originalEnter;run('enter=originalEnter');route=originalRoute;calls.length=0;
+
   run("state.datasets=[{id:'shared',name:'共享测试',source_type:'shared',status:'ready'},{id:'upload',name:'上传测试',source_type:'upload',status:'deletion_failed'},{id:'version',name:'版本测试',source_type:'version',status:'registered'}];renderDatasetManager()");
   assert.match(text(get('data-manager')),/共享测试.*共享目录.*上传测试.*重试删除.*版本获取/);
   const oldRequest=run('request'),oldLoad=run('loadDatasets'),oldCapacity=run('loadVersionDatasets');

@@ -145,7 +145,7 @@ std::string platform(const V &finding) {
   const auto &observation=f(f(finding,"scope_identity"),"observation");
   if(value.empty())value=text(observation,"startup_platform");
   if(value.empty())value=text(f(observation,"window"),"platform");
-  if (value == "aosp" || value == "android")
+  if (value == "aosp" || value == "android" || value == "guest" || value == "zhuoyitong")
     return "android";
   if (value == "harmony" || value == "openharmony")
     return "openharmony";
@@ -1730,6 +1730,40 @@ A repeated_locks(const V &finding, I minimum) {
   }
   return out;
 }
+A participant_verdict_causes(const V& finding,const V& policy,const ControlView& control) {
+  A out;
+  for(const auto& component:rows(f(finding,"frame_components"))) {
+    operation_analysis::check_cancelled(control);
+    const auto& saved=f(component,"finding");
+    if(saved.null())continue;
+    const auto& owner=saved;
+    const auto& permitted=rows(f(f(finding,"constraints"),"allowed_thread_ids"));
+    if(!f(f(finding,"constraints"),"allowed_thread_ids").null()&&
+        std::none_of(permitted.begin(),permitted.end(),[&](const V& id){return id.integer(-1)==integer(owner,"thread_id",-2);}))continue;
+    if(!allowed(owner)||text(f(owner,"thread_identity"),"status")=="multiple_incarnations")continue;
+    for(const auto& verdict:rows(f(owner,"hypotheses"))) {
+      const auto id=text(verdict,"mechanism"),title=hypothesis_title(verdict);
+      if(text(verdict,"status")!="supported"||id.empty()||id=="unknown"||
+          title.empty()||title=="原因待确认"||excluded(finding,id)||excluded(owner,id))continue;
+      if(id=="function_load"&&perfsage::frame_envelope_wrapper(text(verdict,"function")))continue;
+      const I impact=integer(verdict,"impact_duration_ns",integer(verdict,"impact_ns",wait_impact(verdict)));
+      if(impact<threshold(finding,policy))continue;
+      A marks=rows(f(verdict,"trace_markers"));
+      if(id=="function_load")for(const auto& call:rows(f(facts(owner),"functions")))
+        if(text(call,"name")==text(verdict,"function")&&integer(call,"end_ns")>integer(call,"start_ns"))
+          marks.emplace_back(O{{"thread_id",f(owner,"thread_id")},{"name",f(call,"name")},
+            {"start_ns",f(call,"start_ns")},{"end_ns",f(call,"end_ns")}});
+      out.emplace_back(O{{"root_cause_id",id},{"root_cause",title},{"status","supported"},
+        {"source","native_participant_verdict"},{"supplementary",true},
+        {"thread_id",f(owner,"thread_id")},{"thread_role",f(component,"thread_role")},
+        {"start_ns",f(owner,"start_ns")},{"end_ns",f(owner,"end_ns")},
+        {"impact_duration_ns",impact},{"impact_duration_ms",double(impact)/1e6},{"impact_kind","measured"},
+        {"scheduler_state",f(verdict,"state")},{"state_hypothesis",verdict},
+        {"evidence",wait_evidence(verdict)},{"trace_markers",std::move(marks)}});
+    }
+  }
+  return out;
+}
 A scheduler_causes(const V &finding, const V &policy) {
   A out;
   if (!allowed(finding))
@@ -1872,7 +1906,8 @@ A scheduler_causes(const V &finding, const V &policy) {
 extern "C" int perfsage_conclusion_identity(const char *, const char *, int,
                                             int, int, char *, std::size_t,
                                             int *);
-extern "C" int perfsage_merge_conclusions(const char *const *, const I *,
+extern "C" int perfsage_conclusion_placeholder(const char *);
+extern "C" int perfsage_merge_conclusions(const char *const *, const char *const *, const I *,
                                           std::size_t, const I *, std::size_t,
                                           const I *, std::size_t, I *, I *,
                                           I *);
@@ -2155,11 +2190,7 @@ V merge_details(V first, const V &extra) {
   return first;
 }
 bool placeholder(const std::string &title) {
-  static const std::set<std::string> values{
-      "原因未明确",           "原因未明",       "根因未明确",
-      "原因待确认",           "长帧原因待确认", "帧间隔原因待确认",
-      "Fence关联帧原因待确认"};
-  return values.count(title) != 0;
+  return perfsage_conclusion_placeholder(title.c_str())==1;
 }
 } // namespace
 Value merge_frame_explanations(const Value &existing, const Value &causes,
@@ -2287,9 +2318,12 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
   std::vector<const char *> strings;
   for (const auto &name : names)
     strings.push_back(name.c_str());
+  std::vector<std::string> labels;labels.reserve(input.size());
+  for(const auto& cause:input)labels.push_back(text(cause,"root_cause"));
+  std::vector<const char*> titles;for(const auto& title:labels)titles.push_back(title.c_str());
   std::vector<I> owners(input.size()), actions(input.size()),
       sources(input.size());
-  if (perfsage_merge_conclusions(strings.data(), packed.data(), input.size(),
+  if (perfsage_merge_conclusions(strings.data(), titles.data(), packed.data(), input.size(),
                                  markers.data(), markers.size() / 5,
                                  identities.data(), identities.size() / 3,
                                  owners.data(), actions.data(), sources.data()))
@@ -3617,6 +3651,8 @@ Value supplementary_frame_explanations(const Value &findings,
           control);
       causes = merge_frame_explanations(
           causes, scheduler_causes(finding, local_policy), finding, control);
+      causes = merge_frame_explanations(
+          causes, participant_verdict_causes(finding, local_policy, control), finding, control);
     }
     for (std::size_t i = 0; i < causes.items().size(); ++i)
       causes.items()[i]["rank"] = I(i + 2);

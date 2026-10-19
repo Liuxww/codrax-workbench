@@ -202,3 +202,110 @@ def test_fence_range_has_one_saved_submission_summary_and_keeps_original_primary
     assert results[-1]['root_cause']==summaries[0]['root_cause']
     assert results[-1]['submitted_frame_count']==1
     assert results[0]['root_cause_id']!='content_submission_observed'
+
+
+def scheduler_comm_trace(path, kernel_comm='VOutle2-V15'):
+    """Container header label and kernel scheduler comm disagree for TID 102.
+
+    The final mention of 102 is a header-only line, so a header-first name
+    policy would keep Reade2-V17; the kernel comm is what the trace viewer shows
+    and must be the reported producer name.
+    """
+    rows = []
+    def event(t, tid, name, body, pid=None, cpu=0):
+        rows.append((t, f'{name}-{tid} ({tid if pid is None else pid}) [{cpu:03}] .... {t:.9f}: {body}\n'))
+    event(1.0, 100, 'com.example.app', 'print: B|100|Choreographer#doFrame 42')
+    event(1.01, 100, 'com.example.app', 'print: B|100|jank_event_sync: jank_frames=8 appid=synthetic')
+    event(1.011, 100, 'com.example.app', 'print: E')
+    event(1.02, 102, 'Reade2-V17', 'print: B|100|onFrameAvailable - SurfaceView[com.example.app/Activity]#13(f:0,a:1)', pid=100)
+    event(1.021, 102, 'Reade2-V17', 'print: B|100|ProducerSurfaceDelegator::QueueBuffer mSurfaceViewId: 2', pid=100)
+    event(1.022, 102, 'Reade2-V17', 'print: E', pid=100)
+    event(1.023, 102, 'Reade2-V17', 'print: E', pid=100)
+    event(1.1, 100, 'com.example.app', 'print: E')
+    event(0.99, 0, 'swapper', 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120')
+    event(1.14, 100, 'com.example.app',
+          'sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> '
+          'next_comm=%s next_pid=102 next_prio=120' % kernel_comm)
+    # Last mention stays header-only: the scheduler comm must not be erased.
+    event(1.15, 102, 'Reade2-V17', 'print: B|100|ProduceFrameAfterSchedulerName', pid=100)
+    event(1.151, 102, 'Reade2-V17', 'print: E', pid=100)
+    path.write_text(''.join(row for _, row in sorted(rows)), encoding='utf8')
+    return path
+
+
+@pytest.mark.parametrize('kernel_comm', ['VOutle2-V15', 'Acquire Fence'])
+def test_kernel_scheduler_comm_outranks_container_header_name(tmp_path, kernel_comm):
+    path = scheduler_comm_trace(tmp_path / 'scheduler-name.ftrace', kernel_comm)
+    source = _source('scheduler-name', path, platform='guest',
+                     sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    findings = _execute(tmp_path, [source], mode='jank_event_sync')['analysis']['findings']
+    classification = findings[0]['content_path_validation']
+    assert classification['status'] == 'independent_submission_observed'
+    path_row = classification['paths'][0]
+    assert path_row['producer_tid'] == 102
+    assert path_row['thread_name'] == kernel_comm
+    assert path_row['description'] == '%s 线程通过 SurfaceView／BLAST 独立提交 Buffer' % kernel_comm
+    summaries = findings[0]['content_submission_summaries']
+    assert summaries[0]['root_cause'] == path_row['description']
+
+
+def jank_fence_trace(path):
+    """Ordinary jank scope whose SurfaceView submission reaches a Fence batch."""
+    rows = []
+    names = {100: 'com.example.app', 102: 'VideoOutput', 200: 'Bridge',
+             300: 'OS_IPC', 301: 'render_service', 302: 'CompThread_0', 303: 'PresentFence_0'}
+    pids = {100: 100, 102: 100, 200: 200, 300: 300, 301: 300, 302: 300, 303: 300}
+
+    def event(t, tid, body, cpu=2):
+        rows.append((t, f'{names[tid]}-{tid} ({pids[tid]}) [{cpu:03}] .... {t:.9f}: {body}\n'))
+    def call(a, b, tid, name):
+        event(a, tid, f'print: B|{pids[tid]}|{name}')
+        event(b, tid, 'print: E')
+    # Application frame; its end closes the 128 ms analysis window at 1.11 s.
+    call(1.010, 1.110, 100, 'Choreographer#doFrame 42')
+    event(1.011, 100, 'print: B|100|jank_event_sync: jank_frames=8 appid=synthetic')
+    event(1.012, 100, 'print: E')
+    # SurfaceView producer queues a Buffer inside its BLAST callback.
+    call(0.985, 1.020, 102, 'onFrameAvailable - SurfaceView[com.example.app/Activity]#13(f:0,a:1)')
+    call(0.987, 1.005, 102, 'ProducerSurfaceDelegator::QueueBuffer mSurfaceViewId: 2')
+    # Host queue flush, RS acquire, commit batch and its PresentFence wait.
+    call(0.9950, 0.9953, 300, 'H:FlushBuffer name: Surface1 queueId: 123 sequence: 7')
+    call(0.9960, 0.9962, 301, 'H:ReceiveVsync name:rs now:500 vsyncId:44')
+    call(0.9964, 0.9966, 301, 'H:AcquireBuffer name: first queueId: 123')
+    call(0.9968, 0.9972, 301, 'H:RsDebug surfaceHandler(id: 1) AcquireBuffer success, acquireTimeStamp = 500, seq = 7.')
+    call(0.9910, 1.0050, 302, 'H:ProcessComposerFrame screenId:0')
+    call(1.0000, 1.0010, 302, 'H:CommitLayers rate:30,now:500,vsyncId:44,size:1,Names:Surface1,zorder: 1,')
+    event(1.0020, 302, 'print: S|300|H:PresentFence_0 5|5')
+    event(1.0021, 302, 'print: F|300|H:PresentFence_0 5|5')
+    call(1.0030, 1.0100, 303, 'H:Waiting for PresentFence_0 5')
+    # Typed endpoints: producer -> bridge -> RS, with the two reply legs.
+    for serial, (a, b, sender, receiver, reply) in enumerate(
+            [(0.990, 0.992, 102, 200, 0), (0.993, 0.994, 200, 300, 0),
+             (0.999, 1.000, 300, 200, 1), (1.004, 1.005, 200, 102, 1)], 1):
+        event(a, sender, f'binder_transaction: transaction={serial} dest_proc={receiver} '
+                         f'dest_thread={receiver} reply={reply} flags=0')
+        event(b, receiver, f'binder_transaction_received: transaction={serial}')
+    event(0.980, 100, 'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120', cpu=0)
+    event(1.105, 100, 'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120', cpu=0)
+    path.write_text(''.join(line for _, line in sorted(rows, key=lambda row: (row[0], row[1]))),
+                    encoding='utf8')
+    return path
+
+
+def test_jank_scope_links_submission_to_present_fence_batch(tmp_path):
+    path = jank_fence_trace(tmp_path / 'jank-fence.ftrace')
+    source = _source('jank-fence', path, platform='guest',
+                     sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    findings = _execute(tmp_path, [source], mode='jank_event_sync')['analysis']['findings']
+    classification = findings[0]['content_path_validation']
+    assert classification['status'] == 'independent_submission_observed'
+    path_row = classification['paths'][0]
+    assert path_row['producer_tid'] == 102
+    assert path_row['queue_id'] == 123
+    assert path_row['buffer_sequence'] == 7
+    assert path_row['present_fence']['thread_id'] == 303
+    assert classification['presentation_claim'] is False
+    summaries = findings[0]['content_submission_summaries']
+    assert summaries[0]['submitted_frame_count'] == 1
+    assert summaries[0]['fence_linked_frame_count'] == 1
+    assert summaries[0]['presentation_claim'] is False

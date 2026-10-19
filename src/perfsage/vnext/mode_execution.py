@@ -1,5 +1,6 @@
 """Window and startup application orchestration over the shared native executor."""
 from contextlib import nullcontext
+from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from perfsage import native_unit
@@ -12,6 +13,30 @@ from .native_execution import _request, _execute_jobs, _reduce
 from .run_store import read_json
 from .run_admission import create_run
 from .run_publication import publish_mode_result
+from .history_snapshots import freeze_history, history_reduction_input, history_order_identity
+
+
+def _window_source_aliases(input_rows, prepared):
+    """Bind acquired assets to validated original locations, never guessed names."""
+    originals = {row['row']: row['trace'] for row in input_rows}
+    keys = {trace: sha256(trace.encode('utf8')).hexdigest()[:16]
+            for trace in dict.fromkeys(originals.values())}
+    aliases = {}; acquired = {}; seen = set()
+    for row in prepared:
+        identity = row.get('row')
+        trace = originals.get(identity)
+        path = row.get('local_trace')
+        if (trace is None or identity in seen or row.get('trace_key') != keys[trace]
+                or not isinstance(path, str) or not path
+                or (trace in acquired and acquired[trace] != path)):
+            raise native_unit.NativeUnitRejected('window acquisition source mapping is missing or ambiguous')
+        seen.add(identity); acquired[trace] = path
+        locations = aliases.setdefault(path, {})
+        locations[trace] = None
+    if seen != originals.keys():
+        raise native_unit.NativeUnitRejected('window acquisition source mapping is missing or ambiguous')
+    return {path: list(locations) for path, locations in aliases.items()}
+
 
 def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda: False,
              publication_guard=nullcontext, resume=True, on_batch=None, on_result=None,
@@ -37,6 +62,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
     with gate.hold():
         prepared=acquire_traces(input_rows, run/'trace-downloads', workers=workers if download_workers is None else download_workers,
                                 max_bytes=int(config['budgets']['max_trace_bytes']), cancelled=cancelled)
+        aliases=_window_source_aliases(input_rows,prepared)
         by_path={}
         for row in prepared: by_path.setdefault(row['local_trace'], []).append(row)
         # Preserve source/input row order. Native reduction restores window order.
@@ -48,9 +74,15 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
         prepared=[dict(row,source_id=identities[row['local_trace']]) for row in prepared]
         by_path={}
         for row in prepared:by_path.setdefault(row['local_trace'],[]).append(row)
+        from .optimization_evidence_input import freeze_sources,evidence_identities
+        freeze_sources(run,sources,config.get('source_contexts'),cancelled=cancelled,
+            aliases=aliases)
+        evidence=evidence_identities(sources)
         fingerprint=stable_id('native-window-input', dict(rows=input_rows, kind=kind, configuration=config,
+                             **({'optimization_evidence':evidence} if evidence else {}),
                              sources=_sources_identity(sources)))
         manifest=dict(run_id=run.name, sources=sources, config=config, metrics=[], local_scopes=[], window_rows=prepared)
+        history_input=_freeze_mode_history(run,manifest,fingerprint,publication_guard)
         root=run/'native-unit-checkpoints';jobs=[]
         for source in sources:
             # Acquisition has already resolved the exact local asset. Bind its
@@ -105,8 +137,10 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
         with publication_guard():
             _check(cancelled)
             atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
-                analysis_fingerprint=fingerprint,implementation=implementation,receipts=references),ensure_ascii=False)
-        result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled)
+                analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
+                **history_order_identity(history_input)),ensure_ascii=False)
+        result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,
+            **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('result.json','analysis.json') if kind=='startup' else ('result.json',))
         if on_result is not None: on_result(result)
     return result
@@ -138,6 +172,7 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
         config=manifest['config']
         fingerprint=stable_id('native-startup-input',manifest)
         from .case_batches import source_batches
+        history_input=_freeze_mode_history(run,manifest,fingerprint,publication_guard)
         root=run/'native-unit-checkpoints';jobs=[]
         for batch in source_batches(manifest['sources'],manifest.get('local_scopes') or [],config.get('trace_conversion')):
             unit_id=stable_id('startup-case',[fingerprint,[source['source_id'] for source in batch['sources']]])
@@ -156,7 +191,25 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
         with publication_guard():
             _check(cancelled)
             atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
-                analysis_fingerprint=fingerprint,implementation=implementation,receipts=references),ensure_ascii=False)
-        result=_reduce(manifest,references,fingerprint,implementation,kind='startup',cancelled=cancelled)
+                analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
+                **history_order_identity(history_input)),ensure_ascii=False)
+        result=_reduce(manifest,references,fingerprint,implementation,kind='startup',cancelled=cancelled,
+            **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         publish_mode_result(run,result,'startup',publication_guard,cancelled,result_names=('analysis.json','result.json'))
     return result
+
+
+def _freeze_mode_history(run, manifest, fingerprint, guard):
+    selected=manifest['config'].get('history_runs') or []
+    if not selected:return {}
+    from .catalog import Catalog
+    catalog=Catalog(run.parent/'catalog.sqlite')
+    history=freeze_history(run,fingerprint,selected,catalog.selected_problem_revisions,
+        guard,result_refs=manifest['config'].get('history_result_refs'),
+        read_revision_catalog=catalog.selected_problem_revision_snapshot,
+        comparison_pairs=manifest['config'].get('history_comparison_pairs'))
+    order=run/'native-unit-order.json'
+    frozen=history_reduction_input(run,selected,_document(order) if order.is_file() else None)
+    if history or 'selected_history_catalog' in frozen:manifest['selected_history']=history
+    if 'selected_history_catalog' in frozen:manifest['selected_history_catalog']=frozen['selected_history_catalog']
+    return frozen

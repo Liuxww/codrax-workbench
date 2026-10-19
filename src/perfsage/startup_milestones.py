@@ -10,11 +10,23 @@ RESPONSE_PROXIES={
 
 
 def first_frame_label(row):
-    source=(row.get('milestone_evidence') or {}).get('first_frame')
+    # Render the producer's recorded endpoint; never infer presentation from
+    # a submission, a wait ending, or the presence of a timestamp.
+    endpoint=row.get('first_frame_endpoint')
+    if endpoint is not None:
+        if endpoint.get('status')!='observed':return '首帧未观测'
+        source=endpoint.get('kind')
+    else:
+        # Saved reports predating endpoint objects retain their evidence kind.
+        source=(row.get('milestone_evidence') or {}).get('first_frame')
     if source=='application_draw_completed_fallback':return '首帧绘制完成'
-    if source in ('application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence'):
+    if source in ('application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence',
+                  'application_buffer_submission_not_present_fence','application_swapBuffers_fallback'):
         return '首帧提交'
-    return '首帧送显'
+    if source=='application_correlated_present_fence_wait_end':return '首帧关联Fence等待结束'
+    # No current startup producer certifies presentation. New or missing kinds
+    # require an explicit producer/consumer contract before gaining that label.
+    return '首帧未观测'
 
 
 def response_observed(row):
@@ -63,7 +75,25 @@ def startup_phase_data(row, end=None):
     if stop_ms>cursor:
         filled.append(dict(label='%.2fms～%.2fms'%(cursor,stop_ms),start_ms=cursor,
             end_ms=stop_ms,status='boundary_not_observed'))
-    return dict(phase_status=[dict(label=label,duration_ms=(b-a)/1000 if a is not None and b is not None else None,
+    statuses=[dict(label=label,duration_ms=(b-a)/1000 if a is not None and b is not None else None,
         definition=definition,status='observed' if a is not None and b is not None else 'not_observed')
-        for label,a,b,definition in phases],
+        for label,a,b,definition in phases]
+    # The inter-phase duration requires the desktop response boundary, but
+    # losing it does not erase an independently recorded application endpoint.
+    # Keep the timeline gaps unchanged and identify this different time origin.
+    label=first_frame_label(row)
+    known_first=row.get('first_frame_us')
+    if response is None and known_first is not None and known_first>=start and label!='首帧未观测':
+        statuses[1].update(label=label,duration_ms=(known_first-start)/1000,
+            definition='自启动开始至应用'+label+'；桌面首帧送显边界未观测，无法拆分响应与首帧阶段',
+            status='observed_from_start',time_origin='自启动开始')
+    if response is None:
+        statuses[0]['reason']='缺少点击抬手或桌面首帧送显边界证据'
+    if statuses[1]['duration_ms'] is None:
+        statuses[1]['reason']='缺少桌面首帧送显或应用首帧边界证据'
+    if complete is None:
+        statuses[2]['reason']='缺少启动完成边界证据'
+    elif first is None:
+        statuses[2]['reason']='缺少应用首帧边界，无法计算首帧至完成耗时'
+    return dict(phase_status=statuses,
         overview_phases=filled)

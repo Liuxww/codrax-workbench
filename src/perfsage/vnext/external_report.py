@@ -40,6 +40,10 @@ def project_report(path,*,frame_rows=None):
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
     with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames:
         def project(findings,by_id,members,profile,unmatched,history):
+            from .root_cause_report import frame_evidence_summary, MAX_SAMPLE_DETAILS
+            # Separate display view: adding status/impact to the established
+            # summary changes older overview consumers. Keep that view intact.
+            result['_report_frame_evidence'] = []
             batch=[]
             def flush():
                 audit={};mechanisms={}
@@ -92,6 +96,8 @@ def project_report(path,*,frame_rows=None):
                         for tid,_ in refs:cached.setdefault(tid,display_thread_name(None,tid))
                 resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache,allow_recovery=False)
                 frames.append_row(item)
+                if len(result['_report_frame_evidence']) < MAX_SAMPLE_DETAILS:
+                    result['_report_frame_evidence'].append(frame_evidence_summary(item))
             return frames
         yield adapt(result,frame_projector=project),result
 

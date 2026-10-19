@@ -110,12 +110,27 @@ def test_native_rejects_invalid_sibling_before_writing_outputs():
     names=(ctypes.c_char_p*2)(b'gc_pause',b'gc_pause')
     rows=np.asarray([[-1,0,0,0,1,0,1],[-1,0,0,0,2,0,1]],dtype=np.int64)
     output=np.full(2,99,dtype=np.int64);actions=output.copy()
-    call=_bound(library,'perfsage_merge_conclusions',(ctypes.POINTER(ctypes.c_char_p),pointer,ctypes.c_size_t,
+    call=_bound(library,'perfsage_merge_conclusions',(ctypes.POINTER(ctypes.c_char_p),ctypes.POINTER(ctypes.c_char_p),pointer,ctypes.c_size_t,
         pointer,ctypes.c_size_t,pointer,ctypes.c_size_t,pointer,pointer,pointer))
     sources=output.copy()
-    assert call(names,rows.ctypes.data_as(pointer),2,None,0,None,0,output.ctypes.data_as(pointer),actions.ctypes.data_as(pointer),sources.ctypes.data_as(pointer))==2
+    assert call(names,names,rows.ctypes.data_as(pointer),2,None,0,None,0,output.ctypes.data_as(pointer),actions.ctypes.data_as(pointer),sources.ctypes.data_as(pointer))==2
     assert list(output)==list(actions)==[99,99]
     assert list(sources)==[99,99]
+
+
+@pytest.mark.parametrize('title',['原因未明确','原因未明','根因未明确','原因待确认',
+    '长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认'])
+@pytest.mark.parametrize('reverse',[False,True])
+def test_unresolved_placeholder_cannot_absorb_supported_same_mechanism(title,reverse):
+    unresolved=dict(root_cause=title,root_cause_id='function_load',status='insufficient',
+                    impact_duration_ms=8,thread_id=7,evidence='main not admitted')
+    confirmed=dict(root_cause='shader_compile高负载',root_cause_id='function_load',status='supported',
+                   impact_duration_ms=67,thread_id=8,evidence='native supported')
+    first,extra=(confirmed,unresolved) if reverse else (unresolved,confirmed)
+    output=append_explanations([first],[extra],context=frame_context())
+    assert len(output)==1 and output[0]['root_cause']==confirmed['root_cause']
+    assert output[0]['status']=='supported' and output[0]['impact_duration_ms']==67
+    assert unresolved['impact_duration_ms']==8 and confirmed['evidence']=='native supported'
 
 
 def frame_context():

@@ -159,17 +159,46 @@ class Catalog:
 
     def selected_problem_revisions(self,selected_run_ids):
         """No selection means no historical query, including absent current groups."""
+        return self.selected_problem_revision_snapshot(selected_run_ids)['revisions']
+
+    def selected_problem_revision_snapshot(self,selected_run_ids):
+        """Read selected revisions and their directory provenance in one snapshot.
+
+        Records below are storage observations; completeness is decided by C++.
+        A missing run is distinct from a present run with an empty directory.
+        """
+        from .contracts import stable_id
         selected=list(dict.fromkeys(selected_run_ids or []))
-        if not selected:return []
-        self._migrate_legacy_history()
+        catalog_id=stable_id('history-catalog',str(self.path.resolve()))
+        if not selected:return dict(schema='history-revision-catalog/1',
+            catalog_id=catalog_id,selected_runs=[],revisions=[],runs=[])
+        self._migrate_legacy_history()  # Existing explicit migration, before the read transaction.
         with self.db(write=False) as db:
-            rows=db.execute('SELECT r.revision_id,r.problem_id,r.run_id,r.signature,r.payload '
+            db.execute('BEGIN')  # sqlite SELECT alone does not retain one read snapshot.
+            rows=db.execute('SELECT r.revision_id,r.problem_id,r.run_id,r.signature,r.payload,r.created '
                 'FROM problem_revision r WHERE r.run_id IN ('+','.join('?' for _ in selected)+') '
                 'AND NOT EXISTS (SELECT 1 FROM problem_revision n WHERE n.run_id=r.run_id AND n.group_id=r.group_id '
                 'AND (n.created>r.created OR (n.created=r.created AND n.rowid>r.rowid))) '
                 'ORDER BY r.run_id,r.group_id',selected).fetchall()
-            return [dict(revision_id=r[0],problem_id=r[1],run_id=r[2],signature=json.loads(r[3]),
-                         group=json.loads(r[4])) for r in rows]
+            revisions=[dict(revision_id=r[0],problem_id=r[1],run_id=r[2],signature=json.loads(r[3]),
+                            group=json.loads(r[4])) for r in rows]
+            marks=','.join('?' for _ in selected)
+            runs={r[0]:dict(status=r[1],updated=r[2]) for r in db.execute(
+                'SELECT run_id,status,updated FROM run WHERE run_id IN ('+marks+')',selected)}
+            stages={(r[0],r[1]):dict(status=r[2],artifact=r[3],updated=r[4]) for r in db.execute(
+                "SELECT run_id,stage,status,artifact,updated FROM stage WHERE stage IN ('analyze','complete') "
+                'AND run_id IN ('+marks+')',selected)}
+            by_run={run_id:[] for run_id in selected}
+            records_by_run={run_id:[] for run_id in selected}
+            for row,stored in zip(revisions,rows):
+                by_run[row['run_id']].append(row['revision_id'])
+                records_by_run[row['run_id']].append(dict(revision_id=stored[0],created=stored[5]))
+            records=[dict(run_id=run_id,run_record=runs.get(run_id),
+                analysis_stage=stages.get((run_id,'analyze')),
+                publication_stage=stages.get((run_id,'complete')),
+                revision_ids=by_run[run_id],revision_records=records_by_run[run_id]) for run_id in selected]
+            return dict(schema='history-revision-catalog/1',catalog_id=catalog_id,
+                selected_runs=selected,revisions=revisions,runs=records)
 
     def problem_review_receipt(self,request_id):
         with self.db(write=False) as db:

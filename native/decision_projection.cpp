@@ -10,6 +10,11 @@
 #include <string>
 
 namespace {
+bool unresolved_conclusion_title(const std::string& title) {
+    static const std::set<std::string> labels{"原因未明确","原因未明","根因未明确","原因待确认",
+        "长帧原因待确认","帧间隔原因待确认","Fence关联帧原因待确认"};
+    return labels.count(title)!=0;
+}
 std::string conclusion_mechanism(const char* name) {
     std::string value(name);
     for(;;){
@@ -49,16 +54,19 @@ PERFSAGE_KERNEL int perfsage_conclusion_identity(const char* name,const char* ki
 // Markers: conclusion,thread identity,function identity,start,end. Strings and
 // integer identities are borrowed only for this call. Actions: 1 merge,2 suppress.
 // Sources identify the input supplying each surviving group's canonical root ID.
-PERFSAGE_KERNEL int perfsage_conclusion_merge_abi() {return 3;}
-PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const int64_t* rows,size_t n,
+PERFSAGE_KERNEL int perfsage_conclusion_merge_abi() {return 4;}
+PERFSAGE_KERNEL int perfsage_conclusion_placeholder(const char* title) try {
+    return title?(unresolved_conclusion_title(title)?1:0):-2;
+} catch(...) {return -4;}
+PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const char* const* titles,const int64_t* rows,size_t n,
         const int64_t* markers,size_t m,const int64_t* identities,size_t k,int64_t* owners,int64_t* actions,int64_t* sources) try {
-    if((n&&(!names||!rows||!owners||!actions||!sources))||(m&&!markers)||(k&&!identities))return 2;
+    if((n&&(!names||!titles||!rows||!owners||!actions||!sources))||(m&&!markers)||(k&&!identities))return 2;
     using Marker=std::array<int64_t,4>;
     std::vector<std::set<Marker>> evidence(n);
     std::vector<std::map<int64_t,int64_t>> causal(n);
     std::vector<std::string> mechanisms;mechanisms.reserve(n);
     for(size_t i=0;i<n;++i){auto r=rows+i*7;
-        if(!names[i]||r[0]<-1||r[1]<0)return 2;
+        if(!names[i]||!titles[i]||r[0]<-1||r[1]<0)return 2;
         for(size_t j=2;j<6;++j)if(r[j]<0||r[j]>1)return 2;
         if(r[6]<0||r[6]>2)return 2;
         mechanisms.push_back(conclusion_mechanism(names[i]));
@@ -74,10 +82,10 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const in
     }
     std::vector<int64_t> selected(n),decisions(n,0),canonical(n);
     for(size_t i=0;i<n;++i){selected[i]=canonical[i]=static_cast<int64_t>(i);auto current=rows+i*7;
-        if(!current[4])continue;
+        if(!current[4]||unresolved_conclusion_title(titles[i]))continue;
         for(size_t j=0;j<i;++j){if(selected[j]!=static_cast<int64_t>(j))continue;
             auto previous=rows+j*7;
-            if(!previous[4])continue;
+            if(!previous[4]||unresolved_conclusion_title(titles[j]))continue;
             const bool scoped=current[6]!=0;
             bool conflict=false;
             for(const auto& identity:causal[i]){auto found=causal[j].find(identity.first);
@@ -105,7 +113,7 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const in
     // survived. Close those groups and flatten owners before publishing the plan.
     std::map<std::string,int64_t> first;
     for(size_t i=0;i<n;++i){
-        if(selected[i]!=static_cast<int64_t>(i)||!rows[i*7+4]||mechanisms[i].empty())continue;
+        if(selected[i]!=static_cast<int64_t>(i)||!rows[i*7+4]||mechanisms[i].empty()||unresolved_conclusion_title(titles[i]))continue;
         auto inserted=first.emplace(mechanisms[i],static_cast<int64_t>(i));
         if(!inserted.second){selected[i]=inserted.first->second;decisions[i]=1;}
     }

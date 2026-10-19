@@ -1,5 +1,6 @@
 #include "unit_optimization_advisor.h"
 #include "unit_optimization_knowledge.h"
+#include "unit_optimization_evidence.h"
 #include "unit_json.h"
 #include "hitrace_name.h"
 #include "marker_semantics.h"
@@ -57,7 +58,7 @@ bool eligible(const Value& row,I minimum) {
         at(row,"impact_kind").text()!="estimated"&&at(row,"impact_kind").text()!="upper_bound"&&
         impact(row)>=minimum;
 }
-struct Diagnosis {std::string id;I amount=0;Array refs;};
+struct Diagnosis {std::string id;I amount=0,thread_id=-1;std::string scope;Array refs;};
 struct Evidence {
     std::vector<const Value*> functions;
     bool same_queue_release=false;
@@ -75,8 +76,12 @@ void append_evidence(const Value& finding,Evidence& evidence,const ControlView& 
     for(const auto& e:rows(at(packet,"episodes")))for(const auto& link:rows(at(e,"release_links"))) {
         poll(c);if(!yes(at(link,"queue_identity_confirmed")))continue;
         evidence.same_queue_release=true;
-        evidence.release_refs.emplace_back(Object{{"queue_id",at(link,"queue_id")},{"buffer_sequence",at(link,"buffer_sequence")},
-            {"wake",at(link,"wake")},{"release",at(link,"release")},{"delay_cause_proven",false}});
+        Object ref{{"producer_thread_id",at(packet,"thread_id")},
+            {"queue_id",at(link,"queue_id")},{"buffer_sequence",at(link,"buffer_sequence")},
+            {"wake",at(link,"wake")},{"release",at(link,"release")},{"delay_cause_proven",false}};
+        for(const auto& cycle:rows(at(at(raw,"buffer_release_facts"),"cycles")))
+            if(at(cycle,"release").json()==at(link,"release").json())ref["release_facts"]=cycle;
+        evidence.release_refs.emplace_back(std::move(ref));
     }
 }
 Evidence evidence_for(const Value& finding,const ControlView& c) {
@@ -85,8 +90,9 @@ Evidence evidence_for(const Value& finding,const ControlView& c) {
         for(const auto& component:rows(at(finding,family)))append_evidence(at(component,"finding"),out,c);
     return out;
 }
-const Value* observed(const Evidence& evidence,std::string_view name) {
+const Value* observed(const Evidence& evidence,std::string_view name,I tid) {
     for(const auto* f:evidence.functions)if(hitrace_name(at(*f,"name").text())==name&&
+        at(*f,"thread_id").integer(-1)==tid&&
         at(at(*f,"states_ns"),"running").integer()>0)return f;
     return nullptr;
 }
@@ -95,17 +101,21 @@ Value marker_ref(const Value& f) {
         {"name",at(f,"name")},{"start_ns",at(f,"start_ns")},{"end_ns",at(f,"end_ns")},
         {"source_lines",at(f,"source_lines")}};
 }
-bool gate(const Recipe& r,const Evidence& e,Array& refs) {
+bool gate(const Recipe& r,const Evidence& e,I tid,Array& refs) {
     const Value* witness=nullptr;
     switch(r.gate) {
     case Gate::measured_work:return true;
-    case Gate::full_invalidation:witness=observed(e,"RV FullInvalidate");break;
-    case Gate::same_queue_release:if(e.same_queue_release){refs=e.release_refs;return true;}break;
-    case Gate::capture:witness=observed(e,"endCapture");break;
+    case Gate::full_invalidation:witness=observed(e,"RV FullInvalidate",tid);break;
+    case Gate::same_queue_release:
+        if(e.same_queue_release)for(const auto& ref:e.release_refs)
+            if(at(ref,"producer_thread_id").integer(-1)==tid)refs.push_back(ref);
+        return !refs.empty();
+    case Gate::capture:witness=observed(e,"endCapture",tid);break;
     case Gate::forced_sync:
         // Waiting itself can have no Running. Native typed root supplies its
         // waiting witness; use a complete matching call, never another Fence.
-        for(const auto* f:e.functions)if(hitrace_name(at(*f,"name").text())=="Finishing GPU work") {witness=f;break;}
+        for(const auto* f:e.functions)if(at(*f,"thread_id").integer(-1)==tid&&
+            hitrace_name(at(*f,"name").text())=="Finishing GPU work") {witness=f;break;}
         break;
     }
     if(witness){refs.push_back(marker_ref(*witness));return true;}return false;
@@ -130,10 +140,10 @@ Value scope_ref(const Value& finding) {
         if(!at(at(finding,"scope"),key).null())business[key]=at(at(finding,"scope"),key);
     ref["business_identity"]=std::move(business);return ref;
 }
-Value proposal(const Recipe& recipe,const Diagnosis& diagnosis,const Value& finding,Array proof) {
+Value proposal(const Recipe& recipe,const Diagnosis& diagnosis,const Value& finding,Array proof,const SolutionEvidence& solution) {
     const auto knowledge=std::string(optimization::knowledge_revision);
     const auto scope=scope_ref(finding);
-    const auto id=stable_identity("repair-proposal",Array{knowledge,at(finding,"observation_id"),diagnosis.id,recipe.identity});
+    const auto id=stable_identity("repair-proposal",Array{knowledge,at(finding,"source_id"),at(finding,"observation_id"),diagnosis.id,recipe.identity,solution.digest});
     Value location=Object{{"url",recipe.reference},{"symbol",recipe.change_target},
         {"role","upstream_reference"},{"applicability","upstream_reference_not_device_change_location"}};
     const std::string url=recipe.reference;const auto commit=url.find("/+/"),line=url.rfind('#');
@@ -145,11 +155,20 @@ Value proposal(const Recipe& recipe,const Diagnosis& diagnosis,const Value& find
         Object{{"condition","pattern_specific_witness"},{"status",proof.empty()?"not_required":"observed"}},
         Object{{"condition","semantic_eligibility"},{"status","unknown"},{"required",recipe.requirement}},
         Object{{"condition","exclusions_absent"},{"status","unknown"},{"required",recipe.exclusion}},
-        Object{{"condition","actual_change_location"},{"status","unknown"},{"required","取得实际业务调用或设备构建映射，不将点位发射位置当缺陷位置"}}};
-    // A recipe with concrete changes is useful, but unknown business conditions
-    // cannot promote it to a final solution. No client supplied approval flags.
-    return Object{{"schema","repair-proposal/1"},{"proposal_id",id},{"knowledge_revision",knowledge},
+        Object{{"condition","actual_change_location"},{"status","unknown"},{"required","取得实际业务调用或设备构建映射，不将点位发射位置当缺陷位置"}},
+        // These are projections of the shared resolver's final admission, not
+        // another implementation of its rules. A short-circuit rejection does
+        // not prove that any of the remaining conditions passed.
+        Object{{"condition","trace_evidence_binding"},{"status","unknown"},{"required","optimization_evidence.source_id/trace_sha256与实际sources[].source_id/sha256绑定且无歧义"}},
+        Object{{"condition","thread_lifetime_and_scope"},{"status","unknown"},{"required","scope.thread_id/incarnation/start_ns/end_ns覆盖实际诊断线程代次和半开范围"}},
+        Object{{"condition","reviewed_build_mapping"},{"status","unknown"},{"required","build.components的repository/commit/mapping_evidence与采集namespace匹配已审核实现"}},
+        Object{{"condition","business_completion_contract"},{"status","unknown"},{"required","intent.kind/required_outputs/evidence_ref确认本次完成义务允许实际动作"}},
+        Object{{"condition","source_content"},{"status","unknown"},{"required","实际change_site或enablement_site的源码sha256/line及before代码块经共用验证器核验"}}};
+    if(solution.ready)for(auto& condition:conditions)
+        if(at(condition,"status").text()=="unknown")condition["status"]="verified_from_bound_external_facts";
+    Value result=Object{{"schema","repair-proposal/1"},{"proposal_id",id},{"knowledge_revision",knowledge},
         {"recipe_id",recipe.identity},{"root_cause_id",diagnosis.id},{"diagnosis_refs",diagnosis.refs},
+        {"diagnosis_thread_id",diagnosis.thread_id},{"root_cause_scope",diagnosis.scope},
         {"scope_refs",Array{scope}},{"pattern_ids",tokens(recipe.patterns)},{"title",recipe.title},
         {"goal",recipe.goal},{"strategy",recipe.strategy},{"kind","code"},{"status","candidate"},
         {"research_level",1},{"target_research_level",2},{"readiness","conditions_required"},
@@ -162,9 +181,33 @@ Value proposal(const Recipe& recipe,const Diagnosis& diagnosis,const Value& find
         {"impact_basis",Object{{"observed_contribution_ns",diagnosis.amount},{"kind","measured_diagnostic_contribution"},
             {"accounting","reference_only_not_added_to_diagnosis_or_other_proposals"}}},
         {"expected_effect",Object{{"validated",false},{"estimated_gain_ns",Value()}}},
-        {"code_change_approved",false},{"device_source_location_verified",false}};
+        {"code_change_approved",false},{"device_source_location_verified",false},
+        {"source_content_verified",false}};
+    result["solution_evidence_reason"]=solution.reason;
+    result["presentation"]=Object{{"status","条件待核实"},{"note","方案条件尚未全部确认，未实施修改，也未验证优化收益。"}};
+    if(solution.ready) {
+        // The admitted capture adapter changes a system property in the actual
+        // enablement script. Unresolved capture candidates may instead need a
+        // callback code change, so only classify the bound, prepared action.
+        if(std::string_view(recipe.identity)=="capture_disable"&&
+           at(solution.change,"before").text()=="setprop debug.hwui.capture_skp_enabled true"&&
+           at(solution.change,"after").text()=="setprop debug.hwui.capture_skp_enabled false")
+            result["kind"]="configuration";
+        result["research_level"]=2;result["status"]="proposed";result["readiness"]="ready_for_implementation";
+        result["unresolved_gaps"]=Array{};
+        result["component_locations"].items().push_back(solution.location);
+        result["change_target"]=at(solution.location,"path").text()+":"+std::to_string(at(solution.location,"line").integer())+" · "+at(solution.location,"symbol").text();
+        result["code_changes"]=Array{solution.change};result["solution_evidence_refs"]=solution.refs;
+        result["solution_evidence_digest"]=solution.digest;
+        result["before_after_behavior"]=Object{{"before",at(solution.change,"before")},{"after",at(solution.change,"after")}};
+        result["source_content_verified"]=true;
+        result["applicability"]="provided_build_and_run_contract";
+        result["evidence_trust"]="caller_attested_build_and_run_facts_native_checked_source_content";
+        result["presentation"]=Object{{"status","可实施方案"},{"note","方案依据已提供的构建与运行事实及原生核验的启用位置；未执行修改，尚未验证收益。"}};
+    }
+    return result;
 }
-void advise(Value& finding,const ControlView& c) {
+void advise(Value& finding,const ControlView& c,OptimizationEvidence& external) {
     poll(c);Array proposals;Object audit{{"knowledge_revision",std::string(optimization::knowledge_revision)},
         {"target_research_level",2},{"research_level",1},{"solution_status","cause_explanation_only"}};
     if(!platform_supported(finding)||at(finding,"side").text()=="baseline") {
@@ -185,8 +228,14 @@ void advise(Value& finding,const ControlView& c) {
         const auto id=canonical(cause);
         if(id.empty()||id=="unknown"||id=="excluded_by_constraint"||excluded(finding,id)||perfsage_public_mechanism_role(id.c_str())==1)return;
         const auto [it,inserted]=positions.emplace(id,diagnoses.size());
-        if(inserted)diagnoses.push_back(Diagnosis{id,0,{}});
-        auto& d=diagnoses[it->second];d.amount=std::max(d.amount,impact(cause));d.refs.emplace_back(ref);
+        if(inserted)diagnoses.push_back(Diagnosis{id,0,-1,{}, {}});
+        auto& d=diagnoses[it->second];const auto measured=impact(cause);
+        if(measured>d.amount) {
+            d.amount=measured;d.thread_id=at(cause,"root_cause_thread_id").integer(
+                at(cause,"thread_id").integer(at(finding,"thread_id").integer(-1)));
+            d.scope=at(cause,"root_cause_scope").text();
+        }
+        d.refs.emplace_back(ref);
     };
     add(at(finding,"primary_conclusion"),"primary_conclusion");
     for(const char* family:{"hypotheses","native_frame_explanations"}) {
@@ -194,29 +243,44 @@ void advise(Value& finding,const ControlView& c) {
             poll(c);add(values[i],std::string(family)+"/"+std::to_string(i));
         }
     }
-    const auto evidence=evidence_for(finding,c);const auto catalog=optimization::reviewed_recipes();
-    Array gaps;std::set<std::string> covered;I rejected=0;
+    Evidence evidence;bool evidence_ready=false;const auto catalog=optimization::reviewed_recipes();
+    Array gaps;std::set<std::string> covered;I rejected=0,ready=0;
     for(const auto& diagnosis:diagnoses)for(std::size_t i=0;i<catalog.size;++i) {
         poll(c);const auto& recipe=catalog.data[i];if(!includes(recipe.mechanisms,diagnosis.id))continue;
         covered.insert(diagnosis.id);Array refs;
-        if(!gate(recipe,evidence,refs)){++rejected;gaps.emplace_back(Object{{"recipe_id",recipe.identity},
+        // Ordinary conditional recipes only reference the existing diagnosis.
+        // Scan bounded calls once, lazily, only for a pattern-specific gate.
+        if(recipe.gate!=Gate::measured_work&&!evidence_ready) {
+            evidence=evidence_for(finding,c);evidence_ready=true;
+        }
+        if(!gate(recipe,evidence,diagnosis.thread_id,refs)){++rejected;gaps.emplace_back(Object{{"recipe_id",recipe.identity},
             {"root_cause_id",diagnosis.id},{"reason","pattern_specific_witness_missing"}});continue;}
-        proposals.push_back(proposal(recipe,diagnosis,finding,std::move(refs)));
+        auto solution=external.resolve(recipe.identity,finding,diagnosis.thread_id,Value(refs),c);
+        if(solution.ready)++ready;
+        else gaps.emplace_back(Object{{"recipe_id",recipe.identity},{"root_cause_id",diagnosis.id},{"reason",solution.reason}});
+        proposals.push_back(proposal(recipe,diagnosis,finding,std::move(refs),solution));
     }
     for(const auto& diagnosis:diagnoses)if(!covered.count(diagnosis.id))
         gaps.emplace_back(Object{{"root_cause_id",diagnosis.id},{"reason","reviewed_solution_knowledge_missing"}});
+    std::stable_partition(proposals.begin(),proposals.end(),[](const Value& p){return at(p,"research_level").integer()==2;});
     audit["reason"]=proposals.empty()?"no_supported_solution_candidate":"concrete_candidates_require_business_evidence";
     audit["candidate_count"]=I(proposals.size());audit["rejected_pattern_count"]=rejected;
+    audit["ready_solution_count"]=ready;
+    if(ready>0){audit["research_level"]=2;audit["solution_status"]="actionable_solutions_available";audit["reason"]="bound_evidence_admitted";}
     audit["gaps"]=std::move(gaps);audit["additional_queries"]=0;audit["additional_budget_consumed"]=0;
     finding["native_optimization_proposals"]=std::move(proposals);finding["native_optimization_audit"]=std::move(audit);
 }
 }
 void project_optimization_advice(Value& findings,const ControlView& c) {
+    const Value empty=Array{};project_optimization_advice(findings,c,empty);
+}
+void project_optimization_advice(Value& findings,const ControlView& c,const Value& sources) {
     if(!std::holds_alternative<Array>(findings.data))return;
-    for(auto& finding:findings.items()){poll(c);if(std::holds_alternative<Object>(finding.data))advise(finding,c);}
+    OptimizationEvidence external(sources);
+    for(auto& finding:findings.items()){poll(c);if(std::holds_alternative<Object>(finding.data))advise(finding,c,external);}
 }
 Value optimization_portfolio(const Value& analysis,const ControlView& c) {
-    struct Group {Value sample;std::set<std::string> observations,sources;Array refs;};
+    struct Group {Value sample;std::set<std::pair<std::string,std::string>> observations;std::set<std::string> sources;Array refs;};
     std::map<std::string,Group> groups;std::set<std::string> seen;
     const auto add=[&](const Value& finding) {
         for(const auto& p:rows(at(finding,"native_optimization_proposals"))) {
@@ -225,7 +289,7 @@ Value optimization_portfolio(const Value& analysis,const ControlView& c) {
             if(g.sample.null())g.sample=Object{{"recipe_id",at(p,"recipe_id")},{"root_cause_id",at(p,"root_cause_id")},
                 {"pattern_ids",at(p,"pattern_ids")},{"title",at(p,"title")}};
             const auto observation=at(finding,"observation_id").text(),source=at(finding,"source_id").text();
-            if(!observation.empty())g.observations.insert(source+"/"+observation);
+            if(!observation.empty())g.observations.emplace(source,observation);
             if(!source.empty())g.sources.insert(source);
             g.refs.emplace_back(Object{{"proposal_id",id},{"scope_refs",at(p,"scope_refs")}});
         }

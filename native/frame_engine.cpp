@@ -1,5 +1,6 @@
 #include "frame_engine.h"
 #include "pair_admission.h"
+#include "conclusion_impact.h"
 #include <array>
 #include <vector>
 #include <memory>
@@ -248,6 +249,17 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
                 out.auxiliary_columns[k]=result->auxiliary[index][k].data();
                 out.auxiliary_sizes[k]=result->auxiliary[index][k].size();
             }
+        }
+        // A lock below the frame's conclusion threshold cannot explain away a
+        // valid observed wait dependency. Keep its measured evidence, but let
+        // the existing planner investigate the remaining Sleep. Significant
+        // locks and the established joint-frame precedence remain unchanged.
+        if (wait[0] && wait[1] && !wait[5] && node.child>=0 &&
+                node.running && node.running->functions) {
+            const auto duration=node.running->functions->duration;
+            if (duration>0 && duration<=9007199254740991LL &&
+                    out.java_impact<perfsage::conclusion_impact_threshold(0,duration) &&
+                    wait[4]>0) wait[0]=0;
         }
         const auto status=perfsage_sleep_investigation_plan(wait.data(),path.data(),path.size(),node.maximum,out.wait_plan);
         if (status) return status;

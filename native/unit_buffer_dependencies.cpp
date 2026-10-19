@@ -1,6 +1,7 @@
 #include "unit_buffer_dependencies.h"
 #include "hitrace_name.h"
 #include "marker_semantics.h"
+#include "unit_json.h"
 #include <algorithm>
 #include <charconv>
 #include <map>
@@ -74,6 +75,10 @@ constexpr const char* android_source="https://android.googlesource.com/platform/
 struct BufferDependencyIndex::Data {
     const facts::Store* store;
     std::map<I,Index> threads;
+    using Resource=std::tuple<I,std::string,std::string>;
+    struct Acquisition {const Function* parent;const Function* sequence;};
+    std::map<Resource,std::vector<Acquisition>> acquisitions;
+    std::map<Resource,std::vector<const Function*>> releases;
     bool starts_before(const Function& f,I stamp,I line) const {
         if(f.start<stamp)return true;
         if(f.start!=stamp||get(store->metadata,"source_ref_kind").text()=="sqlite_row_id")return false;
@@ -126,6 +131,32 @@ BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const Con
         }
     }
     for(auto& group:d->threads){poll(c);group.second.finish();}
+    for(const auto& group:store.function_threads())for(const auto& f:group.second) {
+        if((n++&1023u)==0)poll(c);
+        const auto name=perfsage::hitrace_name(f.name);
+        if(kind(name)==Kind::release) {
+            const auto queue=number(name,"queueId:"),seq=number(name,"seq:");const auto* pid=store.process_id(f.tid);
+            if(pid&&*pid>0&&!queue.empty()&&!seq.empty()&&seq.size()<=10&&
+               (seq.size()<10||seq<="4294967295"))d->releases[{*pid,queue,seq}].push_back(&f);
+        }
+        if(f.end<f.start||!prefix(name,"acquire buffer sequence:"))continue;
+        const auto sequence=number(name,"acquire buffer sequence:");
+        if(sequence.empty()||sequence.size()>10||(sequence.size()==10&&sequence>"4294967295"))continue;
+        I parent=f.parent;
+        for(int depth=0;parent>=0&&std::size_t(parent)<group.second.size()&&depth<64;++depth) {
+            const auto& owner=group.second[std::size_t(parent)];const auto owner_name=perfsage::hitrace_name(owner.name);
+            if(prefix(owner_name,"AcquireBuffer name:")) {
+                const auto queue=number(owner_name,"queueId:");const auto* pid=store.process_id(f.tid);
+                if(!queue.empty()&&pid&&*pid>0&&
+                   owner.start<=f.start&&f.end<=owner.end&&owner.end>owner.start)
+                    d->acquisitions[{*pid,queue,sequence}].push_back({&owner,&f});
+                break;
+            }
+            if(owner.parent==parent)break;parent=owner.parent;
+        }
+    }
+    for(auto& group:d->acquisitions)std::sort(group.second.begin(),group.second.end(),[](const auto& a,const auto& b){return a.parent->start<b.parent->start;});
+    for(auto& group:d->releases)std::sort(group.second.begin(),group.second.end(),[](const auto* a,const auto* b){return a->start<b->start;});
     poll(c);data_=std::move(d);
 }
 Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const ScopeEvidence& evidence,
@@ -254,6 +285,84 @@ Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const Scop
         {"producer_markers",std::move(markers)},{"episodes",std::move(episodes)},
         {"dependency_budget_truncated",truncated},{"accounting","producer_wait_union"},
         {"presentation_claim",false},{"delay_owner_claim",false}};
+}
+
+Value BufferDependencyIndex::release_facts(const Value& packet,const ScopeDescriptor& scope,const ControlView& c) const {
+    poll(c);const auto& d=*data_;Array cycles;std::set<std::string> seen;
+    for(const auto& episode:rows(get(packet,"episodes")))for(const auto& link:rows(get(episode,"release_links"))) {
+        poll(c);if(!flag(get(link,"queue_identity_confirmed")))continue;
+        const auto& release=get(link,"release");const I tid=get(release,"thread_id").integer(-1);
+        const auto identity=stable_identity("buffer-release",release);if(!seen.insert(identity).second)continue;
+        const auto* pid=d.store->process_id(tid);
+        Object row{{"release",release},{"queue_id",get(link,"queue_id")},{"buffer_sequence",get(link,"buffer_sequence")},
+            {"producer_thread_id",get(packet,"thread_id")},{"wake",get(link,"wake")},{"status","unknown"},
+            {"last_cpu_use","unknown"},{"release_fence_coverage","unknown"},{"delay_owner_claim",false}};
+        const auto emit=[&](const char* gap){row["reason"]=gap;cycles.emplace_back(std::move(row));};
+        if(!pid||*pid<=0){emit("consumer_process_identity_missing");continue;}
+        const Data::Resource key{*pid,get(link,"queue_id").text(),get(link,"buffer_sequence").text()};
+        const auto found=d.acquisitions.find(key);if(found==d.acquisitions.end()){emit("acquire_queue_sequence_not_observed");continue;}
+        const I release_start=get(release,"start_ns").integer(-1);
+        auto item=std::lower_bound(found->second.begin(),found->second.end(),release_start,[](const auto& a,I t){return a.parent->start<t;});
+        if(item==found->second.begin()){emit("acquire_before_release_missing");continue;}--item;
+        const auto& acquire=*item->parent;
+        if(!acquire.closed||acquire.asynchronous||!item->sequence->closed||item->sequence->asynchronous||
+           acquire.end>=release_start||(item!=found->second.begin()&&std::prev(item)->parent->end>=acquire.start)) {
+            emit("acquire_generation_order_ambiguous");continue;
+        }
+        const auto releases=d.releases.find(key);
+        if(releases==d.releases.end()){emit("release_generation_unresolved");continue;}
+        if(item!=found->second.begin()) {
+            const auto& previous=*std::prev(item)->parent;
+            auto between=std::lower_bound(releases->second.begin(),releases->second.end(),previous.end,[](const auto* f,I t){return f->start<t;});
+            if(between==releases->second.end()||!(*between)->closed||(*between)->asynchronous||(*between)->end>=acquire.start) {
+                emit("reacquire_without_observed_release");continue;
+            }
+        }
+        auto first=std::lower_bound(releases->second.begin(),releases->second.end(),acquire.start,[](const auto* f,I t){return f->start<t;});
+        if(first==releases->second.end()||!(*first)->closed||(*first)->asynchronous||(*first)->tid!=tid||(*first)->start!=release_start||
+           (*first)->end!=get(release,"end_ns").integer()||
+           (std::next(first)!=releases->second.end()&&(*std::next(first))->start==release_start)) {
+            emit("intervening_or_ambiguous_release_generation");continue;
+        }
+        const auto* lives=d.store->metadata_family("thread_lifecycles");
+        if(!lives||rows(get(*lives,std::to_string(tid).c_str())).empty()||
+           rows(get(*lives,std::to_string(acquire.tid).c_str())).empty()||
+           !d.incarnation(tid,acquire.start,get(release,"end_ns").integer())||
+           !d.incarnation(acquire.tid,acquire.start,acquire.end)) {emit("consumer_thread_lifetime_unverified");continue;}
+        row["status"]="generation_observed";row["consumer_process_id"]=*pid;
+        row["acquire"]=proof(acquire);row["acquire_sequence"]=proof(*item->sequence);
+        row["generation_id"]=stable_identity("buffer-generation",Array{*pid,get(link,"queue_id"),get(link,"buffer_sequence"),proof(acquire),proof(*item->sequence)});
+        std::vector<Span> permitted_ranges;
+        for(const auto& worker:rows(get(episode,"worker_conclusions")))if(get(worker,"thread_id").integer(-1)==tid)
+            for(const auto& span:rows(get(worker,"intervals"))) {
+                const I a=std::max({scope.start_ns,acquire.end,get(span,"start_ns").integer(-1)}),
+                        b=std::min({scope.end_ns,release_start,get(span,"end_ns").integer(-1)});
+                if(a<b)permitted_ranges.emplace_back(a,b);
+            }
+        permitted_ranges=unite(std::move(permitted_ranges));row["evidence_ranges_ns"]=span_rows(permitted_ranges);
+        Array samples;bool truncated=flag(get(packet,"dependency_budget_truncated"));const auto& functions=d.store->function_rows(tid);
+        auto call=std::lower_bound(functions.begin(),functions.end(),permitted_ranges.empty()?release_start:permitted_ranges.front().first,[](const auto& f,I t){return f.start<t;});
+        for(;call!=functions.end()&&call->start<release_start;++call) {
+            poll(c);if(!call->closed||call->asynchronous||call->end>release_start||call->end>scope.end_ns||
+                call->end<=call->start||perfsage::non_stack_marker(call->name,call->asynchronous))continue;
+            if(std::none_of(permitted_ranges.begin(),permitted_ranges.end(),[&](const auto& r){return r.first<=call->start&&call->end<=r.second;}))continue;
+            if(samples.size()==128){truncated=true;break;}
+            Value sample=proof(*call);I known=0,running=0;
+            const auto& states=d.store->state_rows(tid);
+            auto state=std::lower_bound(states.begin(),states.end(),call->start,[](const auto& s,I t){return s.end<=t;});
+            for(;state!=states.end()&&state->start<call->end;++state) {
+                const I a=std::max(state->start,call->start),b=std::min(state->end,call->end);
+                if(a<b&&state->kind>=1&&state->kind<=5){known+=b-a;if(state->kind==1)running+=b-a;}
+            }
+            sample["scheduler_coverage_complete"]=known==call->end-call->start;
+            sample["running_ns"]=running;samples.push_back(std::move(sample));
+        }
+        row["pre_release_calls"]=std::move(samples);row["calls_truncated"]=truncated;
+        row["wait_intervals_ns"]=get(packet,"wait_intervals_ns");
+        emit("last_use_and_fence_contract_require_source_evidence");
+    }
+    return Object{{"schema","buffer-release-facts/1"},{"cycles",std::move(cycles)},
+        {"accounting","references_only_not_added_to_producer_wait"},{"additional_queries",0}};
 }
 
 namespace {

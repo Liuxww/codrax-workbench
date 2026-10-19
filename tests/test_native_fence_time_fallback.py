@@ -32,6 +32,9 @@ def test_absent_fence_markers_use_original_time_matching_and_existing_report(tmp
     assert len(payload['frame']['items'])==1
     assert any(c.get('status')=='supported' and c['root_cause'] not in ('原因未明确','原因待确认')
                for c in payload['frame']['items'][0]['target']['analysis_results'])
+    assert payload['frame']['items'][0]['target']['root_cause']=='shader_compile高负载'
+    assert any(c['root_cause']=='shader_compile高负载' and '67.00 ms' in c['evidence']
+               for c in payload['frame']['items'][0]['target']['analysis_results'])
     assert any('时间匹配不证明' in c.get('evidence','')
                for c in payload['frame']['items'][0]['target']['analysis_results'])
 

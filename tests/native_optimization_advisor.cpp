@@ -63,9 +63,16 @@ int main() {
     rv["native_frame_work_facts"]["functions"].items()[0]["scheduler_coverage_complete"]=false;
     assert(proposals(run(rv)).empty());
     auto buffer=finding("bufferqueue_wait");assert(proposals(run(buffer)).empty());
-    buffer["native_frame_work_facts"]["buffer_backpressure"]=Object{{"episodes",Array{Object{{"release_links",Array{
+    buffer["native_frame_work_facts"]["buffer_backpressure"]=Object{{"thread_id",100},{"episodes",Array{Object{{"release_links",Array{
         Object{{"queue_identity_confirmed",true},{"queue_id","18446744073709551614"},{"buffer_sequence","7"}}}}}}}};
     assert(proposals(run(buffer)).size()==1);
+    auto other_producer=buffer;
+    other_producer["native_frame_work_facts"]["buffer_backpressure"]["thread_id"]=101;
+    assert(proposals(run(other_producer)).empty());
+    auto other_owner=rv;
+    other_owner["native_frame_work_facts"]["functions"].items()[0]["scheduler_coverage_complete"]=true;
+    other_owner["native_frame_work_facts"]["functions"].items()[0]["thread_id"]=101;
+    assert(proposals(run(other_owner)).empty());
     auto raw=run(buffer);Value analysis=Object{{"findings",Array{raw,raw}}};
     auto portfolio=optimization_portfolio(analysis,{});assert(portfolio.at("groups").items().size()==1);
     assert(portfolio.at("groups").items()[0].at("observed_diagnosis_count").integer()==1);

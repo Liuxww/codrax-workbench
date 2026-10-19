@@ -214,6 +214,10 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             local['status']['external_jank']=dict(status='ignored_ambiguous',records=0)
         else:
             metric_bundle['records'].extend(local['jank'])
+    from .optimization_evidence_input import freeze_sources
+    evidence_contexts=dict(config.get('source_contexts') or {})
+    if acquisition_metadata is not None:evidence_contexts.update(acquisition_metadata['source_contexts'])
+    freeze_sources(run,sources,evidence_contexts,cancelled=lambda:(_raise_if_cancelled(run,'optimization_evidence') or False))
     manifest=dict(schema='perfsage-vnext-import/1',run_id=run_id,created=time(),sources=sources,cache_scope='run',
                    metrics=metric_bundle['records'],present_fences=metric_bundle['present_fences'],
                    comparison_context=metric_bundle['comparison_context'],

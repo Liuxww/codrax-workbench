@@ -42,6 +42,8 @@ def _identifier(value, code='invalid_id', status=422):
 
 
 class Auth:
+    DEFAULT_USERNAME = 'guest'
+    DEFAULT_PASSWORD = 'guest123'
     SESSION_SECONDS = 8 * 3600
     RATE_SECONDS = 300
     RATE_ATTEMPTS = 10
@@ -54,8 +56,8 @@ class Auth:
 
     @staticmethod
     def _password(password):
-        if not isinstance(password, str) or not 12 <= len(password) <= 1024:
-            raise WorkbenchError('invalid_password', message='密码须为 12 至 1024 个字符')
+        if not isinstance(password, str) or not 1 <= len(password) <= 1024:
+            raise WorkbenchError('invalid_password', message='密码不能为空，且不能超过 1024 个字符')
         try:
             password.encode('utf-8')
         except UnicodeError:
@@ -117,8 +119,6 @@ class Auth:
         with self.store.db(write=True) as db:
             if db.execute('SELECT 1 FROM users LIMIT 1').fetchone():
                 if not self_registration:self._actor(db, actor)
-            elif self_registration:
-                raise WorkbenchError('initial_account_required',409)
             elif actor is not None:
                 raise WorkbenchError('initial_account_required', 409)
             user_id = identity('usr')
@@ -158,6 +158,20 @@ class Auth:
                 audit(db, None, 'login.rate_limit')
         if limited:
             raise WorkbenchError('login_rate_limited', 429, retryable=True)
+        if snapshot is None and username == self.DEFAULT_USERNAME and password == self.DEFAULT_PASSWORD:
+            # Provision once through the normal identity/session flow. Never reset
+            # an existing account, including one renamed, disabled or rekeyed.
+            hashed = self.hasher.hash(password)
+            with self.store.db(write=True) as db:
+                if not db.execute("SELECT 1 FROM settings WHERE key='default_login_account'").fetchone():
+                    user_id = identity('usr')
+                    inserted = db.execute('INSERT OR IGNORE INTO users(id,username,password_hash) VALUES(?,?,?)',
+                                          (user_id, username, hashed)).rowcount
+                    if inserted:
+                        db.execute("INSERT INTO settings(key,value) VALUES('default_login_account',?)", (user_id,))
+                        audit(db, None, 'user.default_create', user_id)
+                row = db.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
+                snapshot = dict(row) if row else None
         try:
             valid = self.hasher.verify(snapshot['password_hash'] if snapshot else self._dummy_hash, password)
         except (VerificationError, InvalidHashError):

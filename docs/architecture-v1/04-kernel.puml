@@ -113,16 +113,27 @@ class BufferDependencyIndex <<C++>> {
   +investigate(scope, evidence, sleep_graphs, constraints, control): buffer-backpressure/1
   +queue identity + exact wake + release scope: resource relief witness, not entire-delay ownership
   +buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union
+  +release_facts(packet, scope, control): observed generation + bounded pre-release work; old wait verdict unchanged
 }
 class OptimizationAdvisor <<C++>> {
-  +project_optimization_advice(findings, control): repair-proposal/1 candidates and level-1 fallback audit
+  +project_optimization_advice(findings, control, source_descriptors): native proposals; optional bound evidence admits level 2
   +optimization_portfolio(analysis, control): unique opportunity references, no gain sums or cross-scope causality
-  +target research level 2; unknown business semantics / exclusions / actual location retain level 1
+  +source-verified enablement + caller-attested build/run contract; missing facts retain level 1
+  +typed opportunity admission: G00 design, U-OPPORTUNITY pending; no fake diagnosis
 }
 class OptimizationKnowledge <<C++>> {
   +reviewed_recipes(): bounded const Recipe range
-  +knowledge_revision: optimization-knowledge/1-aosp-guest
+  +knowledge_revision: optimization-knowledge/4-resource-solutions
   +concrete before/after, semantic requirements, exclusions, verification, risk and primary references
+}
+class OptimizationEvidence <<C++>> {
+  +resolve(recipe, finding, tid, witnesses, control): SolutionEvidence
+  +exact source hash / scope / thread lifetime / component revision / intent / actual enablement expression
+  +caller attests build and run facts; native verifies source bytes; unavailable evidence retains level 1
+  +buffer-release-contract/1 + native generation/work + same-Fence source block: optional tier-2 handoff plan
+  +resource contracts + native call bindings + shared bounded source block verifier: list / pread / BitmapFactory
+  +source intake diagnostics stay optional; ready strategy still requires final shared verification
+  +hash-bound auxiliary context cache <=16 MiB / 1024; direct inline /1 remains compatible
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
@@ -141,7 +152,7 @@ class RuleEngine <<C++>> {
   +measure_scope_diagnostics(stack flags, states): DiagnosticCounts
   +evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts
   +conclusion_identity(id, lock_kind, participant, dependency): RootIdScope
-  +merge_conclusions(frameIds, provenance, markers): UniqueConclusionOwnersAndIds
+  +merge_conclusions(frameIds, titles, provenance, markers): ABI 4; unknown placeholders cannot own supported conclusions
   +evaluate_public_mechanisms(exact_states, complete_markers, frame_identity): SupplementaryEvidence
   +measure_ffrt_executor_running(complete_sync_marker, analysis_tid): MeasuredContribution
   +parse_transaction_batches(names): AtomicPidUint64Members
@@ -217,6 +228,8 @@ class EvidencePacket <<C++>> {
   +bind(existing_frame_kernel): native evidence inputs
   +project(native_verdicts): conclusion evidence; no further queries
   +public_explanations(scope): measured stage roles; no independent causal admission
+  +RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null
+  +RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference
 }
 class NativeFactStore <<C++>> {
   +state_rows / function_rows / point_rows: borrowed const facts
@@ -231,6 +244,7 @@ class NativeFactStore <<C++>> {
   +official export supplement: selected raw SYS metadata; no duplicate full scheduler/function store
   +filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets
   +per-family coverage; source-line / SQLite-row / SYS-byte-offset references stay distinct
+  +block_requests: observed issue/completion, direction, errors; legacy missing family remains unavailable
 }
 class DependencySource <<C++>> {
   +register(Store): immutable per-Trace state / wait / query indexes
@@ -265,12 +279,15 @@ class NativeUnitOutcome <<value>> {
   +diagnostics: timing and quality; not causal proof
   +scope_views: receipt measurements; final public dimension groups retain native_scope_measurements
   +diagnostics.additional_scope_request_counts: actual measured requests by purpose
+  +optional analysis.opportunity_validation: opportunity-validation/1 [O05-R3 approved design; integration pending; absent=not_recorded; no durable budget grant]
+  +WAIT-HOST-R2 design: explicit empty native owner outslot valid; no-slot refuses optional attachment; owner outlives native tree/ref/text [integration pending]
 }
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts
 }
 class NativeFrameSupplementary <<C++>> {
   +supplementary_frame_explanations(cohort, policy): ordered additions
+  +participant_verdict_causes(linked frame components): saved supported verdicts; original primary and budgets unchanged
   +AOSP source work: CPU / blocking unions by participant; pinned guidance; no stage-wall GPU claims
   +merge_frame_explanations(existing, causes, context): shared numeric merger
   +project_blocking_evidence(merged causes, finding): existing scoped worker results; no new query
@@ -289,6 +306,100 @@ class FramePresentationIndex <<C++>> {
   +preserve application ready / display actual end / expected work boundaries
   +observe optional per-layer client composition / bufferless flags; never split shared display cost
   +ambiguous, dropped, incomplete, unknown predictions: no normal classification
+}
+class BufferReleaseSolution <<C++>> {
+  +prepare_buffer_release_change(witnesses, context, control): SolutionEvidence
+  +observed acquire / release generation; last-CPU-use and independent-work call bindings
+  +caller-reviewed resource / Fence / effect / error contracts; same Fence expression preserved
+  +work-wait overlap is a reference; never an estimated gain or added root impact
+}
+class ResourceSolution <<C++>> {
+  +prepare_resource_change(recipe, finding, tid, context, control): SolutionEvidence
+  +stable recipe order; entire optimization_evidence context; no root decisions or new queries
+  +dispatch list / IO / image; source verification remains in OptimizationEvidence
+}
+class ListSolution <<C++>> {
+  +prepare_list_change(finding, tid, context, control): SolutionEvidence
+  +read-only bounded native finding + entire external context
+  +caller-reviewed semantics; final source verification remains shared
+}
+class IoSolution <<C++>> {
+  +prepare_io_change(finding, tid, context, control): SolutionEvidence
+  +read-only bounded native finding + entire external context
+  +caller-reviewed semantics; final source verification remains shared
+}
+class ImageSolution <<C++>> {
+  +prepare_image_change(finding, tid, context, control): SolutionEvidence
+  +read-only bounded native finding + entire external context
+  +caller-reviewed semantics; final source verification remains shared
+  +RP29.F01 design-only:strictID# producer andsame-thread parent evidence;three completeness axes;old verified decoder route retained
+}
+class ResourceSolutionSupport <<C++>> {
+  +call / locate: exact complete synchronous call binding; borrowed lifetime
+  +threshold: shared conclusion_impact_threshold; cancellation propagates
+  +failure / ready: optional solution assembly; no root mutation or gain estimate
+}
+class SourceSnapshotVerifier <<C++>> {
+  +verify_block(site, expected, shell, transformation, control): empty on match, else gap reason
+  +same-byte SHA256 / UTF8 / NUL / exact line block / unsupported lexical forms
+  +<=1 MiB per file; <=16 MiB / 1024 cached entries; cancellation propagates
+  +symbol and deployed build remain caller-attested, not AST verified
+}
+class WorkEvidenceView <<C++>> {
+  +source / physical_execution / clock / scope / work identities
+  +object lifetime / content generation / task queue Buffer / real consumer
+  +metric axis + half-open intervals + relations + coverage
+  +borrow existing query generation; frozen budget; no event JSON copy
+}
+class EvidenceMemoryReservation <<C++>> {
+  +size_t derived_bytes = 0
+  +size_t string_bytes = 0
+  +FrameMatchPlan.audit_reservation -> ComparisonPlan.audit_reservation (exact6c mature subset independently accepted)
+  +WorkIdentityView.prior_reservation; reduce_work_evidence fourth argument (exact6c mature subset independently accepted)
+  +WAIT-HOST-R2 design: actual completed prior + trusted unit/reduce owner; outputslot/program flag is not quota; original shared limit/priority preserved
+}
+class CrossFrameOpportunity <<value>> {
+  +candidate_id / detector_revision / pattern_id / population_ref
+  +real scope/member/work refs; conditions and counterevidence
+  +supported_pattern | needs_evidence | refuted (candidate only)
+  +impact_basis / comparison_ref / coverage; no fabricated finding
+  +O05 design-only:optional comparison_evidence separates pattern existence from anomaly-specific claim;not native-integrated
+  +O05-R3 design: separate saved audit leaf; preserve original coverage/missing/capacity/status; incomplete normal/comparability proof stays needs_evidence
+}
+class InteractionLatencyResult <<value>> {
+  +explicit authorized response scope refs and revisions
+  +trigger / ready / business complete / visible endpoint EvidenceRefs
+  +measured latency nullable; proven lower bound separately
+  +responsibility path + missing + coverage; no last-log endpoint
+}
+class OptimizationActionPlan <<value>> {
+  +real candidate/proposal refs; mutually_exclusive / requires
+  +overlapping_work_refs / compatible_unknown
+  +verification_plan / rollback_plan / limitations
+  +candidate, implementation and measured benefit remain distinct
+}
+class IoAccessIndex <<C++>> {
+  +requests / file_accesses: same-thread exact half-open scopes; explicit bounded truncation
+  +in_flight: only observed issue and completion; unknown endpoints remain unknown
+  +block device range is not a file offset; no inference of wait owner or pread result
+  +source-local lifetime; cancellation; no raw Trace rescans
+}
+class SourceQueryGeneration <<C++>> {
+  +source-local lazy IoAccessIndex under existing mutex; query limit 256 + explicit overflow flag
+  +same existing D-IO scopes; append kernel_wait_context; old io_requests / root / statistics unchanged
+  +borrow immutable NativeFactStore; release index with source generation
+}
+class ComparisonMeasurementBatch <<value>> {
+  +analysis_unit.cpp -> measure_comparison_population; comparison-measurements/1 binding
+  +all authorized normal/anomalous/unmeasured directory frames; unavailable is not zero
+  +count / exclusive Running / Runnable / waits / unit-cost axes; existing postAndWait ownership
+  +trusted <=3N basic queries with exact reuse; no baseline => zero new foundation queries
+  +M03 <=512KiB/64KiB prepaid after M02, before U02, within shared8MiB/256KiB
+  +ComparisonFrameWorkIndex source-live fixed32MiB, borrowed candidates and zero-point equivalence
+  +actual frame_platform 0/1/2; directory64->72B; source residency separate from derived cap
+  +checked scalar sum only after typed source_disjoint_units_verified; inline legacy unknown
+  +real saved unit refs and bounded pair authority -> existing prepared report cache and pure projection
+  +cancel unfinished unit via existing exception; completed immutable unit recovery, no new per-frame checkpoint
 }
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
@@ -332,4 +443,29 @@ NativeExplanationProjection ..> NativeFrameWorkExplanation : global normal refer
 NativeFrameSupplementary ..> NativeFrameWorkFacts : complete call and scheduler evidence
 NativeFrameWorkExplanation ..> NativeFrameWorkFacts : ancestry and exclusive Running
 KernelSession ..> NativeExplanationProjection : publish complete decisions
+OptimizationAdvisor ..> OptimizationEvidence : optional scoped facts and immutable source validation
+OptimizationEvidence ..> BufferReleaseSolution : native resource evidence and source-reviewed handoff contract
+OptimizationEvidence ..> ResourceSolution : native bindings and bounded semantic input transformation
+ResourceSolution ..> ListSolution : stable strategy signature / borrowed finding
+ListSolution ..> ResourceSolutionSupport : shared narrow pure helpers
+ResourceSolution ..> IoSolution : stable strategy signature / borrowed finding
+IoSolution ..> ResourceSolutionSupport : shared narrow pure helpers
+ResourceSolution ..> ImageSolution : stable strategy signature / borrowed finding
+ImageSolution ..> ResourceSolutionSupport : shared narrow pure helpers
+OptimizationEvidence ..> SourceSnapshotVerifier : bounded source byte and exact block verification
+DependencyInvestigator ..> WorkEvidenceView : U02 bounded shared evidence (accepted subset)
+WorkEvidenceView ..> NativeFactStore : borrow immutable source generation (accepted subset)
+WorkEvidenceView ..> EvidenceMemoryReservation : host prepayment shared with M02 (exact6c mature subset independently accepted)
+CrossFrameOpportunity ..> WorkEvidenceView : O04 evidence before proposal (target)
+ScopePlanner ..> InteractionLatencyResult : R14 explicit response endpoint scope (target)
+InteractionLatencyResult ..> WorkEvidenceView : real responsibility chain (target)
+OptimizationAdvisor ..> CrossFrameOpportunity : S03 typed subject after contract alignment (target)
+OptimizationAdvisor ..> OptimizationActionPlan : S04 compatible actions and verification (target)
+KernelSession ..> SourceQueryGeneration : per-source query lifecycle
+SourceQueryGeneration *-- IoAccessIndex : lazy source-local access evidence
+SourceQueryGeneration ..> NativeFactStore : borrow immutable facts
+IoAccessIndex ..> NativeFactStore : build indexes once from existing facts
+MatchingEngine ..> ComparisonMeasurementBatch : M03 frozen paired/all-population measures (104r2 scoped engineering accepted; V01 full-cache proof separate)
+ComparisonMeasurementBatch ..> SourceQueryGeneration : reuse compact indexed queries and joint work (source wired; newcandidate verification pending)
+ComparisonMeasurementBatch ..> EvidenceMemoryReservation : M03 shared prepaid summary, not source residency (104r2 scoped engineering accepted; V01 full-cache proof separate)
 @enduml

@@ -1,0 +1,1002 @@
+{
+  "schema": "g02-external-version-suite/1",
+  "suite_identity": "A16-G02-VERSION-CASES-20261018-v1",
+  "owner": "A16",
+  "task": "G02-VERSION-CASES",
+  "threshold_ms": 20.0,
+  "threshold_ns": 20000000,
+  "provenance": "A16 independent synthetic; not production data",
+  "update_allowed": false,
+  "cases": [
+    {
+      "id": "V01-VERSION-AB",
+      "title": "两个执行的目标A/B与基线A/B",
+      "adapter": "formal_task",
+      "tags": [
+        "target_ab_baseline_ab",
+        "multiple_executions",
+        "identity",
+        "complete_denominator",
+        "half_open_interval",
+        "counts_independent_of_root_cause"
+      ],
+      "product_path": "create_run -> vnext.run_admission.create_run -> import.json sources{side,case,sha256} -> engine.analyze_run -> native_unit.execute/reduce",
+      "negative_control": "V03N-WRONG-OPERATION",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v01-version-ab/launch_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "launch",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v01-version-ab/launch_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "launch",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v01-version-ab/launch_e2/hitrace/target.ftrace",
+          "side": "target",
+          "case": "launch",
+          "execution": "e2",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v01-version-ab/launch_e2/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "launch",
+          "execution": "e2",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "counts_independent_of_findings": true,
+        "batch_boundary": "test_case_name+test_case_execution_id",
+        "sources": 4,
+        "sides": {
+          "target": 2,
+          "baseline": 2
+        },
+        "target": {
+          "frames": 3,
+          "normal": 1,
+          "anomaly": 2,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 2,
+          "normal": 2,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 1,
+        "case_identities": [
+          [
+            "launch",
+            "e1"
+          ],
+          [
+            "launch",
+            "e1"
+          ],
+          [
+            "launch",
+            "e2"
+          ],
+          [
+            "launch",
+            "e2"
+          ]
+        ],
+        "batches": 2
+      }
+    },
+    {
+      "id": "V02-MULTI-CASE-EXECUTIONS",
+      "title": "多个用例多 execution",
+      "adapter": "formal_task",
+      "tags": [
+        "multiple_cases_multiple_executions",
+        "complete_denominator",
+        "counts_independent_of_root_cause",
+        "identity"
+      ],
+      "product_path": "create_run -> case_batches.source_batches -> case-receipts -> native reduce",
+      "negative_control": "V01-VERSION-AB",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v02-multi-case-executions/scroll_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "scroll",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v02-multi-case-executions/scroll_e2/hitrace/target.ftrace",
+          "side": "target",
+          "case": "scroll",
+          "execution": "e2",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v02-multi-case-executions/draw_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "draw",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v02-multi-case-executions/draw_e2/hitrace/target.ftrace",
+          "side": "target",
+          "case": "draw",
+          "execution": "e2",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "counts_independent_of_findings": true,
+        "batch_boundary": "test_case_name+test_case_execution_id",
+        "sources": 4,
+        "sides": {
+          "target": 4,
+          "baseline": 0
+        },
+        "target": {
+          "frames": 6,
+          "normal": 3,
+          "anomaly": 3,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 0,
+          "normal": 0,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 2,
+        "case_identities": [
+          [
+            "scroll",
+            "e1"
+          ],
+          [
+            "scroll",
+            "e2"
+          ],
+          [
+            "draw",
+            "e1"
+          ],
+          [
+            "draw",
+            "e2"
+          ]
+        ],
+        "batches": 4
+      }
+    },
+    {
+      "id": "V03-SAME-OPERATION",
+      "title": "同操作跨 Trace",
+      "adapter": "native_unit",
+      "tags": [
+        "same_operation_across_traces",
+        "identity",
+        "half_open_interval",
+        "complete_denominator"
+      ],
+      "product_path": "native_unit.execute(_request) -> analysis_unit.cpp plan_comparisons -> build_operation_inventory + plan_frame_matches",
+      "negative_control": "V03N-WRONG-OPERATION",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v03-same-operation/open_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "open",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v03-same-operation/open_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "open",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [
+        {
+          "source": "target",
+          "side": "target",
+          "case": "open",
+          "execution": "e1",
+          "operation_name": "open",
+          "operation_index": 1,
+          "start_us": 90000,
+          "end_us": 200000,
+          "application_name": "g02v.app",
+          "time_domain": "trace"
+        },
+        {
+          "source": "baseline",
+          "side": "baseline",
+          "case": "open",
+          "execution": "e1",
+          "operation_name": "open",
+          "operation_index": 1,
+          "start_us": 90000,
+          "end_us": 200000,
+          "application_name": "g02v.app",
+          "time_domain": "trace"
+        }
+      ],
+      "expected": {
+        "aligned_groups": 1,
+        "max_formal_pairs": 1,
+        "baseline_reference_side": "baseline",
+        "sources": 2,
+        "sides": {
+          "target": 1,
+          "baseline": 1
+        },
+        "target": {
+          "frames": 1,
+          "normal": 0,
+          "anomaly": 1,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 1,
+          "normal": 1,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 0,
+        "case_identities": [
+          [
+            "open",
+            "e1"
+          ],
+          [
+            "open",
+            "e1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "V03N-WRONG-OPERATION",
+      "title": "不同操作身份不得强制配对（反例）",
+      "adapter": "native_unit",
+      "tags": [
+        "same_operation_across_traces",
+        "identity"
+      ],
+      "product_path": "plan_frame_matches group keyed by exact operation identity",
+      "negative_control": "V03-SAME-OPERATION",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v03n-wrong-operation/open_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "open",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v03n-wrong-operation/open_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "open",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [
+        {
+          "source": "target",
+          "side": "target",
+          "case": "open",
+          "execution": "e1",
+          "operation_name": "open",
+          "operation_index": 1,
+          "start_us": 90000,
+          "end_us": 200000,
+          "application_name": "g02v.app",
+          "time_domain": "trace"
+        },
+        {
+          "source": "baseline",
+          "side": "baseline",
+          "case": "open",
+          "execution": "e1",
+          "operation_name": "close",
+          "operation_index": 1,
+          "start_us": 90000,
+          "end_us": 200000,
+          "application_name": "g02v.app",
+          "time_domain": "trace"
+        }
+      ],
+      "expected": {
+        "aligned_groups": 0,
+        "max_formal_pairs": 0,
+        "sources": 2,
+        "sides": {
+          "target": 1,
+          "baseline": 1
+        },
+        "target": {
+          "frames": 1,
+          "normal": 0,
+          "anomaly": 1,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 1,
+          "normal": 1,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 0,
+        "case_identities": [
+          [
+            "open",
+            "e1"
+          ],
+          [
+            "open",
+            "e1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "V04-INSERTED-FRAME",
+      "title": "目标插入正常帧不改变正式配对基数",
+      "adapter": "native_unit",
+      "tags": [
+        "inserted_frame",
+        "half_open_interval",
+        "complete_denominator",
+        "counts_independent_of_root_cause"
+      ],
+      "product_path": "perfsage_ordered_pairs monotone one-to-one over the exact operation group",
+      "negative_control": "V04N-MISSING-FRAME",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v04-inserted-frame/insert_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "insert",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v04-inserted-frame/insert_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "insert",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "max_formal_pairs": 2,
+        "inserted_is_normal": true,
+        "sources": 2,
+        "sides": {
+          "target": 1,
+          "baseline": 1
+        },
+        "target": {
+          "frames": 3,
+          "normal": 1,
+          "anomaly": 2,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 2,
+          "normal": 2,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 2,
+        "case_identities": [
+          [
+            "insert",
+            "e1"
+          ],
+          [
+            "insert",
+            "e1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "V04N-MISSING-FRAME",
+      "title": "目标缺帧保留未匹配且不复用基线身份（反例）",
+      "adapter": "native_unit",
+      "tags": [
+        "missing_frame",
+        "identity"
+      ],
+      "product_path": "unmatched_evidence + baseline identity used at most once",
+      "negative_control": "V04-INSERTED-FRAME",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v04n-missing-frame/missing_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "missing",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v04n-missing-frame/missing_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "missing",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "max_formal_pairs": 1,
+        "min_unmatched": 1,
+        "sources": 2,
+        "sides": {
+          "target": 1,
+          "baseline": 1
+        },
+        "target": {
+          "frames": 2,
+          "normal": 0,
+          "anomaly": 2,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 1,
+          "normal": 1,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 0,
+        "case_identities": [
+          [
+            "missing",
+            "e1"
+          ],
+          [
+            "missing",
+            "e1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "V05-AMBIGUOUS-BASELINE",
+      "title": "歧义基线不得声称唯一对应",
+      "adapter": "native_unit",
+      "tags": [
+        "ambiguous_correspondence",
+        "identity"
+      ],
+      "product_path": "match_frame_population near_candidate_frame_keys/quality",
+      "negative_control": "V03-SAME-OPERATION",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v05-ambiguous-baseline/ambig_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "ambig",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v05-ambiguous-baseline/ambig_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "ambig",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "max_formal_pairs": 1,
+        "ambiguity_preserved": true,
+        "sources": 2,
+        "sides": {
+          "target": 1,
+          "baseline": 1
+        },
+        "target": {
+          "frames": 1,
+          "normal": 0,
+          "anomaly": 1,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 2,
+          "normal": 2,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 0,
+        "case_identities": [
+          [
+            "ambig",
+            "e1"
+          ],
+          [
+            "ambig",
+            "e1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "V06-NORMAL-BASELINE-TARGET-ZERO",
+      "title": "正常基线且目标0异常",
+      "adapter": "native_unit",
+      "tags": [
+        "normal_baseline",
+        "target_zero_anomaly",
+        "complete_denominator",
+        "half_open_interval",
+        "counts_independent_of_root_cause"
+      ],
+      "product_path": "plan_frame_matches early exit no_target_jank_frames + inventory",
+      "negative_control": "V04-INSERTED-FRAME",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v06-normal-baseline-target-zero/steady_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "steady",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        },
+        {
+          "file": "v06-normal-baseline-target-zero/steady_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "steady",
+          "execution": "e1",
+          "status": "observed",
+          "run": "main"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "target_jank_frames": 0,
+        "empty_correspondence_reason": "no_target_jank_frames",
+        "vacuous_all_target_janks_attempted": true,
+        "no_fabricated_comparison": true,
+        "sources": 2,
+        "sides": {
+          "target": 1,
+          "baseline": 1
+        },
+        "target": {
+          "frames": 2,
+          "normal": 2,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 1,
+          "normal": 0,
+          "anomaly": 1,
+          "unknown": 0
+        },
+        "adjacency": 1,
+        "case_identities": [
+          [
+            "steady",
+            "e1"
+          ],
+          [
+            "steady",
+            "e1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "V07-HISTORY-ZERO-AND-MISSING",
+      "title": "基线0与缺测量不可比",
+      "adapter": "formal_task",
+      "tags": [
+        "baseline_zero",
+        "missing_measurement_not_comparable",
+        "complete_denominator",
+        "facts_and_unknown",
+        "target_ab_baseline_ab"
+      ],
+      "product_path": "create_run+analyze_run of a real prior version -> freeze_history result_refs -> engine.analyze_run target version -> history_reduction_input -> native reduce",
+      "negative_control": "V06-NORMAL-BASELINE-TARGET-ZERO",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v07-history-zero-and-missing/baseline-v1/history_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "history",
+          "execution": "e1",
+          "status": "observed",
+          "run": "baseline-v1"
+        },
+        {
+          "file": "v07-history-zero-and-missing/baseline-v1/history_e2/hitrace/target.ftrace",
+          "side": "target",
+          "case": "history",
+          "execution": "e2",
+          "status": "observed",
+          "run": "baseline-v1"
+        },
+        {
+          "file": "v07-history-zero-and-missing/target-v2/history_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "history",
+          "execution": "e1",
+          "status": "observed",
+          "run": "target-v2"
+        },
+        {
+          "file": "v07-history-zero-and-missing/target-v2/history_e2/hitrace/target.ftrace",
+          "side": "target",
+          "case": "history",
+          "execution": "e2",
+          "status": "observed",
+          "run": "target-v2"
+        },
+        {
+          "file": "v07-history-zero-and-missing/target-v2/history_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "history",
+          "execution": "e1",
+          "status": "observed",
+          "run": "target-v2"
+        },
+        {
+          "file": "v07-history-zero-and-missing/target-v2/history_e2/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "history",
+          "execution": "e2",
+          "status": "observed",
+          "run": "target-v2"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "history_populations": 2,
+        "history_frame_counts": [
+          1,
+          1
+        ],
+        "history_sample_count": 1,
+        "zero_metric_not_normal": true,
+        "no_ratio_for_zero_denominator": true,
+        "sources": 6,
+        "sides": {
+          "target": 4,
+          "baseline": 2
+        },
+        "target": {
+          "frames": 4,
+          "normal": 1,
+          "anomaly": 3,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 2,
+          "normal": 2,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 0,
+        "case_identities": [
+          [
+            "history",
+            "e1"
+          ],
+          [
+            "history",
+            "e2"
+          ],
+          [
+            "history",
+            "e1"
+          ],
+          [
+            "history",
+            "e2"
+          ],
+          [
+            "history",
+            "e1"
+          ],
+          [
+            "history",
+            "e2"
+          ]
+        ],
+        "batches": 2
+      }
+    },
+    {
+      "id": "V08-FAILED-CYCLE-MISSING-OPERATION-CLOCK",
+      "title": "一个执行周期失败、缺操作与钟表对齐失败",
+      "adapter": "formal_task",
+      "tags": [
+        "one_execution_cycle_failed",
+        "missing_operation",
+        "clock_alignment_failure",
+        "missing_measurement_not_comparable",
+        "complete_denominator",
+        "facts_and_unknown"
+      ],
+      "product_path": "create_run (one registered baseline deleted before analysis) -> partition_parse_sources excluded -> operation inventory operation_catalog_empty -> clock_alignment wall_clock_anchor_missing",
+      "negative_control": "V03-SAME-OPERATION",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v08-failed-cycle-missing-operation-clock/cycle-1/cycle_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "cycle",
+          "execution": "e1",
+          "status": "observed",
+          "run": "cycle-1"
+        },
+        {
+          "file": "v08-failed-cycle-missing-operation-clock/cycle-1/cycle_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "cycle",
+          "execution": "e1",
+          "status": "observed",
+          "run": "cycle-1"
+        },
+        {
+          "file": "v08-failed-cycle-missing-operation-clock/cycle-2/cycle_e2/hitrace/target.ftrace",
+          "side": "target",
+          "case": "cycle",
+          "execution": "e2",
+          "status": "observed",
+          "run": "cycle-2"
+        },
+        {
+          "file": "v08-failed-cycle-missing-operation-clock/cycle-2/cycle_e2/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "cycle",
+          "execution": "e2",
+          "status": "deleted_before_analysis",
+          "run": "cycle-2"
+        },
+        {
+          "file": "v08-failed-cycle-missing-operation-clock/cycle-3/cycle_e3/hitrace/target.ftrace",
+          "side": "target",
+          "case": "cycle",
+          "execution": "e3",
+          "status": "observed",
+          "run": "cycle-3"
+        },
+        {
+          "file": "v08-failed-cycle-missing-operation-clock/cycle-3/cycle_e3/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "cycle",
+          "execution": "e3",
+          "status": "observed",
+          "run": "cycle-3"
+        }
+      ],
+      "operations": [
+        {
+          "source": "target",
+          "side": "target",
+          "case": "cycle",
+          "execution": "e1",
+          "operation_name": "open",
+          "operation_index": 1,
+          "start_us": 90000,
+          "end_us": 200000,
+          "application_name": "g02v.app",
+          "time_domain": "trace"
+        },
+        {
+          "source": "baseline",
+          "side": "baseline",
+          "case": "cycle",
+          "execution": "e1",
+          "operation_name": "open",
+          "operation_index": 1,
+          "start_us": 90000,
+          "end_us": 200000,
+          "application_name": "g02v.app",
+          "time_domain": "trace"
+        },
+        {
+          "source": "target",
+          "side": "target",
+          "case": "cycle",
+          "execution": "e3",
+          "operation_name": "open",
+          "operation_index": 1,
+          "start_us": 90000,
+          "end_us": 200000,
+          "application_name": "g02v.app",
+          "time_domain": "trace"
+        }
+      ],
+      "expected": {
+        "failed_cycle": "cycle-2",
+        "excluded_sources": 1,
+        "surviving_cycles": [
+          "cycle-1",
+          "cycle-3"
+        ],
+        "clock_status": "wall_clock_anchor_missing",
+        "missing_operation_source": "baseline",
+        "sources": 6,
+        "sides": {
+          "target": 3,
+          "baseline": 3
+        },
+        "target": {
+          "frames": 3,
+          "normal": 0,
+          "anomaly": 3,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 3,
+          "normal": 3,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 0,
+        "case_identities": [
+          [
+            "cycle",
+            "e1"
+          ],
+          [
+            "cycle",
+            "e1"
+          ],
+          [
+            "cycle",
+            "e2"
+          ],
+          [
+            "cycle",
+            "e2"
+          ],
+          [
+            "cycle",
+            "e3"
+          ],
+          [
+            "cycle",
+            "e3"
+          ]
+        ],
+        "batches": 3
+      }
+    },
+    {
+      "id": "V09-RECOVERY-DUPLICATE-ORDER",
+      "title": "增量恢复、重复收据与输入顺序变化",
+      "adapter": "formal_task",
+      "tags": [
+        "incremental_recovery",
+        "duplicate_receipts",
+        "input_order_change",
+        "target_ab_baseline_ab"
+      ],
+      "product_path": "analyze_run(capture_case_receipt) -> native-unit-checkpoints -> resume after raw deletion -> publish_derived_run staged receipts -> _request_identity order semantics",
+      "negative_control": "V01-VERSION-AB",
+      "provenance": "A16 independent synthetic; not production data",
+      "sources": [
+        {
+          "file": "v09-recovery-duplicate-order/recover/recover_e1/hitrace/target.ftrace",
+          "side": "target",
+          "case": "recover",
+          "execution": "e1",
+          "status": "observed",
+          "run": "recover"
+        },
+        {
+          "file": "v09-recovery-duplicate-order/recover/recover_e1/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "recover",
+          "execution": "e1",
+          "status": "observed",
+          "run": "recover"
+        },
+        {
+          "file": "v09-recovery-duplicate-order/recover/recover_e2/hitrace/target.ftrace",
+          "side": "target",
+          "case": "recover",
+          "execution": "e2",
+          "status": "observed",
+          "run": "recover"
+        },
+        {
+          "file": "v09-recovery-duplicate-order/recover/recover_e2/hitrace/baseline.ftrace",
+          "side": "baseline",
+          "case": "recover",
+          "execution": "e2",
+          "status": "observed",
+          "run": "recover"
+        }
+      ],
+      "operations": [],
+      "expected": {
+        "duplicate_receipt_does_not_double_population": true,
+        "reordered_sources_change_request_identity": true,
+        "sources": 4,
+        "sides": {
+          "target": 2,
+          "baseline": 2
+        },
+        "target": {
+          "frames": 2,
+          "normal": 1,
+          "anomaly": 1,
+          "unknown": 0
+        },
+        "baseline": {
+          "frames": 2,
+          "normal": 2,
+          "anomaly": 0,
+          "unknown": 0
+        },
+        "adjacency": 0,
+        "case_identities": [
+          [
+            "recover",
+            "e1"
+          ],
+          [
+            "recover",
+            "e1"
+          ],
+          [
+            "recover",
+            "e2"
+          ],
+          [
+            "recover",
+            "e2"
+          ]
+        ],
+        "batches": 2
+      }
+    }
+  ]
+}

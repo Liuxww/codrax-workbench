@@ -1,0 +1,533 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP27",
+  "title": "文件系统、IO、网络与缓存路径",
+  "bundle": {
+    "revision": 1,
+    "author": "探数据路",
+    "date": "2026-10-18",
+    "timezone": "Asia/Shanghai",
+    "status": "research_pending_independent_review",
+    "reviewer": "RG7 核系统",
+    "owner": "A10 绘研",
+    "collaborating_owner": "A05 开方",
+    "note": "date 为 R00 修订日，不是对当前时钟的主张。研究只读公开源码/项目内实现，未运行构建与回归。"
+  },
+  "question": "文件/IO/网络请求的身份、实际 IO 与库内 CPU、缓存有效性如何证明？哪些访问不能重排？",
+  "analysis_objectives": ["jank", "startup", "interaction_latency"],
+  "r00_refs": {
+    "index": "src/perfsage/knowledge/research_pool_index.json",
+    "revision": "research-pool/1",
+    "k01_matrix": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+    "sources": ["linux-filemap", "aosp-kernel", "oh-kernel", "aosp-base"],
+    "documents": ["doc-posix-pread", "doc-linux-ftrace"],
+    "project_refs": ["docs/native-resource-solutions.md", "native/unit_io_solution.cpp", "native/analysis_evidence.cpp"],
+    "k01_refs": ["io_blocking", "memory_page_fault", "network_connect", "network_dns", "network_tls", "network_processing", "network_transfer", "network_wait", "io_access", "network_reuse", "database_plan", "transaction_scope"],
+    "k01_conclusion": "pread 复用是唯一 L2 的 IO 动作；网络/DNS/TLS/数据库只有 L1 候选。",
+    "k01_rules": ["io_blocking", "memory_page_fault", "network_connect", "network_dns", "network_tls", "network_response_wait", "network_transfer", "network_processing", "network_wait", "database_query", "database_lock", "database_commit", "storage_sync"],
+    "gaps": [
+      {"id": "GAP.RP27.fd-inode-incarnation", "kind": "no_rule", "required_facts": ["fd", "open generation", "ino"]},
+      {"id": "GAP.RP27.io-vs-library-cpu", "kind": "no_rule", "required_facts": ["block io", "user cpu"]},
+      {"id": "GAP.RP27.network-request-identity", "kind": "no_rule", "required_facts": ["request id", "connection id"]},
+      {"id": "GAP.RP27.network-no-recipe", "kind": "no_action_recipe", "required_facts": ["client pool site", "before/after"]}
+    ],
+    "blocking_source_gaps": ["SRC-GAP.network", "SRC-GAP.oh-docs", "SRC-GAP.device-kernel"]
+  },
+  "source_snapshot_refs": [
+    {
+      "source_id": "linux-filemap",
+      "repository": "https://github.com/torvalds/linux",
+      "pin": "tag v6.6",
+      "pin_kind": "tag",
+      "resolved_commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa",
+      "resolved_commit_message": "Linux 6.6 (2023-10-30)",
+      "path": "include/trace/events/filemap.h",
+      "line_range": "16-57",
+      "excerpts": [
+        {"lines": "22-28", "text": "TP_STRUCT__entry( __field(unsigned long, pfn) __field(unsigned long, i_ino) __field(unsigned long, index) __field(dev_t, s_dev) __field(unsigned char, order) ),"},
+        {"lines": "41-46", "text": "TP_printk(\"dev %d:%d ino %lx pfn=0x%lx ofs=%lu order=%u\", MAJOR(__entry->s_dev), MINOR(__entry->s_dev), __entry->i_ino, __entry->pfn, __entry->index << PAGE_SHIFT, __entry->order)"},
+        {"lines": "49-57", "text": "DEFINE_EVENT(mm_filemap_op_page_cache, mm_filemap_delete_from_page_cache, ...); DEFINE_EVENT(mm_filemap_op_page_cache, mm_filemap_add_to_page_cache, ...);"}
+      ],
+      "evidence_class": "source_verified",
+      "role": "点位发射与字段载荷",
+      "limits": "公开内核参考，不是设备内核；不证明任何设备是否开启该 tracepoint。"
+    },
+    {
+      "source_id": "aosp-kernel",
+      "repository": "mirror:aosp-kernel (outputs/lock-baseline-sources-20261016/aosp-kernel.git)",
+      "pin": "lock-baseline-baseline_id:552a2b4dc75ac63014ffe7d7380c445055ea0dba0f19b3fe17df5967604edc74",
+      "pin_kind": "baseline_inventory",
+      "mirror_head_commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+      "blobs": [
+        {"path": "include/trace/events/filemap.h", "blob": "f48fe637bfd25885dc6daaf09336ab60626b4944"},
+        {"path": "mm/filemap.c", "blob": "35810d238bbaffc2c9a9ca509e7cc22d26e8423d"},
+        {"path": "fs/read_write.c", "blob": "537ece0e563804c5662cfea7df71545547f3c1fc"},
+        {"path": "block/blk-core.c", "blob": "c410e0fbc8d695221de1b5cac639b21177f00f35"},
+        {"path": "fs/file.c", "blob": "1fc4e02dfe7f6b43082de388340ce9e1f78cefd8"},
+        {"path": "include/linux/fs.h", "blob": "1f97ec52dcbe71cac9f2cfb3e0c332b135bc3fa8"}
+      ],
+      "evidence_class": "identity_only_content_unreadable",
+      "role": "冻结身份",
+      "limits": "镜像为 blob:none promisor 克隆；未预取 blob 本地读取会触发 promisor 网络补取并被沙箱拒绝，正文与行号本轮不可核。"
+    },
+    {
+      "source_id": "oh-kernel",
+      "repository": "mirror:oh-kernel (outputs/lock-baseline-sources-20261016/oh-kernel.git)",
+      "pin": "lock-baseline-baseline_id:552a2b4dc75ac63014ffe7d7380c445055ea0dba0f19b3fe17df5967604edc74",
+      "pin_kind": "baseline_inventory",
+      "mirror_head_commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+      "blobs": [
+        {"path": "include/trace/events/filemap.h", "blob": "46c89c1e460c595e75e6f41e9360b31db36e251d"},
+        {"path": "mm/filemap.c", "blob": "05eb77623a10639272dc4fa046215df2b75cab7b"}
+      ],
+      "evidence_class": "identity_only_content_unreadable",
+      "role": "冻结身份",
+      "limits": "同 aosp-kernel；OH 与 AOSP 的 filemap 字段是否同构本轮未核。"
+    },
+    {
+      "source_id": "aosp-base",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "pin": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "pin_kind": "commit",
+      "path": "libs/hwui/jni/BitmapFactory.cpp",
+      "line_range": "687-747",
+      "excerpts": [
+        {"lines": "694-713", "text": "int descriptor = jniGetFDFromFileDescriptor(env, fileDescriptor); ... AutoFDSeek autoRestore(descriptor); int dupDescriptor = fcntl(descriptor, F_DUPFD_CLOEXEC, 0); FILE* file = fdopen(dupDescriptor, \"r\");"},
+        {"lines": "702-705", "text": "// Restore the descriptor's offset on exiting this function. Even though we dup the descriptor, both the original and dup refer to the same open file description and changes to the file offset in one impact the other."},
+        {"lines": "724-736", "text": "if (::lseek(descriptor, 0, SEEK_CUR) == 0) { ... return doDecode(env, std::move(fileStream), ...); } std::unique_ptr<SkStreamRewindable> stream(skia::FrontBufferedStream::Make(std::move(fileStream), SkCodec::MinBufferedBytesNeeded()));"}
+      ],
+      "evidence_class": "source_verified",
+      "role": "上游实现参考（不是设备修改点）",
+      "verified_readable_blobs": ["core/java/android/os/Trace.java", "libs/hwui/jni/BitmapFactory.cpp"],
+      "unreadable_blobs": ["core/java/android/os/StrictMode.java", "graphics/java/android/graphics/BitmapFactory.java", "core/java/android/os/FileUtils.java"],
+      "limits": "镜像同为 blob:none promisor；只有已预取 blob 可读，其余只能给 blob sha。"
+    },
+    {
+      "source_id": "aosp-base",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "pin": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "pin_kind": "commit",
+      "path": "core/java/android/os/Trace.java",
+      "line_range": "79-473",
+      "excerpts": [
+        {"lines": "79", "text": "public static final long TRACE_TAG_APP = 1L << 12;"},
+        {"lines": "115", "text": "public static final int MAX_SECTION_NAME_LEN = 127;"},
+        {"lines": "458-460", "text": "At this time the vertical bar character '|', newline character '\\n', and null character '\\0' are used internally by the tracing mechanism. If sectionName contains these characters they will be replaced with a space character in the trace."},
+        {"lines": "466-471", "text": "public static void beginSection(@NonNull String sectionName) { if (isTagEnabled(TRACE_TAG_APP)) { if (sectionName.length() > MAX_SECTION_NAME_LEN) { throw new IllegalArgumentException(\"sectionName is too long\"); } nativeTraceBegin(TRACE_TAG_APP, sectionName); }"}
+      ],
+      "evidence_class": "source_verified",
+      "role": "应用侧 section 名能力边界",
+      "limits": "只证明应用 section API 的限制，不证明任何应用实际如何使用 section。"
+    }
+  ],
+  "source_limitations": [
+    "aosp-kernel/oh-kernel/aosp-base 为 blob:none promisor 克隆：未预取 blob 本地不可读（本地读取触发 promisor 网络补取，被沙箱拒绝），因此内核侧只能固定 blob 身份，不能引用正文与行号。",
+    "StrictMode.java 的磁盘/网络违规字段未核对（blob 不可读），本轮不引用其字段作为依据。",
+    "linux v6.6 filemap.h 是公开参考，不是设备内核（SRC-GAP.device-kernel 仍成立）。",
+    "OkHttp/Cronet/OH netstack 不在 R00 来源目录（SRC-GAP.network），网络请求/连接身份无法从固定源码取得。",
+    "没有可用的日志通道：产品输入只有 .sys/.htrace/.perfetto-trace/.pftrace，native 与 Python 均无 logcat 解码。",
+    "本轮未读任何真实 Trace 与私有采集，因此所有发生性判断都是源码可能，不是本次已观测。"
+  ],
+  "project_snapshot": {
+    "implementation_read": [
+      "native/analysis_evidence.h:21-106,44-76",
+      "native/analysis_evidence.cpp:60-86,287-320,361-417,419-444,449-480,497-589,700-817",
+      "native/fact_store.h:101-126",
+      "native/fact_store.cpp:79,226-236,520-560,642-663,780-814",
+      "native/sys_decoder.cpp:30-58,164-185,403-422",
+      "native/unit_sources.cpp:825-829,1115-1127,1464-1521,1551-1574",
+      "native/unit_io_solution.cpp:10-152",
+      "native/unit_resource_solution.cpp:8-14",
+      "native/frame_engine.cpp:340-364",
+      "native/unit_optimization_knowledge.h:7",
+      "native/unit_optimization_knowledge.cpp:134-163,204-224",
+      "native/unit_optimization_advisor.cpp:104-122,143-209,253-262",
+      "native/unit_comparison.cpp:336-337",
+      "docs/native-resource-solutions.md:21,27-33,73-93,124-131",
+      "docs/architecture-v1/optimization-patterns.md:101,128,158,211,212,216"
+    ],
+    "knowledge_state": "K01 topic status: research=partial, observability=observable, analysis=implemented, action=wired_solution, verification=verified_by_recorded_check（仅 pread 复用及相邻合并）",
+    "no_changes_made": "未修改产品源码、共享知识、台账、冻结基线、其他 Agent 文件；未运行构建/回归/发布。"
+  },
+  "coverage": [
+    {"gap_id": "GAP.RP27.fd-inode-incarnation", "disposition": "implemented_by_proposal", "proposal_refs": ["RP27.F01", "RP27.A02"], "existing_evidence": "descriptor_generation_known 与 path_resolution 已存在于事实层（analysis_evidence.h:70-75、unit_sources.cpp:1485-1521），但未被 unit_io_solution.cpp 使用", "note": "规则可确定；真实样本复现仍需采集"},
+    {"gap_id": "GAP.RP27.io-vs-library-cpu", "disposition": "implemented_by_proposal", "proposal_refs": ["RP27.F02", "RP27.F03"], "existing_evidence": "io 状态(kind5)、block_requests、filemap 行、states_ns 均已存在", "note": "三分口径可确定；reclaim/swap、FUSE/NFS 反例未实测"},
+    {"gap_id": "GAP.RP27.network-request-identity", "disposition": "needs_context", "proposal_refs": ["RP27.M01"], "required": ["客户端参与方实现（OkHttp/Cronet/OH netstack）repository+commit", "请求/连接身份外部审查合同"], "note": "本轮只能给证据分级与不可合并规则"},
+    {"gap_id": "GAP.RP27.network-no-recipe", "disposition": "needs_context", "proposal_refs": ["RP27.A01"], "required": ["client pool site（源码位置）", "before/after 行为与复用语义"], "note": "本轮只加机器准入闸门，不新增 DNS/TLS/处理/等待配方"},
+    {"gap_id": "GAP.RP27.log-join", "disposition": "needs_context", "proposal_refs": ["RP27.U01"], "required": ["日志输入通道与解码", "boot_id 与单调时钟映射证据"], "new_gap": true},
+    {"gap_id": "GAP.RP27.io-duration-union", "disposition": "implemented_by_proposal", "proposal_refs": ["RP27.F03"], "required": ["新旧口径对照与冻结输出声明（G00/A01）"], "new_gap": true},
+    {"gap_id": "RP27.access-reorder-legality", "disposition": "implemented_by_proposal", "proposal_refs": ["RP27.A02"], "required": ["open_flags/seekable 的稳定来源"], "new_gap": true, "note": "覆盖 R00 问题「哪些访问不能重排」"}
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP27.F01",
+      "question_id": "GAP.RP27.fd-inode-incarnation",
+      "type": "fact_and_admission_rule",
+      "title": "文件打开代次与 dev/ino 绑定的唯一性",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"ref": "linux-filemap", "commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa", "path": "include/trace/events/filemap.h", "lines": "22-57", "claim": "页缓存事件只带 pfn/i_ino/index/s_dev/order，增删共用同一事件类；ofs=index<<PAGE_SHIFT 是页位置不是请求偏移。"},
+        {"ref": "aosp-base", "commit": "99b01a65cc4c104933788b3143285ab6bae65827", "path": "libs/hwui/jni/BitmapFactory.cpp", "lines": "694-713", "claim": "dup/F_DUPFD_CLOEXEC 产生不同 fd 号、同一个 open file description，且偏移互相影响：fd 号不是文件代次。"}
+      ],
+      "current_implementation_refs": [
+        "native/unit_io_solution.cpp:10-31 (file_observed: 任一 dev/ino 命中即 true，多候选可任选)",
+        "native/unit_io_solution.cpp:45-50 (same_resource_range 要求 dev/ino/file_generation 与审查记录一致)",
+        "native/analysis_evidence.h:44-76 (IoAccessFact: open_publication_row/descriptor_generation_known)",
+        "native/analysis_evidence.cpp:509-527 (open_publication_row 由 path_resolution 0/1 推出)",
+        "native/unit_sources.cpp:1485-1521 (file_io 导入 + perfsage_file_descriptor_paths 描述符历史)",
+        "native/fact_store.cpp:1132-1146 (path_resolution 校验不变量)",
+        "native/sys_decoder.cpp:164-185 (filemap 需 pid/dev/ino，无符号 ino)"
+      ],
+      "required_facts": ["responsible_tid", "bound_call_half_open_interval", "filemap_add_rows_with_dev_ino_in_interval_for_tid", "file_io_rows(fd,operation,path_resolution,path_source_line,line)", "descriptor_history_open_close", "filemap_event_kind(add_vs_delete)"],
+      "observable_edges": ["mm_filemap_add_to_page_cache 行（tid, 时间, dev, ino, order）", "file_system_sample 的 fd/路径与描述符历史", "同一 open 描述被 dup 后的多个 fd", "页缓存命中时无任何内核事件（不可观测）"],
+      "causal_conditions": [
+        "既有：两条绑定调用同一责任线程、有序、第二次调用含实测 io 且达门槛（unit_io_solution.cpp:56-63,72）",
+        "新增 C3：区间内该 tid 的 add 行必须给出唯一 (dev,ino)；0 个 → native_io_file_identity_missing；≥2 个不同 → native_io_file_identity_ambiguous，禁止 L2",
+        "新增 C4：open 代次 (pid, fd, open_publication_row) 在两次调用之间不变且无 close/reopen；path_resolution==2 → io_open_generation_changed",
+        "新增 C5：dev/ino 只能来自 add 行；只有 delete 行不足以建立读取关联"
+      ],
+      "counterexamples": [
+        "dup 后同一描述两个 fd 号：必须视为同一代，不能当两次不同文件",
+        "close 后同号重新 open 到另一文件：必须视为不同代，不能复用",
+        "同帧另有 dex/oat 或资源文件被填充：dev/ino 多候选，必须 ambiguous 而不是任选",
+        "只有 delete_from_page_cache（回写/淘汰）：不是读，不建立关联",
+        "readahead 填充的页 ofs != 请求 offset：ofs 不能当读偏移或返回字节"
+      ],
+      "version_scope": "pread-reuse-contract/1 与 /2；filemap 事件字段按 dev|s_dev、ino|i_ino 兼容解析（sys_decoder.cpp:171-174）；不适用于只提供 filemap 而无 file_io 的导出格式（该格式下代次为 unknown）",
+      "before_after_behavior": {
+        "before": "file_observed() 对任一 dev/ino 命中即返回 true，多候选/复用 fd 时仍可晋升二级",
+        "after": "唯一性、open 代次与事件类别三项必须成立，否则降级为一级并给出结构化 reason；首根因、统计、取证范围、预算、缓存版本不变"
+      },
+      "implementation_target": [
+        "native/unit_io_solution.cpp::file_observed → 返回结构化 {status,dev,ino,open_publication_row,candidates}",
+        "native/analysis_evidence.cpp::IoAccessIndex → 只读查询 file_identity_candidates(tid,start,end)（复用 by_thread_ 与 filemap_events）"
+      ],
+      "budget_cost": {"time_complexity": "O(log n + k) 二分 + 少量行", "per_finding": "一次查询", "new_trace_scan": false, "new_budget_dimension": false, "memory": "O(k)，k 受既有 query limit 约束"},
+      "test_cases": {
+        "positive": [
+          "单 (dev,ino) + 单 open + 两次同区间读 → L2 ready",
+          "dup 两个 fd 号指向同一 open_publication_row → 视为同一代，允许 L2"
+        ],
+        "negative": [
+          "区间内两个不同 (dev,ino) → native_io_file_identity_ambiguous",
+          "两次调用之间 close+reopen → io_open_generation_changed",
+          "path_resolution==2 → 代次未知，拒绝",
+          "只有 delete 行 → native_io_file_identity_missing",
+          "第二次调用无 io → 既有拒绝不变"
+        ]
+      },
+      "missing": [
+        "真实设备/真实采集复现（本专题无 Trace）",
+        "open 行是否稳定落在采集窗口内",
+        "当前 sys_decoder 只解 mm_filemap_add_to_page_cache，delete 行未入事实（fact_store.cpp:642-663）"
+      ],
+      "duplicate_of": null,
+      "relation_note": "与 RP17（跨帧重复身份）不同：此处只处理单帧内同一 open 代次，不做跨帧会话身份。"
+    },
+    {
+      "proposal_key": "RP27.F02",
+      "question_id": "GAP.RP27.io-vs-library-cpu",
+      "type": "fact_and_measurement",
+      "title": "IO 服务、库内 CPU 与页缓存有效性的三分口径",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"ref": "linux-filemap", "commit": "ffc253263a1375a65fa6c9f62a893e9767fbebfa", "path": "include/trace/events/filemap.h", "lines": "16-57", "claim": "页缓存事件不是块设备服务，且不携带方向与请求参数；完全命中不发射任何事件。"},
+        {"ref": "project-doc", "path": "docs/native-resource-solutions.md", "lines": "27-33", "claim": "项目已固定：ofs 是缓存页位置，不是 pread 偏移；mm_file 只证明文件关联。"},
+        {"ref": "project-doc", "path": "docs/architecture-v1/optimization-patterns.md", "lines": "211", "claim": "P11.01 排除条件含「只有 mm_file 点位、缺访问来源」，即不允许以页缓存点位替代访问证据。"}
+      ],
+      "current_implementation_refs": [
+        "native/analysis_evidence.cpp:287-320 (io_duration_ns 取自 io_intervals/file_io/bio_latency 之一，逐条累加)",
+        "native/analysis_evidence.cpp:794-817 (io_wait 解析与 io_bounds=kind5)",
+        "native/analysis_evidence.cpp:419-444 (IoAccessFact 投影含 offset_bytes/length_bytes/request_bytes/error/direction)",
+        "native/frame_engine.cpp:340-343 (io 状态即测量等待，filemap 只细化归属)",
+        "native/unit_io_solution.cpp:72 (L2 门槛使用 states_ns.io)",
+        "native/unit_sources.cpp:1115 (official export 无 io_intervals)"
+      ],
+      "required_facts": ["bound_call_states_ns(running,runnable,sleep,d,io)", "io_state_intervals", "block_requests(issue,complete,dev,sector,nr_sector,bytes,rwbs,direction,error)", "filemap_add_rows_inside_io_intervals", "fact_family_coverage(io_intervals,file_io,bio_latency)"],
+      "observable_edges": ["io 状态区间（io_wait=1 的 D 或 udk-irq 唤醒）", "块请求 issue→complete 区间与字节", "io 区间内的页缓存填充行", "纯页缓存命中：三者皆无"],
+      "causal_conditions": [
+        "block_service_ns = 与 io 区间相交、且由该 tid 发起或完成的 block 请求区间的半开并集（不是求和）",
+        "library_cpu_ns = 同一 bound call 内 running 区间并集",
+        "页缓存三值：observed_page_cache_fill / observed_block_service / not_observable（含纯命中）",
+        "家族不可用（导出格式无 io_intervals）→ block_service_ns=null，不得写 0",
+        "二级「可省 IO」只能引用 block_service_ns；纯命中或只有 io 状态时不得声称字节或请求收益"
+      ],
+      "counterexamples": [
+        "同线程并行请求：求和会超过窗口占用，必须并集",
+        "direct reclaim / do_swap_page 也是 io 状态但不是文件读（supplementary_mask 已单列，analysis_evidence.cpp:83-84）",
+        "写路径同样产生 add_to_page_cache，不能据此判读",
+        "其他线程 readahead 替本线程填充页",
+        "udk-irq-* 唤醒被判 io（fact_store.cpp:780-781）",
+        "FUSE/NFS 无块层请求，不产生 block_requests"
+      ],
+      "version_scope": "全部输入格式，但字段可用性不同：.sys 有 io_intervals 无 file_io；official export 有 file_io 无 io_intervals",
+      "before_after_behavior": {
+        "before": "只有 states_ns.io 与 io_duration_ns；缓存是否命中无表达，库内 CPU 与 IO 服务不分离",
+        "after": "附加投影 {block_service_ns,library_cpu_ns,page_cache_fill_count,io_service_status,unknown_reason}；既有字段值与其消费方保持不变"
+      },
+      "implementation_target": [
+        "native/analysis_evidence.cpp → 新增 io_service_breakdown 附加投影（复用 IoAccessIndex::requests/in_flight）",
+        "native/unit_io_solution.cpp → 读取新字段，旧字段保留为回退口径"
+      ],
+      "budget_cost": {"time_complexity": "请求查询按既有限额；区间并集 O(k log k)", "per_finding": "一次", "new_trace_scan": false, "new_budget_dimension": false, "memory": "O(k)"},
+      "test_cases": {
+        "positive": [
+          "单请求覆盖 io 区间 → block_service = 请求 ∩ io",
+          "io 区间内恰好一条 add 行 → observed_page_cache_fill"
+        ],
+        "negative": [
+          "两重叠请求 [0,10)、[5,15) → 并集 15 而非 25",
+          "io 状态存在但无请求且无 add → not_observable",
+          "io_intervals 不可用 → block_service_ns=null（不是 0）",
+          "只有 add 行无请求 → 不得判定为读或缓存命中"
+        ]
+      },
+      "missing": ["真实采集上区分 reclaim/swap 与文件读", "FUSE/NFS 语义", "真实命中/未命中的正例样本"],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP27.F03",
+      "question_id": "GAP.RP27.io-duration-union",
+      "type": "measurement_defect",
+      "title": "io_duration_ns 按请求求和在并行 IO 下高估窗口占用",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"ref": "project-code", "path": "native/analysis_evidence.cpp", "lines": "296-316", "claim": "三条来源分支都把每条请求与 scope 的交集逐条累加，没有并集或重叠标记；覆盖率仅按家族 complete 判定。"},
+        {"ref": "project-code", "path": "native/fact_store.cpp", "lines": "531-560", "claim": "block 请求用唯一配对建立 issue→complete 区间；同一线程可以有多个同时在服务的请求。"}
+      ],
+      "current_implementation_refs": [
+        "native/analysis_evidence.cpp:287-320",
+        "native/unit_comparison.cpp:336-337 (io_duration_delta_ns 消费该值)",
+        "native/unit_comparison.cpp:197 (比较字段清单含 io_duration_ns)"
+      ],
+      "required_facts": ["same_tid_block_request_intervals", "family_coverage_status"],
+      "observable_edges": ["同 tid 多个请求的时间区间", "completion 配对完整性"],
+      "causal_conditions": [
+        "区间重叠且都被计入 → 该值是请求服务时间总和，不是等待占用时间",
+        "修正方式二选一：改为半开并集；或保留旧值并新增 io_duration_union_ns + overlap_possible=true",
+        "覆盖 partial 时不参与差值比较"
+      ],
+      "counterexamples": ["并行 10ms+10ms → 求和 20ms 超过窗口实际占用", "队列深度大于 1 的异步 IO", "同 tid 前后串行但 completion 迟到导致的区间错配"],
+      "version_scope": "io_intervals / file_io / bio_latency 三条来源分别受影响；导出格式只有 file_io/bio_latency",
+      "before_after_behavior": {
+        "before": "io_duration_ns = 逐请求交集之和",
+        "after": "改为并集（或新增 union 字段并保留旧字段）；这是统计口径变化，必须由 G00/A01 单列业务修订并做新旧对照，不得因回归失败重生成冻结基线"
+      },
+      "implementation_target": ["native/analysis_evidence.cpp::resource_measurements", "native/unit_comparison.cpp::io_duration_delta_ns 消费口径"],
+      "budget_cost": {"time_complexity": "O(k log k)", "per_finding": "一次", "new_trace_scan": false, "new_budget_dimension": false},
+      "test_cases": {
+        "positive": ["不重叠请求 → 两种口径相等", "单请求 → 两种口径相等"],
+        "negative": ["重叠请求 → 并集 < 求和", "部分 completion 缺失 → 保留 unknown/partial，不参与差值比较"]
+      },
+      "missing": ["新旧口径对照与冻结输出声明（G00/A01）", "真实并行 IO 样本"],
+      "duplicate_of": null,
+      "relation_note": "与 RP27.F02 同一测量位置但不同缺陷：F02 是归因粒度（服务/CPU/缓存），F03 是求和 vs 并集；按 R00 去重规则不合并。"
+    },
+    {
+      "proposal_key": "RP27.M01",
+      "question_id": "GAP.RP27.network-request-identity",
+      "type": "fact_grading",
+      "title": "网络证据分级与等待／处理分离（附加字段，不改冻结量）",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"ref": "aosp-base", "commit": "99b01a65cc4c104933788b3143285ab6bae65827", "path": "core/java/android/os/Trace.java", "lines": "79,115,458-473", "claim": "应用 section 名上限 127 个 UTF-16 单元，超长抛异常，|、换行、\\0 被替换为空格：section 名无法承载 URL 或请求 ID。"}
+      ],
+      "current_implementation_refs": [
+        "native/analysis_evidence.cpp:60-69 (network_kind 5 类名字正则)",
+        "native/analysis_evidence.cpp:771-788 (measured 与 network_states 组成不一致)",
+        "native/frame_engine.cpp:352-364 (只在 sleep 分支投影第一个 supported 网络解释)",
+        "native/unit_supplementary_explanations.cpp:2552-2557 (网络名称映射)"
+      ],
+      "required_facts": ["network_marker(name,start,end,tid,source_call_id,stack,complete,asynchronous)", "per_call_five_states", "optional_external_request_contract"],
+      "observable_edges": ["marker 区间与五状态交集", "独立 source_call_id", "无 connect marker 的池命中"],
+      "causal_conditions": [
+        "N0 只有名字：可作候选存在，不得作等待量",
+        "N1 名字+状态：io 或 d > 0 → wait；running > 0 且 io==d==0 → processing；runnable > 0 且 d==io==0 → 归 cpu_scheduling_delay（RP25 域）",
+        "N2 只有外部审查合同才允许判断同目标重复/复用",
+        "每次 marker 独立身份，同名不合并",
+        "无 connect marker 不得推断连接复用"
+      ],
+      "counterexamples": [
+        "SSL_read 先读 socket 缓冲：无 D，仅 running",
+        "两次同名请求串行执行，不是同一请求",
+        "HttpRequest_ 异步且未闭合",
+        "同名不同目标（不同 host）",
+        "只有名字没有栈/闭合信息的合成点位"
+      ],
+      "version_scope": "AOSP/OH 应用侧 atrace；network_kind 五类；网络等待语义受输入格式影响（导出格式的 thread_state 是否带 io_wait 需采集确认）",
+      "before_after_behavior": {
+        "before": "只有名字分类与一个 measured 值；等待与处理不可区分，同名可被当成同一目标",
+        "after": "新增 network_evidence_level 与 network_wait_composition{running,runnable,d,io}；首根因与 measured 数值不变（现行差异属冻结口径，须单列修订）"
+      },
+      "implementation_target": ["native/analysis_evidence.cpp 网络段附加列", "native/unit_supplementary_explanations.cpp:2552-2557 解释引用新列"],
+      "budget_cost": {"time_complexity": "每条 marker 一次既有状态扫描 + O(1) 附加列", "new_trace_scan": false, "new_budget_dimension": false},
+      "test_cases": {
+        "positive": ["connect/dns/tls/transfer/processing 五类各一正例，等待与处理被正确分开", "runnable-only marker 归调度域"],
+        "negative": ["同名两条不同 source_call 不合并", "异步未闭合 marker 不产生等待量", "缺 connect marker 不推断复用"]
+      },
+      "missing": ["真实采集样本", "请求/连接身份外部合同（SRC-GAP.network）"],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP27.A01",
+      "question_id": "GAP.RP27.network-no-recipe",
+      "type": "admission_gate",
+      "title": "network_reuse 的机器可检准入（无目标身份不产出复用建议）",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"ref": "project-code", "path": "native/unit_optimization_knowledge.cpp", "lines": "204-213", "claim": "network_reuse 只绑定 network_connect，模式 P04.03，使用默认 Gate::measured_work；requirement 文本要求「重复建连和有效目标可证明」但不是机器检查。"},
+        {"ref": "project-code", "path": "native/unit_optimization_knowledge.h", "lines": "7", "claim": "Gate 只有 measured_work/full_invalidation/same_queue_release/capture/forced_sync 五种，没有网络目标身份门。"},
+        {"ref": "project-code", "path": "native/unit_optimization_advisor.cpp", "lines": "104-122,253-262", "claim": "Gate::measured_work 直接 return true，因此只要机制准入且达门槛就会产出该配方方案。"}
+      ],
+      "current_implementation_refs": [
+        "native/unit_optimization_knowledge.cpp:204-213",
+        "native/unit_optimization_knowledge.h:7,27 (knowledge_revision=optimization-knowledge/4-resource-solutions)",
+        "native/unit_optimization_advisor.cpp:107,253-262",
+        "native/unit_optimization_evidence.cpp:49,117-123 (资源类合同校验入口，可复用)",
+        "docs/native-resource-solutions.md:73-93 (pread 外部合同 + C++ 校验的既有模式)"
+      ],
+      "required_facts": ["network-connection-reuse-contract/1: client_identity", "pool_site(源码位置+前像)", "target_identity(host:port 或连接 id)", "first/second connect 绑定(source_call_id+半开区间)", "复用语义(响应流消费/关闭/切网/服务端关闭/失败重建)", "reuse_side_effects"],
+      "observable_edges": ["connect marker 的 source_call_id 与区间", "响应流消费与关闭调用点", "切网/失败重建路径"],
+      "causal_conditions": [
+        "新增 Gate::network_connection_identity；无合同 → 不产出该配方方案，改记 audit gap reason=network_target_identity_missing",
+        "有合同且两次 connect 目标相同、复用语义成立 → 仍只是一级→二级候选，收益未验证",
+        "目标不同、或业务要求隔离连接 → 拒绝",
+        "知识修订号必须递增，旧分析结果不重算"
+      ],
+      "counterexamples": [
+        "不同 host 的两次 connect 被当作重复建连",
+        "服务端主动关闭导致必须重连",
+        "TLS 需重协商或证书变化",
+        "HttpURLConnection 请求实例不可复用（配方文案已列）",
+        "CDN/多目标：同名 Socket.connect 指向不同目标",
+        "同目标但业务要求连接隔离"
+      ],
+      "version_scope": "optimization-knowledge 新修订（4-resource-solutions 之后）；只改方案生成，不改根因、统计与冻结分析输出",
+      "before_after_behavior": {
+        "before": "network_connect 机制准入即产出「复用有效网络连接」候选，适用/排除条件为文案",
+        "after": "无目标身份合同则不产出该方案，只显示缺条件；proposal_id 因知识修订变化，旧结果保持不重算"
+      },
+      "implementation_target": [
+        "native/unit_optimization_knowledge.h (新增 Gate 枚举值)",
+        "native/unit_optimization_knowledge.cpp (network_reuse gate + 知识修订号)",
+        "native/unit_optimization_advisor.cpp::gate (witness 判定)",
+        "native/unit_optimization_evidence.cpp (合同与源码前像校验)"
+      ],
+      "budget_cost": {"time_complexity": "每条 finding O(1) 判定 + 合同校验 O(源码块≤1MiB)", "new_trace_scan": false, "new_budget_dimension": false},
+      "test_cases": {
+        "positive": ["合同完整、目标一致、复用语义成立 → L2 候选", "合同完整但目标不同 → 拒绝并给出 reason"],
+        "negative": ["缺 target_identity → audit gap network_target_identity_missing", "响应流未消费 → 拒绝", "两次 connect 目标不同 → 拒绝"]
+      },
+      "missing": ["客户端实现来源（SRC-GAP.network）与真实合同", "DNS/TLS/processing/等待仍无配方（本轮不新增）"],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP27.A02",
+      "question_id": "RP27.access-reorder-legality",
+      "type": "contract_extension",
+      "title": "不可重排／不可合并的机器可检排除（pread-reuse-contract/3）",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"ref": "doc-posix-pread", "sha256": "3d9740210005988936aca69df7e8e233a91317def9f9d32e0135f32bec25d493", "claim": "pread 使用显式偏移且不改变文件偏移；成功也允许短读；Linux 上对 O_APPEND 文件 pwrite 忽略 offset；管道/FIFO 等不可寻址对象失败。"},
+        {"ref": "aosp-base", "commit": "99b01a65cc4c104933788b3143285ab6bae65827", "path": "libs/hwui/jni/BitmapFactory.cpp", "lines": "702-736", "claim": "dup 共享 open file description 与偏移；解码逻辑依赖当前 lseek 位置并限制回绕，说明隐式偏移读取与显式 pread 不可互换。"}
+      ],
+      "current_implementation_refs": [
+        "native/unit_io_solution.cpp:34-42 (五个审查语义为固定字符串)",
+        "native/unit_io_solution.cpp:74-79 (offset/length/result 边界)",
+        "native/unit_io_solution.cpp:45-50 (same_resource_range)",
+        "docs/native-resource-solutions.md:75-93 (contract/1 字段与五个语义)"
+      ],
+      "required_facts": ["open_flags", "seekable", "explicit_offset_used", "same_process_write_fd_present", "lseek_or_tell_dependency_between_calls", "third_party_shares_open_description"],
+      "observable_edges": ["fd 与 open 代次", "调用点前后是否有 lseek/read 依赖", "同进程写 fd"],
+      "causal_conditions": [
+        "要求 seekable==true、open_flags 不含 O_APPEND（写）、无同进程写 fd、使用显式 offset、无隐式偏移依赖、无第三方共享同一 open 描述",
+        "任一字段 unknown → 拒绝（不是默认通过）",
+        "fsync/fdatasync 与持久化顺序不得因合并而删除（既有 failure_semantics 保留）"
+      ],
+      "counterexamples": [
+        "read()/lseek 隐式偏移读取被当作 pread 合并",
+        "dup 后第三方改变共享偏移",
+        "O_APPEND 写被合并（Linux 会忽略 offset 追加）",
+        "FIFO/管道等不可寻址对象",
+        "文件被 truncate：短读语义必须保留，不能复用上一次完整读取"
+      ],
+      "version_scope": "新 schema pread-reuse-contract/3；/1 与 /2 语义不变，旧合同继续按旧规则执行",
+      "before_after_behavior": {
+        "before": "五个语义是自由字符串，没有 open_flags/seekable/写访问等可判字段，「不能重排」只写在文档",
+        "after": "以结构化字段拒绝不可重排访问；二级数量可能减少，但每个拒绝都有可审计原因；不改持久化语义"
+      },
+      "implementation_target": ["native/unit_io_solution.cpp (reviewed_semantics 扩展为结构化校验分支)"],
+      "budget_cost": {"time_complexity": "O(1)", "new_trace_scan": false, "new_budget_dimension": false},
+      "test_cases": {
+        "positive": ["pread + seekable + 无写 + 显式 offset → 允许", "同一 open 描述被 dup 但无第三方写 → 允许"],
+        "negative": ["O_APPEND 写合并 → 拒绝", "隐式偏移读取 → 拒绝", "open_flags 未知 → 拒绝", "共享描述存在第三方写 → 拒绝"]
+      },
+      "missing": ["open_flags 的稳定来源（采集或调用方提供）", "真实业务合同"],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP27.U01",
+      "question_id": "GAP.RP27.log-join",
+      "type": "gap_registration",
+      "title": "Trace 与日志联合条件：当前无日志通道，只登记接入条件",
+      "status": "needs_context",
+      "fixed_source_evidence": [
+        {"ref": "project-code", "path": "src/perfsage/importer.py", "lines": "22", "claim": "输入扩展名清单为 .perfetto-trace/.pftrace/.htrace 等，不含日志格式。"},
+        {"ref": "project-code", "path": "src/perfsage/window_inputs.py", "lines": "32", "claim": "窗口输入扩展名同样只有 trace 格式。"},
+        {"ref": "project-code", "path": "native/ 与 src/perfsage 检索", "lines": "n/a", "claim": "无 logcat / android_log 解码实现。"}
+      ],
+      "current_implementation_refs": ["src/perfsage/importer.py:22", "src/perfsage/window_inputs.py:32", "src/perfsage/codrax_runner.py:380", "design-addendum.md D12 (无反馈端点只能报已观测区间或下界)"],
+      "required_facts": ["log_channel_boot_id", "log_to_trace_monotonic_offset(实测)", "log_pid_tid_lifetime", "half_open_interval_overlap"],
+      "observable_edges": ["日志时间戳与 Trace 时钟的同源关系", "同一 pid/tid 生命周期"],
+      "causal_conditions": [
+        "boot_id 相同且日志时间戳可与 Trace 同一单调时钟对齐（有实测偏移）",
+        "按半开区间取交集；时钟不可换算 → clock_mapping_missing，只能报已观测区间或下界",
+        "缺少端点时不得用最后一条日志或窗口结束伪造用户感知延迟"
+      ],
+      "counterexamples": ["按上传时间或墙钟对齐不同采集", "不同 boot 的日志与 Trace 拼接", "StrictMode 违规日志仅在可调试构建出现，不能当作全量设备事实"],
+      "version_scope": "未来能力；当前不适用",
+      "before_after_behavior": {"before": "无日志输入，网络/IO 请求身份只能靠外部合同", "after": "（未实现）接入后须先提供 boot_id 与单调时钟映射，再谈区间关系"},
+      "implementation_target": ["Python 输入接入（按 AGENTS.md 不迁入 C++）：新增日志来源适配与时钟映射事实", "native 侧仅在事实家族注册后追加"],
+      "budget_cost": {"time_complexity": "未评估", "new_budget_dimension": true, "note": "新增采集范围属业务修订，须 G00 明确"},
+      "test_cases": {"positive": [], "negative": ["无时钟映射时必须返回 clock_mapping_missing 而不是给出时间吻合结论"]},
+      "missing": ["日志输入通道与解码", "boot_id/单调时钟映射证据", "StrictMode 字段核对（blob 不可读）"],
+      "duplicate_of": null
+    }
+  ],
+  "unresolved": [
+    {"id": "GAP.RP27.fd-inode-incarnation", "disposition": "implemented_by_proposal", "proposal_refs": ["RP27.F01", "RP27.A02"], "required": ["真实采集样本上的正反例复现", "mm_filemap delete 行是否应入事实"], "next": "A10 实现 → A16/G02 独立正反例 → K02 更新", "gap_closed": false},
+    {"id": "GAP.RP27.io-vs-library-cpu", "disposition": "implemented_by_proposal", "proposal_refs": ["RP27.F02"], "required": ["reclaim/swap 与文件读的区分实测", "FUSE/NFS 场景"], "next": "A10 实现 → 采集侧补样本", "gap_closed": false},
+    {"id": "GAP.RP27.network-request-identity", "disposition": "needs_context", "proposal_refs": ["RP27.M01"], "required": ["客户端实现 repository+commit（OkHttp/Cronet/OH netstack）", "request_id/connection_id 外部审查合同"], "next": "A17 登记 SRC-GAP.network → 用户/构建方提供", "gap_closed": false},
+    {"id": "GAP.RP27.network-no-recipe", "disposition": "needs_context", "proposal_refs": ["RP27.A01"], "required": ["client pool site 源码位置", "before/after 复用语义"], "next": "A17 + A05；本轮只加准入闸门", "gap_closed": false},
+    {"id": "GAP.RP27.log-join", "disposition": "needs_context", "proposal_refs": ["RP27.U01"], "required": ["日志输入通道", "boot_id 与单调时钟映射"], "next": "A17/U01 业务契约修订", "gap_closed": false},
+    {"id": "GAP.RP27.io-duration-union", "disposition": "implemented_by_proposal", "proposal_refs": ["RP27.F03"], "required": ["新旧口径对照与冻结输出声明"], "next": "G00/A01 业务修订 → A10 实现", "gap_closed": false},
+    {"id": "SOURCE.promisor-blob-unreadable", "disposition": "needs_context", "proposal_refs": ["RP27.F01", "RP27.F02"], "required": ["重新预取 aosp-kernel/oh-kernel/aosp-base 的目标 blob，或改用可读镜像"], "next": "A17 来源维护；在此之前内核正文引用不可用", "gap_closed": false}
+  ],
+  "validation": {
+    "scope": "只读核对：合同文档、R00 索引、K01 矩阵、项目实现、固定公开源码；未运行产品构建/回归/发布",
+    "documents_read": ["AGENTS.md", "implementation-v2/README.md", "priority-and-depth.md", "research-parallel-checklist.md", "design-addendum.md D00-D16", "docs/native-resource-solutions.md", "docs/architecture-v1/optimization-patterns.md"],
+    "source_git_checks": ["aosp-kernel rev-parse HEAD 与 6 个 blob sha", "oh-kernel rev-parse HEAD 与 2 个 blob sha", "aosp-base trace.java / BitmapFactory.cpp grep 与逐行读取"],
+    "web_check": ["GitHub API 解析 tag v6.6 → commit ffc253263a1375a65fa6c9f62a893e9767fbebfa", "raw 内容核对 include/trace/events/filemap.h"],
+    "native_build_run": false,
+    "product_tests_run": false,
+    "real_trace_used": false,
+    "private_material_used": false,
+    "llm_calls": "无内网 LLM；未上传任何资料",
+    "published": false,
+    "frozen_baselines_changed": false,
+    "business_benefit_verified": false,
+    "other_topics_started": false,
+    "limitations": "未观测任何真实 Trace；所有发生性判断均为源码可能；内核侧正文不可读仅固定身份。"
+  },
+  "handoff": {
+    "reviewer": "RG7 核系统",
+    "implementation_owner": "A10 绘研",
+    "collaborating_owner": "A05 开方",
+    "knowledge_merge_after_review": "A17 K02（按 gap_id 追加 log-join、io-duration-union，更新 4 个既有缺口）",
+    "independent_verification": "A16/验真 + G02 独立实例",
+    "review_requested": true,
+    "review_completed": false,
+    "production_approval": false,
+    "approval_scope": "仅研究准入；不代表产品正确、方案收益或发布批准"
+  }
+}

@@ -268,3 +268,33 @@ def test_local_admin_recovery_requires_stopped_dispatcher_and_releases_on_except
 
 
 
+
+
+def test_default_login_does_not_replace_existing_credentials(tmp_path):
+    auth = Auth(Store(tmp_path).initialize())
+    account = auth.create_user('guest', 'private')
+    assert denied(lambda: auth.login('guest', 'guest123', 'peer'), 401) == 'invalid_credentials'
+    assert auth.login('guest', 'private', 'peer')['user'] == account
+
+
+def test_default_login_preserves_password_changes_and_disabling(tmp_path):
+    auth = Auth(Store(tmp_path).initialize())
+    operator = auth.create_user('operator', PASSWORD)
+    account = auth.login('guest', 'guest123', 'peer')['user']
+    auth.change_password(account, 'guest123', 'x')
+    denied(lambda: auth.login('guest', 'guest123', 'peer'), 401)
+    account = auth.login('guest', 'x', 'peer')['user']
+    auth.disable_user(operator, account['id'])
+    denied(lambda: auth.login('guest', 'x', 'peer'), 401)
+    denied(lambda: auth.login('guest', 'guest123', 'peer'), 401)
+
+
+def test_concurrent_default_login_provisions_one_identity(tmp_path):
+    store = Store(tmp_path).initialize()
+    auth = Auth(store)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        sessions = list(executor.map(lambda peer: auth.login('guest', 'guest123', peer), ['one', 'two']))
+    assert sessions[0]['user'] == sessions[1]['user']
+    assert sessions[0]['token'] != sessions[1]['token']
+    with store.db() as db:
+        assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 1

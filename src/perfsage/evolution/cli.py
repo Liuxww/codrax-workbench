@@ -122,7 +122,7 @@ def main(argv=None):
     parser.add_argument('command',choices=('init','sync-public','once','watch','service-start','service-stop','service-status',
         'export-research','import-proposals','review-candidates','foundation-status','validate-ir','validate-manifest','prepare-implementation','verify-implementation',
         'pipeline-lock-seed','pipeline-once','pipeline-stage','pipeline-evaluate','package-approve','package-activate','package-resolve','package-status','package-freeze','package-record-quality',
-        'baseline-build','baseline-research','baseline-review'))
+        'baseline-build','baseline-research','baseline-review','gap-observe','gap-research','gap-link','gap-status'))
     parser.add_argument('--config',required=True);parser.add_argument('--environment-file')
     parser.add_argument('--proposal',help='local Luna proposal JSON; never executable code')
     parser.add_argument('--ir');parser.add_argument('--request');parser.add_argument('--candidate-id');parser.add_argument('--task-id')
@@ -132,10 +132,26 @@ def main(argv=None):
     parser.add_argument('--build-file');parser.add_argument('--force',action='store_true')
     parser.add_argument('--quality-report')
     parser.add_argument('--baseline-id');parser.add_argument('--review-file')
+    parser.add_argument('--gap-file');parser.add_argument('--gap-ref');parser.add_argument('--request-id')
     parser.add_argument('--research-limit',type=int,default=4)
     args=parser.parse_args(argv)
     if args.command=='init':print(initialize(args.config));return
     settings=load(args.config)
+    if args.command.startswith('gap-'):
+        from . import gaps
+        from .review import read_json
+        store=EvolutionStore(settings['workspace'])
+        if args.command=='gap-observe':
+            if not args.gap_file:parser.error('--gap-file required')
+            result=gaps.observe(store,read_json(args.gap_file))
+        elif args.command=='gap-link':
+            if not args.request_id or not args.review_file:parser.error('--request-id/--review-file required')
+            result=gaps.link(store,args.request_id,read_json(args.review_file))
+        elif args.command=='gap-status':
+            if not args.gap_ref:parser.error('--gap-ref required')
+            result=gaps.links(store,args.gap_ref)
+        else:result=gaps.research_requests(store,args.gap_ref)
+        print(json.dumps(result,ensure_ascii=False));return
     if args.command.startswith('baseline-'):
         from .baseline import build,research_baseline,record_agent_review
         from .review import read_json

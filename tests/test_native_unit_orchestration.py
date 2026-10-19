@@ -5,6 +5,8 @@ import json
 import pytest
 from perfsage import native_unit
 from perfsage.vnext import native_execution as execution
+from perfsage.vnext.native_checkpoints import _sources_identity
+from perfsage.vnext.history_snapshots import freeze_history
 
 
 def request():
@@ -20,7 +22,7 @@ def outcome(value):
         receipt=dict(schema='native-analysis-unit-receipt/1',unit_identity=value['unit_identity'],
             analysis_fingerprint=value['analysis_fingerprint'],
             kind=value['kind'],run_id=value['manifest']['run_id'],configuration=value['manifest']['config'],
-            source_identities=execution._sources_identity(value['manifest']['sources']),payload={}),
+            source_identities=_sources_identity(value['manifest']['sources']),payload={}),
         continuation=dict(investigation=dict(eligible_observation_ids=['obs']),budget_receipt={'spent':5}))
 
 
@@ -110,12 +112,16 @@ def test_explicit_history_is_frozen_and_resume_does_not_reselect(tmp_path):
     catalog=Catalog()
     context=SimpleNamespace(run=tmp_path,config={'history_runs':['old-run']},
         analysis_fingerprint='fingerprint',catalog=catalog,publication_guard=nullcontext)
-    first=execution._frozen_history(context)
-    assert execution._frozen_history(context,require_existing=True)==first
+    first=freeze_history(context.run,context.analysis_fingerprint,context.config['history_runs'],
+        context.catalog.selected_problem_revisions,context.publication_guard)
+    assert freeze_history(context.run,context.analysis_fingerprint,context.config['history_runs'],
+            getattr(getattr(context,'catalog',None),'selected_problem_revisions',None),
+            context.publication_guard,require_existing=True)==first
     assert catalog.calls==[['old-run']]
     context.config['history_runs']=['another-run']
     with pytest.raises(native_unit.NativeUnitRejected,match='frozen analysis'):
-        execution._frozen_history(context)
+        freeze_history(context.run,context.analysis_fingerprint,context.config['history_runs'],
+        context.catalog.selected_problem_revisions,context.publication_guard)
 
 
 def test_continuation_cannot_invent_a_missing_historical_snapshot(tmp_path):
@@ -123,7 +129,9 @@ def test_continuation_cannot_invent_a_missing_historical_snapshot(tmp_path):
     context=SimpleNamespace(run=tmp_path,config={'history_runs':['old-run']},
         analysis_fingerprint='fingerprint',publication_guard=nullcontext)
     with pytest.raises(native_unit.NativeUnitRejected,match='no frozen historical input'):
-        execution._frozen_history(context,require_existing=True)
+        freeze_history(context.run,context.analysis_fingerprint,context.config['history_runs'],
+            getattr(getattr(context,'catalog',None),'selected_problem_revisions',None),
+            context.publication_guard,require_existing=True)
     assert not list(tmp_path.iterdir())
 
 

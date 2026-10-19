@@ -16,7 +16,10 @@ def _analysis_fingerprint(manifest,backend):
     from .target_admission import VERSION as target_admission_version
     from ..analysis.public_mechanisms import baseline as public_mechanism_baseline
     from ..analysis.fence_chain import ASSOCIATION_VERSION
+    from .optimization_evidence_input import evidence_identities
+    evidence=evidence_identities(manifest['sources'])
     return stable_id('analysis-fingerprint',dict(engine=ENGINE_VERSION,backend=backend,
+        **({'optimization_evidence':evidence} if evidence else {}),
         sources=[(row.get('source_id'),row.get('sha256'),row.get('side'),row.get('status')) for row in manifest['sources']],
         metrics=manifest.get('metrics',[]),present_fences=manifest.get('present_fences',[]),
         provider_events=manifest.get('provider_events',[]),

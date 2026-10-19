@@ -382,8 +382,7 @@ IoSourceIndex::IoSourceIndex(const facts::Store& store,const std::uint32_t* canc
 }
 
 std::vector<const IoSourceIndex::EventRef*> IoSourceIndex::query(I tid,I start,I end,
-        const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* cancelled) const {
-    check_cancelled(cancelled);
+        const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* cancelled) const {    check_cancelled(cancelled);
     if(tid<0||start<0||end<=start||end>kMaxExact)
         throw std::invalid_argument("invalid IO query scope");
     I previous=-1;std::size_t poll_index=0;
@@ -415,6 +414,223 @@ std::vector<const IoSourceIndex::EventRef*> IoSourceIndex::query(I tid,I start,I
     // a point event, so each sorted source row can be selected at most once.
     check_cancelled(cancelled);
     return result;
+}
+
+Value io_access_fact_projection(const IoAccessFact& fact) {
+    Object out{{"kind",fact.kind},{"start_ns",fact.start_ns},{"completion_observed",fact.completion_observed}};
+    if(fact.end_ns>=0)out["end_ns"]=fact.end_ns;
+    if(fact.issuer_tid>=0)out["issuer_tid"]=fact.issuer_tid;
+    if(fact.complete_tid>=0)out["complete_tid"]=fact.complete_tid;
+    if(fact.source_line>=0)out["source_line"]=fact.source_line;
+    if(!fact.device.empty()) {out["dev"]=fact.device;out["device_role"]="block_device";}
+    if(fact.sector>=0)out["sector"]=fact.sector;
+    if(fact.nr_sector>=0)out["nr_sector"]=fact.nr_sector;
+    if(fact.offset_bytes>=0)out["offset_bytes"]=fact.offset_bytes;
+    if(fact.length_bytes>=0)out["length_bytes"]=fact.length_bytes;
+    if(fact.request_bytes>=0)out["request_bytes"]=fact.request_bytes;
+    if(fact.error_observed)out["error"]=fact.error;
+    if(!fact.rwbs.empty())out["rwbs"]=fact.rwbs;
+    if(fact.direction>=0)out["direction"]=fact.direction;
+    if(!fact.file_path.empty())out["file_path"]=fact.file_path;
+    if(fact.path_id>=0)out["path_id"]=fact.path_id;
+    if(fact.process_id>=0)out["process_id"]=fact.process_id;
+    if(fact.fd>=0)out["fd"]=fact.fd;
+    if(fact.operation>=0)out["operation"]=fact.operation;
+    if(fact.kind!=io_access_block_request)out["operation_succeeded"]=fact.operation_succeeded;
+    out["result_observed"]=fact.result_observed;
+    out["descriptor_generation_known"]=fact.descriptor_generation_known;
+    if(fact.open_publication_row>=0)out["open_publication_row"]=fact.open_publication_row;
+    return out;
+}
+
+namespace {
+IoAccessFact block_request_fact(const Value& row) {
+    IoAccessFact fact;
+    fact.kind=io_access_block_request;
+    fact.start_ns=value_int(member(row,"start_ns"),-1);
+    fact.issuer_tid=value_int(member(row,"issuer_tid"),-1);
+    fact.source_line=value_int(member(row,"source_line"),-1);
+    if(fact.start_ns<0||fact.issuer_tid<0||fact.source_line<0)
+        throw std::invalid_argument("invalid block request issue identity");
+    fact.device=value_text(member(row,"dev"));
+    fact.sector=value_int(member(row,"sector"),-1);
+    fact.nr_sector=value_int(member(row,"nr_sector"),-1);
+    fact.offset_bytes=value_int(member(row,"offset_bytes"),-1);
+    fact.length_bytes=value_int(member(row,"length_bytes"),-1);
+    fact.request_bytes=value_int(member(row,"bytes"),-1);
+    fact.rwbs=value_text(member(row,"rwbs"));
+    fact.direction=int(value_int(member(row,"direction"),-1));
+    const auto status=value_text(member(row,"status"));
+    const auto& error=member(row,"error");
+    if(!error.null()){fact.error=value_int(error,0);fact.error_observed=true;}
+    if(status=="complete") {
+        fact.end_ns=value_int(member(row,"end_ns"),-1);
+        fact.complete_tid=value_int(member(row,"complete_tid"),-1);
+        if(fact.end_ns<fact.start_ns||fact.complete_tid<0)
+            throw std::invalid_argument("invalid block request completion identity");
+        fact.completion_observed=true;
+    }else {
+        // An issue whose completion was never decoded, or a completion without
+        // a decoded issue: one endpoint only, so the request interval stays
+        // unknown instead of being synthesized from the trace end.
+        const auto completed_by=value_int(member(row,"complete_tid"),-1);
+        if(completed_by>=0)fact.complete_tid=completed_by;
+    }
+    return fact;
+}
+bool intersects(const IoAccessFact& fact,I left,I right) {
+    if(fact.start_ns>=right)return false;
+    if(fact.completion_observed)return fact.end_ns>left||(fact.end_ns==fact.start_ns&&fact.start_ns>=left);
+    return fact.start_ns>=left;
+}
+std::vector<std::pair<I,I>> checked_scopes(I start,I end,const std::vector<std::pair<I,I>>& scopes) {
+    if(start<0||end<=start||end>kMaxExact)throw std::invalid_argument("invalid IO access query scope");
+    I previous=-1;
+    for(const auto& [left,right]:scopes) {
+        if(left<start||right<=left||right>end||right>kMaxExact||left<previous)
+            throw std::invalid_argument("IO access ranges must be ordered, disjoint and within the scope");
+        previous=right;
+    }
+    return scopes;
+}
+}
+IoAccessIndex::IoAccessIndex(const facts::Store& store,const std::uint32_t* cancelled) {
+    std::size_t poll_index=0;
+    const auto& requests=rows(family(store,"block_requests"));
+    const auto& file_operations=store.file_io_rows();
+    const auto& bio_samples=store.bio_latency_rows();
+    facts_.reserve(requests.size()+file_operations.size()+bio_samples.size());
+    for(const auto& row:requests) {
+        poll_cancelled(cancelled,poll_index++);
+        if(!std::get_if<Object>(&row.data))
+            throw std::invalid_argument("block request fact is not an object");
+        facts_.push_back(block_request_fact(row));
+    }
+    for(const auto& row:file_operations) {
+        poll_cancelled(cancelled,poll_index++);
+        IoAccessFact fact;
+        fact.kind=io_access_file_operation;
+        fact.start_ns=row.start;fact.end_ns=row.end;fact.issuer_tid=row.tid;
+        fact.process_id=row.process_id;fact.fd=row.fd;fact.operation=row.operation;
+        fact.source_line=row.line;fact.operation_succeeded=row.succeeded;
+        fact.path_id=row.path_id;
+        if(const auto* path=store.resource_path(row.path_id))fact.file_path=*path;
+        // The open event that published this descriptor path is the observed
+        // open description generation. A direct path row publishes itself.
+        if(row.path_resolution==0)fact.open_publication_row=row.line;
+        else if(row.path_resolution==1)fact.open_publication_row=row.path_source_line;
+        fact.descriptor_generation_known=fact.open_publication_row>=0;
+        // These samples carry no request offset, no requested byte count and
+        // no byte result; they must never be projected as an exact pread.
+        fact.result_observed=false;
+        facts_.push_back(std::move(fact));
+    }
+    for(const auto& row:bio_samples) {
+        poll_cancelled(cancelled,poll_index++);
+        IoAccessFact fact;
+        fact.kind=io_access_bio_sample;
+        fact.start_ns=row.start;fact.end_ns=row.end;fact.issuer_tid=row.tid;
+        fact.source_line=row.line;fact.path_id=row.path_id;
+        if(const auto* path=store.resource_path(row.path_id))fact.file_path=*path;
+        fact.operation_succeeded=row.path_resolution!=2;
+        fact.result_observed=false;
+        facts_.push_back(std::move(fact));
+    }
+    check_cancelled(cancelled);
+    for(std::size_t i=0;i<facts_.size();++i) {
+        const auto& fact=facts_[i];
+        if(fact.kind==io_access_block_request) {
+            by_issuer_[fact.issuer_tid].push_back(i);
+            if(fact.completion_observed&&fact.complete_tid!=fact.issuer_tid)
+                by_completer_[fact.complete_tid].push_back(i);
+        }else file_by_thread_[fact.issuer_tid].push_back(i);
+    }
+    const auto& block_facts=[&](std::size_t index){
+        return facts_[index].kind==io_access_block_request;};
+    for(std::size_t i=0;i<facts_.size();++i)if(block_facts(i))by_issue_time_.push_back(i);
+    std::stable_sort(by_issue_time_.begin(),by_issue_time_.end(),[&](std::size_t a,std::size_t b){
+        const auto& x=facts_[a];const auto& y=facts_[b];
+        return std::tie(x.start_ns,x.source_line,a)<std::tie(y.start_ns,y.source_line,b);
+    });
+    maximum_end_.reserve(by_issue_time_.size());I maximum=-1;
+    for(const auto index:by_issue_time_) {
+        poll_cancelled(cancelled,poll_index++);
+        const auto& fact=facts_[index];
+        maximum=std::max(maximum,fact.completion_observed?fact.end_ns:fact.start_ns);
+        maximum_end_.push_back(maximum);
+    }
+    check_cancelled(cancelled);
+}
+std::vector<const IoAccessFact*> IoAccessIndex::requests(I tid,I start,I end,
+        const std::vector<std::pair<I,I>>& scopes,std::size_t limit,const std::uint32_t* cancelled) const {
+    const auto exact=checked_scopes(start,end,scopes);
+    std::vector<std::size_t> candidates;
+    if(const auto found=by_issuer_.find(tid);found!=by_issuer_.end())
+        candidates.insert(candidates.end(),found->second.begin(),found->second.end());
+    if(const auto found=by_completer_.find(tid);found!=by_completer_.end())
+        candidates.insert(candidates.end(),found->second.begin(),found->second.end());
+    std::sort(candidates.begin(),candidates.end());
+    candidates.erase(std::unique(candidates.begin(),candidates.end()),candidates.end());
+    std::vector<const IoAccessFact*> selected;
+    std::size_t poll_index=0;
+    for(const auto index:candidates) {
+        poll_cancelled(cancelled,poll_index++);
+        const auto& fact=facts_[index];
+        bool inside=false;
+        if(exact.empty())inside=intersects(fact,start,end);
+        else for(const auto& [left,right]:exact)if(intersects(fact,left,right)){inside=true;break;}
+        if(inside)selected.push_back(&fact);
+    }
+    std::stable_sort(selected.begin(),selected.end(),[](const IoAccessFact* a,const IoAccessFact* b){
+        return std::tie(a->start_ns,a->end_ns,a->source_line)<std::tie(b->start_ns,b->end_ns,b->source_line);});
+    if(selected.size()>limit) {selected.resize(limit);truncated_.requests=true;}
+    check_cancelled(cancelled);
+    return selected;
+}
+std::vector<const IoAccessFact*> IoAccessIndex::in_flight(I start,I end,std::size_t limit,
+        const std::uint32_t* cancelled) const {
+    if(start<0||end<=start||end>kMaxExact)throw std::invalid_argument("invalid in-flight IO query scope");
+    // Prefix maxima let the search stop as soon as no earlier request can still
+    // be in service; the Trace is never rescanned.
+    auto lower=std::upper_bound(by_issue_time_.begin(),by_issue_time_.end(),end,
+        [&](I stamp,std::size_t index){return stamp<facts_[index].start_ns;});
+    std::vector<const IoAccessFact*> selected;
+    std::size_t poll_index=0;
+    while(lower!=by_issue_time_.begin()) {
+        const auto position=std::size_t(lower-by_issue_time_.begin())-1;
+        if(maximum_end_[position]<=start)break;
+        const auto& fact=facts_[by_issue_time_[position]];
+        poll_cancelled(cancelled,poll_index++);
+        if(fact.completion_observed&&fact.end_ns>start&&fact.start_ns<end)selected.push_back(&fact);
+        --lower;
+    }
+    std::stable_sort(selected.begin(),selected.end(),[](const IoAccessFact* a,const IoAccessFact* b){
+        return std::tie(a->start_ns,a->end_ns,a->source_line)<std::tie(b->start_ns,b->end_ns,b->source_line);});
+    if(selected.size()>limit) {selected.resize(limit);truncated_.in_flight=true;}
+    check_cancelled(cancelled);
+    return selected;
+}
+std::vector<const IoAccessFact*> IoAccessIndex::file_accesses(I tid,I start,I end,
+        const std::vector<std::pair<I,I>>& scopes,std::size_t limit,const std::uint32_t* cancelled) const {
+    const auto exact=checked_scopes(start,end,scopes);
+    std::vector<const IoAccessFact*> selected;
+    const auto found=file_by_thread_.find(tid);
+    if(found==file_by_thread_.end())return selected;
+    std::size_t poll_index=0;
+    for(const auto index:found->second) {
+        poll_cancelled(cancelled,poll_index++);
+        const auto& fact=facts_[index];
+        auto overlap=[&](I left,I right){return fact.start_ns<right&&fact.end_ns>left;};
+        bool inside=false;
+        if(exact.empty())inside=overlap(start,end);
+        else for(const auto& [left,right]:exact)if(overlap(left,right)){inside=true;break;}
+        if(inside)selected.push_back(&fact);
+    }
+    std::stable_sort(selected.begin(),selected.end(),[](const IoAccessFact* a,const IoAccessFact* b){
+        return std::tie(a->start_ns,a->end_ns,a->source_line)<std::tie(b->start_ns,b->end_ns,b->source_line);});
+    if(selected.size()>limit) {selected.resize(limit);truncated_.file_accesses=true;}
+    check_cancelled(cancelled);
+    return selected;
 }
 
 EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
