@@ -688,19 +688,38 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         name=request.query_params.get('name','upload');kind=request.query_params.get('kind','trace')
         validate_portal_upload_type(name,kind)
         sink=UploadSink(store,project,actor['id'],name,request.query_params.get('side','target'),kind,quota)
+        pending=bytearray();write_size=1024*1024
         def write_chunk(part):
             # Permission/database waits belong off the HTTP event loop, along
             # with disk writes; keep the fresh check before every chunk.
             auth.authorize(user(request),project,'dataset.write')
-            sink.write(part)
+            if sink.size+len(pending)+len(part)>quota['max_upload_bytes']:
+                raise WorkbenchError('upload_too_large',507)
+            # ASGI message sizes are transport-dependent. Bound the staging
+            # buffer and amortize capacity scans/locking across small messages.
+            data=memoryview(part);offset=0
+            while offset<len(data):
+                count=min(write_size-len(pending),len(data)-offset)
+                pending.extend(data[offset:offset+count]);offset+=count
+                if len(pending)==write_size:
+                    sink.write(bytes(pending));pending.clear()
+        def finish_upload():
+            auth.authorize(user(request),project,'dataset.write')
+            if pending:
+                sink.write(bytes(pending));pending.clear()
+                # Match the final stream permission check even when the last
+                # write was deferred until EOF.
+                auth.authorize(user(request),project,'dataset.write')
+            return sink.finish()
         try:
             async for part in request.stream():
                 await run_in_threadpool(write_chunk,part)
-            result=await run_in_threadpool(sink.finish)
+            result=await run_in_threadpool(finish_upload)
         except BaseException as exc:
             logging.getLogger(__name__).warning(
                 'stage=upload_stream status=interrupted request_id=%s received_bytes=%d error_type=%s error_code=%s',
-                request.state.request_id,sink.size,type(exc).__name__,getattr(exc,'code',''))
+                request.state.request_id,sink.size+len(pending),type(exc).__name__,getattr(exc,'code',''))
+            pending.clear()
             sink.abort();raise
         with store.db(write=True) as db:job=queued(db,actor,project,'prepare',{},identity('request'),result['id'])
         return dict(result,job=public_job(job))

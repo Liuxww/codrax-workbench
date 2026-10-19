@@ -66,18 +66,19 @@ def test_async_or_below_threshold_work_cannot_borrow_wall_time(tmp_path,options)
     assert not any(p['recipe_id']=='image_target_size' for p in proposals(row))
 
 
-def test_startup_uses_shared_advice_and_original_stage_boundaries(tmp_path):
+@pytest.mark.parametrize('work_ns,admitted',[(7_000_000,False),(10_000_000,True),(16_000_000,True)])
+def test_startup_uses_shared_advice_and_original_stage_boundaries(tmp_path,work_ns,admitted):
     text=STARTUP_TRACE.read_text(encoding='utf8')
     text=('com.example.app-100 (100) [000] .... 1.960000000: sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120\n'+text+
           'com.example.app-100 (100) [000] .... 2.050000000: sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120\n'+
-          'com.example.app-100 (100) [000] .... 2.012000000: print: B|100|Constructing StaticLayout\n'+
-          'com.example.app-100 (100) [000] .... 2.019000000: print: E\n')
+          'com.example.app-100 (100) [000] .... 2.002000000: print: B|100|Constructing StaticLayout\n'+
+          'com.example.app-100 (100) [000] .... 2.%09d: print: E\n'%(2_000_000+work_ns))
     lines=text.splitlines(keepends=True)
     lines.sort(key=lambda line:float(re.search(r' (\d+\.\d+): ',line)[1]))
     path=tmp_path/'startup.ftrace';path.write_text(''.join(lines),encoding='utf8')
     analysis=execute(tmp_path,path,kind='startup',startup=dict(application='com.example.app',synthetic=False,stop_at_first_frame=True))
     rows=analysis['startup_calculations']['findings']
-    assert any(p['recipe_id']=='text_reuse' for row in rows for p in proposals(row))
+    assert any(p['recipe_id']=='text_reuse' for row in rows for p in proposals(row))==admitted
     assert len(analysis['startup_calculations']['startups'])==1
 
 

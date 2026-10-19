@@ -110,6 +110,8 @@ def _frame_summary(frame):
             'original_root_cause_id','original_root_cause_ids','root_cause','evidence',
             'code_guidance','code_provenance') if key in cause}
         for cause in target.get('analysis_results') or []]}
+    if target.get('displayed_primary_problem') is not None:
+        summary['target']['displayed_primary_problem']=target['displayed_primary_problem']
     if target.get('optimization_proposals'):
         summary['target']['optimization_proposals']=target['optimization_proposals']
     return summary

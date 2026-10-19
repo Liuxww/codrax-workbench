@@ -37,6 +37,7 @@ class KernelSession <<C++>> {
   +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals
   +associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional
   +frame_preview_facts(scope): bounded state/call facts and scoped investigation wakes; explicit conclusion markers select displayed relations
+  +conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy
   +analyze_batch(batch, cancel): ResultBatch
   +close(): void
   +resident_bytes(): uint64
@@ -238,6 +239,7 @@ class EvidencePacket <<C++>> {
   +public_explanations(scope): measured stage roles; no independent causal admission
   +RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null
   +RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference
+  +IO count: native dev/inode filemap event counts when no path; unavailable object/count stays null, never a synthetic zero
 }
 class NativeFactStore <<C++>> {
   +state_rows / function_rows / point_rows: borrowed const facts
@@ -307,6 +309,7 @@ class NativeFrameWorkExplanation <<C++>> {
 class NativeExplanationProjection <<C++>> {
   +project_native_frame_explanations(result, manifest): saved report decisions
   +AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary
+  +IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded
 }
 class FramePresentationIndex <<C++>> {
   +FramePresentationIndex(Store, ControlView): source-local token indices
@@ -344,7 +347,7 @@ class ImageSolution <<C++>> {
 }
 class ResourceSolutionSupport <<C++>> {
   +call / locate: exact complete synchronous call binding; borrowed lifetime
-  +threshold: shared conclusion_impact_threshold; cancellation propagates
+  +threshold: shared scoped_impact_threshold; startup measured 10ms, frame ceil(scope/10); cancellation propagates
   +failure / ready: optional solution assembly; no root mutation or gain estimate
 }
 class SourceSnapshotVerifier <<C++>> {

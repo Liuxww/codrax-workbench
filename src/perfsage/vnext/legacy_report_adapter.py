@@ -1073,6 +1073,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             target['analysis_results'],primary_rank,
             impact_order=interval.get('conclusion_order')=='impact_descending')
         if omitted:target['analysis_results_omitted']=omitted
+        if profile.get('overview_conclusion_basis')=='displayed_first_conclusion':
+            from .problem_overview import displayed_problem
+            target['displayed_primary_problem']=displayed_problem(target)
         # Native proposal readiness and pattern matching are already decided;
         # publication only carries the saved result alongside original roots.
         if finding.get('native_optimization_proposals'):
@@ -1517,6 +1520,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     findings = recover_application_labels(findings,result.get('sources') or [],allow_recovery=False)
     by_id = {row['observation_id']: row for row in findings}
     profile = _report_profile(result, findings)
+    profile['overview_conclusion_basis']=result.get('overview_conclusion_basis')
     work_measurements = profile.get('_saved_work_measurements')
     if result.get('problem_aggregation_version')=='supported-mechanism-overview/1':profile['problem_overview_enabled']=True
     formal_groups = result.get('formal_groups') or []
@@ -1609,12 +1613,13 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
                             accounting=accounting, pending_compat=pending_compat, work_measurements=work_measurements)
     if profile['metric_kind']=='jank' and profile.get('problem_overview_enabled'):
         from .problem_overview import aggregate
-        core,distribution=aggregate(frames,by_id,target_total)
+        displayed_first=profile.get('overview_conclusion_basis')=='displayed_first_conclusion'
+        core,distribution=aggregate(frames,by_id,target_total,displayed_first=displayed_first)
         report['overview']['primary_core_issues']=report['overview']['core_issues']
         report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
         report['overview']['core_issues']=core
         report['overview']['root_cause_distribution']=distribution
-        report['overview']['problem_aggregation_basis']='frame_primary_conclusion'
+        report['overview']['problem_aggregation_basis']='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
         report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
     if profile['metric_kind']=='jank':
         from .page_distribution import page_distribution

@@ -2,7 +2,7 @@
 #include "unit_optimization_evidence.h"
 #include "hitrace_name.h"
 #include "marker_semantics.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 #include <stdexcept>
 #include <utility>
 
@@ -39,7 +39,7 @@ inline void locate(const Value& f,I tid,const Value& binding,const Value*& selec
         for(const auto& part:rows(at(f,family)))locate(at(part,"finding"),tid,binding,selected,ambiguous,c);
 }
 inline const Value* call(const Value& f,I tid,const Value& binding,const ControlView& c){const Value* p=nullptr;bool ambiguous=false;locate(f,tid,binding,p,ambiguous,c);return ambiguous?nullptr:p;}
-inline I threshold(const Value& f){return conclusion_impact_threshold(at(f,"start_ns").integer(),at(f,"end_ns").integer());}
+inline I threshold(const Value& f){return perfsage::unit::scoped_impact_threshold(f);}
 inline SolutionEvidence failure(const char* why){SolutionEvidence out;out.reason=why;return out;}
 inline SolutionEvidence ready(const char* why,const Value& contract,const Value& witness,std::string before,std::string after,const char* activation) {
     SolutionEvidence out;out.ready=true;out.reason=why;

@@ -181,8 +181,8 @@ def test_explicit_trace_problem_request_is_not_routed_to_old_report(service):
 
 
 @pytest.fixture
-def service(tmp_path):
-    app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',))
+def service(tmp_path,request):
+    app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),limits=getattr(request,'param',None))
     auth=app.state.auth
     admin=auth.create_user('admin','synthetic-password-1234',admin=True)
     analyst=auth.create_user('analyst','synthetic-password-1234',actor=admin)
@@ -325,6 +325,117 @@ def test_upload_chunk_permission_wait_does_not_block_health(service, monkeypatch
         finally:
             release.set()
         assert uploaded.result(timeout=5).status_code == 202
+
+
+def streamed_upload(service, parts, before_receive=lambda index:None):
+    """Exercise the real endpoint with controlled ASGI request-body boundaries."""
+    import asyncio
+    from starlette.requests import Request
+    app,client,headers,project,_=service
+    route=next(route for route in app.routes if getattr(route,'path','')==
+               '/api/workbench/v1/projects/{project}/uploads')
+    index=0
+    async def receive():
+        nonlocal index
+        before_receive(index)
+        if index==len(parts):return {'type':'http.request','body':b'','more_body':False}
+        part=parts[index];index+=1
+        if part is None:return {'type':'http.disconnect'}
+        return {'type':'http.request','body':part,'more_body':True}
+    values={**headers,'cookie':'perfsage_session='+client.cookies.get('perfsage_session')}
+    request=Request({'type':'http','method':'POST','path':'/synthetic-upload',
+                     'query_string':b'name=synthetic.ftrace','headers':[
+                         (key.lower().encode(),value.encode()) for key,value in values.items()]},receive)
+    request.state.request_id='synthetic-stream-request'
+    return asyncio.run(route.endpoint(project['id'],request))
+
+
+@pytest.mark.parametrize('sizes',[
+    [7168]*300+[29],
+    [1024*1024],
+    [2*1024*1024+31],
+    [0,13,0,17],
+])
+def test_upload_coalesces_parts_and_preserves_bytes_digest_and_publication(service,monkeypatch,sizes):
+    import hashlib
+    from pathlib import Path
+    from perfsage.workbench.inputs import UploadSink
+    app,_,_,_,_=service
+    parts=[bytes([index%251])*size for index,size in enumerate(sizes)]
+    content=b''.join(parts);writes=[];write=UploadSink.write
+    def observe(sink,part):
+        writes.append(len(part));return write(sink,part)
+    monkeypatch.setattr(UploadSink,'write',observe)
+    result=streamed_upload(service,parts)
+    expected=[1024*1024]*(len(content)//(1024*1024))
+    if len(content)%(1024*1024):expected.append(len(content)%(1024*1024))
+    assert writes==expected
+    with app.state.store.db() as db:
+        asset=db.execute('SELECT * FROM assets WHERE id=?',(result['asset_id'],)).fetchone()
+        assert asset['size']==len(content)
+        assert asset['sha256']==hashlib.sha256(content).hexdigest()
+        assert Path(asset['storage_path']).read_bytes()==content
+        assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==1
+        assert db.execute("SELECT COUNT(*) FROM jobs WHERE kind='prepare'").fetchone()[0]==1
+
+
+@pytest.mark.parametrize('size',[7168,1024*1024+17])
+def test_upload_disconnect_discards_buffer_and_partial_file(service,size):
+    from starlette.requests import ClientDisconnect
+    app,_,_,project,_=service
+    with pytest.raises(ClientDisconnect):streamed_upload(service,[b'x'*size,None])
+    with app.state.store.db() as db:
+        for table in ('assets','datasets','jobs'):
+            assert db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]==0
+    assert not list((app.state.store.project_dir(project['id'])/'uploads').iterdir())
+
+
+@pytest.mark.parametrize('service',[{'max_upload_bytes':100}],indirect=True)
+def test_upload_buffer_counts_toward_limit_before_sink_write(service,monkeypatch):
+    from perfsage.workbench.contracts import WorkbenchError
+    from perfsage.workbench.inputs import UploadSink
+    app,_,_,project,_=service
+    writes=[];monkeypatch.setattr(UploadSink,'write',lambda sink,part:writes.append(part))
+    with pytest.raises(WorkbenchError,match='upload_too_large'):
+        streamed_upload(service,[b'x'*60,b'y'*41])
+    assert writes==[]
+    assert not list((app.state.store.project_dir(project['id'])/'uploads').iterdir())
+
+
+@pytest.mark.parametrize('service',[{'max_project_bytes':100}],indirect=True)
+def test_upload_buffered_tail_still_enforces_project_capacity(service):
+    from perfsage.workbench.contracts import WorkbenchError
+    app,_,_,project,_=service
+    with pytest.raises(WorkbenchError,match='capacity_exceeded'):
+        streamed_upload(service,[b'x'*60,b'y'*41])
+    with app.state.store.db() as db:
+        for table in ('assets','datasets','jobs'):
+            assert db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]==0
+    assert not list((app.state.store.project_dir(project['id'])/'uploads').iterdir())
+
+
+def test_upload_empty_stream_has_no_records_or_temporary_file(service):
+    from perfsage.workbench.contracts import WorkbenchError
+    app,_,_,project,_=service
+    with pytest.raises(WorkbenchError,match='empty_upload'):streamed_upload(service,[])
+    with app.state.store.db() as db:
+        for table in ('assets','datasets','jobs'):
+            assert db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]==0
+    assert not list((app.state.store.project_dir(project['id'])/'uploads').iterdir())
+
+
+def test_upload_revocation_while_buffered_is_checked_before_next_part(service):
+    from perfsage.workbench.contracts import WorkbenchError
+    app,_,_,project,_=service
+    def revoke(index):
+        if index==1:
+            with app.state.store.db(write=True) as db:db.execute("UPDATE users SET enabled=0 WHERE username='analyst'")
+    with pytest.raises(WorkbenchError,match='unauthenticated'):
+        streamed_upload(service,[b'x'*7,b'y'*7],revoke)
+    with app.state.store.db() as db:
+        for table in ('assets','datasets','jobs'):
+            assert db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]==0
+    assert not list((app.state.store.project_dir(project['id'])/'uploads').iterdir())
 
 
 def test_upload_rechecks_revocation_and_logs_interrupted_bytes(service, monkeypatch, caplog):

@@ -10,7 +10,7 @@
 #include "analysis_evidence.h"
 #include "analysis_unit_contract.h"
 #include "marker_semantics.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 #include "state_source.h"
 #include "state_queries.h"
 #include "trace_engine.h"
@@ -1337,7 +1337,8 @@ ProjectedFrame project_absolute_frame(const ScopeDescriptor& scope,const ScopeEv
     absolute_output.plans=plans.data();absolute_output.wait_plan=wait_plan.data();
     std::array<I,1> postorder{};std::size_t postorder_count=0;void* frame_owner=nullptr;
     PerfsageFrameRequest request{&absolute_node,1,nullptr,0,&absolute_output,postorder.data(),&postorder_count};
-    if(perfsage_analyze_frames(&request,1,&frame_owner))
+    if(perfsage::analyze_frames_with_impact_threshold(&request,1,
+        perfsage::unit::startup_impact(scope)?perfsage::unit::startup_impact_minimum_ns:-1,&frame_owner))
         throw std::runtime_error("absolute frame validation failed");
     OwnedHandle release_frame(perfsage_frames_result_free);release_frame.value=frame_owner;
     return project_frame(scope,evidence,packet,absolute_output,absolute_node,&absolute_running,
@@ -1854,8 +1855,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             io_source_index(query,scope.source_index));
 
         const auto& policy=analysis_policy;
-        const double function_minimum=value_number(policy.at("function_load_min_duration_ms"),1.0);
-        const double function_ratio=value_number(policy.at("function_load_min_running_ratio"),.10);
+        const bool startup_objective=perfsage::unit::startup_impact(scope);
+        const double function_minimum=startup_objective?double(perfsage::unit::startup_impact_minimum_ns)/1e6:value_number(policy.at("function_load_min_duration_ms"),1.0);
+        const double function_ratio=startup_objective?0.0:value_number(policy.at("function_load_min_running_ratio"),.10);
         if(!std::isfinite(function_minimum)||function_minimum<0||!std::isfinite(function_ratio)||function_ratio<0)
             throw std::invalid_argument("invalid native function-load policy");
         std::vector<I> lexical(names.size());std::iota(lexical.begin(),lexical.end(),I(0));
@@ -2303,8 +2305,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                                 }
                             }
                     }
-                    const double child_minimum=value_number(analysis_policy.at("function_load_min_duration_ms"),1.0);
-                    const double child_ratio=value_number(analysis_policy.at("function_load_min_running_ratio"),.10);
+                    const double child_minimum=function_minimum;
+                    const double child_ratio=function_ratio;
                     child->function_groups.resize(std::max<std::size_t>(1,child->names.size()*6));
                     child->function_order.resize(std::max<std::size_t>(1,child->names.size()),-1);
                     child->function_selection.resize(8,-1);
@@ -2432,6 +2434,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             std::vector<I> dependency_scopes;dependency_scopes.reserve(exact.size()*2);
             for(const auto& span:exact)dependency_scopes.insert(dependency_scopes.end(),{span.first,span.second});
             perfsage::analysis::DependencyRequest dependency_request;
+            dependency_request.conclusion_minimum_ns=startup_objective?perfsage::unit::startup_impact_minimum_ns:-1;
             dependency_request.thread_id=scope.tid;dependency_request.start_ns=scope.start_ns;
             dependency_request.end_ns=scope.end_ns;dependency_request.scopes=dependency_scopes.data();
             dependency_request.scope_count=exact.size();
@@ -2534,7 +2537,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         } else {
             std::array<I,1> order{};std::size_t postorder_count=0;void* frame_owner=nullptr;
             PerfsageFrameRequest frame_request{&node,1,nullptr,0,&frame_output,order.data(),&postorder_count};
-            if(perfsage_analyze_frames(&frame_request,1,&frame_owner))throw std::runtime_error("native frame kernel failed");
+            if(perfsage::analyze_frames_with_impact_threshold(&frame_request,1,
+                startup_objective?perfsage::unit::startup_impact_minimum_ns:-1,&frame_owner))throw std::runtime_error("native frame kernel failed");
             OwnedHandle release_frame(perfsage_frames_result_free);release_frame.value=frame_owner;
             projected=project_frame(scope,*measured,*packet,frame_output,node,&running_result,
                 measured->metadata,analysis_policy,paired?&scope_deltas:nullptr);
@@ -2711,7 +2715,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 if(impact==0)impact=value_int(decision.at("candidate_impact_ns"),0);
                 if(impact==0)impact=value_int(member(member(decision,"function_detail"),"exclusive_running_ns"),0);
                 if(value_text(decision.at("status"))=="supported"&&
-                    impact>=perfsage::conclusion_impact_threshold(scope.start_ns,scope.end_ns))
+                    impact>=perfsage::unit::scoped_impact_threshold(scope))
                     append_frame_unique(frame_decisions,decision,part.thread_id,role,"thread_evidence");
             }
             for(const auto& receipt:extra.explanation_receipts.items())

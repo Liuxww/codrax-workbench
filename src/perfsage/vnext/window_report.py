@@ -213,8 +213,7 @@ def _window_finding(row):
             interval_work=row.get('interval_work') or [],
             explanations=list(row.get('explanations') or [])+frame_explanations+
                 _application_frame_conclusions(details,decision),
-            conclusion_order=('impact_descending' if len(decision.get('candidate_frames') or [])>1
-                              or row.get('frame_count',0)>1 or len(decision.get('pipeline_stages') or [])>1 else None),
+            conclusion_order='impact_descending',
             explanation_diagnostics=row.get('explanation_diagnostics') or [],
             frame_association=decision.get('association',decision.get('basis')),
             reverse_chains=decision.get('reverse_chains'),chain_diagnostics=decision.get('chain_diagnostics'),
@@ -375,6 +374,7 @@ def build_fence_window_payload(result):
             side='target',scope=finding['scope']))
     count=sum(finding['count'] for finding in findings)
     native=dict(schema='perfsage-vnext-analysis/1',analysis_mode='single_dataset',problem_aggregation_version='supported-mechanism-overview/1',
+        overview_conclusion_basis='displayed_first_conclusion',
         findings=findings,groups=groups,metrics=metrics,
         sources=[dict(source_id=str(index),side='target',status='observed')
                  for index in range(result.get('trace_count',0))],

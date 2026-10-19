@@ -1,5 +1,17 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-19 普通 HTTP 上传小块合并
+
+普通上传的接入编排仍由 Python `workbench.app.upload` 负责。ASGI 请求体消息边界
+不作为落盘工作单位：每个消息继续在线程池检查当前账号及项目权限，最多暂存
+1 MiB，满块调用既有 UploadSink.write，正常 EOF 写入剩余尾部后才 finish/登记任务。
+接收上限同时计算 sink.size 与缓冲字节；容量门、项目空间检查、摘要及最终登记仍由
+UploadSink 负责，不改变跨模块接口、数据库结构、缓存版本或分析内核。中断时缓冲
+不发布并清理该上传的临时文件；中断日志字节数包括已接受但尚未落盘的缓冲。
+额外驻留为每个上传一个有界缓冲及至多一个写入块副本，不缓存整份 Trace。
+同一项目并发容量检查仍在原容量门下执行；没有新增静默回退。浏览器刷新后恢复上传
+追踪、历史残留 .part 回收和事件循环忙循环定位不属于本次合并写入已完成的能力。
+
 ## 2026-10-19 Fence 报告质量与五条结论上限
 
 按用户明确的五条上限，在所有补充结论追加完毕后执行统一报告收口：多帧／流水线仍按
@@ -1193,6 +1205,12 @@ scope 查询和 Store，不经 Python 重解析。Python 报告投影负责 sche
 继续严格拒绝缺字段，不在 Python 猜测补写。
 
 ## 2026-10-19 启动桌面响应与结论缩略图
+
+启动报告的原生候选若全部为 insufficient，不得静默丢弃整页分析说明。报告只投影已存
+status、reason、impact_duration_ns、impact_threshold_ns 和 decision_audit.gaps，
+显示“根因尚未确认”和最多五条已测调查候选；顺序保持原生首因及候选优先级，重复首因
+仅显示一次。未量化字段不填零，不把候选计为已确认根因或加入其时长统计，也不为候选
+伪造证据图标记。缺少分析记录与有记录但准入不足分别保留，不调整内核阈值或统计。
 
 报告展示补充：启动投影优先保留顶层 `desktop_association`，仅在字段不存在时原样
 投影 `observation` 内已保存的桌面关联及线程／进程身份。概览与逐次详情明确显示关联
@@ -2777,6 +2795,22 @@ C++ 统一以半开分析范围时长的 10%（纳秒向上取整）检查结论
 原始 TOP 调度状态分类与多状态优先顺序不变，补充解释带实测影响、门槛与调度归属，
 合并后再次准入；详见 [结论准入约定](../conclusion-impact-admission.md)。
 
+### 2026-10-19 启动独立实测贡献门槛
+
+启动使用原生 `startup-absolute-impact/1`：10 ms 实测贡献下限，不再取整个启动
+总时长或 Running 的 10%。函数选择为 10 ms 独占 Running、零比例下限；覆盖、
+因果证据及所属调用完整性要求保留。帧使用 `frame-scope-ratio/1`，继续取半开
+分析范围的 10% 向上取整。根 finding 及原始状态结论携带 `conclusion_impact_policy`，
+结论保留 `impact_threshold_ns`；子调查从明确启动观测继承策略，补充合并与优化
+建议使用同一原生策略，Python 不重判准入。
+
+C++ 内部 DependencyRequest.conclusion_minimum_ns 默认为 -1，保持帧语义；
+启动显式传入 10000000。`analyze_frames_with_impact_threshold` 接通真实等待
+分支及绝对校验。现有 `perfsage_analyze_frames` 仍委托默认帧策略，不修改其
+C ABI 请求布局、数组步长或公开帧阈值接口。范围验证、取消与返回顺序保留。
+这是明确的业务变化，不重生成冻结输出基线；旧结果需重新分析，报告不能将
+已保存 insufficient 自行提升为 supported。
+
 
 ### 2026-10-17 Python 旧控制器退役
 
@@ -3020,3 +3054,22 @@ Running/Runnable 的激活前缀。它们以 ipc 阶段（与 vsync_request 共�
 因此末端 RequestNextVSync 很短时，中间 IPC 的长工作仍能准入并接受共用根因调查。
 长帧报告不把窗口级独立提交摘要混入根因列表；原始摘要仍保留。主线程首因未确认而
 已保存共用内核的 RenderThread participant 首因时，显示其原有名称先于描述性机制注解。
+
+## 2026-10-19 Fence 总览与最终帧页首条一致；IO 对象缺失计数
+
+用户授权窗口 Fence 报告采用 overview_conclusion_basis=displayed_first_conclusion。
+先完成帧页补充、稳定影响排序、未知归并和五条截断，再读取最终 analysis_results[0]；
+保存紧凑 displayed_primary_problem，通过已有 C++ problem_totals 去重计数与累计影响。
+总览不再从补充前的 problem_causes 独立选首因，展示名称沿用帧页原文；相同底层帧
+被不同窗口选中仍各记一个窗口，重复的同一窗口身份不重复计数。未知首条按未知类别
+记录次数，影响仍为 null，不作为已确认机制。原生根因、普通帧总览和检测账本不变。
+保留 primary_core_issues 等旧投影用于兼容；总览 basis 标记新口径。已准入的流水线
+影响可能大于主线程 doFrame，不再按主线程长度二次裁切保存的展示测量。外存帧摘要
+保留该紧凑首条，不重新加载全部帧证据或解析 Trace。
+
+IO 计数沿用既有 C++ IoSourceIndex 的同线程、半开范围内 filemap 事件统计：已有
+具体路径时显示路径，无路径时显示精确 dev + ino_text/ino 及其真实事件次数，其他
+对象保持各自计数。没有 IO 对象证据的 io_detail.count 由伪造 0 改为 null，报告
+显示“次数未记录／未记录文件路径或 dev/ino”，不以 Sleep 段数、线程总 IO 或其他
+范围的事件补齐。共享原生补充证据与 Python 只读格式化均保留该区分；不从文本
+重算次数，也不修改 IO 根因准入、等待影响或原 filemap 权重估算算法。

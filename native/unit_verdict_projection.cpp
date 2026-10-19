@@ -1,6 +1,6 @@
 #include "unit_verdict_projection.h"
 #include "public_mechanisms.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 
 #include <algorithm>
 #include <array>
@@ -373,7 +373,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto role=link.role;
         if(role=="render"||role=="renderthread"||role=="render_thread")render_tid=link.tid;
     }
-    const auto required=perfsage::conclusion_impact_threshold(scope.start_ns,scope.end_ns);
+    const auto required=perfsage::unit::scoped_impact_threshold(scope);
     evidence_value["public_mechanisms"]=packet.public_explanations(scope.start_ns,scope.end_ns,
         I(required),scope.tid,frame_identity,scope.tid,render_tid);
     const bool running_function_unconfirmed=!no_positive_pair&&primary_state==0&&
@@ -447,7 +447,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
                 primary["io_detail"]=detail;primary["io_detail"]["thread_name"]=query_metadata.at("thread_name");
             }
             else primary["io_detail"]=Object{{"file",Value()},{"file_identity_kind","unavailable"},
-                {"count",I(0)},{"impact_duration_ns",primary_impact},{"thread_id",scope.tid},
+                {"count",Value()},{"impact_duration_ns",primary_impact},{"thread_id",scope.tid},
                 {"thread_name",query_metadata.at("thread_name")}};
             primary["candidate_impact_ns"]=primary_impact;
         }
@@ -467,9 +467,10 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     primary["impact_duration_ns"]=primary_supported?Value(primary_impact):Value();
     primary["scheduler_state"]=kStates[std::size_t(primary_state)];
     primary["impact_threshold_ns"]=required;
+    primary["conclusion_impact_policy"]=perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope));
     if(primary_supported&&primary_impact<required) {
         primary["status"]="insufficient";
-        primary["reason"]="measured_impact_below_frame_threshold";
+        primary["reason"]=perfsage::unit::startup_impact(scope)?"measured_impact_below_startup_threshold":"measured_impact_below_frame_threshold";
         primary["impact_admission"]="below_threshold";
     }
     primary["evidence"]=evidence_value;
@@ -543,7 +544,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         } else if(state==4&&state_supported) {
             const auto detail=io_detail(evidence_value,scope);
             row["io_detail"]=detail.null()?Value(Object{{"file",Value()},
-                {"file_identity_kind","unavailable"},{"count",I(0)},
+                {"file_identity_kind","unavailable"},{"count",Value()},
                 {"impact_duration_ns",impact},{"thread_id",scope.tid}}):detail;
             row["io_detail"]["thread_name"]=query_metadata.at("thread_name");
             row["candidate_impact_ns"]=impact;
@@ -559,9 +560,10 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         row["impact_duration_ns"]=state_supported?Value(impact):Value();
         row["scheduler_state"]=kStates[std::size_t(state)];
         row["impact_threshold_ns"]=required;
+        row["conclusion_impact_policy"]=perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope));
         if(state_supported&&impact<required) {
             row["status"]="insufficient";
-            row["reason"]="measured_impact_below_frame_threshold";
+            row["reason"]=perfsage::unit::startup_impact(scope)?"measured_impact_below_startup_threshold":"measured_impact_below_frame_threshold";
             row["impact_admission"]="below_threshold";
         }
         if(state==primary_state)row=primary;
@@ -713,7 +715,8 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"selected_states",std::move(selected_states)},{"shares",std::move(shares)},
         {"exclusive_dominance_threshold",.60},{"cumulative_top_two_threshold",.80},{"max_states",3}};
     selection["branches"]=std::move(state_branches);
-    result.finding=Object{{"scope_identity",scope_identity(scope)},
+    result.finding=Object{{"conclusion_impact_policy",perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope))},
+        {"scope_identity",scope_identity(scope)},
         {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
         {"states_ns",state_values(evidence.states_ns)},{"unknown_ns",evidence.unknown_ns},
         {"primary_conclusion",primary},{"hypotheses",decisions},

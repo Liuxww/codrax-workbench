@@ -237,23 +237,24 @@
 <!-- ReportProjector -->
 <g id="node12" class="node">
 <title>ReportProjector</title>
-<polygon fill="#f3f4f6" stroke="none" points="1,-587.4 1,-628.4 1000.05,-628.4 1000.05,-587.4 1,-587.4"/>
-<text xml:space="preserve" text-anchor="start" x="472.54" y="-611.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="451.17" y="-597.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ReportProjector</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-567.4" font-family="Consolas" font-size="12.00">+project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-537" font-family="Consolas" font-size="12.00">+operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-506.6" font-family="Consolas" font-size="12.00">+render(view): ArtifactRef</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-476.2" font-family="Consolas" font-size="12.00">+bind native calculations to frozen input rows; restore order including failed rows</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-445.8" font-family="Consolas" font-size="12.00">+Python envelope / audit graph only; no root, coverage or impact recomputation</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-415.4" font-family="Consolas" font-size="12.00">+startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-385" font-family="Consolas" font-size="12.00">+Fence one conclusion list: saved multi&#45;frame verdicts, stable measured&#45;impact display order; original limits and native accounting unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-354.6" font-family="Consolas" font-size="12.00">+pipeline_selection: display native long&#45;frame admission, separate original doFrame duration and linked stage effective duration</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-324.2" font-family="Consolas" font-size="12.00">+pipeline_stages and resolution: read saved application/RS stage verdicts into one impact&#45;ordered window list; no per&#45;frame panels</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-293.8" font-family="Consolas" font-size="12.00">+finalize_conclusions: merge unresolved display rows, cap at five, remap primary evidence rank; folded BufferQueue detail and saved nested IO objects</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-263.4" font-family="Consolas" font-size="12.00">+window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-233" font-family="Consolas" font-size="12.00">+optional saved opportunity_validation audit: read&#45;only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-587.4 0,-587.4 1001.05,-587.4 1001.05,-587.4 0,-587.4"/>
-<polygon fill="none" stroke="#9ca3af" points="0,-221.6 0,-629.4 1001.05,-629.4 1001.05,-221.6 0,-221.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="1,-602.6 1,-643.6 1000.05,-643.6 1000.05,-602.6 1,-602.6"/>
+<text xml:space="preserve" text-anchor="start" x="472.54" y="-626.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="451.17" y="-613" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ReportProjector</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-582.6" font-family="Consolas" font-size="12.00">+project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-552.2" font-family="Consolas" font-size="12.00">+operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-521.8" font-family="Consolas" font-size="12.00">+render(view): ArtifactRef</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-491.4" font-family="Consolas" font-size="12.00">+bind native calculations to frozen input rows; restore order including failed rows</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-461" font-family="Consolas" font-size="12.00">+Python envelope / audit graph only; no root, coverage or impact recomputation</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-430.6" font-family="Consolas" font-size="12.00">+startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-400.2" font-family="Consolas" font-size="12.00">+Fence one conclusion list: saved multi&#45;frame verdicts, stable measured&#45;impact display order; original limits and native accounting unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-369.8" font-family="Consolas" font-size="12.00">+pipeline_selection: display native long&#45;frame admission, separate original doFrame duration and linked stage effective duration</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-339.4" font-family="Consolas" font-size="12.00">+pipeline_stages and resolution: read saved application/RS stage verdicts into one impact&#45;ordered window list; no per&#45;frame panels</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-309" font-family="Consolas" font-size="12.00">+finalize_conclusions: merge unresolved display rows, cap at five, remap primary evidence rank; folded BufferQueue detail and saved nested IO objects</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-278.6" font-family="Consolas" font-size="12.00">+window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-248.2" font-family="Consolas" font-size="12.00">+optional saved opportunity_validation audit: read&#45;only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-217.8" font-family="Consolas" font-size="12.00">+Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-602.6 0,-602.6 1001.05,-602.6 1001.05,-602.6 0,-602.6"/>
+<polygon fill="none" stroke="#9ca3af" points="0,-206.4 0,-644.6 1001.05,-644.6 1001.05,-206.4 0,-206.4"/>
 </g>
 <!-- ReportProjector&#45;&gt;ResultAsset -->
 <g id="edge9" class="edge">

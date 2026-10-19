@@ -6,7 +6,7 @@
 #include "unit_supplementary_explanations.h"
 #include "unit_buffer_dependencies.h"
 #include "unit_optimization_advisor.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -246,8 +246,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         if(const auto additions=work.find(id);additions!=work.end())
             causes=merge_frame_explanations(causes,additions->second,finding,control);
         project_blocking_evidence(causes,finding,control);
-        const auto minimum=perfsage::conclusion_impact_threshold(
-            f(finding,"start_ns").integer(),f(finding,"end_ns").integer());
+        const auto minimum=perfsage::unit::scoped_impact_threshold(finding);
         A admitted,rejected;
         for(auto cause:causes.items()) {
             const auto& milliseconds=f(cause,"impact_duration_ms");

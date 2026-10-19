@@ -2,7 +2,7 @@
 #include "aosp_markers.h"
 #include "analysis_dependencies.h"
 #include "public_mechanisms.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 #include "kernel_api.h"
 #include "marker_semantics.h"
 #include "scenario_investigation.h"
@@ -95,7 +95,7 @@ std::vector<Span> intervals(const V &value) {
   return unite(std::move(out));
 }
 I threshold(const V &finding, const V &) {
-  return perfsage::conclusion_impact_threshold(integer(finding,"start_ns"),integer(finding,"end_ns"));
+  return perfsage::unit::scoped_impact_threshold(finding);
 }
 
 bool excluded(const V &finding, const std::string &id) {
@@ -1613,10 +1613,22 @@ std::string wait_evidence(const V &value) {
            "：影响时长 " +
            fixed(double(integer(lock, "impact_duration_ns")) / 1e6) + " ms";
   const auto &io = f(value, "io_detail");
-  if (!io.null())
-    return "IO文件：" + text(io, "file") + " " +
-           std::to_string(integer(io, "count")) + "次，影响时长 " +
+  if (!io.null()) {
+    auto object=text(io,"file");
+    if(object.empty())object=text(io,"file_path");
+    if(object.empty())object=text(io,"path");
+    if(object.empty()&&!f(io,"dev").null()) {
+      const auto& device=f(io,"dev");
+      const auto& inode=f(io,"ino_text").null()?f(io,"ino"):f(io,"ino_text");
+      if(!inode.null())object="dev "+(std::holds_alternative<std::string>(device.data)?device.text():device.json())+
+          " ino "+(std::holds_alternative<std::string>(inode.data)?inode.text():inode.json());
+    }
+    if(object.empty())object="未记录文件路径或 dev/ino";
+    const auto* count=std::get_if<I>(&f(io,"count").data);
+    return "IO对象：" + object + "；" +
+           (count&&*count>=0?std::to_string(*count)+"次":"次数未记录") + "，影响时长 " +
            fixed(double(integer(io, "impact_duration_ns")) / 1e6) + " ms";
+  }
   const auto &supply = f(value, "supply_counterfactual");
   if (!supply.null())
     return "供给 " + fixed(real(f(supply, "supply_ratio")) * 100, 1) +

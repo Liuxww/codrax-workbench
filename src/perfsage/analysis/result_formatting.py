@@ -17,8 +17,9 @@ def io_object_label(detail):
     for key in ('file','file_path','path'):
         value=detail.get(key)
         if isinstance(value,str) and value.strip():return value
-    dev=detail.get('dev');ino=detail.get('ino_text',detail.get('ino'))
-    if dev is not None and ino is not None:return 'dev %s ino %s'%(dev,ino)
+    dev=detail.get('dev');ino=detail.get('ino_text')
+    if ino is None or ino=='':ino=detail.get('ino')
+    if dev is not None and dev!='' and ino is not None and ino!='':return 'dev %s ino %s'%(dev,ino)
     return None
 
 

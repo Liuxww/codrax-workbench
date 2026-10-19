@@ -20,6 +20,27 @@ def _boundary(name):
         'launcher_UP':'桌面点击抬手'}.get(name,name)
 
 
+def _analysis_diagnostics(findings):
+    """Expose saved admission outcomes; never promote an insufficient root."""
+    from .vnext.report_conclusions import MAX_FRAME_CONCLUSIONS
+    candidates=[];seen=set();supported=False
+    for finding in findings:
+        for hypothesis in [finding.get('primary_conclusion') or {}]+(finding.get('hypotheses') or []):
+            supported|=hypothesis.get('status')=='supported'
+            if hypothesis.get('status')!='insufficient':continue
+            key=(finding.get('observation_id'),hypothesis.get('mechanism'),hypothesis.get('function'))
+            if key in seen:continue
+            seen.add(key)
+            if len(candidates)>=MAX_FRAME_CONCLUSIONS:continue
+            audit=hypothesis.get('decision_audit') or {}
+            candidates.append(dict(title=_hypothesis_title(hypothesis),status='insufficient',
+                reason=hypothesis.get('reason') or audit.get('reason'),
+                impact_duration_ns=hypothesis.get('impact_duration_ns'),
+                impact_threshold_ns=hypothesis.get('impact_threshold_ns'),gaps=audit.get('gaps') or []))
+    return dict(status='supported' if supported else 'insufficient' if findings else 'unavailable',
+        candidates=candidates)
+
+
 def _response_preview(view,endpoint):
     """Render only saved native endpoint witnesses, without creating arrows."""
     if not view or not endpoint:return view
@@ -124,6 +145,7 @@ def project(result):
                 complete=row.get('completion_evidence','not_observed')),
             flow_analysis=dict(stages=stages,completion_observed='content' in durations),
             startup_causes=costs,supplementary_explanations=supplements,trace_view=view,
+            analysis_diagnostics=_analysis_diagnostics(owned),
             optimization_proposals=optimization_proposals,
             slices=[],execution_tracks=[],startup_comparison=dict(status=row.get('comparison_status','unpaired')))
         # Older native envelopes retain desktop facts only in observation.

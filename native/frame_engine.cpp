@@ -126,7 +126,7 @@ int auxiliary(const PerfsageFrameAux& input,PerfsageFrameOutput& out,
 }
 static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
     const int64_t* initial,size_t initial_count,PerfsageFrameOutput* output,
-    int64_t* postorder,size_t* postorder_count,void** handle) try {
+    int64_t* postorder,size_t* postorder_count,void** handle,int64_t impact_minimum=-1) try {
     if (!nodes || !count || !output || !postorder || !postorder_count || !handle ||
         (initial_count&&!initial)) return 2;
     *handle=nullptr;*postorder_count=0;
@@ -258,7 +258,7 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
                 node.running && node.running->functions) {
             const auto duration=node.running->functions->duration;
             if (duration>0 && duration<=9007199254740991LL &&
-                    out.java_impact<perfsage::conclusion_impact_threshold(0,duration) &&
+                    out.java_impact<(impact_minimum>=0?impact_minimum:perfsage::conclusion_impact_threshold(0,duration)) &&
                     wait[4]>0) wait[0]=0;
         }
         const auto status=perfsage_sleep_investigation_plan(wait.data(),path.data(),path.size(),node.maximum,out.wait_plan);
@@ -474,8 +474,9 @@ struct FrameBatchResult {
     ~FrameBatchResult() {for (auto* frame:frames) delete static_cast<FrameResult*>(frame);}
 };
 }
-PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest* requests,
-    size_t count,void** handle) try {
+int perfsage::analyze_frames_with_impact_threshold(const PerfsageFrameRequest* requests,
+    size_t count,int64_t impact_minimum,void** handle) try {
+    if(impact_minimum < -1 || impact_minimum > 9007199254740991LL)return 2;
     if (!handle || (count&&!requests)) return 2;
     *handle=nullptr;
     auto result=std::make_unique<FrameBatchResult>();
@@ -484,7 +485,7 @@ PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest* requests
         const auto& request=requests[i];
         const auto code=analyze_frame(request.nodes,request.count,
             request.initial,request.initial_count,request.output,request.postorder,
-            request.postorder_count,&result->frames[i]);
+            request.postorder_count,&result->frames[i],impact_minimum);
         if (code) return code;
         // The kernel owns final state/dependency decisions. The adapter only
         // restores source labels in the already computed postorder.
@@ -502,6 +503,10 @@ PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest* requests
     }
     *handle=result.release();return 0;
 } catch (...) {return 4;}
+PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest* requests,
+    size_t count,void** handle) {
+    return perfsage::analyze_frames_with_impact_threshold(requests,count,-1,handle);
+}
 PERFSAGE_KERNEL void perfsage_frames_result_free(void* handle) {
     delete static_cast<FrameBatchResult*>(handle);
 }

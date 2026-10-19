@@ -4,7 +4,7 @@
 #include "unit_json.h"
 #include "hitrace_name.h"
 #include "marker_semantics.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 #include "public_mechanisms.h"
 #include <algorithm>
 #include <cmath>
@@ -221,7 +221,7 @@ void advise(Value& finding,const ControlView& c,OptimizationEvidence& external) 
     const I a=at(finding,"start_ns").integer(-1),b=at(finding,"end_ns").integer(-1);
     if(a<0||b<=a) {audit["reason"]="invalid_scope";finding["native_optimization_proposals"]=std::move(proposals);
         finding["native_optimization_audit"]=std::move(audit);return;}
-    const I minimum=perfsage::conclusion_impact_threshold(a,b);
+    const I minimum=perfsage::unit::scoped_impact_threshold(finding);
     std::vector<Diagnosis> diagnoses;std::map<std::string,std::size_t> positions;
     const auto add=[&](const Value& cause,const std::string& ref) {
         if(!eligible(cause,minimum))return;

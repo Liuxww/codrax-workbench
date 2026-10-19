@@ -451,7 +451,7 @@ DependencyResult run_root_only(PreparedDependencyFrame root,const DependencyRequ
     node.wait_facts=wait.data();PerfsageFrameOutput outputs[1]{output};PerfsageFrameNode nodes[1]{node};
     std::array<I,1> order{};std::size_t ordered=0;void* owner=nullptr;
     PerfsageFrameRequest frame{nodes,1,request.ancestry,request.ancestry_count,outputs,order.data(),&ordered};
-    const auto code=perfsage_analyze_frames(&frame,1,&owner);
+    const auto code=perfsage::analyze_frames_with_impact_threshold(&frame,1,request.conclusion_minimum_ns,&owner);
     if(code) {
         result.primary_conclusion=Object{{"status","unknown"},{"causal_claim",false},
             {"reason","root frame evidence is unavailable"}};
@@ -709,7 +709,7 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
         std::vector<I> order(frames.size());std::size_t order_count=0;Owned calculated(perfsage_frames_result_free);
         PerfsageFrameRequest frame_request{nodes.data(),nodes.size(),request.ancestry,request.ancestry_count,
             outputs.data(),order.data(),&order_count};
-        require(perfsage_analyze_frames(&frame_request,1,&calculated.value),"dependency frame kernel");
+        require(perfsage::analyze_frames_with_impact_threshold(&frame_request,1,request.conclusion_minimum_ns,&calculated.value),"dependency frame kernel");
         check_cancel(request);
 
         std::vector<Value> conclusions(frames.size());

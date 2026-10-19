@@ -64,6 +64,11 @@ struct PerfsageFrameRequest {
 // A bounded batch crosses the language boundary once. Each frame retains its
 // own dependency ancestry, guards and output storage; no budget is shared.
 PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest*,size_t,void**);
+namespace perfsage {
+// Native host only. -1 retains per-node frame admission; a nonnegative value
+// supplies an explicit objective's absolute measured-impact floor. C ABI stays unchanged.
+int analyze_frames_with_impact_threshold(const PerfsageFrameRequest*,size_t,int64_t,void**);
+}
 PERFSAGE_KERNEL void perfsage_frames_result_free(void*);
 
 // Raw paired measurement feeds the existing frame engine without a Python

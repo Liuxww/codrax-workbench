@@ -79,6 +79,7 @@ struct DependencyWaitGraphState {
 };
 
 struct DependencyRequest {
+    std::int64_t conclusion_minimum_ns=-1; // native objective floor; -1 preserves frame policy
     std::int64_t thread_id=0,start_ns=0,end_ns=0;
     const std::int64_t* scopes=nullptr;std::size_t scope_count=0; // start,end pairs
     const std::int64_t* ancestry=nullptr;std::size_t ancestry_count=0;

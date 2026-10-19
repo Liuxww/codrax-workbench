@@ -1,5 +1,5 @@
 #include "unit_frame_explanations.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 #include "unit_operations.h"
 #include "unit_json.h"
 #include "marker_semantics.h"
@@ -62,7 +62,7 @@ const V& running(const V& finding) {
     return !direct.null()?direct:field(field(f,"resource_context"),"target_running_intervals");
 }
 I threshold(const V& finding,const V&) {
-    return perfsage::conclusion_impact_threshold(integer_or(field(finding,"start_ns")),integer_or(field(finding,"end_ns")));
+    return perfsage::unit::scoped_impact_threshold(finding);
 }
 
 V frame_policy(const V& finding,const V& fallback) {

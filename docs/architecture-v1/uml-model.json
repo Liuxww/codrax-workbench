@@ -460,6 +460,7 @@
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
         "frame_preview_facts(scope): bounded state/call facts and scoped investigation wakes; explicit conclusion markers select displayed relations",
+        "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
         "analyze_batch(batch, cancel): ResultBatch",
         "close(): void",
         "resident_bytes(): uint64",
@@ -1094,7 +1095,8 @@
         "pipeline_stages and resolution: read saved application/RS stage verdicts into one impact-ordered window list; no per-frame panels",
         "finalize_conclusions: merge unresolved display rows, cap at five, remap primary evidence rank; folded BufferQueue detail and saved nested IO objects",
         "window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query",
-        "optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]"
+        "optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]",
+        "Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged"
       ]
     },
     "PreparedReportFrames": {
@@ -1280,7 +1282,8 @@
         "wait impact projection: impact_duration_ns aliases measured impact_ns; missing is not zero",
         "public_explanations(scope): measured stage roles; no independent causal admission",
         "RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null",
-        "RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference"
+        "RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference",
+        "IO count: native dev/inode filemap event counts when no path; unavailable object/count stays null, never a synthetic zero"
       ]
     },
     "NativeFactStore": {
@@ -1374,7 +1377,8 @@
       "kind": "cpp",
       "members": [
         "project_native_frame_explanations(result, manifest): saved report decisions",
-        "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary"
+        "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary",
+        "IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded"
       ]
     },
     "OptimizationEvidence": {
@@ -1442,7 +1446,7 @@
       "implementation": "native/unit_resource_solution_support.h; header-only inline borrowed views and pure helpers; Agent 4 ownership",
       "members": [
         "call / locate: exact complete synchronous call binding; borrowed lifetime",
-        "threshold: shared conclusion_impact_threshold; cancellation propagates",
+        "threshold: shared scoped_impact_threshold; startup measured 10ms, frame ceil(scope/10); cancellation propagates",
         "failure / ready: optional solution assembly; no root mutation or gain estimate"
       ]
     },

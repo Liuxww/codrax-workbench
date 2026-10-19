@@ -1,5 +1,5 @@
 #include "unit_render_ui_rt.h"
-#include "conclusion_impact.h"
+#include "unit_conclusion_impact.h"
 #include "public_mechanisms.h"
 #include "hitrace_name.h"
 #include <string_view>
@@ -123,7 +123,7 @@ Value stage_record(const Stage& stage,const Value& finding,I start,I end,
     for(const auto& row:public_rows)if(get(row,"mechanism").text()==stage.id) {
         duplicate=witness!=nullptr;witness=&row;
     }
-    const auto minimum=perfsage::conclusion_impact_threshold(start,end);
+    const auto minimum=perfsage::unit::scoped_impact_threshold(finding);
     const auto& coverage=get(finding,"query_coverage");
     const bool covered=yes(get(coverage,"complete"))&&get(coverage,"unknown_ns").integer(-1)==0;
     const auto& responsibility=get(finding,"frame_responsibility");
@@ -174,7 +174,7 @@ RenderUiRtProjection project_render_ui_rt_evidence(const Value& findings,
         output.reservation.string_bytes+=record_strings;
         const auto& finding=(*input)[ordinal];
         const I start=get(finding,"start_ns").integer(-1),end=get(finding,"end_ns").integer(-1);
-        const auto minimum=perfsage::conclusion_impact_threshold(start,end);(void)minimum;
+        const auto minimum=perfsage::unit::scoped_impact_threshold(finding);(void)minimum;
         Array measurements;
         for(const auto& stage:stages)measurements.push_back(stage_record(stage,finding,start,end,control));
         // No flattening or summing of child threads. Each RT component keeps

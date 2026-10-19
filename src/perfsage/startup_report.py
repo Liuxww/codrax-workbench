@@ -119,6 +119,31 @@ def association_label(row):
         '<p class="sub">响应边界：'+e(boundary)+'</p>' if boundary else '')
 
 
+def analysis_diagnostic_html(row):
+    diagnostic=row.get('analysis_diagnostics') or {}
+    if not diagnostic or diagnostic.get('status')=='supported':return ''
+    reasons={'measured_impact_below_frame_threshold':'实测影响未达到当前准入阈值',
+        'measured_impact_below_startup_threshold':'实测影响未达到启动分析的贡献门槛',
+        'scheduler_scope_coverage_incomplete':'调度状态覆盖不完整',
+        'scheduler_facts_missing':'缺少调度状态事实',
+        'source_or_scope_evidence_unavailable':'来源或分析范围证据不可用',
+        'thread_identity_lifecycle_ambiguous':'线程归属存在歧义'}
+    gaps={'scheduler_state_coverage_incomplete':'调度状态覆盖不完整'}
+    duration=lambda value:'未量化' if value is None else '%.3f ms'%(value/1e6)
+    candidates=diagnostic.get('candidates') or []
+    body='<p>根因尚未确认。以下为已测调查候选，不作为已确认根因，也不计入根因统计。</p>'
+    if not candidates:return '<section class="startup-analysis-diagnostic">'+body+'<p>记录未提供可展示的调查候选。</p></section>'
+    rows=[]
+    for candidate in candidates:
+        reason=reasons.get(candidate.get('reason'),'现有证据未通过根因准入')
+        extra=[gaps[g] for g in candidate.get('gaps') or [] if g in gaps and gaps[g]!=reason]
+        if extra:reason+='；'+'；'.join(dict.fromkeys(extra))
+        rows.append([e(candidate['title']),duration(candidate.get('impact_duration_ns')),
+            duration(candidate.get('impact_threshold_ns')),e(reason)])
+    return '<section class="startup-analysis-diagnostic">'+body+table(
+        ['调查候选','实测影响','准入阈值','未确认原因'],rows)+'</section>'
+
+
 def med(stat):
     return stat['median'] if stat else None
 
@@ -314,11 +339,16 @@ def _single_report(result):
         core=[(part,cost) for part in stages if part['group']!='首帧后观察' for cost in part['causes']]
         core=list({cost.get('cause_id',id(cost)):(part,cost) for part,cost in core}.values())
         core.sort(key=lambda item:-item[1]['duration_ms'])
+        diagnostic=analysis_diagnostic_html(row)
         overview.append('<article><h2>'+e(row['application_name'])+'</h2>'+table(['启动指标','耗时'],metrics)+association_label(row)+
+            ('<h3>分析结论</h3>'+diagnostic if diagnostic else '')+
             '<h3>主要耗时</h3>'+table(['流程','具体工作','状态','耗时'],[
                 [e(p['stage']),e(c['title']),e(c['state']),'<b class="bad">'+fmt(c['duration_ms'],' ms')+'</b>']
                 for p,c in core[:5]])+'<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
         affected=[]
+        if not core and diagnostic:
+            findings.append('<article><h2>'+e(row['application_name'])+' · 根因尚未确认</h2>'+diagnostic+
+                '<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
         for part,cost in core[:8]:
             affected.append(dict(role='dependency' if cost['thread_name']!='主线程' else 'main',
                 path=cost['path'],name=cost['function_name'],reason=cost['title'],affected=[dict(
@@ -349,7 +379,7 @@ def _single_report(result):
             timeline(chart_row,max(1,chart_end-row['start_us']),affected,'target',single=True)+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">主要耗时工作</span><span style="--c:#2f6fed">执行过程</span>'+
             '<span style="--c:#9a6518">关键依赖线程／同步等待</span><span class="milestone-key">响应／'+first_label+'／完成</span></div>'+
-            '<h3>根因详情</h3><p data-startup-problem-status hidden aria-live="polite"></p>'+_cause_panels(row)+''.join(costs_html)+supplementary_evidence(row)+'</article>')
+            '<h3>根因详情</h3>'+diagnostic+'<p data-startup-problem-status hidden aria-live="polite"></p>'+_cause_panels(row)+''.join(costs_html)+supplementary_evidence(row)+'</article>')
     return _render_page(result,overview,findings,details,single=True)
 
 

@@ -102,7 +102,25 @@ def observation_identity(finding):
         finding.get('start_ns'),finding.get('end_ns')) if finding.get('start_ns') is not None else (finding['observation_id'],)
 
 
-def aggregate(frames,by_id,target_total):
+def displayed_problem(target):
+    """Read the final visible head verbatim; do not choose or re-rank a cause."""
+    from ..analysis.explanations import is_unresolved_placeholder
+    cause=next(iter(target.get('analysis_results') or []),None)
+    if not cause or not cause.get('root_cause'):return None
+    identity=cause.get('root_cause_id') or cause.get('mechanism') or 'unknown'
+    label=cause['root_cause'];scope=cause.get('root_cause_scope','unresolved')
+    amount=conclusion_impact_ms(cause)
+    estimated=(cause.get('impact_kind') in ('estimated','upper_bound') or is_llm_candidate(cause)
+               or identity=='unknown' or is_unresolved_placeholder(label))
+    return dict(key=scope+':'+identity+':'+cause_cluster_key(label),label=label,
+        mechanism=identified_mechanism(identity,cause.get('function') or (cause.get('function_detail') or {}).get('name')),
+        impact_ns=None if amount is None or estimated else int(round(amount*1e6)),spans=[],
+        exact_attribution=bool(cause.get('trace_markers')) and not estimated,
+        evidence_level='displayed_conclusion',evidence=cause.get('evidence') or '',
+        source=cause.get('source','deterministic_primary'),source_rank=cause.get('rank'))
+
+
+def aggregate(frames,by_id,target_total,*,displayed_first=False):
     buckets={};observations={};measurements=[]
     iterator=frames.iter_summaries() if hasattr(frames,'iter_summaries') else iter(frames)
     for frame in iterator:
@@ -110,9 +128,11 @@ def aggregate(frames,by_id,target_total):
         if not finding:continue
         # Only the frame's leading problem is a batch problem. Secondary
         # mechanisms stay in the frame record and the root-cause page.
-        cause=primary_problem((frame.get('target') or {}).get('problem_causes') or [])
+        target=frame.get('target') or {}
+        cause=(target.get('displayed_primary_problem') or displayed_problem(target)) if displayed_first else primary_problem(target.get('problem_causes') or [])
         if cause is None:continue
-        identity=observation_identity(finding);obs=observations.setdefault(identity,len(observations))
+        identity=(finding['observation_id'],) if displayed_first else observation_identity(finding)
+        obs=observations.setdefault(identity,len(observations))
         rows=[]
         amount=cause['impact_ns'] if cause['impact_ns'] is not None else -1
         for a,b in cause['spans'] or [(0,0)]:rows.append((0,0,a,b,amount,int(cause['exact_attribution'])))
@@ -120,10 +140,18 @@ def aggregate(frames,by_id,target_total):
             mechanism=cause['mechanism'],summary=cause['evidence'],members={},frame_keys=set()))
         bucket['frame_keys'].add(frame['frame_key'])
         bucket['members'].setdefault(identity,finding.get('scope') or {})
-        values,_=impacts(rows,1,max(0,int(finding.get('end_ns',0))-int(finding.get('start_ns',0))))
-        measured,exact,_=map(int,values[0]);measurements.append((bucket['code'],obs,measured,exact))
+        if displayed_first:
+            # The displayed cause already contains the admitted native amount,
+            # which can belong to a pipeline stage longer than the main frame.
+            measured,exact=amount,int(cause['exact_attribution'])
+        else:
+            values,_=impacts(rows,1,max(0,int(finding.get('end_ns',0))-int(finding.get('start_ns',0))))
+            measured,exact,_=map(int,values[0])
+        measurements.append((bucket['code'],obs,measured,exact))
     if not buckets:return [],[]
-    values,order=totals(measurements,len(buckets));dominant_values,_=totals(measurements,len(buckets),exclusive=True)
+    values,order=totals(measurements,len(buckets))
+    dominant_values=values if displayed_first else totals(measurements,len(buckets),exclusive=True)[0]
+    basis='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
     ordered=list(buckets.values());bucket_keys=list(buckets);core=[];distribution=[]
     for position in order:
         bucket=ordered[int(position)];duration,count,unknown,exact=map(int,values[int(position)])
@@ -137,8 +165,8 @@ def aggregate(frames,by_id,target_total):
             unknown_impact_frames=unknown,total_frame_ratio=round(count/max(1,target_total)*100,1),
             representative_frame_keys=sorted(bucket['frame_keys'])[:3],main_app_name=location['app_name'],
             main_test_scene_name=location['test_scene_name'],main_atom_scene_operation=location['atom_scene_operation'],
-            main_atom_operations=locations,aggregation_basis='frame_primary_conclusion'))
+            main_atom_operations=locations,aggregation_basis=basis))
         dominant_count=int(dominant_values[int(position),1])
         if dominant_count:distribution.append(dict(root_cause=bucket['label'],affected_frames=dominant_count,
-            total_frame_ratio=round(dominant_count/max(1,target_total)*100,1),aggregation_basis='largest_measured_mechanism'))
+            total_frame_ratio=round(dominant_count/max(1,target_total)*100,1),aggregation_basis=basis if displayed_first else 'largest_measured_mechanism'))
     return core,distribution
