@@ -95,7 +95,7 @@ def supplementary_evidence(row):
                '%s（ART 线程 ID %s，Linux TID 未确认）' % (event['owner_runtime_name'],event['owner_runtime_id'])
                if event.get('owner_runtime_name') else '未提供')]
             for event in events])
-    return text+proposals
+    return text+''.join(_causal_detail_markup(cause) for cause in causes)+proposals
 
 
 def association_label(row):
@@ -305,6 +305,56 @@ def _stage_metrics(row):
             ['完成',fmt(row['durations_ms'].get('content'),' ms') if flow.get('completion_observed') else '未观测']]
 
 
+def _causal_detail_markup(hypothesis,depth=0):
+    """Display bounded saved native work and dependency details; never solve."""
+    if not isinstance(hypothesis,dict) or depth>=16:return ''
+    from .analysis.results import wait_evidence_text,_hypothesis_title
+    from .analysis.result_formatting import impact_text,io_object_label
+    output=[]
+    function=hypothesis.get('function_detail') or {}
+    work=function.get('workload_details') or []
+    if work:
+        output.append('<h4>调用下钻与独占负载</h4>'+table(
+            ['已记录调用路径','工作边界','独占 Running','包含子调用 Running','调用次数'],[
+                [e(' → '.join(item.get('path') or [item['name']])),
+                 '叶子调用' if item.get('work_kind')=='recorded_leaf' else '自身负载（已扣除子调用）',
+                 fmt(item['exclusive_running_ns']/1e6,' ms'),
+                 fmt(item['inclusive_running_ns']/1e6,' ms'),item.get('calls','—')]
+                for item in work]))
+        output.append('<p class="sub">路径取自已记录调用，负载按函数独占 Running 计量；明细不能与父级或等待影响重复相加。未记录的更深调用无法推断。</p>')
+    priority=hypothesis.get('priority_detail') or {}
+    if priority:
+        output.append('<h4>Runnable 优先级与 CPU 调度</h4><p>'+e(wait_evidence_text(hypothesis))+'</p>')
+        competitors=priority.get('competitors') or []
+        if competitors:output.append(table(['同期运行线程','TID','调度优先级','同期 Running'],[
+            [e(str(item.get('thread_name') or item.get('thread_id','未记录'))),
+             e(str(item.get('thread_id','未记录'))),
+             e(str(item['scheduler_priority'])) if item.get('scheduler_priority') is not None else '未记录',
+             fmt(item['running_ns']/1e6,' ms') if item.get('running_ns') is not None else '未量化']
+            for item in competitors]))
+    lock=hypothesis.get('wait_detail') or {}
+    if lock:output.append('<h4>锁／D 状态证据</h4><p>'+e(wait_evidence_text(hypothesis))+'</p>')
+    io=hypothesis.get('io_detail') or {}
+    if io:
+        output.append('<h4>IO 对象与等待</h4>'+table(['文件或设备／inode','次数','影响时长'],[
+            [e(io_object_label(item) or '未记录文件路径或 dev/ino'),
+             item.get('count') if item.get('count') is not None else '未记录',e(impact_text(item))]
+            for item in [io]+list(io.get('other_files') or [])]))
+    sleep=hypothesis.get('sleep_detail') or {}
+    if sleep:
+        thread=sleep.get('blocker_thread_name') or '线程'
+        tid=sleep.get('blocker_thread_id')
+        if tid is not None:thread+=' (TID %s)'%tid
+        output.append('<h4>唤醒链与阻塞线程</h4><p>'+e(thread)+'；已观测依赖贡献 '+
+            e('未量化' if sleep.get('contribution_ns') is None else '%.2f ms'%(sleep['contribution_ns']/1e6))+'</p>')
+        nested=sleep.get('root_cause') or {}
+        if nested:
+            status='已确认' if nested.get('status')=='supported' else '待确认'
+            output.append('<p>'+e(status+'：'+_hypothesis_title(nested))+'；'+e(wait_evidence_text(nested))+'</p>')
+            output.append(_causal_detail_markup(nested,depth+1))
+    return ''.join(output)
+
+
 def _cause_panels(row):
     """Report-only projection of shared startup causes, one selectable panel per cause."""
     from .analysis.results import wait_evidence_text
@@ -321,7 +371,8 @@ def _cause_panels(row):
                 b>p['start_us'] and a<p['end_us'] for a,b in cost['intervals_us'])))
             panels.append('<details data-startup-cause-title="'+e(cost['title'])+'" data-startup-cause-thread="'+e(cost['thread_name'])+'" data-startup-cause-impact="'+str(cost.get('impact_ms',cost['duration_ms']))+'" data-startup-problem-start="'+str((lo-row['start_us'])/1000)+'" data-startup-problem-end="'+str((hi-row['start_us'])/1000)+'"><summary>'+e('／'.join(involved))+' · '+e(cost['title'])+'</summary>'+
                 table(['线程','具体工作','状态','耗时','调用次数'],[[e(cost['thread_name']),e(cost['title']),e(cost['state']),fmt(cost['duration_ms'],' ms'),cost['count']]])+
-                ('<h4>根因证据</h4>'+''.join('<p>'+e(t)+'</p>' for t in evidence) if evidence else '')+'</details>')
+                ('<h4>根因证据</h4>'+''.join('<p>'+e(t)+'</p>' for t in evidence) if evidence else '')+
+                ''.join(_causal_detail_markup(h) for h in cost.get('wait_root_causes',[]))+'</details>')
     return ''.join(panels)
 
 

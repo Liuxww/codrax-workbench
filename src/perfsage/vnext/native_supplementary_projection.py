@@ -59,7 +59,7 @@ def append_native_supplementary(existing,finding):
             row['impact_duration_ns']=impact
             row['evidence']+='；实测贡献 %.2f ms'%(impact/1e6)
         for field in ('signature_key','thread_role','root_cause_scope','function_detail',
-                      'io_detail','wait_detail','network_detail','scheduler_state',
+                      'io_detail','wait_detail','network_detail','priority_detail','sleep_detail','scheduler_state',
                       'impact_threshold_ns','impact_ratio','impact_admission'):
             if verdict.get(field) is not None:row[field]=verdict[field]
         identity=key(row)

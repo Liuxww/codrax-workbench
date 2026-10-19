@@ -90,8 +90,10 @@ def _wait_evidence_text(h):
     supply=h.get('supply_counterfactual') or {}
     if supply:return '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
     priority=h.get('priority_detail') or {}
-    if priority:return '优先级 %s，Runnable %.2f ms'%(priority.get('target_priority',priority.get('blocker_thread_priority','')),
-        priority.get('runnable_ns',h.get('observed_ns',0))/1e6)
+    if priority:
+        selected=next((priority[key] for key in ('target_priority','selected_priority','blocker_thread_priority')
+            if priority.get(key) is not None),'未记录')
+        return '优先级 %s，Runnable %.2f ms'%(selected,priority.get('runnable_ns',h.get('observed_ns',0))/1e6)
     from .result_formatting import impact_text
     measured=impact_text(h)
     if measured!='未量化':return '影响时长 '+measured

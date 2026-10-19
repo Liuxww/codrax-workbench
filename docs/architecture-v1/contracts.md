@@ -2811,6 +2811,16 @@ C ABI 请求布局、数组步长或公开帧阈值接口。范围验证、取�
 这是明确的业务变化，不重生成冻结输出基线；旧结果需重新分析，报告不能将
 已保存 insufficient 自行提升为 supported。
 
+启动深度明细补充：C++ 在已测量的共享函数排序上发布
+`function_detail.workload_details`，最多 5 个达到本目标门槛的独占负载项。
+每项保存 calls、独占／包含子调用 Running 与 wall、代表性已记录调用 path、
+path_complete、work_kind（recorded_leaf／residual_self）及最多 16 个源调用引用。
+路径最多 64 层，缺祖先或遇到环标记不完整；不能将代表路径当作全部调用具有同一
+祖先，也不能用父级包围时长替代叶子负载。原始首因与顺序、统计及帧结果保持。
+Sleep 子调查继承启动策略并携带同一明细；Runnable、D、IO 仍使用共用原生调查。
+报告只展示保存的优先级／竞争线程、阻塞线程链及末端问题、锁 caller 与 IO 对象，
+不复算负载或将未确认子根因晋升。缺更深点位明确保留已扣除子调用的自身负载。
+
 
 ### 2026-10-17 Python 旧控制器退役
 
@@ -3073,3 +3083,21 @@ IO 计数沿用既有 C++ IoSourceIndex 的同线程、半开范围内 filemap �
 显示“次数未记录／未记录文件路径或 dev/ino”，不以 Sleep 段数、线程总 IO 或其他
 范围的事件补齐。共享原生补充证据与 Python 只读格式化均保留该区分；不从文本
 重算次数，也不修改 IO 根因准入、等待影响或原 filemap 权重估算算法。
+
+
+## 2026-10-19 Fence 按整份 Trace 的应用负载选取
+
+ScopePlanner 在 Fence 范围反查之前，按来源和平台缓存应用主线程候选，累计整份 Trace
+已观测调度 Running 纳秒并降序排列；同量按 TID 升序稳定选择。AOSP 排除明确的
+Anim／android.anim／android.ui／android.display 等系统线程及已证明非进程主线程的回调。
+负载不使用 doFrame 包围时长、阻塞时间或仅窗口内 CPU 时间；缺失调度不能推算 CPU。
+显式 thread_id／tid／main_thread_id 保持优先。应用名显示别名仍不构成线程所有权证据。
+frame_decision.application_selection 保存 method、load_scope、selected_thread_id 和候选
+thread_id／thread_name／process_id／running_ns／scheduler_observed；空候选、缺调度和零负载同量均可审计。
+已证明的 AOSP 应用主线程即使没有任何帧点位仍参与选择，不把缺帧误作其他应用的证据。
+Fence 反查、三周期时间回退及 Buffer 生产者反查均限于选定应用；没有该应用窗口帧
+时保留未找到，不借其他应用的帧补齐。已关联的同进程独立提交及 RS 阶段规则保持。
+鸿蒙原生 NativeWindow 客户端即使没有 UI 帧回调，也按已证明的应用主线程身份参与负载排序；
+其独立内容生产者继续使用原有的类型化归属链。已证明非主线程及明确系统回调在所有平台排除。
+这是用户授权的 Fence 应用选择业务修正，不改普通帧首因、检测阈值、缓存版本与预算；
+没有 Python 业务回退，也不恢复其他暂停迁移。

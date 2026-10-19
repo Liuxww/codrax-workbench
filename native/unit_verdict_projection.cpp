@@ -200,7 +200,7 @@ Value priority_detail(const PerfsageFrameAux& auxiliary,const PerfsageFrameOutpu
         {"low_priority_minimum_ns",output.priority_choices[3]},{"competitors",std::move(competitors)}};
 }
 Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunningResult* running,
-        bool include_others) {
+        bool include_others,I work_minimum=-1) {
     if(!running||!running->functions||!running->functions->selection||
             !running->functions->groups||!running->functions->order)return Value();
     const auto& function=*running->functions;const auto position=function.selection[0];
@@ -224,6 +224,53 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
                 {"exclusive_wall_ns",row[2]},{"inclusive_wall_ns",row[4]}});
         }
         detail["other_function_details"]=std::move(others);
+    }
+    if(work_minimum>=0) {
+        // Reuse the shared exclusive-load ordering, not inclusive phase wall
+        // time. Borrow the call graph only while projecting bounded evidence.
+        std::map<I,const I*> indexed;std::set<I> parents;
+        std::map<I,const I*> representative;
+        for(std::size_t i=0;i+8<evidence.calls.size;i+=9) {
+            const auto* call=evidence.calls.data+i;
+            indexed[call[3]]=call;
+            if(call[7]==1)parents.insert(call[4]);
+            if(call[7]==1&&call[8])representative.emplace(call[6],call);
+        }
+        Array work;std::set<I> selected_names;
+        for(std::size_t pos=0;pos<evidence.names.size&&work.size()<5;++pos) {
+            const I name=function.order[pos];
+            if(name<0||std::size_t(name)>=evidence.names.size||!selected_names.insert(name).second)continue;
+            const auto* load=function.groups+std::size_t(name)*6;
+            if(load[0]<=0||load[1]<work_minimum)continue;
+            const auto sample=representative.find(name);if(sample==representative.end())continue;
+            Array reverse_path;std::set<I> visited;const auto* call=sample->second;
+            bool path_complete=true;
+            while(call) {
+                if(!visited.insert(call[3]).second||reverse_path.size()>=64) {path_complete=false;break;}
+                if(call[6]>=0&&std::size_t(call[6])<evidence.names.size)
+                    reverse_path.emplace_back(evidence.names.data[call[6]]);
+                if(call[4]==0)break;
+                const auto parent=indexed.find(call[4]);
+                if(parent==indexed.end()||parent->second[0]>call[0]||parent->second[1]<call[1]) {
+                    path_complete=false;break;
+                }
+                call=parent->second;
+            }
+            std::reverse(reverse_path.begin(),reverse_path.end());
+            Array sources;const auto source_count=std::min(evidence.calls.size/9,evidence.source_calls.size/2);
+            for(std::size_t j=0;j<source_count&&sources.size()<16;++j)
+                if(evidence.calls.data[j*9+6]==name&&evidence.calls.data[j*9+7]==1&&evidence.calls.data[j*9+8])
+                    sources.emplace_back(evidence.source_calls.data[j*2+1]);
+            work.emplace_back(Object{{"name",evidence.names.data[name]},{"calls",load[0]},
+                {"exclusive_running_ns",load[1]},{"inclusive_running_ns",load[3]},
+                {"exclusive_wall_ns",load[2]},{"inclusive_wall_ns",load[4]},
+                {"impact_threshold_ns",work_minimum},{"path",std::move(reverse_path)},
+                {"path_complete",path_complete},{"path_basis","representative_recorded_call"},
+                {"work_kind",parents.count(sample->second[3])?"residual_self":"recorded_leaf"},
+                {"source_call_ids",std::move(sources)}});
+        }
+        detail["workload_details"]=std::move(work);
+        detail["workload_measurement"]="exclusive_running/1";
     }
     return detail;
 }
@@ -390,7 +437,8 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"supply_counterfactual",Value()},{"running_clue",Value()},
         {"running_mechanism",Value()},{"thread_business_context",Value()}};
     if(primary_state==0&&primary_code==0&&running&&running->integers&&running->integers[0]==3) {
-        const auto detail=selected_function_detail(evidence,running,true);
+        const auto detail=selected_function_detail(evidence,running,true,
+            perfsage::unit::startup_impact(scope)?required:-1);
         if(!detail.null()) {
             primary["function"]=detail.at("name");primary["function_detail"]=detail;
             primary["other_function_details"]=detail.at("other_function_details");
@@ -529,7 +577,8 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             row["outcome"]="stop";
         }
     if(state==0&&code==0&&running&&running->integers&&running->integers[0]==3) {
-            const auto detail=selected_function_detail(evidence,running,false);
+            const auto detail=selected_function_detail(evidence,running,false,
+                perfsage::unit::startup_impact(scope)?required:-1);
             if(!detail.null()) {
                 row["function"]=detail.at("name");row["function_detail"]=detail;
                 if(!state_supported)row["candidate_impact_ns"]=detail.at("exclusive_running_ns");

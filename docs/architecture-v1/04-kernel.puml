@@ -38,6 +38,7 @@ class KernelSession <<C++>> {
   +associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional
   +frame_preview_facts(scope): bounded state/call facts and scoped investigation wakes; explicit conclusion markers select displayed relations
   +conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy
+  +startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions
   +analyze_batch(batch, cancel): ResultBatch
   +close(): void
   +resident_bytes(): uint64
@@ -78,6 +79,7 @@ class FactIndex <<C++>> {
 }
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
+  +select_fence_application(source, platform): whole-Trace main-thread Running ranking cached per source; exclude system workers; explicit TID wins; constrain reverse/time/buffer candidates; include native content clients without UI callbacks
   +append_desktop_response(unique click, existing first-frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference
   +ContentPathIndex: shared UI/independent producer associations, existing root rules
   +bind_observation_identity(source, input window, exact frame scope): StableObservationId

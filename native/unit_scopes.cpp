@@ -174,6 +174,57 @@ struct FrameRef {
     std::string name,platform;
 };
 
+// Fence application inference is Trace-owned, rather than a side effect of
+// whichever callback happens to be nearest the observation window.
+Value fence_application_selection(const Store& store,const std::vector<FrameRef>& frames,
+    const std::string& platform,const perfsage::unit::ControlView& control) {
+    std::set<I> tids,observed;
+    const bool harmony=platform=="harmony";
+    for(const auto& frame:frames)if(frame.platform==(harmony?"harmony":"aosp"))observed.insert(frame.tid);
+    // Include native content clients without UI callbacks as well as apps
+    // with missing frame markers. Both still have a Trace-owned main thread.
+    for(const auto& thread:store.thread_names()) {
+        const auto* pid=store.process_id(thread.first);
+        if(pid&&*pid==thread.first&&thread.second.find('.')!=std::string::npos)observed.insert(thread.first);
+    }
+    for(const auto tid:observed) {
+        const auto* pid=store.process_id(tid);
+        const auto* name=store.thread_name(tid);
+        std::string normalized=name?*name:std::string();
+        std::transform(normalized.begin(),normalized.end(),normalized.begin(),
+            [](unsigned char c){return char(std::tolower(c));});
+        static const std::set<std::string> system_threads={"anim","android.anim","android.ui",
+            "android.display","android.fg","android.bg","android.io","android.hft",
+            "surfaceflinger","system_server","render_service"};
+        if(system_threads.count(normalized)||normalized.rfind("android.anim.",0)==0||
+           (!harmony&&!app_thread(store,tid))||(pid&&*pid>0&&*pid!=tid))continue;
+        tids.insert(tid);
+    }
+    std::vector<std::pair<I,I>> ranked;
+    for(const auto tid:tids) {
+        check_cancelled(control);I running=0;
+        // Scheduler rows are disjoint. Sum CPU Running only, across the entire
+        // source; doFrame duration and blocked time are not CPU load.
+        for(const auto& state:store.state_rows(tid))if(state.kind==1&&state.end>state.start)
+            running+=state.end-state.start;
+        ranked.emplace_back(tid,running);
+    }
+    std::sort(ranked.begin(),ranked.end(),[](const auto& a,const auto& b){
+        return a.second!=b.second?a.second>b.second:a.first<b.first;
+    });
+    Array candidates;
+    for(const auto& candidate:ranked) {
+        const auto* name=store.thread_name(candidate.first);const auto* pid=store.process_id(candidate.first);
+        candidates.emplace_back(Object{{"thread_id",candidate.first},{"thread_name",name?Value(*name):Value()},
+            {"process_id",pid?Value(*pid):Value()},{"running_ns",candidate.second},
+            {"scheduler_observed",!store.state_rows(candidate.first).empty()}});
+    }
+    return Object{{"method","trace_application_running_load"},{"load_scope","whole_trace"},
+        {"tie_break","thread_id_ascending"},{"selected_thread_id",ranked.empty()?Value():Value(ranked.front().first)},
+        {"candidates",std::move(candidates)}};
+}
+using FenceApplicationCache=std::map<std::pair<std::size_t,std::string>,Value>;
+
 I function_identity(const Store& store,std::size_t index,const Function& row) {
     return text(store.metadata.at("source_ref_kind"))=="sqlite_row_id"?row.line:static_cast<I>(index);
 }
@@ -916,7 +967,7 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
 
 void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sources,const Value& row,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& range_policy,const std::string& requested_kind,
-    const perfsage::unit::ControlView& control) {
+    const perfsage::unit::ControlView& control,std::optional<I> fence_application_tid={}) {
     check_cancelled(control);
     if(!object(row)) {
         plan.external_frame_resolution.push(Object{{"status","invalid_scope_row_not_an_object"},
@@ -948,7 +999,9 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         plan.external_frame_resolution.push(Object{{"status","invalid_or_missing_half_open_range"},
             {"source_index",std::int64_t(*source)},{"observation",row}});return;
     }
-    I tid=0;const bool has_tid=get_int_any(row,{"thread_id","tid","main_thread_id"},tid)&&tid>0;
+    I tid=0;bool has_tid=get_int_any(row,{"thread_id","tid","main_thread_id"},tid)&&tid>0;
+    // A present but empty inference intentionally admits no application frames.
+    if(fence_application_tid){tid=*fence_application_tid;has_tid=true;}
     std::set<I> owned_tids;
     if(const auto* renders=array(row.at("render_thread_ids")))for(const auto& value:*renders) {
         const auto* render_tid=integer(value);if(render_tid&&*render_tid>0)owned_tids.insert(*render_tid);
@@ -1133,7 +1186,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& policy,const std::string& kind,
     const perfsage::unit::ControlView& control,const perfsage::unit::ScopePlan* discovered_startups=nullptr,
     WindowStartupIndexCache* window_indices=nullptr,WindowSubmissionIndexCache* submission_indices=nullptr,
-    ContentPathIndexCache* content_indices=nullptr,HarmonyFrameDetailCache* harmony_indices=nullptr) {
+    ContentPathIndexCache* content_indices=nullptr,HarmonyFrameDetailCache* harmony_indices=nullptr,
+    FenceApplicationCache* application_selections=nullptr) {
     const auto resolutions=plan.external_frame_resolution.items().size(),qualities=plan.fence_quality.items().size(),begin=plan.scopes.size();
     check_cancelled(control);
     // A user window is an observation, including when it cannot be analysed.
@@ -1160,6 +1214,23 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 unavailable["window"]=row;unavailable["observation"]=row;
                 if(!row.at("row").null())unavailable["row"]=row.at("row");
                 plan.external_frame_resolution.push(std::move(unavailable));return;
+            }
+        }
+    }
+    Value application_selection;I application_tid=0;
+    if((kind=="fence-gap"||kind=="fence-window")&&object(row)) {
+        if(get_int_any(row,{"thread_id","tid","main_thread_id"},application_tid)&&application_tid>0)
+            application_selection=Object{{"method","explicit_thread"},{"selected_thread_id",application_tid}};
+        else if(application_selections) {
+            const auto source=source_by_identity(sources,row);
+            if(source&&sources.entries[*source].store) {
+                const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
+                const auto key=std::make_pair(*source,platform);
+                auto found=application_selections->find(key);
+                if(found==application_selections->end())found=application_selections->emplace(key,
+                    fence_application_selection(*sources.entries[*source].store,frame_refs[*source],platform,control)).first;
+                application_selection=found->second;
+                application_tid=application_selection.at("selected_thread_id").integer();
             }
         }
     }
@@ -1210,7 +1281,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             plan.scopes.push_back(std::move(scope));
         }
         plan.external_frame_resolution.push(std::move(resolution));
-    } else add_explicit_row_impl(plan,sources,row,frame_refs,policy,kind,control);
+    } else add_explicit_row_impl(plan,sources,row,frame_refs,policy,kind,control,
+        application_selection.null()?std::optional<I>{}:std::optional<I>{application_tid});
     if(!object(row))return;
     // Keep the frozen input row separate from derived frame decisions and
     // observation/query identities, including explicit-thread windows.
@@ -1234,6 +1306,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const auto threshold=threshold_from_rate(row,policy.at("jank_detection"),platform=="harmony"||platform=="openharmony");
     Array content_paths;Value content_link_diagnostics;
     std::set<I> confirmed_application_pids;
+    if(application_tid>0)if(const auto* pid=store.process_id(application_tid);pid&&*pid>0)
+        confirmed_application_pids.insert(*pid);
     for(std::size_t i=begin;i<plan.scopes.size();++i)
         if(plan.scopes[i].source_index==*source)
             if(const auto* pid=store.process_id(plan.scopes[i].tid);pid&&*pid>0)confirmed_application_pids.insert(*pid);
@@ -1242,6 +1316,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
         for(const auto& producer:index->reverse_fence(start,end,lookback,text(row.at("application_name")),control,&content_link_diagnostics,confirmed_application_pids)) {
+            if(!application_selection.null()&&
+               (application_tid<=0||!confirmed_application_pids.count(producer.pid)))continue;
             content_paths.push_back(producer.evidence);
             const bool main=producer.application_tid>0;
             const I tid=main?producer.application_tid:producer.tid;
@@ -1384,6 +1460,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         {"frame_search_source",content_frame_linked?"buffer_producer_reverse":
             qualities<plan.fence_quality.items().size()?
                 text(plan.fence_quality.items()[qualities].at("selection_method")):"explicit_thread_window"}};
+    if(!application_selection.null())decision["application_selection"]=application_selection;
     const bool time_fallback=text(decision.at("frame_search_source"))=="fixed_lookback";
     decision["matching_method"]=time_fallback?"time_window":content_frame_linked?"buffer_association":
         text(decision.at("frame_search_source"))=="fence_reverse"?"fence_association":"explicit_thread_window";
@@ -3560,8 +3637,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     WindowSubmissionIndexCache submission_indices;
     ContentPathIndexCache content_indices;
     HarmonyFrameDetailCache harmony_indices;
+    FenceApplicationCache application_selections;
     if(rows)for(const auto& row:*rows)add_explicit_row(plan,sources,row,frame_refs,range_policy,kind,control,
-        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices);
+        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices,&application_selections);
     I catalogue_rows=0;
     if(local_scopes)for(const auto& row:*local_scopes) {
         // scope_catalog rows label observed frames; their business intervals
