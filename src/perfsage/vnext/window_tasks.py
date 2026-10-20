@@ -47,6 +47,13 @@ def _task(db,run_id):
     return json.loads(row[0]),row[1],bool(row[2]),row[3]
 
 
+def _task_control(db,run_id):
+    """Read live cancellation/ownership without materializing the frozen input."""
+    row=db.execute('SELECT cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+    if not row:raise ValueError('unknown window task')
+    return bool(row[0]),row[1]
+
+
 def _input_identity(path,configuration):
     identity=((configuration.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
     if identity:
@@ -256,7 +263,7 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
             with catalog.db() as db:db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=?',(time()+120,run_id,owner))
     def is_cancelled():
         with catalog.db(write=False) as db:
-            _,_,cancelled,current=_task(db,run_id)
+            cancelled,current=_task_control(db,run_id)
             return cancelled or current!=owner
     def commit(path,batch):
         with publication_guard():
@@ -273,9 +280,7 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
         # holds the workspace-wide SQLite writer lock.
         with gate.hold():
             with catalog.db(write=False) as db:
-                state=db.execute('SELECT cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
-            if not state:raise ValueError('unknown window task')
-            cancelled,current=state
+                cancelled,current=_task_control(db,run_id)
             if current!=owner:raise RuntimeError('task lease superseded before publication')
             if cancelled:raise RuntimeError('task cancelled before publication')
             with catalog.db() as db:
