@@ -1,5 +1,16 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 两侧完整版本列表准备
+
+ConsoleIntentRouter在明确的“两列表对比”语法上保留完整version_name及产品字段；
+ConsoleCommand仅为version sources复用每侧2组/总4组的既有上限。ConsoleActionExecutor
+先完成所有metadata校验，再分别登记target/baseline dataset，等两侧ready才沿现有
+确认门禁进入一个analysis。会话局部准备状态保存两侧独立幂等key及已确认dataset，
+不再让单个versionImportPending覆盖另一side的重试身份；不新增调度器/数据库表。
+行为测试覆盖完整label/方向/超限、真实HTTP两dataset全部groups/分页纳入与单次jobs
+排队、浏览器元数据失败零登记、侧失败重试、准备未就绪、会话改变与并发重复请求。
+01-application类图同步，原生及冻结分析golden不变。
+
 ## 2026-10-21 优先级方向与父方 witness 接线
 
 计算修复直接落在 C++：SourceEntry 只保存可信上下文解析结果，EvidencePacket 与

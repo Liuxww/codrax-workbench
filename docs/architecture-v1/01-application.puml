@@ -95,6 +95,7 @@ class LinkInputAcquisition <<service>> {
 class ConsoleIntentRouter <<module>> {
   +report follow-up: bounded published facts + allowlisted research excerpts; separate research and observed evidence
   +command_plan(message, metadata): ConsoleCommand?
+  +literal_version_comparison(message): 1..2 complete literal labels per target/baseline side
   +execution_mode(command, message, metadata): auto | review
   +stream status.phase?: received / locating_data / reading_report / processing / waiting_model / generating_answer; provisional text only
 }
@@ -102,11 +103,13 @@ class ConsoleCommand <<value>> {
   +application_name: literal selector from dialogue/form; optional, frozen in analysis request
   +action: registered console action
   +parameters: grounded resource references
+  +version sources: <=2 per side; product_name + complete version_name retained
   +execution: server-owned auto | review
 }
 class ConsoleActionExecutor <<module>> {
   +fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion
   +applyAssistantPlan(command, generation): Promise
+  +prepareAssistantVersionComparison: all-metadata preflight; per-side confirmed datasets and request keys; both ready -> one analysis
   +assistantRunMutation(generation, action): Promise
   +runAssistantAnalysis(generation): Promise
   +assistantActivity: total elapsed; slow-model notice after 15s; finish / error / abort clear timer; no reasoning disclosure

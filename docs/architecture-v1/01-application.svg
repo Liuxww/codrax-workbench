@@ -384,70 +384,73 @@
 <!-- ConsoleIntentRouter -->
 <g id="node15" class="node">
 <title>ConsoleIntentRouter</title>
-<polygon fill="#f3f4f6" stroke="none" points="1,-1307.4 1,-1348.4 914.28,-1348.4 914.28,-1307.4 1,-1307.4"/>
-<text xml:space="preserve" text-anchor="start" x="428.74" y="-1331.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="394.64" y="-1317.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleIntentRouter</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-1287.4" font-family="Consolas" font-size="12.00">+report follow&#45;up: bounded published facts + allowlisted research excerpts; separate research and observed evidence</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-1257" font-family="Consolas" font-size="12.00">+command_plan(message, metadata): ConsoleCommand?</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-1226.6" font-family="Consolas" font-size="12.00">+execution_mode(command, message, metadata): auto | review</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-1196.2" font-family="Consolas" font-size="12.00">+stream status.phase?: received / locating_data / reading_report / processing / waiting_model / generating_answer; provisional text only</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-1307.4 0,-1307.4 915.28,-1307.4 915.28,-1307.4 0,-1307.4"/>
-<polygon fill="none" stroke="#9ca3af" points="0,-1184.8 0,-1349.4 915.28,-1349.4 915.28,-1184.8 0,-1184.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="1,-1298.6 1,-1339.6 914.28,-1339.6 914.28,-1298.6 1,-1298.6"/>
+<text xml:space="preserve" text-anchor="start" x="428.74" y="-1322.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="394.64" y="-1309" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleIntentRouter</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-1278.6" font-family="Consolas" font-size="12.00">+report follow&#45;up: bounded published facts + allowlisted research excerpts; separate research and observed evidence</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-1248.2" font-family="Consolas" font-size="12.00">+command_plan(message, metadata): ConsoleCommand?</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-1217.8" font-family="Consolas" font-size="12.00">+literal_version_comparison(message): 1..2 complete literal labels per target/baseline side</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-1187.4" font-family="Consolas" font-size="12.00">+execution_mode(command, message, metadata): auto | review</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-1157" font-family="Consolas" font-size="12.00">+stream status.phase?: received / locating_data / reading_report / processing / waiting_model / generating_answer; provisional text only</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-1298.6 0,-1298.6 915.28,-1298.6 915.28,-1298.6 0,-1298.6"/>
+<polygon fill="none" stroke="#9ca3af" points="0,-1145.6 0,-1340.6 915.28,-1340.6 915.28,-1145.6 0,-1145.6"/>
 </g>
 <!-- ConsoleCommand -->
 <g id="node16" class="node">
 <title>ConsoleCommand</title>
-<polygon fill="#f3f4f6" stroke="none" points="1200.38,-1405.4 1200.38,-1446.4 1823.36,-1446.4 1823.36,-1405.4 1200.38,-1405.4"/>
-<text xml:space="preserve" text-anchor="start" x="1487.55" y="-1429.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1456.64" y="-1415.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleCommand</text>
-<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1385.4" font-family="Consolas" font-size="12.00">+application_name: literal selector from dialogue/form; optional, frozen in analysis request</text>
-<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1355" font-family="Consolas" font-size="12.00">+action: registered console action</text>
-<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1324.6" font-family="Consolas" font-size="12.00">+parameters: grounded resource references</text>
-<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1294.2" font-family="Consolas" font-size="12.00">+execution: server&#45;owned auto | review</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1199.38,-1405.4 1199.38,-1405.4 1824.36,-1405.4 1824.36,-1405.4 1199.38,-1405.4"/>
-<polygon fill="none" stroke="#9ca3af" points="1199.38,-1282.8 1199.38,-1447.4 1824.36,-1447.4 1824.36,-1282.8 1199.38,-1282.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="1200.38,-1404.6 1200.38,-1445.6 1823.36,-1445.6 1823.36,-1404.6 1200.38,-1404.6"/>
+<text xml:space="preserve" text-anchor="start" x="1487.55" y="-1428.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1456.64" y="-1415" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleCommand</text>
+<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1384.6" font-family="Consolas" font-size="12.00">+application_name: literal selector from dialogue/form; optional, frozen in analysis request</text>
+<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1354.2" font-family="Consolas" font-size="12.00">+action: registered console action</text>
+<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1323.8" font-family="Consolas" font-size="12.00">+parameters: grounded resource references</text>
+<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1293.4" font-family="Consolas" font-size="12.00">+version sources: &lt;=2 per side; product_name + complete version_name retained</text>
+<text xml:space="preserve" text-anchor="start" x="1208.38" y="-1263" font-family="Consolas" font-size="12.00">+execution: server&#45;owned auto | review</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1199.38,-1404.6 1199.38,-1404.6 1824.36,-1404.6 1824.36,-1404.6 1199.38,-1404.6"/>
+<polygon fill="none" stroke="#9ca3af" points="1199.38,-1251.6 1199.38,-1446.6 1824.36,-1446.6 1824.36,-1251.6 1199.38,-1251.6"/>
 </g>
 <!-- ConsoleIntentRouter&#45;&gt;ConsoleCommand -->
 <g id="edge16" class="edge">
 <title>ConsoleIntentRouter&#45;&gt;ConsoleCommand</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M915.19,-1309.62C1007.8,-1318.25 1103.34,-1327.14 1190.05,-1335.22"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1189.76,-1338.01 1197.99,-1335.96 1190.28,-1332.43 1189.76,-1338.01"/>
-<text xml:space="preserve" text-anchor="middle" x="1057.33" y="-1333.9" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">ground explicit command</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M915.19,-1289.09C1007.8,-1298.42 1103.34,-1308.05 1190.05,-1316.78"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1189.75,-1319.56 1197.99,-1317.58 1190.31,-1313.99 1189.75,-1319.56"/>
+<text xml:space="preserve" text-anchor="middle" x="1057.33" y="-1315.09" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">ground explicit command</text>
 </g>
 <!-- AssistantKnowledgeQuery -->
 <g id="node22" class="node">
 <title>AssistantKnowledgeQuery</title>
-<polygon fill="#f3f4f6" stroke="none" points="1249.86,-1208.4 1249.86,-1249.4 1773.88,-1249.4 1773.88,-1208.4 1249.86,-1208.4"/>
-<text xml:space="preserve" text-anchor="start" x="1487.55" y="-1232.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1432.15" y="-1218.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AssistantKnowledgeQuery</text>
-<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1188.4" font-family="Consolas" font-size="12.00">+registered source IDs / filters / bounded page / continuation</text>
-<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1158" font-family="Consolas" font-size="12.00">+fixed snapshot and access domain; versioned source refs</text>
-<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1127.6" font-family="Consolas" font-size="12.00">+research / implemented / verified / approved / activated / applicable states</text>
-<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1097.2" font-family="Consolas" font-size="12.00">+read only; no arbitrary host paths or corpus in prompt</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1248.86,-1208.4 1248.86,-1208.4 1774.88,-1208.4 1774.88,-1208.4 1248.86,-1208.4"/>
-<polygon fill="none" stroke="#9ca3af" points="1248.86,-1085.8 1248.86,-1250.4 1774.88,-1250.4 1774.88,-1085.8 1248.86,-1085.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="1249.86,-1177.4 1249.86,-1218.4 1773.88,-1218.4 1773.88,-1177.4 1249.86,-1177.4"/>
+<text xml:space="preserve" text-anchor="start" x="1487.55" y="-1201.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1432.15" y="-1187.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AssistantKnowledgeQuery</text>
+<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1157.4" font-family="Consolas" font-size="12.00">+registered source IDs / filters / bounded page / continuation</text>
+<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1127" font-family="Consolas" font-size="12.00">+fixed snapshot and access domain; versioned source refs</text>
+<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1096.6" font-family="Consolas" font-size="12.00">+research / implemented / verified / approved / activated / applicable states</text>
+<text xml:space="preserve" text-anchor="start" x="1257.86" y="-1066.2" font-family="Consolas" font-size="12.00">+read only; no arbitrary host paths or corpus in prompt</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1248.86,-1177.4 1248.86,-1177.4 1774.88,-1177.4 1774.88,-1177.4 1248.86,-1177.4"/>
+<polygon fill="none" stroke="#9ca3af" points="1248.86,-1054.8 1248.86,-1219.4 1774.88,-1219.4 1774.88,-1054.8 1248.86,-1054.8"/>
 </g>
 <!-- ConsoleIntentRouter&#45;&gt;AssistantKnowledgeQuery -->
 <g id="edge26" class="edge">
 <title>ConsoleIntentRouter&#45;&gt;AssistantKnowledgeQuery</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M915.19,-1224.15C1025.89,-1213.73 1140.77,-1202.92 1239.77,-1193.61"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1239.78,-1196.42 1247.48,-1192.88 1239.26,-1190.84 1239.78,-1196.42"/>
-<text xml:space="preserve" text-anchor="middle" x="1057.33" y="-1223.87" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">C11 bounded research/knowledge lookup (target)</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M915.19,-1197.11C1025.89,-1185.96 1140.77,-1174.38 1239.77,-1164.41"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1239.81,-1167.22 1247.48,-1163.63 1239.24,-1161.65 1239.81,-1167.22"/>
+<text xml:space="preserve" text-anchor="middle" x="1057.33" y="-1196.58" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">C11 bounded research/knowledge lookup (target)</text>
 </g>
 <!-- ConsoleActionExecutor -->
 <g id="node17" class="node">
 <title>ConsoleActionExecutor</title>
-<polygon fill="#f3f4f6" stroke="none" points="14.2,-1709.8 14.2,-1750.8 901.09,-1750.8 901.09,-1709.8 14.2,-1709.8"/>
-<text xml:space="preserve" text-anchor="start" x="428.74" y="-1733.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="386.87" y="-1720.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleActionExecutor</text>
-<text xml:space="preserve" text-anchor="start" x="22.2" y="-1689.8" font-family="Consolas" font-size="12.00">+fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion</text>
-<text xml:space="preserve" text-anchor="start" x="22.2" y="-1659.4" font-family="Consolas" font-size="12.00">+applyAssistantPlan(command, generation): Promise</text>
-<text xml:space="preserve" text-anchor="start" x="22.2" y="-1629" font-family="Consolas" font-size="12.00">+assistantRunMutation(generation, action): Promise</text>
-<text xml:space="preserve" text-anchor="start" x="22.2" y="-1598.6" font-family="Consolas" font-size="12.00">+runAssistantAnalysis(generation): Promise</text>
-<text xml:space="preserve" text-anchor="start" x="22.2" y="-1568.2" font-family="Consolas" font-size="12.00">+assistantActivity: total elapsed; slow&#45;model notice after 15s; finish / error / abort clear timer; no reasoning disclosure</text>
-<text xml:space="preserve" text-anchor="start" x="22.2" y="-1537.8" font-family="Consolas" font-size="12.00">+UI: conversation selectedJob separate from visible detailJob; scoped late reads; explicit&#45;only task overlay; polling never opens it</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="13.2,-1709.8 13.2,-1709.8 902.09,-1709.8 902.09,-1709.8 13.2,-1709.8"/>
-<polygon fill="none" stroke="#9ca3af" points="13.2,-1526.4 13.2,-1751.8 902.09,-1751.8 902.09,-1526.4 13.2,-1526.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="14.2,-1725 14.2,-1766 901.09,-1766 901.09,-1725 14.2,-1725"/>
+<text xml:space="preserve" text-anchor="start" x="428.74" y="-1749.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="386.87" y="-1735.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleActionExecutor</text>
+<text xml:space="preserve" text-anchor="start" x="22.2" y="-1705" font-family="Consolas" font-size="12.00">+fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion</text>
+<text xml:space="preserve" text-anchor="start" x="22.2" y="-1674.6" font-family="Consolas" font-size="12.00">+applyAssistantPlan(command, generation): Promise</text>
+<text xml:space="preserve" text-anchor="start" x="22.2" y="-1644.2" font-family="Consolas" font-size="12.00">+prepareAssistantVersionComparison: all&#45;metadata preflight; per&#45;side confirmed datasets and request keys; both ready &#45;&gt; one analysis</text>
+<text xml:space="preserve" text-anchor="start" x="22.2" y="-1613.8" font-family="Consolas" font-size="12.00">+assistantRunMutation(generation, action): Promise</text>
+<text xml:space="preserve" text-anchor="start" x="22.2" y="-1583.4" font-family="Consolas" font-size="12.00">+runAssistantAnalysis(generation): Promise</text>
+<text xml:space="preserve" text-anchor="start" x="22.2" y="-1553" font-family="Consolas" font-size="12.00">+assistantActivity: total elapsed; slow&#45;model notice after 15s; finish / error / abort clear timer; no reasoning disclosure</text>
+<text xml:space="preserve" text-anchor="start" x="22.2" y="-1522.6" font-family="Consolas" font-size="12.00">+UI: conversation selectedJob separate from visible detailJob; scoped late reads; explicit&#45;only task overlay; polling never opens it</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="13.2,-1725 13.2,-1725 902.09,-1725 902.09,-1725 13.2,-1725"/>
+<polygon fill="none" stroke="#9ca3af" points="13.2,-1511.2 13.2,-1767 902.09,-1767 902.09,-1511.2 13.2,-1511.2"/>
 </g>
 <!-- ConsoleActionExecutor&#45;&gt;AnalysisApplication -->
 <g id="edge18" class="edge">
@@ -466,15 +469,15 @@
 <!-- ConsoleActionExecutor&#45;&gt;InputPreparationPort -->
 <g id="edge19" class="edge">
 <title>ConsoleActionExecutor&#45;&gt;InputPreparationPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M744.78,-1751.68C1056.36,-1874.27 1510.87,-2053.1 1510.87,-2053.1 1510.87,-2053.1 1510.87,-2053.1 4725.75,-2053.1 4725.75,-2053.1 5324.24,-1854.1 5324.24,-1854.1 5324.24,-1854.1 5653.86,-1565.56 5780.46,-1454.74"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M783.65,-1766.97C1092.75,-1888.59 1510.87,-2053.1 1510.87,-2053.1 1510.87,-2053.1 1510.87,-2053.1 4725.75,-2053.1 4725.75,-2053.1 5324.24,-1854.1 5324.24,-1854.1 5324.24,-1854.1 5653.86,-1565.56 5780.46,-1454.74"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="5782.11,-1457.02 5786.28,-1449.64 5778.42,-1452.81 5782.11,-1457.02"/>
 <text xml:space="preserve" text-anchor="middle" x="2869.71" y="-2056.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">existing input admission APIs</text>
 </g>
 <!-- ConsoleActionExecutor&#45;&gt;ConsoleCommand -->
 <g id="edge17" class="edge">
 <title>ConsoleActionExecutor&#45;&gt;ConsoleCommand</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M790.66,-1526.4C877.98,-1496.76 948.28,-1472.9 948.28,-1472.9 948.28,-1472.9 1063.97,-1450.73 1190.43,-1426.5"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1190.73,-1429.29 1198.06,-1425.04 1189.68,-1423.79 1190.73,-1429.29"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M835.33,-1511.24C900.76,-1489.03 948.28,-1472.9 948.28,-1472.9 948.28,-1472.9 1063.97,-1447.44 1190.43,-1419.62"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1190.86,-1422.39 1198.07,-1417.93 1189.65,-1416.92 1190.86,-1422.39"/>
 <text xml:space="preserve" text-anchor="middle" x="1057.33" y="-1476.2" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">validated intent only</text>
 </g>
 <!-- AssistantOperationPlan -->

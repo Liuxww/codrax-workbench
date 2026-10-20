@@ -233,7 +233,9 @@ def validate_parameters(action, value, message, context):
     if 'name' in value and (not isinstance(value['name'],str) or not 1<=len(value['name'])<=128 or value['name'] not in message):raise ValueError('project name must be literal')
     if 'sources' in value:
         sources=value['sources']
-        if not isinstance(sources,list) or len(sources)!=2:raise ValueError('comparison requires two explicit sources')
+        from .version_source_contract import MAX_GROUPS_PER_SIDE
+        if not isinstance(sources,list) or not 2<=len(sources)<=2*MAX_GROUPS_PER_SIDE:raise ValueError('comparison requires bounded explicit sources')
+        if len(sources)!=2 and not all(isinstance(source,dict) and source.get('source_kind')=='version' for source in sources):raise ValueError('only version lists support multiple sources per side')
         for source in sources:
             if not isinstance(source,dict) or source.get('source_kind') not in ('directory','version','dataset'):raise ValueError('invalid comparison source')
             if source['source_kind']=='dataset':
@@ -245,4 +247,7 @@ def validate_parameters(action, value, message, context):
             validate_parameters(source_action,{key:item for key,item in source.items() if key not in ('source_kind','side')},message,context)
             if source.get('side') not in ('target','baseline'):raise ValueError('invalid comparison side')
         if {source['side'] for source in sources}!={'target','baseline'}:raise ValueError('comparison requires target and baseline')
+        if any(sum(source['side']==side for source in sources)>MAX_GROUPS_PER_SIDE for side in ('target','baseline')):raise ValueError('too many comparison versions on one side')
+        identities=[(source.get('product_name',''),source.get('version_name'),source['side']) for source in sources if source['source_kind']=='version']
+        if len(identities)!=len(set(identities)):raise ValueError('duplicate comparison version')
     return output

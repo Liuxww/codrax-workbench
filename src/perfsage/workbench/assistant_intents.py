@@ -147,6 +147,26 @@ def account_named(row,message):
                 re.search(r'(?:把|将)\s*'+quoted+r'\s*(?:禁用|重置)(?:\s|[，。]|$)',message))
 
 
+def literal_version_comparison(message):
+    """Two explicitly separated lists; retain complete provider version labels."""
+    from .version_source_contract import MAX_GROUPS_PER_SIDE
+    count=len(re.findall(r'对比|比较',message))
+    if count<2:return None
+    if count!=2:return []
+    match=re.fullmatch(r'\s*(?:(?:请|帮我|帮忙|麻烦|给我)\s*)?(?:对比|比较)\s*(.+?)\s*(?:对比|比较)\s*(.+?)\s*(?:的)?数据(?:[，,。].*)?\s*',message)
+    if not match:return []
+    sources=[]
+    for side,part in zip(('target','baseline'),match.groups()):
+        labels=[label.strip() for label in re.split(r'[、，,]',part)]
+        if not 1<=len(labels)<=MAX_GROUPS_PER_SIDE:return []
+        for label in labels:
+            full=re.fullmatch(r'([\w\u4e00-\u9fff][\w\u4e00-\u9fff .+\-]*?)\s+\d+(?:\.\d+)+(?:\([A-Za-z0-9_.@+\-]+\)|（[A-Za-z0-9_.@+\-]+）)?',label)
+            if not full or len(label)>128:return []
+            sources.append(dict(source_kind='version',product_name=full.group(1),version_name=label,side=side))
+    identities=[(source['side'],source['product_name'],source['version_name']) for source in sources]
+    return sources if len(identities)==len(set(identities)) else []
+
+
 def command_plan(message,context):
     """Return one validated command, or defer dialogue/ambiguous requests."""
     from .assistant import validate_plan
@@ -176,6 +196,11 @@ def command_plan(message,context):
         rename=re.search(r'(?:改名为|重命名为)\s*[`“"]?([^`”"，。]+)',message)
         if rename:return validate_plan(dict(action='rename_conversation',parameters=dict(name=rename.group(1).strip())),message,context)
     if re.search(r'对比|比较|\bvs\b',text):
+        version_lists=literal_version_comparison(message)
+        if version_lists is not None:
+            if not version_lists:return dict(action='chat',reply='请分别提供目标和基线的完整版本号，每侧最多两个版本；本次未准备数据或提交分析。')
+            return validate_plan(dict(action='source_comparison',parameters=dict(sources=version_lists,
+                analysis_kind='startup' if '启动' in message else 'trace')),message,context)
         sources=[]
         for offset,label,path,root in directory_candidates(message,context.get('roots',[])):
             sources.append((offset,dict(source_kind='directory',root_id=root,relative_path=path,side='target')))

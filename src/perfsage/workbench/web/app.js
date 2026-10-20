@@ -131,12 +131,15 @@ for(const group of versionGroups) {
   $(group.product).addEventListener('change',()=>clearVersionGroup(group));
   $(group.version).addEventListener('change',()=>guarded(()=>loadVersionFiles(group)));
 }
-async function submitVersionSelection(groups,generation=state.generation) {
+async function submitVersionSelection(groups,generation=state.generation,requestKey=null) {
   const digest=JSON.stringify(groups);
-  if(!versionImportPending || versionImportPending.digest!==digest) versionImportPending={digest,key:randomId()};
+  if(!requestKey) {
+    if(!versionImportPending || versionImportPending.digest!==digest) versionImportPending={digest,key:randomId()};
+    requestKey=versionImportPending.key;
+  }
   $('version-download').disabled=true;
   try {
-    const result=await request(`/projects/${encodeURIComponent(state.project.id)}/version-import`,{method:'POST',body:{groups,request_key:versionImportPending.key}});
+    const result=await request(`/projects/${encodeURIComponent(state.project.id)}/version-import`,{method:'POST',body:{groups,request_key:requestKey}});
     if(generation!==state.generation) return;
     if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(result.id);
     $('version-status').textContent=result.job_id?'正在准备操作执行列表和 inode 映射，不下载原始 Trace。准备完成后可创建分析任务。':'版本已登记。此数据接口不提供辅助文件，原始 Trace 将在分析时获取。';
@@ -170,6 +173,49 @@ async function resolveAssistantVersion(parameters,checkCurrent) {
   const summary=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:match.query,selected_id:match.version.id}});checkCurrent();
   if(!summary.file_count || summary.status==='ambiguous') throw new Error('该版本没有可用数据，或数据存在歧义，请重新选择。');
   return [{selection_id:side+'-1',side,product_id:match.product.id,version_id:match.version.id,query_id:summary.query_id}];
+}
+
+async function prepareAssistantVersionComparison(parameters,generation,conversation,execute) {
+  const sources=parameters.sources,project=state.project.id;
+  if(!Array.isArray(sources) || sources.length<2 || sources.length>4 || sources.some(source=>source.source_kind!=='version') ||
+     ['target','baseline'].some(side=>{const count=sources.filter(source=>source.side===side).length;return count<1 || count>2;}) ||
+     sources.some(source=>!['target','baseline'].includes(source.side))) throw new Error('版本对比每侧需要一至两个完整版本。');
+  const key=JSON.stringify([generation,conversation,project,parameters]);
+  if(state.assistantVersionComparison?.key!==key) state.assistantVersionComparison={key,sides:{
+    target:{requestKey:randomId()},baseline:{requestKey:randomId()}}};
+  const flow=state.assistantVersionComparison;
+  const check=()=>{assertAssistantContext(generation,conversation);if(state.project?.id!==project || state.assistantVersionComparison!==flow) throw new Error('版本对比上下文已改变，停止提交分析。');};
+  check();if(flow.done)return;if(flow.pending)return flow.pending;
+  flow.pending=(async()=>{
+    if(!flow.groups) {
+      const groups={target:[],baseline:[]};
+      // Complete metadata preflight before any dataset registration.
+      for(const source of sources) {
+        check();let selected;
+        try {selected=await resolveAssistantVersion(source,check);}
+        catch(error) {throw new Error(`${source.version_name}：${error.message}`);}
+        check();
+        for(const group of selected) groups[source.side].push({...group,selection_id:source.side+'-'+(groups[source.side].length+1)});
+      }
+      flow.groups=groups;
+    }
+    for(const side of ['target','baseline']) {
+      check();const slot=flow.sides[side];
+      if(!slot.admitted) {
+        slot.admitted=await submitVersionSelection(flow.groups[side],generation,slot.requestKey);
+        check();if(!slot.admitted?.id)throw new Error('版本登记未返回数据标识，请重试。');
+      }
+    }
+    const ids=['target','baseline'].map(side=>flow.sides[side].admitted.id);
+    const roles=Object.fromEntries(ids.map((id,index)=>[id,index===0?'target':'baseline']));
+    await uploadAssistantAttachments(generation,ids.map(id=>({id})),text=>assistantMessage(text),()=>{
+      try {check();return false;}catch(error){return true;}
+    });
+    check();await fillAssistantAnalysis({...parameters,dataset_ids:ids,dataset_roles:roles});check();
+    if(execute)await runAssistantAnalysis(generation,conversation);else openAnalysisDialog(generation);
+    flow.done=execute;
+  })();
+  try {return await flow.pending;}finally {flow.pending=null;}
 }
 
 async function prepareAssistantSourceAnalysis(parameters,generation,initial,prepare,execution='review') {
@@ -1017,6 +1063,10 @@ async function applyAssistantPlan(plan, generation) {
     if(execute) await runMutation(perform);else assistantConfirm(assistantMessage('操作当前对话'),'确认对话操作',generation,perform);return;
   }
   if(action==='source_comparison') {
+    if(Array.isArray(plan.parameters?.sources) && plan.parameters.sources.every(source=>source.source_kind==='version')) {
+      assistantMessage('正在核对全部版本；每侧数据准备完成后才提交一次对比分析。');
+      await prepareAssistantVersionComparison(plan.parameters,generation,state.assistantConversation,execute);return;
+    }
     if(!Array.isArray(plan.parameters?.sources) || plan.parameters.sources.length!==2) {assistantMessage('请明确目标和基线的两份来源。');return;}
     const conversation=state.assistantConversation,ids=[],roles={};
     const check=()=>{assertAssistantContext(generation,conversation);if(generation!==state.generation || conversation!==state.assistantConversation) throw new Error('会话已改变，停止提交分析。');};
