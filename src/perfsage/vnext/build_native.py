@@ -168,7 +168,7 @@ def main(argv=None):
                    'native_main_source_adaptation','native_parallel_2_investigation',
                    'native_parallel_3_continuation','native_parallel_4_population_history',
                    'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
-                   'native_content_paths','native_analysis_dependencies_smoke','native_optimization_advisor',
+                   'native_content_paths','native_record_merge','native_analysis_dependencies_smoke','native_optimization_advisor',
                    'native_list_solution_rs2','native_io_solution_rs2_index','native_work_evidence_u02','native_render_ui_rt_r12')
             test_sources=[tests/(name+'.cpp') for name in names]
             for source in test_sources:

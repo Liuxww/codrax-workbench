@@ -10,6 +10,7 @@
 #include "unit_business.h"
 #include "unit_grouping.h"
 #include "unit_fragments.h"
+#include "unit_record_merge.h"
 
 #include <algorithm>
 #include <array>
@@ -1134,24 +1135,15 @@ V source_identity(const V& source) {
 bool same_json(const V* left,const V* right) {
     return left&&right&&left->json()==right->json();
 }
-void merge_record_array(V& destination,const V& source,const char* field) {
+void merge_record_array(V& destination,const V& source,const char* field,
+        detail::RecordArrayMergeIndex* retained=nullptr) {
     const auto* incoming=array(get(source,field));
     if(!incoming)return;
     if(!has(destination,field))destination[field]=V::array();
     auto* existing=std::get_if<A>(&get(destination,field)->data);
     if(!existing)throw std::invalid_argument(std::string("unit business field is not an array: ")+field);
-    // Index owned rows, not another copy of every serialized evidence tree.
-    // Hash collisions still compare canonical JSON: deduplication is exact.
-    std::map<std::size_t,std::vector<std::size_t>> seen;
-    for(std::size_t index=0;index<existing->size();++index)
-        seen[std::hash<std::string>{}((*existing)[index].json())].push_back(index);
-    for(const auto& row:*incoming) {
-        const auto canonical=row.json();auto& indices=seen[std::hash<std::string>{}(canonical)];
-        const bool duplicate=std::any_of(indices.begin(),indices.end(),[&](std::size_t index) {
-            return (*existing)[index].json()==canonical;
-        });
-        if(!duplicate){indices.push_back(existing->size());existing->push_back(row);}
-    }
+    detail::RecordArrayMergeIndex local;
+    (retained?*retained:local).append(*existing,*incoming);
 }
 
 // M02 global output owns only bounded references to already verified immutable
@@ -2276,19 +2268,24 @@ V compose_business_result(const std::vector<const V*>& analyses,const V& reducti
             inventory[field]=total;
         }
         A contributions;for(const auto& [id,row]:source_frames){(void)id;contributions.push_back(row);}
+        detail::RecordArrayMergeIndex present_fence_index;
         for(const auto* analysis:analyses)if(const auto* original=get(*analysis,"frame_inventory")) {
             const auto projected=copy_without_unit_render_metadata(*original);
-            merge_record_array(inventory,projected,"present_fences");
+            merge_record_array(inventory,projected,"present_fences",&present_fence_index);
         }
         A application_names;for(const auto& name:inventory_applications)application_names.emplace_back(name);
         inventory["applications"]=std::move(application_names);
         inventory["source_counts"]=std::move(contributions);result["frame_inventory"]=std::move(inventory);
     }
+    // These six arrays only append in this loop. Drop all indexes before the
+    // later global projections can replace or reorder any destination field.
+    {
+    std::map<std::string,detail::RecordArrayMergeIndex> record_indexes;
     for(std::size_t i=1;i<analyses.size();++i) {
         const auto analysis=matching_legacy_analysis(*analyses[i]);
         if(!object(&analysis))throw std::invalid_argument("unit business analysis must be an object");
         for(const auto* field:{"sources","metrics","metric_associations","findings","decisions","optimizations"})
-            merge_record_array(result,analysis,field);
+            merge_record_array(result,analysis,field,&record_indexes[field]);
         // Batch reports may add producer-specific business fields. Preserve
         // their exact rows while keeping aggregation identities explicit.
         for(const auto& [field,value]:std::get<O>(analysis.data)) {
@@ -2326,6 +2323,7 @@ V compose_business_result(const std::vector<const V*>& analyses,const V& reducti
                 }
             }
         }
+    }
     }
     for(const auto* field:{"population_discovery","representative_plan","deep_investigation_plan",
             "hypothesis_validation","impact_attribution","pattern_impact_attribution","groups",

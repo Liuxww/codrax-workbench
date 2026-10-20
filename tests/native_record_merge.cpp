@@ -1,0 +1,77 @@
+#include "unit_record_merge.h"
+#include <cassert>
+#include <iostream>
+#include <set>
+
+using perfsage::facts::Array;
+using perfsage::facts::Object;
+using perfsage::facts::Value;
+using perfsage::unit::detail::RecordArrayMergeIndex;
+
+namespace {
+void original_append(Array& existing,const Array& incoming) {
+    std::set<std::string> seen;
+    for(const auto& row:existing)seen.insert(row.json());
+    for(const auto& row:incoming)if(seen.insert(row.json()).second)existing.push_back(row);
+}
+
+std::size_t indexed_ordinals(const RecordArrayMergeIndex& index) {
+    std::size_t rows=0;
+    for(const auto& bucket:index.buckets)rows+=bucket.second.size();
+    return rows;
+}
+}
+
+int main() {
+    const Value a=Object{{"id","same"},{"evidence","A"}};
+    const Value b=Object{{"id","same"},{"evidence","B"}};
+    Array expected{a,a},actual=expected;
+    RecordArrayMergeIndex index;
+    for(const auto& incoming:std::vector<Array>{{a,b,b},{b,a},{},{Value(),Value(true),Value(7),Value("汉字")}}) {
+        original_append(expected,incoming);
+        index.append(actual,incoming);
+        assert(Value(actual).json()==Value(expected).json());
+        assert(index.indexed_rows==actual.size());
+        assert(indexed_ordinals(index)==actual.size());
+    }
+    assert(actual[0].json()==a.json()&&actual[1].json()==a.json());
+    assert(actual[2].json()==b.json());
+
+    // A bucket may contain distinct canonical rows: force that condition
+    // without changing production hashing or relying on a rare real collision.
+    Array collision;
+    RecordArrayMergeIndex collision_index;
+    collision_index.append(collision,Array{a});
+    const auto hash_b=std::hash<std::string>{}(b.json());
+    auto& bucket=collision_index.buckets[hash_b];
+    if(std::find(bucket.begin(),bucket.end(),0)==bucket.end())bucket.push_back(0);
+    collision_index.append(collision,Array{b,b,a});
+    assert(Value(collision).json()==Value(Array{a,b}).json());
+    assert(collision_index.indexed_rows==2);
+
+    // Reallocation must not invalidate identity: indexes retain row ordinals.
+    Array growing,oracle;
+    RecordArrayMergeIndex growing_index;
+    for(int batch=0;batch<201;++batch) {
+        Array incoming;
+        for(int row=0;row<20;++row)
+            incoming.emplace_back(Object{{"id",batch*20+row},{"evidence",std::string(128,'x')}});
+        incoming.push_back(a);
+        original_append(oracle,incoming);
+        growing_index.append(growing,incoming);
+        assert(growing_index.indexed_rows==growing.size());
+    }
+    assert(Value(growing).json()==Value(oracle).json());
+    assert(indexed_ordinals(growing_index)==growing.size());
+
+    // Per-field state owns no rows and cannot leak a sibling field's seen set.
+    Array sibling;
+    RecordArrayMergeIndex sibling_index;
+    sibling_index.append(sibling,Array{a});
+    assert(sibling.size()==1&&sibling_index.indexed_rows==1);
+    std::size_t slots=0;
+    for(const auto& bucket:growing_index.buckets)slots+=bucket.second.capacity();
+    std::cout<<"native_record_merge passed rows="<<growing.size()
+             <<" buckets="<<growing_index.buckets.size()
+             <<" ordinal_capacity="<<slots<<"\n";
+}
