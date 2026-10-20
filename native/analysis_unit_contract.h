@@ -68,6 +68,8 @@ struct ScopePlan {
     Value frame_inventory=Value::object(); // Inventory summary/coverage, not raw frame JSON.
     Value metric_associations=Value::array();
     Value fence_quality=Value::array();
+    Value presentation_ledgers=Value::array(); // M2 diagnose-only facts, one row per source+window.
+    std::string presentation_ledger_mode="off"; // Validated once at the native planning entry.
     Value external_frame_resolution=Value::array();
     Value fragment_inventory=Value::object();
     Value diagnostics=Value::object();

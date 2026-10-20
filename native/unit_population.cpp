@@ -1950,6 +1950,21 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             {"_native_explanation_coverage_inputs",coverage_inputs}});
         if(!content_primary.null())calculations.back()["native_window_conclusion"]=std::move(content_primary);
         if(!window.trace_bounds_ms.null())calculations.back()["trace_bounds_ms"]=window.trace_bounds_ms;
+        if(!scopes.presentation_ledgers.null()) {
+            // M2 diagnose-only facts: one ledger per source+window, projected by
+            // window row identity. Earlier windows keep their own ledger.
+            if(const auto* ledgers=std::get_if<A>(&scopes.presentation_ledgers.data))
+                for(const auto& ledger:*ledgers) {
+                    const auto* ledger_window=get(ledger,"window");
+                    const auto ledger_row=ledger_window?int_at(*ledger_window,"row"):std::nullopt;
+                    if(!ledger_row||*ledger_row!=row_number)continue;
+                    A current;
+                    if(const auto* existing=std::get_if<A>(&calculations.back().at("presentation_ledgers").data))
+                        current=*existing;
+                    current.push_back(ledger);
+                    calculations.back()["presentation_ledgers"]=V(std::move(current));
+                }
+        }
         if(window.skipped_invalid)calculations.back()["skipped_invalid"]=true;
         if(short_observation) {
             for(const auto* key:{"renderthread_submission","submission_sequence","draw_sequence",

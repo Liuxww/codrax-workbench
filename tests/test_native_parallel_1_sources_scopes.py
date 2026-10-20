@@ -48,8 +48,12 @@ def _source(source_id, path, *, side="target", format="text_ftrace", platform="a
 
 
 def _execute(tmp_path, sources, *, mode="frame_duration", kind="trace", rows=(),
-             startup=None, present_adapter=None, input_assets=None):
+             startup=None, present_adapter=None, input_assets=None, ledger_mode=None):
     config = _config(mode, startup=startup, present_adapter=present_adapter)
+    if ledger_mode is not None:
+        config.setdefault("analysis_policy", {})
+        config["analysis_policy"] = dict(config["analysis_policy"])
+        config["analysis_policy"]["presentation_ledger"] = {"mode": ledger_mode}
     manifest = dict(run_id="native-parallel-1", config=config, sources=sources,
                     metrics=[], local_scopes=[], comparison_context={})
     request = _request(manifest, "native-parallel-1", "frozen-test-fingerprint",

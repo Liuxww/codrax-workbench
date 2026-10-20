@@ -126,6 +126,14 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             raise ValueError('thresholds.%s must be between 0 and 1' % name)
         policy[name]=float(value)
     config['thresholds']=dict(thresholds)
+    # M2: the ledger mode is configuration only; Python never builds facts or
+    # interprets rows. Unknown modes are rejected by the native kernel.
+    ledger=config.get('presentation_ledger')
+    if isinstance(ledger,dict):
+        mode=ledger.get('mode','off')
+        if mode not in ('off','diagnose','on'):
+            raise ValueError('presentation_ledger.mode must be off, diagnose or on')
+        policy['presentation_ledger']={'mode':mode}
     config['analysis_policy']=policy
     fence_config=config.setdefault('present_fence',{})
     fence_config['adapter']=validate_present_fence_adapter(fence_config.get('adapter'))

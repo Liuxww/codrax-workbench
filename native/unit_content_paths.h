@@ -33,6 +33,21 @@ public:
     // Proven request -> next RS cycle wins over first composition after draw.
     Value match_fence_window(const Value& application_frames,I start_ns,I end_ns,
         bool harmony,const ControlView&) const;
+    // Read-only BufferQueue generations (flush/acquire) inside [start,end).
+    // Borrows the already parsed rows: no second parser, no presentation claim.
+    Value queue_generations(I start_ns,I end_ns,std::size_t limit,const ControlView&) const;
+    // Exact flush observation set for one queue+sequence in [start,end). The
+    // exact count is source-wide, so a window cannot make a submit candidate
+    // look unique; at most `limit` earliest rows are returned. Never display.
+    Value flush_candidates(I queue,I sequence,I start_ns,I end_ns,std::size_t limit,
+        const ControlView&) const;
+    // Read-only commit layer facts from the already collected CommitLayers
+    // markers. Parsed names/size are candidates, never stable layer identity and
+    // never proof that a layer did not change; no presentation claim.
+    Value commit_facts(I start_ns,I end_ns,std::size_t limit,const ControlView&) const;
+    // Adjacent wait pairs of one display stream inside the window: a multi-period
+    // window is many pairs, never one bracket-wide interval.
+    Value fence_wait_pairs(I start_ns,I end_ns,std::size_t limit,const ControlView&) const;
 private:
     struct Data;
     // Backward chain for one observed PresentFence wait. The Fence-window entry
