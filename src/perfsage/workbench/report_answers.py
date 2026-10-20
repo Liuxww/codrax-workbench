@@ -18,9 +18,22 @@ def is_report_question(message,history=(),selected_job_id=None):
         previous=next((row.get('content','') for row in reversed(history) if row.get('role')=='user'),'')
         general_history=is_mechanism_question(previous) and bool(re.search(r'aosp|android|安卓|鸿蒙|openharmony|机制|原理|区别|什么是|关系|如何判断|如何验证',previous,re.I))
         if not selected_job_id or general or general_history and not report_reference:return False
+        return True
     if any(word in message for word in ('取消','停止','恢复','重跑','重新分析','归档','加载结果','下载','打开','查看报告','提交','新建')):return False
-    if selected_job_id and re.search(r'详细|展开|再解释|怎么改|怎么处理|有什么建议|其他建议|下一步',message):return True
+    if selected_job_id and re.search(r'详细|展开|再解释|怎么改|怎么处理|有什么建议|其他建议|下一步|如何解决|怎么解决|怎么办|是什么意思|什么意思|有什么含义',message):return True
     return any(word in message for word in ('为什么','原因','结论','证据','影响','报告内容','分析结果','多少','哪个问题','哪些问题','核心问题','主要问题','性能问题','问题是什么','如何优化','怎么优化','这个问题','解释','依据','总结报告','总结这','优化建议'))
+
+
+def report_followup_query(message,history=()):
+    """Keep the last user topic for excerpt ranking; never retain report payloads."""
+    from .assistant_intents import requested_application
+    if (not re.search(r'这个|该|上述|刚才|这类|它|详细|展开|再解释|下一步',message)
+            or requested_application(message)
+            or re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',message)):
+        return message
+    previous=next((row.get('content','') for row in reversed(history)
+                   if row.get('role')=='user'),'')
+    return previous[-1024:]+'\n'+message if previous else message
 
 
 def overview_excerpts(script):

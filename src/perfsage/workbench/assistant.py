@@ -162,6 +162,10 @@ def requested_time_range(message):
     matches=list(re.finditer(pattern,message,re.I))
     if not matches:return None
     if len(matches)!=1:raise ValueError('请一次指定一个明确的分析时间窗。')
+    if (message[max(0,matches[0].start()-1):matches[0].start()]=='第'
+            or re.search(r'相对|开始后|起点后|起始后',message)):
+        raise WorkbenchError('relative_window_origin_required',400,
+            message='已识别为相对 Trace 开始的时间窗，但当前接口尚未换算原点，未提交分析任务。请先使用 Trace 内核时间窗。')
     left,left_unit,right,right_unit=matches[0].groups()
     scale=lambda unit:1 if unit.lower() in ('ms','毫秒') else 1000
     start,end=Decimal(left)*scale(left_unit or right_unit),Decimal(right)*scale(right_unit)

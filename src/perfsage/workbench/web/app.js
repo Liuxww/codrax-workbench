@@ -1373,6 +1373,12 @@ async function sendAssistant(message, shortcut) {
         }}:{}),body:{message,history:conversation.history || [],attachment_ids,profile_id:profile,...(selectedJob ? {selected_job_id:selectedJob} : {})}});
       if(preview) preview.hidden=true;
       if(generation !== state.generation) return;
+      // The verified report belongs to this conversation, including when its
+      // response arrives while another conversation is visible.
+      if(result.plan?.action==='chat' && result.plan.report_job_id) {
+        conversation.selectedJob=result.plan.report_job_id;
+        if(state.assistantConversation===conversation.id) state.selectedJob=conversation.selectedJob;
+      }
       conversation.history=[...(conversation.history || []),{role:'user',content:message},
         {role:'assistant',content:result.plan?.action==='chat'?result.plan.reply.slice(0,4096):`已返回操作建议：${result.plan?.action || 'help'}`}].slice(-6);
       if(state.assistantConversation!==conversation.id) {conversation.pendingResult=result;activity.update('请求已处理，返回此对话查看操作建议。');return;}
@@ -1574,7 +1580,7 @@ async function openSavedConversation(id) {
       }
       return message;
     });
-    Object.assign(item,{...data,title:value.title,transcript,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id,unloaded:false,conflict:false});
+    Object.assign(item,{...data,title:value.title,transcript,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || [...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id || null,unloaded:false,conflict:false});
   if(item.selectedJob) {const link=node('div',undefined,'assistant-answer');link.append(node('p','此会话关联的分析任务'),button('查看任务',()=>openAssistantJob(item.selectedJob)));item.messages.push(link);}
   }
   selectAssistantConversation(id);

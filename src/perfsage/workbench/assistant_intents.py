@@ -17,7 +17,11 @@ def requested_application(message):
     for pattern in patterns:
         match=re.search(pattern,message,re.I)
         if not match:continue
-        name=(match.group(1) if match.lastindex else match.group()).removesuffix('的')
+        name=match.group(1) if match.lastindex else match.group()
+        if name.endswith('的'):name=name[:-1]
+        # A displayed dataset handle identifies the input, never the app.
+        name=re.sub(r'^(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})的','',name,flags=re.I)
+        if re.fullmatch(r'(?:(?:请|帮我|请帮我|麻烦)?(?:分析|检查|排查))?(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})',name,re.I):continue
         name=re.split(r'的?(?:启动|丢帧|掉帧|卡顿)',name,maxsplit=1)[0]
         if name and len(name)<=128 and name not in ('这份','这个','当前','附件','应用','一下','全部','所有') and not re.search(r'trace|ftrace|数据|附件|[/\\]',name,re.I):return name
     return None

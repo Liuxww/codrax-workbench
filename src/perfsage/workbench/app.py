@@ -399,7 +399,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 _,job=resource(request,'jobs',target,'report.read')
                 statistics_result=await run_in_threadpool(published_statistics,store,job,**statistics_query)
                 return dict(source='builtin',plan=dict(action='statistics',statistics=statistics_result))
-            from .report_answers import is_report_question, report_context
+            from .report_answers import is_report_question, report_context, report_followup_query
             if not new_source and is_report_question(value['message'],value.get('history') or (),value.get('selected_job_id')):
                 if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',message='正在读取已发布报告…'))
                 from .assistant_actions import resolve_job
@@ -407,7 +407,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if not target and not re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message']):target=value.get('selected_job_id')
                 if target:
                     _,job=resource(request,'jobs',target,'report.read')
-                    context['report']=await run_in_threadpool(report_context,store,job,value['message'])
+                    query=report_followup_query(value['message'],value.get('history') or ())
+                    context['report']=await run_in_threadpool(report_context,store,job,query)
                 else:
                     explicit=re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message'])
                     matches=[job for job in context['jobs'] if job['id'] in value['message'] or job['id'][-8:] in value['message']]
