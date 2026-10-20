@@ -45,13 +45,11 @@ def _digest(path):
     return digest.hexdigest()
 
 
-def _scope_index(value,paths):
+def _scope_index(value,paths,*,descriptors=False):
     """Visit the result once, preserving per-observation scope order."""
     indexed={path:{} for path in paths}
-    def visit(node):
-        if isinstance(node,list):
-            for child in node:visit(child)
-        elif isinstance(node,dict):
+    def add(node):
+        if isinstance(node,dict):
             refs=node.get('evidence_refs') or []
             candidates=set(refs) if isinstance(refs,list) and all(isinstance(ref,str) for ref in refs) else {path for path in indexed if path in refs}
             candidates.update(node[key] for key in ('local_trace','trace_path') if isinstance(node.get(key),str))
@@ -64,9 +62,16 @@ def _scope_index(value,paths):
                     scope=dict(start_ns=int(start),end_ns=int(end),thread_id=node.get('thread_id'),source_id=node.get('source_id'),range_status='registered',interval='half_open')
                     key=encode(scope)
                     for path in matched:indexed[path][key]=scope
+    def visit(node):
+        if isinstance(node,list):
+            for child in node:visit(child)
+        elif isinstance(node,dict):
+            add(node)
             for child in node.values():
                 if isinstance(child,(dict,list)):visit(child)
-    visit(value)
+    if descriptors:
+        for node in value:add(node)
+    else:visit(value)
     return {path:list(scopes.values()) for path,scopes in indexed.items()}
 
 
@@ -101,10 +106,10 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
     if entries:
         name='analysis.json' if request.get('kind','trace')=='trace' else 'result.json'
         if name in engine_status.get('artifacts',{}):
-            from ..vnext.result_store import read_result
-            payload=read_result(_controlled(store,job['project_id'],engine_status['artifacts'][name]))
-            scopes_by_path=_scope_index(payload,{entry['path'] for entry in entries})
-            del payload
+            from ..vnext.result_store import ResultReader
+            reader=ResultReader(_controlled(store,job['project_id'],engine_status['artifacts'][name]))
+            scopes_by_path=_scope_index(reader.iter_scope_descriptors(),
+                                        {entry['path'] for entry in entries},descriptors=True)
     artifact_rows=[(identity('art'),job_id,job['project_id'],name,path,media,
                     'internal' if name==FRAME_EXPLANATIONS else 'report',digest)
                    for name,path,media,digest in prepared]

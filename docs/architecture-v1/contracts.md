@@ -1,5 +1,30 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-21 发布证据的只读范围投影
+
+ResultReader.iter_scope_descriptors只投影evidence_refs、local_trace、trace_path、
+start_ns/end_ns、start_ms/end_ms、thread_id、source_id；出现顺序是展开后逻辑JSON
+的字典/数组DFS顺序，父对象在子对象之前。plain结果读到EOF；indexed结果按INDEX
+paths解释tag列表，按逻辑引用位置重复投影pool记录，不把未引用池表登记为证据。
+池记录内部未声明的[1,id]数组保持原始数据，不递归猜作引用；paths不能指入保留池表。
+旧版metadata.paths兼容保留，已选复合字段中的声明引用委托既有_hydrate局部还原。
+
+使用workbench既有ijson依赖；缺少依赖明确失败，不静默回退到完整加载。只读IO
+保留文件代际、schema/引用边界和坏路径检查；所有投影完成且代际复核后才交给发布。
+内存口径包含索引、保留范围字段、通往这些字段的紧凑节点和解析器最大标量token，
+不是任意巨大scope字段/单个JSON标量都O(1)。不修改结果文件、格式或缓存身份。
+
+与既有read(keys)/iter_findings相同，这是窄选择读取，不是完整物理JSON校验器：只
+验证被消费的schema/index/span/代际和引用内容。未引用pool内部的同长度语法破坏
+可能不影响此投影，而完整read_result会拒绝；不能把窄投影成功称为该文件通过完整
+JSON验证。artifact原有全文件hash和事务规则保持，未为忽略区域额外扫描全池。
+
+publish_job首次needs_evidence且有trace输入时仍只遍历一次结果；已有evidence跳过
+投影。范围合法性、ns/ms转换、按path去重及顺序继续共用_scope_index的原逻辑。
+文件读取、hash和投影均在writer之外；attempt、取消、权限、请求快照重新检查和SQL
+原子登记不变。不改变分析结论、分母或任何C++事实计算。正文仍需词法扫描，不能把
+此内存优化宣称为所有JSON输入的CPU/总I/O加速。
+
 ## 2026-10-21 服务写锁与阶段租约的有界失败
 
 服务 SQLite writer 仍只在事务入场阶段等待，单次等待至多100ms，总等待仍为既有30秒。

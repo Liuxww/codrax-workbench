@@ -1,5 +1,15 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 首次发布证据登记避免完整result加载
+
+Python发布编排改用ResultReader.iter_scope_descriptors，不再为了_scope_index完整
+read_result。复用ijson和已有索引/局部_hydrate，不增加JSON词法解析器或原生规则。
+仅ResultReader只读窄接口和publish_job证据登记接线变化；首次有trace才一次投影，
+不是每unit加载问题。全局config每unit重复属于后续原生协议事项，本片没有处理。
+普通/fence-gap/startup及no_frame/raw/receipt嵌套、pool重复引用、未引用池表、坏索引
+与身份变化均以旧_scope_index(read_result)和真实SQLite发布行为验证，不改冻结golden。
+07-history类图同步新增成员；不改变结果文件内容或生产预算。
+
 ## 2026-10-21 有界稳定性回归入口
 
 新增受控SQLite竞争、lease回收冲突、实际子进程低内存保护、取消/退出恢复、原生

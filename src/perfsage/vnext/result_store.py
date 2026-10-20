@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 from io import TextIOWrapper
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -20,7 +20,131 @@ POOL='_codrax_pool'
 INDEX='_codrax_index'
 FOOTER='_codrax_index_start'
 RESERVED=frozenset((STORAGE,POOL,INDEX,FOOTER))
+SCOPE_FIELDS=frozenset(('evidence_refs','local_trace','trace_path','start_ns','end_ns',
+                        'start_ms','end_ms','thread_id','source_id'))
 ENCODER=json.JSONEncoder(ensure_ascii=False,separators=(',',':'))
+
+
+class _ResultSpan:
+    """Borrow a single indexed value without copying its bytes into memory."""
+    def __init__(self,stream,start,length,suffix=b''):
+        self.stream=stream;self.remaining=length;self.suffix=suffix;stream.seek(start)
+
+    def read(self,size=-1):
+        if size<0:size=self.remaining+len(self.suffix)
+        requested=min(size,self.remaining);value=self.stream.read(requested)
+        self.remaining-=len(value)
+        if requested and not value:raise ValueError('truncated result evidence record')
+        if not self.remaining and len(value)<size:
+            count=size-len(value);value+=self.suffix[:count];self.suffix=self.suffix[count:]
+        return value
+
+
+def _scope_projection(stream,*,paths=(),pooled=None,indexed=False,field_value=None):
+    """ijson projection only: retain scope fields and their logical DFS order.
+
+    Empty unrelated subtrees are discarded immediately. Dictionary child slots
+    also preserve JSON's last-value/first-key-position duplicate-key behavior.
+    Reference tags are interpreted only at declared storage paths.
+    """
+    import ijson
+    from ijson.common import ObjectBuilder
+    from decimal import Decimal
+    locations=None if paths is None else set(map(tuple,paths))
+    frames=[];captures=[];root=None;root_kind=None;metadata=None;saw_metadata=False
+    visited=set();pool_found=False
+
+    def assign(parent,node,raw):
+        if parent['kind']=='map':parent['children'][parent['key']]=node
+        else:
+            if node is not None:parent['children'].append(node)
+            if parent['tag'] and parent['count']<2:parent['raw'].append(raw)
+            parent['count']+=1
+
+    def finish(frame):
+        if frame['tag']:
+            if frame['count']!=2 or type(frame['raw'][0]) is not int:
+                raise ValueError('invalid result evidence reference')
+            tag,value=frame['raw']
+            if tag==1:
+                if type(value) is not int:raise ValueError('invalid result evidence reference')
+                return pooled(value)
+            if tag!=0:raise ValueError('invalid result evidence reference')
+        children=(list(frame['children'].values()) if frame['kind']=='map' else frame['children'])
+        children=[child for child in children if child is not None]
+        descriptor=frame['fields'] if not frame['ignored'] and any(
+            key in frame['fields'] for key in ('evidence_refs','local_trace','trace_path')) else None
+        return (descriptor,children) if descriptor is not None or children else None
+
+    for event,value in ijson.basic_parse(stream,use_float=False):
+        if isinstance(value,Decimal):value=float(value)
+        if frames and frames[-1]['pool_root'] and event!='end_array':
+            raise ValueError('invalid result evidence pool start')
+        for capture in captures:capture['builder'].event(event,value)
+        if event=='map_key':
+            frame=frames[-1];frame['key']=value
+            frame['children'].setdefault(value,None)
+            continue
+        parent=frames[-1] if frames else None
+        if event in ('start_map','start_array'):
+            if parent is None:path=();root_kind=event
+            else:path=parent['path']+((parent['key'] if parent['kind']=='map' else parent['count']),)
+            ignored=bool(parent and (parent['ignored'] or indexed and len(frames)==1 and parent['key'] in RESERVED))
+            if parent and parent['kind']=='map' and (parent['key'] in SCOPE_FIELDS or
+                    len(frames)==1 and parent['key']==STORAGE):
+                builder=ObjectBuilder();builder.event(event,value)
+                captures.append(dict(depth=len(frames)+1,builder=builder,parent=parent,key=parent['key']))
+            if parent and parent['encoded'] and event!='start_array':
+                raise ValueError('invalid result evidence reference')
+            if locations is not None and path in locations:
+                if event!='start_array':raise ValueError('invalid result evidence path')
+                visited.add(path)
+            pool_root=bool(indexed and len(frames)==1 and parent['key']==POOL)
+            if pool_root:
+                if event!='start_array':raise ValueError('invalid result evidence pool')
+                pool_found=True
+            frames.append(dict(kind='map' if event=='start_map' else 'array',path=path,key=None,count=0,
+                               fields={},children={} if event=='start_map' else [],ignored=ignored,
+                               encoded=event=='start_array' and locations is not None and path in locations,
+                               tag=bool(parent and parent['encoded']),raw=[],pool_root=pool_root))
+        elif event in ('end_map','end_array'):
+            for capture in list(captures):
+                if capture['depth']==len(frames):
+                    target=capture['parent'];key=capture['key'];saved=capture['builder'].value
+                    if field_value is not None:saved=field_value(target['path']+(key,),saved)
+                    if capture['depth']==2 and key==STORAGE:
+                        metadata=saved;saw_metadata=True
+                        if locations is None:
+                            locations=_scope_paths(metadata.get('paths')) if isinstance(metadata,dict) else set()
+                    elif not target['ignored']:target['fields'][key]=saved
+                    captures.remove(capture)
+            frame=frames.pop();node=finish(frame)
+            if frames:assign(frames[-1],node,frame['kind'])
+            else:root=node
+        else:
+            if parent is None:root_kind=event;continue
+            if parent['encoded']:raise ValueError('invalid result evidence reference')
+            path=parent['path']+((parent['key'] if parent['kind']=='map' else parent['count']),)
+            if locations is not None and path in locations:raise ValueError('invalid result evidence path')
+            if parent['kind']=='map':
+                key=parent['key']
+                if key in SCOPE_FIELDS and not parent['ignored']:parent['fields'][key]=value
+                if len(frames)==1 and key==STORAGE:metadata=value;saw_metadata=True
+            assign(parent,None,value)
+    if indexed and not pool_found:raise ValueError('missing result evidence pool')
+    if locations is not None and visited!=locations:raise ValueError('invalid result evidence path')
+    return root,root_kind,metadata,saw_metadata
+
+
+def _scope_paths(paths):
+    if not isinstance(paths,list):raise ValueError('invalid result evidence paths')
+    result=set()
+    for path in paths:
+        if (not isinstance(path,list) or not path or any(type(key) not in (str,int) for key in path)
+                or path[0] in RESERVED):raise ValueError('invalid result evidence path')
+        if tuple(path) in result:raise ValueError('duplicate result evidence path')
+        result.add(tuple(path))
+    return result
 
 
 def _clone_json(value):
@@ -147,6 +271,67 @@ class ResultReader:
             raise ValueError('invalid result field bounds')
         stream.seek(start)
         return json.loads(stream.read(length))
+
+    def iter_scope_descriptors(self):
+        """Saved range fields in expanded logical DFS order, without full load.
+
+        Workbench's ijson dependency is required; never silently materialize a
+        large result if this narrow publication capability is unavailable.
+        """
+        import ijson
+        index=self._record_index() if self.index_start is not None else None
+        paths=_scope_paths(index['paths']) if index is not None and 'paths' in index else None
+        pool_nodes={};pool_stream=None;field_paths={}
+        def index_fields(locations):
+            for path in locations or ():
+                for position,key in enumerate(path):
+                    if key in SCOPE_FIELDS:
+                        field_paths.setdefault(path[:position+1],[]).append(['field']+list(path[position+1:]))
+        index_fields(paths)
+        def expanded_field(location,value):
+            nonlocal paths
+            if location==(STORAGE,):
+                if paths is None and isinstance(value,dict):
+                    paths=_scope_paths(value.get('paths'));index_fields(paths)
+                return value
+            # Scope IDs normally are scalars. Preserve legacy composite values
+            # too, expanding only references actually inside that retained field.
+            nested=field_paths.get(location)
+            return self._hydrate({'field':value},nested)['field'] if nested else value
+        def pooled(position):
+            if not 0<=position<len(index['records']):raise ValueError('invalid result evidence reference')
+            if position not in pool_nodes:
+                start,length=index['records'][position]
+                if (type(start) is not int or type(length) is not int or length<1
+                        or start<index['pool_start'] or start+length>self.index_start):
+                    raise ValueError('invalid result evidence bounds')
+                node,kind,_,_=_scope_projection(_ResultSpan(pool_stream,start,length))
+                if kind!='start_map':raise ValueError('invalid result evidence record')
+                pool_nodes[position]=node
+            return pool_nodes[position]
+        try:
+            with self._open() as stream, (self._open() if index is not None else nullcontext()) as pool_stream:
+                # Parse the logical prefix with an empty pool. The parser
+                # verifies pool_start ends at that root array's opening;
+                # unused pool records are never interpreted as scopes.
+                source=_ResultSpan(stream,0,index['pool_start'],b']}') if index is not None else stream
+                node,_,metadata,present=_scope_projection(source,paths=paths if index is not None else (),
+                                                         pooled=pooled,indexed=index is not None,
+                                                         field_value=expanded_field if index is not None else None)
+        except ijson.JSONError as error:
+            raise ValueError('invalid result JSON during scope projection') from error
+        if index is not None:
+            if not isinstance(metadata,dict) or metadata.get('schema')!=SCHEMA:
+                raise ValueError('unsupported result evidence schema')
+        elif present:raise ValueError('indexed result is missing its evidence footer')
+        # Check again before exposing any projection if an in-place writer or
+        # replacement changed the generation during the scan.
+        with self._open():pass
+        pending=[node] if node is not None else []
+        while pending:
+            descriptor,children=pending.pop()
+            if descriptor is not None:yield descriptor
+            pending.extend(reversed(children))
 
     def read(self,keys=None):
         """Expanded mutable projection, independent of other calls/occurrences."""
