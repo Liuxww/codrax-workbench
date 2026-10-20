@@ -123,8 +123,8 @@ const beforeMarked=JSON.stringify(markedWindow);
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:markedWindow}});
 assert(html.includes('application')&&html.includes('blocking worker'));
 assert(html.includes('应用主线程')&&html.includes('blocking worker → application：唤醒'));
-assert(!html.includes('unrelated service'));
-assert(html.includes('展示结论支撑、已观测流水线片段与相关唤醒'));
+assert(html.includes('unrelated service')); // already bounded native context remains visible
+assert(!html.includes('省略 1 条上下文轨道'));
 assert.equal(JSON.stringify(markedWindow),beforeMarked);
 const crowded={...markedWindow,evidence_relations:['crowd0','crowd1','crowd2'],tracks:markedWindow.tracks.map(t=>t.thread_key==='main'?{...t,kind:'state',events:[
   {name:'Sleep',start_ms:0,end_ms:8},{name:'Sleep',start_ms:8.2,end_ms:8.3},{name:'Sleep',start_ms:8.5,end_ms:8.6}]}:t),relations:[8,8.3,8.6].map((time,i)=>({id:'crowd'+i,kind:'wakeup',source_thread:'worker',target_thread:'main',source_ms:time,target_ms:time,evidence_id:'wake'+i}))};
@@ -150,7 +150,7 @@ mixedDirections.tracks=crowded.tracks.map(track=>track.thread_key==='main'?{...t
   {name:'Running',start_ms:0,end_ms:8.3},{name:'Sleep',start_ms:8.3,end_ms:8.4},
   {name:'Running',start_ms:8.4,end_ms:10}]}:track);
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:mixedDirections}});
-assert.equal((html.match(/marker-end=/g)||[]).length,2); // opposite wake directions stay distinct; generic flow is not a wake
+assert.equal((html.match(/marker-end=/g)||[]).length,3); // two observed wakes and a distinct recorded flow
 assert(!html.includes('data-frame-trace-relation="flow"'));
 const bareCounterWindow={duration_ms:10,tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
   {id:'bare-name',name:'inputconsumer',marker_type:'C',start_ms:0,end_ms:10},
@@ -328,3 +328,24 @@ if(process.argv[2]){
   assert(report.includes('frTraceEvidenceOnly'));
   console.log('generated report: 8 assertions passed');
 }
+
+// A frame marker is an overlay, never a filter for the saved native call stack.
+const boundedStack={start_ns:1000000000,end_ns:1010000000,duration_ms:10,
+  source_kind:'fence_window_cohort',main_thread_key:'7',evidence_events:[],selection_events:[{id:'root',label:'frame'}],
+  tracks:[{source_id:'A',thread_key:'7',thread_name:'main',kind:'slice',events:[
+    {id:'root',name:'doFrame',start_ms:0,end_ms:10,depth:0,parent_event_id:null},
+    {id:'child',name:'measure',start_ms:1,end_ms:7,depth:1,parent_event_id:'root',clipped:true},
+    {id:'leaf',name:'layout',start_ms:2,end_ms:6,depth:2,parent_event_id:'child',open_end:true}]},
+    {source_id:'B',thread_key:'7',thread_name:'other source',kind:'slice',events:[
+      {id:'root',name:'different recorded call',start_ms:0,end_ms:10,depth:0,parent_event_id:null}]}],relations:[]};
+const stackBefore=JSON.stringify(boundedStack);
+for(const source_kind of ['fence_window_cohort','vnext_frame_facts']){
+  const chart={...boundedStack,source_kind};
+  const rendered=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:chart}});
+  assert.equal((rendered.match(/data-frame-trace-event=/g)||[]).length,4);
+  assert(rendered.includes('measure')&&rendered.includes('layout')&&rendered.includes('different recorded call'));
+  assert(rendered.includes('事件结束未知')&&rendered.includes('事件被窗口截断'));
+  assert(rendered.includes('data-frame-trace-depth="2"'));
+}
+assert.equal(JSON.stringify(boundedStack),stackBefore);
+console.log('bounded native frame call stacks and overlays: passed');

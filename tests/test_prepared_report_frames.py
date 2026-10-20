@@ -64,3 +64,40 @@ def test_cached_asset_does_not_recompute_to_fill_handoff(tmp_path,monkeypatch):
     with PreparedReportFrames(tmp_path) as frames:
         prepare(path,frame_rows=frames)
         assert frames.identity is None and not frames.positions
+
+
+@pytest.mark.parametrize('basis',[None,'displayed_first_conclusion'])
+def test_prepared_native_problem_overview_keeps_saved_names_counts_and_order(tmp_path,monkeypatch,basis):
+    from perfsage.vnext import legacy_report_adapter
+    from test_vnext_single_dataset_report import _result
+    value=_result()
+    value['problem_aggregation_version']='supported-mechanism-overview/1'
+    if basis is not None:value['overview_conclusion_basis']=basis
+    value['analysis_mode']='comparison'
+    value['comparison_contract']={'method':'raw_counts_only','matched_pairs':[],
+        'reasons':['trusted_pairing_unavailable']}
+    for index,row in enumerate(value['findings']):
+        row['thread_id']=10;row['source_id']='source-'+str(index)
+        row['scope'].update(test_case='case-'+str(index),operation='scroll')
+        row['hypotheses']=[dict(status='supported',mechanism='function_load',
+            function='Work'+str(index),impact_duration_ns=(20+index*10)*1_000_000)]
+    value['groups']=[dict(id='saved',status='supported',mechanism='function_load',
+        members=[row['observation_id'] for row in value['findings']],affected_metric_count=2)]
+    original=deepcopy(value);path=tmp_path/'analysis.json';write_result(path,value)
+    serialized=path.read_bytes()
+    with PreparedReportFrames(tmp_path) as frames:
+        prepare(path,frame_rows=frames)
+        assert frames.identity is not None
+        with project_report(path) as (report,_):expected=materialized(report)
+        def forbidden(*args,**kwargs):raise AssertionError('prepared frames reprojected')
+        monkeypatch.setattr(legacy_report_adapter,'_project_frames',forbidden)
+        with project_report(path,frame_rows=frames) as (report,_):actual=materialized(report)
+    assert actual==expected
+    issues=actual['overview']['core_issues']
+    assert [row['root_cause'] for row in issues]==['Work1高负载','Work0高负载']
+    assert [row['affected_frames'] for row in issues]==[1,1]
+    assert [row['measured_impact_ms'] for row in issues]==[30,20]
+    assert actual['comparison_audit']['method']=='raw_counts_only'
+    assert [f['target']['analysis_results'][0]['root_cause'] for f in actual['frame']['items']]==[
+        'Work0高负载','Work1高负载']
+    assert path.read_bytes()==serialized and value==original

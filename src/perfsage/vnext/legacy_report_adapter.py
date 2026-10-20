@@ -97,6 +97,11 @@ def _report_profile(result, findings):
     work_measurements = project_comparison_measurements(result)
     extras = ({'_saved_work_comparison_lookup': index_work_comparisons(work_measurements),
                '_saved_work_measurements': work_measurements} if work_measurements is not None else {})
+    # Prepared frames and direct publication must share the saved overview
+    # contract before projecting each frame's compact problem measurements.
+    extras['overview_conclusion_basis']=result.get('overview_conclusion_basis')
+    if result.get('problem_aggregation_version')=='supported-mechanism-overview/1':
+        extras['problem_overview_enabled']=True
     kinds={str(row.get('metric_kind')) for row in result.get('metrics',[]) if row.get('metric_kind')}
     detection=result.get('jank_detection') or {}
     if detection.get('mode') and detection['mode']!='external':kinds.add('jank')
@@ -1520,9 +1525,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     findings = recover_application_labels(findings,result.get('sources') or [],allow_recovery=False)
     by_id = {row['observation_id']: row for row in findings}
     profile = _report_profile(result, findings)
-    profile['overview_conclusion_basis']=result.get('overview_conclusion_basis')
     work_measurements = profile.get('_saved_work_measurements')
-    if result.get('problem_aggregation_version')=='supported-mechanism-overview/1':profile['problem_overview_enabled']=True
     formal_groups = result.get('formal_groups') or []
     groups = formal_groups or [group for group in result.get('groups', [])
                                if group.get('status') == 'supported' and group.get('members')]

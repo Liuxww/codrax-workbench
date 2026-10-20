@@ -144,10 +144,11 @@ def test_window_preview_keeps_scope_and_observed_submission_but_cannot_invent_a_
     before=deepcopy(row);view=project_window_preview(row,None)
     assert row==before and view['start_ns']==100 and view['end_ns']==160
     assert {r['label'] for r in view['interval_regions']}=={'观测区间','实际分析帧范围'}
-    assert len(view['milestones'])==4
+    assert len(view['milestones'])==6
     assert [m['time_ms'] for m in view['milestones'] if '实际分析' in m['label']]==[0,.00006]
-    assert any(t['thread_name']=='Reade2-V17' and t['events'] for t in view['tracks'])
-    assert view['relations']==[] and all(not e['presentation_claim'] for t in view['tracks'] for e in t['events'])
+    assert view['tracks']==[]  # no saved stack: a proof is only an axis range
+    assert len([m for m in view['milestones'] if 'submitBuffer' in m['label']])==2
+    assert view['relations']==[]
 
 
 def test_native_fence_reports_real_frame_ids_and_producer_fragments_without_changing_template(tmp_path):
@@ -163,4 +164,8 @@ def test_native_fence_reports_real_frame_ids_and_producer_fragments_without_chan
     payload=build_fence_window_payload(dict(projected,trace_count=1));frame=payload['frame']['items'][0]
     assert '42' in str(frame['target']['vsync_id'])
     view=frame['trace_evidence']['target']
-    assert any(str(t['thread_key'])=='102' and t['events'] for t in view['tracks'])
+    assert not any(e['id'].startswith('content:') for t in view['tracks'] for e in t['events'])
+    # Producer observations without a saved call identity do not create a
+    # second function lane. The real native frame stack is still projected.
+    assert any(t['kind']=='slice' and t['events'] for t in view['tracks'])
+    assert any('TID 102' in m['label'] for m in view['milestones'])

@@ -72,21 +72,22 @@ def test_pipeline_selection_is_context_and_missing_fence_is_explicit():
     assert {'function:1','render'} <= {m['id'] for m in projected['selection_events']}
     assert all(m['purpose']=='pipeline_context' for m in projected['selection_events'])
     assert not projected['evidence_events'] and not projected['relations']
+    assert sum(len(t['events']) for t in projected['tracks'])==3
+    assert not any(e['id'].startswith('content:') for t in projected['tracks'] for e in t['events'])
     assert any('Present Fence' in gap for gap in projected['pipeline_gaps'])
     assert (row,view)==before
 
 
-def test_fence_wait_lane_survives_missing_application_buffer_link():
+def test_unlocated_fence_wait_is_axis_range_not_a_synthetic_function():
     wait=dict(thread_id=77,thread_name='PresentFence_0',name='H:Waiting for PresentFence_0 5',
         start_ns=120_000_000,end_ns=150_000_000,source_line=12)
     row=dict(window=dict(start_ms=115,end_ms=155),frame_decision=dict(
         pipeline_stage_resolution=dict(status='unresolved',present_fence_wait=wait)))
     before=deepcopy(row)
     projected=project_window_preview(row,None)
-    track=projected['tracks'][0]
-    assert track['thread_key']=='77' and track['thread_role']=='present'
-    assert track['events'][0]['name']==wait['name']
-    assert (track['events'][0]['start_ms'],track['events'][0]['end_ms'])==(5,35)
+    assert projected['tracks']==[] and projected['event_count']==0
+    marks=[mark for mark in projected['milestones'] if wait['name'] in mark['label']]
+    assert [mark['time_ms'] for mark in marks]==[5,35]
     assert not projected['relations'] and row==before
 
 
@@ -106,3 +107,18 @@ def test_saved_render_submission_context_is_projected_without_a_new_query():
     assert render['events'][0]['start_ms']==20
     assert 'late-render' in {m['id'] for m in projected['selection_events']}
     assert row==before
+
+
+def test_multiple_roles_do_not_duplicate_or_rename_saved_call_stack():
+    view,_,_=sample()
+    proof=dict(thread_id=10,start_ns=100_000_000,end_ns=120_000_000,name='role label')
+    row=dict(window=dict(start_ms=95,end_ms=125),frame_decision=dict(
+        observed_content_paths=[dict(task=proof,producer=proof,commit=proof)]))
+    before=deepcopy((row,view))
+    projected=project_window_preview(row,view)
+    events=projected['tracks'][0]['events']
+    assert [(e['id'],e['name'],e['depth'],e['parent_event_id']) for e in events]==[
+        ('function:1','doFrame',0,None),('function:2','measure',1,'function:1')]
+    assert [(e['start_ms'],e['end_ms']) for e in events]==[(5,25),(10,15)]
+    assert project_window_preview(row,projected)==projected
+    assert (row,view)==before

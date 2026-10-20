@@ -52,25 +52,18 @@ def project_window_preview(row,current):
     for mark in view.get('selection_events') or []:
         for span in mark.get('ranges') or []:
             span['start_ms']+=offset;span['end_ms']+=offset
-    tracks={(str(t['thread_key']),t['kind']):t for t in view['tracks']}
+    # A proof describes an observation or range, not another recorded call.
+    # Older native outputs do not carry a shared call identity here. Preserve
+    # the bounded native preview as the sole function/state timeline; expose
+    # these ranges as axis markers instead of inventing depth-zero slices.
+    milestones=view.setdefault('milestones',[])
     for path,role,proof in proofs:
-        tid=str(proof['thread_id']);key=(tid,'slice')
-        name=proof.get('thread_name') or (path.get('thread_name') if proof['thread_id']==path.get('producer_tid') else None)
-        present_role=role in ('present_fence','present_fence_wait')
-        track=tracks.setdefault(key,dict(thread_key=tid,thread_id=proof['thread_id'],kind='slice',
-            thread_name=name or ('Present Fence · TID '+tid if present_role else 'TID '+tid),
-            thread_role='present' if present_role else 'content_producer' if name else 'content_dependency',events=[]))
-        if present_role:track['thread_role']='present'
-        identity='content:%s:%s:%s:%s'%(tid,proof['start_ns'],proof.get('source_line',''),role)
-        if not any(e['id']==identity for e in track['events']):
-            boundary_label={'start':'起点边界 Fence','end':'终点边界 Fence','start_end':'起终点边界 Fence',
-                'start_composition':'起点边界 CompThread 帧','end_composition':'终点边界 CompThread 帧','start_end_composition':'起终点边界 CompThread 帧'}.get(proof.get('boundary_role'))
-            name=(boundary_label+' · ' if boundary_label else '')+(proof.get('name') or role)
-            track['events'].append(dict(id=identity,name=name,
-                start_ms=(proof['start_ns']-start)/1e6,end_ms=(proof['end_ns']-start)/1e6,
-                duration_ms=(proof['end_ns']-proof['start_ns'])/1e6,depth=0,
-                parent_event_id=None,clipped=False,open_end=False,content_role=role,
-                presentation_claim=False,source_line=proof.get('source_line'),boundary_role=proof.get('boundary_role')))
+        label=proof.get('name') or role
+        for boundary in ('start_ns','end_ns'):
+            marker=dict(time_ms=(proof[boundary]-start)/1e6,
+                label='%s · TID %s · %s'%(label,proof['thread_id'],
+                    '观测起点' if boundary=='start_ns' else '观测终点'))
+            if marker not in milestones:milestones.append(marker)
     # Only the native association gate authorizes these arrows. Independent
     # observations have no edge to the UI thread merely by sharing a process.
     for path in paths:
@@ -96,7 +89,6 @@ def project_window_preview(row,current):
             selected_relations=view.setdefault('selection_relations',[])
             if relation['evidence_id'] not in selected_relations:
                 selected_relations.append(relation['evidence_id'])
-    view['tracks']=list(tracks.values())
     # These are display context already selected by the native frame/producer
     # contracts. Keep it distinct from conclusion evidence and causal arrows.
     selected=view.setdefault('selection_events',[])
@@ -137,8 +129,9 @@ def project_window_preview(row,current):
     for region in regions:
         for boundary in ('start_ms','end_ms'):
             absolute=start/1e6+region[boundary]
-            milestones.append(dict(time_ms=region[boundary],label='%s%s %.3f ms'%(
-                region['label'],'起点' if boundary=='start_ms' else '终点',absolute)))
+            marker=dict(time_ms=region[boundary],label='%s%s %.3f ms'%(
+                region['label'],'起点' if boundary=='start_ms' else '终点',absolute))
+            if marker not in milestones:milestones.append(marker)
     view.update(start_ns=start,end_ns=end,duration_ms=(end-start)/1e6,interval_regions=regions,
         focus=dict(start_ms=regions[0]['start_ms'],end_ms=regions[0]['end_ms']),
         thread_order=list(dict.fromkeys(str(t['thread_key']) for t in view['tracks'])),
