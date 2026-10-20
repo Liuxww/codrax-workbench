@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <exception>
+#include <thread>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1813,14 +1815,13 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     const auto max_bytes=std::uint64_t(parser_limit(parser_policy,"max_bytes","max_trace_bytes",256LL*1024*1024));
     const auto max_events=std::uint64_t(parser_limit(parser_policy,"max_events","max_events_per_trace",1000000));
     const auto max_record=std::uint64_t(parser_limit(parser_policy,"max_record_bytes","max_record_bytes",65536));
-    SourceSet result;result.entries.reserve(rows->size());
-    for(std::size_t index=0;index<rows->size();++index) {
+    auto load_one=[&](std::size_t index) -> SourceEntry {
         check_cancelled(control);
         SourceEntry entry;entry.descriptor=(*rows)[index];
         const auto* desc=object(entry.descriptor);
         if(!desc) {
             set_failure(entry,"failed","source descriptor must be an object");
-            result.entries.push_back(std::move(entry));continue;
+            return entry;
         }
         // Application selection is independent of the file/container format.
         // Freeze it per source so discovery, radar and investigation agree.
@@ -1848,27 +1849,27 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 {"reason","source_not_admitted_by_frozen_descriptor"},
                 {"fact_family_coverage",Object{{"schema","native-fact-family-coverage/1"},
                     {"families",Value(std::move(families))}}}};
-            result.entries.push_back(std::move(entry));continue;
+            return entry;
         }
         if(!asset.value) {
             set_failure(entry,"failed","prepared input asset is missing for source_id");
-            result.entries.push_back(std::move(entry));continue;
+            return entry;
         }
         const auto asset_status=text(asset.value->at("status"));
         if(!asset_status.empty()&&asset_status!="observed"&&asset_status!="discovered") {
             set_failure(entry,asset_status,text(asset.value->at("error")).empty()?
                 "prepared input asset was not admitted":text(asset.value->at("error")));
-            result.entries.push_back(std::move(entry));continue;
+            return entry;
         }
         const auto path=asset.path;
         const auto format=asset.format;
         if(path.find('\0')!=std::string::npos) {
             set_failure(entry,"failed","prepared input asset path contains NUL");
-            result.entries.push_back(std::move(entry));continue;
+            return entry;
         }
         if(path.empty()||format.empty()) {
             set_failure(entry,"failed","prepared input asset must provide path and format");
-            result.entries.push_back(std::move(entry));continue;
+            return entry;
         }
         try {
             check_cancelled(control);
@@ -1921,7 +1922,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 const auto ext=extension(path);
                 const std::string reason="unsupported source format; provide a declared native fact store or prepared SYS/text/Trace Streamer database asset";
                 set_failure(entry,"unsupported",reason);
-                result.entries.push_back(std::move(entry));continue;
+                return entry;
             }
             if(!entry.store)throw std::runtime_error("source builder completed without a Store");
             auto actual_format=entry.store->metadata.at("source_format").text();
@@ -1993,7 +1994,95 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             if(cancelled(control))throw;
             set_failure(entry,"failed",error.what());
         }
-        result.entries.push_back(std::move(entry));
+        return entry;
+    };
+    SourceSet result;result.entries.reserve(rows->size());
+    // One lease is shared by this unit, never multiplied by a nested pool.
+    // Cap in-flight parser temporaries; completed Store owners remain resident.
+    constexpr std::size_t source_worker_limit=4;
+    constexpr std::uintmax_t source_window_bytes=1024ULL*1024*1024;
+    const auto workers=std::max(std::size_t(1),std::min(control.workers,source_worker_limit));
+    struct Resources {std::string read,write;std::uintmax_t bytes=0;bool independent=false;};
+    auto normalized_path=[](const std::string& path) {
+        if(path.empty()||path.find('\0')!=std::string::npos)return std::string();
+        std::error_code error;
+        auto absolute=std::filesystem::weakly_canonical(perfsage::native_io_path(path),error);
+        if(error)return std::string();
+        auto name=absolute.u8string();
+#if defined(_WIN32)
+        std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
+#endif
+        return name;
+    };
+    auto resources=[&](std::size_t index) {
+        Resources resource;
+        const auto& descriptor=(*rows)[index];
+        if(!object(descriptor))return resource;
+        auto selected=parser_policy.at("frame_platform");
+        if(!parser_policy.at("frame_platform_by_side").null())
+            selected=parser_policy.at("frame_platform_by_side").at(descriptor.at("side").text());
+        if(!selected.null()&&selected.text()!="all"&&selected.text()!="aosp"&&
+           selected.text()!="harmony"&&selected.text()!="guest")return resource;
+        // Do not move whole-unit validation errors ahead of earlier sources.
+        Asset asset;
+        try {asset=asset_for(input_assets,index,descriptor);} catch(const std::exception&) {return resource;}
+        if(!asset.value)return resource;
+        // SQLite export ownership/runtime mode is outside this parser change.
+        if(!fact_store(asset.format,asset.path)&&!system_trace(asset.format,asset.path)&&
+           !text_trace(asset.format,asset.path))return resource;
+        resource.read=normalized_path(asset.path);
+        if(resource.read.empty())return resource;
+        std::error_code error;
+        resource.bytes=std::filesystem::file_size(perfsage::native_io_path(asset.path),error);
+        if(error||resource.bytes>source_window_bytes)return resource;
+        if(!is_recovery_asset(asset)) {
+            const auto directory=text(asset.value->at("cache_directory"));
+            if(!directory.empty()) {
+                if(directory.find('\0')!=std::string::npos)return resource;
+                resource.write=normalized_path((std::filesystem::u8path(directory)/"facts.psfacts").u8string());
+                if(resource.write.empty())return resource;
+            }
+        }
+        resource.independent=true;return resource;
+    };
+    for(std::size_t begin=0;begin<rows->size();) {
+        check_cancelled(control);
+        std::vector<Resources> admitted;
+        std::uintmax_t bytes=0;
+        if(workers>1)for(std::size_t index=begin;index<rows->size()&&admitted.size()<workers;++index) {
+            auto candidate=resources(index);
+            if(!candidate.independent||candidate.bytes>source_window_bytes-bytes)break;
+            bool conflict=false;
+            for(const auto& existing:admitted)
+                if((!candidate.write.empty()&&(candidate.write==existing.write||candidate.write==existing.read))||
+                   (!existing.write.empty()&&existing.write==candidate.read)) {conflict=true;break;}
+            if(conflict)break;
+            bytes+=candidate.bytes;admitted.push_back(std::move(candidate));
+        }
+        const auto count=std::max(std::size_t(1),admitted.size());
+        if(count==1) {result.entries.push_back(load_one(begin));++begin;continue;}
+        std::vector<SourceEntry> loaded(count);
+        std::vector<std::exception_ptr> errors(count);
+        auto run=[&](std::size_t offset) {
+            try {loaded[offset]=load_one(begin+offset);} catch(...) {errors[offset]=std::current_exception();}
+        };
+        std::vector<std::thread> threads;threads.reserve(count-1);
+        std::size_t launched=1;
+        try {for(;launched<count;++launched)threads.emplace_back(run,launched);}
+        catch(const std::system_error&) {
+            // Only unscheduled slots fall back; never replay a completed parser.
+        } catch(...) {
+            for(auto& thread:threads)thread.join();
+            throw;
+        }
+        run(0);
+        for(auto& thread:threads)thread.join();
+        for(auto offset=launched;offset<count;++offset)run(offset);
+        for(std::size_t offset=0;offset<count;++offset) {
+            if(errors[offset])std::rethrow_exception(errors[offset]);
+            result.entries.push_back(std::move(loaded[offset]));
+        }
+        begin+=count;
     }
     check_cancelled(control);
     return result;
