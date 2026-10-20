@@ -252,11 +252,16 @@ class ResultReader:
                     selected.discard(row.get('observation_id'))
                     if not selected:return
 
-    def read_metadata(self):
+    def read_metadata(self, *, exclude=()):
         """Materialize declared result metadata, never the finding population."""
+        if isinstance(exclude,str):raise ValueError('excluded fields must be a collection of names')
+        exclude=tuple(exclude)
+        if any(not isinstance(key,str) for key in exclude):raise ValueError('excluded fields must be names')
+        exclude=set(exclude)
+        exclude.add('findings')
         if self.index_start is not None and 'fields' in self._record_index():
-            return self.read([key for key in self._record_index()['fields'] if key!='findings'])
-        result=self._skeleton(None,exclude=('findings',))
+            return self.read([key for key in self._record_index()['fields'] if key not in exclude])
+        result=self._skeleton(None,exclude=exclude)
         if self.index_start is None:return result
         # Legacy indexed files need the ordinary expanded metadata projection.
         return self.read(result.keys())

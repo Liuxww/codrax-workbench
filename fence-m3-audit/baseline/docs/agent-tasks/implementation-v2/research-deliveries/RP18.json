@@ -1,0 +1,1168 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "bundle": {
+    "revision": 1,
+    "author": "探积压",
+    "date": "2026-10-18",
+    "reviewer": "RG5 核跨帧",
+    "state": "revision1_submitted_for_independent_review_not_accepted",
+    "product_implementation_changed": false,
+    "production_approval": false,
+    "research_only": true,
+    "no_real_trace_used": true,
+    "no_build_or_test_run": true,
+    "revision_scope": [
+      "RP18.P01",
+      "RP18.P02",
+      "RP18.P03",
+      "RP18.P04",
+      "RP18.P05",
+      "RP18.P06"
+    ]
+  },
+  "topic_id": "RP18",
+  "topic_name": "前驱任务与生产消费积压",
+  "question": "同 queue/task/buffer 的显式依赖与积压传递如何证明？正常短突发和持续积压如何分开？多受害帧的责任如何计量？",
+  "objectives": [
+    "jank"
+  ],
+  "analysis_objectives": [
+    "frame_jank"
+  ],
+  "r00": {
+    "package_id": "R00-RP18",
+    "revision": "research-pool/1",
+    "owner": "A06",
+    "reviewer": "RG5",
+    "existing": {
+      "k01_refs": [
+        "bufferqueue_wait",
+        "buffer_release"
+      ],
+      "conclusion": "同队列释放唤醒与等待并集已实现并有记录验收；缺容量/占用/深度事实与短突发判定。"
+    },
+    "gap_ids": [
+      "GAP.RP18.short-burst-counterexample"
+    ],
+    "index_path": "src/perfsage/knowledge/research_pool_index.json",
+    "index_sha256_this_run": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885",
+    "index_sha256_recorded_by_RP04": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+    "index_digest_convention_note": "本包未静默对齐两值：可能是摘要输入口径不同，或 RP04 之后有他处在途修改；冻结 K01 摘要一致，故冻结本身可核。交 RG5/K02 判定。",
+    "k01_path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "r00_frozen_k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "frozen_digest_matches_current": true
+  },
+  "project_snapshot": {
+    "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "working_tree_has_other_inflight_changes": true,
+    "identity_basis": "current per-file SHA256; HEAD alone cannot reproduce working tree",
+    "read_contract_refs": [
+      {
+        "project_path": "AGENTS.md",
+        "sha256": "6348e3d188e8aef4266d1943fb6e3c9fb70e2b83619b7cd09c8f94fab1040e52"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/README.md",
+        "sha256": "1b76ca23c1897b5adaaa849d1540e4aeb8f0edb493af80f97a14962df07b14ec"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+        "sha256": "9b05d3c0b674b15173ae88abf22ff20fc6772b6fa1daf8d280a7cf6b8e421461"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/research-parallel-checklist.md",
+        "sha256": "ec3e3c34d79cc8459c8fa10f3def4b3feec84849f6648c3f314b3ddfcde7c210"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+        "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/research-deliveries/README.md",
+        "sha256": "9def876aa155d4192d0b6efb6d16e6f8a1514054f2a5f2f6183aa9c92e729e4e"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/research-pool/README.md",
+        "sha256": "8063cd45b5bacc902eea3257ff39149913c279f07dd197d86e2a860152daf1ec"
+      },
+      {
+        "project_path": "docs/native-buffer-backpressure.md",
+        "sha256": "fb05756c37eb6da6ab552137ae0933c4cbbcb1327456259c5058a76f1d513712"
+      },
+      {
+        "project_path": "docs/native-buffer-release-solution.md",
+        "sha256": "e2e030428c8d9a477aa2275400b5727e0be7838f86e0732c0db3d9a6afa4653f"
+      },
+      {
+        "project_path": "docs/architecture-v1/external-optimization-loop.md",
+        "sha256": "d63b16094e9cdcb97951c0188dd5293dcf7719b0ff4be8d4eb56e2fe77e32558"
+      }
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "S01",
+      "role": "OH BufferQueue 生产/消费/归还控制流与点位",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+      "path": "surface/src/buffer_queue.cpp",
+      "line_ranges": [
+        [117, 120],
+        [298, 302],
+        [341, 360],
+        [378, 416],
+        [562, 580],
+        [765, 776],
+        [877, 894],
+        [903, 927],
+        [1093, 1151],
+        [1529, 1548],
+        [1708, 1770],
+        [2343, 2347]
+      ],
+      "exact_excerpt": "SURFACE_TRACE_NAME_FMT(\"RequestBuffer name: %s queueId: %\" PRIu64 \" queueSize: %u reserveSlotNum: %u\",",
+      "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+      "size_bytes": 103902,
+      "local_public_source_ref": "outputs/buffer-solution-20261017/sources/oh/surface/src/buffer_queue.cpp",
+      "receipt_ref": "outputs/buffer-solution-20261017/research-receipt.json",
+      "verification_this_run": "file_sha256_and_git_hash_object_53a1f1cf_and_line_by_line_read",
+      "mirror_status": "R00 目录登记该仓无本地镜像；未访问网络 HEAD",
+      "source_claim": "source_verified",
+      "emission_and_control_flow": "GetUsedSize=bufferQueueCache_.size() (117-120). WaitForCondition (298-302) = freeList 非空(排除仅剩 lastFlushed) 或 used<capacity-reserve 或 status 改变. ReuseBufferForBlockMode (341-360) 用 waitReqCon_.wait_for(config.timeout) 后重试 freeList. RequestBufferLocked (378-416): isAllocatingBufferCon_.wait 在 marker 之前, marker@395 带 queueSize=capacity 与 reserveSlotNum, 之后才进入 freeList/容量分支/分配. ReleaseBufferLocked (1118-1151): marker@1128 后合并 Fence, freeList 或 DeleteBufferInCache, 再 waitReqCon_.notify_all@1148. AcquireBuffer marker@906 与 acquire buffer sequence@919 为父子栈; CountTrace(name_, dirtyList_.size()) 在 791/832/926. 其余 notify: CancelBufferLocked@580, ReleaseLastFlushedBuffer@776, SetQueueSizeLocked@1544, GoBackground@1726, CleanCache@1762, OnConsumerDied@1770, SetStatus@2347.",
+      "capture_semantics": "source_verified only; conditional on exact build, enabled graphics tags and complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S02",
+      "role": "AOSP BufferQueueProducer 生产者等待分支与深度计数",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+      "path": "libs/gui/BufferQueueProducer.cpp",
+      "line_ranges": [
+        [176, 253],
+        [265, 309],
+        [333, 340],
+        [342, 455],
+        [473, 477],
+        [522, 522],
+        [546, 596],
+        [780, 836],
+        [981, 1196],
+        [1264, 1326],
+        [1507, 1571]
+      ],
+      "exact_excerpt": "ATRACE_INT(mCore->mConsumerName.c_str(), static_cast<int32_t>(mCore->mQueue.size()));",
+      "sha256": "5486f236decd9db98e89bb23c9f726f374f38bbc613979f4c3befea27671cd2b",
+      "local_public_source_ref": "outputs/public-code-baseline-20261015/aosp-native.git",
+      "verification_this_run": "local_partial_clone_blob_present_read_with_GIT_NO_LAZY_FETCH_no_network",
+      "source_claim": "source_verified",
+      "emission_and_control_flow": "waitForFreeSlotThenRelock (342-455): dequeuedCount>=mMaxDequeuedBufferCount -> INVALID_OPERATION (370-377); tooManyBuffers = mQueue.size()>maxBufferCount (386-388); 非阻塞 (mDequeueBufferCannotBlock||mAsyncMode) && acquiredCount<=mMaxAcquiredBufferCount -> WOULD_BLOCK (431-434); mDequeueTimeout>=0 -> wait_for/TIMED_OUT else wait (441-449). dequeueBuffer ATRACE_CALL@477; 分配等待 waitWhileAllocatingLocked@522 位于该跨度内. queueBuffer 成功路径 ATRACE_INT(consumerName, mQueue.size())@1196. setMaxDequeuedBufferCount ATRACE_FORMAT(\"%s(%d)\")@178. mDequeueCondition 唤醒点: setMaxDequeuedBufferCount@253, setAsyncMode@309, detachBuffer@836, queueBuffer@1186, cancelBuffer@1326, disconnect@1571.",
+      "capture_semantics": "source_verified only; counter track named by consumer name has no queue identity"
+    },
+    {
+      "id": "S03",
+      "role": "AOSP BufferQueueConsumer 释放校验顺序与唤醒",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "4681c9ecbe9a57ec4e270742ff2e6b5e014acc7f",
+      "path": "libs/gui/BufferQueueConsumer.cpp",
+      "line_ranges": [
+        [85, 308],
+        [327, 365],
+        [482, 569],
+        [596, 616]
+      ],
+      "exact_excerpt": "return STALE_BUFFER_SLOT;",
+      "sha256": "a50ec8ce80934dfa10fdac95bb9fbb8921337a216fb26cb375894caf530d1fcd",
+      "local_public_source_ref": "outputs/public-code-baseline-20261015/aosp-native.git",
+      "verification_this_run": "local_partial_clone_blob_present_read_with_GIT_NO_LAZY_FETCH_no_network",
+      "source_claim": "source_verified",
+      "emission_and_control_flow": "releaseBuffer (482-569): ATRACE_CALL@489 与 ATRACE_BUFFER_INDEX(slot)@490 在校验前; slot 越界/空 Fence -> BAD_VALUE; frameNumber 不匹配且非 shared -> STALE_BUFFER_SLOT@520; 非 isAcquired -> BAD_VALUE; 成功才置 Fence、release 状态、回 mFreeBuffers@545-546、notify@557. 其余 notify: acquireBuffer@308, detachBuffer@365, disconnect@616.",
+      "capture_semantics": "source_verified only; bare releaseBuffer marker proves call, not success or queue identity"
+    },
+    {
+      "id": "S04",
+      "role": "AOSP 队列唤醒入口",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "6c79904475427bff9dc0eeb17c292403d07bea01",
+      "path": "libs/gui/BufferQueueCore.cpp",
+      "line_ranges": [
+        [414, 416]
+      ],
+      "exact_excerpt": "mDequeueCondition.notify_all();",
+      "local_public_source_ref": "outputs/public-code-baseline-20261015/aosp-native.git",
+      "verification_this_run": "local_partial_clone_read_with_GIT_NO_LAZY_FETCH_no_network",
+      "source_claim": "source_verified",
+      "emission_and_control_flow": "notifyBufferReleased() 仅转发 mDequeueCondition.notify_all(); 不携带队列或 Buffer 身份.",
+      "capture_semantics": "source_verified only"
+    },
+    {
+      "id": "S05",
+      "role": "OH RS 主线程硬件线程任务积压闸门",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+      "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+      "line_ranges": [
+        [200, 204],
+        [2539, 2543],
+        [3182, 3199],
+        [4622, 4629],
+        [5296, 5298]
+      ],
+      "exact_excerpt": "return hardwareThreadTaskCond_.wait_until(lock, std::chrono::system_clock::now() +",
+      "local_public_source_ref": "outputs/public-code-baseline-20261015/graphic.git",
+      "verification_this_run": "local_mirror_git_cat_file_at_pinned_commit_blob_match",
+      "source_claim": "source_verified",
+      "emission_and_control_flow": "HARDWARE_THREAD_TASK_NUM=2@204, WAIT_FOR_HARDWARE_THREAD_TASK_TIMEOUT=3000@200. WaitHardwareThreadTaskExecute@3182-3192 为限时等待 predicate unExecuteTaskNum<=2, 未启用 RS_ENABLE_GPU 时恒 false. DoDirectComposition@2539-2543 调用, 失败仅 RS_LOGW+DumpEventQueue 后继续. NotifyHardwareThreadCanExecuteTask@3194-3199 发 RS_TRACE_NAME. 任务深度只在 RS_LOGD_IF(DEBUG_COMPOSER) 与 ReportBufferCount@4622-4625, 非 Trace 计数.",
+      "capture_semantics": "source_verified only; notify_one 不证明唤醒对象; 深度不可由 Trace 得到"
+    },
+    {
+      "id": "S06",
+      "role": "OH RS 硬件线程任务完成侧计数与通知",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+      "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+      "line_ranges": [
+        [265, 375]
+      ],
+      "exact_excerpt": "unExecuteTaskNum_--;",
+      "local_public_source_ref": "outputs/public-code-baseline-20261015/graphic.git",
+      "verification_this_run": "local_mirror_git_cat_file_at_pinned_commit_blob_match",
+      "source_claim": "source_verified",
+      "emission_and_control_flow": "CommitAndReleaseData: CommitLayers@286, shouldDropFrame@299, doRepaint@314-318, ReleaseLayers@319, DecAcquiredBufferCount@320, NotifyScreenNodeBufferReleased@321. 完成侧 unExecuteTaskNum_--@328, <=HARDWARE_THREAD_TASK_NUM 时 NotifyHardwareThreadCanExecuteTask@332-334. 投递侧 unExecuteTaskNum_++ 与 SetHardwareTaskNum@353-354.",
+      "capture_semantics": "source_verified only; CommitLayers 为阶段 CPU 点位, 不证明排队或任务完成时序"
+    },
+    {
+      "id": "S07",
+      "role": "项目 ingest: 计数事件处理（值不成为类型化字段）",
+      "project_path": "native/fact_store.cpp",
+      "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+      "line_ranges": [
+        [440, 490]
+      ],
+      "exact_excerpt": "}else if(action=='C'){",
+      "source_claim": "code_verified",
+      "emission_and_control_flow": "C 事件切分只取前两段(449-450), 其余作 parts[2], 写入 instant_markers{timestamp_ns,emitter_tid,process_id,name,source_line}(483-490); 计数数值粘在 name 的 '|' 后缀, 无独立字段."
+    },
+    {
+      "id": "S08",
+      "role": "项目 instant_markers 的唯一运行时消费者",
+      "project_path": "native/unit_scopes.cpp",
+      "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+      "line_ranges": [
+        [2463, 2470]
+      ],
+      "exact_excerpt": "if(const auto* markers=array(input.metadata.at(\"instant_markers\")))for(const auto& marker:*markers) {",
+      "source_claim": "code_verified",
+      "emission_and_control_flow": "要求 name/stamp/pid/tid 且只匹配启动提交正则; 生产者写 emitter_tid 无 thread_id, 故计数轨实际未被消费."
+    },
+    {
+      "id": "S09",
+      "role": "项目 BufferDependencyIndex 现值实现",
+      "project_path": "native/unit_buffer_dependencies.cpp",
+      "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+      "line_ranges": [
+        [16, 74],
+        [109, 120],
+        [121, 161],
+        [162, 288],
+        [290, 366],
+        [368, 425]
+      ],
+      "exact_excerpt": "if(!permitted(constraints,scope.tid))return Value();",
+      "source_claim": "code_verified"
+    }
+  ],
+  "context_source_refs": [
+    {
+      "id": "K01-MATRIX",
+      "project_path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+      "sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+      "use": "RP18 行现状（research partial / analysis implemented / action wired_solution）与唯一 open gap 的登记来源；不发新结论"
+    },
+    {
+      "id": "RP04-P04",
+      "project_path": "docs/agent-tasks/implementation-v2/research-deliveries/RP04.md",
+      "use": "跨帧积压候选已由 RP04 明确 defer 到 RP18/O04；本包接管判定口径，不重复其资源链实现"
+    }
+  ],
+  "current_implementation_refs": [
+    {
+      "ref_id": "C01",
+      "project_path": "native/unit_buffer_dependencies.cpp",
+      "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+      "line_ranges": [[16, 74], [109, 120], [121, 161], [162, 288], [290, 366], [368, 425]],
+      "meaning": "queueId/seq 解析、marker 索引、等待并集、release 链接与代次、worker 引用、补充解释与 guidance",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C02",
+      "project_path": "native/unit_investigation.cpp",
+      "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+      "line_ranges": [[358, 365], [414, 424], [640, 642]],
+      "meaning": "Source 内惰性 BufferDependencyIndex、候选门禁与 buffer_backpressure/buffer_release_facts 写入、ranges 元数据",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C03",
+      "project_path": "native/unit_business.cpp",
+      "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+      "line_ranges": [[225, 248]],
+      "meaning": "逐 finding 合并补充解释的入口（跨帧无聚合层）",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C04",
+      "project_path": "native/unit_optimization_advisor.cpp",
+      "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7",
+      "line_ranges": [[75, 130], [176, 186]],
+      "meaning": "buffer_backpressure 消费与 same_queue_release 门禁；impact_basis 只有 observed_contribution_ns 标量",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C05",
+      "project_path": "native/fact_store.cpp",
+      "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+      "line_ranges": [[440, 490], [491, 495]],
+      "meaning": "C 事件入库为 instant_markers；timelines 既有类型化模式（cpu_frequencies）参考",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C06",
+      "project_path": "native/unit_scopes.cpp",
+      "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+      "line_ranges": [[2463, 2470]],
+      "meaning": "instant_markers 唯一消费者（要求 thread_id；计数轨不可用）",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C07",
+      "project_path": "native/marker_semantics.h",
+      "sha256": "b56d5dfec1c8c91430ad7d49fff197389ed9feac5ea372bee9effe4876172bf5",
+      "line_ranges": [[6, 11]],
+      "meaning": "counter/instant/async 被排除出栈型 marker（buffer 索引用 closed && !asynchronous）",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C08",
+      "project_path": "native/unit_buffer_solution.cpp",
+      "sha256": "d6c5d4149a8cd0dd3570533cdb70bebca9ea00836febc50a68413a414e5c1fb0",
+      "line_ranges": [[24, 79]],
+      "meaning": "BR1 二级归还的资源/效果合同（同 Fence 前像与单一释放）",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "T01",
+      "project_path": "tests/test_native_buffer_backpressure.py",
+      "sha256": "7816049e3a60f984c11e0198736bc6da900d553631f0e1526c61717767d9b0ea",
+      "line_ranges": [[12, 65], [104, 228]],
+      "meaning": "既有合成 fixture 已含 queueSize/reserveSlotNum 文本；正反例断言；本次只读未运行",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "T02",
+      "project_path": "tests/test_native_buffer_release_solution.py",
+      "sha256": "d4f8d249172bcd18b5e42c9c8c2dff103fc74a5600305d02e2979806c2536a5c",
+      "line_ranges": [[12, 40], [87, 150]],
+      "meaning": "Acquire/Release 代次与源码合同正反例；本次只读未运行",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    }
+  ],
+  "coverage": [
+    {
+      "gap_id": "GAP.RP18.short-burst-counterexample",
+      "disposition": "needs_context",
+      "existing": "等待并集、同队列释放链接、释放者非全责与呈现未证已实现（C01/C02/C04）",
+      "rejected_claims": [
+        "长 RequestBuffer/dequeueBuffer 调用即容量耗尽",
+        "释放调用存在即释放者承担整段等待",
+        "相邻帧时间重叠即积压传递",
+        "pre_release Running 与等待交集即可节省时间"
+      ],
+      "subquestions": [
+        {
+          "edge": "阻塞谓词与容量侧参数",
+          "disposition": "needs_context",
+          "observability": "容量已可读（S01:395），占用不可直接读；AOSP 深度需计数轨",
+          "proposals": ["RP18.P01", "RP18.P02"]
+        },
+        {
+          "edge": "唤醒原因分类（release/容量/状态/取消）",
+          "disposition": "needs_context",
+          "verified": "OH waitReqCon_ 有 8 个 notify 源，AOSP mDequeueCondition 有 10 个唤醒点（S01/S02/S03/S04）",
+          "proposals": ["RP18.P02"]
+        },
+        {
+          "edge": "深度与服务率",
+          "disposition": "needs_context",
+          "verified": "计数事件值在 ingest 丢失且无消费者（S07/S08）",
+          "proposals": ["RP18.P05"]
+        }
+      ],
+      "required_facts": [
+        "queue capacity 与保留槽（OH 点位内）",
+        "阻塞起点占用（OH GetUsedSize / AOSP mQueue.size()）",
+        "唤醒原因与原始 sched_wakeup",
+        "跨帧受害者集合与同一前提代次"
+      ],
+      "proposals": ["RP18.P01", "RP18.P02", "RP18.P05", "RP18.P06"]
+    },
+    {
+      "gap_id": "RP18.new.request-capacity-fields",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "verified": "点位文本已含 queueSize/reserveSlotNum，解析只取 queueId（S01/S09；搜索无消费者）",
+      "not_blocked_on_new_capture": true,
+      "blocked_on": ["A06 实现提取与投影", "真实样本确认点位名未截断"],
+      "proposals": ["RP18.P01"]
+    },
+    {
+      "gap_id": "RP18.new.queue-depth-ingest",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "verified": "C 值未类型化；instant_markers 唯一消费者要求不存在字段（S07/S08）",
+      "split": [
+        "派生读取（不改格式）仅能做同名整体深度，无 queueId",
+        "类型化计数轨需契约/缓存身份修订"
+      ],
+      "proposals": ["RP18.P05"]
+    },
+    {
+      "gap_id": "RP18.new.multi-victim-accounting",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "verified": "单 finding 内等待并集且范围强制不重叠；跨 finding 无聚合；impact_basis 标量。跨 finding 的等待是否重叠取决于各自 ranges（逐帧互斥 vs 窗口重叠），本次未实测，不作已解决声明。",
+      "overlap_owner": "RP04.new.backlog-witness / O04 D14",
+      "proposals": ["RP18.P03"]
+    },
+    {
+      "gap_id": "RP18.new.wake-cause-classification",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "verified": "OH waitReqCon_ 有 8 个 notify 源、AOSP mDequeueCondition 有 10 个唤醒点；现实现只区分“落点在 release 调用内”与“其余”，不产出唤醒原因",
+      "split": [
+        "AOSP 侧可由 setMaxDequeuedBufferCount(n) 切片名识别容量变更唤醒",
+        "OH 侧只有“无 release 唤醒”，扩容/状态/取消不可从名字区分"
+      ],
+      "proposals": ["RP18.P02"]
+    },
+    {
+      "gap_id": "RP18.new.oh-hardware-task-gate",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "verified": "3s 限时等待 predicate=未完成任务数<=2，完成侧有 notify 点位，深度无 Trace（S05/S06）",
+      "proposals": ["RP18.P04"]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP18.P01",
+      "question_id": "R00-RP18.capacity-observability",
+      "proposal_type": "fact_observability",
+      "status": "research_candidate_pending_review",
+      "question": "OH 生产者阻塞所依赖的容量参数是否已在固定点位里，能否在不新增查询的前提下成为事实？",
+      "mechanism": "OH 阻塞谓词 = freeList 无可用(排除仅剩 lastFlushed) 且 GetUsedSize()>=bufferQueueSize_-detachReserveSlotNum_ 且状态正常；GetUsedSize=bufferQueueCache_.size() 与 dirtyList_ 深度、freeList_ 可用数三者语义不同，cache 占用含已 Release 未删除的 Buffer。点位同时带 queueSize(=capacity) 与 reserveSlotNum，容量侧参数可直接读。",
+      "optimization_action": null,
+      "new_gap": "RP18.new.request-capacity-fields",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S01",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "line_ranges": [[117, 120], [298, 302], [341, 360], [378, 416], [1529, 1548]],
+          "exact_excerpt": "SURFACE_TRACE_NAME_FMT(\"RequestBuffer name: %s queueId: %\" PRIu64 \" queueSize: %u reserveSlotNum: %u\",",
+          "emission_and_control_flow": "GetUsedSize=bufferQueueCache_.size(); 谓词用 capacity-reserve；marker 在分配等待之后、容量分支之前；bufferQueueSize_ 由 SetQueueSizeLocked 配置。"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C01",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "line_ranges": [[41, 48], [67, 67], [121, 161]],
+          "meaning": "number() 只取 queueId/seq；Marker 未带容量字段"
+        },
+        {
+          "ref_id": "T01",
+          "project_path": "tests/test_native_buffer_backpressure.py",
+          "line_ranges": [[44, 44]],
+          "meaning": "fixture 已含 queueSize: 3 reserveSlotNum: 0"
+        }
+      ],
+      "required_facts": [
+        "RequestBuffer 点位名中的 queueSize 与 reserveSlotNum（唯一出现、未被截断）",
+        "同一宿主进程与 uint64 queueId（已有）"
+      ],
+      "observable_edges": [
+        {"edge": "点位文本 -> 容量事实", "status": "source_verified_bytes_present_consumer_missing"},
+        {"edge": "点位文本 -> 占用事实", "status": "not_observable_directly"}
+      ],
+      "causal_conditions": [
+        "仅在同一 marker 内两键唯一且为十进制时取值",
+        "容量判定必须用 queueSize - reserveSlotNum，不得直接用 queueSize",
+        "缺字段或冲突记 unknown，不记 0"
+      ],
+      "counterexamples": [
+        "表面名本身含 'queueSize:' 文本（同名重复键应拒绝）",
+        "长点位名被截断导致后缀丢失",
+        "reserveSlotNum 大于容量（源码会拒绝该配置，采集异常时仍须保守）",
+        "AOSP 侧无此字段，不能跨平台套用"
+      ],
+      "version_scope": {
+        "upstream": ["S01"],
+        "device_applicability": "需精确构建/采集映射；公开源码只作参考",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "buffer-backpressure/1 无容量字段；无法判断阻塞起点是否触及容量",
+        "after": "producer_markers/episodes 增加可选 queue_capacity/reserve_slots（只读、可缺省）",
+        "unchanged": ["wait_ns", "first root cause", "budget", "统计", "delay_owner_claim", "presentation_claim"]
+      },
+      "implementation_target": {
+        "owners": ["A06"],
+        "cpp": ["native/unit_buffer_dependencies.cpp:41-48,67,121-161,162-288"],
+        "python": "仅装配与投影，不重算",
+        "work_needed": "small_additive_fact"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_traversals": 0,
+        "cost": "解析与投影常数量级"
+      },
+      "test_cases": [
+        {
+          "test_id": "P01.T1",
+          "kind": "positive",
+          "input": "既有 guest fixture（queueSize: 3 reserveSlotNum: 0）",
+          "expected": "输出 queue_capacity=3, reserve_slots=0；wait_ns 与首根因不变"
+        },
+        {
+          "test_id": "P01.T2",
+          "kind": "negative",
+          "input": "截断名 / 重复键 / AOSP 无字段",
+          "expected": "保持 unknown，既有断言全通过"
+        }
+      ],
+      "missing": [
+        "占用（GetUsedSize）不可直接观测",
+        "真实采集是否截断未确认"
+      ],
+      "duplicate_of": ["K01:bufferqueue_wait", "BR1:docs/native-buffer-release-solution.md"]
+    },
+    {
+      "proposal_key": "RP18.P02",
+      "question_id": "R00-RP18.short-burst-vs-backlog",
+      "proposal_type": "mechanism_rule",
+      "status": "research_candidate_pending_review",
+      "question": "在只用已有事实与 P01 容量的前提下，能否可证伪地分开正常短突发/合法节流与持续积压？",
+      "mechanism": "积压判定的必要集合 = 阻塞成立 + 唤醒原因为同队列 release 或容量增大 + 阻塞起点占用达容量上限 + 跨帧复发 + 无超时/非阻塞结束；任一缺失降级。正常短突发由单帧短等待、非 release 唤醒、WOULD_BLOCK/超时、占用未满、受控 hold 五类反证之一否定。",
+      "optimization_action": "仅在 sustained_backlog 成立时允许“缩短消费到释放持有周期/把不依赖 Buffer 的工作移到释放之后/检查异常归还路径”类动作；不新增 Buffer 数量或线程优先级默认建议。",
+      "new_gap": "RP18.new.wake-cause-classification",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S01",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "line_ranges": [[298, 302], [341, 360], [562, 580], [765, 776], [1118, 1151], [1529, 1548], [1708, 1770], [2343, 2347]],
+          "exact_excerpt": "waitReqCon_.wait_for(lock, std::chrono::milliseconds(config.timeout),",
+          "emission_and_control_flow": "同一 waitReqCon_ 由 release/cancel/lastFlushed/扩容/后台/清缓存/消费者死亡/状态变更 8 类事件唤醒；阻塞模式有 config.timeout 上界。"
+        },
+        {
+          "source_ref": "S02",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "line_ranges": [[176, 253], [265, 309], [342, 455], [780, 836], [981, 1196], [1264, 1326], [1507, 1571]],
+          "exact_excerpt": "bool tooManyBuffers = mCore->mQueue.size()",
+          "emission_and_control_flow": "阻塞条件含 maxDequeuedBufferCount、tooManyBuffers、非阻塞标记、async 模式与可选超时；唤醒源跨 6 个 producer 函数与 4 个 consumer 函数。"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C01",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "line_ranges": [[162, 288]],
+          "meaning": "已产出 wait/episodes/release_links/gaps，缺 backlog_state"
+        },
+        {
+          "ref_id": "C04",
+          "project_path": "native/unit_optimization_advisor.cpp",
+          "line_ranges": [[75, 130]],
+          "meaning": "same_queue_release 门禁；动作生成前置"
+        }
+      ],
+      "required_facts": [
+        "producer/request 调用内实测 Sleep/D/IO",
+        "原始 sched_wakeup 与唤醒所在调用",
+        "同队列 release 或容量变更证据",
+        "阻塞起点占用：OH 为 bufferQueueCache_ 占用（含 freeList），AOSP 为 mQueue.size()/dequeuedCount 对 maxBufferCount/maxDequeuedBufferCount；两者语义不得互换",
+        "同一队列身份下的受害帧集合（P03）",
+        "是否以超时/非阻塞返回结束",
+        "同一测量内已观测的相邻 doFrame 间隔（仅短突发充分条件需要，缺失则该条不适用）"
+      ],
+      "observable_edges": [
+        {"edge": "阻塞 -> release 唤醒", "status": "implemented_conditional_on_capture"},
+        {"edge": "阻塞 -> 容量/状态变更唤醒", "status": "source_verified_latent_not_classified"},
+        {"edge": "阻塞起点占用", "status": "not_observable_without_P01_P05"}
+      ],
+      "causal_conditions": [
+        "sustained_backlog 要求全部必要条件成立，缺一即降级",
+        "short_burst_or_throttle 任一充分条件成立即否定异常特有主张",
+        "OH 与 AOSP 的占用语义不同，不得用同一表达式或同一阈值判定",
+        "OH 三量（cache 占用 / dirtyList 深度 / freeList 可用）不得互相替代",
+        "不引入新阈值；帧周期只在同一测量已观测到相邻 doFrame 间隔时使用",
+        "不得新增根因 ID；状态只作附加解释"
+      ],
+      "counterexamples": [
+        "长调用由分配等待或超时构成（S02:522、441-449）",
+        "扩容 SetQueueSize 唤醒（S01:1544）",
+        "AOSP WOULD_BLOCK / TIMED_OUT 返回",
+        "OH OnConsumerDied / SetStatus 唤醒",
+        "采集未开计数轨或点位截断时的缺失",
+        "仅相邻帧时间重叠、或仅释放线程 Running 高"
+      ],
+      "version_scope": {
+        "upstream": ["S01", "S02", "S03", "S04"],
+        "device_applicability": "需精确构建映射；AOSP/OH 语义分别适用",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "只有实测等待与可能的同队列释放链接；无法区分积压与合法节流",
+        "after": "episodes 增加 backlog_state ∈ {sustained_backlog, short_burst_or_throttle, handoff_dependency_only, unknown} 与 missing",
+        "unchanged": ["bufferqueue_wait 状态与影响量", "首根因", "排序", "统计", "预算"]
+      },
+      "implementation_target": {
+        "owners": ["A06"],
+        "cpp": ["native/unit_buffer_dependencies.cpp:episodes 扩展", "跨帧部分由 O04/D14 归并消费"],
+        "python": "不重算",
+        "work_needed": "rule_after_P01_P05_facts"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_traversals": 0,
+        "cost": "O(episodes) 纯计算"
+      },
+      "test_cases": [
+        {
+          "test_id": "P02.T1",
+          "kind": "positive",
+          "input": "两帧同队列、同一 hold 横跨两帧、首段阻塞起点容量已满、无超时",
+          "expected": "sustained_backlog，两个 victim_ref 与一个责任区间"
+        },
+        {
+          "test_id": "P02.T2",
+          "kind": "negative",
+          "input": "单帧短等待 / 扩容唤醒 / WOULD_BLOCK / 容量未知",
+          "expected": "依次 short_burst_or_throttle / short_burst_or_throttle / short_burst_or_throttle / handoff_dependency_only 或 unknown"
+        },
+        {
+          "test_id": "P02.T3",
+          "kind": "regression",
+          "input": "既有正反例 fixture",
+          "expected": "bufferqueue_wait 链路、首根因、统计与预算不变"
+        }
+      ],
+      "missing": [
+        "占用/深度事实（P01、P05）",
+        "真实样本证明四态分布"
+      ],
+      "duplicate_of": ["RP04.P04", "K01:bufferqueue_wait"]
+    },
+    {
+      "proposal_key": "RP18.P03",
+      "question_id": "R00-RP18.multi-victim-accounting",
+      "proposal_type": "accounting",
+      "status": "research_candidate_pending_review",
+      "question": "多个受害帧指向同一前驱时，如何只计一次责任区间而不丢失逐帧等待？",
+      "mechanism": "逐帧等待在单 finding 内已并集且范围不重叠；责任区间以 buffer-release-facts/1 的 generation_id 为身份，取 [acquire.end, release.start] 与受害帧范围、已有 worker 证据范围的交集并集，每桶一次；受害帧各自保留自己的等待。",
+      "optimization_action": null,
+      "new_gap": "RP18.new.multi-victim-accounting",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S09",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "line_ranges": [[162, 288], [290, 366]],
+          "exact_excerpt": "throw std::runtime_error(\"invalid buffer contribution range\");",
+          "emission_and_control_flow": "贡献范围必须不重叠；等待取并集；release_facts 生成 generation_id 与 evidence_ranges_ns；pre_release_calls 上限 128。"
+        },
+        {
+          "source_ref": "S02",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "line_ranges": [[1196, 1196]],
+          "exact_excerpt": "ATRACE_INT(mCore->mConsumerName.c_str(), static_cast<int32_t>(mCore->mQueue.size()));",
+          "emission_and_control_flow": "深度计数存在但无队列身份，不能用于跨帧桶归属。"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C03",
+          "project_path": "native/unit_business.cpp",
+          "line_ranges": [[225, 248]],
+          "meaning": "逐 finding 合并，无跨 finding 层"
+        },
+        {
+          "ref_id": "C04",
+          "project_path": "native/unit_optimization_advisor.cpp",
+          "line_ranges": [[176, 186]],
+          "meaning": "impact_basis 只有标量 → D02 规则下 union_ns=null"
+        }
+      ],
+      "required_facts": [
+        "同一 physical execution/source/clock 的受害帧集合",
+        "同队列 release 链与唯一 generation_id",
+        "逐帧等待区间与 responsibility 候选区间",
+        "人口包含正常与异常帧"
+      ],
+      "observable_edges": [
+        {"edge": "generation_id -> 多受害帧", "status": "reference_available_aggregation_missing"},
+        {"edge": "标量 contribution -> 并集", "status": "by_design_unavailable"}
+      ],
+      "causal_conditions": [
+        "桶键含 physical_execution/source/clock/责任消费者/队列/generation/metric_axis",
+        "责任区间每桶只计一次，禁止与受害等待相加",
+        "先判定两个受害 finding 的 ranges 关系：互斥才可逐帧相加（和=并集）；窗口类覆盖同一轴时必须先对等待区间取并集，不能先加后算",
+        "pre_release Running 不计入收益或责任",
+        "跨 clock domain 不合并"
+      ],
+      "counterexamples": [
+        "同消费者线程不同队列",
+        "同 seq 重连但 Acquire 未闭合",
+        "窗口外缺边导致责任区间不可核",
+        "正常短突发：只看责任量会夸大影响",
+        "两个不同 generation 被错误合并",
+        "窗口 finding 的 ranges 覆盖同一时间轴却直接相加逐帧等待"
+      ],
+      "version_scope": {
+        "upstream": ["S09", "S02"],
+        "device_applicability": "依赖同队列 release 链成立（已有门禁）",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "跨帧无聚合；每帧各自一条 bufferqueue_wait 补充解释",
+        "after": "D14 跨帧候选增加 warm/victim 引用、责任并集与去重计数；单帧结论不变",
+        "unchanged": ["proposal_id 算法", "首根因", "统计口径"]
+      },
+      "implementation_target": {
+        "owners": ["A06", "O04/D14 归并入口"],
+        "cpp": ["复用 BufferDependencyIndex::investigate/release_facts 输出", "原生归并层新增桶与并集"],
+        "python": "持久化与投影",
+        "work_needed": "aggregation_layer_not_implemented"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_traversals": 0,
+        "cost": "O(帧数×链接数)，引用不复制区间；容量上限由 O04 冻结预算"
+      },
+      "test_cases": [
+        {
+          "test_id": "P03.T1",
+          "kind": "positive",
+          "input": "两帧共用同一 generation_id",
+          "expected": "一个 responsibility_union_ns、两个 victim_ref、victim_count=2"
+        },
+        {
+          "test_id": "P03.T2",
+          "kind": "negative",
+          "input": "两个不同 generation_id；或一帧内两队列",
+          "expected": "各自成桶，不相加、不合并"
+        },
+        {
+          "test_id": "P03.T3",
+          "kind": "stability",
+          "input": "输入/完成顺序颠倒",
+          "expected": "桶身份与并集值稳定"
+        },
+        {
+          "test_id": "P03.T4",
+          "kind": "range_relation",
+          "input": "同一 source 上分别构造逐帧互斥 ranges 与窗口重叠 ranges",
+          "expected": "互斥时 wait_sum == wait_union；重叠时显示重叠且只计并集，不相加"
+        }
+      ],
+      "missing": [
+        "O04 未实现",
+        "impact_basis 区间化未实现"
+      ],
+      "duplicate_of": ["RP04.new.backlog-witness", "D14 O04 第 2 类"]
+    },
+    {
+      "proposal_key": "RP18.P04",
+      "question_id": "R00-RP18.task-backlog-gate",
+      "proposal_type": "mechanism",
+      "status": "research_candidate_pending_review",
+      "question": "OH 硬件线程任务积压是否构成可核的前驱任务积压，能否用现有唤醒证据证明它影响后帧？",
+      "mechanism": "RS 主线程在 DoDirectComposition 内以 3 s 上界等待硬件线程未完成任务数 <= 2；硬件线程完成时递减并在 <= 2 时发 NotifyHardwareThreadCanExecuteTask（有 Trace 名）；任务深度不经 Trace 输出。",
+      "optimization_action": "先只追加候选事实；若后续成立，动作方向限于“缩短硬件提交批次内的非必要持有/减少同批排队长尾”，不支持直接调大 HARDWARE_THREAD_TASK_NUM 或提优先级（需 G00 与真实验证）。",
+      "new_gap": "RP18.new.oh-hardware-task-gate",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S05",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_ranges": [[200, 204], [2539, 2543], [3182, 3199], [4622, 4629]],
+          "exact_excerpt": "return hardwareThreadTaskCond_.wait_until(lock, std::chrono::system_clock::now() +",
+          "emission_and_control_flow": "限时等待 predicate 未完成任务数<=2；未启用 RS_ENABLE_GPU 时恒 false（仅告警）；完成侧通知发 Trace 名；深度只在日志与帧报告。"
+        },
+        {
+          "source_ref": "S06",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "line_ranges": [[265, 375]],
+          "exact_excerpt": "unExecuteTaskNum_--;",
+          "emission_and_control_flow": "任务完成递减并触发通知；投递时递增；CommitLayers 带 vsyncId/now 可作为批次关联。"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C07",
+          "project_path": "native/marker_semantics.h",
+          "line_ranges": [[6, 11]],
+          "meaning": "非栈 marker 被排除，需专门消费者"
+        },
+        {
+          "ref_id": "C02",
+          "project_path": "native/unit_investigation.cpp",
+          "line_ranges": [[358, 365], [414, 424]],
+          "meaning": "已有依赖图与补充解释接入点，可追加证据而不新增查询"
+        }
+      ],
+      "required_facts": [
+        "主线程 DoDirectComposition 跨度内的实测 Sleep",
+        "唤醒方为硬件线程",
+        "硬件线程 NotifyHardwareThreadCanExecuteTask 点位",
+        "批次关联（vsyncId/now 或等价身份）",
+        "构建启用 RS_ENABLE_GPU"
+      ],
+      "observable_edges": [
+        {"edge": "硬件任务完成 -> 主线程闸门解除", "status": "source_verified_marker_observable"},
+        {"edge": "任务积压深度", "status": "not_traced"},
+        {"edge": "哪一批任务造成积压", "status": "unknown"}
+      ],
+      "causal_conditions": [
+        "唤醒必须可核到硬件线程且与 notify 点位同批",
+        "notify_one 不证明唤醒对象，需缺失即 unknown",
+        "超时返回视为未解除，不视为积压被解开"
+      ],
+      "counterexamples": [
+        "3000 ms 超时后继续执行",
+        "未启用 RS_ENABLE_GPU（函数恒 false）",
+        "shouldDropFrame/息屏/跳过批次",
+        "notify 点位被采集裁剪",
+        "该唤醒被其它等待者取走"
+      ],
+      "version_scope": {
+        "upstream": ["S05", "S06"],
+        "device_applicability": "需精确构建映射与采集配置；公开源码只作参考",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "无该机制事实；阶段 CPU 解释不涉及排队",
+        "after": "在主线程等待类补充解释中追加“硬件线程任务闸门”候选与 missing",
+        "unchanged": ["首根因", "oh_hardware_commit_execution 阶段事实", "统计"]
+      },
+      "implementation_target": {
+        "owners": ["A06", "G00（若需新根因）"],
+        "cpp": ["补充解释/依赖结果投影追加候选", "不自造第二根因 ID"],
+        "python": "投影",
+        "work_needed": "fact_only_first"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_traversals": 0,
+        "cost": "复用已有依赖图与范围"
+      },
+      "test_cases": [
+        {
+          "test_id": "P04.T1",
+          "kind": "positive",
+          "input": "主线程 Sleep 在 DoDirectComposition，唤醒来自硬件线程且邻接 notify 点位",
+          "expected": "候选成立，附批次与 missing"
+        },
+        {
+          "test_id": "P04.T2",
+          "kind": "negative",
+          "input": "超时返回 / 无 notify 点位 / 无批次身份 / 未启用 GPU",
+          "expected": "unknown 或不产出，不改变首根因"
+        }
+      ],
+      "missing": [
+        "任务深度不可观测",
+        "无真实样本",
+        "新根因需 G00 合入契约"
+      ],
+      "duplicate_of": ["K01:oh_hardware_commit_execution（仅阶段 CPU，非排队）"]
+    },
+    {
+      "proposal_key": "RP18.P05",
+      "question_id": "R00-RP18.depth-service-rate",
+      "proposal_type": "fact_ingest",
+      "status": "research_candidate_pending_review",
+      "question": "队列深度与服务率能否成为事实；若不能，缺口应如何登记？",
+      "mechanism": "AOSP 在 queueBuffer 发 ATRACE_INT(consumerName, queue.size())，OH 在三个分支发 CountTrace(surface name, dirtyList.size())；项目 ingest 把 C 事件写成 instant_markers 且数值粘在名字后缀，唯一消费者要求不存在的 thread_id，故深度序列不可读。",
+      "optimization_action": null,
+      "new_gap": "RP18.new.queue-depth-ingest",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S01",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "line_ranges": [[791, 791], [832, 832], [926, 926]],
+          "exact_excerpt": "CountTrace(HITRACE_TAG_GRAPHIC_AGP, name_, static_cast<int32_t>(dirtyList_.size()));",
+          "emission_and_control_flow": "计数轨名=表面名，值=dirtyList 大小；不含 uniqueId_。"
+        },
+        {
+          "source_ref": "S02",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "line_ranges": [[178, 178], [1196, 1196]],
+          "exact_excerpt": "ATRACE_INT(mCore->mConsumerName.c_str(), static_cast<int32_t>(mCore->mQueue.size()));",
+          "emission_and_control_flow": "深度只在 queueBuffer 成功路径发；容量只在 setMaxDequeuedBufferCount 发格式化切片名。"
+        },
+        {
+          "source_ref": "S07",
+          "project_path": "native/fact_store.cpp",
+          "line_ranges": [[440, 490]],
+          "exact_excerpt": "}else if(action=='C'){",
+          "emission_and_control_flow": "C 事件值不成为类型化字段。"
+        },
+        {
+          "source_ref": "S08",
+          "project_path": "native/unit_scopes.cpp",
+          "line_ranges": [[2463, 2470]],
+          "exact_excerpt": "if(const auto* markers=array(input.metadata.at(\"instant_markers\")))for(const auto& marker:*markers) {",
+          "emission_and_control_flow": "唯一消费者要求 thread_id，计数轨不可用。"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C05",
+          "project_path": "native/fact_store.cpp",
+          "line_ranges": [[440, 495]],
+          "meaning": "C 入库路径与 timelines 既有模式"
+        },
+        {
+          "ref_id": "C06",
+          "project_path": "native/unit_scopes.cpp",
+          "line_ranges": [[2463, 2470]],
+          "meaning": "instant_markers 消费条件"
+        }
+      ],
+      "required_facts": [
+        "采集启用对应 tag/category",
+        "计数器名白名单与版本绑定",
+        "同名多队列是否并存"
+      ],
+      "observable_edges": [
+        {"edge": "ATRACE_INT/CountTrace -> 深度序列", "status": "emitted_but_not_ingested"},
+        {"edge": "深度序列 -> 单队列归属", "status": "no_queue_identity"}
+      ],
+      "causal_conditions": [
+        "缺事件记 unknown 不记 0",
+        "白名单外名字不解析",
+        "任何格式/缓存身份变更须 G00 契约修订"
+      ],
+      "counterexamples": [
+        "同名两队列混叠",
+        "计数轨稀疏（只在指定分支发）",
+        "采集未开 tag",
+        "点位名截断"
+      ],
+      "version_scope": {
+        "upstream": ["S01", "S02"],
+        "device_applicability": "取决于采集配置，公开源码不证明设备开启",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "深度/服务率不可得；饱和判定只能用容量与唤醒原因",
+        "after": "方案一：派生只读深度（同名整体，限用途）；方案二：类型化计数轨（需契约修订）",
+        "unchanged": "未选方案前不改任何事实格式"
+      },
+      "implementation_target": {
+        "owners": ["A06", "G00（格式变更）"],
+        "cpp": ["native/fact_store.cpp:440-495 或 timelines 扩展"],
+        "python": "不重解析",
+        "work_needed": "decision_needed_before_code"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_traversals": 0,
+        "cost": "解析期按事件数线性、内存按采样数；需实测对吞吐影响"
+      },
+      "test_cases": [
+        {
+          "test_id": "P05.T1",
+          "kind": "positive",
+          "input": "含 C|pid|name|value 的合成 Trace",
+          "expected": "按登记白名单得到深度采样，缺事件为 unknown"
+        },
+        {
+          "test_id": "P05.T2",
+          "kind": "negative",
+          "input": "同名两队列 / 未登记名字 / 采集缺失",
+          "expected": "不按队列归属、不产出、记 missing"
+        }
+      ],
+      "missing": [
+        "无真实采集样本证明计数轨可用",
+        "格式变更未获 G00 批准"
+      ],
+      "duplicate_of": ["D12 WorkEvidenceView 的度量轴要求"]
+    },
+    {
+      "proposal_key": "RP18.P06",
+      "question_id": "R00-RP18.existing-sufficiency",
+      "proposal_type": "reuse_no_new_work",
+      "status": "existing_reuse_no_new_implementation",
+      "question": "已有能力是否已经覆盖同 queue/task/buffer 的显式依赖证明，是否需要重复开发？",
+      "mechanism": "同队列释放唤醒链、等待并集、释放者非全责、呈现未证、worker 仅引用、AOSP 裸点位保守降级与 BR1 二级门禁均已实现且有合成正反例。",
+      "optimization_action": null,
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S09",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "line_ranges": [[230, 288], [368, 425]],
+          "exact_excerpt": "{\"accounting\",\"producer_wait_union\"},",
+          "emission_and_control_flow": "same_queue_release 判定、gaps 保守降级、delay_owner/presentation 固定 false。"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C01",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "line_ranges": [[162, 366]]
+        },
+        {
+          "ref_id": "T01",
+          "project_path": "tests/test_native_buffer_backpressure.py",
+          "line_ranges": [[104, 228]]
+        },
+        {
+          "ref_id": "T02",
+          "project_path": "tests/test_native_buffer_release_solution.py",
+          "line_ranges": [[87, 150]]
+        }
+      ],
+      "required_facts": [
+        "同队列身份（进程+queueId+seq）",
+        "原始 sched_wakeup 与释放调用包含关系",
+        "贡献范围不重叠"
+      ],
+      "observable_edges": [
+        {"edge": "release -> wake -> producer progress", "status": "implemented_conditional_on_capture"}
+      ],
+      "causal_conditions": [
+        "不新增第二套 bufferqueue_wait 规则",
+        "不以调用墙钟或释放者耗时替代等待并集"
+      ],
+      "counterexamples": [
+        "把长调用判为容量不足",
+        "把释放者判为全责任",
+        "把相邻帧当积压",
+        "把 pre_release Running 当收益",
+        "默认建议增大 Buffer 数或提优先级"
+      ],
+      "version_scope": {
+        "upstream": ["S01", "S02", "S03"],
+        "device_applicability": "同既有门禁；未知构建只作上游参考",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "现有实现",
+        "after": "不变；本提案只登记复用以避免重复开发"
+      },
+      "implementation_target": {
+        "owners": ["A06"],
+        "cpp": [],
+        "python": [],
+        "work_needed": "none"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_traversals": 0,
+        "cost": "none"
+      },
+      "test_cases": [
+        {
+          "test_id": "P06.T1",
+          "kind": "existing_positive",
+          "input": "多级唤醒 + 同队列释放",
+          "expected": "wait union 与同队列链接成立",
+          "existing_test_ref": "tests/test_native_buffer_backpressure.py:105"
+        },
+        {
+          "test_id": "P06.T2",
+          "kind": "existing_negative",
+          "input": "AOSP 裸点位 / 错队列 / 缺唤醒",
+          "expected": "只作观测，不晋升",
+          "existing_test_ref": "tests/test_native_buffer_backpressure.py:125"
+        }
+      ],
+      "missing": [],
+      "duplicate_of": ["K01:bufferqueue_wait", "K01:buffer_release", "BR1:docs/native-buffer-release-solution.md", "RP04.P01"],
+      "knowledge_status": "existing_code_reuse_no_new_activation"
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "RP18.U1",
+      "missing": "真实 OH 点位名是否被截断，导致 queueSize/reserveSlotNum 丢失",
+      "needed_input": "一份真实采集的点位样本（不含私密数据也可只给格式声明）",
+      "owner": "A06",
+      "blocks": ["RP18.P01", "RP18.P02"]
+    },
+    {
+      "id": "RP18.U2",
+      "missing": "计数器轨是否启用、C 事件是否带数值段、ATRACE_BUFFER_INDEX 是否可读",
+      "needed_input": "采集配置声明与格式样本",
+      "owner": "A06/G00",
+      "blocks": ["RP18.P05", "RP18.P02 的占用事实"]
+    },
+    {
+      "id": "RP18.U3",
+      "missing": "同名表面多队列并存造成的深度混叠频度",
+      "needed_input": "真实采集中的 name/queueId 分布",
+      "owner": "A06",
+      "blocks": ["RP18.P05"]
+    },
+    {
+      "id": "RP18.U4",
+      "missing": "OH 硬件线程任务闸门在真实设备是否命中，notify_one 的唤醒对象可核性",
+      "needed_input": "含 DoDirectComposition 与 notify 点位的真实样本",
+      "owner": "A06",
+      "blocks": ["RP18.P04"]
+    },
+    {
+      "id": "RP18.U5",
+      "missing": "索引摘要口径差异（本次 420fb2be… vs RP04 记录 c09453d8…）",
+      "needed_input": "RG5/K02 判定应采用文件字节还是规范化摘要",
+      "owner": "RG5/K02",
+      "blocks": []
+    },
+    {
+      "id": "RP18.U6",
+      "missing": "跨帧桶与 impact_basis 区间化属 D14 O04 范围，未实现；本包只给口径",
+      "needed_input": "O04 实现与冻结预算",
+      "owner": "A06",
+      "blocks": ["RP18.P03"]
+    }
+  ]
+}

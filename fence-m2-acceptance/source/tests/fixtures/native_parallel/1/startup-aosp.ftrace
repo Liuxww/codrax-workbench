@@ -1,0 +1,16 @@
+launcher-2 (   2) [000] .... 1.970000000: print: B|2|publishMotionEvent(inputChannel=com.launcher/home, action=1)
+launcher-2 (   2) [000] .... 1.971000000: print: E
+system_server-1 (   1) [000] .... 1.980000000: print: B|1|startActivityInner
+system_server-1 (   1) [000] .... 1.981000000: print: E
+system_server-1-1 (   1) [000] .... 1.985000000: print: C|1|Start proc: com.example.app
+com.example.app-100 ( 100) [000] .... 1.990000000: print: B|100|bindApplication
+com.example.app-100 ( 100) [000] .... 1.991000000: print: E
+com.example.app-100 ( 100) [000] .... 2.000000000: print: B|100|activityStart
+com.example.app-100 ( 100) [000] .... 2.001000000: print: E
+com.example.app-100 ( 100) [000] .... 2.010000000: print: B|100|activityResume
+com.example.app-100 ( 100) [000] .... 2.011000000: print: E
+com.example.app-100 ( 100) [000] .... 2.020000000: print: B|100|Choreographer#doFrame 91
+RenderThread-101 ( 100) [000] .... 2.025000000: print: B|101|DrawFrames 91
+com.example.app-100 ( 100) [000] .... 2.030000000: print: E
+com.example.app-100 ( 100) [000] .... 2.035000000: print: C|100|QueuedBuffer - com.example.app/surface
+RenderThread-101 ( 100) [000] .... 2.040000000: print: E

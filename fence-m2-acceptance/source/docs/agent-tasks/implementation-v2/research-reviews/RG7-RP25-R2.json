@@ -1,0 +1,654 @@
+{
+  "schema": "research-review/1",
+  "review_group": "RG7",
+  "review_id": "RG7-RP25-R2",
+  "reviewer": "领航授权独立审查子 Agent /root/rg7_rp25_r2_review",
+  "revision": 2,
+  "scope": [
+    "RP25"
+  ],
+  "status": "review_complete",
+  "first_phase": "outputs/sprint-20261018-rg7-rp25-r2/phase1.md",
+  "first_phase_sha256": "f16da41cefeddf172930291bf9479ab3fa2db65946be5ce8ad671cd7b54241c1",
+  "first_phase_seal": "outputs/sprint-20261018-rg7-rp25-r2/phase1-seal.json",
+  "first_phase_seal_sha256": "e3acfd9ec7a20b718fd544fb63fdceca4cf340596c9a110e1c19360dfbb53aa6",
+  "author_bindings": {
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP25-R2.md": "f6df7ac0712dd7297e8f53873d15b1170840020aa1e1186d04812b3fcc197aed",
+    "docs/agent-tasks/implementation-v2/research-deliveries/RP25-R2.json": "4c5c248fc1f5ecd11e15cdc7639fa93ea03019128ea29dc6d0756894b2168013",
+    "outputs/sprint-20261018-rp25-r2/delivery.json": "eec3183e41c028ba9332c73c820fc71d9a8d0a0fb1f9ed495b77104be6576d7f"
+  },
+  "reviews": [
+    {
+      "topic_id": "RP25",
+      "proposal_key": "RP25.P2",
+      "title": "sched_stat_wait 原样点事实与明确不可比",
+      "decision": "accepted",
+      "decision_semantics": "research_admission_only",
+      "owner": "A10",
+      "registry_owner": "A17",
+      "author_revision": 2,
+      "author_md_sha256": "f6df7ac0712dd7297e8f53873d15b1170840020aa1e1186d04812b3fcc197aed",
+      "author_json_sha256": "4c5c248fc1f5ecd11e15cdc7639fa93ea03019128ea29dc6d0756894b2168013",
+      "author_md": "docs/agent-tasks/implementation-v2/research-deliveries/RP25-R2.md",
+      "author_json": "docs/agent-tasks/implementation-v2/research-deliveries/RP25-R2.json",
+      "accepted_scope": "仅准入既有授权来源/范围/预算内的有界原样点保存、精确原事件/载荷目标/clock/u64引用及缺口；默认accounting_span=null、comparison_status=not_comparable、window_wait_ns=null。未知task incarnation允许保留原点，不得比较。C++接入，原Running/Runnable、根因/计数不变。",
+      "not_admitted": [
+        "完整span数值比较在当前无真实生产者条件下启用",
+        "sample_time-delay回推、按窗裁剪/分摊、对相邻delay差分",
+        "按窗内点数/样本和断言等待人口、下界、零/正常",
+        "固定1ms/10%确定性mismatch",
+        "仅凭样本认定竞争者、饥饿、机制支持/反证/充分检查/收益",
+        "按陈旧fair-only头注释排除所有RT/DL或把fair迁移路径套到RT/DL",
+        "以原生验收/已发布名义登记研究模型"
+      ],
+      "reason": "正式R2逐项撤回原错误区间/累计/阈值前提，补齐stats.c真实发射、迁移carry、类特定调用、runtime/config、clock与重置控制流，和先前封存独立先验一致；当前标准载荷明确缺完整span生产者，因此只可放行安全原样点与不可比子集。",
+      "criteria": [
+        {
+          "id": "payload_semantics",
+          "status": "satisfied",
+          "assessment": "两树实际发本次 delta，另累加 wait_sum；已撤回 per-wakeup、累计载荷、相邻差分。"
+        },
+        {
+          "id": "fair_accounting_start_end",
+          "status": "satisfied",
+          "assessment": "enqueue/put_prev/dequeue/set_next 类特定分支已核，不等同一次wake。"
+        },
+        {
+          "id": "migration",
+          "status": "satisfied_for_raw_only",
+          "assessment": "carry delta 不发点，迁移段不补成连续 span；不复制 fair 路径到 RT/DL。"
+        },
+        {
+          "id": "rt_dl",
+          "status": "satisfied_for_raw_only",
+          "assessment": "两固定树实际 helper 调用纠正陈旧注释，group/server 对象局部排除不扩大。"
+        },
+        {
+          "id": "config_runtime_enable",
+          "status": "satisfied",
+          "assessment": "编译与运行期开关分列，check_schedstat_required 实际只警告；零起点各类不同。"
+        },
+        {
+          "id": "rq_and_trace_clock",
+          "status": "satisfied_for_raw_only",
+          "assessment": "trace point 与缓存 rq clock 分开，unknown/non-ns 不生造标准纳秒或起点。"
+        },
+        {
+          "id": "reset_and_incarnation",
+          "status": "satisfied_for_raw_only",
+          "assessment": "fork/proc reset/normalize 已核；PID/comm 不识别代次；有样本仍可保留原点但禁止比较。"
+        },
+        {
+          "id": "loss_and_filter",
+          "status": "satisfied_for_raw_only",
+          "assessment": "trace_events PID filter/reserve failure 原文已核；缺事件/无报错不证明完整。"
+        },
+        {
+          "id": "window_boundaries_and_identity",
+          "status": "satisfied",
+          "assessment": "t105/delay30 和窗外结束反例成立；按原事件引用去重，不按payload或名称去重。"
+        },
+        {
+          "id": "exact_u64_and_original_stats",
+          "status": "satisfied_design_pending_implementation",
+          "assessment": "超int64保留精确raw/ref及out_of_range，非法与未知不变零；原调度/首根因/统计不改。"
+        },
+        {
+          "id": "complete_span_comparison",
+          "status": "not_admitted_needs_new_producer_evidence",
+          "assessment": "标准载荷无真实完整span/rq clock map/reset epoch；未来一致或分歧规则不启用。"
+        },
+        {
+          "id": "actual_wiring_native_scale",
+          "status": "not_run",
+          "assessment": "点列/版本/保存恢复未实现，本审查非原生、设备或规模验收。"
+        }
+      ],
+      "source_evidence": [
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/stats.c",
+          "blob": "eb0cdcd4d9212e3a5ce1696f4257f93c66dacfb2",
+          "sha256": "317b2d98d34ed180d4c152e6462163b2af923bf94b15de75895cca0712281bbe",
+          "line_range": [
+            6,
+            44
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__stats.c",
+          "range_sha256": "3d64a650ef19b5421b90909c72e9bec0fc04a04b040cccbfa0e8ce62a9b3d431",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/stats.c",
+          "blob": "966f4eacfe51d67b15c9cfae3da39d0a4a77c2ed",
+          "sha256": "3f8846f8f2b4fe410c66df0dcddac8d414471c2787890945cd59c192eb49c14f",
+          "line_range": [
+            6,
+            44
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__stats.c",
+          "range_sha256": "3d64a650ef19b5421b90909c72e9bec0fc04a04b040cccbfa0e8ce62a9b3d431",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/stats.h",
+          "blob": "bc31cdf240efafd04bd8a7e183b0d766bdc16168",
+          "sha256": "368813ab03abae333278ecfbbd6060c656a11d1f4177d6340e57586cfbec1cb7",
+          "line_range": [
+            5,
+            89
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__stats.h",
+          "range_sha256": "d549b4224e269091036098031ec48cb547f35033cbad16d44f8686058b470d9a",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/stats.h",
+          "blob": "b02dfc3229510015f42e51f8584774978aafee22",
+          "sha256": "a8d54be89382032740606c4171a0be136cb6332178cfc5bacb847563099c963f",
+          "line_range": [
+            5,
+            90
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__stats.h",
+          "range_sha256": "5adf61d391528bc7ca59d9fa8e0d356354c2f22265e2bb2b335c688fed71befa",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/fair.c",
+          "blob": "3b199480f1a558d4554deca3be77f4d5d8c3f469",
+          "sha256": "cf7e0d6bba8670fe5214b9c75bcd618cee680f09d1e6bbb72f8b17902f113e73",
+          "line_range": [
+            1369,
+            1477
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__fair.c",
+          "range_sha256": "f926dbf358ab58441ecb8521d6b0b5eba4afe0f654c1ef6b0fe67635d1884bdc",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/fair.c",
+          "blob": "74b319785b446935e1b75cdcdbf530fd213f7b1e",
+          "sha256": "7c5ac3813b0cc9c329f1e1a00d5ef9e4124bb3bf52a97669bcd193fc71d980ff",
+          "line_range": [
+            1297,
+            1404
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__fair.c",
+          "range_sha256": "787f85c5b22befefb1e510366cc31f060a64e3ff7b2cffdd74c3a64e27b37194",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/rt.c",
+          "blob": "b9528cfe6a79c357edf19276b461756cca91cb53",
+          "sha256": "9b5ecea25ee1947745348dfb152aa3b472598fa630e7fbbdc35d05f09cd46cdb",
+          "line_range": [
+            1273,
+            1377
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__rt.c",
+          "range_sha256": "e00388dd5df643e00f6ca62a953f441a86b5a855cff73bceb6a43f37391295f6",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/rt.c",
+          "blob": "8e9b53ce9bc0af49b24ea75d362aa89ed94c8d00",
+          "sha256": "cbe0d33eb8c1c8fb9cb52eca747e6d9df3971e5c846a839d8a16ecb2abf24b75",
+          "line_range": [
+            1330,
+            1434
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__rt.c",
+          "range_sha256": "e00388dd5df643e00f6ca62a953f441a86b5a855cff73bceb6a43f37391295f6",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/deadline.c",
+          "blob": "f29f41987c1945648f3e57aafda4c9525e496e20",
+          "sha256": "0b997a170a85168165f6bc157a069453b81f1b31bd45509dbb12a70d2a740b66",
+          "line_range": [
+            2103,
+            2172
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__deadline.c",
+          "range_sha256": "a53033ad55dbadce1ce753e123ca3515af2bb63518f15dbefe923cc66e00d99b",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/deadline.c",
+          "blob": "40f7fafdc77cc4044d4cbbf9b46511d4a4385ca2",
+          "sha256": "fe4858b640400ebda80e26fb38878bc5a7c9cfd80f28bf88c511eac1dd0a8d98",
+          "line_range": [
+            1526,
+            1600
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__deadline.c",
+          "range_sha256": "c6842f769b509c81493059d4e56ed3590263d0e7a8c93684ea7dd80cbf508b27",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/core.c",
+          "blob": "70cfe14c1bfeab5750d0d2f4e5e5cb371e64d6fe",
+          "sha256": "cb6818601bc85c640039ccfde03206778cefdc518d2c9b9b40a3bbacc3413779",
+          "line_range": [
+            893,
+            914
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__core.c",
+          "range_sha256": "9fc14c990feefa16fee3e1516e7602f020cd1e30084ba987e6547ac36ee460c7",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/core.c",
+          "blob": "6a0c5957048223ea96c0b1576928b3e4632669bb",
+          "sha256": "c354611da9937d190b2e04878be1f8276ecd7d8c5c33578f8ee4fa958e6bbc0d",
+          "line_range": [
+            757,
+            779
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__core.c",
+          "range_sha256": "c2f3fc499af2932d8742fbf8a388593f8bc99866e9f4b531c7107879dea58ec5",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/sched.h",
+          "blob": "43cc80d0b8139c359d6c27659db7e05d73fa20b1",
+          "sha256": "0ddc5abaaf72008ca7a6c990b1df7f757495bea49c48c2cb93543ecf84e4a3a7",
+          "line_range": [
+            1753,
+            1792
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__sched.h",
+          "range_sha256": "ba4755474ce7f7a7ad9d6632c1645f77b71fa7b8c8aa4502d7636a8b76544567",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/sched.h",
+          "blob": "fd883922cee7ca086f6e6f524858deccfd96a10e",
+          "sha256": "d54190380591ea17af569f239e87f793f3dfa0129e5433f1ae9204a3baf68d03",
+          "line_range": [
+            1610,
+            1660
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__sched.h",
+          "range_sha256": "53afa98e054e27cf4212b9118043862528de5d9a952905a82ef603b5bae543b8",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/debug.c",
+          "blob": "69b571d644cd2fcd2ade9d422af1e8932130393c",
+          "sha256": "bb5a55cc95d2d0562d2ea7764f4667114a72fe579c7bc951524852c619dc2fd2",
+          "line_range": [
+            1293,
+            1300
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__debug.c",
+          "range_sha256": "12521d558894bfd4d008c9a5dd37a91fbfd1c44df7cf0cbb34e4e68518a02e57",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/debug.c",
+          "blob": "26763caf754c9d172f79f4d2eeaa5ca1416a31ea",
+          "sha256": "717031d90b54df3613cd4298c4fd7948b83007c7cb461d3c94a7d57f5cf1a789",
+          "line_range": [
+            1134,
+            1141
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__debug.c",
+          "range_sha256": "12521d558894bfd4d008c9a5dd37a91fbfd1c44df7cf0cbb34e4e68518a02e57",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "include/trace/events/sched.h",
+          "blob": "1a8eb3dbc0cde4e353137b68881d4f0e315d718a",
+          "sha256": "d137d977e4f88eedfe956913d8ece8d0ec6849a5b599abbdee510b16f110d998",
+          "line_range": [
+            459,
+            503
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__include__trace__events__sched.h",
+          "range_sha256": "22d1ca952f9c2736b3d142c44335bf5492d359c042f9ad209259b5b4afee1f09",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "include/trace/events/sched.h",
+          "blob": "6558b3f511a024d1cab21ef76b1931de4fcb3bea",
+          "sha256": "ca795ba32700249c09c9d6793889d0bb447456f7b70a030bcaa20729067a6dbe",
+          "line_range": [
+            429,
+            473
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__include__trace__events__sched.h",
+          "range_sha256": "22d1ca952f9c2736b3d142c44335bf5492d359c042f9ad209259b5b4afee1f09",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/sched/clock.c",
+          "blob": "a09655b48140257bf97e4e1769d29e76a2ffbdd5",
+          "sha256": "a6c19a4099c40380b1d048ed9adfd09ed259b116cd89c976cd626b178e6d2fc5",
+          "line_range": [
+            16,
+            48
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__sched__clock.c",
+          "range_sha256": "ba365ff77d2b84ebb5bbcf94eab6ba77f0b3f58fbfdba173dde91e8937439c38",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/sched/clock.c",
+          "blob": "3c6193de9cde7a9f27c3ac866838872ce38ba18c",
+          "sha256": "b20e916837e2b5939ff40ea26763d5214abdfa4cfb3f086569e147cd4703c8b0",
+          "line_range": [
+            16,
+            48
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__sched__clock.c",
+          "range_sha256": "ba365ff77d2b84ebb5bbcf94eab6ba77f0b3f58fbfdba173dde91e8937439c38",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/trace/trace.c",
+          "blob": "a1e6b2a3d93e5ddfd50d1d91d7dfd7719357e8ad",
+          "sha256": "b5b68a0723ff06664a34178594959246c149ed7c4c260ec73227ca3c4d63132e",
+          "line_range": [
+            1691,
+            1714
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__trace__trace.c",
+          "range_sha256": "3a97bc9fd183ec241eae15fde4fe3b340a0563b87279ace4d8fbde53b776ddef",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/trace/trace.c",
+          "blob": "946350c98b53965d9381143ad002a627ab8faec8",
+          "sha256": "ea5dcda7b4618bc065854a9d77e5f917c69fb4d446f7046b6d773e4415b8c459",
+          "line_range": [
+            1591,
+            1617
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__trace__trace.c",
+          "range_sha256": "63544688cd3fc48316a2feea7c457c8da9610f4a827e921c558807abf6260944",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/trace/trace_clock.c",
+          "blob": "4cb2ebc439be68b02cb11f156c38f5f308e6b6f3",
+          "sha256": "248c74bf37738d2c48781a798e6237386b81e5794eeff59f7852e0af300b6a94",
+          "line_range": [
+            25,
+            64
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\aosp-kernel__kernel__trace__trace_clock.c",
+          "range_sha256": "38d525019c3b1c97bb953347086445d2c842425e92d284a558449d8d188ad225",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/trace/trace_clock.c",
+          "blob": "4cb2ebc439be68b02cb11f156c38f5f308e6b6f3",
+          "sha256": "248c74bf37738d2c48781a798e6237386b81e5794eeff59f7852e0af300b6a94",
+          "line_range": [
+            25,
+            64
+          ],
+          "saved_body": "outputs\\sprint-20261018-rg7-rp25-r2\\sources\\oh-kernel__kernel__trace__trace_clock.c",
+          "range_sha256": "38d525019c3b1c97bb953347086445d2c842425e92d284a558449d8d188ad225",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://android.googlesource.com/kernel/common",
+          "commit": "1973ed3d1d63de48b259fa652033c9b5f39502f7",
+          "path": "kernel/trace/trace_events.c",
+          "blob": "ddfeeb657e51ef713130bc325c75b8eabe00d438",
+          "sha256": "c59c4f46c0460a6c58e6b74ece8bcca43a23432697a809e1464756e19887c739",
+          "line_range": [
+            641,
+            671
+          ],
+          "saved_body": "outputs/sprint-20261018-rg7-rp25-r2/phase2-sources/aosp-kernel__kernel__trace__trace_events.c",
+          "range_sha256": "c792c5a1c394f941c1c55413b2c743b05e48cda013ea834bb1e3cb37371b5835",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        },
+        {
+          "repository": "https://gitee.com/openharmony/kernel_linux_6.6.git",
+          "commit": "05abe5cb2815cc7a2ebb64669a347884db467f6d",
+          "path": "kernel/trace/trace_events.c",
+          "blob": "7b3c55bb0235a7e8d6a2d576fedd15d098391c87",
+          "sha256": "65622f093ece0291ece0fa3f829aec72fc52eaf4e3af3ecc71f902475a98ece7",
+          "line_range": [
+            641,
+            671
+          ],
+          "saved_body": "outputs/sprint-20261018-rg7-rp25-r2/phase2-sources/oh-kernel__kernel__trace__trace_events.c",
+          "range_sha256": "c792c5a1c394f941c1c55413b2c743b05e48cda013ea834bb1e3cb37371b5835",
+          "body_verified": true,
+          "commit_path_verified": true,
+          "inspected_scope": "exact_accounting_control_flow_not_whole_repository_or_device_build"
+        }
+      ],
+      "current_consumers": [
+        "native/event_decode_registry.h::analysis_events (current no sched_stat_wait registration)",
+        "native/trace_lexer.cpp::parse_scheduler_fields / scheduler_facts; native/sys_decoder.cpp (proposed C++ point production, not implemented)",
+        "native/unit_constraint_facts.cpp::ConstraintFactsSource::query and native/unit_investigation.cpp (proposed narrow read-only consumption, not implemented)"
+      ],
+      "current_implementation_bindings": {
+        "native/event_decode_registry.h": "7ab589525a2d11b439fb3718212b8b32bba64ab9eb3adee46a6aeba1f2251e06",
+        "native/trace_lexer.cpp": "21f0220c659faeddd41e25032768bb97890b4f33ad57be84fa26a57f2fd2ab68",
+        "native/sys_decoder.cpp": "59b5afd1593231c47c0e411f06df5670f5ccba2ffcc8571c3f5656ac2953fd42",
+        "native/unit_constraint_facts.cpp": "a957184ae4f60c8f47177fd4ed2e269239d8dc38d67f8efdd2aa2a959c089a15",
+        "native/unit_investigation.cpp": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0"
+      },
+      "counterexamples": [
+        "W=[100,110),t105 delay30 原始样本不能裁剪或与窗内状态强制对齐",
+        "t115 delay20可能涵盖整个窗口，点查询空不等于0等待",
+        "迁移段[100,108)+[112,117)共13，回推[104,117)不等于实际片段",
+        "缓存rq end105/start100而header110；header-delay105不是实际start100",
+        "mid-enable fair零start跳过；RT/DL wrapper不同",
+        "proc stats reset后wait_sum正差也不能证明同epoch",
+        "同PID/comm跨incarnation不比较；相同payload不同原事件不去重",
+        "合法u64最大值保留精确18446744073709551615/ref并out_of_range，不转float或0",
+        "CONFIG/runtime关闭、过滤、ring loss、decoder未注册不变正常/反证"
+      ],
+      "independent_cases": {
+        "phase1_source_and_arithmetic_checks": 25,
+        "phase2_boundary_models": 15,
+        "phase2_integrity_checks": 129,
+        "execution": "independent_source_and_research_models_not_native_not_trace",
+        "author_33_4096": "author_research_only_not_rerun_by_reviewer"
+      },
+      "upstream_version_scope": {
+        "applies_to": [
+          "1973ed3d1d63de48b259fa652033c9b5f39502f7 selected source paths",
+          "05abe5cb2815cc7a2ebb64669a347884db467f6d selected source paths"
+        ],
+        "device_scope": "unknown_kernel_build_config_clock_filter_loss",
+        "does_not_apply_to": [
+          "no blanket RT/DL class exclusion admitted"
+        ]
+      },
+      "unresolved_interfaces": [
+        {
+          "id": "I1",
+          "owner": "A10",
+          "status": "implementation_design_required",
+          "requirement": "冻结有界原样点列/原事件身份/未知task lifetime/缺口状态/索引借用生命周期与超额partial；实际共用C++组合点消费，不复制全表到每帧。"
+        },
+        {
+          "id": "I2",
+          "owner": "A01 with A10",
+          "status": "public_contract_alignment_required",
+          "requirement": "公共头/registry/text-SYS decoder窄字段：payload target、emitter、原序号/raw offset、clock、u64/ref/overflow分开；尊重RS2原所有权。"
+        },
+        {
+          "id": "I3",
+          "owner": "A00/A01/A02",
+          "status": "fact_cache_revision_required",
+          "requirement": "新事实内容须明确事实/解析缓存版本及兼容/取消/恢复约定；诊断registry /2不是持久身份，研究未选择新版本号。"
+        },
+        {
+          "id": "E1",
+          "owner": "A10/A01",
+          "status": "not_observable_from_standard_payload",
+          "requirement": "完整span/rq-clock映射/reset epoch须真实独立生产者及设备构建/类路径/过滤丢失覆盖，保持比较禁用，不接受bool/自述替代；不阻塞raw point子集。"
+        },
+        {
+          "id": "I4",
+          "owner": "A17",
+          "status": "immutable_registration_pending",
+          "requirement": "按本review/author固定SHA追加rev2，保留原rev1 revise及150ec旧快照；研究与实施/原生/发布/收益分开。"
+        },
+        {
+          "id": "V1",
+          "owner": "independent verifier dispatched by A00",
+          "status": "native_validation_not_run",
+          "requirement": "实际新C++候选text/SYS/overflow/缺字段/RT-DL/重复/恢复/取消/超额测试，对照原调度根因统计及相关局部成本。"
+        },
+        {
+          "id": "B1",
+          "owner": "user real environment",
+          "status": "unknown_not_requested_in_this_review",
+          "requirement": "设备vendor构建/配置/采集时钟、过滤丢失和真实业务效果未验证；不自动取私有Trace或修改设备。"
+        }
+      ],
+      "next_action": "A10承接raw point局部实施设计，A01/A02/A00对齐新事实与缓存窄合同后接正式C++链；A17独立追加研究裁决。完整span保持禁用并另行补证，不阻塞raw子集。",
+      "research_state": "accepted",
+      "implementation_status": "not_implemented_by_this_review",
+      "native_validation_status": "not_run_by_reviewer",
+      "production_approval": false,
+      "benefit_verified": false,
+      "device_applicability": "unknown",
+      "capture_observation": "unobserved",
+      "duplicate_of": null,
+      "prior_review": {
+        "path": "docs/agent-tasks/implementation-v2/research-reviews/RG7.json",
+        "sha256": "54ad61bec9610028e75ef5e28967ccb85766af4699114ee2adad71cf82693727",
+        "author_revision": 1,
+        "decision": "revise",
+        "preserved": true,
+        "old_citation_limitation": "fair.c1140-1245 does not establish accounting control flow; replaced only in this new review by stats.c and actual class callers, never rewriting the old review"
+      }
+    }
+  ],
+  "counts": {
+    "accepted": 1,
+    "revise": 0,
+    "needs_evidence": 0
+  },
+  "review_scope": "exactly RP25.P2 author_revision2; original RP25/RG7 immutable",
+  "checks": {
+    "independent_source_bodies": 28,
+    "author_bodies_compared": 26,
+    "author_exact_ranges_compared": 56,
+    "source_integrity_checks": 129,
+    "independent_source_predicates": 16,
+    "independent_research_models": 24,
+    "independent_checks": 40,
+    "native_executed": false,
+    "real_trace_executed": false,
+    "upstream_source_executed": false,
+    "production_approval": false,
+    "benefit_verified": false
+  },
+  "evidence_receipts": [
+    "outputs/sprint-20261018-rg7-rp25-r2/phase1-ready.json",
+    "outputs/sprint-20261018-rg7-rp25-r2/phase2-source-check.json",
+    "outputs/sprint-20261018-rg7-rp25-r2/independent-probes.json",
+    "outputs/sprint-20261018-rg7-rp25-r2/phase2-boundary-probes.json"
+  ]
+}

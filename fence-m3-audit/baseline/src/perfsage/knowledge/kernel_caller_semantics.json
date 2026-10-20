@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "description": "D状态最长时caller内核函数的可扩展语义目录。只用于选择排查方向，不替代源码或锁链证据。",
+  "patterns": [
+    {
+      "id": "kernel-memory-fault-mapping",
+      "globs": ["*mm_lock*", "*mmap_lock*", "*handle_mm_fault*", "*do_page_fault*", "*filemap_fault*"],
+      "semantic_type": "memory_fault_or_mapping",
+      "recommendation_tendency": ["检查关键窗口缺页、mmap/munmap和映射建立是否可前置或复用", "检查大映射、首次触页和回收是否与当前等待重叠"]
+    },
+    {
+      "id": "kernel-page-cache-lock",
+      "globs": ["*page_lock*", "*lock_page*", "*wait_on_page*", "*folio_lock*", "*folio_wait*"],
+      "semantic_type": "page_cache_or_folio_lock",
+      "recommendation_tendency": ["检查同一文件页的读写、回写或缺页竞争", "减少关键窗口同步触页并评估场景前预取"]
+    },
+    {
+      "id": "kernel-memory-reclaim",
+      "globs": ["*reclaim*", "*shrink_*", "*try_to_free_pages*", "*kswapd*", "*lru_*"],
+      "semantic_type": "memory_reclaim",
+      "recommendation_tendency": ["检查关键窗口内存峰值和集中分配是否触发直接回收", "优先降低工作集峰值、分批分配或复用有界缓冲"]
+    },
+    {
+      "id": "kernel-filesystem",
+      "globs": ["*f2fs*", "*ext4*", "*vfs_*", "*inode*", "*writeback*", "*fsync*"],
+      "semantic_type": "filesystem_or_writeback",
+      "recommendation_tendency": ["检查文件系统事务、回写和fsync是否位于关键窗口", "合并小写并把非强一致持久化移出帧关键路径"]
+    },
+    {
+      "id": "kernel-binder-driver",
+      "globs": ["*binder*"],
+      "semantic_type": "binder_driver",
+      "recommendation_tendency": ["检查内核Binder等待是否来自嵌套同步事务或服务端继续阻塞", "沿事务端点定位真实服务实现，不在驱动函数上直接给业务改法"]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "workbench-deployment/1",
+  "allowed_hosts": ["127.0.0.1:8765"],
+  "allowed_origins": ["http://127.0.0.1:8765"],
+  "secure_cookies": false,
+  "shared_directories": [],
+  "assistant_model": {
+    "enabled": false,
+    "timeout_seconds": 20,
+    "endpoints": [{
+      "id": "internal-model",
+      "url": "http://MODEL-HOST:8000/v1/chat/completions",
+      "model": "MODEL-NAME",
+      "api_key": "REPLACE-WITH-ACTUAL-KEY"
+    }]
+  }
+}

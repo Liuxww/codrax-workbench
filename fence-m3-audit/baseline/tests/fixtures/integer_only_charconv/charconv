@@ -1,0 +1,17 @@
+#pragma once
+#include <cstdint>
+#include <system_error>
+
+// Compile-only standard-library fixture: old C++17 libraries expose integer
+// charconv, but no chars_format or floating to_chars. Never link this header.
+namespace std {
+struct from_chars_result {const char* ptr;errc ec;};
+struct to_chars_result {char* ptr;errc ec;};
+from_chars_result from_chars(const char*,const char*,int64_t&,int=10);
+to_chars_result to_chars(char*,char*,int,int=10);
+to_chars_result to_chars(char*,char*,unsigned int,int=10);
+to_chars_result to_chars(char*,char*,long,int=10);
+to_chars_result to_chars(char*,char*,unsigned long,int=10);
+to_chars_result to_chars(char*,char*,long long,int=10);
+to_chars_result to_chars(char*,char*,unsigned long long,int=10);
+}

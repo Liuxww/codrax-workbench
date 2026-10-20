@@ -1,0 +1,63 @@
+{
+  "schema": "perfsage-performance-acceptance/1",
+  "status": "business_time_targets_confirmed_environment_pending",
+  "scale": {
+    "nominal_total_traces": 4000,
+    "target_traces": 2000,
+    "baseline_traces": 2000,
+    "require_valid_input_coverage": true,
+    "require_dual_side_measurement_coverage": true
+  },
+  "timing": {
+    "start": "task_accepted",
+    "stop": "mandatory_artifacts_readable_and_required_cleanup_complete",
+    "include": [
+      "queue",
+      "metadata",
+      "input_acquisition",
+      "measurement_and_parse",
+      "investigation",
+      "aggregation",
+      "report_publication",
+      "required_cleanup"
+    ],
+    "report_queue_separately": true,
+    "optional_agent_revision_blocks_primary": false
+  },
+  "targets": {
+    "single_machine_max_seconds": 28800,
+    "distributed_ideal_max_seconds": 14400,
+    "distributed_aspirational_seconds": 7200,
+    "faster_than_aspirational_is_valid": true
+  },
+  "environment": {
+    "single_machine_hardware": null,
+    "cluster_nodes": null,
+    "cpu_limit": null,
+    "resident_memory_limit_bytes": null,
+    "temporary_disk_limit_bytes": null,
+    "storage_and_network": null,
+    "input_total_bytes": null,
+    "input_event_counts": null,
+    "cache_conditions": null,
+    "concurrent_load": null
+  },
+  "evidence": {
+    "required": [
+      "per_run_wall_time",
+      "stage_times",
+      "input_and_measurement_coverage",
+      "output_equivalence",
+      "cpu_utilization",
+      "peak_resident_bytes",
+      "peak_temporary_disk_bytes",
+      "duplicate_parse_and_query_counts",
+      "retry_and_fallback_counts",
+      "queue_delay",
+      "failure_reasons"
+    ],
+    "repeat_runs_required": true,
+    "do_not_select_only_fastest": true,
+    "do_not_claim_scale_success_from_small_samples": true
+  }
+}

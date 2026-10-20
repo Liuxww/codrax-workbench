@@ -1,0 +1,975 @@
+{
+  "schema": "codrax-ffrt-endpoint-input-contract/1",
+  "research_status": "research_only_pending_Codex_review",
+  "repository_baselines": {
+    "ffrt": {
+      "url": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "ref": "OpenHarmony-6.0-Release",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "role": "固定 API/marker 交叉引用；本轮不重做 FFRT 生命周期研究。"
+    },
+    "hitrace": {
+      "url": "https://github.com/openharmony/hiviewdfx_hitrace.git",
+      "ref": "OpenHarmony-6.0-Release",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487"
+    },
+    "trace_streamer": {
+      "requested_url": "https://github.com/openharmony/developtools_smartperf_host.git",
+      "ref": "OpenHarmony-6.0-Release",
+      "git_remote_result": "本轮 git ls-remote 未返回 refs；未用 HEAD 替代。",
+      "verified_official_mirror_url": "https://gitee.com/openharmony/developtools_smartperf_host.git",
+      "verified_ref": "OpenHarmony-6.0-Release",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467"
+    },
+    "perfsage": {
+      "path": "F:\\Pythonproject\\PerfSage",
+      "base_commit": "e8db627dafcc40e81e80de01efc554faba401053",
+      "working_tree_note": "trace_streamer.py 有未提交工作树改动；引用当前 blob，不冒充基线提交内容。"
+    }
+  },
+  "verified_search_scope": [
+    "HiTrace FinishAsyncTrace/FmtOtherTypeRecord/AddHitraceMeterMarker/trace_marker gate 与单测。",
+    "SmartPerf selector、文本 tracing_mark_write、RawTrace print、HTrace print/FFRT、PrintEventParser、SliceFilter、ProcessFilter、callstack schema 和对应单测。",
+    "PerfSage 当前 DB adapter 与 legacy text S/F adapter。",
+    "未找到 `.sys` 扩展名协议；固定 selector 依据内容 signature/magic 分流。"
+  ],
+  "evidence_catalog": [
+    {
+      "evidence_id": "HTR-FMT-OTHER",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "line_range": "682-697",
+      "exact_excerpt": "static int FmtOtherTypeRecord(TraceMarker& traceMarker, const char* bitStr,\n    char* record, int size)\n{\n    int bytes = 0;\n    HiTraceId hiTraceId = (traceMarker.hiTraceIdStruct == nullptr) ?\n                          HiTraceChain::GetId() :\n                          HiTraceId(*traceMarker.hiTraceIdStruct);\n    if (hiTraceId.IsValid()) {\n        bytes = snprintf_s(record, size, size - 1, \"%c|%d|H:[%llx,%llx,%llx]#%s|%lld|%c%s\",\n            g_markTypes[traceMarker.type], traceMarker.pid, hiTraceId.GetChainId(), hiTraceId.GetSpanId(),\n            hiTraceId.GetParentSpanId(), traceMarker.name, traceMarker.value,\n            g_traceLevel[traceMarker.level], bitStr);\n    } else {\n        bytes = snprintf_s(record, size, size - 1, \"%c|%d|H:%s|%lld|%c%s\",\n            g_markTypes[traceMarker.type], traceMarker.pid, traceMarker.name,\n            traceMarker.value, g_traceLevel[traceMarker.level], bitStr);",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp"
+    },
+    {
+      "evidence_id": "HTR-FINISH",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "line_range": "1072-1082",
+      "exact_excerpt": "void FinishAsyncTrace(uint64_t tag, const std::string& name, int32_t taskId)\n{\n    TraceMarker traceMarker = {MARKER_ASYNC_END, HITRACE_LEVEL_INFO, tag, taskId, name.c_str(), EMPTY, EMPTY};\n    AddHitraceMeterMarker(traceMarker);\n}\n\nvoid FinishAsyncTraceEx(HiTraceOutputLevel level, uint64_t tag, const char* name, int32_t taskId)\n{\n    TraceMarker traceMarker = {MARKER_ASYNC_END, level, tag, taskId, name, EMPTY, EMPTY};\n    AddHitraceMeterMarker(traceMarker);\n}",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp"
+    },
+    {
+      "evidence_id": "HTR-GATE",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "line_range": "719-750",
+      "exact_excerpt": "void AddHitraceMeterMarker(TraceMarker& traceMarker)\n{\n    if (traceMarker.level < HITRACE_LEVEL_DEBUG || traceMarker.level > HITRACE_LEVEL_MAX || !PrepareTraceMarker()) {\n        return;\n    }\n    SetNullptrToEmpty(traceMarker);\n    if (UNEXPECTANTLY(g_tagsProperty & traceMarker.tag) && g_markerFd != -1) {\n        if (traceMarker.tag & HITRACE_TAG_COMMERCIAL) {\n            traceMarker.level = HITRACE_LEVEL_COMMERCIAL;\n        }\n        traceMarker.pid = getprocpid();\n        if ((traceMarker.level < g_levelThreshold) ||\n            (traceMarker.tag == HITRACE_TAG_APP && g_appTagMatchPid > 0 && g_appTagMatchPid != traceMarker.pid)) {\n            return;\n        }\n        char record[RECORD_SIZE_MAX + 1] = {0};\n        int bytes = 0;\n        constexpr int bitStrSize = 7;\n        char bitStr[bitStrSize] = {0};\n        ParseTagBits(traceMarker.tag, bitStr, bitStrSize);\n        if (traceMarker.type == MARKER_BEGIN) {\n            bytes = FmtSyncBeginRecord(traceMarker, bitStr, record, sizeof(record));\n        } else if (traceMarker.type == MARKER_END) {\n            bytes = snprintf_s(record, sizeof(record), sizeof(record) - 1, \"E|%d|%c%s\",\n                traceMarker.pid, g_traceLevel[traceMarker.level], bitStr);\n        } else if (traceMarker.type == MARKER_ASYNC_BEGIN) {\n            bytes = FmtAsyncBeginRecord(traceMarker, bitStr, record, sizeof(record));\n        } else {\n            bytes = FmtOtherTypeRecord(traceMarker, bitStr, record, sizeof(record));\n        }\n        WriteToTraceMarker(record, bytes);\n    }",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp"
+    },
+    {
+      "evidence_id": "HTR-PREPARE",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "line_range": "236-249",
+      "exact_excerpt": "__attribute__((always_inline)) bool PrepareTraceMarker()\n{\n    if (UNEXPECTANTLY(g_isHitraceMeterDisabled)) {\n        return false;\n    }\n    if (UNEXPECTANTLY(!g_isHitraceMeterInit)) {\n        struct timespec ts = { 0, 0 };\n        if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1 || ts.tv_sec < 25) { // 25 : register after boot 25s\n            return false;\n        }\n        std::call_once(g_onceFlag, OpenTraceMarkerFile);\n    }\n    UpdateSysParamTags();\n    return true;",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp"
+    },
+    {
+      "evidence_id": "HTR-NO-BEGIN-TEST",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "test/unittest/hitrace_meter/hitrace_meter_test.cpp",
+      "blob": "38fcd5bcbc1d9bc75d1a997a90dac2938ad3cf2a",
+      "line_range": "1714-1747",
+      "exact_excerpt": " * @tc.name: PrintFormatTest004\n * @tc.desc: Test FinishAsyncTrace Print Format, expected format: F|%pid%|H:%name%|%TaskId%|%level%%tag%\n * @tc.type: FUNC\n */\nHWTEST_F(HitraceMeterTest, PrintFormatTest004, TestSize.Level1)\n{\n    GTEST_LOG_(INFO) << \"PrintFormatTest004: start.\";\n    const std::string name = \"PrintFormatTest004\";\n    ASSERT_TRUE(SetPropertyInner(TRACE_TAG_ENABLE_FLAGS, std::to_string(UINT64_MAX))) <<\n        \"SetUp: Setting enableflags failed.\";\n    constexpr uint64_t traceBufferSize = 512;\n    ASSERT_TRUE(SetFtrace(TRACE_BUFFER_SIZE_NODE, traceBufferSize)) << \"Failed to set trace buffer size.\";\n    std::string pid = std::to_string(getpid());\n    std::string value = std::to_string(UINT64_MAX); // enable all tags\n    StartTrace(HITRACE_TAG_ALWAYS, \"Initializing\");\n    for (auto tagPair : ORDERED_HITRACE_TAGS) {\n        constexpr int repeats = 10;\n        uint64_t tag = tagPair.tag;\n        std::string tagStr = tagPair.bitStr;\n        for (int i = 0; i < repeats; ++i) {\n            FinishAsyncTrace(tag, name, i);\n        }\n        // count number of traces with the same tag and name, should be 10\n        std::vector<std::string> list = ReadTrace();\n        int count = 0;\n        std::string traceLevel = tag == HITRACE_TAG_COMMERCIAL ? \"M\" : \"I\";\n        for (const auto& record : list) {\n            if (record.find(\"F|\" + pid + \"|H:\" + name + \"|\" + std::to_string(count) + \"|\" + traceLevel + tagStr) !=\n                std::string::npos) {\n                count++;\n            }\n        }\n        EXPECT_EQ(count, repeats) << \"Expected 10 traces with tag: \" << tagStr;\n    }",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/test/unittest/hitrace_meter/hitrace_meter_test.cpp"
+    },
+    {
+      "evidence_id": "FFRT-API",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace/ffrt_trace.h",
+      "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+      "line_range": "71-73",
+      "exact_excerpt": "void FinishTrace(uint64_t label);\nvoid StartAsyncTrace(uint64_t label, const std::string& value, int32_t taskId, float limit = -1);\nvoid FinishAsyncTrace(uint64_t label, const std::string& value, int32_t taskId);",
+      "official_url": "https://github.com/openharmony/resourceschedule_ffrt/blob/8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b/include/dfx/trace/ffrt_trace.h"
+    },
+    {
+      "evidence_id": "FFRT-END",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace/ffrt_trace.h",
+      "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+      "line_range": "213-217",
+      "exact_excerpt": "#define FFRT_TRACE_ASYNC_END(tag, tid) \\\n    do { \\\n        if (__builtin_expect(!!(_IsTagEnabled(HITRACE_TAG_FFRT)), 0)) \\\n            _FinishAsyncTrace(HITRACE_TAG_FFRT, tag, tid); \\\n    } while (false)",
+      "official_url": "https://github.com/openharmony/resourceschedule_ffrt/blob/8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b/include/dfx/trace/ffrt_trace.h"
+    },
+    {
+      "evidence_id": "FFRT-CALL",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace/ffrt_trace.h",
+      "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+      "line_range": "183-189",
+      "exact_excerpt": "#define _FinishAsyncTrace(label, tag, tid) \\\n    do { \\\n        auto func = GET_TRACE_FUNC(FinishAsyncTrace); \\\n        if (func != nullptr) { \\\n            func(label, tag, tid); \\\n        } \\\n    } while (0)",
+      "official_url": "https://github.com/openharmony/resourceschedule_ffrt/blob/8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b/include/dfx/trace/ffrt_trace.h"
+    },
+    {
+      "evidence_id": "FFRT-MARKERS",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace/ffrt_trace.h",
+      "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+      "line_range": "278-298",
+      "exact_excerpt": "#define FFRT_READY_MARKER(gid) \\\n    { \\\n        FFRT_TRACE_ASYNC_END(\"R\", gid); \\\n    }\n#define FFRT_BLOCK_MARKER(gid) \\\n    { \\\n        FFRT_TRACE_ASYNC_END(\"B\", gid); \\\n    }\n#define FFRT_TASKDONE_MARKER(gid) \\\n    { \\\n        FFRT_TRACE_ASYNC_END(\"F\", gid); \\\n    }\n#define FFRT_TASK_END() \\\n    { \\\n        FFRT_TRACE_END(); \\\n    }\n// DFX Trace for FFRT Executor Task\n#define FFRT_EXECUTOR_TASK_SUBMIT_MARKER(gid) \\\n    { \\\n        FFRT_TRACE_ASYNC_END(\"P\", gid); \\\n    }",
+      "official_url": "https://github.com/openharmony/resourceschedule_ffrt/blob/8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b/include/dfx/trace/ffrt_trace.h"
+    },
+    {
+      "evidence_id": "FFRT-GID",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/tm/task_base.h",
+      "blob": "dec67a70381760de641e190855503c235733666b",
+      "line_range": "134-137",
+      "exact_excerpt": "    LinkedList node; // used on fifo fast que\n    ffrt_executor_task_type_t type;\n    const uint64_t gid; // global unique id in this process\n    QoS qos_ = qos_default;",
+      "official_url": "https://github.com/openharmony/resourceschedule_ffrt/blob/8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b/include/tm/task_base.h"
+    },
+    {
+      "evidence_id": "TS-SELECTOR",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/trace_streamer/trace_streamer_selector.cpp",
+      "blob": "393f6957d1bbfe24bf86cb9e0b07446bf45d0b12",
+      "line_range": "79-95",
+      "exact_excerpt": "TraceFileType GuessFileType(const uint8_t *data, size_t size)\n{\n    if (size == 0) {\n        return TRACE_FILETYPE_UN_KNOW;\n    }\n    std::string start(reinterpret_cast<const char *>(data), std::min<size_t>(size, 20));\n    if (start.find(\"# tracer\") != std::string::npos || start.find(\"# TRACE\") != std::string::npos) {\n        return TRACE_FILETYPE_BY_TRACE;\n    }\n#ifdef ENABLE_RAWTRACE\n    uint16_t magicNumber = INVALID_UINT16;\n    int ret = memcpy_s(&magicNumber, sizeof(uint16_t), data, sizeof(uint16_t));\n    TS_CHECK_TRUE(ret == EOK, TRACE_FILETYPE_UN_KNOW, \"Memcpy FAILED!Error code is %d, data size is %zu.\", ret, size);\n    if (magicNumber == RAW_TRACE_MAGIC_NUMBER) {\n        return TRACE_FILETYPE_RAW_TRACE;\n    }\n#endif",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/trace_streamer/trace_streamer_selector.cpp"
+    },
+    {
+      "evidence_id": "TS-TEXT-ROUTE",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/ptreader_parser/bytrace_parser/bytrace_event_parser.cpp",
+      "blob": "2722273a7374e326371319911ee25faa29d92a39",
+      "line_range": "373-377",
+      "exact_excerpt": "bool BytraceEventParser::TracingMarkWriteOrPrintEvent(const ArgsMap &args, const BytraceLine &line)\n{\n    Unused(args);\n    return printEventParser_.ParsePrintEvent(line.task, line.ts, line.pid, line.argsStr.c_str(), line);\n}",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/ptreader_parser/bytrace_parser/bytrace_event_parser.cpp"
+    },
+    {
+      "evidence_id": "TS-RAW-ROUTE",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/rawtrace_parser/cpu_detail_parser.cpp",
+      "blob": "108f1db6f324d1ba7af6ee8b5f7406fdbf0ba0f0",
+      "line_range": "450-458",
+      "exact_excerpt": "bool CpuDetailParser::ParseTracingMarkWriteOrPrintEvent(const RawTraceEventInfo &event)\n{\n    auto printMsg = event.msgPtr->print_format();\n    BytraceLine line;\n    line.tgid = eventPid_;\n    line.pid = eventTid_;\n    line.ts = event.msgPtr->timestamp();\n    printEventParser_.ParsePrintEvent(event.msgPtr->comm(), line.ts, eventTid_, printMsg.buf(), line);\n    return true;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/rawtrace_parser/cpu_detail_parser.cpp"
+    },
+    {
+      "evidence_id": "TS-PHASE-AND-COOKIE",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/print_event_parser.cpp",
+      "blob": "67df87fc32f01f5091a076c2b11c5591e54c9d1e",
+      "line_range": "627-665",
+      "exact_excerpt": "ParseResult PrintEventParser::GetTracePoint(std::string_view pointStr, TracePoint &outPoint) const\n{\n    if (CheckTracePoint(pointStr) != PARSE_SUCCESS) {\n        return PARSE_ERROR;\n    }\n\n    size_t tGidlength = 0;\n    // we may get wrong format data like tracing_mark_write: E\n    // while the format data must be E|call-tid\n    // please use a regular-format to get all the data\n    outPoint.phase_ = pointStr.front();\n    outPoint.tgid_ = GetThreadGroupId(pointStr, tGidlength);\n\n    ParseResult ret = PARSE_ERROR;\n    switch (outPoint.phase_) {\n        case 'B': {\n            ret = HandlerB(pointStr, outPoint, tGidlength);\n            break;\n        }\n        case 'E': {\n            ret = HandlerE();\n            break;\n        }\n        case 'S':\n        case 'F':\n        case 'C': {\n            ret = HandlerCSF(pointStr, outPoint, tGidlength);\n            break;\n        }\n        case 'G':\n        case 'H': {\n            ret = HandlerGH(pointStr, outPoint, tGidlength);\n            break;\n        }\n        default:\n            return PARSE_ERROR;\n    }\n    return ret;\n}",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/print_event_parser.cpp"
+    },
+    {
+      "evidence_id": "TS-ASYNC-PAIR",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/print_event_parser.cpp",
+      "blob": "67df87fc32f01f5091a076c2b11c5591e54c9d1e",
+      "line_range": "137-169",
+      "exact_excerpt": "void PrintEventParser::ParseStartEvent(const std::string &comm,\n                                       uint64_t ts,\n                                       uint32_t pid,\n                                       const TracePoint &point,\n                                       const BytraceLine &line)\n{\n    auto cookie = static_cast<int64_t>(point.value_);\n    auto index = streamFilters_->sliceFilter_->StartAsyncSlice(ts, pid, point.tgid_, cookie,\n                                                               traceDataCache_->GetDataIndex(point.name_));\n    if (index == INVALID_UINT64) {\n        return;\n    }\n    // add traceMeta data\n    traceDataCache_->GetInternalSlicesData()->SetTraceMetadata(index, point.traceLevel_, point.traceTagId_,\n                                                               point.customArgsId_, point.customCategoryId_);\n\n    if (point.name_ == onFrameQueeuStartEvent_) {\n        OnFrameQueueStart(ts, index, point.tgid_);\n    } else if (streamFilters_->configFilter_->GetSwitchConfig().AnimationConfigEnabled() && index != INVALID_UINT64 &&\n               streamFilters_->configFilter_->GetAnimationConfig().CheckIfAnimationEvents(\n                   comm)) { // the comm is taskName\n        streamFilters_->animationFilter_->StartAnimationEvent(line, point, index);\n    }\n}\nvoid PrintEventParser::ParseFinishEvent(uint64_t ts, uint32_t pid, const TracePoint &point, const BytraceLine &line)\n{\n    auto cookie = static_cast<int64_t>(point.value_);\n    auto index = streamFilters_->sliceFilter_->FinishAsyncSlice(ts, pid, point.tgid_, cookie,\n                                                                traceDataCache_->GetDataIndex(point.name_));\n    HandleFrameQueueEndEvent(ts, point.tgid_, point.tgid_, index);\n    if (streamFilters_->configFilter_->GetSwitchConfig().AnimationConfigEnabled()) {\n        streamFilters_->animationFilter_->FinishAnimationEvent(line, index);\n    }",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/print_event_parser.cpp"
+    },
+    {
+      "evidence_id": "TS-PAIR-IMPL",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/filter/slice_filter.cpp",
+      "blob": "63394dce9c743ab2b4ea60ef1bcb8c6712a64da2",
+      "line_range": "442-503",
+      "exact_excerpt": "uint64_t SliceFilter::StartAsyncSlice(uint64_t timeStamp,\n                                      uint32_t pid,\n                                      uint32_t threadGroupId,\n                                      int64_t cookie,\n                                      DataIndex nameIndex)\n{\n    InternalPid internalTid = streamFilters_->processFilter_->UpdateOrCreateThread(timeStamp, threadGroupId);\n    uint32_t parentId = streamFilters_->processFilter_->UpdateOrCreateThread(timeStamp, pid);\n    auto lastFilterId = asyncEventMap_.Find(internalTid, cookie, nameIndex);\n    auto slices = traceDataCache_->GetInternalSlicesData();\n    auto cat = INVALID_UINT64;\n    if (lastFilterId != INVALID_UINT64) {\n        asyncEventDisMatchCount_++;\n        return INVALID_UINT64;\n    }\n    asyncEventSize_++;\n    std::smatch matchLine;\n    if (std::regex_match(traceDataCache_->GetDataFromDict(nameIndex), matchLine, categoryReg_)) {\n        std::string category = matchLine[categoryMatchedIdx_].str();\n        cat = traceDataCache_->GetDataIndex(Strip(category));\n    }\n    // a pid, cookie and function name determain a callstack\n    asyncEventMap_.Insert(internalTid, cookie, nameIndex, asyncEventSize_);\n    // the IDE need a depth to paint call slice in different position of the canvas, the depth of async call\n    // do not mean the parent-to-child relationship, it is different from no-async call\n    uint8_t depth = 0;\n    uint32_t childCallid = parentId;\n    CallStackInternalRow callStackInternalRow = {\n        timeStamp, static_cast<uint64_t>(-1), internalTid, cat, nameIndex, depth, childCallid};\n    size_t index = slices->AppendInternalAsyncSlice(callStackInternalRow, cookie, parentId);\n    asyncEventFilterMap_.insert(std::make_pair(asyncEventSize_, AsyncEvent{timeStamp, index}));\n    return index;\n}\n\nuint64_t SliceFilter::FinishAsyncSlice(uint64_t timeStamp,\n                                       uint32_t pid,\n                                       uint32_t threadGroupId,\n                                       int64_t cookie,\n                                       DataIndex nameIndex)\n{\n    Unused(pid);\n    InternalPid internalTid = streamFilters_->processFilter_->UpdateOrCreateThread(timeStamp, threadGroupId);\n    auto lastFilterId = asyncEventMap_.Find(internalTid, cookie, nameIndex);\n    auto slices = traceDataCache_->GetInternalSlicesData();\n    if (lastFilterId == INVALID_UINT64) { // if failed\n        asyncEventDisMatchCount_++;\n        return INVALID_UINT64;\n    }\n    if (asyncEventFilterMap_.find(lastFilterId) == asyncEventFilterMap_.end()) {\n        TS_LOGE(\"logic error\");\n        asyncEventDisMatchCount_++;\n        return INVALID_UINT64;\n    }\n    // update timeStamp\n    asyncEventFilterMap_.at(lastFilterId).timeStamp = timeStamp;\n    auto lastRow = asyncEventFilterMap_.at(lastFilterId).row;\n    slices->SetDuration(asyncEventFilterMap_.at(lastFilterId).row, timeStamp);\n    asyncEventFilterMap_.erase(lastFilterId);\n    asyncEventMap_.Erase(internalTid, cookie, nameIndex);\n    streamFilters_->processFilter_->AddThreadSliceNum(internalTid);\n    return lastRow;\n}",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/filter/slice_filter.cpp"
+    },
+    {
+      "evidence_id": "TS-KEY",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/filter/slice_filter.h",
+      "blob": "2a46bc38e40861683690fc00534716187db510b5",
+      "line_range": "125-127",
+      "exact_excerpt": "private:\n    // The parameter list is tid, cookid, functionName, asyncCallId.\n    TripleMap<uint32_t, int64_t, DataIndex, uint64_t> asyncEventMap_;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/filter/slice_filter.h"
+    },
+    {
+      "evidence_id": "TS-STRTOINT",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/base/string_to_numerical.h",
+      "blob": "5af7ce79a58f3bf435b35195d874204aef96efa2",
+      "line_range": "48-66",
+      "exact_excerpt": "template <typename T>\nstd::optional<T> StrToInt(const std::string &str, int32_t base = INTEGER_RADIX_TYPE_DEC)\n{\n    if (!str.empty()) {\n        char *endPtr = nullptr;\n        T value;\n        if constexpr (std::is_same_v<T, uint32_t>) {\n            value = static_cast<T>(std::strtoul(str.c_str(), &endPtr, base));\n        } else if constexpr (std::is_same_v<T, int32_t>) {\n            value = static_cast<T>(std::strtol(str.c_str(), &endPtr, base));\n        } else if constexpr (std::is_same_v<T, uint64_t>) {\n            value = static_cast<T>(std::strtoull(str.c_str(), &endPtr, base));\n        } else if constexpr (std::is_same_v<T, int64_t>) {\n            value = static_cast<T>(std::strtoll(str.c_str(), &endPtr, base));\n        }\n        if (!*endPtr) {\n            return std::make_optional(value);\n        }\n    }",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/base/string_to_numerical.h"
+    },
+    {
+      "evidence_id": "TS-TABLE",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/table/ftrace/callstack_table.cpp",
+      "blob": "ff2d133ec4656dd3db987e2781704fbcb2d11c94",
+      "line_range": "44-67",
+      "exact_excerpt": "CallStackTable::CallStackTable(const TraceDataCache *dataCache) : TableBase(dataCache)\n{\n    tableColumn_.push_back(TableBase::ColumnInfo(\"id\", \"INTEGER\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"ts\", \"INTEGER\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"dur\", \"INTEGER\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"callid\", \"INTEGER\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"cat\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"name\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"depth\", \"INTEGER\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"cookie\", \"INTEGER\"));\n#if IS_WASM\n    tableColumn_.push_back(TableBase::ColumnInfo(\"colorIndex\", \"INTEGER\"));\n#endif\n    tableColumn_.push_back(TableBase::ColumnInfo(\"parent_id\", \"INTEGER\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"argsetid\", \"INTEGER\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"chainId\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"spanId\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"parentSpanId\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"flag\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"trace_level\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"trace_tag\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"custom_category\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"custom_args\", \"TEXT\"));\n    tableColumn_.push_back(TableBase::ColumnInfo(\"child_callid\", \"INTEGER\"));",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/table/ftrace/callstack_table.cpp"
+    },
+    {
+      "evidence_id": "TS-PID-MAP",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/filter/process_filter.cpp",
+      "blob": "199b470594f9c9c6c54a9d1eb149a51919258ec6",
+      "line_range": "232-239",
+      "exact_excerpt": "    auto it = pidToInternalPidMap_.find(pid);\n    if (it != pidToInternalPidMap_.end()) {\n        internalPid = it->second;\n        process = traceDataCache_->GetProcessData(internalPid);\n    } else {\n        std::tie(internalPid, process) = NewProcess(pid);\n        void(GetOrCreateThreadWithPid(pid, pid));\n    }",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/filter/process_filter.cpp"
+    },
+    {
+      "evidence_id": "TS-ORPHAN-TEST",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/test/unittest/filter/slice_filter_test.cpp",
+      "blob": "066467d97099a90167b2b4fa178c1b82b97ebc5f",
+      "line_range": "209-222",
+      "exact_excerpt": "/**\n * @tc.name: FinishAsyncSliceWithoutStart\n * @tc.desc: Finish async slice without start\n * @tc.type: FUNC\n */\nHWTEST_F(SliceFilterTest, FinishAsyncSliceWithoutStart, TestSize.Level1)\n{\n    TS_LOGI(\"test28-7\");\n    DataIndex cat = stream_.traceDataCache_->GetDataIndex(\"Catalog\");\n    DataIndex splitStrIndex = stream_.traceDataCache_->GetDataIndex(\"async_call_function_one\");\n    stream_.streamFilters_->sliceFilter_->FinishAsyncSlice(TS_01, PID_01, TGID_01, cat, splitStrIndex);\n    auto slices = stream_.traceDataCache_->GetInternalSlicesData();\n    EXPECT_TRUE(slices->Size() == 0);\n}",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/test/unittest/filter/slice_filter_test.cpp"
+    },
+    {
+      "evidence_id": "TS-TEXT-TEST",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/test/unittest/ptreader_parser/event_parser_test.cpp",
+      "blob": "731b2b44fab1791b52da2116cea5347fa8b44c18",
+      "line_range": "231-251",
+      "exact_excerpt": "HWTEST_F(EventParserTest, ParseTracingMarkWriteSF, TestSize.Level1)\n{\n    TS_LOGI(\"test5-8\");\n\n    const uint8_t str[] =\n        \"system-1298 ( 1298) [001] ...1 174330.287478: tracing_mark_write: S|1298|animator:translateX|18888109\\n\"\n        \"system-1298 ( 1298) [001] ...1 174330.287514: tracing_mark_write: F|1298|animator:translateX|18888109\\n\";\n    auto buf = std::make_unique<uint8_t[]>(G_BUF_SIZE);\n    if (memcpy_s(buf.get(), G_BUF_SIZE, str, sizeof(str))) {\n        EXPECT_TRUE(false);\n        return;\n    }\n    PtreaderParser ptreaderParser(stream_.traceDataCache_.get(), stream_.streamFilters_.get());\n    ptreaderParser.ParseTraceDataSegment(std::move(buf), G_BUF_SIZE);\n    ptreaderParser.WaitForParserEnd();\n\n    EXPECT_EQ(ptreaderParser.ParsedTraceValidLines(), static_cast<const uint32_t>(2));\n    EXPECT_EQ(174330287478000, stream_.traceDataCache_->GetInternalSlicesData()->TimeStampData()[0]);\n    EXPECT_EQ(36000, stream_.traceDataCache_->GetInternalSlicesData()->DursData()[0]);\n    EXPECT_EQ(18888109, stream_.traceDataCache_->GetInternalSlicesData()->Cookies()[0]);\n}",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/test/unittest/ptreader_parser/event_parser_test.cpp"
+    },
+    {
+      "evidence_id": "TS-RAW-TEST",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/test/unittest/rawtrace/rawtrace_cpu_detail_parse_test.cpp",
+      "blob": "4555398e5f777c19d0198d7155cfb3daa2615e5f",
+      "line_range": "250-257",
+      "exact_excerpt": "HWTEST_F(RawtraceCpuDetailParserTest, ParseTracingMarkWriteOrPrintEvent, TestSize.Level1)\n{\n    TS_LOGI(\"test39-16\");\n    EXPECT_TRUE(FtraceEventProcessor::GetInstance().TracingMarkWriteOrPrintFormat(*ftraceEvent_, data_.data(),\n                                                                                  data_.size(), format_));\n    eventInfo_.msgPtr = std::move(ftraceEvent_);\n    EXPECT_TRUE(cpuDetailParser_->ParseTracingMarkWriteOrPrintEvent(eventInfo_));\n}",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/test/unittest/rawtrace/rawtrace_cpu_detail_parse_test.cpp",
+      "source_status": "只检查格式解析和 handler 成功；不证明 async span/database retention。"
+    },
+    {
+      "evidence_id": "TS-TEXT-TIME",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/ptreader_parser/ptreader_parser.cpp",
+      "blob": "5ded73c2deabd4331f400ed0471a90d431768add",
+      "line_range": "298-316",
+      "exact_excerpt": "    // Directly parsing double may result in accuracy loss issues\n    std::optional<double> optionalTime = base::StrToDouble(matcheLine[++index].str());\n    if (!optionalTime.has_value()) {\n        TS_LOGE(\"Illegal ts\");\n        seg.status = TS_PARSE_STATUS_INVALID;\n        return;\n    }\n    seg.bufLine.eventName = matcheLine[++index].str();\n    seg.bufLine.task = matcheLine.prefix();\n    StrTrim(seg.bufLine.task);\n    if (seg.bufLine.task == \"<...>\") {\n        seg.bufLine.task = \"\";\n    }\n    seg.bufLine.argsStr = matcheLine.suffix();\n    StrTrim(seg.bufLine.argsStr);\n    seg.bufLine.pid = optionalPid.value();\n    seg.bufLine.cpu = optionalCpu.value();\n    seg.bufLine.ts = optionalTime.value() * 1e9;\n    seg.status = TS_PARSE_STATUS_PARSED;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/ptreader_parser/ptreader_parser.cpp"
+    },
+    {
+      "evidence_id": "TS-H-CLOCK",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/pbreader_parser/htrace_parser/htrace_event_parser.cpp",
+      "blob": "d78ac448240e9aa134f8b3ff747fa3f39c3c7a36",
+      "line_range": "198-210",
+      "exact_excerpt": "        ProtoReader::FtraceEvent_Reader ftraceEvent(eventItor->Data(), eventItor->Size());\n        std::unique_ptr<EventInfo> eventInfo = std::make_unique<EventInfo>();\n        ProtoReader::BytesView detaiBytesView;\n        if (!SetEventType(ftraceEvent, *eventInfo, detaiBytesView)) {\n            continue;\n        }\n        ftraceOriginStartTime_ = std::min(ftraceOriginStartTime_.load(), ftraceEvent.timestamp());\n        ftraceOriginEndTime_ = std::max(ftraceOriginEndTime_.load(), ftraceEvent.timestamp());\n        eventInfo->timeStamp =\n            streamFilters_->clockFilter_->ToPrimaryTraceTime(tracePacket.clockId, ftraceEvent.timestamp());\n        ftraceStartTime_ = std::min(ftraceStartTime_.load(), eventInfo->timeStamp);\n        ftraceEndTime_ = std::max(ftraceEndTime_.load(), eventInfo->timeStamp);\n        traceDataCache_->UpdateTraceTime(eventInfo->timeStamp);",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/pbreader_parser/htrace_parser/htrace_event_parser.cpp"
+    },
+    {
+      "evidence_id": "TS-H-PRINT",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/pbreader_parser/htrace_parser/htrace_event_parser.cpp",
+      "blob": "d78ac448240e9aa134f8b3ff747fa3f39c3c7a36",
+      "line_range": "636-650",
+      "exact_excerpt": "void HtraceEventParser::DealPrintEvent(const EventInfo &event, const std::string &bufferLine)\n{\n    BytraceLine line;\n    line.tgid = event.tgid;\n    line.pid = event.pid;\n    line.ts = event.timeStamp;\n    const auto &taskName = traceDataCache_->GetDataFromDict(event.taskNameIndex);\n    printEventParser_.ParsePrintEvent(taskName, event.timeStamp, event.pid, bufferLine, line);\n}\nbool HtraceEventParser::ParsePrintEvent(const EventInfo &event)\n{\n    streamFilters_->statFilter_->IncreaseStat(TRACE_EVENT_PRINT, STAT_EVENT_RECEIVED);\n    ProtoReader::PrintFormat_Reader msg(event.detail);\n    DealPrintEvent(event, msg.buf().ToStdString());\n    return true;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/pbreader_parser/htrace_parser/htrace_event_parser.cpp"
+    },
+    {
+      "evidence_id": "TS-H-PROTO",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/protos/types/plugins/ffrt_profiler/ffrt_profiler_result.proto",
+      "blob": "8a51a82399e14de0187e62f601c5b214e8f853aa",
+      "line_range": "18-23",
+      "exact_excerpt": "message TraceEvent {\n    uint32 cpu = 1;\n    bytes trace_type = 2;\n    bytes label = 3;\n    uint64 cookie = 4;\n}",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/protos/types/plugins/ffrt_profiler/ffrt_profiler_result.proto"
+    },
+    {
+      "evidence_id": "TS-H-FFRT",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/parser/pbreader_parser/htrace_parser/htrace_event_parser.cpp",
+      "blob": "d78ac448240e9aa134f8b3ff747fa3f39c3c7a36",
+      "line_range": "652-668",
+      "exact_excerpt": "#ifdef ENABLE_FFRT\nbool HtraceEventParser::ParseFfrtEvent(const EventInfo &event)\n{\n    streamFilters_->statFilter_->IncreaseStat(TRACE_EVENT_FFRT, STAT_EVENT_RECEIVED);\n    ProtoReader::TraceEvent_Reader ffrtTrace(event.detail);\n    std::string bufferLine(ffrtTrace.trace_type().ToStdString());\n    auto label = ffrtTrace.label().ToStdString();\n    bufferLine.append(\"|\").append(std::to_string(event.tgid));\n    if (!label.empty()) {\n        RemoveNullTerminator(label);\n        bufferLine.append(\"|H:\").append(label);\n    }\n    if (ffrtTrace.cookie()) {\n        bufferLine.append(\"|\").append(std::to_string(ffrtTrace.cookie()));\n    }\n    DealPrintEvent(event, bufferLine);\n    return true;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/parser/pbreader_parser/htrace_parser/htrace_event_parser.cpp"
+    },
+    {
+      "evidence_id": "PS-DB-ADAPTER",
+      "repository": "PerfSage local workspace",
+      "commit": "e8db627dafcc40e81e80de01efc554faba401053",
+      "path": "src/perfsage/trace_streamer.py",
+      "blob": "4eb5e2def27724ef970c7ff32926f2ca19f9436e",
+      "line_range": "371-380",
+      "exact_excerpt": "        query = ('SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie,t.ipid FROM callstack c '+\n                 'JOIN thread t ON t.itid=c.callid WHERE c.dur>0 AND c.dur<9223372036854775807'+\n                 clause+' ORDER BY c.ts,c.id')\n        if limit is not None: query += ' LIMIT '+str(int(limit))\n        for row_id,parent,name,start,duration,tid,cookie,ipid in self.db.execute(query,values):\n            yield dict(id=row_id,parent_id=None if cookie is not None or parent in (None,4294967295) else parent,\n                       function_name=self._semantic_name(name),start_ns=start,end_ns=start+duration,\n                       owner_tid=tid,finish_tid=None if cookie is not None else tid,\n                       begin_line=row_id,end_line=row_id,async_marker=cookie is not None,\n                       process_id=self._processes.get(ipid))",
+      "official_url": null,
+      "source_status": "基线 commit 的本地工作树修改；blob 是当前工作树，不是基线树对象。"
+    },
+    {
+      "evidence_id": "PS-TEXT-ADAPTER",
+      "repository": "PerfSage local workspace",
+      "commit": "e8db627dafcc40e81e80de01efc554faba401053",
+      "path": "src/perfsage/native_trace.py",
+      "blob": "e355c3a219d90366c4ab761ee4e209bd1b63fdfe",
+      "line_range": "1147-1164",
+      "exact_excerpt": "                        elif action=='S':\n                            parts=(None,str(native_marker['pid']),native_marker['name'],native_marker['cookie']) if native_marker else body.split('|',3)\n                            if len(parts)!=4 or not parts[1].isdigit() or not parts[2] or not parts[3]:\n                                raise TraceExtractionError('invalid async marker begin')\n                            key=(int(parts[1]),parts[2],parts[3])\n                            async_pending[key].append(dict(function_name=parts[2],start_ns=stamp,\n                                begin_line=line,children=[],async_marker=True,cookie=parts[3],\n                                owner_tid=tid,process_id=int(parts[1])))\n                        elif action=='F':\n                            parts=(None,str(native_marker['pid']),native_marker['name'],native_marker['cookie']) if native_marker else body.split('|',3)\n                            if len(parts)!=4 or not parts[1].isdigit() or not parts[2] or not parts[3]:\n                                raise TraceExtractionError('invalid async marker end')\n                            key=(int(parts[1]),parts[2],parts[3]);candidates=async_pending[key]\n                            if len(candidates)!=1:\n                                issue(line,'async_marker_end_without_unique_begin');candidates.clear()\n                            else:\n                                node=candidates.pop();node.update(end_ns=stamp,end_line=line,finish_tid=tid)\n                                spans[node['owner_tid']].append(node)",
+      "official_url": null,
+      "source_status": "该文件与 base commit 一致；blob 已核验。"
+    },
+    {
+      "evidence_id": "FFRT-COMPILE",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace/ffrt_trace.h",
+      "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+      "line_range": "260-265",
+      "exact_excerpt": "#else\n#define FFRT_TRACE_BEGIN(tag)\n#define FFRT_TRACE_END()\n#define FFRT_TRACE_ASYNC_BEGIN(tag, tid)\n#define FFRT_TRACE_ASYNC_END(tag, tid)\n#define FFRT_TRACE_COUNT(tag, value)",
+      "official_url": "https://github.com/openharmony/resourceschedule_ffrt/blob/8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b/include/dfx/trace/ffrt_trace.h"
+    },
+    {
+      "evidence_id": "HTR-TRACE-MARKER",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "line_range": "125-135",
+      "exact_excerpt": "struct TraceMarker {\n    const MarkerType type;\n    HiTraceOutputLevel level;\n    uint64_t tag;\n    const int64_t value;\n    const char* name;\n    const char* customCategory;\n    const char* customArgs;\n    const HiTraceIdStruct* hiTraceIdStruct = nullptr;\n    int pid = -1;\n};",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp"
+    },
+    {
+      "evidence_id": "TS-RAW-MAGIC",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/trace_streamer/trace_streamer_selector.cpp",
+      "blob": "393f6957d1bbfe24bf86cb9e0b07446bf45d0b12",
+      "line_range": "56-56",
+      "exact_excerpt": "constexpr uint16_t RAW_TRACE_MAGIC_NUMBER = 57161;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/trace_streamer/trace_streamer_selector.cpp"
+    },
+    {
+      "evidence_id": "TS-H-SELECTOR",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/trace_streamer/trace_streamer_selector.cpp",
+      "blob": "393f6957d1bbfe24bf86cb9e0b07446bf45d0b12",
+      "line_range": "105-106",
+      "exact_excerpt": "    if (start.compare(0, std::string(\"OHOSPROF\").length(), \"OHOSPROF\") == 0) {\n        return TRACE_FILETYPE_H_TRACE;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/trace_streamer/trace_streamer_selector.cpp"
+    },
+    {
+      "evidence_id": "TS-COOKIE-DB",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/table/ftrace/callstack_table.cpp",
+      "blob": "ff2d133ec4656dd3db987e2781704fbcb2d11c94",
+      "line_range": "194-205",
+      "exact_excerpt": "void CallStackTable::Cursor::HandleTypeColumns(int32_t col) const\n{\n    switch (static_cast<Index>(col)) {\n        case Index::DEPTHS:\n            SetTypeColumnInt64(slicesObj_.Depths()[CurrentRow()], INVALID_UINT64);\n            break;\n        case Index::COOKIES_ID:\n            SetTypeColumnInt64(slicesObj_.Cookies()[CurrentRow()], INVALID_INT64);\n            break;\n        case Index::PARENT_ID: {\n            if (slicesObj_.ParentIdData()[CurrentRow()].has_value()) {\n                sqlite3_result_int64(context_, static_cast<int64_t>(slicesObj_.ParentIdData()[CurrentRow()].value()));",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/table/ftrace/callstack_table.cpp"
+    },
+    {
+      "evidence_id": "TS-ID-ALLOC",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/trace_data/trace_stdtype/ftrace/callstack_stdtype.cpp",
+      "blob": "3bbbe4b82a05dd06655f5ddfaac219c912b353f2",
+      "line_range": "19-30",
+      "exact_excerpt": "size_t CallStack::AppendInternalAsyncSlice(const CallStackInternalRow &callStackInternalRow,\n                                           int64_t cookid,\n                                           const std::optional<uint64_t> &parentId)\n{\n    AppendCommonInfo(callStackInternalRow.startT, callStackInternalRow.durationNs, callStackInternalRow.internalTid);\n    AppendCallStack(callStackInternalRow.cat, callStackInternalRow.name, callStackInternalRow.depth,\n                    callStackInternalRow.childCallid, parentId);\n    AppendDistributeInfo();\n    AppendTraceMetadata();\n    cookies_.emplace_back(cookid);\n    ids_.emplace_back(id_++);\n    return Size() - 1;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/trace_data/trace_stdtype/ftrace/callstack_stdtype.cpp"
+    },
+    {
+      "evidence_id": "TS-DB-INT64",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/table/base/include/table_base.h",
+      "blob": "4f0a62d905ac7326d321bb3b260502875dfad24e",
+      "line_range": "75-80",
+      "exact_excerpt": "        void SetTypeColumnInt64(const T1 &data, const T2 &invalidValue) const\n        {\n            if (data != invalidValue) {\n                sqlite3_result_int64(context_, static_cast<int64_t>(data));\n            }\n        }",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/table/base/include/table_base.h"
+    },
+    {
+      "evidence_id": "HTR-WRITE",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "line_range": "257-262",
+      "exact_excerpt": "void WriteToTraceMarker(const char* buf, int bytes)\n{\n    if (write(g_markerFd, buf, bytes) < 0) {\n        std::call_once(g_onceWriteMarkerFailedFlag, WriteFailedLog);\n    }\n}",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp"
+    },
+    {
+      "evidence_id": "TS-DURATION-OMIT",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/table/ftrace/callstack_table.cpp",
+      "blob": "ff2d133ec4656dd3db987e2781704fbcb2d11c94",
+      "line_range": "166-172",
+      "exact_excerpt": "            break;\n        case Index::TS:\n            SetTypeColumnInt64(slicesObj_.TimeStampData()[CurrentRow()], INVALID_UINT64);\n            break;\n        case Index::DURS:\n            SetTypeColumnInt64(slicesObj_.DursData()[CurrentRow()], INVALID_UINT64);\n            break;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/table/ftrace/callstack_table.cpp"
+    },
+    {
+      "evidence_id": "TS-MISMATCH-COUNTER",
+      "repository": "https://gitee.com/openharmony/developtools_smartperf_host",
+      "commit": "c21254d8454983973be49ccf67953899c41bd467",
+      "path": "smartperf_host/trace_streamer/src/filter/slice_filter.h",
+      "blob": "2a46bc38e40861683690fc00534716187db510b5",
+      "line_range": "147-150",
+      "exact_excerpt": "    uint64_t asyncEventSize_ = 0;\n    uint64_t gEventSize_ = 0;\n    uint64_t asyncEventDisMatchCount_ = 0;\n    uint64_t callEventDisMatchCount_ = 0;",
+      "official_url": "https://gitee.com/openharmony/developtools_smartperf_host/blob/c21254d8454983973be49ccf67953899c41bd467/smartperf_host/trace_streamer/src/filter/slice_filter.h"
+    },
+    {
+      "evidence_id": "HTR-MARK-TYPES",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "line_range": "98-101",
+      "exact_excerpt": "static const char g_markTypes[5] = {'B', 'E', 'S', 'F', 'C'};\nenum MarkerType { MARKER_BEGIN, MARKER_END, MARKER_ASYNC_BEGIN, MARKER_ASYNC_END, MARKER_INT };\n\nstatic const char g_traceLevel[4] = {'D', 'I', 'C', 'M'};",
+      "official_url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp"
+    }
+  ],
+  "text_protocol": {
+    "format_template": {
+      "synthetic": true,
+      "outer_record": "app-4242 ( 4242) [003] ...1 1.250000: tracing_mark_write: F|4242|H:worker|17|I<tag-bits>",
+      "note": "合成 schema 模板；tag-bits 占位，不是 literal capture"
+    },
+    "fields": {
+      "phase": "S/F marker action",
+      "pid": "payload getprocpid() process pid",
+      "tid": "outer ftrace emitter TID; payload 不含 TID",
+      "name": "完整精确字符串，H: 与可选 HiTrace ID 前缀参与匹配",
+      "cookie": "signed int32 API arg widened to int64 TraceMarker.value then %lld decimal",
+      "time": "outer ftrace timestamp; text parser reads seconds and scales by 1e9; exact clock needs trace metadata",
+      "source_ref": "仅保留原始 text 时可为该输入文件行号"
+    },
+    "emission_gates": [
+      "FFRT_OH_TRACE_ENABLE 编译宏路径；宏关闭时 async trace 是 no-op。",
+      "FFRT_TRACE_ASYNC_END 检查 IsTagEnabled(HITRACE_TAG_FFRT)。",
+      "HiTrace 还要求 level/tag、PrepareTraceMarker 成功、marker fd 和 level threshold；APP tag 可有 PID 过滤。",
+      "marker 初始化路径在启动后 25 秒之前会暂缓；该 CLOCK_MONOTONIC 用途是初始化门控，不是事件 timestamp。",
+      "capture 必须启用 tracing_mark_write 且无 buffer/export 截断。"
+    ],
+    "no_begin": "FinishAsyncTrace 直接构造 MARKER_ASYNC_END 后调用 AddHitraceMeterMarker；源码没有 begin-state lookup。固定 FFRT 的 R/B/F/P 宏都走 Async End。HiTrace 单测独立调用 Finish 并检查 F。",
+    "clock": "HiTrace payload 自身无 timestamp。Text ftrace 时间来自外层事件，TraceStreamer 转为纳秒；最终域由 trace clock/config 决定。",
+    "pairing": "key=(由 marker TGID 生成的内部进程线程标识, signed int64 cookie, exact name index)。Finish 外层 emitter TID 不入 key；同 TGID 内跨线程结束受支持。",
+    "error_policy": "orphan F 和重复 S 不作为 raw endpoint 表输出；内部 mismatch 计数在检查的接口/DB 查询范围没有外部出口。F-before-S 不回溯配对，S-without-F 为 invalid duration。",
+    "lifecycle": "pair key 无显式 process incarnation。ProcessFilter 的 raw PID map 在其 map 已命中时复用 internal process id；没有足够证据时跨 PID reuse 必须 ambiguous。",
+    "evidence_ids": [
+      "HTR-FINISH",
+      "HTR-FMT-OTHER",
+      "HTR-GATE",
+      "HTR-PREPARE",
+      "HTR-NO-BEGIN-TEST",
+      "FFRT-END",
+      "FFRT-CALL",
+      "FFRT-MARKERS",
+      "TS-TEXT-ROUTE",
+      "TS-PHASE-AND-COOKIE",
+      "TS-ASYNC-PAIR",
+      "TS-PAIR-IMPL",
+      "TS-KEY",
+      "TS-PID-MAP",
+      "TS-TEXT-TIME",
+      "TS-ORPHAN-TEST",
+      "TS-TEXT-TEST",
+      "FFRT-COMPILE",
+      "HTR-TRACE-MARKER",
+      "TS-COOKIE-DB",
+      "TS-ID-ALLOC",
+      "TS-DB-INT64",
+      "HTR-WRITE",
+      "TS-DURATION-OMIT",
+      "TS-MISMATCH-COUNTER",
+      "HTR-MARK-TYPES"
+    ],
+    "ffrt_marker_payloads": {
+      "synthetic": true,
+      "examples": [
+        {
+          "macro": "FFRT_READY_MARKER(gid)",
+          "trace_marker_phase": "F",
+          "name": "H:R",
+          "cookie": "signed int32 projection of gid",
+          "meaning_boundary": "FFRT marker label R; outer F remains HiTrace Async End syntax"
+        },
+        {
+          "macro": "FFRT_BLOCK_MARKER(gid)",
+          "trace_marker_phase": "F",
+          "name": "H:B",
+          "cookie": "signed int32 projection of gid",
+          "meaning_boundary": "marker label B; not proof of actual suspension interval"
+        },
+        {
+          "macro": "FFRT_TASKDONE_MARKER(gid)",
+          "trace_marker_phase": "F",
+          "name": "H:F",
+          "cookie": "signed int32 projection of gid",
+          "meaning_boundary": "marker label F; not proof of uniform terminal/success"
+        },
+        {
+          "macro": "FFRT_EXECUTOR_TASK_SUBMIT_MARKER(gid)",
+          "trace_marker_phase": "F",
+          "name": "H:P",
+          "cookie": "signed int32 projection of gid",
+          "meaning_boundary": "marker label P; not a Begin or completed submit span"
+        }
+      ],
+      "sample_template": "F|4242|H:F|17|I<tag-bits>",
+      "note": "合成模板，不是真实采集；有效 HiTraceId 时 name 可能变为 H:[chain,span,parent]#F。固定 FFRT 源码中的 R/B/F/P 宏均走 Async End；若没有其它来源产生相同 TGID/name/cookie 的 S，TraceStreamer 将看到孤立 F 并丢弃该 endpoint。不要把 phase 字符 F 与 FFRT marker label F 混成同一个语义。"
+    },
+    "context_and_sampling": {
+      "context": "FmtOtherTypeRecord reads the current HiTrace chain ID when the explicit HiTraceId pointer is null and prefixes valid IDs into name. Since FinishAsyncTrace initializes the marker without an explicit HiTraceId pointer, dynamic context may alter exact name across endpoints and therefore affects exact-name pairing. This is a name field effect, not a cross-process identity proof.",
+      "sampling": "No probabilistic sampling branch was found in the inspected AddHitraceMeterMarker path. Enabled tags, level threshold, marker readiness/FD and downstream trace collection filters remain observable gates; this local source inspection does not prove absence of sampling elsewhere in a device pipeline.",
+      "evidence_ids": [
+        "HTR-FMT-OTHER",
+        "HTR-FINISH",
+        "HTR-GATE",
+        "HTR-PREPARE"
+      ]
+    }
+  },
+  "raw_trace_binary": {
+    "format_template": {
+      "synthetic": true,
+      "header": "RawTrace magic 57161 plus encoded records",
+      "event": "print_format='F|4242|H:worker|17|I<tag-bits>', tgid=4242, tid=4250, timestamp=<raw value>",
+      "note": "not a byte-valid fixture; .sys filename alone does not identify this format"
+    },
+    "fields": {
+      "selector": "ENABLE_RAWTRACE build and leading uint16 magic 57161",
+      "payload": "Raw CPU detail extracts print_format and calls common PrintEventParser",
+      "pid_tid": "eventPid_/eventTid_ from raw event context; exact wire provenance not proven by this handler excerpt",
+      "time": "raw event timestamp; unit/domain not established by selected handler alone",
+      "source_ref": "no raw endpoint source ref found in callstack DB"
+    },
+    "behavior": "source proves shared normalized parser route only; not byte equivalence, endpoint retention or .sys contract.",
+    "official_test": "test source inspected only checks format helper and handler returns true; no async pair/DB assertion.",
+    "evidence_ids": [
+      "TS-SELECTOR",
+      "TS-RAW-ROUTE",
+      "TS-RAW-TEST",
+      "TS-PAIR-IMPL",
+      "TS-RAW-MAGIC"
+    ]
+  },
+  "htrace_binary": {
+    "format_template": {
+      "synthetic": true,
+      "print_event": "FtraceEvent timestamp=<v>, pid/tgid=4242, PrintFormat.buf='F|4242|H:worker|17|I<tag-bits>'",
+      "ffrt_proto": "TraceEvent{trace_type='F', label='worker', cookie=17}",
+      "note": "decoded synthetic objects, not captured .htrace bytes"
+    },
+    "fields": {
+      "format": "OHOSPROF HTrace binary path distinct from RawTrace magic",
+      "clock": "ftrace timestamp is mapped by ToPrimaryTraceTime(tracePacket.clockId, timestamp)",
+      "print": "PrintFormat is sent to common PrintEventParser",
+      "proto_cookie": "uint64, serialized decimal then common parser reads signed int64; not proven to map to FFRT HiTrace int32/gid",
+      "source_ref": "callstack table has no raw packet/event source ref"
+    },
+    "evidence_ids": [
+      "TS-H-CLOCK",
+      "TS-H-PRINT",
+      "TS-H-PROTO",
+      "TS-H-FFRT",
+      "TS-STRTOINT",
+      "TS-H-SELECTOR",
+      "TS-COOKIE-DB"
+    ]
+  },
+  "official_database": {
+    "table": "callstack",
+    "semantics": "materialized interval/call table, not raw endpoint journal",
+    "columns": [
+      "id",
+      "ts",
+      "dur",
+      "callid",
+      "name",
+      "cookie",
+      "parent_id",
+      "child_callid",
+      "trace_level",
+      "trace_tag",
+      "custom_category",
+      "custom_args"
+    ],
+    "retained": "paired start ts and duration, normalized name, signed cookie and thread/process linkage",
+    "missing": [
+      "orphan F row",
+      "separate F timestamp",
+      "finish emitter TID",
+      "raw line/event id/byte offset",
+      "explicit process generation",
+      "queryable endpoint mismatch count"
+    ],
+    "incomplete_start": "internal row starts with uint64(-1) duration; invalid sentinel is not emitted as int64 by table accessor. PerfSage query filters dur<=0 and dur>=INT64_MAX.",
+    "id_semantics": "TraceStreamer-created callstack row id, not raw source line/event id.",
+    "recovery": "without source text/binary or another raw export, orphan F cannot be reconstructed from callstack DB.",
+    "evidence_ids": [
+      "TS-PAIR-IMPL",
+      "TS-TABLE",
+      "TS-ORPHAN-TEST",
+      "TS-COOKIE-DB",
+      "TS-ID-ALLOC",
+      "TS-DB-INT64",
+      "HTR-WRITE",
+      "TS-DURATION-OMIT",
+      "TS-MISMATCH-COUNTER"
+    ]
+  },
+  "perfsage_current": {
+    "db_adapter": {
+      "evidence": "PS-DB-ADAPTER",
+      "behavior": "queries paired callstack rows, filters duration, sets async finish_tid=None and begin_line=end_line=DB row id"
+    },
+    "legacy_text_adapter": {
+      "evidence": "PS-TEXT-ADAPTER",
+      "behavior": "pairs unique S candidate; orphan/nonunique F becomes issue, no standalone endpoint fact"
+    },
+    "existing_cpp": "按已提供实现审查，提交/执行/FFWK/FFBK 基础事实已经存在；本补充不重复提案。"
+  },
+  "synthetic_test_vectors": [
+    {
+      "id": "HT-END-ONLY-EMIT",
+      "synthetic": true,
+      "input_facts": [
+        "FFRT_TASKDONE_MARKER(gid=17) on enabled path; serializer name H:F, phase F; no matching S",
+        "tag/marker gates enabled"
+      ],
+      "expected_state": "orphan_F_endpoint; no paired callstack span unless an independently proven identical S exists",
+      "allowed_output": [
+        "保留原始 F endpoint（如果输入出口真实提供）",
+        "official callstack DB 无因果可证明的匹配 span"
+      ],
+      "forbidden_conclusions": [
+        "phase F means task success/uniform terminal",
+        "marker label R/B/P/F identifies a globally unique task",
+        "no F proves callsite was not invoked"
+      ]
+    },
+    {
+      "id": "HT-GATES-OMISSION",
+      "synthetic": true,
+      "input_facts": [
+        "tag disabled or marker fd absent or trace truncated"
+      ],
+      "expected_state": "endpoint_absence_unexplained",
+      "allowed_output": [
+        "endpoint_absence_unexplained"
+      ],
+      "forbidden_conclusions": [
+        "Do not infer no callsite or task not completed"
+      ]
+    },
+    {
+      "id": "TS-PAIR-OK",
+      "synthetic": true,
+      "input_facts": [
+        "S|42|H:job|9 at 1000ns; F|42|H:job|9 at 1500ns"
+      ],
+      "expected_state": "one span, duration 500ns within common clock",
+      "allowed_output": [
+        "one span, duration 500ns within common clock"
+      ],
+      "forbidden_conclusions": [
+        "Do not infer task success or global cookie uniqueness"
+      ]
+    },
+    {
+      "id": "TS-ORPHAN-F",
+      "synthetic": true,
+      "input_facts": [
+        "F|42|H:job|9 only"
+      ],
+      "expected_state": "orphan discarded; no DB span",
+      "allowed_output": [
+        "orphan discarded; no DB span"
+      ],
+      "forbidden_conclusions": [
+        "Do not synthesize span or task terminal"
+      ]
+    },
+    {
+      "id": "TS-DUPLICATE-BEGIN",
+      "synthetic": true,
+      "input_facts": [
+        "S K at 1000; S K at 1100; F K at 1500"
+      ],
+      "expected_state": "second S rejected; first pending S pairs once",
+      "allowed_output": [
+        "second S rejected; first pending S pairs once"
+      ],
+      "forbidden_conclusions": [
+        "Do not emit two spans or select nearest S"
+      ]
+    },
+    {
+      "id": "TS-DUPLICATE-END",
+      "synthetic": true,
+      "input_facts": [
+        "S K at 1000; F K at 1500; F K at 1600"
+      ],
+      "expected_state": "one paired span and one orphan F",
+      "allowed_output": [
+        "one paired span and one orphan F"
+      ],
+      "forbidden_conclusions": [
+        "Do not emit second duration"
+      ]
+    },
+    {
+      "id": "TS-END-BEFORE-BEGIN",
+      "synthetic": true,
+      "input_facts": [
+        "F K at 1000 then S K at 1100 in parser arrival order"
+      ],
+      "expected_state": "orphan F then open S",
+      "allowed_output": [
+        "orphan F then open S"
+      ],
+      "forbidden_conclusions": [
+        "Do not retroactively pair"
+      ]
+    },
+    {
+      "id": "TS-KEY-PID-NAME",
+      "synthetic": true,
+      "input_facts": [
+        "S pid42/nameA/cookie5; F pid43/nameA/cookie5; F pid42/nameB/cookie5"
+      ],
+      "expected_state": "no cross-pair; all key fields exact",
+      "allowed_output": [
+        "no cross-pair; all key fields exact"
+      ],
+      "forbidden_conclusions": [
+        "Do not match cookie only or similar names"
+      ]
+    },
+    {
+      "id": "TS-CROSS-THREAD",
+      "synthetic": true,
+      "input_facts": [
+        "S TGID42/nameA/cookie5/emitter70; F same TGID/name/cookie/emitter71"
+      ],
+      "expected_state": "pair supported; end emitter TID not retained",
+      "allowed_output": [
+        "pair supported; end emitter TID not retained"
+      ],
+      "forbidden_conclusions": [
+        "Do not infer end thread owns task"
+      ]
+    },
+    {
+      "id": "TS-PID-REUSE",
+      "synthetic": true,
+      "input_facts": [
+        "old PID42 has pending S; PID reused; new instance emits same F key"
+      ],
+      "expected_state": "lifecycle ambiguous; require trusted generation or unknown",
+      "allowed_output": [
+        "lifecycle ambiguous; require trusted generation or unknown"
+      ],
+      "forbidden_conclusions": [
+        "Do not force-pair across reuse"
+      ]
+    },
+    {
+      "id": "COOKIE-INT32-BOUNDARIES",
+      "synthetic": true,
+      "input_facts": [
+        "taskId INT32_MIN and INT32_MAX emitted as decimal"
+      ],
+      "expected_state": "preserve exact signed value in int64",
+      "allowed_output": [
+        "preserve exact signed value in int64"
+      ],
+      "forbidden_conclusions": [
+        "Do not cast negative to uint64 gid"
+      ]
+    },
+    {
+      "id": "COOKIE-GID-RANGE",
+      "synthetic": true,
+      "input_facts": [
+        "gid<=INT32_MAX and gid>INT32_MAX cases"
+      ],
+      "expected_state": "only exact in-range equality candidate with producer/scope proof",
+      "allowed_output": [
+        "only exact in-range equality candidate with producer/scope proof"
+      ],
+      "forbidden_conclusions": [
+        "Do not low32, wrap, time or thread correlate"
+      ]
+    },
+    {
+      "id": "COOKIE-NEGATIVE-NO-GID",
+      "synthetic": true,
+      "input_facts": [
+        "cookie=-2147483648 without trusted producer map"
+      ],
+      "expected_state": "retain signed cookie, gid unresolved",
+      "allowed_output": [
+        "retain signed cookie, gid unresolved"
+      ],
+      "forbidden_conclusions": [
+        "Do not unsigned reinterpret"
+      ]
+    },
+    {
+      "id": "COOKIE-PROTO-UINT64-SEPARATE",
+      "synthetic": true,
+      "input_facts": [
+        "HTrace proto cookie UINT64_MAX through signed parser"
+      ],
+      "expected_state": "protocol distinct; numeric overflow untrusted",
+      "allowed_output": [
+        "protocol distinct; numeric overflow untrusted"
+      ],
+      "forbidden_conclusions": [
+        "Do not accept as exact FFRT API cookie"
+      ]
+    },
+    {
+      "id": "TS-DB-LOSS",
+      "synthetic": true,
+      "input_facts": [
+        "only callstack DB remains and orphan F was dropped"
+      ],
+      "expected_state": "endpoint unavailable",
+      "allowed_output": [
+        "endpoint unavailable"
+      ],
+      "forbidden_conclusions": [
+        "Do not use DB id as source event or reconstruct F"
+      ]
+    },
+    {
+      "id": "TS-RAWTRACE-ROUTE",
+      "synthetic": true,
+      "input_facts": [
+        "magic 57161 with ENABLE_RAWTRACE and print_format payload"
+      ],
+      "expected_state": "shared parser called",
+      "allowed_output": [
+        "shared parser called"
+      ],
+      "forbidden_conclusions": [
+        "Do not infer .sys suffix protocol or binary parity"
+      ]
+    },
+    {
+      "id": "TS-MALFORMED-COOKIE",
+      "synthetic": true,
+      "input_facts": [
+        "empty/non-decimal/int64-overflow cookie"
+      ],
+      "expected_state": "reject syntax or mark numeric untrusted",
+      "allowed_output": [
+        "reject syntax or mark numeric untrusted"
+      ],
+      "forbidden_conclusions": [
+        "Do not coerce to zero or wrap"
+      ]
+    },
+    {
+      "id": "TS-REVERSED-TIME",
+      "synthetic": true,
+      "input_facts": [
+        "S at 2000ns then F at 1000ns"
+      ],
+      "expected_state": "invalid interval; keep endpoint facts if available",
+      "allowed_output": [
+        "invalid interval; keep endpoint facts if available"
+      ],
+      "forbidden_conclusions": [
+        "Do not emit huge unsigned duration or hardware delay"
+      ]
+    },
+    {
+      "id": "FFRT-MARKER-END-SEMANTICS",
+      "synthetic": true,
+      "input_facts": [
+        "FFRT_READY_MARKER(gid=17), FFRT_BLOCK_MARKER(gid=18), FFRT_TASKDONE_MARKER(gid=19), FFRT_EXECUTOR_TASK_SUBMIT_MARKER(gid=20)",
+        "each serializes outer phase F; names are H:R, H:B, H:F, H:P when HiTraceId is invalid; no StartAsyncTrace endpoints"
+      ],
+      "expected_state": "four distinct label/cookie endpoint facts, each is an Async End phase; each is orphan absent an independently evidenced matching S",
+      "allowed_output": [
+        "raw marker endpoint facts when retained",
+        "orphan/unpaired status per exact identity key"
+      ],
+      "forbidden_conclusions": [
+        "all four labels mean successful task completion",
+        "R is proven ready time",
+        "B is proven suspension duration",
+        "P is proof of submission success",
+        "a generated DB span without a matched Begin"
+      ]
+    }
+  ],
+  "official_test_inventory": {
+    "inspected_not_run": true,
+    "cases": [
+      {
+        "evidence": "HTR-NO-BEGIN-TEST",
+        "covers": "FinishAsyncTrace without matching async start"
+      },
+      {
+        "evidence": "TS-TEXT-TEST",
+        "covers": "text paired S/F timestamp/duration/cookie"
+      },
+      {
+        "evidence": "TS-ORPHAN-TEST",
+        "covers": "FinishAsyncSlice without start creates zero slices"
+      },
+      {
+        "evidence": "TS-RAW-TEST",
+        "covers": "RawTrace format handler only"
+      }
+    ],
+    "not_found_in_scope": [
+      "RawTrace end-to-end async S/F DB retention test",
+      "test that orphan/duplicate mismatch counter is queryable",
+      "`.sys` suffix-to-format mapping test"
+    ]
+  },
+  "evidence_boundary": {
+    "source_proves": [
+      "fixed serializer and gate code",
+      "normalized parser routes and pairing key/branches",
+      "callstack table columns",
+      "listed test source assertions"
+    ],
+    "not_proven": [
+      "device build/runtime tag and trace enablement",
+      "actual device endpoint loss",
+      "exact `.sys` wire contract",
+      "full uint64 FFRT gid map",
+      "task success/ready/terminal semantics",
+      "deployed SmartPerf build"
+    ],
+    "unrun": [
+      "No real Trace; no unit tests executed; synthetic vectors pending Codex implementation and verification."
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "schema": "native-parallel-4-fixture/1",
+  "resource_measurements": {
+    "schema": "native-resource-measurements/1",
+    "summary": {
+      "median_cpu_frequency": 1800.0,
+      "median_cpu_max_limit": 2200.0,
+      "competing_running_ns": {"render": 400},
+      "interrupt_ns": {},
+      "cpu_idle_ns": {"cpu0": 20},
+      "io_duration_ns": 50,
+      "blocked_callers": {"render": 25},
+      "binder_pair_count": 1
+    },
+    "coverage": {
+      "median_cpu_frequency": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:frequency"]},
+      "median_cpu_max_limit": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:limit"]},
+      "competing_running_ns": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:competition"]},
+      "interrupt_ns": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:interrupt"]},
+      "cpu_idle_ns": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:idle"]},
+      "io_duration_ns": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:io"]},
+      "blocked_callers": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:blocking"]},
+      "binder_pair_count": {"status": "measured", "requested_ns": 100, "known_ns": 100, "unknown_ns": 0, "complete": true, "evidence_refs": ["resource:binder"]}
+    }
+  },
+  "selected_history": [
+    {
+      "problem_id": "problem-explicit-1",
+      "revision_id": "revision-rule-v1",
+      "run_id": "prior-run-1",
+      "status": "known",
+      "signature": {
+        "platform": "android",
+        "application": "demo",
+        "metric_definition": {"id": "jank-v1", "revision": "metric-r1"},
+        "mechanism": "lock_contention",
+        "object": "render",
+        "rule_version": "rule-v1",
+        "normalization": "problem-match/1"
+      }
+    }
+  ],
+  "normal_control": {
+    "observation_id": "normal-frame-a",
+    "status": "refuted",
+    "operation_id": "checkout/Purchase/0",
+    "measurement_status": "measured"
+  },
+  "operation_executions": [
+    {"source_id": "target-a", "execution_id": "exec-a", "states": [0, 1, -1], "duration_ns": 100},
+    {"source_id": "target-b", "execution_id": "exec-b", "states": [0, 1], "duration_ns": 200}
+  ]
+}

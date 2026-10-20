@@ -132,6 +132,12 @@ class SupplementaryDecision <<C++>> {
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
   +select_phase_work(rows, reference frames, minimum): index
 }
+class ResultReader <<adapter>> {
+  +read(keys?): independent expanded projection
+  +read_metadata(*, exclude=()): non-findings projection; default unchanged
+  +has_field(name): generation-bound field presence without receipt hydration
+  +iter_findings(ids?, result_fields?): stored-order projection
+}
 HistoryAnalysisService ..|> HistoryQueryPort : implements
 HistoryAnalysisService ..> HistoryQuerySpec : accept
 HistoryAnalysisService ..> ComparabilityPolicy : comparable cohorts
@@ -155,4 +161,5 @@ PhaseWorkExplanation ..> PhaseWorkReferences : scoped measured averages
 FrameExplanationPipeline ..> SparseBlockerExplanation : shared blocker explanation
 SparseBlockerExplanation ..> SupplementaryDecision : native gates and point selection
 PhaseWorkExplanation ..> SupplementaryDecision : native weighted ranking
+ReportProjector ..> ResultReader : exclude unused receipt_index; retain native identity proof
 @enduml

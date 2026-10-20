@@ -1,0 +1,1763 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP02",
+  "bundle": {
+    "revision": 1,
+    "author": "探布局",
+    "date": "2026-10-18",
+    "reviewer": "RG1 核绘制",
+    "implementation_owners": [
+      "A10",
+      "A05"
+    ],
+    "status": "submitted_for_independent_review",
+    "production_import_schema": false
+  },
+  "question": "状态/内容代次、布局与绘制失效如何区分必要动画、局部更新和冗余全量工作？Compose 与列表的绑定输入能否被完整表达？",
+  "analysis_objectives": [
+    "frame_jank",
+    "startup_delay"
+  ],
+  "r00_objective_mapping": {
+    "jank": "frame_jank",
+    "startup": "startup_delay"
+  },
+  "r00_package_ref": {
+    "package_id": "R00-RP02",
+    "path": "src/perfsage/knowledge/research_pool_index.json",
+    "sha256": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "handoff": "docs/agent-tasks/sprint-20261018/A17-handoff.md#r00"
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "B-VRI",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+      "path": "core/java/android/view/ViewRootImpl.java",
+      "sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+      "local_snapshot": "outputs/aosp16-drawing-audit-20261017/sources/aosp-base/core/java/android/view/ViewRootImpl.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "Git blob header+body and SHA256 match previous public receipt"
+    },
+    {
+      "id": "B-Renderer",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "ad46f2b6df843749f02f0e9e6f9df1facb582b48",
+      "path": "core/java/android/view/ThreadedRenderer.java",
+      "sha256": "f953d79586bd49e06c1916e23a219637cf4d092f1b8b2cb231dab65034191a66",
+      "local_snapshot": "outputs/aosp16-drawing-audit-20261017/sources/aosp-base/core/java/android/view/ThreadedRenderer.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ThreadedRenderer.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "Git blob header+body and SHA256 match previous public receipt"
+    },
+    {
+      "id": "B-View",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "1213d173ab3bd4b4aa0d2f56253edf6af308627c",
+      "path": "core/java/android/view/View.java",
+      "sha256": "ceb24df845d5304ba82422d828f0bd3af8f9da93c33ce898935850df875c7ac2",
+      "local_snapshot": "outputs/aosp16-drawing-audit-20261017/sources/aosp-base/core/java/android/view/View.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/View.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "Git blob header+body and SHA256 match previous public receipt"
+    },
+    {
+      "id": "B-Text",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "8193cd2beb80b129062eaec3caf4345da5eccf58",
+      "path": "core/java/android/text/StaticLayout.java",
+      "sha256": "8be3e820ff13b8d82bae09bc7f0ed98c5084bd6460c1f07ba01503c6b45f04f5",
+      "local_snapshot": "outputs/aosp16-drawing-audit-20261017/sources/aosp-base/core/java/android/text/StaticLayout.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/text/StaticLayout.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "Git blob header+body and SHA256 match previous public receipt"
+    },
+    {
+      "id": "X-Owner",
+      "repository": "https://android.googlesource.com/platform/frameworks/support",
+      "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+      "blob": "e1008af4b26d43355d943fbb75b61ccde2c100c6",
+      "path": "compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeView.android.kt",
+      "sha256": "938bcf54254355baf67beb778bb301d8a7aab4ffb0d50978a530c0080ecd43be",
+      "local_snapshot": "outputs/aosp16-drawing-audit-20261017/sources/androidx/compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeView.android.kt",
+      "url": "https://android.googlesource.com/platform/frameworks/support/+/edd8bafb328feda384a1048242a66d77f12b6699/compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeView.android.kt",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "Git blob header+body and SHA256 match previous public receipt"
+    },
+    {
+      "id": "X-Recomposer",
+      "repository": "https://android.googlesource.com/platform/frameworks/support",
+      "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+      "blob": "157ae407786aca1fb4e570fa43e330e22d95b143",
+      "path": "compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/Recomposer.kt",
+      "sha256": "515b4d7cf30dfae8aa503e20fe092e594f45dc925e3e43626f42072db624761e",
+      "local_snapshot": "outputs/aosp16-drawing-audit-20261017/sources/androidx/compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/Recomposer.kt",
+      "url": "https://android.googlesource.com/platform/frameworks/support/+/edd8bafb328feda384a1048242a66d77f12b6699/compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/Recomposer.kt",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "Git blob header+body and SHA256 match previous public receipt"
+    },
+    {
+      "id": "X-RV",
+      "repository": "https://android.googlesource.com/platform/frameworks/support",
+      "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+      "blob": "f70dd2fc1a2e077d70c5004461c9eb1a147befa5",
+      "path": "recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java",
+      "sha256": "92065ca24f8a1b0f8620029d7f714d31667b4f22e37ca9de6ec9e31b2ca387fc",
+      "local_snapshot": "outputs/aosp16-drawing-audit-20261017/sources/androidx/recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java",
+      "url": "https://android.googlesource.com/platform/frameworks/support/+/edd8bafb328feda384a1048242a66d77f12b6699/recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "Git blob header+body and SHA256 match previous public receipt"
+    }
+  ],
+  "current_implementation_snapshot_refs": [
+    {
+      "id": "native/analysis_unit.cpp",
+      "path": "native/analysis_unit.cpp",
+      "sha256": "66d85aa1ac7534e1c0b2585824804fdaeb94ee58b2697482913afa0e1a6f5f46",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/aosp_markers.h",
+      "path": "native/aosp_markers.h",
+      "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_business.cpp",
+      "path": "native/unit_business.cpp",
+      "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_investigation.cpp",
+      "path": "native/unit_investigation.cpp",
+      "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_list_solution.cpp",
+      "path": "native/unit_list_solution.cpp",
+      "sha256": "6d8b6068932f7d8ce9d1b675fbc86780ad207e5c8afc7645e1fe73d73850c728",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_optimization_evidence.cpp",
+      "path": "native/unit_optimization_evidence.cpp",
+      "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_optimization_knowledge.cpp",
+      "path": "native/unit_optimization_knowledge.cpp",
+      "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_resource_solution.cpp",
+      "path": "native/unit_resource_solution.cpp",
+      "sha256": "8fbc99604fe50e912fe86d727a82195678852f2532fc5f3a2f4885ebbfe04b6b",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_source_verification.cpp",
+      "path": "native/unit_source_verification.cpp",
+      "sha256": "61da852c5a2d0158019356d00d732d4896547131ea75ce91c588fd2d4e4bf63b",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_supplementary_explanations.cpp",
+      "path": "native/unit_supplementary_explanations.cpp",
+      "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+      "path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+      "sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "src/perfsage/knowledge/research_pool_index.json",
+      "path": "src/perfsage/knowledge/research_pool_index.json",
+      "sha256": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "src/perfsage/vnext/optimization_evidence_input.py",
+      "path": "src/perfsage/vnext/optimization_evidence_input.py",
+      "sha256": "4838c05b158d2c9c29f11d79423ec2a602c1ab80ff53d1d34a71fcd30398d242",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "tests/test_aosp16_native_p0.py",
+      "path": "tests/test_aosp16_native_p0.py",
+      "sha256": "36430595a11e45c1aa5b820bae1fd5eeaa0a713101abf8e51e39fe5f5ac9dea4",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "tests/test_aosp16_native_p1.py",
+      "path": "tests/test_aosp16_native_p1.py",
+      "sha256": "f8a31d0d73b5167f1fb3916c57a8478bb0c762be5c9e64af1ad0ab79c8792f89",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "tests/test_native_list_solution_rs2.py",
+      "path": "tests/test_native_list_solution_rs2.py",
+      "sha256": "70ddc6d1e1c89593a42f8ddee9dbff9faa4784b73d5fa6a1f3a5e663ae06c341",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    },
+    {
+      "id": "native/unit_optimization_advisor.cpp",
+      "path": "native/unit_optimization_advisor.cpp",
+      "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+      "basis": "uncommitted_worktree_bytes",
+      "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc"
+    }
+  ],
+  "existing": {
+    "k01_refs": [
+      "android_rv_bind",
+      "android_rv_create",
+      "android_repeated_traversal",
+      "compose_recomposition",
+      "compose_layout",
+      "text_layout",
+      "rv_incremental"
+    ],
+    "reliable_conclusions": [
+      "已有C++阶段解释、Running并集、Compose动画排除、唯一应用帧内独立traversal规则；不另增同义根因。旧别名兼容路径不冒称全部改成Running。",
+      "RS2已支持list-update-contract/1与/2，稳定身份、多区间及结构差量；复用，不重写列表策略。",
+      "traversal_updates、text_reuse有知识候选，但OptimizationEvidence明确拒绝尚未实现的二级适配器。",
+      "阶段名、请求次数、字符串相同均不能证明有效输入相同或工作可删除。"
+    ]
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP02.traversal-no-l2-adapter",
+      "disposition": "needs_context",
+      "proposal_refs": [
+        "RP02.view-effective-input.v1"
+      ],
+      "implementation": "L1已有；对象/输入/失效事实和L2适配仍缺"
+    },
+    {
+      "gap_id": "GAP.RP02.compose-no-recipe",
+      "disposition": "needs_context",
+      "proposal_refs": [
+        "RP02.compose-phase-input.v1"
+      ],
+      "implementation": "L1已有；没有足够证据建立通用动作配方"
+    },
+    {
+      "gap_id": "GAP.RP02.text-reuse-no-l2-adapter",
+      "disposition": "needs_context",
+      "proposal_refs": [
+        "RP02.text-layout-key.v1"
+      ],
+      "implementation": "L1与知识已有；完整键及L2适配仍缺"
+    },
+    {
+      "question_id": "R00-RP02.list-existing-capability",
+      "disposition": "implemented",
+      "proposal_refs": [
+        "RP02.rs2-list-reuse.v1"
+      ],
+      "implementation": "仅指既有RS2代码及历史集成收据，本轮未重验或激活"
+    },
+    {
+      "question_id": "R00-RP02.stage-count-is-redundancy",
+      "disposition": "rejected_claims",
+      "reason": "请求合并、内部第二轮、Compose apply/回调及RV首布局/结构通知均反驳按标签判冗余"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP02.view-effective-input.v1",
+      "question_id": "GAP.RP02.traversal-no-l2-adapter",
+      "gap_ids": [
+        "GAP.RP02.traversal-no-l2-adapter"
+      ],
+      "proposal_type": [
+        "fact",
+        "mechanism",
+        "conditional_optimization"
+      ],
+      "mechanism_type": "same_effective_input_layout_invalidation",
+      "optimization_action_type": "reviewed_equal_value_setter_guard_only",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "B-VRI",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+          "path": "core/java/android/view/ViewRootImpl.java",
+          "line_range": [
+            3048,
+            3055
+          ],
+          "exact_excerpt": "if (!mTraversalScheduled) {",
+          "control_flow_semantics": "Pending traversal is already coalesced; requests are not executed pass counts.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-VRI",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+          "path": "core/java/android/view/ViewRootImpl.java",
+          "line_range": [
+            5072,
+            5129
+          ],
+          "exact_excerpt": "Trace.traceBegin(Trace.TRACE_TAG_VIEW, \"layout\");",
+          "control_flow_semantics": "One layout scope encloses initial and possible corrective measure/layout. Requests during correction are posted later.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-View",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "1213d173ab3bd4b4aa0d2f56253edf6af308627c",
+          "path": "core/java/android/view/View.java",
+          "line_range": [
+            28297,
+            28319
+          ],
+          "exact_excerpt": "if (mMeasureCache != null) mMeasureCache.clear();",
+          "control_flow_semantics": "Request clears measure cache and sets flags; parent propagation is conditional.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-View",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "1213d173ab3bd4b4aa0d2f56253edf6af308627c",
+          "path": "core/java/android/view/View.java",
+          "line_range": [
+            28292,
+            28294
+          ],
+          "exact_excerpt": "Trace.instantForTrack(TRACE_TAG_APP, \"requestLayoutTracing\",",
+          "control_flow_semantics": "Optional instantForTrack emitter is not a synchronous work slice.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-View",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "1213d173ab3bd4b4aa0d2f56253edf6af308627c",
+          "path": "core/java/android/view/View.java",
+          "line_range": [
+            28368,
+            28435
+          ],
+          "exact_excerpt": "final boolean forceLayout = (mPrivateFlags & PFLAG_FORCE_LAYOUT) == PFLAG_FORCE_LAYOUT;",
+          "control_flow_semantics": "Force flag, adjusted specs, compatibility and cache select actual onMeasure.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-View",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "1213d173ab3bd4b4aa0d2f56253edf6af308627c",
+          "path": "core/java/android/view/View.java",
+          "line_range": [
+            23887,
+            23894
+          ],
+          "exact_excerpt": "if (renderNode.hasDisplayList()",
+          "control_flow_semantics": "Parent display list can be retained while restoring child lists.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-Renderer",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "ad46f2b6df843749f02f0e9e6f9df1facb582b48",
+          "path": "core/java/android/view/ThreadedRenderer.java",
+          "line_range": [
+            699,
+            700
+          ],
+          "exact_excerpt": "Trace.traceBegin(Trace.TRACE_TAG_VIEW, \"Record View#draw()\");",
+          "control_flow_semantics": "Record marker wraps view-tree update, not proof of full-tree rerecord.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/aosp_markers.h",
+          "line_range": [
+            15,
+            34
+          ],
+          "meaning": "阶段精确名称及动画排除",
+          "snapshot_ref": "native/aosp_markers.h"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            622,
+            670
+          ],
+          "meaning": "旧别名与真实callback独立路径；没有root/代次事实",
+          "snapshot_ref": "native/unit_supplementary_explanations.cpp"
+        },
+        {
+          "path": "native/unit_optimization_knowledge.cpp",
+          "line_range": [
+            54,
+            62
+          ],
+          "meaning": "已有traversal_updates知识候选",
+          "snapshot_ref": "native/unit_optimization_knowledge.cpp"
+        },
+        {
+          "path": "native/unit_optimization_evidence.cpp",
+          "line_range": [
+            44,
+            51
+          ],
+          "meaning": "实际二级adapter缺失出口",
+          "snapshot_ref": "native/unit_optimization_evidence.cpp"
+        },
+        {
+          "path": "tests/test_aosp16_native_p0.py",
+          "line_range": [
+            54,
+            82
+          ],
+          "meaning": "嵌套、独立回调及跨正常帧正反例；仅阅读未重跑",
+          "snapshot_ref": "tests/test_aosp16_native_p0.py"
+        }
+      ],
+      "current_gap": "既有traversal callback工作测量不能表达同根/节点生命周期、有效输入或失效因果。layout单scope内第二轮也不必形成第二callback。不得据此改旧根因。",
+      "required_facts": [
+        "source/physical_execution/clock及已授权observation引用",
+        "root和node生命周期身份，不能用窗口标题/View ID代替",
+        "内容、布局属性与环境/配置代次；调整后MeasureSpec、attach状态及force-layout义务",
+        "write identity/value-before/value-after，以及write到invalidation再到实际执行的显式关系",
+        "实际measure/layout执行、复用状态、真实消费者与必要中间输出；未知不能填未变化",
+        "应用repository/commit、部署/符号映射、change_site前后像",
+        "被移除同值写入没有监听、无障碍、校验或强制刷新等副作用的审查合同"
+      ],
+      "observable_edges": [
+        {
+          "edge": "request_to_scheduled_callback",
+          "source": "B-VRI:2600-2605,3047-3055",
+          "ordinary_trace": "请求已合并，缺root/request关系时不足以计实际pass"
+        },
+        {
+          "edge": "layout_period_write_to_corrective_pass",
+          "source": "B-VRI:5039-5129",
+          "ordinary_trace": "单layout父scope内可执行第二轮；普通标签缺请求者及pass身份"
+        },
+        {
+          "edge": "work_to_target_consumer",
+          "ordinary_trace": "unknown，需目标/消费者及代次引用"
+        },
+        {
+          "edge": "requestLayoutTracing_to_node",
+          "source": "B-View:28291-28294",
+          "ordinary_trace": "开关控制instantForTrack；未验证适配，不能当同步slice"
+        }
+      ],
+      "causal_conditions": [
+        "至少两个实际执行属于同phase、同node生命周期、同完整有效输入和真实目标。",
+        "存在将同值写入绑定到失效及执行的关系；时间相邻不连边。",
+        "重复输入候选与可删除工作分开；动作必须排除中间消费者、动画、attach/环境变化和强制刷新义务。",
+        "窄动作仅适用于经审查的整数/布尔自定义setter；初始化状态、完整依赖代次及值共同证明写入无义务才能保护。不能仅按字段值相等跳过首次或环境失效请求。",
+        "首次挂接、不同值、环境失效仍走原路径；框架已有合并不能重复计收益。"
+      ],
+      "counterexamples": [
+        "三个请求已合并成一次callback，无第二实际执行。",
+        "同值但父约束、Insets、字体/locale、配置或attach代次改变。",
+        "必要动画、无障碍/观察者副作用或显式forceLayout。",
+        "同doFrame两个窗口，或相同node ID被新生命周期复用。",
+        "一个layout中出现两个子onLayout而没有请求者/pass关系，不能判冗余内部第二轮。",
+        "Record View#draw只恢复脏子树，不能判全树重复重录。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_application_commit": null,
+        "device_build_mapping": "unknown",
+        "other_versions": "必须重新核发射/控制流和实际构建映射，不按OS版本泛化"
+      },
+      "before_after_behavior": {
+        "current": "已有阶段/回调解释和条件候选；缺事实不能生成具体变换。",
+        "proposed": "附加输入/失效关系候选；仅完整审查的真实setter才可获得相等保护动作。",
+        "example_only_before": "同一个已初始化节点中，完整输入不变的setter仍执行赋值和requestLayout。",
+        "example_only_after": "以初始化状态、完整环境/输入代次和整数值共同构成已审查保护条件；仅已证无义务的重复同值写入跳过，首次/环境失效/不同值走原路径。",
+        "example_status": "行为变换设计，尚无实际应用源码/保护谓词/前后像，不生成可执行代码。",
+        "invariants": [
+          "原首根因/顺序/统计/范围/缓存不变",
+          "缺代次不算相等",
+          "不自动应用补丁"
+        ]
+      },
+      "implementation_target": {
+        "owners": [
+          "A10",
+          "A05"
+        ],
+        "existing_cpp_entrypoints": [
+          "native/unit_investigation.cpp:SourceQueryGeneration/investigate_scopes_impl",
+          "native/unit_supplementary_explanations.cpp:candidates",
+          "native/unit_optimization_evidence.cpp:OptimizationEvidence::resolve_checked",
+          "native/unit_source_verification.cpp:SourceSnapshotVerifier"
+        ],
+        "proposed_cpp_work": "新增窄node/input/invalidation事实适配及traversal_updates准入。具体签名由U01/G00对齐；不是现存API。",
+        "python_boundary": "只做授权资料/版本冻结与结果投影，不计算输入等价或根因。",
+        "consumers": [
+          "D12/U02紧凑事实接口（设计）",
+          "O04/RP17复用身份及事实边界，不另写跨帧发现器",
+          "S01/S03建议准入"
+        ],
+        "contract_change": "新增字段/关系须对齐单位、生命周期、unknown、预算、contracts/UML及原生行为测试；无默认静默回退。"
+      },
+      "budget_cost": {
+        "query_scope": "Only existing authorized scopes and frozen budget; solution adapter adds no Trace query",
+        "representation": "Compact readonly columns/references; no Trace copy or per-event JSON",
+        "algorithm": "O(n) scan plus bounded identity/key map lookup; never all-pairs frame join",
+        "memory": "O(bounded distinct identities), new dimensions require explicit item/byte caps",
+        "partial": "examined/eligible/unknown/omitted, complete=false on truncation; stable admission/order, cancellation and resume preserved",
+        "measurement": "Union same-thread Running; keep waits separate; benefits and runtime cost not measured",
+        "capacity_owner": "U01/G00 must map frozen limits or freeze missing internal caps before implementation"
+      },
+      "test_cases": [
+        {
+          "id": "V01",
+          "kind": "positive",
+          "input": "原始合成事件+公开夹具合同：同root/node生命周期、同完整输入，两次实际执行及同值写入失效边",
+          "expected": "重复工作候选；动作另过真实源码/副作用门禁，旧首根因不变",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "V02",
+          "kind": "negative",
+          "input": "三个请求合并到一次实际callback/pass",
+          "expected": "无重复执行和虚构收益",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "V03",
+          "kind": "negative",
+          "input": "两正常帧各一次traversal；或同帧不同窗口/生命周期",
+          "expected": "不合并为同对象重复工作",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "V04",
+          "kind": "negative",
+          "input": "同值但变约束/配置/attach、必要动画或强制刷新/观察者作用",
+          "expected": "拒绝可删动作",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "V05",
+          "kind": "missing",
+          "input": "单layout内两子布局但无requester/pass关系",
+          "expected": "source_possible/needs_evidence，不伪造第二callback或同输入",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "V06",
+          "kind": "behavior",
+          "input": "编译运行公开整数setter前后像，检查首次/同值/不同值及环境变化",
+          "expected": "保留必要布局/焦点/触摸/无障碍，只有已证无义务时减少实际执行",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "V07",
+          "kind": "boundary",
+          "input": "取消/截断/恢复/乱序完成/重叠证据",
+          "expected": "partial/稳定身份、区间并集、旧首根因与预算不变",
+          "execution_status": "planned_not_run"
+        }
+      ],
+      "missing": [
+        "目标Trace及实际应用构建/修改点",
+        "root/node代次和写入失效边的采集/适配",
+        "内部pass和optional instant的正式端到端支持",
+        "新事实契约/容量上限和traversal_updates二级实现"
+      ],
+      "duplicate_of": [],
+      "extends_existing": [
+        "android_repeated_traversal",
+        "traversal_updates"
+      ],
+      "handoff_to": [
+        "RG1",
+        "A10",
+        "A05",
+        "U01/G00"
+      ],
+      "validation_pipeline": {
+        "native": "Public raw synthetic B/E plus scheduler inputs and explicit identity contracts -> actual analysis_unit ABI -> saved result; never hand-write final findings as passing evidence",
+        "build": "A future implementation must build real C++ modules and verify actual native invocation, old/new behavior and relevant cost; Python fallback cannot satisfy acceptance",
+        "correctness": "Application transformations additionally require supported target platform before/after execution with UI/side-effect invariants",
+        "release": "No automatic deployment; all proposed tests not run in this research"
+      },
+      "verification_plan": {
+        "status": "planned_not_run; target application/build/operation still unknown, action cannot be ready",
+        "fixed_inputs": "For implementation freeze public raw fixture bytes, operation IDs, load, source/dependency/compiler versions, capture flags and observation population before comparison; actual app fixture needs authorized build/site evidence.",
+        "controls": [
+          "same workload and full effective inputs",
+          "same target dimensions/config/refresh/animation obligations",
+          "cache cold/warm separately",
+          "same fact capability, core build and frozen budget",
+          "normal and abnormal observations retained"
+        ],
+        "correctness": [
+          "existing first root/order/statistics/half-open scope/cache semantics unchanged",
+          "layout/text/animation/focus/touch/accessibility/observer effects preserved as applicable",
+          "unknown evidence never promoted"
+        ],
+        "metrics": [
+          "actual executions/constructions versus requests",
+          "same-thread measured Running union and wait composition separately",
+          "candidate coverage/unknown/refuted and false promotions",
+          "target-visible latency/presentation only when actual endpoint is available",
+          "native analysis cost and retained memory, no extrapolated gain"
+        ],
+        "independent_checks": "Freeze a separate readonly public positive/negative fixture set before evaluating new adapter; do not regenerate old expected outputs or use final JSON as extraction fixture.",
+        "stop_conditions": [
+          "any output/side-effect correctness regression",
+          "required input/invalidation/consumer relation missing or contradictory",
+          "unknown target build/source mapping or unsupported verifier syntax",
+          "exceeded budget/cap without explicit partial status",
+          "measured work reduction absent: no benefit claim"
+        ],
+        "rollback": "Revert only the reviewed application transformation to its verified source preimage; release owner-retained layout for text action. Native candidate must use existing release/evaluation rollback, no automatic activation or frozen-baseline replacement."
+      },
+      "action_overlap": {
+        "work_identity_required": true,
+        "compatibility": "compatible_unknown until actual change sites, work_refs and consumers are bound",
+        "no_gain_addition": "View pass, Compose phase and text construction may overlap; the same eliminated work cannot yield additive benefits."
+      }
+    },
+    {
+      "proposal_key": "RP02.compose-phase-input.v1",
+      "question_id": "GAP.RP02.compose-no-recipe",
+      "gap_ids": [
+        "GAP.RP02.compose-no-recipe"
+      ],
+      "proposal_type": [
+        "fact",
+        "mechanism",
+        "matching_constraint"
+      ],
+      "mechanism_type": "phase_scoped_state_read_and_invalidation_identity",
+      "optimization_action_type": "none_until_effective_inputs_and_invalidation_are_proven",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "X-Recomposer",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "157ae407786aca1fb4e570fa43e330e22d95b143",
+          "path": "compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/Recomposer.kt",
+          "line_range": [
+            594,
+            610
+          ],
+          "exact_excerpt": "trace(\"Recomposer:animation\") {",
+          "control_flow_semantics": "Frame-clock and snapshot notifications precede recompose.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "X-Recomposer",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "157ae407786aca1fb4e570fa43e330e22d95b143",
+          "path": "compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/Recomposer.kt",
+          "line_range": [
+            619,
+            655
+          ],
+          "exact_excerpt": "performRecompose(composition, modifiedValues)?.let { toApply += it }",
+          "control_flow_semantics": "Modified values can invalidate other compositions; name alone gives no composable count.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "X-Recomposer",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "157ae407786aca1fb4e570fa43e330e22d95b143",
+          "path": "compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/Recomposer.kt",
+          "line_range": [
+            683,
+            703
+          ],
+          "exact_excerpt": "toApply.fastForEach { composition -> composition.applyChanges() }",
+          "control_flow_semantics": "Wrapper contains applyChanges and late apply.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "X-Owner",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "e1008af4b26d43355d943fbb75b61ccde2c100c6",
+          "path": "compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeView.android.kt",
+          "line_range": [
+            1520,
+            1530
+          ],
+          "exact_excerpt": "measureAndLayoutDelegate.hasPendingMeasureOrLayout ||",
+          "control_flow_semantics": "Pending positioned callback alone may admit wrapper; resize can request View layout.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "X-Owner",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "e1008af4b26d43355d943fbb75b61ccde2c100c6",
+          "path": "compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeView.android.kt",
+          "line_range": [
+            1535,
+            1543
+          ],
+          "exact_excerpt": "override fun measureAndLayout(layoutNode: LayoutNode, constraints: Constraints) {",
+          "control_flow_semantics": "Same label also covers a specific node/constraints overload.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "X-Owner",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "e1008af4b26d43355d943fbb75b61ccde2c100c6",
+          "path": "compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeView.android.kt",
+          "line_range": [
+            1633,
+            1639
+          ],
+          "exact_excerpt": "} else if (onMeasureConstraints != constraints) {",
+          "control_flow_semantics": "Multiple constraints are explicitly recognized; measureOnly is delegated.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/aosp_markers.h",
+          "line_range": [
+            28,
+            31
+          ],
+          "meaning": "已有重组与动画区分",
+          "snapshot_ref": "native/aosp_markers.h"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            460,
+            468
+          ],
+          "meaning": "已有Compose布局/文本解释，明确不能推断重复或状态来源",
+          "snapshot_ref": "native/unit_supplementary_explanations.cpp"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            530,
+            584
+          ],
+          "meaning": "正式阶段分类和Running并集",
+          "snapshot_ref": "native/unit_supplementary_explanations.cpp"
+        },
+        {
+          "path": "native/unit_optimization_evidence.cpp",
+          "line_range": [
+            44,
+            51
+          ],
+          "meaning": "缺adapter保持明确未实现",
+          "snapshot_ref": "native/unit_optimization_evidence.cpp"
+        },
+        {
+          "path": "tests/test_aosp16_native_p0.py",
+          "line_range": [
+            16,
+            51
+          ],
+          "meaning": "标签与动画/低CPU反例；未重跑",
+          "snapshot_ref": "tests/test_aosp16_native_p0.py"
+        }
+      ],
+      "current_gap": "父点位没有composition/state读写/scope代次；已有公开固定正文可补来源登记，但目标APK的runtime/ui/compiler及采集能力仍未知。不能据父段造通用动作配方。",
+      "required_facts": [
+        "同physical_execution/clock/operation/observation及phase",
+        "composition scope/layout node/draw target各自生命周期，不能用名称作身份",
+        "state read/write identity、mutation policy、依赖代次与scope invalidation reason",
+        "该phase实际读取的constraints/density/direction/config/CompositionLocal依赖",
+        "frame-clock/animation代次、必要中间消费者",
+        "applyChanges/late-apply到布局绘制消费关系",
+        "目标compose-runtime/ui/compiler构建与trace开关/保留覆盖"
+      ],
+      "observable_edges": [
+        {
+          "edge": "frame_clock_to_snapshot_invalidation",
+          "source": "X-Recomposer:594-610",
+          "ordinary_trace": "标签缺state身份；本次未观测"
+        },
+        {
+          "edge": "state_change_to_composition",
+          "source": "X-Recomposer:630-655",
+          "ordinary_trace": "缺显式依赖/失效引用时unknown"
+        },
+        {
+          "edge": "wrapper_to_node_or_callback_work",
+          "source": "X-Owner:1517-1543",
+          "ordinary_trace": "相同标签不区分overload/node/pending callback"
+        }
+      ],
+      "causal_conditions": [
+        "仅同phase、同scope生命周期及完整有效输入的实际执行可比较；不同阶段不相加计次数。",
+        "状态读取依赖及失效原因必须已知，显示文本相同不能替代。",
+        "已证重复执行也与可删除/缓存分开；仍须排除动画及必须消费者。",
+        "对比两侧事实能力不同记not_comparable/interpretation_changed。",
+        "无完整失效/读取语义不推荐remember、derivedStateOf、stable注解或Lazy key改法。"
+      ],
+      "counterexamples": [
+        "必要frame-clock动画每帧改变状态。",
+        "父recompose含applyChanges/late apply及CompositionLocal引起的子失效。",
+        "AndroidOwner仅处理positioned/interop回调。",
+        "同名但不同节点/约束或重建scope。",
+        "相同可见字符串但依赖、density/locale/direction或自定义policy变化。",
+        "把Lazy item误当RV viewType/adapter身份。"
+      ],
+      "version_scope": {
+        "androidx_commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+        "device_compose_ui_runtime_compiler": null,
+        "scope": "仅固定公开入口控制流，非目标APK或所有Compose版本"
+      },
+      "before_after_behavior": {
+        "current": "已有Compose阶段工作解释及条件候选，没有通用L2动作。",
+        "proposed": "补phase/object/input关系和可比性核验；关系缺失时只给定向补证计划。",
+        "action": "本轮不创建通用Compose recipe，不伪造实际应用修改点"
+      },
+      "implementation_target": {
+        "owners": [
+          "A10"
+        ],
+        "existing_cpp_entrypoints": [
+          "native/aosp_markers.h:phase/work",
+          "native/unit_supplementary_explanations.cpp:aosp_work_candidates/candidates",
+          "native/unit_investigation.cpp:SourceQueryGeneration"
+        ],
+        "proposed_cpp_work": "共用C++适配phase对象/有效输入和失效关系；沿既有Running计量，缺事实不晋升traversal_updates。",
+        "python_boundary": "仅授权证据/构建资料冻结与展示，不独立推断输入等价。",
+        "consumers": [
+          "U02/D12（设计）",
+          "M01/M03可比性约束",
+          "O04/RP17共用重复输入消费"
+        ],
+        "prerequisite_review": [
+          "目标runtime/compiler配置",
+          "SnapshotStateObserver及MeasureAndLayoutDelegate委托行为",
+          "Lazy内部语义另行定向续查，本轮不自动启动"
+        ]
+      },
+      "budget_cost": {
+        "query_scope": "Only existing authorized scopes and frozen budget; solution adapter adds no Trace query",
+        "representation": "Compact readonly columns/references; no Trace copy or per-event JSON",
+        "algorithm": "O(n) scan plus bounded identity/key map lookup; never all-pairs frame join",
+        "memory": "O(bounded distinct identities), new dimensions require explicit item/byte caps",
+        "partial": "examined/eligible/unknown/omitted, complete=false on truncation; stable admission/order, cancellation and resume preserved",
+        "measurement": "Union same-thread Running; keep waits separate; benefits and runtime cost not measured",
+        "capacity_owner": "U01/G00 must map frozen limits or freeze missing internal caps before implementation"
+      },
+      "test_cases": [
+        {
+          "id": "C01",
+          "kind": "positive",
+          "input": "原始phase合成事件+公开插桩：同scope生命周期/完整依赖，两次显式失效执行",
+          "expected": "supported_pattern，缺删除证明仍不可action ready",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "C02",
+          "kind": "negative",
+          "input": "Recomposer:animation及变化动画代次",
+          "expected": "不算冗余重组或可删动画",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "C03",
+          "kind": "negative",
+          "input": "父段含applyChanges/子失效，或Owner仅positioned callback",
+          "expected": "不推全树重复或重复measure",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "C04",
+          "kind": "negative",
+          "input": "同标签不同node/constraints/scope生命周期",
+          "expected": "不按同名合并",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "C05",
+          "kind": "missing",
+          "input": "无读写集合、未知policy、trace过滤或关闭",
+          "expected": "needs_evidence，未观测不等于无失效",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "C06",
+          "kind": "comparison",
+          "input": "两构建事实能力或runtime/compiler映射不一致",
+          "expected": "not_comparable/interpretation_changed，不称性能改善",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "C07",
+          "kind": "boundary",
+          "input": "嵌套View/Compose、多正常帧、取消/预算截断",
+          "expected": "Running并集及完整人口/未知覆盖保留",
+          "execution_status": "planned_not_run"
+        }
+      ],
+      "missing": [
+        "目标APK的compose-ui/runtime/compiler映射",
+        "状态依赖/失效采集和适配器",
+        "委托observer/delegate/Lazy未全审",
+        "没有实际应用改点或通用动作正确性合同",
+        "无本次Trace/收益真值"
+      ],
+      "duplicate_of": [],
+      "extends_existing": [
+        "compose_recomposition",
+        "compose_layout",
+        "traversal_updates"
+      ],
+      "source_gap_resolution": {
+        "id": "SRC-GAP.compose",
+        "public_reference_pin": "既有固定公开快照已找到并重算hash，交A17登记",
+        "target_build_pin": "仍未知，不关闭设备适用性缺口"
+      },
+      "handoff_to": [
+        "RG1",
+        "A10",
+        "A17",
+        "U01/G00"
+      ],
+      "validation_pipeline": {
+        "native": "Public raw synthetic B/E plus scheduler inputs and explicit identity contracts -> actual analysis_unit ABI -> saved result; never hand-write final findings as passing evidence",
+        "build": "A future implementation must build real C++ modules and verify actual native invocation, old/new behavior and relevant cost; Python fallback cannot satisfy acceptance",
+        "correctness": "Application transformations additionally require supported target platform before/after execution with UI/side-effect invariants",
+        "release": "No automatic deployment; all proposed tests not run in this research"
+      },
+      "verification_plan": {
+        "status": "planned_not_run; target application/build/operation still unknown, action cannot be ready",
+        "fixed_inputs": "For implementation freeze public raw fixture bytes, operation IDs, load, source/dependency/compiler versions, capture flags and observation population before comparison; actual app fixture needs authorized build/site evidence.",
+        "controls": [
+          "same workload and full effective inputs",
+          "same target dimensions/config/refresh/animation obligations",
+          "cache cold/warm separately",
+          "same fact capability, core build and frozen budget",
+          "normal and abnormal observations retained"
+        ],
+        "correctness": [
+          "existing first root/order/statistics/half-open scope/cache semantics unchanged",
+          "layout/text/animation/focus/touch/accessibility/observer effects preserved as applicable",
+          "unknown evidence never promoted"
+        ],
+        "metrics": [
+          "actual executions/constructions versus requests",
+          "same-thread measured Running union and wait composition separately",
+          "candidate coverage/unknown/refuted and false promotions",
+          "target-visible latency/presentation only when actual endpoint is available",
+          "native analysis cost and retained memory, no extrapolated gain"
+        ],
+        "independent_checks": "Freeze a separate readonly public positive/negative fixture set before evaluating new adapter; do not regenerate old expected outputs or use final JSON as extraction fixture.",
+        "stop_conditions": [
+          "any output/side-effect correctness regression",
+          "required input/invalidation/consumer relation missing or contradictory",
+          "unknown target build/source mapping or unsupported verifier syntax",
+          "exceeded budget/cap without explicit partial status",
+          "measured work reduction absent: no benefit claim"
+        ],
+        "rollback": "Revert only the reviewed application transformation to its verified source preimage; release owner-retained layout for text action. Native candidate must use existing release/evaluation rollback, no automatic activation or frozen-baseline replacement."
+      },
+      "action_overlap": {
+        "work_identity_required": true,
+        "compatibility": "compatible_unknown until actual change sites, work_refs and consumers are bound",
+        "no_gain_addition": "View pass, Compose phase and text construction may overlap; the same eliminated work cannot yield additive benefits."
+      }
+    },
+    {
+      "proposal_key": "RP02.text-layout-key.v1",
+      "question_id": "GAP.RP02.text-reuse-no-l2-adapter",
+      "gap_ids": [
+        "GAP.RP02.text-reuse-no-l2-adapter"
+      ],
+      "proposal_type": [
+        "fact",
+        "conditional_optimization"
+      ],
+      "mechanism_type": "immutable_owner_local_layout_reuse",
+      "optimization_action_type": "retain_one_layout_until_complete_input_key_invalidates",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "B-Text",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8193cd2beb80b129062eaec3caf4345da5eccf58",
+          "path": "core/java/android/text/StaticLayout.java",
+          "line_range": [
+            712,
+            716
+          ],
+          "exact_excerpt": "b.mPaint, b.mWidth, b.mAlignment, b.mTextDir, b.mSpacingMult, b.mSpacingAdd,",
+          "control_flow_semantics": "Constructor uses many layout inputs beyond text.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-Text",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8193cd2beb80b129062eaec3caf4345da5eccf58",
+          "path": "core/java/android/text/StaticLayout.java",
+          "line_range": [
+            734,
+            738
+          ],
+          "exact_excerpt": "Trace.beginSection(\"Constructing StaticLayout\");",
+          "control_flow_semantics": "Constructing marker encloses generate without owner/key.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-Text",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8193cd2beb80b129062eaec3caf4345da5eccf58",
+          "path": "core/java/android/text/StaticLayout.java",
+          "line_range": [
+            757,
+            767
+          ],
+          "exact_excerpt": "final CharSequence source = b.mText;",
+          "control_flow_semantics": "generate reads text range, paint, width, direction, spacing and ellipsize.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-Text",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8193cd2beb80b129062eaec3caf4345da5eccf58",
+          "path": "core/java/android/text/StaticLayout.java",
+          "line_range": [
+            826,
+            856
+          ],
+          "exact_excerpt": "final LineBreaker lineBreaker = new LineBreaker.Builder()",
+          "control_flow_semantics": "Line breaking and PrecomputedText usability depend on further parameters.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "B-Text",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8193cd2beb80b129062eaec3caf4345da5eccf58",
+          "path": "core/java/android/text/StaticLayout.java",
+          "line_range": [
+            572,
+            576
+          ],
+          "exact_excerpt": "Trace.beginSection(\"Generating StaticLayout For DynamicLayout\");",
+          "control_flow_semantics": "DynamicLayout recycling is a separate mutable path.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/aosp_markers.h",
+          "line_range": [
+            80,
+            83
+          ],
+          "meaning": "文本实际标签识别",
+          "snapshot_ref": "native/aosp_markers.h"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            460,
+            462
+          ],
+          "meaning": "已有文本工作解释和优化方向，不证明同输入",
+          "snapshot_ref": "native/unit_supplementary_explanations.cpp"
+        },
+        {
+          "path": "native/unit_optimization_knowledge.cpp",
+          "line_range": [
+            44,
+            53
+          ],
+          "meaning": "已有text_reuse知识候选",
+          "snapshot_ref": "native/unit_optimization_knowledge.cpp"
+        },
+        {
+          "path": "native/unit_optimization_evidence.cpp",
+          "line_range": [
+            44,
+            51
+          ],
+          "meaning": "实际L2 adapter未实现",
+          "snapshot_ref": "native/unit_optimization_evidence.cpp"
+        },
+        {
+          "path": "tests/test_aosp16_native_p1.py",
+          "line_range": [
+            90,
+            120
+          ],
+          "meaning": "已有嵌套计量和宽标签反例；未重跑，不冒称完整文本复用测试",
+          "snapshot_ref": "tests/test_aosp16_native_p1.py"
+        }
+      ],
+      "current_gap": "text_layout只证明构造工作；text_reuse知识已有但缺完整布局键、owner/consumer和二级适配。",
+      "required_facts": [
+        "两个原生构造work实例与同owner生命周期/消费者",
+        "text和start/end、不可变span及回调/副作用语义",
+        "TextPaint字段、解析字体/locale/config代次、width/direction/alignment/spacing",
+        "padding/fallback、ellipsize/width、maxLines、break/hyphenation、indent、justification、lineBreakConfig、bounds/overhang/minimum metrics及实际入口其他依赖",
+        "完整参数闭包审查，清单仅固定入口必要下界，非下游全覆盖",
+        "layout/text/paint可安全保留及失效路径，排除可变DynamicLayout回收对象",
+        "应用构建及实际创建入口/源码前后像"
+      ],
+      "observable_edges": [
+        {
+          "edge": "input_key_to_layout_construct",
+          "source": "B-Text:709-770",
+          "ordinary_trace": "没有key/owner"
+        },
+        {
+          "edge": "layout_to_consumer_and_invalidation",
+          "ordinary_trace": "unknown，需调用方提供真实关系"
+        },
+        {
+          "edge": "PrecomputedText_to_usable_layout",
+          "source": "B-Text:840-856",
+          "ordinary_trace": "父标签不能证明缓存命中或结果可复用"
+        }
+      ],
+      "causal_conditions": [
+        "同owner/consumer至少两次构造，完整已审查键相等且无必须失效。",
+        "被保留layout/text/paint/font依赖可安全复用，无每次构造必需副作用或独立可变消费者。",
+        "窄动作只建议owner内单项保留，任意输入/生命周期变化重建释放旧项；不建全局缓存或复用Builder。",
+        "应用源码前像、构建映射和支持的词法核验全部满足；不足保持一级。"
+      ],
+      "counterexamples": [
+        "同字符串但width/font/locale/字号/可变span/TextPaint变化。",
+        "direction/maxLines/lineBreak/indent/hyphenation改变。",
+        "DynamicLayout回收对象或消费者要求独立可变实例。",
+        "只有text hash而缺完整键/字体解析代次，或调用方无法绑定构造。",
+        "只有父长墙钟、缺实测Running或没有第二实际构造。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "application_commit": null,
+        "scope": "仅StaticLayout已核入口；不宣称字体/所有span/所有设备已审"
+      },
+      "before_after_behavior": {
+        "current": "测量已观测构造；条件知识不等于可实施复用。",
+        "proposed": "完整键/复用合同和真实前像满足时，owner内保留一份布局，输入变化重建。",
+        "actual_application_site": null,
+        "invariants": [
+          "换行/行高/基线及绘制正确",
+          "保留必要副作用",
+          "不显示过期文本/字体/配置",
+          "有界保留，非全局缓存"
+        ]
+      },
+      "implementation_target": {
+        "owners": [
+          "A05",
+          "A10"
+        ],
+        "existing_cpp_entrypoints": [
+          "native/unit_optimization_evidence.cpp:OptimizationEvidence::resolve_checked",
+          "native/unit_source_verification.cpp:SourceSnapshotVerifier",
+          "native/unit_supplementary_explanations.cpp:aosp_work_candidates",
+          "native/unit_investigation.cpp:SourceQueryGeneration"
+        ],
+        "proposed_cpp_work": "新增窄text_reuse事实/完整键/生命周期适配，绑定原生构造引用；只对已审查支持语法输出具体前后像。",
+        "python_boundary": "只冻结证据和投影，不另写布局等价规则。",
+        "consumers": [
+          "S01/S03方案准入",
+          "U02共用事实",
+          "O04/RP17重复输入消费者"
+        ],
+        "contract_change": "新增事实需contracts/UML/原生ABI行为测试；语法超出现有核验就拒绝，不建任意AST引擎。"
+      },
+      "budget_cost": {
+        "query_scope": "Only existing authorized scopes and frozen budget; solution adapter adds no Trace query",
+        "representation": "Compact readonly columns/references; no Trace copy or per-event JSON",
+        "algorithm": "O(n) scan plus bounded identity/key map lookup; never all-pairs frame join",
+        "memory": "O(bounded distinct identities), new dimensions require explicit item/byte caps",
+        "partial": "examined/eligible/unknown/omitted, complete=false on truncation; stable admission/order, cancellation and resume preserved",
+        "measurement": "Union same-thread Running; keep waits separate; benefits and runtime cost not measured",
+        "capacity_owner": "U01/G00 must map frozen limits or freeze missing internal caps before implementation"
+      },
+      "test_cases": [
+        {
+          "id": "T01",
+          "kind": "positive",
+          "input": "原始构造事件+公开不可变String/固定paint调用夹具，完整键/同owner重复构造",
+          "expected": "候选；真实前像/复用语义满足才ready",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "T02",
+          "kind": "negative",
+          "input": "逐项变化width/font/locale/font scale/span/direction/lineBreak/maxLines/indent",
+          "expected": "键失效重建，不复用旧布局",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "T03",
+          "kind": "negative",
+          "input": "DynamicLayout回收/可变paint/span未知代次",
+          "expected": "拒绝不可变复用动作",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "T04",
+          "kind": "missing",
+          "input": "只有Constructing StaticLayout标签，缺完整键/owner",
+          "expected": "保持一级，不归因字体下载，不强推缓存",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "T05",
+          "kind": "behavior",
+          "input": "编译运行公开调用前后像，对比换行/度量/绘制及配置变化",
+          "expected": "正确性等价，只在已证同输入时减少构造；记录保留内存",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "T06",
+          "kind": "negative",
+          "input": "每次创建有观察者/校验或独立可变消费者",
+          "expected": "相同布局键仍不可删除",
+          "execution_status": "planned_not_run"
+        },
+        {
+          "id": "T07",
+          "kind": "boundary",
+          "input": "父子重叠构造、重复证据、取消/预算/恢复",
+          "expected": "Running并集、稳定身份/partial、不双计收益",
+          "execution_status": "planned_not_run"
+        }
+      ],
+      "missing": [
+        "完整调用入口参数闭包及span/font不可变性",
+        "应用构建/真实改点与安全消费者/生命周期",
+        "text_reuse二级适配器",
+        "深层字体/塑形未全审",
+        "无本次Trace或实测收益"
+      ],
+      "duplicate_of": [],
+      "extends_existing": [
+        "text_layout",
+        "text_reuse"
+      ],
+      "handoff_to": [
+        "RG1",
+        "A05",
+        "A10",
+        "U01/G00"
+      ],
+      "validation_pipeline": {
+        "native": "Public raw synthetic B/E plus scheduler inputs and explicit identity contracts -> actual analysis_unit ABI -> saved result; never hand-write final findings as passing evidence",
+        "build": "A future implementation must build real C++ modules and verify actual native invocation, old/new behavior and relevant cost; Python fallback cannot satisfy acceptance",
+        "correctness": "Application transformations additionally require supported target platform before/after execution with UI/side-effect invariants",
+        "release": "No automatic deployment; all proposed tests not run in this research"
+      },
+      "verification_plan": {
+        "status": "planned_not_run; target application/build/operation still unknown, action cannot be ready",
+        "fixed_inputs": "For implementation freeze public raw fixture bytes, operation IDs, load, source/dependency/compiler versions, capture flags and observation population before comparison; actual app fixture needs authorized build/site evidence.",
+        "controls": [
+          "same workload and full effective inputs",
+          "same target dimensions/config/refresh/animation obligations",
+          "cache cold/warm separately",
+          "same fact capability, core build and frozen budget",
+          "normal and abnormal observations retained"
+        ],
+        "correctness": [
+          "existing first root/order/statistics/half-open scope/cache semantics unchanged",
+          "layout/text/animation/focus/touch/accessibility/observer effects preserved as applicable",
+          "unknown evidence never promoted",
+          "Compare line breaks, line height/baselines and actual draw output on supported Android target, including font/configuration changes; host-only mock is insufficient."
+        ],
+        "metrics": [
+          "actual executions/constructions versus requests",
+          "same-thread measured Running union and wait composition separately",
+          "candidate coverage/unknown/refuted and false promotions",
+          "target-visible latency/presentation only when actual endpoint is available",
+          "native analysis cost and retained memory, no extrapolated gain"
+        ],
+        "independent_checks": "Freeze a separate readonly public positive/negative fixture set before evaluating new adapter; do not regenerate old expected outputs or use final JSON as extraction fixture.",
+        "stop_conditions": [
+          "any output/side-effect correctness regression",
+          "required input/invalidation/consumer relation missing or contradictory",
+          "unknown target build/source mapping or unsupported verifier syntax",
+          "exceeded budget/cap without explicit partial status",
+          "measured work reduction absent: no benefit claim"
+        ],
+        "rollback": "Revert only the reviewed application transformation to its verified source preimage; release owner-retained layout for text action. Native candidate must use existing release/evaluation rollback, no automatic activation or frozen-baseline replacement."
+      },
+      "action_overlap": {
+        "work_identity_required": true,
+        "compatibility": "compatible_unknown until actual change sites, work_refs and consumers are bound",
+        "no_gain_addition": "View pass, Compose phase and text construction may overlap; the same eliminated work cannot yield additive benefits."
+      }
+    },
+    {
+      "proposal_key": "RP02.rs2-list-reuse.v1",
+      "question_id": "R00-RP02.list-existing-capability",
+      "gap_ids": [],
+      "proposal_type": [
+        "existing_capability_evidence"
+      ],
+      "mechanism_type": "reviewed_adapter_snapshot_incremental_notifications",
+      "optimization_action_type": "reuse_existing_rv_incremental_no_new_strategy",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay"
+      ],
+      "status": "existing_implementation_reuse",
+      "disposition": "implemented",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "X-RV",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "f70dd2fc1a2e077d70c5004461c9eb1a147befa5",
+          "path": "recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java",
+          "line_range": [
+            2203,
+            2237
+          ],
+          "exact_excerpt": "if (!mFirstLayoutComplete || mDataSetHasChangedAfterLayout) {",
+          "control_flow_semantics": "FullInvalidate can be first layout or structural update; UPDATE-only may skip layout.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "X-RV",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "f70dd2fc1a2e077d70c5004461c9eb1a147befa5",
+          "path": "recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java",
+          "line_range": [
+            7992,
+            8016
+          ],
+          "exact_excerpt": "// Note: we only trace when rootBind=true to avoid duplicate trace sections",
+          "control_flow_semantics": "Only root bind is traced; viewType is not item/adapter identity.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "X-RV",
+          "repository": "https://android.googlesource.com/platform/frameworks/support",
+          "commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+          "blob": "f70dd2fc1a2e077d70c5004461c9eb1a147befa5",
+          "path": "recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java",
+          "line_range": [
+            8294,
+            8298
+          ],
+          "exact_excerpt": "* ViewHolder. A notifyItemRangeChanged() with null payload will clear all existing",
+          "control_flow_semantics": "Null payload clears payloads and detached holders can drop payloads.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_list_solution.cpp",
+          "line_range": [
+            207,
+            230
+          ],
+          "meaning": "已有真实列表策略，绑定FullInvalidate/内部Running/外部语义",
+          "snapshot_ref": "native/unit_list_solution.cpp"
+        },
+        {
+          "path": "native/unit_resource_solution.cpp",
+          "line_range": [
+            8,
+            13
+          ],
+          "meaning": "已有rv_incremental路由",
+          "snapshot_ref": "native/unit_resource_solution.cpp"
+        },
+        {
+          "path": "native/unit_optimization_evidence.cpp",
+          "line_range": [
+            113,
+            151
+          ],
+          "meaning": "组件/意图/源码前像准入",
+          "snapshot_ref": "native/unit_optimization_evidence.cpp"
+        },
+        {
+          "path": "native/unit_business.cpp",
+          "line_range": [
+            233,
+            281
+          ],
+          "meaning": "共用解释和建议实际接线",
+          "snapshot_ref": "native/unit_business.cpp"
+        },
+        {
+          "path": "tests/test_native_list_solution_rs2.py",
+          "line_range": [
+            215,
+            301
+          ],
+          "meaning": "结构/多区间及首布局/过期代次/payload反例",
+          "snapshot_ref": "tests/test_native_list_solution_rs2.py"
+        }
+      ],
+      "current_gap": "不需再写列表算法；adapter/observer/current-generation语义自动采集、Compose/Lazy和payload映射仍缺。",
+      "required_facts": [
+        "已有list-update-contract/1或/2完整bind输入/稳定唯一身份",
+        "同adapter当前代次发布及观察者/通知语义",
+        "已准入原生机制绑定FullInvalidate和内部bind/create实测工作",
+        "组件/构建/源码前像及显式授权资料"
+      ],
+      "observable_edges": [
+        {
+          "edge": "notification_to_full_invalidate",
+          "ordinary_trace": "FullInvalidate名不足",
+          "required": "RS2既有通知语义审查合同"
+        },
+        {
+          "edge": "full_invalidate_to_bind_create",
+          "consumer": "unit_list_solution.cpp:211-218",
+          "required": "同tid完整嵌套调用及Running并集"
+        }
+      ],
+      "causal_conditions": [
+        "保留RS2 /1与/2路由、门槛、拒绝次序及完整重绑语义。",
+        "满足既有门禁时复用稳定身份顺序通知程序，不新增payload猜测。",
+        "零变化仍list_no_change_detected，不能仅因相同快照删除通知及其观察者作用。"
+      ],
+      "counterexamples": [
+        "首次布局、结构更新及FullInvalidate其他来源。",
+        "过期代次、可变绑定输入、重复ID、位置身份或观察者未知。",
+        "依赖三参payload绑定或把Compose Lazy当RV合同。",
+        "RT仅有generic function_load，外部合同不能制造类型化一级列表机制。"
+      ],
+      "version_scope": {
+        "androidx_commit": "edd8bafb328feda384a1048242a66d77f12b6699",
+        "device_mapping": "unknown",
+        "contract_versions": [
+          "list-update-contract/1",
+          "list-update-contract/2"
+        ]
+      },
+      "before_after_behavior": {
+        "current": "RS2已支持稳定身份多区间/结构差量。",
+        "proposed": "本轮无产品变化，复用已有行为与拒绝边界。",
+        "new_strategy": false,
+        "zero_change_notification_removal": false
+      },
+      "implementation_target": {
+        "owners": [
+          "A10",
+          "A05"
+        ],
+        "existing_cpp_entrypoints": [
+          "native/unit_list_solution.cpp:prepare_list_change",
+          "native/unit_resource_solution.cpp:prepare_resource_change",
+          "native/unit_optimization_evidence.cpp:OptimizationEvidence::resolve_checked"
+        ],
+        "proposed_cpp_work": "重复列表策略无需实现；将来事实采集必须消费既有合同。",
+        "python_boundary": "既有资料接入/投影，不新增列表决策",
+        "consumers": [
+          "共享advisor，在原生一级准入之后"
+        ]
+      },
+      "budget_cost": {
+        "query_scope": "无新增查询/算法；保留RS2限额，每侧快照最多4096项",
+        "measurement": "保留原Running并集贡献门槛，不估算收益"
+      },
+      "test_cases": [
+        {
+          "id": "R01",
+          "kind": "existing_positive",
+          "input": "test_structural_edits_use_identity_not_position及结构/内容通知次序",
+          "expected": "既有原生顺序通知和完整重绑",
+          "execution_status": "source_inspected_not_rerun"
+        },
+        {
+          "id": "R02",
+          "kind": "existing_negative",
+          "input": "test_first_layout_payload_and_stale_generation_never_promote",
+          "expected": "既有一级拒绝，不伪造代次/观察者",
+          "execution_status": "source_inspected_not_rerun"
+        },
+        {
+          "id": "R03",
+          "kind": "existing_negative",
+          "input": "test_unrelated_full_refresh_shapes_keep_level_one的no_change/identity/all-content/empty/limit",
+          "expected": "不删除零变更通知，不把全数据变更当局部",
+          "execution_status": "source_inspected_not_rerun"
+        }
+      ],
+      "missing": [
+        "真实目标语义资料/自动采集",
+        "设备/应用映射和真实正向收益",
+        "Compose/Lazy/payload自动语义适配",
+        "RS2历史回归仍有一个既有报告标题失败，不宣称全绿"
+      ],
+      "duplicate_of": [
+        "rv_incremental",
+        "RS2:list-update-contract/2"
+      ],
+      "existing_verification": {
+        "receipt": "docs/agent-tasks/resource-solutions-rs2/integration-results.md",
+        "result": "486 passed / 1个既有报告标题断言失败；原生构建/兼容对照见原收据",
+        "rerun_this_research": false,
+        "default_dll_replaced": false,
+        "real_business_benefit": "unverified"
+      },
+      "handoff_to": [
+        "RG1",
+        "A10",
+        "A05"
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "SRC-GAP.compose",
+      "state": "needs_context",
+      "public_reference": "已有固定Compose公开快照已找到并重算hash，交A17对齐目录",
+      "remaining": "目标APK的UI/runtime/compiler及trace能力未知，不关闭设备适用性缺口",
+      "owner": "A17/构建资料方"
+    },
+    {
+      "id": "RP02-U-input",
+      "state": "needs_context",
+      "missing": "对象/有效输入/失效/消费者事实、契约和C++适配仍缺",
+      "owner": "A10/A05/U01/G00"
+    },
+    {
+      "id": "RP02-U-budget",
+      "state": "needs_context",
+      "missing": "新事实/候选条目及字节上限须绑定冻结预算；不自动扩大",
+      "owner": "U01/G00"
+    },
+    {
+      "id": "RP02-U-application",
+      "state": "needs_context",
+      "missing": "实际应用构建/源码前像/修改点/正确性条件未提供",
+      "owner": "A05/授权应用维护方"
+    },
+    {
+      "id": "RP02-U-device",
+      "state": "no_observable_rule",
+      "scope": "普通父阶段标签采集",
+      "missing": "无root/scope/state代次和显式失效边，缺事件不能证明输入不变或没有动画",
+      "resolution": "受支持显式证据采集，或保留一级"
+    },
+    {
+      "id": "RP02-U-delegates",
+      "state": "needs_context",
+      "missing": "Compose observer/delegate/Lazy及深层文本/font/span未全审，不声称完整规则",
+      "owner": "后续定向续查，本轮未自动启动"
+    }
+  ],
+  "evidence_policy": {
+    "source_verified": "仅列明固定正文/分支和hash，不代表全仓分支或设备适用",
+    "trace_observed": "本次没有；未读取真实/私人Trace",
+    "inferred": "有效输入闭包设计及条件变换待实现/工程验证",
+    "unknown": "目标执行、构建/依赖映射、代次/因果及收益",
+    "source_possible_is_not_observed": true
+  },
+  "verification": {
+    "executed": [
+      "7份公开源码Git blob与SHA256重算并与既有收据匹配",
+      "实际控制流和C++消费者阅读定位",
+      "已有测试源码阅读，未重跑",
+      "交付前两文件结构/引用/摘要/短原文静态核验"
+    ],
+    "not_executed": [
+      "新增原生构建",
+      "新增adapter或合成ABI测试",
+      "真实Trace分析",
+      "应用补丁/发布",
+      "性能或收益实验",
+      "独立RG1审查"
+    ],
+    "historical_tests": "P0/RS2文档只作历史证据，不冒称本轮运行",
+    "network": "官方Gitiles/GitHub页面部分失败；固定raw ViewRootImpl可读，未换pin",
+    "worktree": "存在大量未提交修改，当前实现引用以字节摘要固定，不假称属于HEAD",
+    "static_validation": {
+      "status": "pass",
+      "proposal_count": 4,
+      "source_snapshots": 7,
+      "fixed_evidence_excerpts": 21,
+      "project_byte_snapshots": 17,
+      "r00_gaps_covered": 3,
+      "planned_test_cases": 21,
+      "existing_test_groups_inspected": 3,
+      "native_build_or_tests_run": false
+    },
+    "markdown_sha256": "8a864e4fdd83395d46c14bf555818337c5ad474e13c17ddff0714c143588e5c2"
+  },
+  "delivery_boundary": {
+    "writes": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP02.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP02.json"
+    ],
+    "product_edits": false,
+    "shared_knowledge_edits": false,
+    "ledger_edits": false,
+    "real_private_data_used": false,
+    "internal_llm_called": false,
+    "published": false,
+    "other_topic_started": false,
+    "subagents_spawned": false
+  },
+  "handoff": {
+    "review": "RG1 核绘制",
+    "acceptance_meaning": "只代表研究准入，不代表实现/产品/收益或发布批准",
+    "after_review": [
+      "A10/A05实施",
+      "A17来源/gap登记",
+      "U01/G00事实/契约/预算对齐"
+    ],
+    "automatic_message_sent": false
+  },
+  "production_consumer_chain": [
+    {
+      "path": "native/analysis_unit.cpp",
+      "line_range": [
+        493,
+        524
+      ],
+      "meaning": "正式原生调查与受控补充范围",
+      "snapshot_ref": "native/analysis_unit.cpp"
+    },
+    {
+      "path": "native/unit_business.cpp",
+      "line_range": [
+        233,
+        281
+      ],
+      "meaning": "共用解释和建议投影",
+      "snapshot_ref": "native/unit_business.cpp"
+    },
+    {
+      "path": "native/unit_optimization_advisor.cpp",
+      "line_range": [
+        220,
+        249
+      ],
+      "meaning": "既有配方选择后调用external.resolve，稳定输出二级候选",
+      "snapshot_ref": "native/unit_optimization_advisor.cpp"
+    },
+    {
+      "path": "native/unit_optimization_evidence.cpp",
+      "line_range": [
+        44,
+        51
+      ],
+      "meaning": "明确拒绝未支持的语义adapter",
+      "snapshot_ref": "native/unit_optimization_evidence.cpp"
+    },
+    {
+      "path": "native/unit_resource_solution.cpp",
+      "line_range": [
+        8,
+        13
+      ],
+      "meaning": "RS2专项实际路由",
+      "snapshot_ref": "native/unit_resource_solution.cpp"
+    },
+    {
+      "path": "native/unit_list_solution.cpp",
+      "line_range": [
+        207,
+        230
+      ],
+      "meaning": "列表事实/门槛/语义门禁及策略执行",
+      "snapshot_ref": "native/unit_list_solution.cpp"
+    }
+  ]
+}

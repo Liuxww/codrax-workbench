@@ -1,0 +1,952 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP07",
+  "bundle": {
+    "revision": 1,
+    "author": "探归还",
+    "date": "2026-10-18",
+    "status": "research_pending_independent_review",
+    "reviewer": "RG2 核鸿蒙",
+    "owner": "A10",
+    "collaborating_owner": "A05"
+  },
+  "question": "OH Acquire/Release 的真实代次、最后使用和合法提前归还如何证明，并保留既有 Fence？",
+  "analysis_objectives": [
+    "frame_jank"
+  ],
+  "r00_refs": {
+    "index": "src/perfsage/knowledge/research_pool_index.json#RP07",
+    "index_sha256": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+    "handoff": "docs/agent-tasks/sprint-20261018/A17-handoff.md#R00",
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "k01_refs": [
+      "bufferqueue_wait",
+      "buffer_release"
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "S1",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "path": "surface/src/buffer_queue.cpp",
+      "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+      "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+      "snapshot_path": "outputs/buffer-solution-20261017/sources/oh/surface/src/buffer_queue.cpp",
+      "line_ranges": [
+        [
+          298,
+          359
+        ],
+        [
+          535,
+          536
+        ],
+        [
+          903,
+          1020
+        ],
+        [
+          1072,
+          1150
+        ],
+        [
+          1299,
+          1502
+        ],
+        [
+          1731,
+          1763
+        ]
+      ],
+      "verification": "local_raw_bytes_rehashed_matches_existing_public_download_receipt; commit_binding_from_pinned_url_not_fresh_network_verification"
+    },
+    {
+      "id": "S2",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "path": "surface/src/native_window.cpp",
+      "blob": "4d139db3a9e8b89655e34b9336ad7a2704bf8c19",
+      "sha256": "b34e2fd86894c42b8c8db977f689966a9e0c504bc8c920caa12f5fe864531104",
+      "snapshot_path": "outputs/buffer-solution-20261017/sources/oh/surface/src/native_window.cpp",
+      "line_ranges": [
+        [
+          196,
+          225
+        ]
+      ],
+      "verification": "local_raw_bytes_rehashed_matches_existing_public_download_receipt"
+    },
+    {
+      "id": "S3",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "path": "sync_fence/src/sync_fence.cpp",
+      "blob": "5e14ee8d20bf43cd1ada623902c7e066845e40c6",
+      "sha256": "4258e7c1909989a9eeab1499c3cec967d4c8d9e48356f3d6de1a132ca5385374",
+      "snapshot_path": "outputs/buffer-solution-20261017/sources/oh/sync_fence/src/sync_fence.cpp",
+      "line_ranges": [
+        [
+          65,
+          90
+        ]
+      ],
+      "verification": "local_raw_bytes_rehashed_matches_existing_public_download_receipt"
+    },
+    {
+      "id": "S4",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "path": "rosen/modules/render_service_base/src/pipeline/rs_surface_handler.cpp",
+      "blob": "ae2e264bc8ee351b811bb36e277fd787f6f63c48",
+      "sha256": "52b2ceeecb1c80a50212c7d4021469faa6439315775989e75abb1d6aa4597a2f",
+      "snapshot_path": "outputs/oh-guest-native-20261017/sources/graphic/rosen/modules/render_service_base/src/pipeline/rs_surface_handler.cpp",
+      "line_ranges": [
+        [
+          55,
+          97
+        ]
+      ],
+      "verification": "local_raw_bytes_rehashed; commit_binding_from_existing_fixed_source_study; fresh_git_rev_parse_timed_out_after_15s"
+    },
+    {
+      "id": "S5",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+      "blob": "003b8dda9f161460ac6633c157b185e920151cf7",
+      "sha256": "4cee511747f2aba9ff0b5be6c45eac1140132d1bdb780bf8256e69a370363631",
+      "snapshot_path": "outputs/oh-guest-native-20261017/sources/graphic/rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+      "line_ranges": [
+        [
+          975,
+          1098
+        ]
+      ],
+      "verification": "local_raw_bytes_rehashed; commit_binding_from_existing_fixed_source_study; fresh_git_rev_parse_timed_out_after_15s"
+    }
+  ],
+  "source_limitations": [
+    "Fixed GitHub page and raw URL both returned Cache miss through browser tool; no HEAD substitution",
+    "oh-hitrace mirror HEAD 0f54bbf905b0cb7323577d281f015d65e0a91487 was inventoried but no file from it supports these proposals",
+    "Upstream version is not device build equivalence",
+    "All blob hashes identify raw bytes; S1-S3 commit association relies on prior pinned public download receipt"
+  ],
+  "project_snapshot": {
+    "base_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "dirty_worktree": true,
+    "commit_is_not_claim_of_current_files": true,
+    "files": [
+      {
+        "path": "native/unit_buffer_dependencies.cpp",
+        "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+        "blob": "2f4d474e23ee5eb3a2fb522bd47502dbccfec9a7"
+      },
+      {
+        "path": "native/unit_buffer_solution.cpp",
+        "sha256": "d6c5d4149a8cd0dd3570533cdb70bebca9ea00836febc50a68413a414e5c1fb0",
+        "blob": "27c07415baca7e561643ed461dd5c37070b61c6d"
+      },
+      {
+        "path": "native/unit_optimization_advisor.cpp",
+        "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7",
+        "blob": "0c32621c30f1af11cf476aaaad5f7ebe4350488a"
+      },
+      {
+        "path": "native/unit_optimization_evidence.cpp",
+        "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85",
+        "blob": "e89edc7ac5b085114eaa226ba768dc7aa397874b"
+      },
+      {
+        "path": "native/unit_investigation.cpp",
+        "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+        "blob": "1c8a69c7f79943cf4dd0750f0b7b22fc0c7f0275"
+      },
+      {
+        "path": "tests/test_native_buffer_release_solution.py",
+        "sha256": "d4f8d249172bcd18b5e42c9c8c2dff103fc74a5600305d02e2979806c2536a5c",
+        "blob": "dd1bd84f9d0ef100c4cd3e737fbf9d4c130513ef"
+      }
+    ],
+    "research_time_drift": [
+      {
+        "path": "native/unit_optimization_advisor.cpp",
+        "previous_sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+        "rechecked_sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7",
+        "rechecked_ranges": [
+          [
+            67,
+            129
+          ],
+          [
+            210,
+            261
+          ]
+        ],
+        "result": "Buffer proof consumption and harmony exclusion unchanged; advice projection line offsets updated"
+      }
+    ]
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP07.oh-buffer-generation",
+      "disposition": "needs_context",
+      "implemented_subset": "ordinary observed Acquire/Release provenance and narrow same-Fence transformation",
+      "remaining": [
+        "ownership transitions can invalidate pairing",
+        "last CPU use and complete asynchronous use coverage require reviewed external facts",
+        "pure harmony advice consumer is excluded"
+      ],
+      "proposal_refs": [
+        "RP07.F01",
+        "RP07.M02",
+        "RP07.C03",
+        "RP07.E04"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP07.real-positive-capture",
+      "disposition": "needs_context",
+      "missing": [
+        "authorized device capture",
+        "actual consumer build/source mapping and reviewed effects",
+        "controlled before/after target feedback"
+      ],
+      "next": "G02/A16 and capture/build provider",
+      "proposal_refs": [
+        "RP07.E04"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP07.F01",
+      "question_id": "GAP.RP07.oh-buffer-generation",
+      "type": "fact_and_optimization_reuse",
+      "title": "复用观察代次与同 Fence 归还",
+      "status": "existing_capability_reuse",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S1",
+          "lines": [
+            903,
+            927
+          ],
+          "exact_excerpt": "mapIter->second.state = BUFFER_STATE_ACQUIRED;",
+          "semantics": "Only successful PopFromDirtyListLocked emits nested sequence; outer Acquire alone is insufficient",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S1",
+          "lines": [
+            1118,
+            1150
+          ],
+          "exact_excerpt": "freeList_.push_back(sequence);",
+          "semantics": "Release validates ACQUIRED/ATTACHED, saves/merges Fence, frees or deletes slot, then notifies; no signal prerequisite",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S2",
+          "lines": [
+            214,
+            225
+          ],
+          "exact_excerpt": "*fenceFd = releaseFence->Dup();",
+          "semantics": "Request returns release Fence to producer; resource ownership return differs from safe pixel overwrite",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S5",
+          "lines": [
+            1085,
+            1095
+          ],
+          "exact_excerpt": "auto preBuffer = surfaceHandler.GetPreBuffer();",
+          "semantics": "Release targets previous buffer, not automatically the newest Acquire",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_buffer_dependencies.cpp:123-162,289-368",
+        "native/unit_investigation.cpp:414-423",
+        "native/unit_optimization_advisor.cpp:67-86,246-261",
+        "native/unit_optimization_evidence.cpp:104-177",
+        "native/unit_buffer_solution.cpp:24-77",
+        "native/unit_source_verification.cpp:90-108",
+        "docs/native-buffer-release-solution.md",
+        "tests/test_native_buffer_release_solution.py:87-142"
+      ],
+      "required_facts": [
+        "same source and physical execution, host process lifetime, uint64 queueId and uint32 sequence",
+        "successful nested Acquire proof and first subsequent Release with no conflicting observed acquisition/release",
+        "known acquiring and releasing thread lifetimes",
+        "observed producer wait and admitted wake dependency",
+        "bounded complete pre-release calls and scheduler coverage",
+        "exact build and source block, reviewed last-use/Fence/independence/error contract",
+        "ownership continuity must not be contradicted; see RP07.M02"
+      ],
+      "observable_edges": [
+        "Acquire parent to nested sequence",
+        "same-host queue/sequence Acquire to Release provenance",
+        "Release to actual wake in admitted graph",
+        "review-bound calls to source transformation"
+      ],
+      "causal_conditions": [
+        "producer wait intersects actual independent work",
+        "last CPU access/submission finished and no later CPU access",
+        "same forwarded release Fence covers all asynchronous use",
+        "work has no Buffer/Fence/ordering dependency",
+        "release exactly once on success/error/cancel paths",
+        "external contract is attestation, not native proof of hidden uses"
+      ],
+      "counterexamples": [
+        "work reads buffer",
+        "Fence fails to cover second user or is replaced",
+        "hold/preBuffer still needed",
+        "wrong queue/seq or repeated acquisition without release",
+        "missing scheduler/source/build evidence",
+        "ownership transfer between Acquire and Release"
+      ],
+      "version_scope": {
+        "upstream_refs": [
+          "S1",
+          "S2",
+          "S5"
+        ],
+        "production_scope": "existing guest/AOSP advice population using host OH queue evidence; not pure harmony",
+        "unknown_device_build": "no_promotion"
+      },
+      "before_after_behavior": {
+        "before": "submit(buffer, fence); work(); consumer->ReleaseBuffer(buffer, fence);",
+        "after": "submit(buffer, fence); consumer->ReleaseBuffer(buffer, fence); work();",
+        "preserved": [
+          "same Buffer expression",
+          "same Fence expression",
+          "submit order",
+          "existing first cause and statistics",
+          "Fence window selection"
+        ],
+        "expected_gain_ns": null
+      },
+      "implementation_target": {
+        "cpp": [
+          "BufferDependencyIndex::release_facts",
+          "OptimizationEvidence::resolve_checked",
+          "prepare_buffer_release_change",
+          "SourceBlockVerifier::verify_block"
+        ],
+        "python": "existing input freezing/orchestration only",
+        "action": "reuse existing implementation; no duplicate rule",
+        "actual_application_change_site": "unknown until bound source snapshot and effects review are supplied"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "pre_release_call_cap": 128,
+        "scope": "existing admitted worker ranges intersected with selected scope",
+        "trace_copy": false,
+        "performance": "no new implementation cost; previous BR1 overhead is not claimed zero"
+      },
+      "test_cases": [
+        {
+          "id": "F01-positive",
+          "kind": "positive",
+          "input": "synthetic raw B/E and scheduler stream plus complete external contract; same pending Fence",
+          "expected": "existing level2 same-Fence reorder, gain unknown",
+          "reference": "tests/test_native_buffer_release_solution.py:87-104",
+          "execution": "existing_test_inspected_not_rerun"
+        },
+        {
+          "id": "F01-negative",
+          "kind": "negative",
+          "input": "missing Acquire/wrong sequence/intervening Release/reacquire/async work/invalid Fence/source mismatch",
+          "expected": "level1; base diagnosis retained",
+          "reference": "tests/test_native_buffer_release_solution.py:107-134",
+          "execution": "existing_test_inspected_not_rerun"
+        },
+        {
+          "id": "F01-missing",
+          "kind": "missing_evidence",
+          "input": "valid observed generation without effects contract",
+          "expected": "generation_observed with last_cpu_use and release_fence_coverage unknown; no final action",
+          "reference": "tests/test_native_buffer_release_solution.py:137-142",
+          "execution": "existing_test_inspected_not_rerun"
+        }
+      ],
+      "missing": [
+        "device positive example and actual application source/effects contract",
+        "general ownership transition support"
+      ],
+      "duplicate_of": [
+        "BR1:buffer_release",
+        "K01:bufferqueue_wait",
+        "K01:buffer_release"
+      ]
+    },
+    {
+      "proposal_key": "RP07.M02",
+      "question_id": "GAP.RP07.oh-buffer-generation",
+      "type": "matching_safety_gate",
+      "title": "所有权转移切断观察代次",
+      "status": "proposed_pending_native_counterexample_replay",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S1",
+          "lines": [
+            1374,
+            1418
+          ],
+          "exact_excerpt": "DeleteBufferInCache(sequence, lock);",
+          "semantics": "Consumer detach accepts ACQUIRED and deletes cache without ordinary Release",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S1",
+          "lines": [
+            1328,
+            1371
+          ],
+          "exact_excerpt": "ele.state = BUFFER_STATE_ACQUIRED;",
+          "semantics": "Consumer attach recreates ACQUIRED resource; outer trace occurs before validation",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S1",
+          "lines": [
+            1406,
+            1410
+          ],
+          "exact_excerpt": "\"sequence: %u invokerType: %u isReserveSlot: %u\",",
+          "semantics": "queueId and sequence concatenate without a separating space; version-specific parser required",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S1",
+          "lines": [
+            1421,
+            1502
+          ],
+          "exact_excerpt": "bufferQueueCache_.erase(sequence);",
+          "semantics": "Legacy AttachBuffer/DetachBuffer have bare function trace names; absent queue identity is a real observability gap",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_buffer_dependencies.cpp:29-47,123-162,289-336",
+        "native/unit_buffer_solution.cpp:33-44",
+        "docs/architecture-v1/contracts.md:60-70"
+      ],
+      "required_facts": [
+        "all F01 identity facts",
+        "same queue/seq scoped ownership boundary references",
+        "operation success or conservative unknown when only attempted transition observed",
+        "queue/process lifetime and event coverage",
+        "trusted ownership continuity evidence for unobservable paths before action promotion"
+      ],
+      "observable_edges": [
+        "scoped transfer between candidate Acquire and Release invalidates uninterrupted ownership",
+        "bare transfer names cannot select arbitrary queue"
+      ],
+      "causal_conditions": [
+        "candidate pairing spans ownership transfer on the same host resource",
+        "do not reuse old Acquire as current ownership provenance after transfer",
+        "failed attempts without outcome lower completeness rather than prove successful transfer",
+        "unrelated queues do not invalidate target"
+      ],
+      "counterexamples": [
+        "Acquire[10,12), consumer Detach[20,22), consumer Attach[30,32), Release[70,72) with same Q/S and known thread lifetime: current static checks can retain old Acquire",
+        "scoped Attach/Detach attempted but failed: no proven transfer",
+        "same sequence in another queue/process is unrelated",
+        "unobserved legacy bare transfer cannot establish continuity"
+      ],
+      "version_scope": {
+        "upstream_refs": [
+          "S1"
+        ],
+        "parser": "fixed AttachBufferToQueue/DetachBufferFromQueue formats; no broad name-based state inference",
+        "device_compatibility": "requires build/emitter mapping"
+      },
+      "before_after_behavior": {
+        "before": "latest ordinary Acquire plus first Release can span consumer detach/reattach",
+        "after": "contradicted or unverified continuity remains unknown for generation/action; retain existing Release wake and first cause",
+        "business_change": "conservative additional generation/action eligibility; not a frozen baseline rewrite"
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_buffer_dependencies.cpp::BufferDependencyIndex::Data",
+          "BufferDependencyIndex constructor",
+          "BufferDependencyIndex::release_facts",
+          "native/unit_buffer_solution.cpp admission if continuity evidence is added"
+        ],
+        "python": "only explicit input binding if a reviewed contract revision is agreed",
+        "contract_alignment": "A00/A10/A05 align optional provenance/continuity fields, contracts, UML and behavioral tests; do not silently change buffer-release-contract/1 guarantees",
+        "not_in_scope": "complete transfer/batch/shared-buffer engine"
+      },
+      "budget_cost": {
+        "planned_index": "O(T) compact boundary references, sorted by resource/time; binary/interval checks",
+        "additional_recursive_queries": 0,
+        "limits": "agree byte/candidate bound with U01/G00 before implementation; truncated coverage cannot promote",
+        "cancel": "poll existing ControlView",
+        "measured_cost": null
+      },
+      "test_cases": [
+        {
+          "id": "M02-positive",
+          "kind": "positive",
+          "input": "raw ordinary Acquire/Release then second Acquire/Release with known lifetimes",
+          "expected": "two distinct generations and existing ordinary behavior",
+          "execution": "planned_actual_native_ABI"
+        },
+        {
+          "id": "M02-transfer",
+          "kind": "negative",
+          "input": "raw legal consumer Acquire-detach-attach-Release plus real synthetic wake graph",
+          "expected": "no uninterrupted old generation or level2 promotion; base wait remains",
+          "execution": "static_control_flow_counterexample_only; native replay pending"
+        },
+        {
+          "id": "M02-format",
+          "kind": "negative",
+          "input": "concatenated queueId/sequence field, queueId above signed64 and sequence upper bound; invalid/overflow variants",
+          "expected": "valid scoped boundary decoded without narrowing; malformed rejected",
+          "execution": "planned_actual_native_ABI"
+        },
+        {
+          "id": "M02-coverage",
+          "kind": "missing_evidence",
+          "input": "bare Attach/Detach, queue cleanup, missing result/loss/ambiguous timestamp",
+          "expected": "unknown continuity; no invented transfer success",
+          "execution": "planned_actual_native_ABI"
+        },
+        {
+          "id": "M02-unrelated",
+          "kind": "countercounterexample",
+          "input": "other queue transfer and confirmed failed target transfer",
+          "expected": "other queue untouched; attempted target transition unresolved absent success facts",
+          "execution": "planned_actual_native_ABI"
+        },
+        {
+          "id": "M02-budget",
+          "kind": "budget_cancel",
+          "input": "boundary cap/128 calls/cancel reached",
+          "expected": "explicit partial/cancel and no promotion; old scope and statistics preserved",
+          "execution": "planned_actual_native_ABI"
+        }
+      ],
+      "missing": [
+        "native raw-input counterexample replay",
+        "complete successful transfer markers on device",
+        "reviewed continuity contract/version alignment",
+        "measured memory/time cost"
+      ],
+      "duplicate_of": []
+    },
+    {
+      "proposal_key": "RP07.C03",
+      "question_id": "GAP.RP07.oh-buffer-generation",
+      "type": "consumer_wiring",
+      "title": "纯 OH 合格证据接入既有归还配方",
+      "status": "proposed_explicit_platform_increment",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S1",
+          "lines": [
+            1118,
+            1150
+          ],
+          "exact_excerpt": "bufferElement.fence = fence;",
+          "semantics": "OH queue primitive supports the same preservation conditions; upstream alone does not prove consumer build or action site",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S4",
+          "lines": [
+            78,
+            90
+          ],
+          "exact_excerpt": "preBuffer_ = buffer_;",
+          "semantics": "OH consumer previous/current resource ownership must remain distinct",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_optimization_advisor.cpp:123-129,210-215,246-261",
+        "native/unit_optimization_evidence.cpp:113-138",
+        "native/unit_investigation.cpp:414-423",
+        "tests/test_native_buffer_release_solution.py:50-68,87-104"
+      ],
+      "required_facts": [
+        "actual harmony scope and admitted bufferqueue_wait",
+        "F01 evidence plus M02 continuity not contradicted",
+        "source/observation/thread identity and valid range",
+        "graphic_surface fixed build mapping with atrace host namespace",
+        "reviewed actual consumer change site/effects"
+      ],
+      "observable_edges": [
+        "common native facts to same buffer_release recipe",
+        "recipe-specific platform admission to existing resolver"
+      ],
+      "causal_conditions": [
+        "platform gate is the blocking edge after valid OH evidence exists",
+        "only buffer_release gains harmony applicability",
+        "preserve all source/resource/intent validation and baseline scope exclusions"
+      ],
+      "counterexamples": [
+        "only harmony label and no native wait/proof",
+        "unknown device build",
+        "AOSP-specific HWUI recipe under harmony",
+        "upstream emitter location offered as business change site",
+        "entry itself does not yet produce required facts"
+      ],
+      "version_scope": {
+        "upstream_refs": [
+          "S1",
+          "S4"
+        ],
+        "current": "advisor supports aosp/android/guest/zhuoyitong and explicitly excludes harmony",
+        "proposed": "only verified harmony buffer_release; no blanket platform expansion"
+      },
+      "before_after_behavior": {
+        "before": "pure harmony returns platform_or_population_not_in_scope before recipe selection",
+        "after": "eligible harmony buffer_release reaches existing resolver; missing facts remain explicit, other recipes retain platform restrictions",
+        "expected_gain_ns": null,
+        "preserved": [
+          "Fence selection",
+          "root cause order and statistics",
+          "existing guest behavior"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_optimization_advisor.cpp::platform_supported/advise and per-recipe admission",
+          "existing OptimizationEvidence and BufferReleaseSolution reused"
+        ],
+        "python": "orchestration only; no shadow queue rule",
+        "alignment": "A10/A05 coordinate recipe applicability, contracts/UML and end-to-end tests; pure OH original input must exercise real native scope"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "planned_cost": "constant applicability check per existing recipe candidate",
+        "source_scope": "unchanged",
+        "measured_cost": null
+      },
+      "test_cases": [
+        {
+          "id": "C03-positive",
+          "kind": "positive",
+          "input": "genuine synthetic harmony raw input through official native request and selected scope with complete queue/effects evidence",
+          "expected": "same buffer_release level2 same-Fence plan",
+          "execution": "planned; not platform-string substitution of a guest result"
+        },
+        {
+          "id": "C03-entries",
+          "kind": "entry_consistency",
+          "input": "normal frame/Fence and already supported startup entry where OH source scope exists",
+          "expected": "common facts and recipe; unsupported entry reported, not claimed passed",
+          "execution": "planned_actual_native_ABI"
+        },
+        {
+          "id": "C03-negative",
+          "kind": "negative",
+          "input": "unknown build/no contract/other AOSP recipe/unknown platform/baseline side",
+          "expected": "no unauthorized promotion or blanket recipe expansion",
+          "execution": "planned_actual_native_ABI"
+        },
+        {
+          "id": "C03-invariants",
+          "kind": "regression",
+          "input": "unchanged frozen guest/AOSP cases plus approved OH additions",
+          "expected": "old first cause/statistics/Fence behavior equal; new advice separately asserted",
+          "execution": "planned_after_native_build"
+        }
+      ],
+      "missing": [
+        "actual harmony raw-input native end-to-end evidence",
+        "recipe applicability contract alignment",
+        "actual device source/effects contract"
+      ],
+      "duplicate_of": [
+        "BR1:buffer_release transformation only; wiring increment is new"
+      ]
+    },
+    {
+      "proposal_key": "RP07.E04",
+      "question_id": "GAP.RP07.real-positive-capture",
+      "type": "fact_acquisition_and_validation",
+      "title": "最后使用与安全复用证据包",
+      "status": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S1",
+          "lines": [
+            535,
+            536
+          ],
+          "exact_excerpt": "retval.fence = bufferQueueCache_[retval.sequence].fence;",
+          "semantics": "Reusable slot returns a Fence; slot availability alone does not prove writable pixels",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S3",
+          "lines": [
+            65,
+            90
+          ],
+          "exact_excerpt": "retCode = poll(&pollfds, 1, timeout);",
+          "semantics": "Wait completion includes timeout/error handling and has no own same-name trace emission here",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S5",
+          "lines": [
+            1034,
+            1053
+          ],
+          "exact_excerpt": "surfaceHandler.SetHoldBuffer(surfaceBuffer);",
+          "semantics": "Acquire may hold without actual current-buffer consumption",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "S1",
+          "lines": [
+            1000,
+            1019
+          ],
+          "exact_excerpt": "auto ret = ReleaseBuffer(dropBuffer.first, dropBuffer.second);",
+          "semantics": "Dropped queued content also returns through Release, without proving presentation",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_buffer_dependencies.cpp:295-300,332-368",
+        "native/unit_buffer_solution.cpp:27-76",
+        "native/unit_optimization_evidence.cpp:104-177",
+        "docs/native-buffer-release-solution.md",
+        "docs/architecture-v1/oh-guest-native-frame-chain.md:33-100 and section 6"
+      ],
+      "required_facts": [
+        "reviewed build/source/capture mapping and known event coverage",
+        "successful queue operations with queue/process lifetime, seq and ownership generation",
+        "actual caller last CPU use plus no-later-access proof",
+        "all asynchronous users and covering Fence submit/merge/transfer mapping",
+        "request branch/result, returned Fence and selected generation",
+        "same-operation target feedback and normal comparison for effect validation"
+      ],
+      "observable_edges": [
+        "successful ownership operations",
+        "consumer submit/use to covering Fence",
+        "Release stored Fence to reuse-return Fence",
+        "target submit to target feedback only when explicit identity exists"
+      ],
+      "causal_conditions": [
+        "all CPU accesses finish before moved Release",
+        "all later asynchronous access remains covered by forwarded Fence",
+        "independent work has no hidden resource/order effects",
+        "exactly-once release on all outcomes",
+        "early ownership return may still be blocked by the same Fence; gain must be measured"
+      ],
+      "instrumentation_requirements": [
+        {
+          "site": "S1 Acquire success, Release state update/free-or-delete/return, actual Attach/Detach success and cleanup/delete effects",
+          "fields": [
+            "source/build/clock",
+            "host process incarnation",
+            "queueId and lifetime epoch",
+            "seq and ownership generation",
+            "op id",
+            "prior/new state",
+            "result",
+            "event identity"
+          ],
+          "existing_marker_limit": "Attach/Detach trace attempts precede validation; bare APIs lack identity"
+        },
+        {
+          "site": "actual consumer caller after final CPU submission/use and relinquishment of CPU references",
+          "fields": [
+            "resource generation",
+            "consumer task/thread incarnation",
+            "source file/symbol/build hash",
+            "submit op id",
+            "end time",
+            "review reference for branches and hidden references"
+          ],
+          "existing_marker_limit": "no existing function name proves last use"
+        },
+        {
+          "site": "actual asynchronous submission/Fence merge and handoff before Release",
+          "fields": [
+            "resource generation",
+            "all submit/use ids",
+            "stable Fence object/timeline-point identity",
+            "merge input/output and process transfer mapping",
+            "coverage review"
+          ],
+          "existing_marker_limit": "fd number alone is reusable and insufficient"
+        },
+        {
+          "site": "S1 ReuseBuffer return and S2 Fence duplication, plus Release free-list/delete branch",
+          "fields": [
+            "release/request op ids",
+            "selected seq/generation",
+            "returned Fence identity",
+            "wait reason/result",
+            "slot disposition"
+          ],
+          "existing_marker_limit": "notification or return time is not signal/success proof"
+        },
+        {
+          "site": "existing target submission/presentation instrumentation",
+          "fields": [
+            "target content/submit identity",
+            "Fence result or trusted signal",
+            "visible feedback endpoint",
+            "normal control and workload/build identity"
+          ],
+          "existing_marker_limit": "preserve existing Fence window selection; signal is optional for legal handoff but needed for claims that depend on it"
+        }
+      ],
+      "counterexamples": [
+        "submit marker precedes later CPU read",
+        "hidden second asynchronous consumer not covered",
+        "fd reuse or Fence wait timeout/error",
+        "hold/preBuffer misidentified as completed use",
+        "early return leaves same Fence bottleneck",
+        "no target feedback endpoint or normal control",
+        "Release is for dropped content"
+      ],
+      "version_scope": {
+        "upstream_refs": [
+          "S1",
+          "S2",
+          "S3",
+          "S5"
+        ],
+        "new_markers": "requirements only, not current API or retroactively available facts",
+        "device_scope": "requires authorized build/capture provider; no private data accessed in RP07"
+      },
+      "before_after_behavior": {
+        "before": "native last_cpu_use and release_fence_coverage are unknown; external attestation permits narrow existing transform",
+        "after": "precise acquisition/review plan can supply or refute missing facts; no automatic rule or action activation",
+        "expected_gain_ns": null
+      },
+      "implementation_target": {
+        "cpp": [
+          "existing BufferDependencyIndex/OptimizationEvidence/BufferReleaseSolution consume aligned evidence",
+          "emitter additions belong to actual device consumer and queue source owners, not a fabricated PerfSage patch"
+        ],
+        "python": "authorized evidence freezing/metadata/orchestration only",
+        "contracts": "new fields require explicit owner alignment; reuse existing fields when adequate"
+      },
+      "budget_cost": {
+        "capture_overhead": "unmeasured; bound events/bytes and record loss",
+        "analysis": "compact immutable evidence references within frozen scope; no whole Trace copying or new recursion",
+        "benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "id": "E04-positive",
+          "kind": "positive",
+          "input": "reviewable test consumer before/after same-Fence reorder with pending Fence and complete review/capture",
+          "expected": "correct ownership and pixels, exactly-once release; effect measured independently",
+          "execution": "requires authorized capture provider; not executed"
+        },
+        {
+          "id": "E04-negative",
+          "kind": "negative",
+          "input": "second user omitted/fd reused/Fence error/later CPU read/double-release",
+          "expected": "refute action or remain needs_context",
+          "execution": "planned"
+        },
+        {
+          "id": "E04-no-gain",
+          "kind": "counterexample",
+          "input": "ownership returned earlier but same pending Fence delays safe reuse",
+          "expected": "no claimed end-to-end gain from work/wait overlap",
+          "execution": "planned"
+        },
+        {
+          "id": "E04-stop",
+          "kind": "rollback",
+          "input": "correctness, target latency or resource cost worsens",
+          "expected": "restore original order/build; retain measurements and failure evidence",
+          "execution": "planned"
+        }
+      ],
+      "missing": [
+        "actual source reviewed effects and complete lifetime/transfer coverage",
+        "authorized real positive capture and normal control",
+        "target visible feedback and controlled before/after measurements",
+        "complex RAII/cross-thread/batch/shared-buffer proofs"
+      ],
+      "duplicate_of": [
+        "BR1 existing external resource/effect contract; increment is precise acquisition plan"
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "U1",
+      "state": "needs_context",
+      "proposal_refs": [
+        "RP07.M02"
+      ],
+      "detail": "Static legal transfer counterexample requires actual native raw-input replay before claiming reproduced implementation failure",
+      "owner": "A10/A16"
+    },
+    {
+      "id": "U2",
+      "state": "needs_context",
+      "proposal_refs": [
+        "RP07.C03"
+      ],
+      "detail": "Pure harmony actual entry, recipe-specific applicability and complete native pipeline still require implementation and verification",
+      "owner": "A10/A05"
+    },
+    {
+      "id": "U3",
+      "state": "needs_context",
+      "proposal_refs": [
+        "RP07.E04"
+      ],
+      "detail": "Device build/emitter mapping, reviewed effects, real positive and effect validation are absent",
+      "owner": "G02/A16 and authorized capture/build provider"
+    },
+    {
+      "id": "U4",
+      "state": "no_observable_rule",
+      "proposal_refs": [
+        "RP07.M02",
+        "RP07.E04"
+      ],
+      "detail": "Bare AttachBuffer/DetachBuffer, unrecorded queue epoch/transfer result and hidden references cannot be reconstructed by nearest time or seq equality",
+      "owner": "A10"
+    },
+    {
+      "id": "U5",
+      "state": "rejected_claims",
+      "detail": "Release proves GPU finished/presented; release thread owns whole wait; latest node event selects generation; observed work/wait overlap equals savings; unknown means zero/normal; upstream emitter is actual patch site"
+    }
+  ],
+  "validation": {
+    "scope": "research artifact structural/source checks only",
+    "native_build_run": false,
+    "product_tests_run": false,
+    "real_trace_read": false,
+    "private_material_read": false,
+    "internal_llm_called": false,
+    "published": false,
+    "other_topics_started": false,
+    "historical_tests": "BR1 records and checked test source are prior evidence, not newly executed results",
+    "effect_validated": false
+  },
+  "handoff": {
+    "review": "RG2 核鸿蒙",
+    "implementation_if_accepted": [
+      "A10 绘研",
+      "A05 开方"
+    ],
+    "dedup": "A17 K02",
+    "independent_verification": "A16/G02",
+    "approval_scope": "research acceptance only; no production activation or business benefit approval"
+  }
+}

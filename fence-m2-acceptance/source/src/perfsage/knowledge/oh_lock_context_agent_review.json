@@ -1,0 +1,22 @@
+{
+  "schema":"codrax-external-lock-agent-review/1",
+  "agent":"external_codex",
+  "handler":"oh_ffrt_lock_context_v1",
+  "reason":"The eight pinned FFRT source excerpts prove point-marker semantics and distinguish task GID from owner identity. Implement only a bounded cross-segment observation context in the existing C++ lifecycle source. It augments actual common analysis evidence and does not create a guessed lock root or increase measured Running impact.",
+  "claims":[
+    "At FFRT commit 8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b, FFBKmtx/smx/cnd/cnt and FFWK are immediate StartTrace/FinishTrace callsite observations, not wait-duration spans.",
+    "With one process-scoped task submission and nonoverlapping complete observed execution segments, a unique lock-related block point in the preceding segment and unique FFWK inside the observed gap can form a cross-thread task resumption context.",
+    "The gap and its two portions before/after FFWK are measured between observed endpoints only. Missing execution records, fast paths, timeout/notify races and unobserved Ready transitions prevent inferring pure lock wait, ownership, queue delay or critical-path contribution."
+  ],
+  "required_facts":["exact FFRT component commit and process-scoped uint64 GID capture mapping","one task submission and nonoverlapping complete observed execution segments","one complete lock/condition block point in the immediately previous segment","one complete same-process same-task FFWK inside the segment gap","source-backed producer semantics and immutable native artifact"],
+  "counterexamples":["missing/duplicate submissions or overlapping segments","wrong process, task GID or missing actor incarnation","multiple block points or multiple wakes","non-lock block tag, truncated/async marker","wake inside preceding execution or crossing resume","fast path without a segment gap","unobserved execution records and timeout wake cannot establish a lock holder or pure wait"],
+  "tests":["four lock/condition tags and uint64-max GID","native before/after wake endpoint arithmetic","task migration retains prior and current thread identities","actual common query and explanation includes context without changing measured impact","half-open query and zero source budget","default legacy/wrong artifact cannot enable capability","2000-task source and 100 bounded context queries"],
+  "model_review_corrections":[
+    "The model's phrase non-execution gap is narrowed to observed execution gap: capture completeness is not established by the supplied source or two spans.",
+    "A statement about WeNotifyProc was outside the selected literal excerpts; it is not used by this implementation.",
+    "FFWK emitter is a wake-path observer, not automatically the mutex holder, unlocker, Ready timestamp or causal blocker."
+  ],
+  "native_files":["native/public_lifecycle.cpp","native/public_lifecycle.h"],
+  "integration_files":["src/perfsage/analysis/public_lifecycle.py","src/perfsage/analysis/public_mechanisms.py"],
+  "release_approved":false
+}

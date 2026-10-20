@@ -1,0 +1,157 @@
+{
+  "schema": "perfsage-root-cause-corpus/1",
+  "source_trace": "donghu.ftrace",
+  "source_sha256": "e15d3dfc7963739c648a3f4f40095cabff19716575949bf38ea02ef732672b25",
+  "timestamp_origin_us": 13762791708,
+  "analysis_policy": {
+    "supply_threshold_ms": 110,
+    "low_priority_threshold": 100,
+    "low_priority_min_duration_ms": 0,
+    "low_priority_min_runnable_ratio": 0,
+    "function_load_min_duration_ms": 0,
+    "function_load_min_running_ratio": 0,
+    "sleep_wakeup_min_duration_us": 100
+  },
+  "records": [
+    {
+      "name": "running_supply",
+      "path": "running_supply.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13762791709,
+      "end_time_us": 13762912708,
+      "io_name": null,
+      "expected_mechanism": "cpu_supply",
+      "expected_nested_mechanism": null
+    },
+    {
+      "name": "running_high_load",
+      "path": "running_high_load.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13763791709,
+      "end_time_us": 13763912708,
+      "io_name": null,
+      "expected_mechanism": "function_load",
+      "expected_nested_mechanism": null
+    },
+    {
+      "name": "runnable_priority",
+      "path": "runnable_priority.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13764791709,
+      "end_time_us": 13764917708,
+      "io_name": null,
+      "expected_mechanism": "priority_insufficiency",
+      "expected_nested_mechanism": null
+    },
+    {
+      "name": "d_lock",
+      "path": "d_lock.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13765791709,
+      "end_time_us": 13765912708,
+      "io_name": null,
+      "expected_mechanism": "lock_contention",
+      "expected_nested_mechanism": null
+    },
+    {
+      "name": "io_file",
+      "path": "io_file.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13766791709,
+      "end_time_us": 13766912708,
+      "io_name": "cache.db",
+      "expected_mechanism": "io_blocking",
+      "expected_nested_mechanism": null
+    },
+    {
+      "name": "sleep_direct_high_load",
+      "path": "sleep_direct_high_load.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13767791709,
+      "end_time_us": 13767912708,
+      "io_name": null,
+      "expected_mechanism": "sleep_dependency",
+      "expected_nested_mechanism": "function_load"
+    },
+    {
+      "name": "sleep_indirect_exclusive",
+      "path": "sleep_indirect_exclusive.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13768791709,
+      "end_time_us": 13768912708,
+      "io_name": null,
+      "expected_mechanism": "sleep_dependency",
+      "expected_nested_mechanism": "function_load"
+    },
+    {
+      "name": "sleep_multi_aggregate",
+      "path": "sleep_multi_aggregate.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13769791709,
+      "end_time_us": 13770024708,
+      "io_name": null,
+      "expected_mechanism": "sleep_dependency",
+      "expected_nested_mechanism": "function_load"
+    },
+    {
+      "name": "sleep_supply",
+      "path": "sleep_supply.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13770791709,
+      "end_time_us": 13770912708,
+      "io_name": null,
+      "expected_mechanism": "sleep_dependency",
+      "expected_nested_mechanism": "cpu_supply"
+    },
+    {
+      "name": "sleep_priority",
+      "path": "sleep_priority.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13771791709,
+      "end_time_us": 13771912708,
+      "io_name": null,
+      "expected_mechanism": "sleep_dependency",
+      "expected_nested_mechanism": "priority_insufficiency"
+    },
+    {
+      "name": "sleep_lock",
+      "path": "sleep_lock.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13772791709,
+      "end_time_us": 13772912708,
+      "io_name": null,
+      "expected_mechanism": "sleep_dependency",
+      "expected_nested_mechanism": "lock_contention"
+    },
+    {
+      "name": "sleep_io",
+      "path": "sleep_io.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13773791709,
+      "end_time_us": 13773912708,
+      "io_name": "dependency.db",
+      "expected_mechanism": "sleep_dependency",
+      "expected_nested_mechanism": "io_blocking"
+    },
+    {
+      "name": "sleep_short_ignored",
+      "path": "sleep_short_ignored.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13774791709,
+      "end_time_us": 13774796958,
+      "io_name": null,
+      "expected_mechanism": "function_load",
+      "expected_nested_mechanism": null
+    },
+    {
+      "name": "sleep_missing_wakeup",
+      "path": "sleep_missing_wakeup.ftrace",
+      "thread_id": 17267,
+      "start_time_us": 13775791709,
+      "end_time_us": 13775911908,
+      "io_name": null,
+      "expected_mechanism": "unknown",
+      "expected_nested_mechanism": null
+    }
+  ]
+}

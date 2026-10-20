@@ -1,0 +1,100 @@
+{
+  "android16": {
+    "rendering": [
+      {"title": "Android Developers: Rendering", "url": "https://developer.android.com/topic/performance/rendering"},
+      {"title": "Android Developers: Slow rendering and jank", "url": "https://developer.android.com/topic/performance/vitals/render"},
+      {"title": "Android Developers: UI jank detection", "url": "https://developer.android.com/studio/profile/jank-detection"}
+    ],
+    "scheduling": [
+      {"title": "Android Developers: Slow rendering — thread scheduling delays", "url": "https://developer.android.com/topic/performance/vitals/render"}
+    ],
+    "priority_inheritance": [
+      {"title": "AOSP: Priority inheritance", "url": "https://source.android.com/docs/core/architecture/ipc/priority-inheritance"}
+    ],
+    "binder_threading": [
+      {"title": "AOSP: Binder handle threads", "url": "https://source.android.com/docs/core/architecture/ipc/binder-threading"},
+      {"title": "AOSP: Binder overview", "url": "https://source.android.com/docs/core/architecture/ipc/binder-overview"}
+    ],
+    "aidl_api_design": [
+      {"title": "AOSP: Stable AIDL API guidelines", "url": "https://source.android.com/docs/core/architecture/aidl/stable-aidl-apis"}
+    ],
+    "task_profiles": [
+      {"title": "AOSP: Cgroup abstraction layer and task profiles", "url": "https://source.android.com/docs/core/perf/cgroups"},
+      {"title": "AOSP Android 16 task profiles", "url": "https://android.googlesource.com/platform/system/core/+/android16-release/libprocessgroup/profiles/task_profiles.json"}
+    ],
+    "performance_hints": [
+      {"title": "Android API: PerformanceHintManager.Session", "url": "https://developer.android.com/reference/android/os/PerformanceHintManager.Session.html"},
+      {"title": "AOSP: Performance Hint API", "url": "https://source.android.com/docs/core/perf/performance-hint-api"},
+      {"title": "Android Developers: Android Dynamic Performance Framework", "url": "https://developer.android.com/games/optimize/adpf"}
+    ],
+    "pi_locks": [
+      {"title": "Linux kernel: RT-mutex implementation design", "url": "https://docs.kernel.org/locking/rt-mutex-design.html"},
+      {"title": "Linux kernel: Lock types and their rules", "url": "https://docs.kernel.org/locking/locktypes.html"}
+    ],
+    "memory": [
+      {"title": "Android Developers: Overview of measuring app performance", "url": "https://developer.android.com/topic/performance/measuring-performance"},
+      {"title": "Android Developers: App code is memory", "url": "https://developer.android.com/topic/performance/memory/guide/app-code"}
+    ],
+    "gc": [
+      {"title": "AOSP: Debug ART garbage collection", "url": "https://source.android.com/docs/core/runtime/gc-debug"},
+      {"title": "AOSP: Android runtime and Dalvik", "url": "https://source.android.com/docs/core/runtime"},
+      {"title": "Android Developers: Overview of memory management", "url": "https://developer.android.com/topic/performance/memory-overview"},
+      {"title": "Android Developers: Manage your app's memory", "url": "https://developer.android.com/topic/performance/memory/manage-app-memory"},
+      {"title": "Android Developers: Slow rendering and GC", "url": "https://developer.android.com/topic/performance/vitals/render"},
+      {"title": "Android API: ART runtime GC statistics", "url": "https://developer.android.com/reference/android/os/Debug#getRuntimeStats()"},
+      {"title": "Android NDK: JNI tips", "url": "https://developer.android.com/ndk/guides/jni-tips"}
+    ],
+    "profiles": [
+      {"title": "Android Developers: Baseline Profiles overview", "url": "https://developer.android.com/topic/performance/baselineprofiles/overview"},
+      {"title": "Android Developers: Benchmark Baseline Profiles", "url": "https://developer.android.com/topic/performance/baselineprofiles/measure-baselineprofile"},
+      {"title": "Android Developers: Debug Baseline Profiles", "url": "https://developer.android.com/topic/performance/baselineprofiles/debug-baseline-profiles"},
+      {"title": "Android Developers: Create Startup Profiles", "url": "https://developer.android.com/topic/performance/startupprofiles/dex-layout-optimizations"}
+    ],
+    "jit": [
+      {"title": "AOSP: Implement ART just-in-time compiler", "url": "https://source.android.com/docs/core/runtime/jit-compiler"},
+      {"title": "AOSP: Configure ART and dexpreopt", "url": "https://source.android.com/docs/core/runtime/configure"},
+      {"title": "AOSP: Boot image profiles", "url": "https://source.android.com/docs/core/runtime/boot-image-profiles"},
+      {"title": "AOSP: ART Service configuration", "url": "https://source.android.com/docs/core/runtime/configure/art-service"}
+    ],
+    "shader": [
+      {"title": "Android Developers: Vulkan shader compilers on Android", "url": "https://developer.android.com/ndk/guides/graphics/shader-compilers"},
+      {"title": "Android Developers: Native and proprietary Vulkan engines", "url": "https://developer.android.com/games/develop/vulkan/native-engine-support"}
+    ],
+    "render_phases": [
+      {"title": "Android Developers: How Android draws views", "url": "https://developer.android.com/guide/topics/ui/how-android-draws"},
+      {"title": "Android Developers: Profile GPU rendering stages", "url": "https://developer.android.com/topic/performance/rendering/profile-gpu"},
+      {"title": "Android Developers: Performance and view hierarchies", "url": "https://developer.android.com/topic/performance/rendering/optimizing-view-hierarchies"},
+      {"title": "Android Developers: Slow rendering", "url": "https://developer.android.com/topic/performance/vitals/render"}
+    ],
+    "graphics_pipeline": [
+      {"title": "AOSP: Android graphics", "url": "https://source.android.com/docs/core/graphics"},
+      {"title": "AOSP: Graphics architecture", "url": "https://source.android.com/docs/core/graphics/architecture"},
+      {"title": "AOSP: Synchronization framework", "url": "https://source.android.com/docs/core/graphics/sync"},
+      {"title": "AOSP: Hardware Composer HAL", "url": "https://source.android.com/docs/core/graphics/hwc"},
+      {"title": "Perfetto: Android jank detection with FrameTimeline", "url": "https://perfetto.dev/docs/data-sources/frametimeline"}
+    ]
+  },
+  "openharmony": {
+    "trace_semantics": [
+      {"title": "OpenHarmony: 常用Trace使用指导", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/performance/common-trace-using-instructions.md"}
+    ],
+    "trace_collection": [
+      {"title": "OpenHarmony: HiTrace 采集与标签", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/dfx/hitrace.md"},
+      {"title": "OpenHarmony: HiTraceMeter 用户态打点", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/dfx/hitracemeter-view.md"}
+    ],
+    "jank_diagnostics": [
+      {"title": "OpenHarmony: 主线程超时事件", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/dfx/hiappevent-watcher-mainthreadjank-events.md"}
+    ]
+  },
+  "harmony": {
+    "concurrency": [
+      {"title": "Huawei Developer: Overview of Concurrency in Time-Consuming Tasks", "url": "https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V14/time-consuming-task-overview-V14"}
+    ],
+    "performance_hint": [
+      {"title": "Huawei Developer: HarmonyOS system performance optimization", "url": "https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/fast-introduction"}
+    ],
+    "rendering": [
+      {"title": "Huawei Developer: Building a Rendering Node", "url": "https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ndk-embed-render-components"}
+    ]
+  }
+}

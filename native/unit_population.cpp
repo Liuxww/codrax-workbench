@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -1139,9 +1140,18 @@ void merge_record_array(V& destination,const V& source,const char* field) {
     if(!has(destination,field))destination[field]=V::array();
     auto* existing=std::get_if<A>(&get(destination,field)->data);
     if(!existing)throw std::invalid_argument(std::string("unit business field is not an array: ")+field);
-    std::set<std::string> seen;
-    for(const auto& row:*existing)seen.insert(row.json());
-    for(const auto& row:*incoming)if(seen.insert(row.json()).second)existing->push_back(row);
+    // Index owned rows, not another copy of every serialized evidence tree.
+    // Hash collisions still compare canonical JSON: deduplication is exact.
+    std::map<std::size_t,std::vector<std::size_t>> seen;
+    for(std::size_t index=0;index<existing->size();++index)
+        seen[std::hash<std::string>{}((*existing)[index].json())].push_back(index);
+    for(const auto& row:*incoming) {
+        const auto canonical=row.json();auto& indices=seen[std::hash<std::string>{}(canonical)];
+        const bool duplicate=std::any_of(indices.begin(),indices.end(),[&](std::size_t index) {
+            return (*existing)[index].json()==canonical;
+        });
+        if(!duplicate){indices.push_back(existing->size());existing->push_back(row);}
+    }
 }
 
 // M02 global output owns only bounded references to already verified immutable
@@ -1386,7 +1396,7 @@ struct GlobalMatchingAuditCollector {
     }
 };
 
-void merge_unit_frame_contracts(V& destination,const std::vector<V>& analyses) {
+void merge_unit_frame_contracts(V& destination,const std::vector<const V*>& analyses) {
     A rows,pairs,limitations,references;std::map<std::string,V> rows_by_id,pairs_by_id,refs_by_id;
     std::set<std::string> limitation_ids;std::map<std::string,V> profiles;
     std::vector<std::string> profile_order;
@@ -1399,8 +1409,9 @@ void merge_unit_frame_contracts(V& destination,const std::vector<V>& analyses) {
             if(inserted)output.push_back(row);
         }
     };
-    for(const auto& analysis:analyses) {
-        const auto* contract=get(analysis,"comparison_contract");if(!contract)continue;
+    for(const auto* analysis:analyses) {
+        const auto* original=get(*analysis,"comparison_contract");if(!original)continue;
+        const auto projected=matching_legacy_contract(*original);const auto* contract=&projected;
         const auto* part=get(*contract,"frame_matching");if(!part||!object(part))continue;
         if(matching.null())matching=*part;
         else if(str(matching,"schema")!=str(*part,"schema")||str(matching,"algorithm")!=str(*part,"algorithm"))
@@ -1432,10 +1443,11 @@ void merge_unit_frame_contracts(V& destination,const std::vector<V>& analyses) {
     destination["comparison_contract"]["frame_matching"]=std::move(matching);
     destination["comparison_contract"]["frame_matches"]=V(std::move(pairs));
 }
-void merge_fragment_inventories(V& destination,const std::vector<V>& analyses) {
+void merge_fragment_inventories(V& destination,const std::vector<const V*>& analyses) {
     V inventory,global_inventory;std::string global_identity;std::size_t planning_units=0;A sources;std::set<std::string> source_ids;
-    for(const auto& analysis:analyses) {
-        const auto* contribution=get(analysis,"fragment_inventory");if(!contribution||!object(contribution))continue;
+    for(const auto* analysis:analyses) {
+        const auto* original=get(*analysis,"fragment_inventory");if(!original||!object(original))continue;
+        const auto projected=copy_without_unit_render_metadata(*original);const auto* contribution=&projected;
         const bool planned=int_at(*contribution,"candidate_fragments").value_or(0)>0;
         const auto identity=str(*contribution,"global_plan_identity");
         if(!identity.empty()) {
@@ -1950,6 +1962,21 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             {"_native_explanation_coverage_inputs",coverage_inputs}});
         if(!content_primary.null())calculations.back()["native_window_conclusion"]=std::move(content_primary);
         if(!window.trace_bounds_ms.null())calculations.back()["trace_bounds_ms"]=window.trace_bounds_ms;
+        if(!scopes.presentation_ledgers.null()) {
+            // M2 diagnose-only facts: one ledger per source+window, projected by
+            // window row identity. Earlier windows keep their own ledger.
+            if(const auto* ledgers=std::get_if<A>(&scopes.presentation_ledgers.data))
+                for(const auto& ledger:*ledgers) {
+                    const auto* ledger_window=get(ledger,"window");
+                    const auto ledger_row=ledger_window?int_at(*ledger_window,"row"):std::nullopt;
+                    if(!ledger_row||*ledger_row!=row_number)continue;
+                    A current;
+                    if(const auto* existing=std::get_if<A>(&calculations.back().at("presentation_ledgers").data))
+                        current=*existing;
+                    current.push_back(ledger);
+                    calculations.back()["presentation_ledgers"]=V(std::move(current));
+                }
+        }
         if(window.skipped_invalid)calculations.back()["skipped_invalid"]=true;
         if(short_observation) {
             for(const auto* key:{"renderthread_submission","submission_sequence","draw_sequence",
@@ -2152,7 +2179,7 @@ V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
         if(!array(get(analysis,field)))analysis[field]=V::array();
     return V(O{{"receipt",std::move(receipt)},{"analysis",std::move(analysis)}});
 }
-V compose_business_result(const std::vector<V>& analyses,const V& reduction,const V& frozen_input) {
+V compose_business_result(const std::vector<const V*>& analyses,const V& reduction,const V& frozen_input) {
     if(analyses.empty()) {
         V result=O{};
         const auto* manifest=get(frozen_input,"manifest");
@@ -2212,14 +2239,16 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
         }
         return V(std::move(result));
     }
-    V result=copy_without_unit_render_metadata(analyses.front());
+    V result=matching_legacy_analysis(*analyses.front());
     if(!object(&result))throw std::invalid_argument("unit business analysis must be an object");
     // Inventory counts are additive only across distinct source identities.
     // Do not leave the first shard's totals in a multi-execution report.
     std::map<std::string,V> source_frames;std::set<std::string> inventory_applications;
     bool inventory_complete=true;
-    for(const auto& analysis:analyses) {
-        const auto* inventory=get(analysis,"frame_inventory");
+    for(const auto* analysis:analyses) {
+        const auto* original=get(*analysis,"frame_inventory");
+        const auto projected=original?copy_without_unit_render_metadata(*original):V();
+        const auto* inventory=&projected;
         const auto* contributions=inventory?array(get(*inventory,"source_counts")):nullptr;
         if(!contributions){inventory_complete=false;continue;}
         if(const auto* names=array(get(*inventory,"applications")))for(const auto& name:*names)
@@ -2247,19 +2276,22 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
             inventory[field]=total;
         }
         A contributions;for(const auto& [id,row]:source_frames){(void)id;contributions.push_back(row);}
-        for(const auto& analysis:analyses)if(const auto* original=get(analysis,"frame_inventory"))
-            merge_record_array(inventory,*original,"present_fences");
+        for(const auto* analysis:analyses)if(const auto* original=get(*analysis,"frame_inventory")) {
+            const auto projected=copy_without_unit_render_metadata(*original);
+            merge_record_array(inventory,projected,"present_fences");
+        }
         A application_names;for(const auto& name:inventory_applications)application_names.emplace_back(name);
         inventory["applications"]=std::move(application_names);
         inventory["source_counts"]=std::move(contributions);result["frame_inventory"]=std::move(inventory);
     }
     for(std::size_t i=1;i<analyses.size();++i) {
-        if(!object(&analyses[i]))throw std::invalid_argument("unit business analysis must be an object");
+        const auto analysis=matching_legacy_analysis(*analyses[i]);
+        if(!object(&analysis))throw std::invalid_argument("unit business analysis must be an object");
         for(const auto* field:{"sources","metrics","metric_associations","findings","decisions","optimizations"})
-            merge_record_array(result,analyses[i],field);
+            merge_record_array(result,analysis,field);
         // Batch reports may add producer-specific business fields. Preserve
         // their exact rows while keeping aggregation identities explicit.
-        for(const auto& [field,value]:std::get<O>(analyses[i].data)) {
+        for(const auto& [field,value]:std::get<O>(analysis.data)) {
             if(field=="sources"||field=="metrics"||field=="metric_associations"||field=="findings"||
                field=="decisions"||field=="optimizations")continue;
             if(field=="population_discovery"||field=="representative_plan"||field=="deep_investigation_plan"||
@@ -2370,8 +2402,10 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
             std::set<std::string> seen;for(const auto& row:*current)seen.insert(row.json());
             for(const auto& row:*incoming)if(seen.insert(row.json()).second)current->push_back(row);
         };
-        for(const auto& analysis:analyses)if(const auto* rows=array(get(analysis,"window_calculations")))
-            for(const auto& calculation:*rows) {
+        for(const auto* analysis:analyses) {
+            const auto* original=get(*analysis,"window_calculations");
+            const auto projected=original?copy_without_unit_render_metadata(*original):V();
+            if(const auto* rows=array(&projected))for(const auto& calculation:*rows) {
                 const auto row=int_at(calculation,"row");const auto* window=get(calculation,"window");
                 if(!row||!window||!object(window))throw std::invalid_argument("native window calculation has no frozen row identity");
                 auto found=merged_windows.find(*row);
@@ -2406,6 +2440,7 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
                     found->second["frame_count"]=static_cast<std::int64_t>(frame_ids.size());
                 }
             }
+        }
         for(auto& [row,calculation]:merged_windows) {
             calculation["explanation_coverage"]=calculate_window_explanation(
                 get(calculation,"_native_explanation_coverage_inputs"),row);
@@ -2438,7 +2473,10 @@ V compose_business_result(const std::vector<V>& analyses,const V& reduction,cons
         std::map<std::string,V> startups;A findings,errors;std::set<std::string> finding_ids,error_ids;
         std::int64_t cache_hits=0;std::size_t startup_unit_count=0;A local_startup_windows;
         bool cache_hits_complete=true,failed=false,partial=false;
-        for(const auto& analysis:analyses)if(const auto* calculation=get(analysis,"startup_calculations");calculation&&object(calculation)) {
+        for(const auto* analysis:analyses) {
+            const auto* original=get(*analysis,"startup_calculations");
+            const auto projected=original?legacy_startup_calculations(*original):V();
+            const auto* calculation=&projected;if(!object(calculation))continue;
             ++startup_unit_count;
             const auto status=str(*calculation,"status");failed=failed||status=="FAIL";partial=partial||status=="PARTIAL";
             const V* execution=get(*calculation,"execution_summary");
@@ -3986,7 +4024,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     check_cancelled(control);
     const auto* input_references=array(&ordered_receipt_refs);
     if(!input_references)throw std::invalid_argument("ordered receipt references must be an array");
-    A resolved_references;std::vector<V> business_analyses;GlobalMatchingAuditCollector matching_audit;
+    A resolved_references;std::vector<const V*> business_analyses;GlobalMatchingAuditCollector matching_audit;
     bool all_references_source_bound=true;
     std::vector<WorkEvidenceSummaryRef> work_summary_refs;
     work_summary_refs.reserve(8192);bool work_summary_refs_limited=false;
@@ -4112,13 +4150,13 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         resolved_references.push_back(copy_without_unit_render_metadata(reference));
     }
     V resolved_value(std::move(resolved_references));
-    const auto* references=array(&resolved_value);
+    auto* references=std::get_if<A>(&resolved_value.data);
     if(!references)throw std::logic_error("resolved receipt array was not constructed");
     // Borrow only from immutable resolved_value, alive through all reducers.
     struct SavedUnit {std::string fingerprint;const V* receipt=nullptr;const V* analysis=nullptr;};
     std::map<std::string,SavedUnit> seen;
     std::map<std::string,std::string> source_unit_owner;
-    A source_identities;std::vector<const V*> accepted_receipts;
+    A source_identities;std::vector<V*> accepted_receipts;
     StartupEvidenceUnitCollector startup_evidence_units;
     EvidenceMemoryReservation startup_capture_prior;
     // For successful registered-file reductions, every unique unit has at
@@ -4178,9 +4216,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
 
     for(std::size_t position=0;position<references->size();++position) {
         if((position&31u)==0)check_cancelled(control);
-        const auto& reference=(*references)[position];
-        const V* receipt=&reference;
-        if(const auto* wrapped=get(reference,"receipt");wrapped&&object(wrapped))receipt=wrapped;
+        auto& reference=(*references)[position];
+        V* receipt=&reference;
+        if(auto* wrapped=get(reference,"receipt");wrapped&&object(wrapped))receipt=wrapped;
         if(str(*receipt,"schema")!="native-analysis-unit-receipt/1")
             throw std::invalid_argument("receipt reference has an unsupported schema");
         const auto unit=first_string(*receipt,{"unit_identity"});
@@ -4252,7 +4290,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         if(business_analysis&&object(business_analysis)) {
             matching_audit.consume((*input_references)[position],*business_analysis,*receipt,
                 combine_evidence_reservations(history_header,startup_evidence_units.reservation()));
-            business_analyses.push_back(matching_legacy_analysis(*business_analysis));
+            business_analyses.push_back(business_analysis);
             if(const auto* contract=get(*business_analysis,"comparison_contract");contract&&object(contract))
                 case_comparison_contracts.push_back(matching_legacy_contract(*contract));
         }
@@ -4813,16 +4851,16 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             str(entry.second,"observation_id"));
     std::map<std::string,const V*> positive_findings;
     std::set<std::string> conflicting_positive_findings;
-    for(const auto& analysis:business_analyses)if(const auto* rows=array(get(analysis,"findings")))
+    for(const auto* analysis:business_analyses)if(const auto* rows=array(get(*analysis,"findings")))
         for(const auto& finding:*rows) {
             const auto id=str(finding,"observation_id");
             if(!all_targets.count(id)||str(finding,"side")!="target"||
                str(finding,"metric_kind")!="jank")continue;
             const auto [found,inserted]=positive_findings.emplace(id,&finding);
-            if(!inserted&&found->second->json()!=finding.json())conflicting_positive_findings.insert(id);
+            if(!inserted&&measurement_legacy_business_row(*found->second).json()!=measurement_legacy_business_row(finding).json())conflicting_positive_findings.insert(id);
         }
     for(const auto& entry:positive_findings) {
-        check_cancelled(control);const auto& id=entry.first;const auto& finding=*entry.second;
+        check_cancelled(control);const auto& id=entry.first;const auto finding=measurement_legacy_business_row(*entry.second);
         if(conflicting_positive_findings.count(id)||!application_association_complete(finding))continue;
         for(const auto* family:{"hypotheses","validation_hypotheses"})if(const auto* rows=array(get(finding,family)))
             for(const auto& positive:*rows) {
@@ -5628,14 +5666,17 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"frame_count",operation_frame_count},{"assigned_frames",assigned_frames},
         {"unassigned_frames",static_cast<std::int64_t>(unassigned_frames.size())},
         {"normal_frames",normal_frames},{"anomaly_frames",anomaly_frames},{"unknown_frames",unknown_frames}};
-    // Publish the same legacy projection in first-accepted order. Full
-    // resolved documents remain alive for M03/U02/R13; no authority from output.
-    A receipt_index;
-    receipt_index.reserve(accepted_receipts.size());
-    for(std::size_t index=0;index<accepted_receipts.size();++index) {
-        if((index&31u)==0)check_cancelled(control);
-        receipt_index.push_back(legacy_startup_receipt(*accepted_receipts[index]));
-    }
+    // Delay output receipt copies until every M03/U02/R13/O04 borrower is
+    // done. Final output preserves the same projection and accepted order.
+    const auto project_receipt_index=[&] {
+        A rows;rows.reserve(accepted_receipts.size());
+        for(std::size_t index=0;index<accepted_receipts.size();++index) {
+            check_cancelled(control);
+            rows.push_back(legacy_startup_receipt(*accepted_receipts[index]));
+            *accepted_receipts[index]=V();
+        }
+        return V(std::move(rows));
+    };
     V reduction=V(O{{"schema","native-analysis-unit-reduction/1"},
         {"status",result_status},{"unit_count",static_cast<std::int64_t>(seen.size())},
         {"units",V(std::move(units))},{"source_identities",V(std::move(source_identities))},
@@ -5660,7 +5701,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"target_observation_count",static_cast<std::int64_t>(all_targets.size())},
         {"baseline_observation_ids",V(std::move(baseline_ids_value))},
         {"baseline_observation_count",static_cast<std::int64_t>(all_baselines.size())},
-        {"receipt_index",V(std::move(receipt_index))},
+
         {"frozen_input_identity",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
     const auto summary_identity=[](const V* value)->V {
         if(!value)return V();
@@ -5713,7 +5754,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     for(auto& field:std::get<O>(work_summaries.data))reduction[field.first]=std::move(field.second);
     completed_optional_reservation=combine_evidence_reservations(completed_optional_reservation,o04_reduction_live);
     if(completed_reservation)*completed_reservation=completed_optional_reservation;
-    if(!object(get(frozen_input,"manifest")))return reduction;
+    if(!object(get(frozen_input,"manifest"))) {
+        reduction["receipt_index"]=project_receipt_index();return reduction;
+    }
     auto result=compose_business_result(business_analyses,reduction,frozen_input);
     if(str(frozen_input,"kind")=="startup"&&object(get(result,"startup_calculations"))) {
         const auto startup_projection=merge_startup_observations(startup_evidence_units.view(),
@@ -5732,8 +5775,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     auto matching_summary=matching_audit.project();
     if(!matching_summary.null()&&object(get(result,"comparison_contract")))
         result["comparison_contract"]["frame_matching"]["matching_audit"]=std::move(matching_summary);
-    for(const auto* field:{"unit_count","units","receipt_index","source_identities",
-            "target_source_count","baseline_source_count","case_comparison_contracts"})result[field]=copy(get(reduction,field));
+    result["receipt_index"]=project_receipt_index();
+    for(const auto* field:{"unit_count","units","source_identities",
+            "target_source_count","baseline_source_count","case_comparison_contracts"})result[field]=std::move(reduction[field]);
     for(const auto* field:{"analysis_depth_summary","work_evidence_summary","cross_frame_opportunities"}) {
         if(const auto* summary=get(reduction,field))result[field]=*summary;
         else std::get<O>(result.data).erase(field); // Never inherit first-unit audit as global coverage.

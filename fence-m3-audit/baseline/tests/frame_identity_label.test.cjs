@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const source=fs.readFileSync('static/report.js','utf8');
+const start=source.indexOf('  function frameIdentityLabel('),end=source.indexOf('  function traceOpenButton(',start);
+const context={};vm.createContext(context);vm.runInContext(source.slice(start,end),context);
+assert.equal(context.frameDisplayName({target:{function_name:'doFrame 2649',vsync_id:2649}}),'doFrame 2649');
+assert.equal(context.frameDisplayName({target:{function_name:'H:OnVsyncEvent now:123',vsync_id:42}}),'ReceiveVsync 42');
+assert.equal(context.frameIdentityLabel({function_name:'H:OnVsyncEvent now:123'}),'ReceiveVsync（帧号未关联）');
+assert.equal(context.frameIdentityLabel({function_name:'H:OnVsyncEvent now:123',vsync_id:'42、43'}),'ReceiveVsync 42、ReceiveVsync 43');
+assert.equal(context.frameIdentityLabel({frame_display_name:'doFrame 1、doFrame 2',function_name:'doFrame 2',vsync_id:'1、2'}),'doFrame 1、doFrame 2');
+assert.equal(context.frameIdentityLabel({}),'未提供');
+assert(source.includes('${kv("帧 ID",frameIdentityLabel(data))}'));
+console.log('Frame Trace prefixes preserved in titles and version details');

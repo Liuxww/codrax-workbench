@@ -1,0 +1,36 @@
+{
+  "status": "passed",
+  "pages": 5,
+  "widths": [
+    1440,
+    768,
+    390
+  ],
+  "checks": [
+    "production stylesheets embedded verbatim",
+    "existing brand typography",
+    "existing navigation order",
+    "operation directory toggle",
+    "synthetic ledger",
+    "scope totals",
+    "finding pagination",
+    "trial order",
+    "region selection",
+    "fold toggle",
+    "frame details",
+    "trace source menu",
+    "root tabs",
+    "application-case-operation drilldown",
+    "scoped root members",
+    "refresh restoration",
+    "coverage dialog",
+    "distribution details",
+    "nonnegative state measurements",
+    "empty scoped filter",
+    "outer overflow",
+    "browser errors"
+  ],
+  "screenshots": "screenshots/",
+  "production": "not modified",
+  "page_errors": []
+}

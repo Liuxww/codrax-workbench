@@ -1,0 +1,81 @@
+#include "unit_supplementary_explanations.h"
+#include "unit_json.h"
+#include <cassert>
+#include <chrono>
+#include <iostream>
+#include <iterator>
+#include <string>
+
+using namespace perfsage;
+using namespace perfsage::unit;
+using O = facts::Object;
+using A = facts::Array;
+using I = std::int64_t;
+
+Value finding() {
+  return parse_json(R"({"observation_id":"frame","side":"target","metric_kind":"jank",
+    "thread_id":10,"start_ns":0,"end_ns":100000000,"scope":{"platform":"openharmony"},
+    "native_frame_work_facts":{"functions":[
+      {"name":"FlushDirtyNodeUpdate","start_ns":0,"end_ns":1000000,"thread_id":10},
+      {"name":"CustomNodeUpdate name:Widget","start_ns":100000,"end_ns":900000,"thread_id":10},
+      {"name":"FlushLayoutTask","start_ns":1000000,"end_ns":91000000,"thread_id":10}],
+      "resource_context":{"target_running_intervals":[
+        {"start_ns":1000000,"end_ns":21000000,"thread_id":10}]}}})");
+}
+Value solve(const Value &row) {
+  return supplementary_frame_explanations(A{row}, O{}, ControlView{});
+}
+Value dirty(const Value &result) {
+  for (const auto &row : result.at("frame").items())
+    if (row.at("root_cause_id").text() == "harmony_dirty_layout")
+      return row;
+  return {};
+}
+int main(int argc, char **argv) {
+  if (argc == 2 && std::string(argv[1]) == "--stdin") {
+    const std::string raw{std::istreambuf_iterator<char>(std::cin), {}};
+    const auto input = parse_json(raw);
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = supplementary_frame_explanations(
+        input.at("findings"), input.at("policy"), ControlView{});
+    std::cerr << "native_explanation_ms="
+              << std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - start).count() << '\n';
+    std::cout << result.json() << '\n';
+    return 0;
+  }
+  const auto original = finding();
+  const auto before = original.json();
+  const auto cause = dirty(solve(original));
+  assert(!cause.null());
+  assert(std::get<double>(cause.at("impact_duration_ms").data) == 20.0);
+  const auto &spans = cause.at("investigation_detail").at("intervals").items();
+  assert(spans.size() == 1);
+  assert(spans[0].at("start_ns").integer() == 1000000);
+  assert(spans[0].at("end_ns").integer() == 21000000);
+  // Raw evidence stays a full marker, not a fabricated CPU-only call.
+  assert(cause.at("trace_markers").items().back().at("end_ns").integer() == 91000000);
+  assert(original.json() == before);
+  auto row = original;
+  auto &facts = row["native_frame_work_facts"];
+  facts["resource_context"]["target_running_intervals"] = A{};
+  assert(dirty(solve(row)).null()); // no wall-time fallback
+  facts["resource_context"]["target_running_intervals"] = A{
+      O{{"start_ns", I(1000000)}, {"end_ns", I(3000000)}, {"thread_id", I(10)}}};
+  assert(dirty(solve(row)).null()); // long marker, mostly waiting
+  row = original;
+  row["native_frame_work_facts"]["resource_context"]["target_running_intervals"].items()[0]["thread_id"] = I(11);
+  assert(dirty(solve(row)).null()); // another thread cannot supply CPU
+  row = original;
+  auto &functions = row["native_frame_work_facts"]["functions"].items();
+  functions.push_back(functions.back()); // nested/duplicate intervals do not sum
+  assert(std::get<double>(dirty(solve(row)).at("impact_duration_ms").data) == 20.0);
+  row = original;
+  row["native_frame_work_facts"]["resource_context"]["target_running_intervals"] = A{
+      O{{"start_ns", I(91000000)}, {"end_ns", I(100000000)}, {"thread_id", I(10)}}};
+  assert(dirty(solve(row)).null()); // half-open boundary: touching is not overlap
+  row = original;
+  row["native_frame_work_facts"]["functions"].items()[2]["complete"] = false;
+  assert(dirty(solve(row)).null());
+  std::cout << "dirty-layout measured Running smoke passed\n";
+}

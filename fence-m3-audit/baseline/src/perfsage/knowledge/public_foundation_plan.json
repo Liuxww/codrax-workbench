@@ -1,0 +1,69 @@
+{
+  "schema":"codrax-public-foundation-plan/1",
+  "scope":"AOSP android-16.0.0_r1 and OpenHarmony 6.0 upstream performance mechanisms; explicitly enumerated coverage, not all possible public software",
+  "completion_rule":"A topic is not complete until pinned sources, actual trace observability, positive/negative/missing-evidence tests, native integration, regression/performance checks and accepted code guidance are recorded. Repository scans and source-verified proposals are not implementation completion.",
+  "external_iteration":{"mode":"direct_codex_source_review_and_native_implementation","record":"docs/external-knowledge-iterations.md","latest":"E02-source-execution-chains","source_map":"docs/architecture-v1/public-execution-source-map.md","native_seed":"public-mechanisms/9-hitrace-envelope","scope":"pinned AOSP/OH frame and startup execution paths, producer semantics, gaps and conditional code-change directions; native public/FFRT semantic-name view only, not a complete repair advisor","independent_quality_and_production_release":"not_completed"},
+  "initial_lock_baseline":{
+    "plan":"lock_baseline_plan.json",
+    "mode":"initial_existing_source_before_incremental_changes",
+    "inventory":{"components":7,"selected_files":104,"source_chunks":430,"baseline_id":"552a2b4dc75ac63014ffe7d7380c445055ea0dba0f19b3fe17df5967604edc74"},
+    "first_research":{"real_model_calls":14,"source_verified_proposals":11,"retained_format_failures":3,"agent":"external_codex"},
+    "first_delivery":{"handler":"bionic_pi_owner_wait_chain_v1","review":"lock_baseline_agent_review.json","native":"public_lifecycle_pthread_locks ABI 1 -> shared owner/wait/wake investigator","scope":"exact Bionic component commit and Linux TID capture; no default activation","validation":"120 focused tests plus bound behavior/counterexample/performance checks; not real-device PI ground truth"},
+    "complete":false,
+    "oh_followup":{
+      "state":"native_observation_context_delivered_not_owner_chain_complete",
+      "handler":"oh_ffrt_lock_context_v1",
+      "source_review":"oh_lock_context_agent_review.json",
+      "gap_register":"oh_lock_baseline_gaps.json",
+      "native":"public_lifecycle_task_lock_context ABI 1; unique process/GID execution, block and wake join; no pure-wait/owner/queue inference",
+      "runtime":"actual common query and public mechanism explanation, version-gated; original roots and measured impact preserved",
+      "validation":"204 focused tests; bound native role checks and 2000-task local benchmark; no device-positive or whole-report claim",
+      "research":"two successful bounded follow-up contexts (8 FFRT excerpts, 2 musl excerpts); Ark header directly checked by Codex, not a fabricated model result"
+    },
+    "remaining":"419 source chunks have not passed research; first 11 proposals include 8 context/evidence gaps and 2 inspected chunks with no observable new rule. Inventory completion is not full mechanism coverage."
+  },
+  "topics":[
+    {"id":"F01","priority":1,"topic":"绘制、事务、统一渲染、Buffer与Fence送显","state":"partial_native_implementation","research_packets":["R01","R01-followup"],"native_seed":"public-mechanisms/2-r01","gaps":["OH ReceiveVsync/Marsh/Fence emitter provenance","runtime queue/layer/fence identity bridge","multi-output and legitimate one-to-many associations"]},
+    {"id":"F02","priority":1,"topic":"Binder/IPC同步、单向调用、服务端排队与递归等待","state":"partial_native_behavior_and_trace_verified","research_packets":["R02"],"candidate_pack":"public_ipc_ffrt_candidates.json","native_deliveries":["scenario ABI 2: raw TF_ONE_WAY prevents remote business/reply attribution; missing flags preserve explicit reply contract","public-lifecycle ABI 1: original typed endpoints, actor incarnation, context-stack nested/callback association, nonoverlapping debug-ID reuse, caller wait intersections and budgeted upstream IPC continuation","compatible explicit lifecycle de-duplication and complete dependency path projection","incomplete transaction-context damage uses ordered timelines, not repeated active-stack scans"],"verification":"235 focused native/query/projection/regression tests; two existing ftrace probes observed 44 and 10 admissible IPC wait chains; 32 bounded public-kernel scopes retain original six-mechanism outputs; 30000 incomplete sends registration 7.11s to 1.09s in synthetic benchmark, not whole-task performance","gaps":["driver BR_TRANSACTION_COMPLETE identity and timing","platform-specific Binder event loss/completeness proof","missing actor or endpoint evidence intentionally remains unresolved","source-to-device component version mapping"]},
+    {
+      "id":"F03","priority":1,"topic":"FFRT、线程池、协程、依赖与任务排队","state":"partial_native_behavior_verified",
+      "research_packets":["R03","R03-lifecycle-addendum","R03-endpoint-followup"],"candidate_pack":"public_ipc_ffrt_candidates.json",
+      "additional_source_pack":"public_ffrt_wake_candidate.json",
+      "research_review":"docs/research/luna/luna-r03-ffrt-lifecycle-research/codex-implementation.json",
+      "endpoint_research_review":"docs/research/luna/luna-r03-ffrt-endpoint-followup/codex-implementation.json",
+      "native_deliveries":[
+        "public ABI 2: complete same-thread FFRT task/executor measured Running union; submission/wakeup/absence is not execution evidence",
+        "public-lifecycle ABI 1: uint64 gid plus process lifetime joins submission to cross-thread nonoverlapping execution segments",
+        "explicit awaited task can continue into a worker's proven IPC sleep/upstream chain under one query budget",
+        "task context ABI 1: prior execution and process-scoped gap wake observations; multiple candidates do not select an owner; no ready/completion/queue-delay inference",
+        "block sites ABI 1: ten reviewed FFBK tags, exact task identity, bounded half-open point queries, source guidance; no wait-edge or duration claim",
+        "async observations ABI 1: raw S/F points retained before old span pairing, official DB cookies/provenance preserved, native signed parsing and bounded range selection; no endpoint reconstruction or FFRT-gid join"
+      ],
+      "verification":"345 focused tests passed with actual async-observation library; endpoint followup 3 proposals/36 excerpts and 39 external matrix excerpts verified. Broader suite retains 8 old-library-reproduced failures, explicitly recorded in endpoint research review. Two real Trace probes retain 32 original-six-mechanism outputs and 44/10 IPC observations, but no real FFRT/async positive hit",
+      "gaps":[
+        "per-task ready transition evidence (R is before enqueue; aggregate TaskEnqueue counters do not supply it)",
+        "terminal task completion/cancel evidence distinct from F callsite or execution-slice end",
+        "task suspension versus waiter dependency identity; FFBK tag-only is insufficient",
+        "device component/version/capture mapping and lossless original-cookie/full-gid identity; official DB cannot reconstruct orphan F",
+        "trace level and capture completeness acquisition",
+        "real FFRT lifecycle positive capture validation"
+      ]
+    },
+    {"id":"F04","priority":2,"topic":"ART/Ark GC、分配、暂停与并发回收","state":"existing_capabilities_need_source_audit","research_packets":["R04"],"gaps":["pause versus concurrent CPU","allocation wait identities","runtime-version-specific trace production"]},
+    {"id":"F05","priority":1,"topic":"Java/ART/native锁、futex及锁持有者链","state":"partial_native_wait_chain","research_packets":["R05"],"source_audit":"public_lock_owner_sources.json","native_deliveries":["ordered batch ART/monitor lock marker decoding, explicit owner range validation, exact UTF-8 field spans","source-audited correction: unmapped monitor owner numeric field is not automatically an ART runtime ID or Linux TID","locks ABI 1: source-owned actor/marker/wait/wake validation; scope-clipped dependency edges enter common scenario C++ and investigation tree; Running/Runnable/IO/upstream lock or IPC reuse existing evidence"],"gaps":["device producer-version and guest/host TID namespace mapping","sampled owner plus wake does not establish interval-long ownership or lock object identity","generic futex owner/release evidence without a qualified lock marker","real positive owner-chain capture absent from current two ftrace samples; missing host identities stay unresolved"]},
+    {"id":"F06","priority":2,"topic":"调度、优先级、QoS、绑核、CPU供给与频率","state":"existing_capabilities_need_source_audit","research_packets":["R06"],"gaps":["AOSP versus OH scheduler semantics","next_info format producers","competition versus proven starvation","throttling and estimate boundaries"]},
+    {"id":"F07","priority":1,"topic":"应用启动、桌面响应、生命周期与首帧","state":"existing_capabilities_need_source_audit","research_packets":["R07"],"gaps":["source-verified stage boundaries","desktop-to-app identities","guest private bridge remains externally unprovable"]},
+    {"id":"F08","priority":2,"topic":"输入、事件循环、消息队列及帧前工作","state":"existing_capabilities_need_source_audit","research_packets":["R08"],"gaps":["same-input occurrence identity","message enqueue-ready-dispatch","pre-frame causal versus temporal work"]},
+    {"id":"F09","priority":2,"topic":"文件、存储、数据库、缺页和内存回收","state":"existing_capabilities_need_source_audit","research_packets":["R09"],"gaps":["fd/inode incarnation","actual IO versus library CPU","synchronous critical-path evidence"]},
+    {"id":"F10","priority":2,"topic":"网络、DNS、TLS、解码与数据处理","state":"existing_capabilities_need_source_audit","research_packets":["R10"],"gaps":["request identity","network wait versus processing","callback connection to critical frame"]},
+    {"id":"F11","priority":2,"topic":"图片、GPU、纹理与媒体管线","state":"existing_capabilities_need_source_audit","research_packets":["R11"],"gaps":["driver work not represented by user-space slices","GPU submission/completion evidence","stage clue versus confirmed bottleneck"]},
+    {"id":"F12","priority":2,"topic":"动效、页面与帧对应锚点","state":"existing_capabilities_need_source_audit","research_packets":["R12"],"gaps":["semantic event occurrence and instance","animation coverage interval","new work must not prevent baseline pairing"]},
+    {"id":"F13","priority":1,"topic":"Trace完整性、时钟、点位格式和故障识别","state":"existing_capabilities_need_source_audit","research_packets":["R13"],"gaps":["event loss and negative inference","trace clock conversion","radar/jank producer semantics","exit state X"]},
+    {"id":"F14","priority":3,"topic":"三方绘制框架与日志扩展","state":"coverage_not_started","research_packets":["R14"],"gaps":["select explicit supported open-source framework revisions","reuse common fact and investigation contracts","no implied support for proprietary implementations"]}
+  ],
+  "next_source_baselines":[
+    {"id":"oh-ipc","repository":"https://github.com/openharmony/communication_ipc.git","commit":"aa4cde3ae634c4ddb030fcfd39a9e964e33a684c","files":["ipc/native/src/core/invoker/source/binder_invoker.cpp","ipc/native/src/core/framework/source/ipc_object_proxy.cpp","ipc/native/src/core/framework/source/ipc_thread_skeleton.cpp"],"status":"pinned_partial_body_review_not_runtime_validated"},
+    {"id":"oh-ffrt","repository":"https://github.com/openharmony/resourceschedule_ffrt.git","commit":"8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b","files":["src/dfx/trace/ffrt_trace.cpp","include/dfx/trace/ffrt_trace.h","src/dm/dependence_manager.cpp","src/tm/cpu_task.cpp"],"status":"pinned_trace_level_body_review_not_task_mechanism_validation"}
+  ],
+  "private_boundary":"Product-private behavior or unavailable capture evidence is recorded as a gap, not invented to mark a topic complete. No global completeness percentage is claimed."
+}

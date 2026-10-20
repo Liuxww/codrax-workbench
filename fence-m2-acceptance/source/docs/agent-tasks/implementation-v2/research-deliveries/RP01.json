@@ -1,0 +1,3710 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "revision": 2,
+  "topic_id": "RP01",
+  "researcher": "探帧前",
+  "reviewer": "RG1 核绘制",
+  "implementation_owner": "A10 绘研",
+  "question": "输入/消息/动画到当前绘制机会的身份/责任；区分因果和邻近，并以实际证据支持优化。",
+  "analysis_objectives": [
+    "frame_jank",
+    "interaction_latency"
+  ],
+  "r00_objective_mapping": {
+    "jank": "frame_jank",
+    "interaction_latency": "interaction_latency",
+    "startup": "不新增启动业务；共用事实/规则适用性须显式验证"
+  },
+  "read_contracts": [
+    "AGENTS.md",
+    "docs/agent-tasks/implementation-v2/README.md",
+    "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+    "docs/agent-tasks/implementation-v2/research-parallel-checklist.md（统一合同及RP01）",
+    "docs/agent-tasks/implementation-v2/design-addendum.md（D12–D16）",
+    "docs/agent-tasks/sprint-20261018/A17-handoff.md（R00）",
+    "docs/architecture-v1/aosp16-drawing-source-study.md",
+    "docs/architecture-v1/public-execution-source-map.md"
+  ],
+  "r00_package": {
+    "index": "src/perfsage/knowledge/research_pool_index.json",
+    "sha256": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+    "k01_refs": [
+      "input_input_handler",
+      "input_critical_path"
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "S01",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+      "path": "core/java/android/view/ViewRootImpl.java",
+      "line_range": [
+        10412,
+        10565
+      ],
+      "line_ranges": [
+        [
+          690,
+          703
+        ],
+        [
+          3047,
+          3083
+        ],
+        [
+          7498,
+          7606
+        ],
+        [
+          10412,
+          10565
+        ],
+        [
+          10600,
+          10670
+        ]
+      ],
+      "exact_excerpt": "q.mEvent.getId());",
+      "sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java#10412",
+      "revision_2_verification": {
+        "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+        "blob_sha1": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+        "body_sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+        "byte_length": 590536,
+        "excerpts": [
+          {
+            "line": 10482,
+            "exact_excerpt": "mViewFrameInfo.setInputEvent(mInputEventAssigner.processEvent(q.mEvent));"
+          },
+          {
+            "line": 10496,
+            "exact_excerpt": "Trace.asyncTraceBegin(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+          },
+          {
+            "line": 10543,
+            "exact_excerpt": "Trace.asyncTraceEnd(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+          }
+        ],
+        "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+        "trace_observed": false,
+        "read_scope": "ViewRootImpl 10412-10565 and 7498-7515 assignment/emission control flow; not a fresh full-file review"
+      }
+    },
+    {
+      "id": "S02",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+      "path": "core/java/android/view/Choreographer.java",
+      "line_range": [
+        582,
+        603
+      ],
+      "line_ranges": [
+        [
+          280,
+          282
+        ],
+        [
+          582,
+          603
+        ],
+        [
+          842,
+          870
+        ],
+        [
+          966,
+          1118
+        ],
+        [
+          1128,
+          1190
+        ],
+        [
+          1511,
+          1553
+        ]
+      ],
+      "exact_excerpt": "msg.setAsynchronous(true);",
+      "sha256": "cce0388dee10e9c2ddb24ff50fc4c2c211d1f7d74d3085dcd4ca38518cbd6545",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java#582"
+    },
+    {
+      "id": "S03",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "3ff6e052335e6589c4997ac94eee3051398a1e43",
+      "path": "core/java/android/os/Looper.java",
+      "line_range": [
+        194,
+        209
+      ],
+      "line_ranges": [
+        [
+          194,
+          209
+        ],
+        [
+          236,
+          263
+        ],
+        [
+          290,
+          302
+        ]
+      ],
+      "exact_excerpt": ".setTerminatingFlow(msg.mEventId.get())",
+      "sha256": "2c2aafca2d656766e2417cd449f6881155649b3cb56cdce69454d4b781e941b9",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Looper.java#194"
+    },
+    {
+      "id": "S04",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "e7181ac848388abcae6722e634663614240cc26f",
+      "path": "core/java/android/os/CombinedMessageQueue/MessageQueue.java",
+      "line_range": [
+        234,
+        256
+      ],
+      "line_ranges": [
+        [
+          131,
+          148
+        ],
+        [
+          234,
+          256
+        ],
+        [
+          897,
+          955
+        ],
+        [
+          1284,
+          1316
+        ],
+        [
+          2747,
+          2783
+        ]
+      ],
+      "exact_excerpt": ".addField(4 /* message_delay_ms */, when - SystemClock.uptimeMillis())",
+      "sha256": "ea2dd7cd6af6fafcb79ef93d73e3990b065cd3624b878bc7ceec6b65d9243a90",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/CombinedMessageQueue/MessageQueue.java#234"
+    },
+    {
+      "id": "S05",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "8b96b89c949ac65a5a87598f6b4798542b4d5c2e",
+      "path": "core/java/android/os/PerfettoTrace.java",
+      "line_range": [
+        310,
+        315
+      ],
+      "line_ranges": [
+        [
+          47,
+          59
+        ],
+        [
+          161,
+          170
+        ],
+        [
+          234,
+          259
+        ],
+        [
+          310,
+          315
+        ]
+      ],
+      "exact_excerpt": "return sFlowEventId.incrementAndGet();",
+      "sha256": "c00a30d774f026d13d71bad2f3df4a1539a8635277c7b83b9c8a692761acafd3",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/PerfettoTrace.java#310"
+    },
+    {
+      "id": "S06",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "9f789328d8e03bce1665c3d2dc0553d43d672ada",
+      "path": "core/java/android/animation/AnimationHandler.java",
+      "line_range": [
+        395,
+        440
+      ],
+      "line_ranges": [
+        [
+          103,
+          110
+        ],
+        [
+          395,
+          440
+        ]
+      ],
+      "exact_excerpt": "callback.doAnimationFrame(frameTime);",
+      "sha256": "1ad706d6b48c5b9e105f9eadea5013ef45c4a83a699beac539b767377e89b79c",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/animation/AnimationHandler.java#395"
+    },
+    {
+      "id": "S07",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "eaecd34b9d75850f183e646e89e9e606f831cc08",
+      "path": "core/java/android/os/Handler.java",
+      "line_range": [
+        774,
+        790
+      ],
+      "line_ranges": [
+        [
+          774,
+          790
+        ]
+      ],
+      "exact_excerpt": "dispatchMessage(msg);",
+      "sha256": "1945369c50f0f61f15382de6b4cd54f5d5901d7064a854756df6757c773dfe6b",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Handler.java#774"
+    },
+    {
+      "id": "S08",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "9c1f134bff3e9d98fe28e71f4c3ca864140b9dc8",
+      "path": "core/java/android/view/InputEventReceiver.java",
+      "line_range": [
+        274,
+        302
+      ],
+      "line_ranges": [
+        [
+          210,
+          230
+        ],
+        [
+          274,
+          302
+        ]
+      ],
+      "exact_excerpt": "mSeqMap.put(event.getSequenceNumber(), seq);",
+      "sha256": "657e8326ead1bab7daa5872f44fc954e3521527d4afd90c6915d5b70d2f5b959",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEventReceiver.java#274"
+    },
+    {
+      "id": "S09",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "a8e68b71f5cc8261142d7fa295d27f8f6b8bc5d2",
+      "path": "core/java/android/view/InputEvent.java",
+      "line_range": [
+        224,
+        252
+      ],
+      "line_ranges": [
+        [
+          159,
+          166
+        ],
+        [
+          224,
+          252
+        ]
+      ],
+      "exact_excerpt": "public abstract int getId();",
+      "sha256": "c28b0de39e8232e074dc3e2e9729fd5f1e3b6b7d48f4369508e12e0b3ce991bb",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEvent.java#224",
+      "revision_2_verification": {
+        "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+        "blob_sha1": "a8e68b71f5cc8261142d7fa295d27f8f6b8bc5d2",
+        "body_sha256": "c28b0de39e8232e074dc3e2e9729fd5f1e3b6b7d48f4369508e12e0b3ce991bb",
+        "byte_length": 9027,
+        "excerpts": [
+          {
+            "line": 229,
+            "exact_excerpt": "Sequence numbers are not preserved when events are parceled."
+          },
+          {
+            "line": 252,
+            "exact_excerpt": "public abstract int getId();"
+          }
+        ],
+        "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+        "trace_observed": false,
+        "read_scope": "full body read"
+      }
+    },
+    {
+      "id": "S10",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "30d9aaa4b1448858498511cb4ee4617453860c23",
+      "path": "core/java/android/view/InputEventAssigner.java",
+      "line_range": [
+        55,
+        83
+      ],
+      "line_ranges": [
+        [
+          23,
+          42
+        ],
+        [
+          55,
+          83
+        ]
+      ],
+      "exact_excerpt": "return mDownEventId;",
+      "sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEventAssigner.java#55",
+      "revision_2_verification": {
+        "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+        "blob_sha1": "30d9aaa4b1448858498511cb4ee4617453860c23",
+        "body_sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+        "byte_length": 3444,
+        "excerpts": [
+          {
+            "line": 41,
+            "exact_excerpt": "events are not attributed to any frame."
+          },
+          {
+            "line": 79,
+            "exact_excerpt": "return mDownEventId;"
+          },
+          {
+            "line": 83,
+            "exact_excerpt": "return event.getId();"
+          }
+        ],
+        "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+        "trace_observed": false,
+        "read_scope": "full body read"
+      }
+    },
+    {
+      "id": "S11",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "46f14729e5e204eac367d8506dbe37df001fc35c",
+      "path": "core/java/android/view/ViewFrameInfo.java",
+      "line_range": [
+        39,
+        56
+      ],
+      "line_ranges": [
+        [
+          39,
+          56
+        ],
+        [
+          73,
+          79
+        ]
+      ],
+      "exact_excerpt": "frameInfo.frameInfo[FrameInfo.INPUT_EVENT_ID] = mInputEventId;",
+      "sha256": "5ed06c7f766764e5e39e4d157d947e51690811a063f4f7b5864c405fb5e4bf81",
+      "verification": "source_verified_not_device_observed",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewFrameInfo.java#39",
+      "revision_2_verification": {
+        "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+        "blob_sha1": "46f14729e5e204eac367d8506dbe37df001fc35c",
+        "body_sha256": "5ed06c7f766764e5e39e4d157d947e51690811a063f4f7b5864c405fb5e4bf81",
+        "byte_length": 2354,
+        "excerpts": [
+          {
+            "line": 46,
+            "exact_excerpt": "frameInfo.frameInfo[FrameInfo.INPUT_EVENT_ID] = mInputEventId;"
+          },
+          {
+            "line": 54,
+            "exact_excerpt": "mInputEventId = IInputConstants.INVALID_INPUT_EVENT_ID;"
+          },
+          {
+            "line": 78,
+            "exact_excerpt": "mInputEventId = eventId;"
+          }
+        ],
+        "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+        "trace_observed": false,
+        "read_scope": "full body read"
+      }
+    },
+    {
+      "id": "S12",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "1cf57de08d5f4186073b3ccb231821405fbed328",
+      "path": "core/java/android/os/LegacyMessageQueue/MessageQueue.java",
+      "line_range": [
+        370,
+        370
+      ],
+      "line_ranges": [
+        [
+          370,
+          370
+        ]
+      ],
+      "exact_excerpt": "Message next() {",
+      "sha256": "e2922a04da293315a34d563f482047419e166c488366c1c7328815c762af3aa8",
+      "verification": "source_search_verified_no_message_queue_send_in_this_variant",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/LegacyMessageQueue/MessageQueue.java#370"
+    },
+    {
+      "id": "S13",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "7e0995c251b89739efea822715fca35d3692a354",
+      "path": "core/java/android/os/ConcurrentMessageQueue/MessageQueue.java",
+      "line_range": [
+        771,
+        771
+      ],
+      "line_ranges": [
+        [
+          771,
+          771
+        ]
+      ],
+      "exact_excerpt": "Message next() {",
+      "sha256": "448ee03e0293d0ba7b18c0f5384201e19afee006b7b509b57421c5d3d2bf462c",
+      "verification": "source_search_verified_no_message_queue_send_in_this_variant",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/ConcurrentMessageQueue/MessageQueue.java#771"
+    },
+    {
+      "id": "S14",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace.git",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "line_range": [
+        605,
+        704
+      ],
+      "line_ranges": [
+        [
+          605,
+          704
+        ]
+      ],
+      "exact_excerpt": "static int FmtAsyncBeginRecord(TraceMarker& traceMarker, const char* bitStr,",
+      "sha256": "40f04095a9a5ea5791e9a71e2d6758ecab4f495e885eded6dfaee8e032cecac0",
+      "verification": "source_verified_wrapper_only",
+      "url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp#L605"
+    }
+  ],
+  "current_implementation_refs": [
+    {
+      "id": "C01",
+      "path": "native/aosp_markers.h",
+      "line_range": [
+        39,
+        59
+      ],
+      "line_ranges": [
+        [
+          39,
+          59
+        ],
+        [
+          80,
+          88
+        ]
+      ],
+      "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8",
+      "exact_excerpt": "// selects a witness; measured scheduler intersections and role/context gates",
+      "finding": "input_delivery只校验动态名称，没有返回输入实例字段；沿用已有机制。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "C02",
+      "path": "native/unit_supplementary_explanations.cpp",
+      "line_range": [
+        475,
+        477
+      ],
+      "line_ranges": [
+        [
+          475,
+          477
+        ],
+        [
+          486,
+          506
+        ],
+        [
+          2582,
+          2650
+        ],
+        [
+          2771,
+          2838
+        ]
+      ],
+      "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+      "exact_excerpt": "{W::input_handler,\"input_input_handler\",\"输入事件处理耗时\",\"core/java/android/view/ViewRootImpl.java#10500\",",
+      "finding": "已有同步输入Running补充，以及input_frame/event_frame_identity/stages消费者；不等于已从原始点位提取。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "C03",
+      "path": "native/unit_investigation.cpp",
+      "line_range": [
+        909,
+        970
+      ],
+      "line_ranges": [
+        [
+          909,
+          970
+        ],
+        [
+          2481,
+          2514
+        ]
+      ],
+      "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+      "exact_excerpt": "std::vector<JointFrameEvidence::Component> query_aosp_frame_context(",
+      "finding": "已有前帧边界及RT补证，也会追加supported结果；preceding_application_frame是范围关系，不证明当前业务/队列依赖。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "C04",
+      "path": "native/unit_optimization_knowledge.cpp",
+      "line_range": [
+        214,
+        223
+      ],
+      "line_ranges": [
+        [
+          214,
+          223
+        ]
+      ],
+      "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4",
+      "exact_excerpt": "{\"input_critical_path\",\"input_input_handler,network_response_wait,network_transfer\",\"P06.01,P06.03\",",
+      "finding": "input_critical_path已定义必要反馈和附属义务拆分候选，不能再造模板。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "C05",
+      "path": "native/unit_optimization_advisor.cpp",
+      "line_range": [
+        194,
+        264
+      ],
+      "line_ranges": [
+        [
+          194,
+          264
+        ]
+      ],
+      "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+      "exact_excerpt": "void advise(Value& finding,const ControlView& c,OptimizationEvidence& external) {",
+      "finding": "advise按实际诊断/阈值选recipe、调用external.resolve，未ready保留候选；复用该组合点，不新增Python业务。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "C06",
+      "path": "native/unit_sources.cpp",
+      "line_range": [
+        465,
+        478
+      ],
+      "line_ranges": [
+        [
+          465,
+          478
+        ],
+        [
+          834,
+          895
+        ],
+        [
+          1730,
+          1755
+        ]
+      ],
+      "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+      "exact_excerpt": "static const std::array<const char*,20> families{{\"scheduler\",\"functions\",\"async_markers\",\"thread_lifecycle\",",
+      "finding": "已有事实能力列表、FrameTimeline可选导入和SYS补证。本轮检索未见MQ flow/FrameInfo input ID导入；不把FrameTimeline导入当作输入链已接通。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "C07",
+      "path": "native/fact_store.h",
+      "line_range": [
+        111,
+        133
+      ],
+      "line_ranges": [
+        [
+          111,
+          133
+        ],
+        [
+          145,
+          159
+        ]
+      ],
+      "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+      "exact_excerpt": "};",
+      "finding": "复用Function/进程/线程/端点及紧凑只读访问，不持久大型JSON事实副本。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "C08",
+      "path": "native/unit_frame_matching.cpp",
+      "line_range": [
+        63,
+        75
+      ],
+      "line_ranges": [
+        [
+          63,
+          75
+        ],
+        [
+          97,
+          111
+        ]
+      ],
+      "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+      "exact_excerpt": "const auto latest=[](const V& f){std::map<std::string,std::pair<double,std::string>> out;if(const auto* rows=array(get(f,\"_semantic_events\")))for(const auto& row:*rows){const auto* id=array(get(row,\"identity\"));if(!id||id->empty())continue;const auto k=string(&id->front());const auto t=value(row,\"offset_us\");if(!out.count(k)||out[k].first<=t)out[k]={t,row.at(\"identity\").json()};}return out;};",
+      "finding": "语义事件/交互锚点匹配不是跨采集物理因果。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "T01",
+      "path": "tests/test_aosp16_native_p1.py",
+      "line_range": [
+        62,
+        87
+      ],
+      "line_ranges": [
+        [
+          62,
+          87
+        ],
+        [
+          108,
+          121
+        ]
+      ],
+      "sha256": "f8a31d0d73b5167f1fb3916c57a8478bb0c762be5c9e64af1ad0ab79c8792f89",
+      "exact_excerpt": "@pytest.mark.parametrize('marker,identity',[",
+      "finding": "已有输入CPU正例。bad input反例断言未包含input_input_handler，不借此声称输入专属负例完整。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "T02",
+      "path": "tests/test_native_optimization_advisor.py",
+      "line_range": [
+        16,
+        32
+      ],
+      "line_ranges": [
+        [
+          16,
+          32
+        ],
+        [
+          63,
+          80
+        ]
+      ],
+      "sha256": "834a60654740703ef871c0ad69284f887ba3d7ab65e7b767525eebacffa4ba37",
+      "exact_excerpt": "@pytest.mark.parametrize('marker,recipe',[",
+      "finding": "输入方案正例要求candidate/conditions_required、收益为空；异步/低CPU反例主要以图片为对象。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    },
+    {
+      "id": "T03",
+      "path": "tests/test_deterministic_explanations.py",
+      "line_range": [
+        23,
+        28
+      ],
+      "line_ranges": [
+        [
+          23,
+          28
+        ]
+      ],
+      "sha256": "835e4ee1812b9a23a2f58902007e2d89d92df60ecdc51654b323b4afb4645d02",
+      "exact_excerpt": "def linked(family,identity='task-a',**fields):",
+      "finding": "手工构造input_frame关系不能证明原始输入适配接通；本轮不扩展旧Python业务实现。",
+      "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+    }
+  ],
+  "coverage": [
+    {
+      "gap_id": "GAP.RP01.input-occurrence-identity",
+      "disposition": "needs_context",
+      "proposal_keys": [
+        "RP01.F01"
+      ],
+      "missing": [
+        "实际input/frame字段导出、生命周期、SRC-GAP.inputflinger"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP01.enqueue-ready-dispatch",
+      "disposition": "needs_context",
+      "proposal_keys": [
+        "RP01.F02"
+      ],
+      "missing": [
+        "实际MQ flow schema和eligible/调度边界"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP01.pre-frame-causal",
+      "disposition": "needs_context",
+      "proposal_keys": [
+        "RP01.M01",
+        "RP01.O01"
+      ],
+      "missing": [
+        "队列或数据依赖、业务目标代次/义务/实际修改点"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP01.F01",
+      "type": "fact_and_matching",
+      "title": "区分输入处理实例、FrameInfo代表输入与完整消费集合，拒绝MOVE序号物理配帧",
+      "gap_ids": [
+        "GAP.RP01.input-occurrence-identity"
+      ],
+      "priority": "P0",
+      "status": "research_revision_pending_RG1",
+      "fixed_source_evidence": [
+        {
+          "id": "S01",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+          "path": "core/java/android/view/ViewRootImpl.java",
+          "line_range": [
+            10412,
+            10565
+          ],
+          "line_ranges": [
+            [
+              690,
+              703
+            ],
+            [
+              3047,
+              3083
+            ],
+            [
+              7498,
+              7606
+            ],
+            [
+              10412,
+              10565
+            ],
+            [
+              10600,
+              10670
+            ]
+          ],
+          "exact_excerpt": "q.mEvent.getId());",
+          "sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java#10412",
+          "revision_2_verification": {
+            "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+            "blob_sha1": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+            "body_sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+            "byte_length": 590536,
+            "excerpts": [
+              {
+                "line": 10482,
+                "exact_excerpt": "mViewFrameInfo.setInputEvent(mInputEventAssigner.processEvent(q.mEvent));"
+              },
+              {
+                "line": 10496,
+                "exact_excerpt": "Trace.asyncTraceBegin(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+              },
+              {
+                "line": 10543,
+                "exact_excerpt": "Trace.asyncTraceEnd(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+              }
+            ],
+            "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+            "trace_observed": false,
+            "read_scope": "ViewRootImpl 10412-10565 and 7498-7515 assignment/emission control flow; not a fresh full-file review"
+          }
+        },
+        {
+          "id": "S08",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "9c1f134bff3e9d98fe28e71f4c3ca864140b9dc8",
+          "path": "core/java/android/view/InputEventReceiver.java",
+          "line_range": [
+            274,
+            302
+          ],
+          "line_ranges": [
+            [
+              210,
+              230
+            ],
+            [
+              274,
+              302
+            ]
+          ],
+          "exact_excerpt": "mSeqMap.put(event.getSequenceNumber(), seq);",
+          "sha256": "657e8326ead1bab7daa5872f44fc954e3521527d4afd90c6915d5b70d2f5b959",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEventReceiver.java#274"
+        },
+        {
+          "id": "S09",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "a8e68b71f5cc8261142d7fa295d27f8f6b8bc5d2",
+          "path": "core/java/android/view/InputEvent.java",
+          "line_range": [
+            224,
+            252
+          ],
+          "line_ranges": [
+            [
+              159,
+              166
+            ],
+            [
+              224,
+              252
+            ]
+          ],
+          "exact_excerpt": "public abstract int getId();",
+          "sha256": "c28b0de39e8232e074dc3e2e9729fd5f1e3b6b7d48f4369508e12e0b3ce991bb",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEvent.java#224",
+          "revision_2_verification": {
+            "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+            "blob_sha1": "a8e68b71f5cc8261142d7fa295d27f8f6b8bc5d2",
+            "body_sha256": "c28b0de39e8232e074dc3e2e9729fd5f1e3b6b7d48f4369508e12e0b3ce991bb",
+            "byte_length": 9027,
+            "excerpts": [
+              {
+                "line": 229,
+                "exact_excerpt": "Sequence numbers are not preserved when events are parceled."
+              },
+              {
+                "line": 252,
+                "exact_excerpt": "public abstract int getId();"
+              }
+            ],
+            "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+            "trace_observed": false,
+            "read_scope": "full body read"
+          }
+        },
+        {
+          "id": "S10",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "30d9aaa4b1448858498511cb4ee4617453860c23",
+          "path": "core/java/android/view/InputEventAssigner.java",
+          "line_range": [
+            55,
+            83
+          ],
+          "line_ranges": [
+            [
+              23,
+              42
+            ],
+            [
+              55,
+              83
+            ]
+          ],
+          "exact_excerpt": "return mDownEventId;",
+          "sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEventAssigner.java#55",
+          "revision_2_verification": {
+            "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+            "blob_sha1": "30d9aaa4b1448858498511cb4ee4617453860c23",
+            "body_sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+            "byte_length": 3444,
+            "excerpts": [
+              {
+                "line": 41,
+                "exact_excerpt": "events are not attributed to any frame."
+              },
+              {
+                "line": 79,
+                "exact_excerpt": "return mDownEventId;"
+              },
+              {
+                "line": 83,
+                "exact_excerpt": "return event.getId();"
+              }
+            ],
+            "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+            "trace_observed": false,
+            "read_scope": "full body read"
+          }
+        },
+        {
+          "id": "S11",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "46f14729e5e204eac367d8506dbe37df001fc35c",
+          "path": "core/java/android/view/ViewFrameInfo.java",
+          "line_range": [
+            39,
+            56
+          ],
+          "line_ranges": [
+            [
+              39,
+              56
+            ],
+            [
+              73,
+              79
+            ]
+          ],
+          "exact_excerpt": "frameInfo.frameInfo[FrameInfo.INPUT_EVENT_ID] = mInputEventId;",
+          "sha256": "5ed06c7f766764e5e39e4d157d947e51690811a063f4f7b5864c405fb5e4bf81",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewFrameInfo.java#39",
+          "revision_2_verification": {
+            "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+            "blob_sha1": "46f14729e5e204eac367d8506dbe37df001fc35c",
+            "body_sha256": "5ed06c7f766764e5e39e4d157d947e51690811a063f4f7b5864c405fb5e4bf81",
+            "byte_length": 2354,
+            "excerpts": [
+              {
+                "line": 46,
+                "exact_excerpt": "frameInfo.frameInfo[FrameInfo.INPUT_EVENT_ID] = mInputEventId;"
+              },
+              {
+                "line": 54,
+                "exact_excerpt": "mInputEventId = IInputConstants.INVALID_INPUT_EVENT_ID;"
+              },
+              {
+                "line": 78,
+                "exact_excerpt": "mInputEventId = eventId;"
+              }
+            ],
+            "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+            "trace_observed": false,
+            "read_scope": "full body read"
+          }
+        },
+        {
+          "id": "S14",
+          "repository": "https://github.com/openharmony/hiviewdfx_hitrace.git",
+          "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+          "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+          "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+          "line_range": [
+            605,
+            704
+          ],
+          "line_ranges": [
+            [
+              605,
+              704
+            ]
+          ],
+          "exact_excerpt": "static int FmtAsyncBeginRecord(TraceMarker& traceMarker, const char* bitStr,",
+          "sha256": "40f04095a9a5ea5791e9a71e2d6758ecab4f495e885eded6dfaee8e032cecac0",
+          "verification": "source_verified_wrapper_only",
+          "url": "https://github.com/openharmony/hiviewdfx_hitrace/blob/0f54bbf905b0cb7323577d281f015d65e0a91487/interfaces/native/innerkits/src/hitrace_meter.cpp#L605"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "id": "C01",
+          "path": "native/aosp_markers.h",
+          "line_range": [
+            39,
+            59
+          ],
+          "line_ranges": [
+            [
+              39,
+              59
+            ],
+            [
+              80,
+              88
+            ]
+          ],
+          "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8",
+          "exact_excerpt": "// selects a witness; measured scheduler intersections and role/context gates",
+          "finding": "input_delivery只校验动态名称，没有返回输入实例字段；沿用已有机制。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C02",
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            475,
+            477
+          ],
+          "line_ranges": [
+            [
+              475,
+              477
+            ],
+            [
+              486,
+              506
+            ],
+            [
+              2582,
+              2650
+            ],
+            [
+              2771,
+              2838
+            ]
+          ],
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+          "exact_excerpt": "{W::input_handler,\"input_input_handler\",\"输入事件处理耗时\",\"core/java/android/view/ViewRootImpl.java#10500\",",
+          "finding": "已有同步输入Running补充，以及input_frame/event_frame_identity/stages消费者；不等于已从原始点位提取。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C06",
+          "path": "native/unit_sources.cpp",
+          "line_range": [
+            465,
+            478
+          ],
+          "line_ranges": [
+            [
+              465,
+              478
+            ],
+            [
+              834,
+              895
+            ],
+            [
+              1730,
+              1755
+            ]
+          ],
+          "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+          "exact_excerpt": "static const std::array<const char*,20> families{{\"scheduler\",\"functions\",\"async_markers\",\"thread_lifecycle\",",
+          "finding": "已有事实能力列表、FrameTimeline可选导入和SYS补证。本轮检索未见MQ flow/FrameInfo input ID导入；不把FrameTimeline导入当作输入链已接通。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C07",
+          "path": "native/fact_store.h",
+          "line_range": [
+            111,
+            133
+          ],
+          "line_ranges": [
+            [
+              111,
+              133
+            ],
+            [
+              145,
+              159
+            ]
+          ],
+          "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+          "exact_excerpt": "};",
+          "finding": "复用Function/进程/线程/端点及紧凑只读访问，不持久大型JSON事实副本。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C08",
+          "path": "native/unit_frame_matching.cpp",
+          "line_range": [
+            63,
+            75
+          ],
+          "line_ranges": [
+            [
+              63,
+              75
+            ],
+            [
+              97,
+              111
+            ]
+          ],
+          "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+          "exact_excerpt": "const auto latest=[](const V& f){std::map<std::string,std::pair<double,std::string>> out;if(const auto* rows=array(get(f,\"_semantic_events\")))for(const auto& row:*rows){const auto* id=array(get(row,\"identity\"));if(!id||id->empty())continue;const auto k=string(&id->front());const auto t=value(row,\"offset_us\");if(!out.count(k)||out[k].first<=t)out[k]={t,row.at(\"identity\").json()};}return out;};",
+          "finding": "语义事件/交互锚点匹配不是跨采集物理因果。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "T01",
+          "path": "tests/test_aosp16_native_p1.py",
+          "line_range": [
+            62,
+            87
+          ],
+          "line_ranges": [
+            [
+              62,
+              87
+            ],
+            [
+              108,
+              121
+            ]
+          ],
+          "sha256": "f8a31d0d73b5167f1fb3916c57a8478bb0c762be5c9e64af1ad0ab79c8792f89",
+          "exact_excerpt": "@pytest.mark.parametrize('marker,identity',[",
+          "finding": "已有输入CPU正例。bad input反例断言未包含input_input_handler，不借此声称输入专属负例完整。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        }
+      ],
+      "required_facts": [
+        "physical_execution/source/clock与进程/窗口生命周期",
+        "同步deliverInputEvent的event_id_u32、source、event_time_ns、源端点；异步cookie原值及32位位型",
+        "可选FrameInfo.INPUT_EVENT_ID及对应frame/vsync/window身份、采集能力和来源",
+        "action/device/history只作属性，不作输入ID；sequenceNumber/native seq/MQ flow分别命名",
+        "representative_input与consumed_inputs是不同契约；只读FrameInfo单ID时consumed_inputs.complete=false，members未知，不从同一doFrame前所有输入填充。"
+      ],
+      "causal_conditions": [
+        "同执行和可信时钟、来源/生命周期一致；ID复用/冲突保留歧义，不按最近时间消歧。",
+        "同步十六进制与异步有符号int cookie依已核32位位型匹配，保留原拼写；不使用浮点。",
+        "只有实际导出的FrameInfo INPUT_EVENT_ID与可信frame/window/lifecycle映射才可记representative_input；该代表关系不能转成该帧完整消费集合，也不能直接向旧event_frame_identity/stages消费者注入因果关联。独立强消费证据才允许逐条consumed_by边。",
+        "S10只决定代表输入：首DOWN保留至notifyFrameProcessed，UP/CANCEL清保持。未被选中的MOVE可能已处理、被合并、无本帧效果或影响其它帧；没有实际消费证据时逐条归属unknown，不说已被本帧吸收。"
+      ],
+      "counterexamples": [
+        "同ID跨执行/进程代次或随机碰撞。",
+        "DOWN,MOVE1,MOVE2,首VSync仍归DOWN；MOVE1/2不各占一帧，也不能据此排除卡顿。",
+        "dispatchInputEvent仅短描述无eventId，兼容修改副本新ID，异步finish不代表呈现。",
+        "FrameInfo只导出DOWN ID，同时此前处理MOVE1/MOVE2：代表为DOWN，MOVE归属unknown；不能制造多对一完整消费集合或把MOVE判缺帧/正常。"
+      ],
+      "version_scope": {
+        "platform": "AOSP android-16.0.0_r1",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "actual_build": "unknown",
+        "excluded": [
+          "OH输入实现",
+          "商业HarmonyOS/卓易通guest-host输入桥",
+          "缺呈现端点的完整感知延迟"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "动态名字能产input_input_handler；缺输入字段投影；已有显式input_frame消费者。",
+        "after": "保留旧同步Running解释；研究新增三类互不替代的紧凑事实：handling occurrence、representative_input、consumed_by。FrameInfo单ID只证明代表字段选择，缺消费集合时complete=false；缺呈现端点仍unknown。",
+        "invariants": [
+          "保留原第一条根因、名称/顺序/统计、原取证范围、半开区间和阈值；新增关系是附加产物。",
+          "事实缺失/取消/预算截断为unknown或partial，不能转正常/已排除；不新增Python事实投影或静默回退。",
+          "紧凑列/来源引用、冻结额度、稳定顺序、缓存/恢复身份沿用；跨模块字段由owner同步契约。"
+        ]
+      },
+      "implementation_target": [
+        "native/aosp_markers.h::input_delivery旁增加窄解析结果并保持旧布尔语义",
+        "native/unit_sources.cpp原生适配与native/fact_store.h/.cpp紧凑索引；字段/缓存变化由A10对齐事实owner",
+        "native/unit_supplementary_explanations.cpp::linked_stage_causes复用消费者，native/unit_frame_matching.cpp只收合法语义锚点"
+      ],
+      "budget_cost": {
+        "query": "复用有界函数/异步端点与进程索引，不逐帧全Trace扫描",
+        "storage": "O(I)紧凑身份与EvidenceRef，不存重复调用树",
+        "limits": "冻结查询/节点/字节额度；取消不发布半初始化索引，恢复绑定source generation"
+      },
+      "test_cases": [
+        {
+          "id": "F01-P1",
+          "polarity": "positive",
+          "fixture": "合成原始输入B/E ID=0xffffffff、S/F cookie=-1，同执行窗口及显式frame mapping",
+          "expected": "位型一致，CPU仅B/E；帧归属与呈现分别记录",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-P2",
+          "polarity": "positive",
+          "fixture": "DOWN→MOVE1→MOVE2→notifyFrameProcessed→MOVE3，实际assignment事实",
+          "expected": "首帧归DOWN，后帧MOVE3，不造MOVE1/2独立帧",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-N1",
+          "polarity": "negative",
+          "fixture": "同ID跨运行/进程代次、重复ID冲突或仅同action邻近",
+          "expected": "拒绝物理强配，不改变跨Trace配对口径",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-N2",
+          "polarity": "negative",
+          "fixture": "eventTime溢出/损坏/缺E/F，无FrameInfo导出",
+          "expected": "unknown；不能静态反推完整身份/帧归属",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-N3",
+          "polarity": "negative",
+          "fixture": "输入finish但目标Surface无更新或其他窗口呈现",
+          "expected": "不报告完整输入到可见延迟",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-R2-RAW-BITS",
+          "polarity": "positive",
+          "fixture_kind": "raw_marker_consumer_specification",
+          "source": "synthetic source text; not a device observation",
+          "raw_marker_rows": [
+            {
+              "case_id": "7fffffff",
+              "rows": [
+                {
+                  "time_ns": "1000000000",
+                  "tid": 3100,
+                  "payload": "S|3100|deliverInputEvent|2147483647"
+                },
+                {
+                  "time_ns": "1000001000",
+                  "tid": 3100,
+                  "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0x7fffffff"
+                },
+                {
+                  "time_ns": "1004000000",
+                  "tid": 3100,
+                  "payload": "E"
+                },
+                {
+                  "time_ns": "1012000000",
+                  "tid": 3100,
+                  "payload": "F|3100|deliverInputEvent|2147483647"
+                }
+              ]
+            },
+            {
+              "case_id": "80000000",
+              "rows": [
+                {
+                  "time_ns": "1000000000",
+                  "tid": 3100,
+                  "payload": "S|3100|deliverInputEvent|-2147483648"
+                },
+                {
+                  "time_ns": "1000001000",
+                  "tid": 3100,
+                  "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0x80000000"
+                },
+                {
+                  "time_ns": "1004000000",
+                  "tid": 3100,
+                  "payload": "E"
+                },
+                {
+                  "time_ns": "1012000000",
+                  "tid": 3100,
+                  "payload": "F|3100|deliverInputEvent|-2147483648"
+                }
+              ]
+            },
+            {
+              "case_id": "ffffffff",
+              "rows": [
+                {
+                  "time_ns": "1000000000",
+                  "tid": 3100,
+                  "payload": "S|3100|deliverInputEvent|-1"
+                },
+                {
+                  "time_ns": "1000001000",
+                  "tid": 3100,
+                  "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0xffffffff"
+                },
+                {
+                  "time_ns": "1004000000",
+                  "tid": 3100,
+                  "payload": "E"
+                },
+                {
+                  "time_ns": "1012000000",
+                  "tid": 3100,
+                  "payload": "F|3100|deliverInputEvent|-1"
+                }
+              ]
+            }
+          ],
+          "required_pipeline": [
+            "assemble raw ftrace marker + scheduler/thread-lifecycle records",
+            "formal native_unit Trace decode with current-source digest build",
+            "inspect native fact/query association output, not hand-crafted final finding",
+            "checkpoint/save/readback and same-query comparison"
+          ],
+          "expected": "Normalize 0x7fffffff/2147483647, 0x80000000/-2147483648, 0xffffffff/-1 exactly to u32 in C++; retain lexemes. Pair only one occurrence in same incarnation. S/F span is not CPU or visible latency.",
+          "execution": "not_run_research_specification",
+          "scheduler_fixture": "Only 2ms Running inside B/E; other time Sleeping/unknown. Assert measured Running does not equal 12ms async wall span.",
+          "zero_case": "0x0/cookie 0 tests exact parsing only; semantic validity needs pinned INVALID_INPUT_EVENT_ID policy, do not assume it is an attributed event."
+        },
+        {
+          "id": "F01-R2-RAW-OVERFLOW",
+          "polarity": "negative",
+          "fixture_kind": "raw_marker_consumer_specification",
+          "source": "synthetic source text; not a device observation",
+          "raw_marker_rows": [
+            {
+              "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0x100000000"
+            },
+            {
+              "payload": "S|3100|deliverInputEvent|-2147483649"
+            },
+            {
+              "payload": "F|3100|deliverInputEvent|2147483648"
+            },
+            {
+              "payload": "C|3100|deliverInputEvent|12"
+            }
+          ],
+          "required_pipeline": [
+            "assemble raw ftrace marker + scheduler/thread-lifecycle records",
+            "formal native_unit Trace decode with current-source digest build",
+            "inspect native fact/query association output, not hand-crafted final finding",
+            "checkpoint/save/readback and same-query comparison"
+          ],
+          "expected": "Reject out-of-domain/corrupt ID as identity facts with diagnostic; no truncation, float roundtrip or C→function coercion. Existing valid marker CPU behavior unchanged.",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-R2-RAW-UNFINISHED",
+          "polarity": "negative",
+          "fixture_kind": "raw_marker_consumer_specification",
+          "source": "synthetic source text; not a device observation",
+          "raw_marker_rows": [
+            {
+              "time_ns": "1000000000",
+              "tid": 3100,
+              "payload": "S|3100|deliverInputEvent|-1"
+            },
+            {
+              "time_ns": "1000001000",
+              "tid": 3100,
+              "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0xffffffff"
+            },
+            {
+              "time_ns": "1004000000",
+              "tid": 3100,
+              "payload": "E"
+            }
+          ],
+          "required_pipeline": [
+            "assemble raw ftrace marker + scheduler/thread-lifecycle records",
+            "formal native_unit Trace decode with current-source digest build",
+            "inspect native fact/query association output, not hand-crafted final finding",
+            "checkpoint/save/readback and same-query comparison"
+          ],
+          "expected": "Missing F keeps lifetime incomplete, never infer completion/presentation from E; missing E preserves partial synchronous scope. Preserve original detection/unknown counts.",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-R2-RAW-COLLISION",
+          "polarity": "negative",
+          "fixture_kind": "raw_marker_consumer_specification",
+          "source": "synthetic source text; not a device observation",
+          "raw_marker_rows": [
+            {
+              "time_ns": "1000000000",
+              "tid": 3100,
+              "payload": "S|3100|deliverInputEvent|-1"
+            },
+            {
+              "time_ns": "1000001000",
+              "tid": 3100,
+              "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0xffffffff"
+            },
+            {
+              "time_ns": "1004000000",
+              "tid": 3100,
+              "payload": "E"
+            },
+            {
+              "time_ns": "1012000000",
+              "tid": 3100,
+              "payload": "F|3100|deliverInputEvent|-1"
+            },
+            {
+              "time_ns": "1000002000",
+              "tid": 3100,
+              "payload": "S|3100|deliverInputEvent|-1"
+            },
+            {
+              "time_ns": "1000003000",
+              "tid": 3100,
+              "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0xffffffff"
+            },
+            {
+              "time_ns": "1004002000",
+              "tid": 3100,
+              "payload": "E"
+            },
+            {
+              "time_ns": "1012002000",
+              "tid": 3100,
+              "payload": "F|3100|deliverInputEvent|-1"
+            }
+          ],
+          "required_pipeline": [
+            "assemble raw ftrace marker + scheduler/thread-lifecycle records",
+            "formal native_unit Trace decode with current-source digest build",
+            "inspect native fact/query association output, not hand-crafted final finding",
+            "checkpoint/save/readback and same-query comparison"
+          ],
+          "expected": "Overlapping same ID occurrences retain ambiguous candidates; no nearest-timestamp tie-break or overwrite.",
+          "execution": "not_run_research_specification",
+          "lifecycle_variants": [
+            "same ID reused after process restart with same PID must be a distinct occurrence",
+            "same ID on distinct receiver/window with unknown boundary cannot cross-associate",
+            "same ID across independent Trace/source/execution cannot be joined physically"
+          ]
+        },
+        {
+          "id": "F01-R2-REPRESENTATIVE",
+          "polarity": "positive",
+          "fixture_kind": "raw_marker_consumer_specification",
+          "source": "synthetic source text; not a device observation",
+          "raw_marker_rows": [],
+          "required_pipeline": [
+            "assemble raw ftrace marker + scheduler/thread-lifecycle records",
+            "formal native_unit Trace decode with current-source digest build",
+            "inspect native fact/query association output, not hand-crafted final finding",
+            "checkpoint/save/readback and same-query comparison"
+          ],
+          "expected": "One exported frame reference selecting DOWN establishes representative_input only. MOVE1/MOVE2 are not implicitly consumed_by. consumed_inputs remains unknown/complete=false unless separate work/target consumer evidence exists.",
+          "execution": "not_run_research_specification",
+          "synthetic_auxiliary_rows": [
+            {
+              "action": "DOWN",
+              "event_id_u32": "101"
+            },
+            {
+              "action": "MOVE",
+              "event_id_u32": "102"
+            },
+            {
+              "action": "MOVE",
+              "event_id_u32": "103"
+            },
+            {
+              "event": "populateFrameInfo",
+              "frame_ref": "vsync-1",
+              "selected_event_id_u32": "101"
+            },
+            {
+              "event": "notifyFrameProcessed"
+            },
+            {
+              "action": "MOVE",
+              "event_id_u32": "104"
+            },
+            {
+              "event": "populateFrameInfo",
+              "frame_ref": "vsync-2",
+              "selected_event_id_u32": "104"
+            }
+          ],
+          "capture_limitation": "These assignment rows are a hand-built producer-input fixture for the proposed adapter, not proven existing export schema or Trace observations."
+        },
+        {
+          "id": "F01-R2-REPRESENTATIVE-NO-CAPTURE",
+          "polarity": "negative",
+          "fixture_kind": "raw_marker_consumer_specification",
+          "source": "synthetic source text; not a device observation",
+          "raw_marker_rows": [
+            {
+              "time_ns": "1000000000",
+              "tid": 3100,
+              "payload": "S|3100|deliverInputEvent|-1"
+            },
+            {
+              "time_ns": "1000001000",
+              "tid": 3100,
+              "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0xffffffff"
+            },
+            {
+              "time_ns": "1004000000",
+              "tid": 3100,
+              "payload": "E"
+            },
+            {
+              "time_ns": "1012000000",
+              "tid": 3100,
+              "payload": "F|3100|deliverInputEvent|-1"
+            }
+          ],
+          "required_pipeline": [
+            "assemble raw ftrace marker + scheduler/thread-lifecycle records",
+            "formal native_unit Trace decode with current-source digest build",
+            "inspect native fact/query association output, not hand-crafted final finding",
+            "checkpoint/save/readback and same-query comparison"
+          ],
+          "expected": "Without actual FrameInfo export/target identity, only local handling facts may be observed; representative_input and consumed_by unknown. Cannot insert event_frame_identity solely to make linked_stage_causes emit.",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F01-R2-RESUME-CAPABILITY",
+          "polarity": "negative",
+          "fixture_kind": "raw_marker_consumer_specification",
+          "source": "synthetic source text; not a device observation",
+          "raw_marker_rows": [
+            {
+              "time_ns": "1000000000",
+              "tid": 3100,
+              "payload": "S|3100|deliverInputEvent|-2147483648"
+            },
+            {
+              "time_ns": "1000001000",
+              "tid": 3100,
+              "payload": "B|3100|deliverInputEvent src=0x1002 eventTimeNano=1000000000 id=0x80000000"
+            },
+            {
+              "time_ns": "1004000000",
+              "tid": 3100,
+              "payload": "E"
+            },
+            {
+              "time_ns": "1012000000",
+              "tid": 3100,
+              "payload": "F|3100|deliverInputEvent|-2147483648"
+            }
+          ],
+          "required_pipeline": [
+            "assemble raw ftrace marker + scheduler/thread-lifecycle records",
+            "formal native_unit Trace decode with current-source digest build",
+            "inspect native fact/query association output, not hand-crafted final finding",
+            "checkpoint/save/readback and same-query comparison"
+          ],
+          "expected": "New build must reject/rebuild or mark unavailable an old parser-generation cache lacking identity/coverage columns; report readback uses saved additions without reparsing. Same raw input cold/warm/recovery stable order and ambiguity.",
+          "execution": "not_run_research_specification",
+          "additional_cases": [
+            "budget exhaustion leaves examined/unknown/omitted and complete=false",
+            "cancel before index publication never exposes half-built handle",
+            "decoded source/capture capability differs across independent imports, no cache alias"
+          ]
+        }
+      ],
+      "missing": [
+        "实际采集inputId/frame字段导出未知",
+        "R00 SRC-GAP.inputflinger未纳入services/inputflinger；不称已核上游派发全链",
+        "OH/guest-host跨端身份、设备构建和时钟未证"
+      ],
+      "duplicate_of": [
+        "input_input_handler",
+        "existing:event_frame_identity_consumer"
+      ],
+      "knowledge_state": {
+        "source": "verified_selected_control_flow",
+        "project": "inspected_working_tree",
+        "trace": "not_observed_no_real_trace_used",
+        "mechanism": "conditional_inference",
+        "production": "not_implemented_by_this_delivery"
+      },
+      "last_independent_review": {
+        "group": "RG1",
+        "reviewed_revision": 1,
+        "decision": "revise"
+      },
+      "attribution_contract": {
+        "schema": "input-attribution-research/1",
+        "implementation_state": "proposed_not_runtime_api",
+        "handling_occurrence": {
+          "key": [
+            "physical_execution_id",
+            "source_id",
+            "clock_id",
+            "process_incarnation",
+            "receiver_or_window_incarnation_if_available",
+            "event_id_u32",
+            "occurrence_evidence_refs"
+          ],
+          "meaning": "One observed input handling occurrence; random ID alone is never unique identity.",
+          "no_window_identity": "Can retain local handling interval; cannot create cross-window frame association."
+        },
+        "representative_input": {
+          "fields": [
+            "frame_ref",
+            "selected_event_id_u32",
+            "assignment_evidence_refs",
+            "source_capability_ref",
+            "status"
+          ],
+          "meaning": "Single ID selected by InputEventAssigner and written by ViewFrameInfo; selection is not exhaustive consumption or presentation.",
+          "missing": "unknown; not the nearest input"
+        },
+        "consumed_inputs": {
+          "fields": [
+            "frame_ref",
+            "member_occurrence_refs",
+            "relation_evidence_refs",
+            "complete",
+            "coverage_ref",
+            "missing"
+          ],
+          "default_when_only_frameinfo": {
+            "member_occurrence_refs": [],
+            "complete": false,
+            "status": "unknown"
+          },
+          "completion_gate": "Every member requires actual input-to-work/target consumption evidence and continuous capture; absence of additional inputs requires explicit completeness proof. FrameInfo selected ID cannot supply it."
+        },
+        "presentation": {
+          "requires": "Distinct actual target feedback/presentation endpoint and exact target lifetime/clock mapping",
+          "default": "unknown"
+        },
+        "legacy_consumer_guard": "Existing event_frame_identity consumer can emit staged explanations; representative_input must not be relabeled event_frame_identity just to satisfy that consumer."
+      },
+      "observable_edges": [
+        {
+          "edge_id": "F01.E01",
+          "from": "input delivery B",
+          "to": "input delivery E",
+          "relation_kind": "handling_interval",
+          "emission": {
+            "status": "source_only_verified_or_revision1_RG1_verified",
+            "source_refs": [
+              "S01"
+            ],
+            "body_recheck_refs": [
+              "S01"
+            ],
+            "conditions": "TRACE_TAG_VIEW; B/E is synchronous handling scope, not async completion or presentation."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "existing_name_only_no_identity_projection",
+            "current_refs": [
+              "C01",
+              "C06"
+            ]
+          },
+          "consumer": {
+            "status": "existing_Running_intersection_not_full_latency",
+            "current_refs": [
+              "C02"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "TRACE_TAG_VIEW; B/E is synchronous handling scope, not async completion or presentation."
+        },
+        {
+          "edge_id": "F01.E02",
+          "from": "deliverInputEvent async S",
+          "to": "deliverInputEvent async F",
+          "relation_kind": "handling_lifetime",
+          "emission": {
+            "status": "source_only_verified_or_revision1_RG1_verified",
+            "source_refs": [
+              "S01",
+              "S09"
+            ],
+            "body_recheck_refs": [
+              "S01",
+              "S09"
+            ],
+            "conditions": "Match raw signed cookie bit pattern in same source/process incarnation; random collision or missing end preserves ambiguity/partial."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "generic_async_endpoint_exists_identity_join_not_verified",
+            "current_refs": [
+              "C06",
+              "C07"
+            ]
+          },
+          "consumer": {
+            "status": "no_verified_raw_event_identity_producer",
+            "current_refs": [
+              "C02"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Match raw signed cookie bit pattern in same source/process incarnation; random collision or missing end preserves ambiguity/partial."
+        },
+        {
+          "edge_id": "F01.E03",
+          "from": "InputEventAssigner selected ID",
+          "to": "ViewFrameInfo INPUT_EVENT_ID",
+          "relation_kind": "representative_input",
+          "emission": {
+            "status": "source_only_verified_or_revision1_RG1_verified",
+            "source_refs": [
+              "S01",
+              "S09",
+              "S10",
+              "S11"
+            ],
+            "body_recheck_refs": [
+              "S01",
+              "S09",
+              "S10",
+              "S11"
+            ],
+            "conditions": "One representative ID; incomplete consumed set; neither physical presentation nor MOVE ordinal matching."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "missing_verified_FrameInfo_export_adapter",
+            "current_refs": [
+              "C06"
+            ]
+          },
+          "consumer": {
+            "status": "new_relation_requires_explicit_native_contract",
+            "current_refs": [
+              "C02",
+              "C08"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "One representative ID; incomplete consumed set; neither physical presentation nor MOVE ordinal matching."
+        },
+        {
+          "edge_id": "F01.E04",
+          "from": "input handling occurrence",
+          "to": "frame actual work consumption",
+          "relation_kind": "consumed_by",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "Need explicit input-to-work/target relations; generic B/E and selected FrameInfo ID cannot enumerate all members."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "missing_capture_and_adapter",
+            "current_refs": []
+          },
+          "consumer": {
+            "status": "missing_verified_consumer_contract",
+            "current_refs": []
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Need explicit input-to-work/target relations; generic B/E and selected FrameInfo ID cannot enumerate all members."
+        },
+        {
+          "edge_id": "F01.E05",
+          "from": "input target work",
+          "to": "actual visible feedback",
+          "relation_kind": "target_feedback",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "Async finish, FrameInfo populate, frame completion and last log are not target-visible completion."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "missing_target_presentation_bridge",
+            "current_refs": []
+          },
+          "consumer": {
+            "status": "not_established_in_RP01",
+            "current_refs": []
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Async finish, FrameInfo populate, frame completion and last log are not target-visible completion."
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP01.F02",
+      "type": "fact_and_mechanism",
+      "title": "发送、计划到期、分发分段；计划到期不冒充线程就绪",
+      "gap_ids": [
+        "GAP.RP01.enqueue-ready-dispatch"
+      ],
+      "priority": "P0",
+      "status": "research_revision_pending_RG1",
+      "fixed_source_evidence": [
+        {
+          "id": "S03",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3ff6e052335e6589c4997ac94eee3051398a1e43",
+          "path": "core/java/android/os/Looper.java",
+          "line_range": [
+            194,
+            209
+          ],
+          "line_ranges": [
+            [
+              194,
+              209
+            ],
+            [
+              236,
+              263
+            ],
+            [
+              290,
+              302
+            ]
+          ],
+          "exact_excerpt": ".setTerminatingFlow(msg.mEventId.get())",
+          "sha256": "2c2aafca2d656766e2417cd449f6881155649b3cb56cdce69454d4b781e941b9",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Looper.java#194"
+        },
+        {
+          "id": "S04",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "e7181ac848388abcae6722e634663614240cc26f",
+          "path": "core/java/android/os/CombinedMessageQueue/MessageQueue.java",
+          "line_range": [
+            234,
+            256
+          ],
+          "line_ranges": [
+            [
+              131,
+              148
+            ],
+            [
+              234,
+              256
+            ],
+            [
+              897,
+              955
+            ],
+            [
+              1284,
+              1316
+            ],
+            [
+              2747,
+              2783
+            ]
+          ],
+          "exact_excerpt": ".addField(4 /* message_delay_ms */, when - SystemClock.uptimeMillis())",
+          "sha256": "ea2dd7cd6af6fafcb79ef93d73e3990b065cd3624b878bc7ceec6b65d9243a90",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/CombinedMessageQueue/MessageQueue.java#234"
+        },
+        {
+          "id": "S05",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "8b96b89c949ac65a5a87598f6b4798542b4d5c2e",
+          "path": "core/java/android/os/PerfettoTrace.java",
+          "line_range": [
+            310,
+            315
+          ],
+          "line_ranges": [
+            [
+              47,
+              59
+            ],
+            [
+              161,
+              170
+            ],
+            [
+              234,
+              259
+            ],
+            [
+              310,
+              315
+            ]
+          ],
+          "exact_excerpt": "return sFlowEventId.incrementAndGet();",
+          "sha256": "c00a30d774f026d13d71bad2f3df4a1539a8635277c7b83b9c8a692761acafd3",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/PerfettoTrace.java#310"
+        },
+        {
+          "id": "S07",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "eaecd34b9d75850f183e646e89e9e606f831cc08",
+          "path": "core/java/android/os/Handler.java",
+          "line_range": [
+            774,
+            790
+          ],
+          "line_ranges": [
+            [
+              774,
+              790
+            ]
+          ],
+          "exact_excerpt": "dispatchMessage(msg);",
+          "sha256": "1945369c50f0f61f15382de6b4cd54f5d5901d7064a854756df6757c773dfe6b",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Handler.java#774"
+        },
+        {
+          "id": "S12",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "1cf57de08d5f4186073b3ccb231821405fbed328",
+          "path": "core/java/android/os/LegacyMessageQueue/MessageQueue.java",
+          "line_range": [
+            370,
+            370
+          ],
+          "line_ranges": [
+            [
+              370,
+              370
+            ]
+          ],
+          "exact_excerpt": "Message next() {",
+          "sha256": "e2922a04da293315a34d563f482047419e166c488366c1c7328815c762af3aa8",
+          "verification": "source_search_verified_no_message_queue_send_in_this_variant",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/LegacyMessageQueue/MessageQueue.java#370"
+        },
+        {
+          "id": "S13",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "7e0995c251b89739efea822715fca35d3692a354",
+          "path": "core/java/android/os/ConcurrentMessageQueue/MessageQueue.java",
+          "line_range": [
+            771,
+            771
+          ],
+          "line_ranges": [
+            [
+              771,
+              771
+            ]
+          ],
+          "exact_excerpt": "Message next() {",
+          "sha256": "448ee03e0293d0ba7b18c0f5384201e19afee006b7b509b57421c5d3d2bf462c",
+          "verification": "source_search_verified_no_message_queue_send_in_this_variant",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/ConcurrentMessageQueue/MessageQueue.java#771"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "id": "C02",
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            475,
+            477
+          ],
+          "line_ranges": [
+            [
+              475,
+              477
+            ],
+            [
+              486,
+              506
+            ],
+            [
+              2582,
+              2650
+            ],
+            [
+              2771,
+              2838
+            ]
+          ],
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+          "exact_excerpt": "{W::input_handler,\"input_input_handler\",\"输入事件处理耗时\",\"core/java/android/view/ViewRootImpl.java#10500\",",
+          "finding": "已有同步输入Running补充，以及input_frame/event_frame_identity/stages消费者；不等于已从原始点位提取。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C06",
+          "path": "native/unit_sources.cpp",
+          "line_range": [
+            465,
+            478
+          ],
+          "line_ranges": [
+            [
+              465,
+              478
+            ],
+            [
+              834,
+              895
+            ],
+            [
+              1730,
+              1755
+            ]
+          ],
+          "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+          "exact_excerpt": "static const std::array<const char*,20> families{{\"scheduler\",\"functions\",\"async_markers\",\"thread_lifecycle\",",
+          "finding": "已有事实能力列表、FrameTimeline可选导入和SYS补证。本轮检索未见MQ flow/FrameInfo input ID导入；不把FrameTimeline导入当作输入链已接通。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C07",
+          "path": "native/fact_store.h",
+          "line_range": [
+            111,
+            133
+          ],
+          "line_ranges": [
+            [
+              111,
+              133
+            ],
+            [
+              145,
+              159
+            ]
+          ],
+          "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+          "exact_excerpt": "};",
+          "finding": "复用Function/进程/线程/端点及紧凑只读访问，不持久大型JSON事实副本。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "T03",
+          "path": "tests/test_deterministic_explanations.py",
+          "line_range": [
+            23,
+            28
+          ],
+          "line_ranges": [
+            [
+              23,
+              28
+            ]
+          ],
+          "sha256": "835e4ee1812b9a23a2f58902007e2d89d92df60ecdc51654b323b4afb4645d02",
+          "exact_excerpt": "def linked(family,identity='task-a',**fields):",
+          "finding": "手工构造input_frame关系不能证明原始输入适配接通；本轮不扩展旧Python业务实现。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        }
+      ],
+      "required_facts": [
+        "MessageQueue构建变体、perfettoSdkTracingV2、mq category及导出能力",
+        "send/receive flow命名空间、进程代次、队列/接收线程、时钟与端点",
+        "message_delay_ms精度；必要时显式when/队首/屏障允许条件；调度wakeup另列",
+        "取消/移除/丢事件/范围裁切与端点完整性"
+      ],
+      "causal_conditions": [
+        "只连接非占位且唯一可核flow对；flow为进程内int计数，回绕/重复未消歧则拒绝。",
+        "send发射在实际链接/并发发布前，不叫精确enqueue-complete；send_to_receive是观测间隔。",
+        "delay只支持due估计，保留毫秒量化/采样偏差；due/not-before、队列eligible和OS Runnable是三件事。",
+        "when=0队首可能大负delay，负值亦可能普通过期；缺明确when/队首事实不得反推ready。",
+        "receive包外围开销；只有Handler子slice支持纯dispatch，CPU/等待仍按scheduler分轴。",
+        "屏障可挡同步消息但async可绕过；直接dispatch、取消、未采集不能靠缺send判无消息。"
+      ],
+      "counterexamples": [
+        "独立Legacy/Concurrent无此send，或mq关闭、receive孤立。",
+        "100ms计划延时且准时分发，不是100ms调度延迟。",
+        "doFrame是async，不能统一归同步屏障；同Looper executeOrSendMessage无排队。"
+      ],
+      "version_scope": {
+        "platform": "AOSP android-16.0.0_r1",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "actual_build": "unknown",
+        "excluded": [
+          "OH输入实现",
+          "商业HarmonyOS/卓易通guest-host输入桥",
+          "缺呈现端点的完整感知延迟"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "结构化input_queue/dispatch消费者已存在，但未核到MQ flow原生导入；手工关系不是接通证明。",
+        "after": "新增可选原生MQ事实与能力声明；只输出可证发送/接收/分发和due估计。缺eligible/调度证据不拆纯ready等待，保留旧输入CPU结论。",
+        "invariants": [
+          "保留原第一条根因、名称/顺序/统计、原取证范围、半开区间和阈值；新增关系是附加产物。",
+          "事实缺失/取消/预算截断为unknown或partial，不能转正常/已排除；不新增Python事实投影或静默回退。",
+          "紧凑列/来源引用、冻结额度、稳定顺序、缓存/恢复身份沿用；跨模块字段由owner同步契约。"
+        ]
+      },
+      "implementation_target": [
+        "native/unit_sources.cpp官方导出组合点先核实际flow/args/track schema；不假定SYS/文本B/E含Perfetto proto",
+        "native/fact_store.h/.cpp紧凑端点索引与native/unit_investigation.cpp有界查询",
+        "native/unit_supplementary_explanations.cpp既有linked_stage_causes，用真实来源/relationship而非手造最终JSON"
+      ],
+      "budget_cost": {
+        "parse": "一次O(M)可选导入；无family则unavailable，不全量补扫",
+        "query": "同队列/flow索引O(log M+k)，遵守原预算",
+        "persistence": "只存端点/必要参数/来源；格式变化显式版本化，不Python回退"
+      },
+      "test_cases": [
+        {
+          "id": "F02-P1",
+          "polarity": "positive",
+          "fixture": "合成原始导出send/receive+flow+Handler子slice+可信clock",
+          "expected": "观察间隔和dispatch独立，无虚构enqueue/ready",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F02-P2",
+          "polarity": "positive",
+          "fixture": "100ms延时到期即分发",
+          "expected": "解释计划延迟，误差保留，不报CPU调度延迟",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F02-N1",
+          "polarity": "negative",
+          "fixture": "未知负delay/when=0、缺send、flow=0占位/回绕、错队列",
+          "expected": "拒绝构造ready或强配",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F02-N2",
+          "polarity": "negative",
+          "fixture": "mq关闭、旧变体、直接dispatch、取消或C计数",
+          "expected": "无端点不判无工作，计数不造函数",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F02-N3",
+          "polarity": "negative",
+          "fixture": "缺结束/dispatch异常、预算取消与恢复重放",
+          "expected": "保留完整端点和partial，身份/顺序稳定",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "F02-R2-SCHEMA-GATE",
+          "polarity": "negative",
+          "fixture": "Only hand-built flow JSON, no fixed upstream export table/args namespace/capture capability",
+          "expected": "No claim that raw extraction or causal native consumer passed. Keep needs_evidence.",
+          "execution": "not_run_research_specification"
+        }
+      ],
+      "missing": [
+        "生产输入Perfetto flow/args表结构与namespace未核，不宣称已读到",
+        "现有send/receive/delay不能给精确enqueue-complete或完整ready边界",
+        "与RP25调度/RP31队列生命周期后续由owner对齐"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_selected_control_flow",
+        "project": "inspected_working_tree",
+        "trace": "not_observed_no_real_trace_used",
+        "mechanism": "conditional_inference",
+        "production": "not_implemented_by_this_delivery"
+      },
+      "last_independent_review": {
+        "group": "RG1",
+        "reviewed_revision": 1,
+        "decision": "needs_evidence"
+      },
+      "observable_edges": [
+        {
+          "edge_id": "F02.E01",
+          "from": "CombinedMessageQueue send",
+          "to": "Looper receive",
+          "relation_kind": "observed_flow",
+          "emission": {
+            "status": "source_only_verified_or_revision1_RG1_verified",
+            "source_refs": [
+              "S03",
+              "S04",
+              "S05"
+            ],
+            "body_recheck_refs": [],
+            "conditions": "send precedes publish; process-local int flow, wrap/incarnation/queue identity and flags required; send-to-receive not pure queue or scheduler wait."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "missing_frozen_export_flow_args_track_schema",
+            "current_refs": [
+              "C06"
+            ]
+          },
+          "consumer": {
+            "status": "linked_stage_consumer_exists_no_raw_pipeline_proof",
+            "current_refs": [
+              "C02"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "send precedes publish; process-local int flow, wrap/incarnation/queue identity and flags required; send-to-receive not pure queue or scheduler wait."
+        },
+        {
+          "edge_id": "F02.E02",
+          "from": "planned when/delay",
+          "to": "queue eligible",
+          "relation_kind": "eligibility",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "Milliseconds quantization, front-of-queue negative delay and barrier/async rules prevent inferring eligibility or Runnable from due."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "no_generic_eligible_endpoint",
+            "current_refs": []
+          },
+          "consumer": {
+            "status": "cannot_derive_Runnable",
+            "current_refs": [
+              "C03"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Milliseconds quantization, front-of-queue negative delay and barrier/async rules prevent inferring eligibility or Runnable from due."
+        },
+        {
+          "edge_id": "F02.E03",
+          "from": "Looper receive",
+          "to": "Handler dispatch return",
+          "relation_kind": "dispatch_scope",
+          "emission": {
+            "status": "source_only_verified_or_revision1_RG1_verified",
+            "source_refs": [
+              "S03",
+              "S07"
+            ],
+            "body_recheck_refs": [],
+            "conditions": "Direct dispatch, cancellation, exception, missing send and Legacy/Concurrent variants remain unknown, never no-message."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "generic_slices_partial_dispatch_identity_missing",
+            "current_refs": [
+              "C06"
+            ]
+          },
+          "consumer": {
+            "status": "existing_stage_consumer_conditional",
+            "current_refs": [
+              "C02"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Direct dispatch, cancellation, exception, missing send and Legacy/Concurrent variants remain unknown, never no-message."
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP01.M01",
+      "type": "mechanism_and_matching",
+      "title": "帧前调用内执行、队列延误、数据依赖和邻近上下文分开",
+      "gap_ids": [
+        "GAP.RP01.pre-frame-causal"
+      ],
+      "priority": "P0",
+      "status": "research_revision_pending_RG1",
+      "fixed_source_evidence": [
+        {
+          "id": "S01",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+          "path": "core/java/android/view/ViewRootImpl.java",
+          "line_range": [
+            10412,
+            10565
+          ],
+          "line_ranges": [
+            [
+              690,
+              703
+            ],
+            [
+              3047,
+              3083
+            ],
+            [
+              7498,
+              7606
+            ],
+            [
+              10412,
+              10565
+            ],
+            [
+              10600,
+              10670
+            ]
+          ],
+          "exact_excerpt": "q.mEvent.getId());",
+          "sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java#10412",
+          "revision_2_verification": {
+            "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+            "blob_sha1": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+            "body_sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+            "byte_length": 590536,
+            "excerpts": [
+              {
+                "line": 10482,
+                "exact_excerpt": "mViewFrameInfo.setInputEvent(mInputEventAssigner.processEvent(q.mEvent));"
+              },
+              {
+                "line": 10496,
+                "exact_excerpt": "Trace.asyncTraceBegin(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+              },
+              {
+                "line": 10543,
+                "exact_excerpt": "Trace.asyncTraceEnd(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+              }
+            ],
+            "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+            "trace_observed": false,
+            "read_scope": "ViewRootImpl 10412-10565 and 7498-7515 assignment/emission control flow; not a fresh full-file review"
+          }
+        },
+        {
+          "id": "S02",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "path": "core/java/android/view/Choreographer.java",
+          "line_range": [
+            582,
+            603
+          ],
+          "line_ranges": [
+            [
+              280,
+              282
+            ],
+            [
+              582,
+              603
+            ],
+            [
+              842,
+              870
+            ],
+            [
+              966,
+              1118
+            ],
+            [
+              1128,
+              1190
+            ],
+            [
+              1511,
+              1553
+            ]
+          ],
+          "exact_excerpt": "msg.setAsynchronous(true);",
+          "sha256": "cce0388dee10e9c2ddb24ff50fc4c2c211d1f7d74d3085dcd4ca38518cbd6545",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java#582"
+        },
+        {
+          "id": "S03",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3ff6e052335e6589c4997ac94eee3051398a1e43",
+          "path": "core/java/android/os/Looper.java",
+          "line_range": [
+            194,
+            209
+          ],
+          "line_ranges": [
+            [
+              194,
+              209
+            ],
+            [
+              236,
+              263
+            ],
+            [
+              290,
+              302
+            ]
+          ],
+          "exact_excerpt": ".setTerminatingFlow(msg.mEventId.get())",
+          "sha256": "2c2aafca2d656766e2417cd449f6881155649b3cb56cdce69454d4b781e941b9",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Looper.java#194"
+        },
+        {
+          "id": "S04",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "e7181ac848388abcae6722e634663614240cc26f",
+          "path": "core/java/android/os/CombinedMessageQueue/MessageQueue.java",
+          "line_range": [
+            234,
+            256
+          ],
+          "line_ranges": [
+            [
+              131,
+              148
+            ],
+            [
+              234,
+              256
+            ],
+            [
+              897,
+              955
+            ],
+            [
+              1284,
+              1316
+            ],
+            [
+              2747,
+              2783
+            ]
+          ],
+          "exact_excerpt": ".addField(4 /* message_delay_ms */, when - SystemClock.uptimeMillis())",
+          "sha256": "ea2dd7cd6af6fafcb79ef93d73e3990b065cd3624b878bc7ceec6b65d9243a90",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/CombinedMessageQueue/MessageQueue.java#234"
+        },
+        {
+          "id": "S06",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "9f789328d8e03bce1665c3d2dc0553d43d672ada",
+          "path": "core/java/android/animation/AnimationHandler.java",
+          "line_range": [
+            395,
+            440
+          ],
+          "line_ranges": [
+            [
+              103,
+              110
+            ],
+            [
+              395,
+              440
+            ]
+          ],
+          "exact_excerpt": "callback.doAnimationFrame(frameTime);",
+          "sha256": "1ad706d6b48c5b9e105f9eadea5013ef45c4a83a699beac539b767377e89b79c",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/animation/AnimationHandler.java#395"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "id": "C02",
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [
+            475,
+            477
+          ],
+          "line_ranges": [
+            [
+              475,
+              477
+            ],
+            [
+              486,
+              506
+            ],
+            [
+              2582,
+              2650
+            ],
+            [
+              2771,
+              2838
+            ]
+          ],
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe",
+          "exact_excerpt": "{W::input_handler,\"input_input_handler\",\"输入事件处理耗时\",\"core/java/android/view/ViewRootImpl.java#10500\",",
+          "finding": "已有同步输入Running补充，以及input_frame/event_frame_identity/stages消费者；不等于已从原始点位提取。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C03",
+          "path": "native/unit_investigation.cpp",
+          "line_range": [
+            909,
+            970
+          ],
+          "line_ranges": [
+            [
+              909,
+              970
+            ],
+            [
+              2481,
+              2514
+            ]
+          ],
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "exact_excerpt": "std::vector<JointFrameEvidence::Component> query_aosp_frame_context(",
+          "finding": "已有前帧边界及RT补证，也会追加supported结果；preceding_application_frame是范围关系，不证明当前业务/队列依赖。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C06",
+          "path": "native/unit_sources.cpp",
+          "line_range": [
+            465,
+            478
+          ],
+          "line_ranges": [
+            [
+              465,
+              478
+            ],
+            [
+              834,
+              895
+            ],
+            [
+              1730,
+              1755
+            ]
+          ],
+          "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+          "exact_excerpt": "static const std::array<const char*,20> families{{\"scheduler\",\"functions\",\"async_markers\",\"thread_lifecycle\",",
+          "finding": "已有事实能力列表、FrameTimeline可选导入和SYS补证。本轮检索未见MQ flow/FrameInfo input ID导入；不把FrameTimeline导入当作输入链已接通。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C07",
+          "path": "native/fact_store.h",
+          "line_range": [
+            111,
+            133
+          ],
+          "line_ranges": [
+            [
+              111,
+              133
+            ],
+            [
+              145,
+              159
+            ]
+          ],
+          "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+          "exact_excerpt": "};",
+          "finding": "复用Function/进程/线程/端点及紧凑只读访问，不持久大型JSON事实副本。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "T01",
+          "path": "tests/test_aosp16_native_p1.py",
+          "line_range": [
+            62,
+            87
+          ],
+          "line_ranges": [
+            [
+              62,
+              87
+            ],
+            [
+              108,
+              121
+            ]
+          ],
+          "sha256": "f8a31d0d73b5167f1fb3916c57a8478bb0c762be5c9e64af1ad0ab79c8792f89",
+          "exact_excerpt": "@pytest.mark.parametrize('marker,identity',[",
+          "finding": "已有输入CPU正例。bad input反例断言未包含input_input_handler，不借此声称输入专属负例完整。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        }
+      ],
+      "required_facts": [
+        "完整同线程doFrame/父子关系、五阶段端点及原始/重同步timeline",
+        "F02同绘制消息queue/flow、eligible事实或可证下界、前驱占用与scheduler轴",
+        "当前目标/内容代次/工作实例与consumer的数据依赖",
+        "原scope/补充scope引用、覆盖/缺失与冻结预算"
+      ],
+      "causal_conditions": [
+        "同步嵌套input/animation是本doFrame执行；不能按阶段名借父墙钟或未覆盖Running。",
+        "入口前工作须同一Looper，已确认绘制消息在等待且前驱占据分发线程才证明排他延误；只量证据下界后的交集。",
+        "在onVsync/send前的忙碌可能影响事件接收，但本组端点不足证明，保持context_only。",
+        "前驱与本帧内容无关仍可妨碍dispatch；同输入又不自动证明所有前序任务生产本帧数据，两类责任分开。",
+        "先阶段可投后阶段；当前callback列表抽取后新post同阶段不凭相邻归当前帧。",
+        "send在链接前：只有send不能证明队列已发布。需显式发布端点，或已确认成功enqueue返回的包围调用端点与唯一flow接收相互印证，才能取保守的已入队观察下界；due与屏障可执行性仍须独立核实。"
+      ],
+      "counterexamples": [
+        "nativePollOnce正常等VSync；前驱结束后才onVsync/send。",
+        "不同窗口/Choreographer动画、同名不同内容代次、只有帧前时间邻近。",
+        "resynced子slice重复数帧、FPSDivisor/buffer-stuffing主动跳过、把commit回调当呈现。"
+      ],
+      "version_scope": {
+        "platform": "AOSP android-16.0.0_r1",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "actual_build": "unknown",
+        "excluded": [
+          "OH输入实现",
+          "商业HarmonyOS/卓易通guest-host输入桥",
+          "缺呈现端点的完整感知延迟"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "已有前帧补证和supported追加；preceding_application_frame没有区分串行占用、数据因果和上下文。",
+        "after": "保留旧事实/范围与第一根因；新增附加责任类型和逐边证据，无因果仅作观测上下文。若门禁改变旧补充文本须列有意业务变化，不冒充纯重构输出等价。",
+        "invariants": [
+          "保留原第一条根因、名称/顺序/统计、原取证范围、半开区间和阈值；新增关系是附加产物。",
+          "事实缺失/取消/预算截断为unknown或partial，不能转正常/已排除；不新增Python事实投影或静默回退。",
+          "紧凑列/来源引用、冻结额度、稳定顺序、缓存/恢复身份沿用；跨模块字段由owner同步契约。"
+        ]
+      },
+      "implementation_target": [
+        "native/unit_investigation.cpp::query_aosp_frame_context与associated_pre_frame_functions投影附加关系引用，复用ScopeQueryPort",
+        "native/unit_frame_work_facts.cpp保留来源/轴/半开区间；既有state_source/wait_graph解释前驱CPU/IO/锁/调度",
+        "native/unit_supplementary_explanations.cpp共用责任准入；普通/Fence/startup不复制规则，scope能力差异明确"
+      ],
+      "budget_cost": {
+        "bounds": "不扩大既有取证范围；首帧/缺前帧不外推，超范围消息补证需G00契约修订",
+        "work": "紧凑索引+有界interval sweep，不复制递归事实树",
+        "accounting": "排他墙钟、Running和等待分轴；一前驱多受害帧去重work refs，不累计收益；取消partial"
+      },
+      "test_cases": [
+        {
+          "id": "M01-P1",
+          "polarity": "positive",
+          "fixture": "帧消息已eligible，前驱Handler[10,40)，frame开始40，含running/sleep",
+          "expected": "只量可证交集；数据责任未知但排他关系成立，机制复用公共规则",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "M01-P2",
+          "polarity": "positive",
+          "fixture": "doFrame内input→animation→traversal，已证目标代次/consumer",
+          "expected": "同步与数据边分别记录，嵌套Running取并集",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "M01-N1",
+          "polarity": "negative",
+          "fixture": "相同长帧前区间，onVsync/send在前驱结束后或主要nativePollOnce",
+          "expected": "只有context，不能证明当前帧延误",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "M01-N2",
+          "polarity": "negative",
+          "fixture": "阶段列表抽取后新post同阶段、另一窗口",
+          "expected": "不按时间相邻归本帧，缺callback实例记unknown",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "M01-N3",
+          "polarity": "negative",
+          "fixture": "主动跳过/重同步/首帧无previous/范围多帧/线程代次歧义",
+          "expected": "不伪造帧或外推，保留首根因和统计",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "M01-N4",
+          "polarity": "negative",
+          "fixture": "三入口同证据、预算取消、冷解析和缓存恢复",
+          "expected": "关系规则一致，边界差异显式，partial不变正常",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "M01-N5",
+          "polarity": "negative",
+          "fixture": "生产者发mq send后在链接/发布前暂停，主线程此时处理其他消息，之后才发布并receive",
+          "expected": "send本身不证明绘制消息已在队列等待，发布前区间不得算队列排他延误",
+          "execution": "not_run_research_specification"
+        }
+      ],
+      "missing": [
+        "ready、callback实例、业务target generation通常不在通用B/E字段中",
+        "现有prework分支限purpose=jank及唯一帧，不能说每种启动/Fence范围都同等有证据",
+        "没有真实数据，误归因频率/效果未知"
+      ],
+      "duplicate_of": [],
+      "knowledge_state": {
+        "source": "verified_selected_control_flow",
+        "project": "inspected_working_tree",
+        "trace": "not_observed_no_real_trace_used",
+        "mechanism": "conditional_inference",
+        "production": "not_implemented_by_this_delivery"
+      },
+      "last_independent_review": {
+        "group": "RG1",
+        "reviewed_revision": 1,
+        "decision": "needs_evidence"
+      },
+      "observable_edges": [
+        {
+          "edge_id": "M01.E01",
+          "from": "previous application frame end",
+          "to": "current application frame begin",
+          "relation_kind": "bounded_context",
+          "emission": {
+            "status": "source_only_verified_or_revision1_RG1_verified",
+            "source_refs": [
+              "S01",
+              "S02"
+            ],
+            "body_recheck_refs": [
+              "S01"
+            ],
+            "conditions": "Context span is not a consumed-by or queue-blocked-by edge; changing supported supplementary wording is intentional behavior change requiring separate validation."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "existing_bounded_context_query",
+            "current_refs": [
+              "C03"
+            ]
+          },
+          "consumer": {
+            "status": "existing_supported_supplement_not_proof_of_data_dependency",
+            "current_refs": [
+              "C02",
+              "C03"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Context span is not a consumed-by or queue-blocked-by edge; changing supported supplementary wording is intentional behavior change requiring separate validation."
+        },
+        {
+          "edge_id": "M01.E02",
+          "from": "eligible published current message",
+          "to": "earlier same-Looper exclusive work completion",
+          "relation_kind": "dispatch_blocked_by",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "Need queue incarnation, continuous capture, still-pending evidence and overlapping exclusive work; send/return lower bound alone cannot prove still queued."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "missing_publication_eligibility_and_unique_receive_bridge",
+            "current_refs": [
+              "C06"
+            ]
+          },
+          "consumer": {
+            "status": "no_complete_causal_gate_currently_verified",
+            "current_refs": [
+              "C03"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Need queue incarnation, continuous capture, still-pending evidence and overlapping exclusive work; send/return lower bound alone cannot prove still queued."
+        },
+        {
+          "edge_id": "M01.E03",
+          "from": "specific work result generation",
+          "to": "current frame target consumer",
+          "relation_kind": "consumed_by",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "Same time/thread/callback phase or previous frame is insufficient; animation and necessary per-frame changes are counterexamples."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "missing_callback_target_generation_identity",
+            "current_refs": []
+          },
+          "consumer": {
+            "status": "requires_WorkEvidenceView_native_path",
+            "current_refs": [
+              "C03"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Same time/thread/callback phase or previous frame is insufficient; animation and necessary per-frame changes are counterexamples."
+        }
+      ]
+    },
+    {
+      "proposal_key": "RP01.O01",
+      "type": "optimization_condition",
+      "title": "复用input_critical_path，用真实可移除义务推进二级方案",
+      "gap_ids": [
+        "GAP.RP01.pre-frame-causal"
+      ],
+      "priority": "P1",
+      "status": "research_revision_pending_RG1",
+      "fixed_source_evidence": [
+        {
+          "id": "S01",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+          "path": "core/java/android/view/ViewRootImpl.java",
+          "line_range": [
+            10412,
+            10565
+          ],
+          "line_ranges": [
+            [
+              690,
+              703
+            ],
+            [
+              3047,
+              3083
+            ],
+            [
+              7498,
+              7606
+            ],
+            [
+              10412,
+              10565
+            ],
+            [
+              10600,
+              10670
+            ]
+          ],
+          "exact_excerpt": "q.mEvent.getId());",
+          "sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java#10412",
+          "revision_2_verification": {
+            "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+            "blob_sha1": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+            "body_sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+            "byte_length": 590536,
+            "excerpts": [
+              {
+                "line": 10482,
+                "exact_excerpt": "mViewFrameInfo.setInputEvent(mInputEventAssigner.processEvent(q.mEvent));"
+              },
+              {
+                "line": 10496,
+                "exact_excerpt": "Trace.asyncTraceBegin(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+              },
+              {
+                "line": 10543,
+                "exact_excerpt": "Trace.asyncTraceEnd(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+              }
+            ],
+            "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+            "trace_observed": false,
+            "read_scope": "ViewRootImpl 10412-10565 and 7498-7515 assignment/emission control flow; not a fresh full-file review"
+          }
+        },
+        {
+          "id": "S02",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "path": "core/java/android/view/Choreographer.java",
+          "line_range": [
+            582,
+            603
+          ],
+          "line_ranges": [
+            [
+              280,
+              282
+            ],
+            [
+              582,
+              603
+            ],
+            [
+              842,
+              870
+            ],
+            [
+              966,
+              1118
+            ],
+            [
+              1128,
+              1190
+            ],
+            [
+              1511,
+              1553
+            ]
+          ],
+          "exact_excerpt": "msg.setAsynchronous(true);",
+          "sha256": "cce0388dee10e9c2ddb24ff50fc4c2c211d1f7d74d3085dcd4ca38518cbd6545",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java#582"
+        },
+        {
+          "id": "S06",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "9f789328d8e03bce1665c3d2dc0553d43d672ada",
+          "path": "core/java/android/animation/AnimationHandler.java",
+          "line_range": [
+            395,
+            440
+          ],
+          "line_ranges": [
+            [
+              103,
+              110
+            ],
+            [
+              395,
+              440
+            ]
+          ],
+          "exact_excerpt": "callback.doAnimationFrame(frameTime);",
+          "sha256": "1ad706d6b48c5b9e105f9eadea5013ef45c4a83a699beac539b767377e89b79c",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/animation/AnimationHandler.java#395"
+        },
+        {
+          "id": "S10",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "30d9aaa4b1448858498511cb4ee4617453860c23",
+          "path": "core/java/android/view/InputEventAssigner.java",
+          "line_range": [
+            55,
+            83
+          ],
+          "line_ranges": [
+            [
+              23,
+              42
+            ],
+            [
+              55,
+              83
+            ]
+          ],
+          "exact_excerpt": "return mDownEventId;",
+          "sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+          "verification": "source_verified_not_device_observed",
+          "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/InputEventAssigner.java#55",
+          "revision_2_verification": {
+            "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+            "blob_sha1": "30d9aaa4b1448858498511cb4ee4617453860c23",
+            "body_sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+            "byte_length": 3444,
+            "excerpts": [
+              {
+                "line": 41,
+                "exact_excerpt": "events are not attributed to any frame."
+              },
+              {
+                "line": 79,
+                "exact_excerpt": "return mDownEventId;"
+              },
+              {
+                "line": 83,
+                "exact_excerpt": "return event.getId();"
+              }
+            ],
+            "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+            "trace_observed": false,
+            "read_scope": "full body read"
+          }
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "id": "C04",
+          "path": "native/unit_optimization_knowledge.cpp",
+          "line_range": [
+            214,
+            223
+          ],
+          "line_ranges": [
+            [
+              214,
+              223
+            ]
+          ],
+          "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4",
+          "exact_excerpt": "{\"input_critical_path\",\"input_input_handler,network_response_wait,network_transfer\",\"P06.01,P06.03\",",
+          "finding": "input_critical_path已定义必要反馈和附属义务拆分候选，不能再造模板。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C05",
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            194,
+            264
+          ],
+          "line_ranges": [
+            [
+              194,
+              264
+            ]
+          ],
+          "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+          "exact_excerpt": "void advise(Value& finding,const ControlView& c,OptimizationEvidence& external) {",
+          "finding": "advise按实际诊断/阈值选recipe、调用external.resolve，未ready保留候选；复用该组合点，不新增Python业务。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "C03",
+          "path": "native/unit_investigation.cpp",
+          "line_range": [
+            909,
+            970
+          ],
+          "line_ranges": [
+            [
+              909,
+              970
+            ],
+            [
+              2481,
+              2514
+            ]
+          ],
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "exact_excerpt": "std::vector<JointFrameEvidence::Component> query_aosp_frame_context(",
+          "finding": "已有前帧边界及RT补证，也会追加supported结果；preceding_application_frame是范围关系，不证明当前业务/队列依赖。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        },
+        {
+          "id": "T02",
+          "path": "tests/test_native_optimization_advisor.py",
+          "line_range": [
+            16,
+            32
+          ],
+          "line_ranges": [
+            [
+              16,
+              32
+            ],
+            [
+              63,
+              80
+            ]
+          ],
+          "sha256": "834a60654740703ef871c0ad69284f887ba3d7ab65e7b767525eebacffa4ba37",
+          "exact_excerpt": "@pytest.mark.parametrize('marker,recipe',[",
+          "finding": "输入方案正例要求candidate/conditions_required、收益为空；异步/低CPU反例主要以图片为对象。",
+          "snapshot": "working_tree_2026-10-18_not_clean_HEAD"
+        }
+      ],
+      "required_facts": [
+        "F01/F02/M01支持的目标/consumer/关键路径",
+        "实际App源码/build/可修改调用点，工作有效输入与对象/内容代次",
+        "允许异步/合并/取消阶段、副作用/顺序/完整性义务及所有消费者",
+        "正常/异常同质人口与CPU/等待/次数，目标反馈正确性"
+      ],
+      "causal_conditions": [
+        "只有有证据不为当前必要反馈所需的附属解析/日志/预计算，才能拆依赖/延后；线程切换非自动收益。",
+        "跨帧同有效输入/同代次、无副作用且消费者义务满足才允许复用；必要动画每帧变化不是重复。",
+        "mTraversalScheduled/mFrameScheduled已合并；requestLayout/post次数不能作再加防抖标志依据。",
+        "上游参考不是实际App修改点；缺实际位置/义务仍candidate/conditions_required，不升级ready。",
+        "复用现有recipe/ID/门禁；影响量不当收益，缺呈现端点不承诺感知改善。"
+      ],
+      "counterexamples": [
+        "手写/轨迹/手势MOVE不可随意丢，必要动画、Accessibility/IME、输入确认和持久化义务。",
+        "移后台后关键帧仍同步等原结果，或增加资源争用。",
+        "同名多次但输入/代次不同、框架已合并或仍有其他消费者。"
+      ],
+      "version_scope": {
+        "platform": "AOSP android-16.0.0_r1",
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "actual_build": "unknown",
+        "excluded": [
+          "OH输入实现",
+          "商业HarmonyOS/卓易通guest-host输入桥",
+          "缺呈现端点的完整感知延迟"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "已有input_critical_path一级候选及义务/副作用条件，收益为空。",
+        "after": "不造新模板；给既有候选逐条件证据：可移除工作→实际机制→实际改法→正确性验证。资料不足仅定向补证，已有充分部分不重开发。",
+        "invariants": [
+          "保留原第一条根因、名称/顺序/统计、原取证范围、半开区间和阈值；新增关系是附加产物。",
+          "事实缺失/取消/预算截断为unknown或partial，不能转正常/已排除；不新增Python事实投影或静默回退。",
+          "紧凑列/来源引用、冻结额度、稳定顺序、缓存/恢复身份沿用；跨模块字段由owner同步契约。"
+        ]
+      },
+      "implementation_target": [
+        "native/unit_optimization_advisor.cpp::advise与共享证据/源码核验组合点",
+        "native/unit_optimization_knowledge.cpp::input_critical_path保留ID/语义，由A10/S03补事实门禁",
+        "重复/过期发现交D14 RP17/RP19，RP01只提供合法输入/回调/队列关系"
+      ],
+      "budget_cost": {
+        "cost": "消费已构建WorkEvidenceView和source verification，不在线扫描开源源码或调用LLM",
+        "limits": "冻结候选/字节/查询预算，多方案共享work_refs不叠加收益",
+        "invalidation": "实际build/源码/内容代次/策略变化使旧ready失效，恢复沿固定快照"
+      },
+      "test_cases": [
+        {
+          "id": "O01-P1",
+          "polarity": "positive",
+          "fixture": "首反馈可与附属统计独立且允许异步，App实际调用点存在",
+          "expected": "在既有recipe给拆依赖位置/前后行为/错误取消验证，未测收益null",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "O01-P2",
+          "polarity": "positive",
+          "fixture": "跨帧同输入/代次的纯计算，副作用和全部consumer核验",
+          "expected": "交RP17发现复用机会，RP01不复制检测器/ID",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "O01-N1",
+          "polarity": "negative",
+          "fixture": "必要逐帧动画/不可丢MOVE/全量事务",
+          "expected": "拒绝可消除动作，已有CPU解释可保留",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "O01-N2",
+          "polarity": "negative",
+          "fixture": "仅阶段名/上游行号、缺actual build或后台仍同步等待",
+          "expected": "保持conditions_required，列missing，不称二级ready",
+          "execution": "not_run_research_specification"
+        },
+        {
+          "id": "O01-N3",
+          "polarity": "negative",
+          "fixture": "源码/代次变化、重放、正常基线同模式",
+          "expected": "旧证据不晋升；可反驳异常特有但不抹除直接依赖事实",
+          "execution": "not_run_research_specification"
+        }
+      ],
+      "missing": [
+        "真实App代码/义务/可改位置未提供，本轮无动作可合法ready",
+        "动画callback实例、有效输入、目标内容代次仍需证据",
+        "A10对接S03，RG1接受不等于部署/收益/生产批准"
+      ],
+      "duplicate_of": [
+        "input_critical_path",
+        "D14/RP17.same_effective_input",
+        "D14/RP19.stale_work"
+      ],
+      "knowledge_state": {
+        "source": "verified_selected_control_flow",
+        "project": "inspected_working_tree",
+        "trace": "not_observed_no_real_trace_used",
+        "mechanism": "conditional_inference",
+        "production": "not_implemented_by_this_delivery"
+      },
+      "last_independent_review": {
+        "group": "RG1",
+        "reviewed_revision": 1,
+        "decision": "needs_evidence"
+      },
+      "observable_edges": [
+        {
+          "edge_id": "O01.E01",
+          "from": "observed input work",
+          "to": "necessary first feedback obligation",
+          "relation_kind": "required_for_feedback",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "Stage name or duration cannot decide removability; all consumers and correctness obligations required."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "missing_actual_application_consumer_contract",
+            "current_refs": []
+          },
+          "consumer": {
+            "status": "existing_recipe_conditions_only",
+            "current_refs": [
+              "C04",
+              "C05"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Stage name or duration cannot decide removability; all consumers and correctness obligations required."
+        },
+        {
+          "edge_id": "O01.E02",
+          "from": "removable optional work",
+          "to": "actual controlled code transformation",
+          "relation_kind": "optimization_action",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "No actual source/build/side-effect/cancel/rollback proof means conditions_required; no ready or benefit claim."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "requires_actual_build_preimage_and_effect_contract",
+            "current_refs": []
+          },
+          "consumer": {
+            "status": "existing_advisor_source_verification_gate",
+            "current_refs": [
+              "C05"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "No actual source/build/side-effect/cancel/rollback proof means conditions_required; no ready or benefit claim."
+        },
+        {
+          "edge_id": "O01.E03",
+          "from": "same effective input across frames",
+          "to": "reusable/stale work opportunity",
+          "relation_kind": "candidate_relation",
+          "emission": {
+            "status": "unknown_or_no_generic_emitter",
+            "source_refs": [],
+            "body_recheck_refs": [],
+            "conditions": "Keep target generation, side effects and normal controls; do not duplicate discovery or sum overlap as benefit."
+          },
+          "capture": {
+            "status": "unknown_not_observed",
+            "requirements": [
+              "actual build mapping",
+              "trace tag/category and schema capability",
+              "continuous endpoint capture",
+              "source and clock identity"
+            ]
+          },
+          "adapter": {
+            "status": "requires_RP17_RP19_producer_not_implemented_here",
+            "current_refs": []
+          },
+          "consumer": {
+            "status": "existing_recipe_reuse_only",
+            "current_refs": [
+              "C04",
+              "C05"
+            ]
+          },
+          "evidence_level": "source_only_not_trace_observed",
+          "inference_limits": "Keep target generation, side effects and normal controls; do not duplicate discovery or sum overlap as benefit."
+        }
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "SRC-GAP.inputflinger",
+      "disposition": "needs_context",
+      "owner": "A17/A10",
+      "missing": "R00未纳入services/inputflinger，不称已核InputDispatcher至应用全链。"
+    },
+    {
+      "id": "RP01.UNOBS.ready",
+      "disposition": "no_observable_rule",
+      "missing": "send/receive/delay不能精确还原enqueue-complete/eligible/Runnable；需分别补事实，不能套一个ready字段。"
+    },
+    {
+      "id": "RP01.UNOBS.callback-consumer",
+      "disposition": "no_observable_rule",
+      "missing": "通用phase B/E无callback对象/目标内容代次，不能独自证明重复/过期/可取消。"
+    },
+    {
+      "id": "RP01.OH.input",
+      "disposition": "needs_context",
+      "missing": "oh-hitrace只核发射器，不包含OH输入/消息或guest-host桥，设备构建未证。"
+    },
+    {
+      "id": "RP01.REJECT.adjacency",
+      "disposition": "rejected_claims",
+      "claim": "帧前所有工作都是当前帧责任。",
+      "why": "前帧只是取证边界，正常等待/排他占用/数据依赖须区分。"
+    },
+    {
+      "id": "RP01.REJECT.move-ordinal",
+      "disposition": "rejected_claims",
+      "claim": "DOWN后固定第几个MOVE可确定帧身份和无卡顿。",
+      "why": "DOWN保持与后续最新输入策略是反例；无呈现端点。"
+    },
+    {
+      "id": "RP01.REJECT.global-id",
+      "disposition": "rejected_claims",
+      "claim": "input ID、sequenceNumber、MQ flow是可跨采集拼链的全局ID。",
+      "why": "随机ID非绝对唯一、seq本地且不parcel保留、flow进程内递增。"
+    },
+    {
+      "id": "RP01.REJECT.generic-action",
+      "disposition": "rejected_claims",
+      "claim": "动画/输入阶段慢就全部取消或移后台、再加合并标志。",
+      "why": "必要变化/副作用/同步依赖及框架已有合并构成反例。"
+    },
+    {
+      "id": "RP01.R2.actual-capture-schema",
+      "disposition": "needs_context",
+      "owner": "A10 with A17 fixed capture source",
+      "missing": "S09/S10/S11 original-body gap closed for pinned upstream only. Actual FrameInfo export, complete consumed-by schema, raw native producer path and device build/capture remain unverified."
+    }
+  ],
+  "verification": {
+    "public_source_integrity": "Fixed commit/blob/SHA256 checked; public source fetched only into memory; no public-source file written.",
+    "product_tests_run": [],
+    "artifact_checks": "Required fields, IDs, fixed blobs, excerpts, polarity and JSON roundtrip checked together before delivery.",
+    "not_completed": [
+      "原生实现/产品构建/正式路径行为/性能测试",
+      "真实设备采集与业务收益",
+      "RG1独立审查"
+    ],
+    "implemented_by_this_delivery": false,
+    "write_scope": [
+      "RP01.md",
+      "RP01.json"
+    ],
+    "artifact_validation_result": "passed: four proposal keys, fourteen fixed source snapshots, eleven current implementation refs, twenty-two positive/negative test specifications; no product tests executed",
+    "revision_2": {
+      "metadata_only": true,
+      "product_tests_run": [],
+      "product_builds_run": [],
+      "raw_fixture_execution": "not_run",
+      "source_body_recheck": [
+        "S01",
+        "S09",
+        "S10",
+        "S11"
+      ],
+      "failed_fetches_not_evidence": {
+        "official_web": "three inaccessible URLs",
+        "raw_github": "three cache-miss URLs",
+        "git_cat_file": "three bounded timeouts; no successful body claimed from command output",
+        "alternative": "Succeeded using read-only local pack/idx, verified exact Git blob SHA1 and full SHA256"
+      },
+      "revision_1_review_preserved": true,
+      "no_product_implementation": true,
+      "current_project_snapshot": {
+        "checked": 11,
+        "drift": [
+          {
+            "id": "C05",
+            "path": "native/unit_optimization_advisor.cpp",
+            "revision_1_sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+            "current_sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7"
+          }
+        ],
+        "policy": "Revision1 snapshot retained; current drift is not overwritten or described as tested."
+      },
+      "artifact_check": {
+        "status": "passed_metadata_only",
+        "proposal_count": 4,
+        "edge_count": 14,
+        "test_specification_count": 30,
+        "body_recheck_count": 4,
+        "reviewed_revision": 1,
+        "independent_rereview": "pending"
+      }
+    }
+  },
+  "revision_history": [
+    {
+      "revision": 1,
+      "artifacts_sha256": {
+        "md": "7f9345e5a9e3133b4ea1a84fa8da645cb81367c4d37d398a928362d47931c847",
+        "json": "951fb28fd86f8ff29ac0e5d7fb0d2c683537fdf5baba508025325ac31826839a"
+      },
+      "review_ref": "docs/agent-tasks/implementation-v2/research-reviews/RG1.json",
+      "decisions": {
+        "RP01.F01": "revise",
+        "RP01.F02": "needs_evidence",
+        "RP01.M01": "needs_evidence",
+        "RP01.O01": "needs_evidence"
+      },
+      "preserved": "Original revision-1 Markdown retained verbatim above revision-2 addendum; stable proposal keys retained.",
+      "f01_original_contract": {
+        "title": "保留输入实例身份及多对一帧归属，拒绝MOVE序号物理配帧",
+        "causal_conditions": [
+          "同执行和可信时钟、来源/生命周期一致；ID复用/冲突保留歧义，不按最近时间消歧。",
+          "同步十六进制与异步有符号int cookie依已核32位位型匹配，保留原拼写；不使用浮点。",
+          "只有实际导出的FrameInfo或独立强消费证据才生成event_frame_identity；源码有字段或邻近doFrame不能升级。",
+          "DOWN保持到notifyFrameProcessed，UP/CANCEL清状态；一帧可吸收多个输入，不要求每MOVE一帧。"
+        ],
+        "before_after_behavior": {
+          "before": "动态名字能产input_input_handler；缺输入字段投影；已有显式input_frame消费者。",
+          "after": "保留旧CPU解释；新增紧凑输入实例与可选attribution，分开handling/attributed_frame/presented；缺帧映射为未知，跨独立Trace仅语义匹配。",
+          "invariants": [
+            "保留原第一条根因、名称/顺序/统计、原取证范围、半开区间和阈值；新增关系是附加产物。",
+            "事实缺失/取消/预算截断为unknown或partial，不能转正常/已排除；不新增Python事实投影或静默回退。",
+            "紧凑列/来源引用、冻结额度、稳定顺序、缓存/恢复身份沿用；跨模块字段由owner同步契约。"
+          ]
+        }
+      }
+    }
+  ],
+  "revision_2_scope": "RG1 RP01.F01 correction plus structured observable_edges for existing four proposals; research only, pending independent re-review.",
+  "independent_body_recheck": {
+    "S01": {
+      "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+      "blob_sha1": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+      "body_sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+      "byte_length": 590536,
+      "excerpts": [
+        {
+          "line": 10482,
+          "exact_excerpt": "mViewFrameInfo.setInputEvent(mInputEventAssigner.processEvent(q.mEvent));"
+        },
+        {
+          "line": 10496,
+          "exact_excerpt": "Trace.asyncTraceBegin(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+        },
+        {
+          "line": 10543,
+          "exact_excerpt": "Trace.asyncTraceEnd(Trace.TRACE_TAG_VIEW, \"deliverInputEvent\","
+        }
+      ],
+      "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+      "trace_observed": false,
+      "read_scope": "ViewRootImpl 10412-10565 and 7498-7515 assignment/emission control flow; not a fresh full-file review"
+    },
+    "S09": {
+      "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+      "blob_sha1": "a8e68b71f5cc8261142d7fa295d27f8f6b8bc5d2",
+      "body_sha256": "c28b0de39e8232e074dc3e2e9729fd5f1e3b6b7d48f4369508e12e0b3ce991bb",
+      "byte_length": 9027,
+      "excerpts": [
+        {
+          "line": 229,
+          "exact_excerpt": "Sequence numbers are not preserved when events are parceled."
+        },
+        {
+          "line": 252,
+          "exact_excerpt": "public abstract int getId();"
+        }
+      ],
+      "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+      "trace_observed": false,
+      "read_scope": "full body read"
+    },
+    "S10": {
+      "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+      "blob_sha1": "30d9aaa4b1448858498511cb4ee4617453860c23",
+      "body_sha256": "5c78dc9679a5fce1ab0cfdee4a160d1424a45ceb7adbdf954d6857b919c3f01f",
+      "byte_length": 3444,
+      "excerpts": [
+        {
+          "line": 41,
+          "exact_excerpt": "events are not attributed to any frame."
+        },
+        {
+          "line": 79,
+          "exact_excerpt": "return mDownEventId;"
+        },
+        {
+          "line": 83,
+          "exact_excerpt": "return event.getId();"
+        }
+      ],
+      "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+      "trace_observed": false,
+      "read_scope": "full body read"
+    },
+    "S11": {
+      "method": "read-only raw pack/idx object extraction; exact Git blob SHA1 and full body SHA256 verified",
+      "blob_sha1": "46f14729e5e204eac367d8506dbe37df001fc35c",
+      "body_sha256": "5ed06c7f766764e5e39e4d157d947e51690811a063f4f7b5864c405fb5e4bf81",
+      "byte_length": 2354,
+      "excerpts": [
+        {
+          "line": 46,
+          "exact_excerpt": "frameInfo.frameInfo[FrameInfo.INPUT_EVENT_ID] = mInputEventId;"
+        },
+        {
+          "line": 54,
+          "exact_excerpt": "mInputEventId = IInputConstants.INVALID_INPUT_EVENT_ID;"
+        },
+        {
+          "line": 78,
+          "exact_excerpt": "mInputEventId = eventId;"
+        }
+      ],
+      "commit_membership": "Fixed commit/path mapping retained from R00/revision1; this revision independently verifies exact pinned blob body, not a fresh remote checkout.",
+      "trace_observed": false,
+      "read_scope": "full body read"
+    }
+  },
+  "parser_cache_identity_plan": {
+    "state": "proposed_requires_A10_A01_RS2_alignment_before_implementation",
+    "current_observed": {
+      "schema": "native-fact-parser/2",
+      "parser_generation": 5,
+      "fact_store_generation": 4,
+      "references": [
+        "native/unit_sources.cpp:324",
+        "native/unit_sources.cpp:359-361"
+      ]
+    },
+    "proposed_fact_contracts": [
+      {
+        "schema": "input-occurrence/1",
+        "fields": [
+          "event_id_u32",
+          "raw_id_lexeme",
+          "raw_cookie_lexeme",
+          "event_source_u32",
+          "event_time_ns_i64",
+          "source/process/window incarnation refs",
+          "begin/end evidence refs",
+          "capture completeness"
+        ],
+        "producer": "C++ narrow marker decoder / native source adapter",
+        "consumer": "C++ occurrence/association index and bounded query"
+      },
+      {
+        "schema": "input-attribution/1",
+        "fields": [
+          "relation_kind representative_input|consumed_by",
+          "frame_ref",
+          "occurrence_ref_or_ambiguous_set",
+          "selected_id_u32",
+          "evidence_refs",
+          "complete",
+          "missing",
+          "capability_ref"
+        ],
+        "producer": "C++ actual exported-field adapter; no reconstruction from timing",
+        "consumer": "C++ relation queries; representative-only must not enter legacy event_frame_identity causal consumer"
+      },
+      {
+        "schema": "message-flow/1",
+        "fields": [
+          "process/queue incarnation",
+          "flow_raw_lexeme",
+          "flow_namespace",
+          "send/receive/dispatch endpoint refs",
+          "planned_delay_quantization",
+          "publication/eligibility evidence refs if actually captured",
+          "capture completeness"
+        ],
+        "producer": "C++ explicitly supported export schema adapter",
+        "consumer": "C++ bounded queue/dispatch responsibility query"
+      }
+    ],
+    "parser_revision_policy": "Any changed extraction/normalization/eligibility capability must change parser_generation identity (proposed next 6, final value assigned by A01 after in-flight RS2 merges); absent old cache capability is unknown, not complete.",
+    "fact_binary_policy": "Keep v4 if all new derived indices rebuild losslessly from existing retained columns under a new parser/index revision. If new serialized occurrence/flow columns are required, allocate a new fact generation (proposed v5, not approved/reserved here), version writer/reader/recovery assets together; never append bytes under v4.",
+    "cache_resume_policy": "Bind source generation, actual parser/fact generation, normalized field schema, capability/coverage and query/index revision into reused artifact identity. Old missing-field cache cannot masquerade as checked new facts; explicit invalidation/reparse or unavailable capability. Report-only reads saved result and cannot reread Trace.",
+    "no_changes_this_revision": [
+      "native ABI",
+      "fact bytes/footer",
+      "parser generation",
+      "cache version",
+      "frozen output"
+    ]
+  }
+}

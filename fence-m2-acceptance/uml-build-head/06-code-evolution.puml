@@ -1,0 +1,198 @@
+@startuml
+title 代码理解 修复建议与能力演进
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class CodeKnowledgeService <<service>> {
+  +lookup_marker(marker, version, actor): CodeEvidenceRef
+  +research_pool.reviewed_decisions(snapshot, owner, decision, latest): reviewed-research-query/1 (implemented metadata only)
+  +trace_execution_path(frame_or_startup, components): versioned production/consumption/wait graph (target)
+  +retrieve(query, actor, code_version): KnowledgeBundleRef
+  +inventory_changed_blobs(repository, commit, access_domain): SourceInventory
+  +inventory_initial_lock_sources(pinned_components, explicit_paths): FullLineCoverageManifest
+  +freeze_research_packet(source_refs, limits): ResearchPacket
+  +select_frozen_capability(snapshot, source_digest, component_build): ApplicableCapabilityOrGap
+}
+interface KnowledgeReadPort <<interface>> {
+  +retrieve(query, actor, code_version): KnowledgeBundleRef
+}
+interface CodeRepositoryPort <<interface>> {
+  +resolve_build(build, actor): CodeVersion
+  +read_symbol(symbol, component_id, version, actor): CodeEvidenceRef
+  +changes(old, new, actor): ChangeSetRef
+}
+class CodeVersion <<value>> {
+  +build_id: BuildId
+  +components: ComponentVersionMap
+  +mapping_provenance: MappingEvidenceRef
+  +access_domain: AccessDomain
+}
+class CodeEvidence <<value>> {
+  +version: CodeVersion
+  +file: RelativePath
+  +symbol: SymbolId
+  +source_range: SourceRange
+  +relation: TraceCodeRelation
+  +component_id: ComponentId
+}
+class RepairAdvisor <<service>> {
+  +suggest(validated_claims, code): RepairProposal?
+  +require_actionability(causal_path, scope_population, version_mapping, change_conditions): proposal or directed evidence gap (target)
+}
+class RepairProposal <<value>> {
+  +code_version: CodeVersion
+  +scope_refs: frame/startup/operation/case/application/version instances (target)
+  +population_ref / comparison_ref: frozen denominators and comparability (target)
+  +diagnosis_refs / evidence_refs / causal_path: supported dependency and code path (target)
+  +kind / status: code/config/resource/capture; candidate/actionable/validated/rejected (target)
+  +component_locations: ComponentSourceLocations
+  +location_roles: emitter/upstream_reference/verified_change_location (target)
+  +change_direction: Text
+  +before_after_behavior / preconditions / counterexamples / unresolved_gaps (target)
+  +impact_basis / expected_effect: measured contribution != optimization space != validated gain (target)
+  +risks: RiskSet
+  +verification_plan: TestPlan
+  +rollback_plan / validation_refs: comparable correctness/performance proof (target)
+  +runtime status=candidate or proposed; readiness=conditions_required or ready_for_implementation
+  +runtime preconditions condition/status/required: trace_evidence_binding, thread_lifetime_and_scope, reviewed_build_mapping, business_completion_contract, source_content; unknown until final gate
+  +runtime source_content_verified false for candidate, true for ready; device/source approval not implied
+  +runtime ready capture_disable kind=configuration; kind does not grant readiness
+  +implementation and validated gain: separately bound receipts (design); never implied by readiness
+}
+class EvolutionWorkflow <<service>> {
+  +propose(change, counterexamples): StrategyCandidate
+  +evaluate(candidate): EvaluationReport
+  +request_release(candidate): ReleaseRequest
+  +reserve_offline_research(packet_digest, daily_budget): Reservation
+  +accept_untrusted_luna_proposal(packet, proposal): CandidateRef
+  +verify_source_provenance(proposal, configured_repositories): SourceReview
+  +export_pending_research(access_domains): ResearchPacketRef
+  +review_causal_requirements(candidate, sources, counterexamples): ReviewDecision
+  +access_domain: PublicOrInternal
+  +prepare_private_implementation(candidate, frozen_core, operator_checks): PrivateImplementationTask
+  +research_initial_baseline(manifest, bounded_model): SourceVerifiedCandidateSet
+  +discover_source_workspace(single_git_or_repo_root): FrozenComponentCommits
+  +materialize_selected_source_blobs(frozen_commits, explicit_network_permission): SourceCacheReceipt
+  +resume_whole_source_research(frozen_commits, coverage_ledger): VerifiedProposalAndAgentTasks
+  +advance_after_complete_baseline(git_diff, deletions): IncrementalResearchGeneration
+  +external_direct_iteration(pinned_frame_and_startup_paths, evidence_gaps): Codex native changes and centralized verification (target)
+  +research_pinned_context(baseline, source_packet_refs, question): SourceVerifiedFollowup
+  +record_external_agent_delivery(baseline, research_candidate, evaluated_native_package): BoundDeliveryReceipt
+  +check_private_implementation(task): OperatorCheckReport
+  +advance_public_package(source_candidate, existing_handler): ImmutableCapabilityPackage
+  +evaluate_package(package, frozen_operator_checks): BoundEvaluationReceipt
+  +record_external_quality(package, evaluation, reviewer, bound_report): HumanAttestedQualityReceipt
+  +approve_package(package, evaluation, operator, channel): ApprovalRecord
+  +activate_or_rollback(channel, expected_generation, approved_package): ChannelHead
+  +freeze_runtime_view(channel, component_builds, source_builds): ImmutableSnapshotRef
+}
+class StrategyCandidate <<entity>> {
+  +candidate_id: CandidateId
+  +kind: KnowledgeOrPolicyOrModel
+  +base_version: Version
+  +payload_ref: ObjectRef
+  +content_digest: Digest
+  +development_corpus_ref: CorpusRef
+  +gate_version: Version
+}
+class ReplayEvaluator <<service>> {
+  +evaluate(candidate, frozen_corpus, holdout_ref, gate_version): EvaluationReport
+}
+class ShadowEvaluator <<service>> {
+  +evaluate(candidate, sampled_jobs, gate_version): EvaluationReport
+}
+interface ReleaseRegistry <<interface>> {
+  +publish_if_approved(candidate_digest, evaluation_refs, approval_ref, actor): ReleaseRef
+  +rollback(release, actor): ReleaseRef
+}
+class EvaluationReport <<value>> {
+  +correctness: ComparisonSummary
+  +performance: StageMetrics
+  +security: CheckSummary
+  +corpus_ref: CorpusRef
+  +candidate_digest: Digest
+  +holdout_corpus_ref: CorpusRef
+  +gate_version: Version
+  +false_positive_rate: MetricWithCoverage
+  +false_negative_rate: MetricWithCoverage
+  +unknown_ratio: MetricWithCoverage
+  +cost: ResourceSummary
+}
+class AnalysisInvestigationIR <<value>> {
+  +schema: codrax-analysis-ir/1
+  +invocation_and_round: StableIdentity
+  +frozen_artifacts: DigestSet
+  +scopes: HalfOpenScopeSet
+  +facts: ReadOnlyContentAddressedRefs
+  +questions: AuthorizedInvestigationQuestions
+  +explanations: NamespacedExplanationDeltas
+  +fact_requests: BudgetedFactRequests
+}
+class AnalysisExtensionManifest <<value>> {
+  +schema: codrax-extension-manifest/1
+  +namespace: ExtensionNamespace
+  +binary_and_knowledge: DigestSet
+  +approved_core_digests: DigestSet
+  +hooks: NormalizeOrInvestigateOrGuidance
+  +required_facts: FactFamilySet
+  +triggers: LiteralMarkerSet
+}
+interface ExtensionHostPort <<interface>> {
+  +register_approved(manifest): ExtensionHandle
+  +investigate_batch(handle, request): AnalysisInvestigationIR
+  +cancel(invocation_id): StopProof
+  +validate_causal_reply(request, reply): ValidatedDeltas
+}
+class PrivateImplementationTask <<value>> {
+  +candidate_id: CandidateId
+  +core_snapshot: Digest
+  +private_workspace: IsolatedWorkspaceRef
+  +checks: OperatorOwnedArgvList
+  +source_review: SourceReview
+  +release_approved: FalseUntilIndependentGate
+}
+class ResearchProposalBundle <<value>> {
+  +topic / fixed source snapshots / observable facts and conditions
+  +counterexamples / version scope / implementation target / budget / tests
+  +independent accepted/revise/rejected/needs_evidence review
+  +accepted research is not implementation, release or benefit proof
+}
+class SavedAuditGapCollector <<service>> {
+  +evolution.gap_collection.register_binding(store,binding): immutable binding_id
+  +collect_published(store,result, binding_id,artifact_sha256,run_id,receipt_dir): bounded receipt
+  +formal top audit or equal explicit legacy nested audit; conflict is partial
+  +native source snapshot and reviewed route pins; no automatic strategy activation
+}
+class WorkbenchGapDelivery <<service>> {
+  +deployment optional evolution_gap_collection: existing workspace + fixed binding_id
+  +queued/freeze_job: same task transaction, immutable selection
+  +publish_job/enqueue_publication: authorized completed/partial outcome transaction
+  +GapCollectionPump: bounded pending scan, consume outside writer
+  +read_job_status: authorized redacted GET job extension
+  +namespace full digest, OS lock, persisted cursor; five attempts; busy free
+}
+EvolutionWorkflow ..> PrivateImplementationTask : isolated agent handoff
+EvolutionWorkflow ..> AnalysisExtensionManifest : approved artifact target
+ExtensionHostPort ..> AnalysisExtensionManifest : approved registration target
+ExtensionHostPort ..> AnalysisInvestigationIR : batch request and deltas target
+CodeKnowledgeService ..|> KnowledgeReadPort : implements
+CodeKnowledgeService ..> CodeRepositoryPort : versioned source
+CodeEvidence *-- CodeVersion : 1 exact version
+RepairAdvisor ..> CodeKnowledgeService : code evidence
+RepairAdvisor ..> RepairProposal : optional proposal
+RepairProposal --> CodeVersion : exact revision
+EvolutionWorkflow ..> CodeRepositoryPort : code changes
+EvolutionWorkflow ..> StrategyCandidate : propose
+EvolutionWorkflow ..> ReplayEvaluator : frozen regression
+EvolutionWorkflow ..> ShadowEvaluator : independent validation
+EvolutionWorkflow ..> ReleaseRegistry : approval / rollback
+ReplayEvaluator ..> EvaluationReport : produces
+ShadowEvaluator ..> EvaluationReport : produces
+EvolutionWorkflow ..> ResearchProposalBundle : R00/RP/RG source-to-deterministic-code research (target)
+ResearchProposalBundle ..> StrategyCandidate : reviewed evidence; no automatic activation (target)
+WorkbenchGapDelivery ..> SavedAuditGapCollector : saved authorized result + frozen binding; actual composition
+SavedAuditGapCollector ..> EvolutionWorkflow : gap research ledger; no automatic activation
+SavedAuditGapCollector ..> RepairProposal : reads native audit only; never changes proposal readiness
+@enduml

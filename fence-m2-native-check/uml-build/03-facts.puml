@@ -1,0 +1,94 @@
+@startuml
+title 多源输入与事实契约
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class AdapterSelection <<service>> {
+  +select(capabilities, policy): AdapterChoice
+}
+interface InputAdapter <<interface>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+}
+class TraceStreamerAdapter <<adapter>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+  +iter_fact_events(index): FactEventStream
+  +file_io_events(index): official paths / descriptor history
+  +native filemap ABI 1: selected SYS numeric facts -> private export table
+  +filemap references: source byte offsets; half-open window query
+}
+class NativeTraceAdapter <<adapter>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+}
+class LogAdapter <<adapter>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+}
+class FactMaterializer <<service>> {
+  +normalize(parsed, semantics): FactRef
+  +reconcile_generation(previous, selected): FactView
+  +borrow_supply_columns(source_identity): ImmutableSupplyRows
+  +projection_metadata(view, windows): FactView
+  +prepare_state_columns(facts, selection): PreparedStateColumns
+  +prepare_cohort_measurements(facts): RawMeasurementBatch
+  +merge_disjoint_scope_numbers(facts): MergedFactHeaders
+  +validate(facts): QualitySummary
+}
+interface FactStorePort <<interface>> {
+  +open_read(fact_ref): FactReadLease
+  +commit(columns, manifest): FactRef
+}
+class SourceIdentity <<value>> {
+  +content_digest: Digest
+  +source_alias: SourceAlias
+  +platform: Platform
+  +producer_version: Version?
+}
+class FactRef <<value>> {
+  +source: SourceIdentity
+  +columns_ref: ObjectRef
+  +semantics_version: Version
+  +capabilities: CapabilitySet
+}
+class ClockAlignment <<value>> {
+  +clock_domains: ClockDomains
+  +mapping_segments: AlignmentSegments
+  +uncertainty_ns: int64
+}
+class EvidenceRef <<value>> {
+  +fact_ref: FactRef
+  +thread_identity: ThreadIdentity?
+  +interval: HalfOpenInterval?
+  +record_locator: Locator
+  +quality: QualityFlags
+}
+class ObjectRef <<value>> {
+  +object_id: ObjectId
+  +checksum: Digest
+  +schema_version: Version
+  +access_domain: AccessDomain
+}
+class OptimizationEvidenceInput <<module>> {
+  +freeze_sources: explicit input bindings + byte-exact receipts + compact asset refs; no facts
+  +existing source_contexts inline or hash-bound bundle; no directory discovery or Trace reads
+  +source snapshots are byte-exact content-addressed local copies
+  +evidence_identities(sources): optional analysis identity; no-evidence tasks unchanged
+  +no diff / IO / sampling / root or readiness decisions in Python
+}
+AdapterSelection ..> InputAdapter : capability selection
+TraceStreamerAdapter ..|> InputAdapter : implements
+NativeTraceAdapter ..|> InputAdapter : implements
+LogAdapter ..|> InputAdapter : implements
+FactMaterializer ..> InputAdapter : parsed artifacts
+FactMaterializer ..> FactStorePort : columns / manifest
+FactMaterializer ..> ClockAlignment : validated mapping
+FactRef *-- SourceIdentity : 1 identity
+FactRef --> ObjectRef : immutable columns
+EvidenceRef --> FactRef : 1 versioned source
+EvidenceRef --> ClockAlignment : clock provenance
+OptimizationEvidenceInput ..> SourceIdentity : bind optional artifact to existing source identity
+@enduml

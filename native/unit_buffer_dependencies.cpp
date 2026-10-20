@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <charconv>
 #include <map>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 
 namespace perfsage::unit {
 namespace {
@@ -74,11 +76,80 @@ constexpr const char* android_source="https://android.googlesource.com/platform/
 }
 struct BufferDependencyIndex::Data {
     const facts::Store* store;
+    std::string source_namespace;
     std::map<I,Index> threads;
     using Resource=std::tuple<I,std::string,std::string>;
     struct Acquisition {const Function* parent;const Function* sequence;};
     std::map<Resource,std::vector<Acquisition>> acquisitions;
     std::map<Resource,std::vector<const Function*>> releases;
+    // One row per observed acquire plus one row per release that no acquire
+    // consumed. Generation is source-stable: it is anchored on observed rows,
+    // never on a window, so the same fact keeps its identity across windows.
+    struct Generation {
+        I pid=0;std::string queue,sequence;
+        I acquire_ns=-1,acquire_row=-1,acquire_tid=0;
+        I release_ns=-1,release_row=-1,release_tid=0;
+        bool release_ambiguous=false,release_only=false;
+        I layer_anchor_ns=-1,layer_anchor_row=-1;
+        // Source-wide submit boundary evidence: latest observed return before
+        // this acquire and whether an earlier acquisition lacks a trusted
+        // return. Never derived from the query window.
+        I previous_release_ns=-1;
+        bool prior_generation_unresolved=false;
+        std::string incarnation;     // unique|ambiguous|unavailable
+        std::string layer_identity;  // candidate|ambiguous|unavailable
+    };
+    // Derived on demand by diagnose-only queries. Off investigations never pay
+    // this scan or memory. A cancelled derivation publishes nothing.
+    struct LifecycleIndex {
+        std::vector<Generation> generations;
+        std::vector<std::size_t> by_acquire,by_release;
+        // Contiguous per-resource acquire groups, sorted by acquire instant; a
+        // window only binary-searches the last group member before its start.
+        std::vector<std::pair<std::size_t,std::size_t>> resource_ranges;
+    };
+    mutable std::mutex lifecycle_mutex;
+    mutable std::shared_ptr<const LifecycleIndex> lifecycle;
+    std::string incarnation_status(I tid,I start,I end) const {
+        if(tid<=0)return "unavailable";
+        const auto* family=store->metadata_family("thread_lifecycles");
+        if(!family)return "unavailable";
+        const auto& lives=get(*family,std::to_string(tid).c_str());
+        if(rows(lives).empty())return "unavailable";
+        std::size_t count=0;
+        for(const auto& life:rows(lives)) {
+            const I a=get(life,"start_ns").integer(-1),b=get(life,"end_ns").null()?store->last:get(life,"end_ns").integer(-1);
+            if(a>=0&&a<=end&&b>start)++count;
+        }
+        // No covering lifetime is unknown evidence, not an ambiguous one.
+        return count==0?"unavailable":count==1?"unique":"ambiguous";
+    }
+    std::string lifecycle_status(const Generation& generation) const {
+        const std::string acquire=generation.acquire_ns>=0?
+            incarnation_status(generation.acquire_tid,generation.acquire_ns,
+                generation.release_ns>=0?generation.release_ns:generation.acquire_ns):
+            std::string("unique");
+        const std::string release=generation.release_ns>=0?
+            incarnation_status(generation.release_tid,
+                generation.acquire_ns>=0?generation.acquire_ns:generation.release_ns,
+                generation.release_ns):std::string("unique");
+        if(acquire=="ambiguous"||release=="ambiguous")return "ambiguous";
+        if(acquire!="unique"||release!="unique")return "unavailable";
+        return "unique";
+    }
+    // Total order of two observed markers. Zero means the two facts are
+    // indistinguishable (SQLite row ids at one instant), never "equal so far".
+    int order(const Function& first,const Function& second) const {
+        if(starts_before(first,second.start,second.line))return -1;
+        if(starts_before(second,first.start,first.line))return 1;
+        return 0;
+    }
+    std::shared_ptr<const LifecycleIndex> derive(const ControlView&) const;
+    std::shared_ptr<const LifecycleIndex> lifecycle_index(const ControlView& control) const {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex);
+        if(!lifecycle)lifecycle=derive(control);
+        return lifecycle;
+    }
     bool starts_before(const Function& f,I stamp,I line) const {
         if(f.start<stamp)return true;
         if(f.start!=stamp||get(store->metadata,"source_ref_kind").text()=="sqlite_row_id")return false;
@@ -118,8 +189,10 @@ bool buffer_dependency_candidate(const ScopeEvidence& evidence) {
     }
     return false;
 }
-BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const ControlView& c) {
-    auto d=std::make_shared<Data>();d->store=&store;std::size_t n=0;
+BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const ControlView& c,
+        std::string source_namespace) {
+    auto d=std::make_shared<Data>();d->store=&store;d->source_namespace=std::move(source_namespace);
+    std::size_t n=0;
     for(const auto& group:store.function_threads())for(const auto& f:group.second) {
         if((n++&1023u)==0)poll(c);
         if(!f.closed||f.end<=f.start||f.asynchronous||perfsage::non_stack_marker(f.name,f.asynchronous))continue;
@@ -157,7 +230,158 @@ BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const Con
     }
     for(auto& group:d->acquisitions)std::sort(group.second.begin(),group.second.end(),[](const auto& a,const auto& b){return a.parent->start<b.parent->start;});
     for(auto& group:d->releases)std::sort(group.second.begin(),group.second.end(),[](const auto* a,const auto* b){return a->start<b->start;});
+    // Lifecycle generations are derived on demand by buffer_lifecycle only, so
+    // off investigations never carry this scan or its memory.
     poll(c);data_=std::move(d);
+}
+
+std::shared_ptr<const BufferDependencyIndex::Data::LifecycleIndex>
+BufferDependencyIndex::Data::derive(const ControlView& c) const {
+    auto index=std::make_shared<LifecycleIndex>();
+    std::size_t scan=0;
+    const auto tick=[&]{if((scan++&1023u)==0)poll(c);};
+    std::map<Resource,std::vector<char>> consumed;
+    // One generation per observed acquire. The two markers are walked in
+    // timestamp order, so an acquire only inspects the releases that are still
+    // unclaimed: the previous nested scan was quadratic per resource.
+    for(const auto& [resource,acquisitions]:acquisitions) {
+        tick();
+        const auto& [pid,queue,sequence]=resource;
+        std::vector<std::pair<const Acquisition*,std::size_t>> ordered;
+        ordered.reserve(acquisitions.size());
+        for(std::size_t i=0;i<acquisitions.size();++i)ordered.emplace_back(&acquisitions[i],i);
+        std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+            const auto& first=*a.first->sequence;const auto& second=*b.first->sequence;
+            return std::tie(first.start,first.line,a.second)<
+                   std::tie(second.start,second.line,b.second);
+        });
+        const auto found=releases.find(resource);
+        std::vector<char> used;
+        if(found!=releases.end())used.assign(found->second.size(),0);
+        const auto range_begin=index->generations.size();
+        std::size_t cursor=0;
+        // Source-wide submit-boundary evidence for this resource chain: the
+        // latest observed return before this acquire, and whether an earlier
+        // acquisition has no trusted return. Both are independent of a query
+        // window, so a window can never invent a predecessor boundary.
+        bool prior_unresolved=false;
+        for(std::size_t k=0;k<ordered.size();++k) {
+            tick();
+            const Acquisition& acquisition=*ordered[k].first;
+            const Function& marker=*acquisition.sequence;
+            const Function* next=k+1<ordered.size()?ordered[k+1].first->sequence:nullptr;
+            Generation generation;
+            generation.pid=pid;generation.queue=queue;generation.sequence=sequence;
+            generation.acquire_ns=marker.start;generation.acquire_row=marker.line;
+            generation.acquire_tid=marker.tid;
+            generation.prior_generation_unresolved=prior_unresolved;
+            if(found!=releases.end()) {
+                const auto& previous=found->second;
+                const auto before=std::lower_bound(previous.begin(),previous.end(),marker.start,
+                    [](const Function* release,I stamp){return release->start<stamp;});
+                if(before!=previous.begin())generation.previous_release_ns=(*std::prev(before))->start;
+                const auto& candidates=found->second;
+                // Releases strictly before this acquire belong to an earlier,
+                // unobserved generation; they stay raw release facts.
+                while(cursor<candidates.size()&&order(*candidates[cursor],marker)<0)++cursor;
+                if(cursor<candidates.size()) {
+                    const Function& release=*candidates[cursor];
+                    if(!next||order(release,*next)<=0) {
+                        // Equal instants are not a trusted order; the release
+                        // still binds to this generation, but as ambiguous.
+                        const bool boundary=order(marker,release)==0||
+                            (next!=nullptr&&order(release,*next)==0);
+                        used[cursor]=1;++cursor;
+                        generation.release_ns=release.start;
+                        generation.release_row=release.line;
+                        generation.release_tid=release.tid;
+                        generation.release_ambiguous=boundary;
+                    }
+                }
+            }
+            // Once a generation is open or its return is ambiguous, every later
+            // generation of this resource has an unproven lower boundary.
+            if(generation.release_ns<0||generation.release_ambiguous)prior_unresolved=true;
+            index->generations.push_back(std::move(generation));
+        }
+        index->resource_ranges.emplace_back(range_begin,index->generations.size());
+        if(found!=releases.end())consumed.emplace(resource,std::move(used));
+    }
+    // A release that no generation consumed stays a raw release fact; it is
+    // never silently dropped and never force-paired to another resource.
+    for(const auto& [resource,resource_releases]:releases) {
+        tick();
+        const auto& [pid,queue,sequence]=resource;
+        const auto used=consumed.find(resource);
+        for(std::size_t i=0;i<resource_releases.size();++i) {
+            if(used!=consumed.end()&&used->second[i])continue;
+            const auto& release=*resource_releases[i];
+            Generation generation;
+            generation.pid=pid;generation.queue=queue;generation.sequence=sequence;
+            generation.release_ns=release.start;generation.release_row=release.line;
+            generation.release_tid=release.tid;generation.release_only=true;
+            index->generations.push_back(std::move(generation));
+        }
+    }
+    // Layer anchors are the first observed (pid,queue) row in the whole index;
+    // an observed acquire wins over a release. They are display hints only:
+    // they never merge generations, and they cannot prove layer continuity.
+    std::map<std::pair<I,std::string>,std::size_t> acquired_anchors,released_anchors;
+    const auto key_of=[](const Generation& generation){
+        return std::make_pair(generation.pid,generation.queue);};
+    for(std::size_t i=0;i<index->generations.size();++i) {
+        tick();
+        const auto& generation=index->generations[i];
+        if(generation.acquire_ns<0)continue;
+        const auto key=key_of(generation);
+        const auto found=acquired_anchors.find(key);
+        if(found==acquired_anchors.end()){acquired_anchors.emplace(key,i);continue;}
+        const auto& current=index->generations[found->second];
+        if(std::tie(generation.acquire_ns,generation.acquire_row)<
+           std::tie(current.acquire_ns,current.acquire_row))found->second=i;
+    }
+    for(std::size_t i=0;i<index->generations.size();++i) {
+        tick();
+        const auto& generation=index->generations[i];
+        if(generation.acquire_ns>=0)continue;
+        const auto key=key_of(generation);
+        if(acquired_anchors.count(key))continue;
+        const auto found=released_anchors.find(key);
+        if(found==released_anchors.end()){released_anchors.emplace(key,i);continue;}
+        const auto& current=index->generations[found->second];
+        if(std::tie(generation.release_ns,generation.release_row)<
+           std::tie(current.release_ns,current.release_row))found->second=i;
+    }
+    for(std::size_t i=0;i<index->generations.size();++i) {
+        tick();
+        auto& generation=index->generations[i];
+        const auto key=key_of(generation);
+        const auto acquired=acquired_anchors.find(key);
+        const auto released=released_anchors.find(key);
+        const std::size_t anchor=acquired!=acquired_anchors.end()?acquired->second:
+            released!=released_anchors.end()?released->second:i;
+        const auto& row=index->generations[anchor];
+        generation.layer_anchor_ns=row.acquire_ns>=0?row.acquire_ns:row.release_ns;
+        generation.layer_anchor_row=row.acquire_ns>=0?row.acquire_row:row.release_row;
+        // A (pid,queue) anchor never proves a stable layer: one unique
+        // incarnation only makes it a candidate, and missing lifecycle
+        // metadata keeps it unavailable instead of pretending uniqueness.
+        const std::string proven=lifecycle_status(row);
+        generation.layer_identity=proven=="unique"?"candidate":proven;
+        generation.incarnation=lifecycle_status(generation);
+    }
+    for(std::size_t i=0;i<index->generations.size();++i) {
+        if(index->generations[i].acquire_ns>=0)index->by_acquire.push_back(i);
+        if(index->generations[i].release_ns>=0)index->by_release.push_back(i);
+    }
+    std::sort(index->by_acquire.begin(),index->by_acquire.end(),[&](std::size_t a,std::size_t b){
+        return std::tie(index->generations[a].acquire_ns,index->generations[a].acquire_row,a)<
+               std::tie(index->generations[b].acquire_ns,index->generations[b].acquire_row,b);});
+    std::sort(index->by_release.begin(),index->by_release.end(),[&](std::size_t a,std::size_t b){
+        return std::tie(index->generations[a].release_ns,index->generations[a].release_row,a)<
+               std::tie(index->generations[b].release_ns,index->generations[b].release_row,b);});
+    poll(c);
+    return index;
 }
 Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const ScopeEvidence& evidence,
         const Value& sleep,const Value& constraints,const ControlView& c) const {
@@ -287,6 +511,107 @@ Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const Scop
         {"presentation_claim",false},{"delay_owner_claim",false}};
 }
 
+Value BufferDependencyIndex::buffer_lifecycle(I start,I end,std::size_t limit,
+        const ControlView& control) const {
+    poll(control);
+    if(start>end)throw std::runtime_error("invalid buffer lifecycle window");
+    const auto& d=*data_;
+    const auto index=d.lifecycle_index(control);
+    const auto& generations=index->generations;
+    std::vector<std::size_t> eligible;std::set<std::size_t> selected;
+    std::size_t scan=0;
+    const auto tick=[&]{if((scan++&1023u)==0)poll(control);};
+    const auto admit=[&](std::size_t candidate) {
+        const auto& generation=generations[candidate];
+        const bool acquired=generation.acquire_ns>=0&&
+            generation.acquire_ns>=start&&generation.acquire_ns<end;
+        const bool released=generation.release_ns>=0&&
+            generation.release_ns>=start&&generation.release_ns<end;
+        // Held across the whole window: acquired before it and not returned
+        // before its half-open end. A release exactly at the window start does
+        // not overlap the window; it is a fact of the later window. A degenerate
+        // [x,x) window owns no duration and therefore no held facts.
+        const bool spanning=start<end&&generation.acquire_ns>=0&&generation.acquire_ns<start&&
+            (generation.release_ns<0||generation.release_ns>=end);
+        if(!acquired&&!released&&!spanning)return;
+        if(selected.insert(candidate).second)eligible.push_back(candidate);
+    };
+    auto cursor=std::lower_bound(index->by_acquire.begin(),index->by_acquire.end(),start,
+        [&](std::size_t candidate,I stamp){return generations[candidate].acquire_ns<stamp;});
+    for(;cursor!=index->by_acquire.end()&&generations[*cursor].acquire_ns<end;++cursor) {
+        tick();admit(*cursor);
+    }
+    auto release_cursor=std::lower_bound(index->by_release.begin(),index->by_release.end(),start,
+        [&](std::size_t candidate,I stamp){return generations[candidate].release_ns<stamp;});
+    for(;release_cursor!=index->by_release.end()&&
+            generations[*release_cursor].release_ns<end;++release_cursor) {
+        tick();admit(*release_cursor);
+    }
+    // Bounded state-at-window-start probe: only the last acquisition before the
+    // window can still be held by each resource, so history is never rescanned.
+    for(const auto& range:index->resource_ranges) {
+        tick();
+        const Data::Generation* begin=generations.data()+range.first;
+        const Data::Generation* finish=generations.data()+range.second;
+        auto item=std::lower_bound(begin,finish,start,
+            [](const Data::Generation& generation,I stamp){return generation.acquire_ns<stamp;});
+        if(item==begin)continue;
+        --item;
+        admit(std::size_t(item-generations.data()));
+    }
+    // Deterministic order: first observed fact instant, then its source row.
+    std::sort(eligible.begin(),eligible.end(),[&](std::size_t first,std::size_t second){
+        const auto& a=generations[first];const auto& b=generations[second];
+        const I a_ns=a.acquire_ns>=0?a.acquire_ns:a.release_ns;
+        const I b_ns=b.acquire_ns>=0?b.acquire_ns:b.release_ns;
+        if(a_ns!=b_ns)return a_ns<b_ns;
+        const I a_row=a.acquire_ns>=0?a.acquire_row:a.release_row;
+        const I b_row=b.acquire_ns>=0?b.acquire_row:b.release_row;
+        return a_row!=b_row?a_row<b_row:first<second;
+    });
+    const std::string source=d.source_namespace.empty()?std::string("-"):d.source_namespace;
+    const auto emit=[&](const Data::Generation& generation) {
+        const bool released=generation.release_ns>=0;
+        const std::string status=generation.release_only?"unresolved":
+            !released?"unresolved":generation.release_ambiguous?"ambiguous":"observed";
+        Object row{{"fact_kind",generation.release_only?"release_only":"generation"},
+            {"resource_id","resource/"+source+"/"+std::to_string(generation.pid)+"/"+
+                generation.queue+"/"+generation.sequence},
+            {"process_id",generation.pid},{"queue_id",generation.queue},
+            {"sequence",generation.sequence},
+            {"acquire_ns",generation.acquire_ns>=0?Value(generation.acquire_ns):Value()},
+            {"acquire_row",generation.acquire_row>=0?Value(generation.acquire_row):Value()},
+            {"acquire_thread_id",generation.acquire_ns>=0?Value(generation.acquire_tid):Value()},
+            {"release_ns",released?Value(generation.release_ns):Value()},
+            {"release_row",generation.release_row>=0?Value(generation.release_row):Value()},
+            {"release_thread_id",released?Value(generation.release_tid):Value()},
+            {"layer_anchor_ns",generation.layer_anchor_ns>=0?Value(generation.layer_anchor_ns):Value()},
+            {"layer_anchor_row",generation.layer_anchor_row>=0?Value(generation.layer_anchor_row):Value()},
+            {"layer_identity_status",generation.layer_identity},
+            {"previous_release_ns",generation.previous_release_ns>=0?
+                Value(generation.previous_release_ns):Value()},
+            {"prior_generation_unresolved",generation.prior_generation_unresolved},
+            {"release_ambiguous",generation.release_ambiguous},
+            // Resource return only: never an observed presentation end.
+            {"release_is_display_end",false},
+            {"generation_status",status},
+            {"incarnation_status",generation.incarnation}};
+        row["submission_instance"]=generation.release_only?Value():
+            Value("submission/"+source+"/"+std::to_string(generation.pid)+"/"+
+                generation.queue+"/"+generation.sequence+"/"+
+                std::to_string(generation.acquire_row));
+        return Value(std::move(row));
+    };
+    const std::size_t emitted=std::min(limit,eligible.size());
+    Array rows;rows.reserve(emitted);
+    for(std::size_t i=0;i<emitted;++i){tick();rows.push_back(emit(generations[eligible[i]]));}
+    const std::size_t omitted=eligible.size()-emitted;
+    poll(control);
+    return Object{{"status",eligible.empty()?"unavailable":omitted>0?"partial":"observed"},
+        {"rows",std::move(rows)},{"truncated",omitted>0},
+        {"omitted_rows",I(omitted)},{"eligible_rows",I(eligible.size())},
+        {"limit",I(limit)}};
+}
 Value BufferDependencyIndex::release_facts(const Value& packet,const ScopeDescriptor& scope,const ControlView& c) const {
     poll(c);const auto& d=*data_;Array cycles;std::set<std::string> seen;
     for(const auto& episode:rows(get(packet,"episodes")))for(const auto& link:rows(get(episode,"release_links"))) {

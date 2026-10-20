@@ -1,0 +1,700 @@
+{
+  "schema": "perfsage-architecture-acceptance/1",
+  "contract_revision": "v1.1-review-contracts",
+  "scope": "design and future implementation requirements; not production test results",
+  "requirements": [
+    {
+      "id": "R11",
+      "title": "代码链路研究与多范围可执行优化",
+      "classes": ["CodeKnowledgeService", "VerdictValidator", "RepairAdvisor", "RepairProposal", "EvolutionWorkflow"],
+      "required_members": ["trace_execution_path", "validate_optimization_conditions", "require_actionability", "scope_refs", "population_ref", "before_after_behavior", "rollback_plan", "external_direct_iteration"]
+    },
+    {
+      "id": "R1",
+      "title": "双侧基础测量完整性",
+      "classes": [
+        "WorkPlanner"
+      ],
+      "required_members": [
+        "plan_measurements",
+        "admit_deep_evidence"
+      ]
+    },
+    {
+      "id": "R2",
+      "title": "资源调度与调查预算分离",
+      "classes": [
+        "WorkPlanner",
+        "WorkUnit",
+        "AnalysisBatch"
+      ],
+      "required_members": [
+        "allocate_investigation",
+        "budget_slice_ref"
+      ]
+    },
+    {
+      "id": "R3",
+      "title": "执行与会话驻留生命周期",
+      "classes": [
+        "ResourceScheduler",
+        "ResourceBudgetPort",
+        "AnalysisWorker",
+        "KernelSession"
+      ],
+      "required_members": [
+        "release_compute",
+        "retain_residency",
+        "quarantine",
+        "self_stop",
+        "resident_bytes"
+      ]
+    },
+    {
+      "id": "R4",
+      "title": "PostgreSQL 状态裁决与幂等",
+      "classes": [
+        "TaskRepository",
+        "TaskRecord",
+        "PublicationService",
+        "ArtifactRepository"
+      ],
+      "required_members": [
+        "load_unit_commit",
+        "commit_unit_if_current",
+        "publish_if_current",
+        "request_revision",
+        "cancel_revision"
+      ]
+    },
+    {
+      "id": "R5",
+      "title": "资产修订与一致查询快照",
+      "classes": [
+        "ResultAsset",
+        "HistoryQuerySpec",
+        "HistoryStorePort",
+        "ReportProjector"
+      ],
+      "required_members": [
+        "observation_id",
+        "measurement_revision",
+        "explanation_revision",
+        "supersedes_ref",
+        "open_snapshot",
+        "snapshot_ref"
+      ]
+    },
+    {
+      "id": "R6",
+      "title": "可执行验证与独立旁路",
+      "classes": [
+        "VerdictValidator",
+        "IndependentReviewer",
+        "InvestigationTask",
+        "InvestigationState",
+        "InvestigationOutcome"
+      ],
+      "required_members": [
+        "conditions",
+        "visibility",
+        "investigation_id",
+        "independent_commit_ref",
+        "validation_receipts"
+      ]
+    },
+    {
+      "id": "R7",
+      "title": "独立验收与批准绑定",
+      "classes": [
+        "StrategyCandidate",
+        "EvaluationReport",
+        "ReplayEvaluator",
+        "ReleaseRegistry"
+      ],
+      "required_members": [
+        "content_digest",
+        "holdout_corpus_ref",
+        "gate_version",
+        "candidate_digest"
+      ]
+    },
+    {
+      "id": "R8",
+      "title": "组件构建版本集合",
+      "classes": [
+        "CodeVersion",
+        "CodeEvidence",
+        "RepairProposal"
+      ],
+      "required_members": [
+        "components",
+        "component_id",
+        "component_locations"
+      ]
+    },
+    {
+      "id": "R9",
+      "title": "4000 Trace 性能门槛",
+      "classes": [],
+      "required_members": []
+    },
+    {
+      "id": "R10",
+      "title": "长任务故障隔离",
+      "classes": [
+        "AnalysisWorker",
+        "TaskRepository"
+      ],
+      "required_members": [
+        "self_stop",
+        "load_unit_commit"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "O01",
+      "requirement": "R11",
+      "title": "只有阶段执行不能生成确定修改方案",
+      "input": {"phase_running_observed": true, "causal_dependency_known": false, "device_code_mapping": "unknown"},
+      "expected": {"stage_evidence_retained": true, "actionable_repair": false, "next_action": "directed_evidence_request", "vendor_change_location_verified": false},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O02",
+      "requirement": "R11",
+      "title": "跨帧跨操作复用依赖并保留用例分母",
+      "input": {"same_execution": true, "operations": ["load", "scroll"], "shared_resource_dependency": "observed", "impact_intervals_ns": [[0, 10], [5, 15]], "case_observations": 2},
+      "expected": {"cross_operation_diagnosis_allowed": true, "unique_impact_ns": 15, "case_denominator": 2, "trace_file_is_matching_boundary": false, "primary_roots_unchanged": true},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O03",
+      "requirement": "R11",
+      "title": "跨应用共现与跨用例同名不证明共同瓶颈",
+      "input": {"applications": 2, "cases": 3, "same_root_label": true, "simultaneous_slowdown": true, "shared_service_identity": "missing"},
+      "expected": {"mechanism_clustering_allowed": true, "shared_bottleneck_supported": false, "merge_observation_denominators": false, "requires_resource_or_dependency_evidence": true},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O04",
+      "requirement": "R11",
+      "title": "跨版本源码变化不能代替劣化与收益验证",
+      "input": {"code_diff_observed": true, "same_operation_identity": true, "workload_comparability": "unknown", "old_trace_deleted": true},
+      "expected": {"saved_statistics_readable": true, "regression_cause_proven": false, "measured_optimization_gain": null, "missing_facts_reconstructed": false},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "O05",
+      "requirement": "R11",
+      "title": "启动链包含首帧前依赖且阶段结束不等于送显",
+      "input": {"launch_to_process_link": "observed", "initialization_dependency": "observed", "first_draw_end_observed": true, "presentation_endpoint": "missing"},
+      "expected": {"pre_frame_work_in_scope": true, "first_presentation_proven": false, "complete_startup_latency_ns": null, "missing_endpoint_is_zero": false},
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "M01",
+      "requirement": "R1",
+      "title": "目标完全改善、无外部或历史测量",
+      "input": {
+        "target_jank": 0,
+        "baseline_jank": 10,
+        "measurement_authority": "none"
+      },
+      "expected": {
+        "baseline_detection_required": true,
+        "baseline_deep_required": false,
+        "improvement": 10,
+        "complete_net_delta": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "M02",
+      "requirement": "R1",
+      "title": "兼容权威指标支持基线基础测量",
+      "input": {
+        "target_jank": 0,
+        "baseline_jank": 10,
+        "measurement_authority": "compatible_external"
+      },
+      "expected": {
+        "baseline_detection_required": false,
+        "baseline_coverage": "measured",
+        "improvement": 10
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "M03",
+      "requirement": "R1",
+      "title": "基线未测量不能当零",
+      "input": {
+        "target_jank": 0,
+        "baseline_jank": null,
+        "baseline_coverage": "unmeasured"
+      },
+      "expected": {
+        "complete_net_delta": false,
+        "net_delta": null,
+        "baseline_coverage": "unmeasured"
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "B01",
+      "requirement": "R2",
+      "title": "改变并发及完成顺序不改变调查集合",
+      "input": {
+        "workers": [
+          1,
+          2,
+          16,
+          32
+        ],
+        "orders": [
+          "semantic",
+          "reverse",
+          "small_first",
+          "severe_last"
+        ],
+        "retries": [
+          0,
+          1,
+          3
+        ],
+        "same_candidates_digest": true
+      },
+      "expected": {
+        "same_representatives": true,
+        "same_evidence_selection": true,
+        "same_budget_ledger": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "B02",
+      "requirement": "R2",
+      "title": "重试同预算分片不重新领取额度",
+      "input": {
+        "unit_key": "unit-a",
+        "attempts": 3,
+        "budget_slice_ref": "slice-a"
+      },
+      "expected": {
+        "grants": 1,
+        "semantic_debit_idempotent": true,
+        "attempt_cpu_accounted_separately": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "B03",
+      "requirement": "R2",
+      "title": "真实墙钟截止显式影响覆盖",
+      "input": {
+        "wall_deadline_reached": true
+      },
+      "expected": {
+        "coverage_limited": true,
+        "reason": "wall_deadline",
+        "no_absolute_equality_claim": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "L01",
+      "requirement": "R3",
+      "title": "失联 Worker 不等于停止",
+      "input": {
+        "lease_expired": true,
+        "stop_confirmed": false
+      },
+      "expected": {
+        "publish_allowed": false,
+        "cpu_capacity_reusable": false,
+        "node_quarantined": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "L02",
+      "requirement": "R3",
+      "title": "计算结束保留会话驻留额度",
+      "input": {
+        "compute_done": true,
+        "resident_bytes": 16777216,
+        "session_closed": false
+      },
+      "expected": {
+        "compute_grant_releasable": true,
+        "resident_grant_bytes": 16777216
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "L03",
+      "requirement": "R3",
+      "title": "已完成未消费的字节也参与背压",
+      "input": {
+        "queued_bytes": 100,
+        "completed_unconsumed_bytes": 300,
+        "byte_limit": 350
+      },
+      "expected": {
+        "admit_next": false,
+        "accounted_bytes": 400
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "S01",
+      "requirement": "R4",
+      "title": "产物已提交而 Activity 确认丢失",
+      "input": {
+        "unit_commit": "commit-a",
+        "activity_ack": "lost",
+        "retry": true
+      },
+      "expected": {
+        "same_commit_returned": true,
+        "republish_count": 0,
+        "authority": "postgresql"
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "S02",
+      "requirement": "R4",
+      "title": "取消先于发布线性化",
+      "input": {
+        "transaction_order": [
+          "cancel",
+          "publish"
+        ]
+      },
+      "expected": {
+        "publish_allowed": false,
+        "task_status": "cancelled"
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "S03",
+      "requirement": "R4",
+      "title": "单元已提交后取消不抹除成果",
+      "input": {
+        "transaction_order": [
+          "unit_commit",
+          "cancel"
+        ],
+        "task_finalized": false
+      },
+      "expected": {
+        "unit_asset_retained": true,
+        "final_publish_allowed": false,
+        "task_status": "cancelled"
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "S04",
+      "requirement": "R4",
+      "title": "全任务完成后取消不能翻转终态",
+      "input": {
+        "transaction_order": [
+          "task_final_commit",
+          "cancel"
+        ]
+      },
+      "expected": {
+        "task_status": "completed",
+        "cancel_accepted": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "S05",
+      "requirement": "R4",
+      "title": "旧请求版本拒绝发布",
+      "input": {
+        "worker_request_revision": 1,
+        "current_request_revision": 2
+      },
+      "expected": {
+        "publish_allowed": false,
+        "reason": "request_revision_mismatch"
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "H01",
+      "requirement": "R5",
+      "title": "同观测重跑和深化不增加分母",
+      "input": {
+        "observation_id": "obs-a",
+        "run_attempts": 2,
+        "measurement_revisions": 2,
+        "explanation_revisions": 3
+      },
+      "expected": {
+        "count_at_snapshot": 1
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "H02",
+      "requirement": "R5",
+      "title": "两个真实采集不可仅按内容去重",
+      "input": {
+        "observation_ids": [
+          "obs-a",
+          "obs-b"
+        ],
+        "same_content_digest": true
+      },
+      "expected": {
+        "count_at_snapshot": 2,
+        "storage_may_deduplicate": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "H03",
+      "requirement": "R5",
+      "title": "晚到解释不改变已打开快照",
+      "input": {
+        "snapshot": "snap-a",
+        "late_explanation_commit": true
+      },
+      "expected": {
+        "report_snapshot": "snap-a",
+        "chart_snapshot": "snap-a",
+        "export_snapshot": "snap-a",
+        "late_visible": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "H04",
+      "requirement": "R5",
+      "title": "不兼容测量口径分别分组",
+      "input": {
+        "same_observation": true,
+        "measurement_contracts": [
+          "detector-v1",
+          "detector-v2"
+        ],
+        "convertible": false
+      },
+      "expected": {
+        "cohorts": 2,
+        "combined_net_delta": null
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "V01",
+      "requirement": "R6",
+      "title": "真实点位来自不同 Binder 事务",
+      "input": {
+        "all_records_exist": true,
+        "transaction_ids": [
+          "tx-a",
+          "tx-b"
+        ],
+        "claim_kind": "mechanism"
+      },
+      "expected": {
+        "mechanism_supported": false,
+        "validation": "insufficient",
+        "candidate_retained": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "V02",
+      "requirement": "R6",
+      "title": "未知机制不凭引用晋升",
+      "input": {
+        "claim_kind": "mechanism",
+        "condition": "unsupported"
+      },
+      "expected": {
+        "validation": "unsupported_condition",
+        "confirmed": false,
+        "verification_plan_required": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "V03",
+      "requirement": "R6",
+      "title": "收益估计不冒充实测",
+      "input": {
+        "claim_kind": "benefit",
+        "measured_after_change": false
+      },
+      "expected": {
+        "label": "estimate",
+        "measured_claim": false,
+        "assumptions_required": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "V04",
+      "requirement": "R6",
+      "title": "盲审经历史摘要或缓存泄漏主结论被拒绝",
+      "input": {
+        "mode": "blind_review",
+        "sources": [
+          "primary_summary",
+          "derived_history",
+          "cached_answer",
+          "same_observation_old_conclusion"
+        ]
+      },
+      "expected": {
+        "tool_access": "deny_or_sanitize",
+        "shared_state": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "V05",
+      "requirement": "R6",
+      "title": "先提交独立判断再解除盲审",
+      "input": {
+        "independent_commit_ref": null,
+        "request_compare": true
+      },
+      "expected": {
+        "compare_allowed": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "E01",
+      "requirement": "R7",
+      "title": "内容改变使旧批准失效",
+      "input": {
+        "approved_digest": "candidate-a",
+        "current_digest": "candidate-b",
+        "same_candidate_id": true
+      },
+      "expected": {
+        "release_allowed": false,
+        "new_evaluation_required": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "E02",
+      "requirement": "R7",
+      "title": "开发与验收样本泄漏被拒绝",
+      "input": {
+        "same_capture_family_in_dev_and_holdout": true
+      },
+      "expected": {
+        "evaluation_valid": false,
+        "release_allowed": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "E03",
+      "requirement": "R7",
+      "title": "兼容性通过不等于效果提高",
+      "input": {
+        "frozen_outputs_equal": true,
+        "holdout_truth_available": false
+      },
+      "expected": {
+        "compatibility_pass": true,
+        "improvement_proven": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "C01",
+      "requirement": "R8",
+      "title": "缺失 RS 版本只限制 RS 源码结论",
+      "input": {
+        "components": {
+          "app": "known",
+          "android": "known",
+          "rs": "unknown"
+        }
+      },
+      "expected": {
+        "app_code_allowed": true,
+        "android_code_allowed": true,
+        "rs_code_supported": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "F01",
+      "requirement": "R9",
+      "title": "单机底线和集群目标使用完整任务时间",
+      "input": {
+        "traces": 4000,
+        "mandatory_stages_complete": true,
+        "single_machine_seconds": 28801,
+        "cluster_seconds": 14401
+      },
+      "expected": {
+        "single_machine_pass": false,
+        "cluster_target_met": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "F02",
+      "requirement": "R9",
+      "title": "排队不能从验收时间中抹除",
+      "input": {
+        "queue_seconds": 3600,
+        "execution_seconds": 27000
+      },
+      "expected": {
+        "accept_to_ready_seconds": 30600,
+        "single_machine_pass": false
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "D01",
+      "requirement": "R10",
+      "title": "Worker 被杀不自动取消业务任务",
+      "input": {
+        "committed_units": [
+          "unit-a"
+        ],
+        "worker_exit": true,
+        "user_cancel": false
+      },
+      "expected": {
+        "task_auto_cancel": false,
+        "retry_only_uncommitted": true,
+        "committed_units_retained": true
+      },
+      "status": "implementation_acceptance_spec"
+    },
+    {
+      "id": "D02",
+      "requirement": "R10",
+      "title": "退出原因缺证据不猜超时或 OOM",
+      "input": {
+        "exit_reason_evidence": "unknown"
+      },
+      "expected": {
+        "classification": "worker_lost",
+        "invalid_trace": false
+      },
+      "status": "implementation_acceptance_spec"
+    }
+  ]
+}

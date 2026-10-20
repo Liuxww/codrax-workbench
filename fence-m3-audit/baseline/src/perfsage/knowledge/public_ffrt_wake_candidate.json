@@ -1,0 +1,15 @@
+{
+  "schema": "codrax-mechanism-candidates/1",
+  "notice": "Offline source review input. Source verification alone is not behavior acceptance or release.",
+  "proposals": [{
+    "mechanism_id": "public.ffrt.wake_path_is_not_ready_transition",
+    "decision_conditions": ["Join complete synchronous FFWK markers only by uint64 gid plus observed process incarnation.", "Attach only observations between the preceding execution end (or submission) and current execution start.", "Multiple wake observations do not choose a causal owner."],
+    "counterexamples": ["The same marker occurs in a coroutine fast path with no scheduler queue transition.", "CoWake emits before Ready or TransferTask; the marker does not establish successful enqueue or dependency identity.", "Execution-slice end is not task completion; absent markers are not absence of work."],
+    "required_tests": ["cross-thread same-process observation", "wrong process/lifetime or gid", "incomplete/async marker", "multiple wake candidates", "query starts after wake but includes execution", "no inferred ready/queue delay or waiter"],
+    "code_guidance": "Use the marker to locate the coroutine wake path, then seek independently observed task state/dependency facts. Do not assign the entire execution gap to runnable queue delay or recommend queue changes from this point alone.",
+    "source_evidence": [
+      {"repository":"https://github.com/openharmony/resourceschedule_ffrt.git","commit":"8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b","path":"src/eu/co_routine.cpp","blob":"6eaa144537bb73f13116e1e4811c129a2fd7cc9a","line_range":"493-501","exact_excerpt":"        FFRTTraceRecord::TaskCoSwitchOut(task);\n        // Fast path: skip state transition\n        if ((*pending)(task)) {\n            // The ownership of the task belongs to other host(cv/mutex/epoll etc)\n            // And the task cannot be accessed any more.\n            return 0;\n        }\n        FFRT_WAKE_TRACER(task->gid); // fast path wk\n        coRoutineEnv->runningCo = co;"},
+      {"repository":"https://github.com/openharmony/resourceschedule_ffrt.git","commit":"8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b","path":"src/eu/co_routine.cpp","blob":"6eaa144537bb73f13116e1e4811c129a2fd7cc9a","line_range":"553-565","exact_excerpt":"    // Fast path: state transition without lock\n    task->coWakeType = type;\n    FFRT_WAKE_TRACER(task->gid);\n    switch (task->type) {\n        case ffrt_normal_task: {\n            task->Ready();\n            break;\n        }\n        case ffrt_queue_task: {\n            QueueTask* sTask = reinterpret_cast<QueueTask*>(task);\n            auto handle = sTask->GetHandler();\n            handle->TransferTask(sTask);\n            break;"}
+    ]
+  }]
+}

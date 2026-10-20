@@ -1,0 +1,905 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "revision": 1,
+  "topic_id": "RP30",
+  "researcher": "探计算",
+  "reviewer": "RG8 核响应",
+  "implementation_owner": "A10 绘研 / A05 开方",
+  "question": "集合/序列化/查询/事务/加密等应用与系统工作的规模、次数、单位成本和业务依赖如何观测与优化？",
+  "analysis_objectives": [
+    "interaction_latency",
+    "startup"
+  ],
+  "r00_objective_mapping": {
+    "interaction_latency": "R00 声明为目标之一，但现有链路只服务 jank/startup（frame_explanation_target 限定 metric_kind∈{jank,startup}），在 R14 interaction-latency/1 落地前本专题结论不作为操作响应慢的确定归因",
+    "startup": "analysis_purpose=startup 走同一 producer；数据类工作可出现在首屏准备路径，但阶段+数据解释不等于启动变慢已解释（需 D12 启动范畴与依赖证据）"
+  },
+  "read_contracts": [
+    "AGENTS.md",
+    "docs/agent-tasks/implementation-v2/README.md",
+    "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+    "docs/agent-tasks/implementation-v2/research-parallel-checklist.md（统一合同，RP30 段与 RG8 段）",
+    "docs/agent-tasks/implementation-v2/design-addendum.md（D12–D16，另读 D00/D02 身份与计量约定）",
+    "docs/agent-tasks/implementation-v2/research-pool/README.md（R00 冻结包与来源目录）",
+    "docs/agent-tasks/implementation-v2/research-deliveries/README.md（产物最低内容与写边界）",
+    "docs/architecture-v1/optimization-patterns.md",
+    "docs/architecture-v1/optimization-conclusion-mapping.md"
+  ],
+  "r00_package": {
+    "index": "src/perfsage/knowledge/research_pool_index.json",
+    "index_sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885",
+    "k01_matrix_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "k01_refs": [
+      "json_parse",
+      "data_serialize",
+      "data_sort",
+      "compression",
+      "crypto",
+      "object_allocation"
+    ],
+    "k01_conclusion": "数据处理类 work_rules 有实测点位但没有动作配方。",
+    "gap_ids": [
+      "GAP.RP30.data-work-no-recipe"
+    ],
+    "sources_declared": [
+      "aosp-base",
+      "oh-runtime"
+    ],
+    "project_refs_declared": [
+      "docs/architecture-v1/optimization-patterns.md",
+      "native/unit_supplementary_explanations.cpp"
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "S01",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "38439ca0b52f6387f0111c8254fd7ac6c455a67b",
+      "path": "core/java/android/util/JsonReader.java",
+      "line_range": null,
+      "line_ranges": [],
+      "line_range_status": "unavailable_blobless_mirror_and_unline_numbered_public_view",
+      "exact_excerpt": "public JsonToken peek() throws IOException {",
+      "excerpts": [
+        "public JsonToken peek() throws IOException {",
+        "private JsonToken nextValue() throws IOException {",
+        "public boolean hasNext() throws IOException {"
+      ],
+      "sha256": null,
+      "verification": "source_verified_not_device_observed",
+      "verification_detail": "blob SHA1 由本机固定 pin 离线计算（git --git-dir=outputs/public-code-baseline-20261015/aosp-base.git rev-parse 99b01a65cc4c104933788b3143285ab6bae65827:core/java/android/util/JsonReader.java）；正文字节取自同一 repository 同一 40 位 commit 的公开原文；本机镜像为 blob-less partial clone，git show/cat-file 需 promisor 网络拉取，故未落 sha256 与行号",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/util/JsonReader.java",
+      "mechanism_relevance": "AOSP Java 侧拉流 JSON 解析入口；其帧名形态为 JsonReader.*，不被现有 json_parse 正则 JSON[.:#]+(?:parse|Parse) 匹配",
+      "trace_observed": false
+    },
+    {
+      "id": "S02",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "1075d4b028e3293b9de4b89e0d1b4b18f7bae3b3",
+      "path": "core/java/android/util/JsonWriter.java",
+      "line_range": null,
+      "line_ranges": [],
+      "line_range_status": "unavailable_blobless_mirror_and_unline_numbered_public_view",
+      "exact_excerpt": "public JsonWriter name(String name) throws IOException {",
+      "excerpts": [
+        "public JsonWriter name(String name) throws IOException {",
+        "public JsonWriter value(String value) throws IOException {",
+        "public void flush() throws IOException {"
+      ],
+      "sha256": null,
+      "verification": "source_verified_not_device_observed",
+      "verification_detail": "blob SHA1 离线计算同上；正文取自同一 commit 公开原文；行号与全文件 sha256 未取，原因同 S01",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/util/JsonWriter.java",
+      "mechanism_relevance": "AOSP Java 侧逐 token JSON 写出入口；现有 data_serialize 正则只覆盖 JSON.stringify/cJSON_Print/ObjectOutputStream.writeObject",
+      "trace_observed": false
+    },
+    {
+      "id": "S03",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "8a64dd67ace9f0ecb39a3a26835689c1cfe7b6b1",
+      "path": "core/java/android/os/Parcel.java",
+      "line_range": null,
+      "line_ranges": [],
+      "line_range_status": "unavailable_content_truncated_by_public_view",
+      "exact_excerpt": "Parcel is <strong>not</strong> a general-purpose serialization mechanism.",
+      "excerpts": [
+        "Parcel is <strong>not</strong> a general-purpose serialization mechanism.",
+        "designed as a high-performance IPC transport"
+      ],
+      "sha256": null,
+      "verification": "source_verified_not_device_observed",
+      "verification_detail": "交叉验证完成：公开正文视图声明 blob=8a64dd67ace9f0ecb39a3a26835689c1cfe7b6b1，与本机 rev-parse 99b01a65...:core/java/android/os/Parcel.java 结果相同，证明公开视图与本地固定 pin 一致",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Parcel.java",
+      "mechanism_relevance": "反例依据：Parcel 是 IPC 传输而非持久化序列化格式，禁止把「用 JSON 替代 Parcel」写成 data_serialize 的优化动作",
+      "trace_observed": false
+    },
+    {
+      "id": "S04",
+      "repository": "mirror:oh-runtime",
+      "commit": null,
+      "pin": "lock-baseline-baseline_id:552a2b4dc75ac63014ffe7d7380c445055ea0dba0f19b3fe17df5967604edc74",
+      "pin_kind": "baseline_inventory",
+      "blob": null,
+      "path": "ecmascript/mem, ecmascript/taskpool, ecmascript/compiler, ecmascript/runtime_lock.cc",
+      "line_range": null,
+      "line_ranges": [],
+      "exact_excerpt": null,
+      "sha256": null,
+      "verification": "path_scope_only_not_file_verified",
+      "verification_detail": "R00 为 RP30 固定的 oh-runtime 路径集只覆盖 GC/mem、taskpool、compiler 与 runtime lock，不含集合或序列化实现；因此不为 ArkTS 侧集合/序列化写规则，也不声称已核该仓文件正文",
+      "url": null,
+      "mechanism_relevance": "限定 ArkTS 数据路径的结论边界；补齐需 R00 路径扩展（R04/G-SRC-2）",
+      "trace_observed": false
+    }
+  ],
+  "current_implementation_refs": [
+    {
+      "id": "C01",
+      "path": "native/unit_supplementary_explanations.cpp",
+      "lines": "2854-2903",
+      "sha256_file": null,
+      "role": "work_rules 表本体（13 条 {id,title,pattern,source,selector}），数据类机制唯一权威形态",
+      "verified": true
+    },
+    {
+      "id": "C02",
+      "path": "native/unit_supplementary_explanations.cpp",
+      "lines": "2905-3040",
+      "role": "function_work_causes：名字正则匹配(2929-2931)、资格(2932-2936)、packed/states(2940-2954)、请求(2959-2970)、输出与 calls(2998-3038, calls 见 3008/3027)",
+      "verified": true
+    },
+    {
+      "id": "C03",
+      "path": "native/supplementary_work.cpp",
+      "lines": "39-126",
+      "role": "原生计量内核 perfsage_analyze_supplementary_work：selector 0..31 校验(61)、measure=∪(call∩clip∩states)(79-84)、低于门槛静默丢弃(31)、missing 列(85-91,110)",
+      "verified": true
+    },
+    {
+      "id": "C04",
+      "path": "native/unit_business.cpp",
+      "lines": "225-284",
+      "role": "量化准入与 advisor/portfolio 实际调用点；impact_admission=admitted(267)、低于门槛转 insufficient(262-266)、project_optimization_advice(281)",
+      "verified": true
+    },
+    {
+      "id": "C05",
+      "path": "native/unit_optimization_advisor.cpp",
+      "lines": "53-60,61,104-122,226-239,248-264,263-264",
+      "role": "eligible 接受 admitted；Diagnosis 无 calls/unit 字段(61)；gate 的 measured_work 无条件 true(107)；配方按 mechanisms 精确匹配(249)；漏配方出口 reviewed_solution_knowledge_missing(263-264)",
+      "verified": true
+    },
+    {
+      "id": "C06",
+      "path": "native/unit_optimization_knowledge.cpp",
+      "lines": "22-224",
+      "role": "20 条 reviewed recipes；allocation_lifetime(164)、database_plan(144)、transaction_scope(154) 已覆盖对应机制，五条数据机制缺失",
+      "verified": true
+    },
+    {
+      "id": "C07",
+      "path": "native/unit_optimization_knowledge.h",
+      "lines": "7,8-24,27",
+      "role": "Gate 枚举、Recipe 结构、knowledge_revision=optimization-knowledge/4-resource-solutions（配方变更须递增）",
+      "verified": true
+    },
+    {
+      "id": "C08",
+      "path": "native/analysis_evidence.cpp",
+      "lines": "70-86,704-710,757-771,995-1019",
+      "role": "路径 A：supplementary_mask 同一组 13 条正则、按 stack && original.closed 收集、以 impact_ns/calls 输出",
+      "verified": true
+    },
+    {
+      "id": "C09",
+      "path": "native/unit_verdict_projection.cpp",
+      "lines": "668",
+      "role": "路径 A 的唯一去向：append_supports(...,\"special_function_calls_and_scheduler_states\")，不产根因",
+      "verified": true
+    },
+    {
+      "id": "C10",
+      "path": "src/perfsage/analysis/explanations.py",
+      "lines": "16-49",
+      "role": "第三份规则/标题表（状态档 running/wait/known），仅展示用途；docstring 声明决策属 C++",
+      "verified": true
+    },
+    {
+      "id": "C11",
+      "path": "src/perfsage/vnext/native_supplementary_projection.py",
+      "lines": "10-16",
+      "role": "Python 只做标题回落（FUNCTION_RULES），不承担判定",
+      "verified": true
+    },
+    {
+      "id": "C12",
+      "path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+      "lines": "107-111,238",
+      "role": "五条 no_action_recipe 登记与 RP30 action.state=missing / u01=defer（只读，本轮未改）",
+      "verified": true
+    },
+    {
+      "id": "C13",
+      "path": "native/unit_supplementary_explanations.cpp",
+      "lines": "3594-3599,3305-3307,2551-2580",
+      "role": "frame_explanation_target 目标范围（side=target 且 jank/startup/fence_*）、explanation_max_depth≤8、work_titles 展示表",
+      "verified": true
+    }
+  ],
+  "coverage": {
+    "in_scope": [
+      "json_parse",
+      "data_serialize",
+      "data_sort",
+      "compression",
+      "crypto"
+    ],
+    "already_covered_not_reproposed": [
+      {
+        "mechanism": "object_allocation",
+        "reason": "配方 allocation_lifetime 已接（native/unit_optimization_knowledge.cpp:164），归属 RP28",
+        "duplicate_of": "RP28"
+      },
+      {
+        "mechanism": "database_query",
+        "reason": "配方 database_plan 已接（:144）"
+      },
+      {
+        "mechanism": "database_lock",
+        "reason": "配方 transaction_scope 已接（:154）"
+      },
+      {
+        "mechanism": "database_commit",
+        "reason": "配方 transaction_scope 已接（:154）"
+      },
+      {
+        "mechanism": "storage_sync",
+        "reason": "配方 transaction_scope 已接（:154）"
+      }
+    ],
+    "measurement_state": "已有：impact=∪(调用∩finding∩selector状态区间)、calls=命中实例数、门槛=conclusion_impact_threshold 与 explanation_min_duration_ms；缺：载荷身份、规模、单位成本、协议版本、消费者字段",
+    "decision_state": "五条机制 diagnosis 可 admitted 进入 advise()，但因无 recipe 全部落到 reviewed_solution_knowledge_missing，永不产出候选方案",
+    "observability_caveats": [
+      "检测仅按 slice 名字正则；符号未还原/十六进制地址时不可归因",
+      "data_sort 很可能无可发射符号（std::sort 为头模板、Java 排序默认非 atrace slice）→ 倾向 no_observable_rule",
+      "compression 的 zlib:: 前缀在 libz C API 下不存在，需 G-SRC-1 才能定性",
+      "crypto 仅覆盖对称加解密，摘要/哈希与 AEAD 不在模式内（正则文本可证）",
+      "json_parse/data_serialize 不匹配 AOSP JsonReader/JsonWriter 形态（S01/S02）"
+    ],
+    "objectives_state": "jank 与 startup 有实际 producer 入口；interaction_latency 无独立入口，需 R14 落地后才可归因"
+  },
+  "proposals": [
+    {
+      "proposal_key": "RP30.R01",
+      "type": "action_recipe",
+      "title": "为五条数据机制补条件化动作配方并新增重复次数门 Gate::repeated_work",
+      "gap_ids": [
+        "GAP.RP30.data-work-no-recipe"
+      ],
+      "priority": "P0",
+      "status": "research_pending_RG8",
+      "fixed_source_evidence": [
+        "S01",
+        "S02",
+        "S03"
+      ],
+      "current_implementation_refs": [
+        "C01",
+        "C02",
+        "C05",
+        "C06",
+        "C07",
+        "C13"
+      ],
+      "required_facts": [
+        "root_cause_id ∈ {json_parse,data_serialize,data_sort,compression,crypto}",
+        "investigation_detail.calls（命中函数实例数，已测）",
+        "impact_duration_ms / impact_duration_ns（selector 状态区间并集，已测）",
+        "thread_id 与 [start_ns,end_ns) 半开范围",
+        "impact_admission（admitted/below_threshold/not_quantified）",
+        "constraints.exclude_mechanisms",
+        "业务侧（本轮缺）：载荷/请求身份、输入规模或字节数、消费者字段集合、协议/格式版本"
+      ],
+      "causal_conditions": [
+        "C1 机制 id 命中且 diagnosis 已 admitted（unit_business.cpp:267）",
+        "C2 calls ≥ 2，否则只能停在 conditions_required（单次不可避免工作不得进重复消除动作）",
+        "C3 命中调用与 finding 同线程代次且区间被 clip 到 finding 范围",
+        "C4 semantic_eligibility 只有取得载荷同一性才可 verified；此前保持 unknown，proposal 停在 research_level=1/conditions_required",
+        "C5 动作方向严格取 optimization-conclusion-mapping.md §3 既有模式：json_parse→P01.02/P02.02/.04/P04.01；data_serialize→P02.04/P11.04；compression→P02.05/.06/P05.01；crypto→P02.04/.06/P03.05；data_sort→P02.01/.02/P01.07"
+      ],
+      "counterexamples": [
+        "单次不可避免解析/序列化（C2 失败）",
+        "拉流增量消费：JsonReader 逐 token 语义下「整体少解析一次」不成立",
+        "协议或日志契约固定格式，字段不得删除",
+        "Parcel 是 IPC 传输而非持久化格式，禁止建议「改用 JSON 替代 Parcel」",
+        "内容已压缩或已加密时压缩动作净收益未知",
+        "需要全序或稳定顺序时不得改为近似或仅 TopK",
+        "任何降低密钥、随机性、校验或安全协议的改动"
+      ],
+      "version_scope": {
+        "verified_pins": [
+          "AOSP frameworks/base 99b01a65cc4c104933788b3143285ab6bae65827"
+        ],
+        "project_knowledge": "optimization-knowledge/4-resource-solutions（新增配方须递增 knowledge_revision）",
+        "device_scope": "未验证：目标构建符号命名、采集开关、阈值分布",
+        "no_claim": "不得把公开上游表述为目标设备已支持能力"
+      },
+      "before_after_behavior": {
+        "before": "五条机制的 diagnosis 被 advisor 记为 reviewed_solution_knowledge_missing，native_optimization_proposals 为空，audit.reason=no_supported_solution_candidate",
+        "after": "同一 diagnosis 产出 research_level=1、readiness=conditions_required 的候选方案，estimated_gain_ns=null，unresolved_gaps 保留 semantic_eligibility/exclusions_absent/actual_change_location；首结论、优先级、丢帧分母均不变"
+      },
+      "implementation_target": {
+        "native": [
+          "native/unit_optimization_knowledge.h:7（Gate 增 repeated_work）",
+          "native/unit_optimization_knowledge.cpp:22-224（新增 5 行 Recipe：json_parse_once、serialize_once、sort_scope、compression_net、crypto_algorithm_fixed）",
+          "native/unit_optimization_advisor.cpp:61（Diagnosis 增 calls）、:226-239（add 从 investigation_detail.calls 取值）、:104-122（gate 新分支）"
+        ],
+        "python": [
+          "无规则改动；仅按需透传 calls/unit_cost_ns"
+        ],
+        "contract_impact": "knowledge_revision 递增；repair-proposal/1 字段不变；无新增 ABI"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "complexity": "O(diagnoses × recipes)，calls 已在 diagnosis 内",
+        "budget_identity": "不改冻结预算/缓存身份/取证范围/人口",
+        "output_growth": "每条命中 diagnosis 至多 1 条 proposal，常量级",
+        "measured_cost": null,
+        "note": "未实测；不承诺吞吐或收益"
+      },
+      "test_cases": [
+        {
+          "id": "R01-P1",
+          "type": "positive",
+          "fixture": "合成 finding：json_parse admitted、calls=3、impact 高于 threshold",
+          "expected": "产出 json_parse_once，research_level=1、readiness=conditions_required、estimated_gain_ns=null、unresolved_gaps 含 semantic_eligibility"
+        },
+        {
+          "id": "R01-P2",
+          "type": "positive",
+          "fixture": "crypto admitted、calls=2、无安全约束声明",
+          "expected": "产出 crypto_algorithm_fixed，counterexamples 含安全排除文本"
+        },
+        {
+          "id": "R01-N1",
+          "type": "negative",
+          "fixture": "同上但 calls=1",
+          "expected": "不产 proposal；audit.gaps 记 single_occurrence；旧诊断与首结论不变"
+        },
+        {
+          "id": "R01-N2",
+          "type": "negative",
+          "fixture": "compression admitted 且 constraints.exclude_mechanisms 含 compression",
+          "expected": "不产 proposal（既有排除优先）"
+        },
+        {
+          "id": "R01-N3",
+          "type": "negative",
+          "fixture": "impact_kind=estimated",
+          "expected": "不产 proposal（既有 ineligible）"
+        },
+        {
+          "id": "R01-N4",
+          "type": "negative",
+          "fixture": "object_allocation admitted",
+          "expected": "仍只产 allocation_lifetime，不出现数据类配方"
+        },
+        {
+          "id": "R01-N5",
+          "type": "negative",
+          "fixture": "database_query admitted",
+          "expected": "仍只产 database_plan，未复制既有配方"
+        }
+      ],
+      "missing": [
+        "载荷/请求同一性事实（决定 C4 能否 verified）",
+        "输入规模与字节数事实（决定单位成本可比性）",
+        "消费者字段集合与协议版本（决定 X6 是否成立）",
+        "S01/S02 的上游行号（仅引用精度）"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "K01 已登记 no_action_recipe；本条是首次为该五条机制提出动作配方",
+      "observable_edges": {
+        "measured": [
+          "selector 状态区间并集（Running / sleep|d|io / 全状态）",
+          "命中函数实例数 calls",
+          "同 finding 线程与半开区间"
+        ],
+        "not_measured": [
+          "载荷身份",
+          "输入规模",
+          "单位成本（由 R02 补投影）",
+          "跨帧重复（须同执行内多次观测，本专题不跨采集拼接）"
+        ]
+      }
+    },
+    {
+      "proposal_key": "RP30.R02",
+      "type": "fact",
+      "title": "把次数与单位成本投影进诊断，使「次数增加」与「单次变慢」可分开",
+      "gap_ids": [
+        "GAP.RP30.data-work-no-recipe"
+      ],
+      "priority": "P0",
+      "status": "research_pending_RG8",
+      "fixed_source_evidence": [],
+      "current_implementation_refs": [
+        "C02",
+        "C04",
+        "C05"
+      ],
+      "required_facts": [
+        "impact_ns 或 impact_duration_ms",
+        "calls（命中实例数）",
+        "start_ns/end_ns"
+      ],
+      "causal_conditions": [
+        "unit_cost_ns = impact_ns / calls，仅当 calls>0 且 impact 已 admitted",
+        "calls 缺失或 0 时 unit_cost_ns=null，不得填 0 或按 1 假设",
+        "单位成本只用于分层「次数 vs 单位成本」，不自行判定退化原因，也不产生新结论优先级",
+        "不得跨不同规模载荷比较单位成本（规模不可比）"
+      ],
+      "counterexamples": [
+        "把 unit_cost_ns 与父函数墙钟比较",
+        "calls 缺失时默认 1",
+        "用 0 表示未测",
+        "跨规模/跨版本直接比单位成本"
+      ],
+      "version_scope": {
+        "project_knowledge": "同上；不改内核 ABI",
+        "device_scope": "未验证"
+      },
+      "before_after_behavior": {
+        "before": "calls 仅出现在 investigation_detail.calls 与 evidence 文案；advisor 的 Diagnosis 无该字段，无法做次数条件",
+        "after": "diagnosis 顶层出现 calls 与 unit_cost_ns；investigation_detail.calls 保留；所有既有 impact 数值不变"
+      },
+      "implementation_target": {
+        "native": [
+          "native/unit_supplementary_explanations.cpp:3003-3037（detail 增 unit_ns）",
+          "native/unit_business.cpp:252-275（准入时透传 calls/unit_cost_ns，不改判定）",
+          "native/unit_optimization_advisor.cpp:61（Diagnosis 字段）"
+        ],
+        "python": [
+          "只透传，不重算"
+        ],
+        "contract_impact": "无 ABI 变化（PerfsageSupplementaryScope 与列布局不变，native/supplementary_work.h:3-14）"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "complexity": "O(1)/diagnosis",
+        "measured_cost": null
+      },
+      "test_cases": [
+        {
+          "id": "R02-P1",
+          "type": "positive",
+          "fixture": "impact=9ms、calls=3",
+          "expected": "unit_cost_ns=3ms；与 investigation_detail.calls 一致"
+        },
+        {
+          "id": "R02-P2",
+          "type": "positive",
+          "fixture": "同机制两次观测：calls 3→6，impact 9ms→18ms",
+          "expected": "两次 unit_cost_ns 相同，体现「次数增加而非单次变慢」"
+        },
+        {
+          "id": "R02-N1",
+          "type": "negative",
+          "fixture": "calls 缺失",
+          "expected": "unit_cost_ns=null，不出现 0/1 伪值"
+        },
+        {
+          "id": "R02-N2",
+          "type": "negative",
+          "fixture": "impact 低于门槛（insufficient）",
+          "expected": "不对外解释 unit_cost_ns，保持 native_frame_explanation_evidence 原形态"
+        }
+      ],
+      "missing": [
+        "工作规模（字节/元素数）事实，决定单位成本可比性"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "K01 未含此项；RP16 只判定差异归因，本条只提供共享事实，不重复其职责",
+      "observable_edges": {
+        "measured": [
+          "impact 与 calls"
+        ],
+        "not_measured": [
+          "规模归一后的单位成本"
+        ]
+      }
+    },
+    {
+      "proposal_key": "RP30.R03",
+      "type": "fact_and_mechanism",
+      "title": "13 条规则表收敛为单一 C++ 来源，并固定两条原生路径的一致性与分工",
+      "gap_ids": [
+        "GAP.RP30.data-work-no-recipe"
+      ],
+      "priority": "P0",
+      "status": "research_pending_RG8",
+      "fixed_source_evidence": [],
+      "current_implementation_refs": [
+        "C01",
+        "C08",
+        "C09",
+        "C10",
+        "C11"
+      ],
+      "required_facts": [
+        "两处 13 行表当前逐字一致（:2854-2903 与 :70-86）",
+        "selector 位掩码语义（native/supplementary_work.cpp:56,61,79-84）",
+        "两路准入字段：original.closed（A）与 marker_complete/async_marker/thread_id（B）",
+        "missing 列语义（:85-91,110）与门槛静默丢弃（:31）"
+      ],
+      "causal_conditions": [
+        "抽出 native/data_work_rules.h 后，A 的 supplementary_mask 与 B 的 work_rules 必须给出同一 mask",
+        "路径 A 永远只作 supports，不产根因、不进丢帧人口；路径 B 是唯一 hypothesis 生产者",
+        "A 的准入收紧到与 B 一致（marker_complete + 同线程）；该收紧是可观测支持变化，须单独声明并按冻结输出对照",
+        "合并不放宽任何条件；若出现输出差异，先按原实现回退再另行提案",
+        "Python 只保留标题回落，正则只在 C++"
+      ],
+      "counterexamples": [
+        "为了一致而放宽 B 的 marker_complete/线程条件",
+        "让 Python 成为正则来源（违反职责划分）",
+        "借重构改变 knowledge_revision、预算、缓存身份或首结论",
+        "把路径 A 的 impact_ns 当根因或收益"
+      ],
+      "version_scope": {
+        "project": "当前工作树 13 条表与两条路径",
+        "device_scope": "不涉及"
+      },
+      "before_after_behavior": {
+        "before": "同一 13 条正则存在三份；A 与 B 准入不同，同一机制可能给出两个数值",
+        "after": "单一 C++ 表 + 单向数据流；同一机制在 supports 与 hypothesis 两处语义一致（A 只在 marker 完整且同线程时给 supports）"
+      },
+      "implementation_target": {
+        "native": [
+          "新增 native/data_work_rules.h",
+          "native/analysis_evidence.cpp:70-86（改为引用共享表）",
+          "native/unit_supplementary_explanations.cpp:2854-2903（改为引用共享表）"
+        ],
+        "python": [
+          "src/perfsage/analysis/explanations.py:16-49 保留标题；新增一致性测试"
+        ],
+        "contract_impact": "结构重构，必须冻结输出等价；无规则语义变化"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "complexity": "std::regex 构造由 26 降为 13（共享静态表）",
+        "measured_cost": null
+      },
+      "test_cases": [
+        {
+          "id": "R03-P1",
+          "type": "positive",
+          "fixture": "13+ 名称语料（JSON.parse、cJSON_Parse、zlib::inflate、EVP_EncryptUpdate、std::sort 等）",
+          "expected": "A 与 B 的 mask 逐项相等；输出 ID 集合与合前一致"
+        },
+        {
+          "id": "R03-P2",
+          "type": "positive",
+          "fixture": "既有 native fixtures/冻结输出重放",
+          "expected": "首结论、丢帧人口、native_frame_explanations 的 ID 与影响数值不变"
+        },
+        {
+          "id": "R03-N1",
+          "type": "negative",
+          "fixture": "marker_complete=false 的命中调用",
+          "expected": "A 不算 supports、B 不产 hypothesis"
+        },
+        {
+          "id": "R03-N2",
+          "type": "negative",
+          "fixture": "命中但状态交集为空",
+          "expected": "进 missing 列，且与「命中但低于门槛被丢」可区分"
+        },
+        {
+          "id": "R03-N3",
+          "type": "negative",
+          "fixture": "Python 标题表任一标题漂移",
+          "expected": "测试失败，C++ 为权威"
+        }
+      ],
+      "missing": [
+        "「命中但低于门槛被丢」目前无观测痕迹（native/supplementary_work.cpp:31 直接跳过），要区分需新增计数列/诊断行，属内核输出结构变化，须 A10 按契约另行提出"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "K01 未含此项；与 RS2『结构重构不改输出』约定一致",
+      "observable_edges": {
+        "measured": [
+          "mask 分类结果、supports 与 hypothesis 两条去向"
+        ],
+        "not_measured": [
+          "被门槛丢弃的命中次数"
+        ]
+      }
+    },
+    {
+      "proposal_key": "RP30.R04",
+      "type": "gap_fact_request",
+      "title": "登记检测能力前置事实：Java/ArkTS slice 发射、符号命名、zlib 符号形态、排序可观测性",
+      "gap_ids": [
+        "GAP.RP30.data-work-no-recipe"
+      ],
+      "priority": "P1",
+      "status": "research_pending_RG8",
+      "fixed_source_evidence": [
+        "S01",
+        "S02",
+        "S04"
+      ],
+      "current_implementation_refs": [
+        "C01",
+        "C02",
+        "C13"
+      ],
+      "required_facts": [
+        "G-SRC-1：设备/构建的 libz 符号形态或 wrapper（需 pinned external/zlib 或等价构建映射）",
+        "G-SRC-2：采集端是否发射 Java 方法 slice、是否含 JsonReader.*/JsonWriter.*/org.json.* 形态、是否做符号还原；ArkTS 侧是否有集合/序列化 slice（R00 oh-runtime 四路径不含，S04）",
+        "G-SRC-3：排序是否存在稳定发射点（comparator / Sorting.sort / 未内联 std::sort 实例）",
+        "设备分布：conclusion_impact_threshold 与实际门槛，决定数据类诊断被丢弃的比例"
+      ],
+      "causal_conditions": [
+        "任一组事实确认后才允许把相应符号加入 R05 补覆盖",
+        "未确认前只输出定向补证计划，不写规则、不声称覆盖",
+        "长期不可得时 data_sort 以 no_observable_rule 结项；compression 的 zlib:: 分支降级标注"
+      ],
+      "counterexamples": [
+        "以「框架里有该类」证明本次会发射",
+        "以函数名相近推断机制",
+        "用「排序点位常见」凑出 data_sort 规则"
+      ],
+      "version_scope": {
+        "declared_by_r00": [
+          "aosp-base 99b01a65cc4c104933788b3143285ab6bae65827",
+          "oh-runtime lock-baseline baseline_id 552a2b4dc75ac63014ffe7d7380c445055ea0dba0f19b3fe17df5967604edc74"
+        ],
+        "device_scope": "全部三组事实均属设备/采集侧，未验证"
+      },
+      "before_after_behavior": {
+        "before": "「能否观测」只隐含在正则与经验判断中",
+        "after": "三组事实各有明确状态（确认/否认/不可得）并回填 K01 缺口，不再以「仍在研究」替代"
+      },
+      "implementation_target": {
+        "native": [],
+        "python": [],
+        "contract_impact": "无产品代码改动；确认后接线点在 R05 与 R03 的共享表"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "runtime_cost": "零",
+        "cost_location": "采集侧确认与版本固定"
+      },
+      "test_cases": [
+        {
+          "id": "R04-A1",
+          "type": "acceptance",
+          "fixture": "三组事实各自的确认/否认/不可得结论",
+          "expected": "回填 K01 缺口并更新 coverage.observability_caveats；不以状态描述替代结论"
+        }
+      ],
+      "missing": [
+        "Pinned external/zlib（SRC-GAP 未覆盖，需新增或明确只读公开 URL）",
+        "采集端配置与符号命名规范",
+        "ArkTS 集合/序列化路径（R00 oh-runtime 路径扩展）"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "对应 R00 SRC-GAP.device-builds 的相邻缺口，但本条只针对数据类符号，不扩为设备映射专题",
+      "observable_edges": {
+        "measured": [],
+        "not_measured": [
+          "所有设备侧发射与命名事实"
+        ]
+      }
+    },
+    {
+      "proposal_key": "RP30.R05",
+      "type": "observability_extension",
+      "title": "正则补覆盖：摘要/AEAD、AOSP JsonReader/JsonWriter（可证不匹配且可安全判定者）",
+      "gap_ids": [
+        "GAP.RP30.data-work-no-recipe"
+      ],
+      "priority": "P1",
+      "status": "research_pending_RG8",
+      "fixed_source_evidence": [
+        "S01",
+        "S02",
+        "S03"
+      ],
+      "current_implementation_refs": [
+        "C01",
+        "C02",
+        "C08",
+        "C10"
+      ],
+      "required_facts": [
+        "命中调用名字、marker_complete、async_marker、thread_id、clip 区间（已有）",
+        "负向控制符号集（见 counterexamples）",
+        "R04/G-SRC-2 的确认结论（json_serialize 家族启用前提）",
+        "R04/G-SRC-1 的确认结论（zlib 家族，本轮不动）"
+      ],
+      "causal_conditions": [
+        "crypto 追加（正则文本可证当前缺失）：EVP_Digest(Update|Final)、SHA(1|224|256|384|512)_(Update|Final)、HMAC_(Update|Final)、MessageDigest[.#](update|digest|doFinal)、EVP_AEAD_CTX_(seal|open)",
+        "json_parse 追加：JsonReader[.:#](peek|nextValue|nextName|nextString|nextInt|nextLong|nextDouble|beginArray|beginObject|skipValue)、JSONTokener[.:#](nextValue|readObject|readArray)",
+        "data_serialize 追加：JsonWriter[.:#](name|value|nullValue|beginArray|beginObject|flush|close)",
+        "追加属可观测性业务增量：必须单独声明，验证「只有新增 ID 出现、既有 ID 数值不变」",
+        "不影响首结论、优先级、丢帧分母与既有 supports 语义"
+      ],
+      "counterexamples": [
+        "Parcel 不是序列化优化目标（S03 原文：IPC 传输而非通用序列化）",
+        "inflateInit/deflateInit、SHA256_Init、MessageDigest.getInstance、JsonReader.setLenient、JsonWriter.setIndent 必须判负（相邻但非计算）",
+        "内容已压缩或加密时压缩动作仍排除",
+        "不得用「名字含 JSON」泛化（JSONException、JsonScope）",
+        "zlib:: 分支与 data_sort 本轮不改，等 G-SRC-1/G-SRC-3"
+      ],
+      "version_scope": {
+        "verified_pins": [
+          "AOSP frameworks/base 99b01a65cc4c104933788b3143285ab6bae65827（S01/S02/S03 blob 已离线核实）"
+        ],
+        "device_scope": "未观测；不声称这些符号在目标设备一定出现"
+      },
+      "before_after_behavior": {
+        "before": "哈希/AEAD 与 AOSP 拉流 JSON 读写不产任何 diagnosis",
+        "after": "在满足 marker_complete 与门槛时可产生 crypto/json_parse/data_serialize diagnosis；旧 ID 的 calls/impact 逐值不变"
+      },
+      "implementation_target": {
+        "native": [
+          "native/data_work_rules.h（R03 抽出后的唯一位置）",
+          "若 R03 未落地：native/unit_supplementary_explanations.cpp:2870-2889 与 native/analysis_evidence.cpp:76-81 必须同时修改并加一致性断言"
+        ],
+        "python": [
+          "src/perfsage/analysis/explanations.py 仅同步标题，不复制正则"
+        ],
+        "contract_impact": "无 ABI 变化；属可观测性业务增量，须在实施设计中单列"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "complexity": "编译期静态正则；运行期每次调用多几次 regex_search，与现有 13 条同阶",
+        "output_growth": "命中面变宽，需在既有 explanation_max_depth≤8 与 finding 级输出上做条数对照；不新增配置",
+        "measured_cost": null
+      },
+      "test_cases": [
+        {
+          "id": "R05-P1",
+          "type": "positive",
+          "fixture": "EVP_DigestUpdate + MessageDigest.digest 命中且 Running 达标",
+          "expected": "产 crypto diagnosis（原本不会出现），calls/impact 与新命中集合一致"
+        },
+        {
+          "id": "R05-P2",
+          "type": "positive",
+          "fixture": "JsonReader.nextValue 命中；JsonWriter.name 命中",
+          "expected": "分别产 json_parse 与 data_serialize（G-SRC-2 确认后启用）"
+        },
+        {
+          "id": "R05-N1",
+          "type": "negative",
+          "fixture": "inflateInit、SHA256_Init、MessageDigest.getInstance、JsonReader.setLenient",
+          "expected": "全部不命中，不产任何新 ID"
+        },
+        {
+          "id": "R05-N2",
+          "type": "negative",
+          "fixture": "既有 JSON.parse、cJSON_Parse、EVP_EncryptUpdate 样本",
+          "expected": "旧 ID 的 calls/impact 与合前逐值相同"
+        },
+        {
+          "id": "R05-N3",
+          "type": "negative",
+          "fixture": "冻结输出基线重放",
+          "expected": "首结论、丢帧分母、优先级不变；变化只体现为新增观测条目并单独列出"
+        }
+      ],
+      "missing": [
+        "G-SRC-1（zlib 符号形态）",
+        "G-SRC-2（Java/ArkTS slice 发射与符号还原）",
+        "真实设备样本（本轮禁止使用）"
+      ],
+      "duplicate_of": null,
+      "knowledge_state": "只改「能看见什么」，不改「怎么改」；与 optimization-conclusion-mapping.md §3 的 E/X 不冲突",
+      "observable_edges": {
+        "measured": [
+          "名字正则命中与 selector 状态区间"
+        ],
+        "not_measured": [
+          "符号还原后的真实 Java 方法名",
+          "未被发射的机制"
+        ]
+      }
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "U1",
+      "kind": "needs_context",
+      "question": "采集端是否发射 Java/ArkTS 方法 slice、是否做符号还原",
+      "blocks": [
+        "RP30.R05 的 json_parse/data_serialize 家族",
+        "data_sort 的可观测性"
+      ],
+      "required_input": "采集配置说明 + 符号命名规范 + 允许的样本统计（不上传 Trace）",
+      "disposition_expected": "needs_context"
+    },
+    {
+      "id": "U2",
+      "kind": "needs_context",
+      "question": "设备构建中 libz 的符号形态或 wrapper",
+      "blocks": [
+        "compression 的 zlib:: 分支定性",
+        "RP30.R05 的 compression 扩展"
+      ],
+      "required_input": "pinned external/zlib 版本，或经授权的目标构建符号表",
+      "disposition_expected": "needs_context"
+    },
+    {
+      "id": "U3",
+      "kind": "needs_context",
+      "question": "载荷/请求身份、输入规模、消费者字段、协议版本",
+      "blocks": [
+        "RP30.R01 从 conditions_required 升到 ready"
+      ],
+      "required_input": "业务侧标注或应用源码映射（不得使用私有源码进公开产物）",
+      "disposition_expected": "needs_context"
+    },
+    {
+      "id": "U4",
+      "kind": "no_observable_rule",
+      "question": "data_sort 是否存在可发射符号",
+      "blocks": [
+        "sort_scope 配方的实际触发"
+      ],
+      "required_input": "G-SRC-3 确认；否则按 no_observable_rule 结项，不写规则",
+      "disposition_expected": "no_observable_rule"
+    },
+    {
+      "id": "U5",
+      "kind": "evidence_precision",
+      "question": "S01/S02/S03 的上游行号与全文件 sha256",
+      "blocks": [
+        "引用精度（不影响机制判定）"
+      ],
+      "required_input": "完整 clone 后 git cat-file -p <blob>（本机镜像为 blob-less partial clone）",
+      "disposition_expected": "needs_context"
+    },
+    {
+      "id": "U6",
+      "kind": "mechanism_change_requires_contract",
+      "question": "「命中但低于门槛被丢」缺少可观测痕迹",
+      "blocks": [
+        "RP30.R03 的 S6 停止条件可区分性"
+      ],
+      "required_input": "内核输出结构变化（新增计数列或诊断行），须 A10 按契约单独提出，本轮不改 ABI",
+      "disposition_expected": "needs_context"
+    }
+  ],
+  "verification": {
+    "source_verified": true,
+    "source_line_numbers_available": false,
+    "source_verification_method": "blob SHA1 由本机固定 pin 离线 rev-parse 计算；正文取自同一 repository 同一 commit 的公开原文；Parcel.java 双向核对（公开视图 blob 与本地 rev-parse 相同）证明视图与 pin 一致",
+    "project_code_verified": true,
+    "trace_observed": false,
+    "device_observed": false,
+    "cxx_build_run": false,
+    "tests_run": false,
+    "product_code_modified": false,
+    "release": false
+  },
+  "delivery_gaps": [
+    "五条数据的配方只到 conditions_required，不能宣称 ready",
+    "data_sort 倾向 no_observable_rule，需 G-SRC-3 定论",
+    "单位成本缺规模归一，不能跨规模比较",
+    "interaction_latency 目标无独立入口，本专题结论不得改标为操作响应慢",
+    "上游行号未取，引用精度待补"
+  ],
+  "revision_history": [
+    {
+      "revision": 1,
+      "date": "2026-10-18",
+      "note": "首版：复用 K01 与既有配方/内核实现，提出 R01-R05；明确 object_allocation 与数据库四条不重做"
+    }
+  ]
+}

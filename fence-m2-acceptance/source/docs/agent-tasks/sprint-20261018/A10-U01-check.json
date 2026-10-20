@@ -1,0 +1,47 @@
+{
+  "schema": "u01-static-design-check/1",
+  "task": "U01",
+  "errors": [],
+  "counts": {
+    "conclusions": 109,
+    "gaps": 75,
+    "profiles": 13,
+    "source_snapshots": 70,
+    "design_examples": 11
+  },
+  "negative_fixtures": [
+    {
+      "case": "omit existing root",
+      "rejected": true
+    },
+    {
+      "case": "claim response implemented",
+      "rejected": true
+    },
+    {
+      "case": "remove gap owner",
+      "rejected": true
+    },
+    {
+      "case": "invent query allowance",
+      "rejected": true
+    },
+    {
+      "case": "claim design example native tested",
+      "rejected": true
+    },
+    {
+      "case": "remove identity/fact profile",
+      "rejected": true
+    },
+    {
+      "case": "remove actual gap",
+      "rejected": true
+    }
+  ],
+  "concurrent_source_drift": [],
+  "coverage_sha256": "f7172dbeb15b1429032ab9eefa90785bad19001a32048b6535cf461a618fa8ec",
+  "contract_sha256": "d8881a7e97558021e48ce93b340ce42fc76d45d2d05c91819115de60733741a9",
+  "audit_sha256": "9017c12bef57b863bebebe5663c463bb7cb8361421371f3875cec1ec3ece2748",
+  "scope": "Static design metadata only; no native build, DLL, Trace, report, publication or production acceptance"
+}

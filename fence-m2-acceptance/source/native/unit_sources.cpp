@@ -1,0 +1,2002 @@
+#include "analysis_unit_contract.h"
+#include "mapped_input.h"
+#include "state_queries.h"
+#include "unit_clock.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <regex>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace {
+using perfsage::facts::Array;
+using perfsage::facts::Builder;
+using perfsage::facts::Event;
+using perfsage::facts::Function;
+using perfsage::facts::Object;
+using perfsage::facts::Store;
+using perfsage::facts::Value;
+using I=std::int64_t;
+
+// Whole-input emptiness is distinct from corruption, budgets and cancellation.
+struct NoUsableEvents:perfsage::EmptyInputError {using perfsage::EmptyInputError::EmptyInputError;};
+struct ParseBudgetExceeded:perfsage::InputSizeLimitExceeded {using perfsage::InputSizeLimitExceeded::InputSizeLimitExceeded;};
+
+struct NativeTraceLine {
+    std::uint64_t line_start,line_length,name_start,name_length,kind_start,kind_length;
+    std::uint64_t body_start,body_length;
+    std::int64_t timestamp_ns,tid,cpu;
+    std::uint32_t line_number,valid;
+    std::int64_t semantic_a,semantic_b,semantic_c,semantic_d;
+    std::int32_t semantic_kind,semantic_status,prev_state,success;
+    std::uint32_t semantic_flags;
+};
+
+extern "C" int perfsage_trace_lexer_abi();
+extern "C" int perfsage_lex_ftrace(const char*,std::size_t,NativeTraceLine*,std::size_t,
+                                     std::size_t,std::size_t*);
+extern "C" int perfsage_sys_facts_build(const unsigned char*,std::uint64_t,std::uint64_t,
+    std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
+    const char* const*,int,void**);
+extern "C" int perfsage_sys_metadata_build(const unsigned char*,std::uint64_t,std::uint64_t,
+    std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
+    const char* const*,int,void**);
+extern "C" const char* perfsage_sys_facts_error();
+extern "C" void perfsage_facts_free(void*);
+
+struct sqlite3;
+struct sqlite3_stmt;
+constexpr int kSqliteOk=0,kSqliteRow=100,kSqliteDone=101;
+constexpr int kSqliteInteger=1,kSqliteFloat=2,kSqliteText=3,kSqliteNull=5;
+constexpr int kSqliteOpenReadOnly=0x00000001;
+class SqliteUnavailable:public std::runtime_error {
+public:using std::runtime_error::runtime_error;
+};
+
+class SqliteApi {
+public:
+    using OpenV2=int(*)(const char*,sqlite3**,int,const char*);
+    using CloseV2=int(*)(sqlite3*);
+    using Errmsg=const char*(*)(sqlite3*);
+    using PrepareV2=int(*)(sqlite3*,const char*,int,sqlite3_stmt**,const char**);
+    using Step=int(*)(sqlite3_stmt*);
+    using Finalize=int(*)(sqlite3_stmt*);
+    using ColumnCount=int(*)(sqlite3_stmt*);
+    using ColumnName=const char*(*)(sqlite3_stmt*,int);
+    using ColumnType=int(*)(sqlite3_stmt*,int);
+    using ColumnInt64=long long(*)(sqlite3_stmt*,int);
+    using ColumnDouble=double(*)(sqlite3_stmt*,int);
+    using ColumnText=const unsigned char*(*)(sqlite3_stmt*,int);
+    using ColumnBytes=int(*)(sqlite3_stmt*,int);
+    using BusyTimeout=int(*)(sqlite3*,int);
+    using ProgressHandler=void(*)(sqlite3*,int,int(*)(void*),void*);
+    using BindText=int(*)(sqlite3_stmt*,int,const char*,int,void(*)(void*));
+    using BindInt64=int(*)(sqlite3_stmt*,int,long long);
+
+    SqliteApi() {
+#if defined(_WIN32)
+        library_=LoadLibraryExW(L"winsqlite3.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+        library_=dlopen("libsqlite3.so.0",RTLD_NOW|RTLD_LOCAL);
+        if(!library_)library_=dlopen("libsqlite3.so",RTLD_NOW|RTLD_LOCAL);
+        if(!library_)library_=dlopen("libsqlite3.dylib",RTLD_NOW|RTLD_LOCAL);
+#endif
+        if(!library_)throw SqliteUnavailable("native SQLite runtime is unavailable for Trace Streamer export");
+        try {
+            open_v2=load<OpenV2>("sqlite3_open_v2");close_v2=load<CloseV2>("sqlite3_close_v2");
+            errmsg=load<Errmsg>("sqlite3_errmsg");prepare_v2=load<PrepareV2>("sqlite3_prepare_v2");
+            step=load<Step>("sqlite3_step");finalize=load<Finalize>("sqlite3_finalize");
+            column_count=load<ColumnCount>("sqlite3_column_count");column_name=load<ColumnName>("sqlite3_column_name");
+            column_type=load<ColumnType>("sqlite3_column_type");column_int64=load<ColumnInt64>("sqlite3_column_int64");
+            column_double=load<ColumnDouble>("sqlite3_column_double");column_text=load<ColumnText>("sqlite3_column_text");
+            column_bytes=load<ColumnBytes>("sqlite3_column_bytes");busy_timeout=load<BusyTimeout>("sqlite3_busy_timeout");
+            progress_handler=load<ProgressHandler>("sqlite3_progress_handler");bind_text=load<BindText>("sqlite3_bind_text");
+            bind_int64=load<BindInt64>("sqlite3_bind_int64");
+        } catch(...) {unload();throw;}
+    }
+    ~SqliteApi(){unload();}
+    SqliteApi(const SqliteApi&)=delete;
+    SqliteApi& operator=(const SqliteApi&)=delete;
+
+    OpenV2 open_v2=nullptr;CloseV2 close_v2=nullptr;Errmsg errmsg=nullptr;PrepareV2 prepare_v2=nullptr;
+    Step step=nullptr;Finalize finalize=nullptr;ColumnCount column_count=nullptr;ColumnName column_name=nullptr;
+    ColumnType column_type=nullptr;ColumnInt64 column_int64=nullptr;ColumnDouble column_double=nullptr;
+    ColumnText column_text=nullptr;ColumnBytes column_bytes=nullptr;BusyTimeout busy_timeout=nullptr;
+    ProgressHandler progress_handler=nullptr;BindText bind_text=nullptr;BindInt64 bind_int64=nullptr;
+private:
+    void* library_=nullptr;
+    void unload()noexcept {
+#if defined(_WIN32)
+        if(library_)FreeLibrary(static_cast<HMODULE>(library_));
+#else
+        if(library_)dlclose(library_);
+#endif
+        library_=nullptr;
+    }
+    template<class T>T load(const char* name) {
+#if defined(_WIN32)
+        const auto symbol=reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library_),name));
+#else
+        const auto symbol=dlsym(library_,name);
+#endif
+        if(!symbol)throw SqliteUnavailable(std::string("native SQLite runtime lacks ")+name);
+        return reinterpret_cast<T>(symbol);
+    }
+};
+
+class SqliteDb {
+public:
+    SqliteDb(SqliteApi& api,const std::string& path,const perfsage::unit::ControlView& control):api_(api) {
+        const auto utf8_path=std::filesystem::u8path(path).u8string();
+        const auto result=api_.open_v2(utf8_path.c_str(),&db_,kSqliteOpenReadOnly,nullptr);
+        if(result!=kSqliteOk) {const auto message=error();if(db_)api_.close_v2(db_);db_=nullptr;
+            throw std::runtime_error("cannot open official Trace Streamer database: "+message);}
+        try {
+            if(api_.busy_timeout(db_,5000)!=kSqliteOk)throw std::runtime_error("cannot configure SQLite read timeout");
+            api_.progress_handler(db_,1000,[](void* value)->int {
+                const auto* view=static_cast<const perfsage::unit::ControlView*>(value);
+                return view->cancelled&&*view->cancelled?1:0;
+            },const_cast<perfsage::unit::ControlView*>(&control));
+            run("BEGIN");
+        } catch(...) {api_.close_v2(db_);db_=nullptr;throw;}
+    }
+    ~SqliteDb(){if(db_)api_.close_v2(db_);}
+    SqliteDb(const SqliteDb&)=delete;SqliteDb& operator=(const SqliteDb&)=delete;
+    sqlite3* get()const noexcept{return db_;}
+    std::string error()const {const auto* value=db_?api_.errmsg(db_):nullptr;return value?std::string(value):"SQLite error";}
+    void run(const char* sql) {
+        sqlite3_stmt* statement=nullptr;const auto result=api_.prepare_v2(db_,sql,-1,&statement,nullptr);
+        if(result!=kSqliteOk)throw std::runtime_error(error());
+        const auto step_result=api_.step(statement);api_.finalize(statement);
+        if(step_result!=kSqliteDone)throw std::runtime_error(error());
+    }
+private:
+    SqliteApi& api_;sqlite3* db_=nullptr;
+};
+
+class SqliteStatement {
+public:
+    SqliteStatement(SqliteApi& api,SqliteDb& db,const std::string& sql):api_(api),db_(db) {
+        if(api_.prepare_v2(db_.get(),sql.c_str(),static_cast<int>(sql.size()),&statement_,nullptr)!=kSqliteOk)
+            throw std::runtime_error("invalid official Trace Streamer query: "+db_.error());
+    }
+    ~SqliteStatement(){if(statement_)api_.finalize(statement_);}
+    SqliteStatement(const SqliteStatement&)=delete;SqliteStatement& operator=(const SqliteStatement&)=delete;
+    void bind_text(int index,const std::string& value) {
+        if(api_.bind_text(statement_,index,value.c_str(),static_cast<int>(value.size()),nullptr)!=kSqliteOk)
+            throw std::runtime_error("cannot bind official Trace Streamer query: "+db_.error());
+    }
+    void bind_int64(int index,std::int64_t value) {
+        if(api_.bind_int64(statement_,index,static_cast<long long>(value))!=kSqliteOk)
+            throw std::runtime_error("cannot bind official Trace Streamer query: "+db_.error());
+    }
+    bool next() {
+        const auto result=api_.step(statement_);
+        if(result==kSqliteRow)return true;if(result==kSqliteDone)return false;
+        throw std::runtime_error("official Trace Streamer query failed: "+db_.error());
+    }
+    int type(int column)const{return api_.column_type(statement_,column);}
+    bool is_null(int column)const{return type(column)==kSqliteNull;}
+    std::int64_t integer(int column,const char* label,bool allow_float=false)const {
+        const auto kind=type(column);
+        if(kind!=kSqliteInteger&&!(allow_float&&kind==kSqliteFloat))
+            throw std::runtime_error(std::string("official Trace Streamer ")+label+" must be numeric");
+        if(kind==kSqliteFloat) {
+            const auto value=api_.column_double(statement_,column);
+            if(!std::isfinite(value)||static_cast<long double>(value)<
+                   static_cast<long double>((std::numeric_limits<std::int64_t>::min)())||
+               static_cast<long double>(value)>static_cast<long double>((std::numeric_limits<std::int64_t>::max)()))
+                throw std::runtime_error(std::string("official Trace Streamer ")+label+" is outside signed 64-bit range");
+            return static_cast<std::int64_t>(value);
+        }
+        return static_cast<std::int64_t>(api_.column_int64(statement_,column));
+    }
+    std::string text(int column,const char* label,std::size_t limit=(std::numeric_limits<std::size_t>::max)())const {
+        if(type(column)==kSqliteNull)return {};
+        if(type(column)!=kSqliteText)throw std::runtime_error(std::string("official Trace Streamer ")+label+" must be text");
+        const auto* value=api_.column_text(statement_,column);const auto size=api_.column_bytes(statement_,column);
+        if(size<0||std::size_t(size)>limit)throw ParseBudgetExceeded(std::string("official Trace Streamer ")+label+" exceeds record budget");
+        if(size==0)return {};
+        if(!value)throw std::runtime_error(std::string("official Trace Streamer ")+label+" is unavailable");
+        std::string result(reinterpret_cast<const char*>(value),std::size_t(size));
+        if(!perfsage::facts::valid_utf8(result))throw std::runtime_error(std::string("invalid UTF-8 in official Trace Streamer ")+label);
+        return result;
+    }
+    int columns()const{return api_.column_count(statement_);}
+private:
+    SqliteApi& api_;SqliteDb& db_;sqlite3_stmt* statement_=nullptr;
+};
+
+bool cancelled(const perfsage::unit::ControlView& control) {
+    return control.cancelled && *control.cancelled != 0;
+}
+void check_cancelled(const perfsage::unit::ControlView& control) {
+    if (cancelled(control)) throw std::runtime_error("source loading cancelled");
+}
+
+const Object* object(const Value& value) { return std::get_if<Object>(&value.data); }
+const Array* array(const Value& value) { return std::get_if<Array>(&value.data); }
+const std::string* string(const Value& value) { return std::get_if<std::string>(&value.data); }
+const std::int64_t* integer(const Value& value) { return std::get_if<std::int64_t>(&value.data); }
+std::string text(const Value& value) {
+    const auto* result=string(value);return result?*result:std::string();
+}
+bool boolean_value(const Value& value,bool fallback=false) {
+    const auto* result=std::get_if<bool>(&value.data);return result?*result:fallback;
+}
+std::int64_t positive_limit(const Value& policy,const char* name,std::int64_t fallback) {
+    const auto* fields=object(policy);if(!fields)return fallback;
+    const auto found=fields->find(name);if(found==fields->end())return fallback;
+    const auto* result=integer(found->second);
+    if(!result||*result<=0)throw std::runtime_error(std::string("parser_policy.")+name+" must be a positive integer");
+    return *result;
+}
+
+// Production passes the immutable run configuration; direct parser clients
+// still use the narrow max_* policy. Resolve once for parsing and recovery.
+std::int64_t parser_limit(const Value& policy,const char* name,const char* budget_name,std::int64_t fallback) {
+    const auto& budgets=policy.at("budgets");
+    if(!budgets.null()) {
+        const auto* fields=object(budgets);
+        if(!fields)throw std::invalid_argument("budgets must be an object");
+        if(fields->count(budget_name))return positive_limit(budgets,budget_name,fallback);
+        if(fields->count(name))return positive_limit(budgets,name,fallback);
+    }
+    return positive_limit(policy,name,fallback);
+}
+
+std::string lower(std::string value) {
+    std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return char(std::tolower(c));});
+    return value;
+}
+std::string extension(const std::string& path) {
+    return lower(std::filesystem::u8path(path).extension().u8string());
+}
+std::string descriptor_status(const Value& descriptor) {
+    const auto value=text(descriptor.at("status"));
+    return value.empty()?"observed":value;
+}
+
+struct Asset {
+    std::string path,format;
+    const Value* value=nullptr;
+};
+bool matches_source(const Value& asset,std::size_t index,const Value& descriptor) {
+    const auto* fields=object(asset);if(!fields)return false;
+    const auto sid=text(asset.at("source_id"));
+    const auto candidate=text(descriptor.at("source_id"));
+    if(sid.empty()||candidate.empty()||sid!=candidate)return false;
+    const auto position=fields->find("source_index");
+    if(position!=fields->end()) {
+        const auto* value=integer(position->second);
+        if(!value||*value<0||std::uint64_t(*value)!=index)
+            throw std::runtime_error("prepared input asset source_index conflicts with source_id order");
+    }
+    return true;
+}
+Asset asset_for(const Value& assets,std::size_t index,const Value& descriptor) {
+    const auto* rows=array(assets);if(!rows)return {};
+    const Value* selected=nullptr;
+    for(const auto& row:*rows)if(matches_source(row,index,descriptor)) {
+        if(selected)throw std::runtime_error("more than one prepared asset matches a source descriptor");
+        selected=&row;
+    }
+    if(!selected)return {};
+    return {text(selected->at("path")),text(selected->at("format")),selected};
+}
+
+Value source_identity(const Value& descriptor) {
+    Object identity;
+    for(const auto* key:{"source_id","path","sha256","side","file_identity","local_copy_identity",
+                         "plan_identity","test_case_name","test_case_execution_id"}) {
+        const auto& value=descriptor.at(key);if(!value.null())identity.emplace(key,value);
+    }
+    return identity;
+}
+Value parser_identity(const Value& descriptor,const Value& policy) {
+    const auto& override=descriptor.at("present_fence_adapter");
+    const auto& configured=policy.at("present_fence_adapter");
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",6},{"fact_store_generation",4},
+        {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
+        {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
+        {"present_fence_adapter",override.null()?configured:override}};
+    const auto format=descriptor.at("format").text();
+    const auto extension=std::filesystem::path(descriptor.at("path").text()).extension().string();
+    if(format=="trace_streamer_db"||format=="openharmony_sys_export"||extension==".db"||extension==".sqlite")
+        identity["frame_timeline_fields"]="composition/1";
+    return identity;
+}
+Value input_identity(const Value& asset) {
+    Object identity{{"schema","native-input-asset-identity/1"}};
+    for(const auto* key:{"source_id","format","sha256","file_identity","local_copy_identity",
+                         "conversion","trace_streamer_identity","source_supplement"}) {
+        const auto& value=asset.at(key);if(!value.null())identity.emplace(key,value);
+    }
+    return identity;
+}
+Value recovery_identity(const Value& descriptor,const Value& policy,const Value& asset) {
+    return Object{{"source",source_identity(descriptor)},
+        {"parser",parser_identity(descriptor,policy)},{"input",input_identity(asset)}};
+}
+bool is_recovery_asset(const Asset& asset) {
+    return asset.value&&text(asset.value->at("schema"))=="native-fact-asset/1";
+}
+void validate_recovery_context(const Value& identity,const Value& descriptor,const Value& policy) {
+    if(!object(identity)||identity.at("source").json()!=source_identity(descriptor).json()||
+       identity.at("parser").json()!=parser_identity(descriptor,policy).json()||
+       !object(identity.at("input")))
+        throw std::runtime_error("native recovery asset identity does not match source and parser policy");
+}
+// Runtime input identities can contain lossless external integers. Keep
+// their canonical boundary JSON opaque to the durable Trace fact scalar codec.
+Value durable_recovery_identity(const Value& identity) {
+    return Object{{"schema","native-recovery-identity-envelope/1"},
+        {"canonical_json",identity.json()}};
+}
+bool recovery_identity_matches(const Value& stored,const Value& expected) {
+    const auto* fields=object(stored);if(!fields)return false;
+    const auto schema=fields->find("schema");
+    if(schema==fields->end()) {
+        // Existing small-integer object metadata remains readable. Large
+        // identity integers could never be committed by the old fact codec.
+        return stored.json()==expected.json();
+    }
+    const auto* canonical=std::get_if<std::string>(&stored.at("canonical_json").data);
+    return fields->size()==2&&schema->second.text()=="native-recovery-identity-envelope/1"&&
+        canonical&&*canonical==expected.json();
+}
+void validate_recovery_asset(const Asset& asset,const Store& store,const Value& expected) {
+    if(!is_recovery_asset(asset))return;
+    if(asset.format!="native_facts"||
+       text(asset.value->at("format"))!="native_facts"||
+       integer(asset.value->at("fact_generation"))==nullptr||
+       *integer(asset.value->at("fact_generation"))!=4)
+        throw std::runtime_error("unsupported native recovery asset generation");
+    if(asset.value->at("identity").json()!=expected.json()||
+       !recovery_identity_matches(store.metadata.at("native_recovery_identity"),expected))
+        throw std::runtime_error("native recovery asset identity does not match source and parser policy");
+}
+std::string persist_recovery(Store& store,const Value& descriptor,const Value& asset_value,
+    const Value& identity,const perfsage::unit::ControlView& control,Value& recovery_asset) {
+    const auto* asset_fields=object(asset_value);if(!asset_fields)return "prepared input asset is unavailable";
+    const auto cache_directory=text(asset_value.at("cache_directory"));
+    if(cache_directory.empty())return "prepared input asset has no cache_directory";
+    if(cache_directory.find('\0')!=std::string::npos)return "prepared input asset cache_directory contains NUL";
+    store.metadata["native_recovery_identity"]=durable_recovery_identity(identity);
+    const auto directory=std::filesystem::u8path(cache_directory);
+    std::filesystem::create_directories(perfsage::native_io_path(cache_directory));
+    const auto final_path=directory/"facts.psfacts";
+    static std::atomic<std::uint64_t> sequence{0};
+    const auto nonce=std::chrono::steady_clock::now().time_since_epoch().count()^
+        static_cast<decltype(std::chrono::steady_clock::now().time_since_epoch().count())>(sequence.fetch_add(1));
+    auto temporary=final_path;temporary+=std::string(".tmp-")+std::to_string(nonce);
+    try {
+        check_cancelled(control);
+        store.save(temporary.u8string(),control.cancelled);
+        check_cancelled(control);
+        std::error_code error;
+        const auto temporary_io=perfsage::native_io_path(temporary.u8string());
+        const auto final_io=perfsage::native_io_path(final_path.u8string());
+        std::filesystem::rename(temporary_io,final_io,error);
+        if(error) {
+            // Windows does not replace an existing destination with rename.
+            std::error_code remove_error;std::filesystem::remove(final_io,remove_error);
+            error.clear();std::filesystem::rename(temporary_io,final_io,error);
+        }
+        if(error)throw std::filesystem::filesystem_error("cannot commit native fact asset",temporary,final_path,error);
+    } catch(...) {
+        std::error_code ignored;std::filesystem::remove(perfsage::native_io_path(temporary.u8string()),ignored);throw;
+    }
+    const auto source_id=text(descriptor.at("source_id"));
+    recovery_asset=Object{{"schema","native-fact-asset/1"},{"source_id",source_id},
+        {"path",final_path.u8string()},{"format","native_facts"},{"fact_generation",4},
+        {"identity",identity}};
+    // Recovery changes only the fact transport, never source provenance.
+    // The second analysis pass must retain the same conversion/archive and
+    // backend identity without pretending the .psfacts path is the input.
+    for(const auto* key:{"conversion","archive_member","adapter_caveats","trace_streamer_identity"})
+        if(!asset_value.at(key).null())recovery_asset[key]=asset_value.at(key);
+    return {};
+}
+
+void set_failure(perfsage::unit::SourceEntry& entry,const std::string& status,const std::string& message) {
+    entry.store=nullptr;entry.owner.reset();
+    entry.descriptor["status"]=status;entry.descriptor["error"]=message;
+    const std::string family_status=status=="unsupported"?"unavailable":"failed";
+    Object coverage;
+    for(const auto* family:{"scheduler","functions","async_markers","thread_lifecycle","clock_sync",
+        "priorities","cpu_frequency","cpu_frequency_limits","wakeup","blocked_reasons","binder",
+        "io_intervals","filemap","file_io","bio_latency","interrupts","cpu_idle","present_signals",
+        "nonquantitative_states","block_requests"})
+        coverage[family]=Object{{"status",family_status},{"row_count",0},{"complete",false},{"reason",message}};
+    entry.diagnostics=Object{{"status",status},{"error",message},
+        {"fact_family_coverage",Object{{"schema","native-fact-family-coverage/1"},
+            {"families",Value(std::move(coverage))}}}};
+}
+
+std::uint64_t family_rows(const Store& store,const std::string& family) {
+    std::uint64_t count=0;
+    auto add=[&](std::uint64_t value){
+        if(value>(std::numeric_limits<std::uint64_t>::max)()-count)
+            throw std::runtime_error("native fact-family row count overflow");
+        count+=value;
+    };
+    if(family=="scheduler")for(const auto& row:store.states)add(row.second.size());
+    else if(family=="functions")for(const auto& row:store.functions)add(row.second.size());
+    else if(family=="async_markers") {
+        if(const auto* rows=store.metadata_family("async_marker_endpoints"))if(const auto* values=std::get_if<Array>(&rows->data))add(values->size());
+        for(const auto& thread:store.functions)for(const auto& row:thread.second)if(row.asynchronous)add(1);
+    } else if(family=="thread_lifecycle") {
+        if(const auto* rows=store.metadata_family("thread_lifecycles"))if(const auto* mapping=std::get_if<Object>(&rows->data))
+            for(const auto& row:*mapping)if(const auto* values=std::get_if<Array>(&row.second.data))add(values->size());
+    } else if(family=="clock_sync") {
+        if(const auto* rows=store.metadata_family("clock_sync_points"))if(const auto* values=std::get_if<Array>(&rows->data))add(values->size());
+    } else if(family=="priorities"||family=="cpu_frequency"||family=="cpu_frequency_limits") {
+        const auto key=family=="cpu_frequency"?"cpu_frequencies":family=="cpu_frequency_limits"?"cpu_frequency_limits":"priorities";
+        const auto found=store.timelines.find(key);if(found!=store.timelines.end())for(const auto& row:found->second)add(row.second.size());
+    } else if(family=="wakeup")for(const auto& row:store.wakes)add(row.second.size());
+    else if(family=="file_io")add(store.file_io_rows().size());
+    else if(family=="bio_latency")add(store.bio_latency_rows().size());
+    else {
+        const char* key=family=="binder"?"binder_events":family=="blocked_reasons"?"blocked_reasons":
+            family=="block_requests"?"block_requests":family=="io_intervals"?"io_intervals":family=="filemap"?"filemap_events":
+            family=="interrupts"?"interrupt_intervals":family=="cpu_idle"?"cpu_idle_intervals":
+            family=="present_signals"?"present_signals":family=="nonquantitative_states"?"nonquantitative_state_counts":nullptr;
+        if(key&&Store::compact_family(key))add(store.event_rows(key).size());
+        else if(key)if(const auto* rows=store.metadata_family(key)) {
+            if(const auto* values=std::get_if<Array>(&rows->data))add(values->size());
+            else if(const auto* mapping=std::get_if<Object>(&rows->data))for(const auto& row:*mapping) {
+                if(const auto* values=std::get_if<Array>(&row.second.data))add(values->size());
+                else if(family=="nonquantitative_states")if(const auto* value=std::get_if<I>(&row.second.data);value&&*value>0)add(std::uint64_t(*value));
+            }
+        }
+    }
+    return count;
+}
+
+Value fact_family_coverage(const Store& store,const std::string& format,bool recovered) {
+    static const std::array<const char*,20> families{{"scheduler","functions","async_markers","thread_lifecycle",
+        "clock_sync","priorities","cpu_frequency","cpu_frequency_limits","wakeup","blocked_reasons","binder",
+        "io_intervals","filemap","file_io","bio_latency","interrupts","cpu_idle","present_signals",
+        "nonquantitative_states","block_requests"}};
+    const auto* existing=object(store.metadata.at("fact_family_coverage"));
+    if(recovered&&existing) {
+        Value retained=store.metadata.at("fact_family_coverage");
+        if(retained.at("families").at("block_requests").null())
+            retained["families"]["block_requests"]=Object{{"status","unavailable"},{"row_count",0},
+                {"complete",false},{"reason","block_request_coverage_not_recorded_in_retained_asset"}};
+        return retained;
+    }
+    const bool direct=!recovered&&(format=="text_ftrace"||format=="openharmony_sys");
+    const auto* capabilities=object(store.metadata.at("fact_capabilities"));
+    const auto* block_quality=object(store.metadata.at("block_request_quality"));
+    Object coverage;
+    for(const auto* family:families) {
+        const auto count=family_rows(store,family);
+        std::string status="unknown",reason="coverage_not_recorded_for_this_fact_asset";
+        if(std::string(family)=="block_requests"&&!store.metadata_family("block_requests")) {
+            status="unavailable";reason="block_request_family_not_recorded_in_fact_asset";
+        } else if(std::string(family)=="block_requests"&&
+                block_quality&&block_quality->count("count")&&block_quality->at("count").integer()>0) {
+            status="partial";reason="block_request_endpoint_or_range_quality_issues";
+        } else if(direct) {
+            if(std::string(family)=="file_io"||std::string(family)=="bio_latency") {
+                // These sample tables are specific to exported Trace Streamer
+                // databases; the direct ftrace/SYS reader does not synthesize
+                // them from block events.
+                status="unavailable";reason="not_imported_by_direct_ftrace_or_hitrace_parser";
+            } else if(std::string(family)=="present_signals") {
+                const auto* adapter=object(store.metadata.at("present_fence_adapter"));
+                const auto* enabled=adapter?std::get_if<bool>(&adapter->at("enabled").data):nullptr;
+                if(!enabled||!*enabled) {
+                    status="unavailable";reason="present_fence_adapter_not_configured_for_source";
+                } else {
+                    status=store.quality_count?"partial":count?"available":"available_empty";
+                    reason=store.quality_count?"source_parser_reported_quality_issues":"configured_present_events_scanned";
+                }
+            } else {
+                status=store.quality_count?"partial":count?"available":"available_empty";
+                reason=store.quality_count?"source_parser_reported_quality_issues":"all_supported_events_scanned";
+            }
+        } else if(capabilities) {
+            const std::string capability_name=std::string(family)=="cpu_frequency"?"cpu_frequencies":
+                std::string(family)=="cpu_frequency_limits"?"cpu_frequency_limits":
+                std::string(family)=="clock_sync"?"clock_sync_points":
+                std::string(family)=="async_markers"?"async_raw_endpoints":
+                std::string(family)=="thread_lifecycle"?"thread_lifecycles":
+                std::string(family)=="cpu_idle"?"cpu_idle_intervals":
+                std::string(family)=="interrupts"?"interrupt_payload":
+                std::string(family)=="nonquantitative_states"?"exited_and_unknown_state_rows":family;
+            const auto found=capabilities->find(capability_name);
+            if(found!=capabilities->end()) {
+                const auto capability=text(found->second);
+                if(capability.rfind("unavailable",0)==0||capability.rfind("not_exported",0)==0||
+                   capability.rfind("not_queryable",0)==0) {status="unavailable";reason=capability;}
+                else if(capability.find("partial")!=std::string::npos||capability.find("when_exported")!=std::string::npos||
+                        capability.find("when_recorded")!=std::string::npos||capability.find("counts_only")!=std::string::npos) {
+                    status="partial";reason=capability;
+                } else {status=count?"available":"available_empty";reason=capability;}
+                if(family==std::string("async_markers")&&capability.rfind("unavailable",0)==0&&count>0) {
+                    status="partial";reason="async_callstack_spans_available_but_raw_endpoints_unavailable";
+                }
+                if(family==std::string("functions")) {
+                    const auto* parent_diagnostics=object(store.metadata.at("callstack_parent_diagnostics"));
+                    if(parent_diagnostics) {
+                        const auto* complete=std::get_if<bool>(&parent_diagnostics->at("complete").data);
+                        if(complete&&!*complete) {
+                            status="partial";reason="callstack_parent_references_incomplete_or_ambiguous";
+                        }
+                    }
+                }
+                if(store.quality_count&&status!="unavailable") {status="partial";reason="source_quality_rows_present";}
+            }
+        }
+        // Official exports retain X/exited and other unrecognized scheduler
+        // states as counts, not timed intervals. X is intentionally excluded
+        // from scheduler durations; an actually unknown state, however, means
+        // the duration coverage is incomplete and must not look like a zero.
+        if(family==std::string("scheduler")&&status!="unavailable") {
+            if(const auto* counts=object(store.metadata.at("nonquantitative_state_counts"))) {
+                const auto unknown=counts->find("unknown");
+                if(unknown!=counts->end()&&integer(unknown->second)&&*integer(unknown->second)>0) {
+                    status="partial";reason="unknown_scheduler_state_rows_retained_without_durations";
+                }
+            }
+        }
+        // This family deliberately describes exact state counters. Its count
+        // representation is complete even though it never contributes time
+        // to running/runnable/sleep/D/IO totals.
+        if(family==std::string("nonquantitative_states")&&status!="unavailable") {
+            status=store.quality_count?"partial":count?"available":"available_empty";
+            reason=store.quality_count?"source_quality_rows_may_omit_unquantified_state_counts":
+                "complete_state_counts_only_no_scheduler_durations";
+        }
+        I coverage_start=store.first,coverage_end=store.last;
+        const auto& supplement=store.metadata.at("raw_metadata_supplement");
+        const char* metadata_family=std::string(family)=="clock_sync"?"clock_sync_points":
+            std::string(family)=="thread_lifecycle"?"thread_lifecycles":
+            std::string(family)=="async_markers"?"async_marker_endpoints":
+            std::string(family)=="interrupts"?"interrupt_intervals":
+            std::string(family)=="cpu_idle"?"cpu_idle_intervals":family;
+        if(object(supplement)&&object(supplement.at("families"))&&
+           !supplement.at("families").at(metadata_family).null()) {
+            coverage_start=supplement.at("first_ns").integer(-1);
+            coverage_end=supplement.at("last_ns").integer(-1);
+        }
+        coverage[family]=Object{{"status",status},{"row_count",static_cast<I>(std::min<std::uint64_t>(count,
+            std::uint64_t((std::numeric_limits<I>::max)())))},{"complete",status=="available"||status=="available_empty"},
+            {"coverage_start_ns",coverage_start},{"coverage_end_ns",coverage_end},{"reason",reason}};
+    }
+    return Object{{"schema","native-fact-family-coverage/1"},{"families",Value(std::move(coverage))}};
+}
+
+std::uint64_t bounded_size(const perfsage::MappedInput& input,std::uint64_t limit) {
+    if(input.size>limit)throw ParseBudgetExceeded("trace byte budget exceeded");
+    if(input.size>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
+        throw std::runtime_error("trace is too large for this process");
+    return input.size;
+}
+
+std::string slice(const char* line,std::size_t line_size,std::uint64_t begin,std::uint64_t length) {
+    if(begin>line_size||length>line_size-begin)throw std::runtime_error("trace lexer returned an invalid source span");
+    return std::string(line+std::size_t(begin),std::size_t(length));
+}
+
+std::int64_t header_process_id(const std::string& line,const NativeTraceLine& row) {
+    const auto name_end=std::size_t(row.name_start+row.name_length);
+    auto open=line.find('(',name_end),close=line.find(')',name_end),bracket=line.find('[',name_end);
+    if(open==std::string::npos||close==std::string::npos||bracket==std::string::npos||open>=bracket||close>=bracket||close<=open+1)return 0;
+    auto begin=open+1,end=close;
+    while(begin<end&&std::isspace(static_cast<unsigned char>(line[begin])))++begin;
+    while(end>begin&&std::isspace(static_cast<unsigned char>(line[end-1])))--end;
+    std::int64_t pid=0;
+    for(auto i=begin;i<end;++i) {
+        const auto c=static_cast<unsigned char>(line[i]);if(c<'0'||c>'9')return 0;
+        const auto d=std::int64_t(c-'0');if(pid>((std::numeric_limits<std::int64_t>::max)()-d)/10)return 0;
+        pid=pid*10+d;
+    }
+    return pid>0?pid:0;
+}
+
+perfsage::facts::Fields parse_fields(const Event& event) {
+    const auto& body=event.body;
+    perfsage::facts::Fields fields;
+    std::size_t cursor=0;
+    while(cursor<body.size()) {
+        while(cursor<body.size()&&std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+        if(body.compare(cursor,3,"==>")==0){cursor+=3;continue;}
+        if(body.compare(cursor,2,"=>")==0&&
+           (cursor+2==body.size()||std::isspace(static_cast<unsigned char>(body[cursor+2])))) {
+            cursor+=2;continue;
+        }
+        const auto key_start=cursor;
+        while(cursor<body.size()&&!std::isspace(static_cast<unsigned char>(body[cursor]))&&body[cursor]!='=')++cursor;
+        const auto key_end=cursor;
+        auto assignment=cursor;
+        while(assignment<body.size()&&std::isspace(static_cast<unsigned char>(body[assignment])))++assignment;
+        if(assignment==body.size()||body[assignment]!='=')continue;
+        const auto key=body.substr(key_start,key_end-key_start);
+        if(key.empty())throw std::runtime_error("malformed text trace field name");
+        cursor=assignment+1;
+        while(cursor<body.size()&&std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+        std::string value;
+        if(cursor<body.size()&&(body[cursor]=='\''||body[cursor]=='"')) {
+            const auto quote=body[cursor++];bool closed=false;
+            while(cursor<body.size()) {
+                const auto c=body[cursor++];
+                if(c=='\\'&&cursor<body.size()){value.push_back(body[cursor++]);continue;}
+                if(c==quote){closed=true;break;}value.push_back(c);
+            }
+            if(!closed)throw std::runtime_error("unterminated quoted text trace field");
+        } else if(const char* terminator=key=="prev_comm"?" prev_pid=":
+                  key=="next_comm"?" next_pid=":key=="comm"?" pid=":nullptr) {
+            // Scheduler comm names may contain spaces ("Acquire Fence"). The
+            // next key of the same report is the delimiter; a bare whitespace
+            // scan would silently truncate such names.
+            const auto stop=body.find(terminator,cursor);
+            if(stop==std::string::npos) {
+                const auto value_start=cursor;
+                while(cursor<body.size()&&!std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+                value=body.substr(value_start,cursor-value_start);
+            } else {
+                value=body.substr(cursor,stop-cursor);cursor=stop;
+            }
+        } else {
+            const auto value_start=cursor;
+            while(cursor<body.size()&&!std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+            value=body.substr(value_start,cursor-value_start);
+        }
+        // print_phase_delta contains an ordered PMU counter list, not unique
+        // scalar event_id/delta fields. Keep its original body on Event; do
+        // not fabricate a first/last counter in the scalar fact-field index.
+        // Other event kinds and scalar headers retain strict duplicate checks.
+        if(event.kind=="print_phase_delta"&&(key=="event_id"||key=="delta"))continue;
+        if(!fields.emplace(key,std::move(value)).second)
+            throw std::runtime_error("duplicate text trace field: "+key);
+    }
+    return fields;
+}
+
+std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std::uint64_t max_bytes,
+    std::uint64_t max_events,std::uint64_t max_line,const Value& policy,const perfsage::unit::ControlView& control) {
+    if(perfsage_trace_lexer_abi()!=3)throw std::runtime_error("native text trace lexer ABI mismatch");
+    const auto size=bounded_size(mapped,max_bytes);
+    Builder builder;
+    // The text header name table is a container/tool-side label. A kernel
+    // scheduler comm for the same TID is stronger evidence of what the trace
+    // viewer shows and what actually ran.
+    builder.scheduler_comm_priority=true;
+    if(object(policy.at("present_fence_adapter"))) {
+        const auto names=array(policy.at("present_fence_adapter").at("event_names"));
+        if(names)for(const auto& name:*names) {
+            const auto* value=string(name);if(!value||value->empty())throw std::runtime_error("invalid present fence adapter event name");
+            builder.present_names.push_back(*value);
+        }
+        const auto& config=policy.at("present_fence_adapter");
+        const char* keys[]={"display_field","layer_field","sequence_field","slot_field","refresh_hz_field","virtual_field"};
+        for(std::size_t i=0;i<6;++i) {
+            const auto field=text(config.at(keys[i]));
+            if(!field.empty())builder.present_fields[i]=field;
+        }
+        builder.present_continuous=boolean_value(config.at("assume_continuous"));
+    }
+    std::map<std::int64_t,std::string> names;
+    std::map<std::int64_t,std::int64_t> processes;
+    std::map<std::int64_t,bool> process_conflict;
+    std::uint64_t physical_line=1,event_count=0;
+    std::size_t line_start=0;
+    while(line_start<size) {
+        if((physical_line&4095u)==1u)check_cancelled(control);
+        auto line_end=line_start;
+        while(line_end<size&&mapped.data[line_end]!='\n')++line_end;
+        auto content_end=line_end;if(content_end>line_start&&mapped.data[content_end-1]=='\r')--content_end;
+        const auto line_size=content_end-line_start;
+        if(line_size>max_line)throw ParseBudgetExceeded("text trace line exceeds record budget");
+        if(line_size) {
+            NativeTraceLine row{};std::size_t required=0;
+            const auto rc=perfsage_lex_ftrace(reinterpret_cast<const char*>(mapped.data+line_start),line_size,
+                &row,1,std::size_t(max_line),&required);
+            if(rc!=0&&rc!=2) {
+                if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
+                throw std::runtime_error("native text trace lexing failed with status "+std::to_string(rc));
+            }
+            if(required>0) {
+                if(required!=1)throw std::runtime_error("native text lexer returned an unexpected row count");
+                if(!row.valid) {
+                    ++builder.store.quality_count;
+                    auto& quality=builder.store.metadata["quality"];
+                    if(quality.items().size()<20)quality.push(Object{{"line",std::int64_t(physical_line)},
+                        {"reason","malformed_or_non_trace_text_line"}});
+                } else {
+                    if(++event_count>max_events)throw ParseBudgetExceeded("trace event budget exceeded");
+                    const auto* line=reinterpret_cast<const char*>(mapped.data+line_start);
+                    Event event{row.timestamp_ns,row.tid,row.cpu,std::int64_t(physical_line),
+                        slice(line,line_size,row.kind_start,row.kind_length),
+                        slice(line,line_size,row.name_start,row.name_length),
+                        slice(line,line_size,row.body_start,row.body_length),{}};
+                    if(event.kind!="print"&&event.kind!="trace_marker"&&event.kind!="tracing_mark_write"&&
+                       event.kind!="tracing_mark_write_xacct"&&event.kind!="xacct_tracing_mark_write") {
+                        event.fields=parse_fields(event);
+                        if(row.semantic_status==2&&event.kind.rfind("sched_",0)==0) {
+                            // Force Builder's normal scheduler damage path; a malformed transition
+                            // must break continuity instead of being silently ignored.
+                            if(event.kind=="sched_switch")event.fields["prev_state"]="__invalid__";
+                            else event.fields.erase("pid");
+                        }
+                    }
+                    names[event.tid]=event.name;
+                    const auto pid=header_process_id(std::string(line,line_size),row);
+                    if(pid>0) {
+                        const auto found=processes.find(event.tid);
+                        if(found!=processes.end()&&found->second!=pid)process_conflict[event.tid]=true;
+                        else processes[event.tid]=pid;
+                    }
+                    if(event.kind=="sched_process_fork") {
+                        const auto parent=event.fields.find("parent_pid"),child=event.fields.find("child_pid");
+                        if(parent!=event.fields.end()&&child!=event.fields.end()) {
+                            try {
+                                const auto parent_pid=std::stoll(parent->second),child_tid=std::stoll(child->second);
+                                if(parent_pid>0&&child_tid>0&&!processes.count(child_tid))processes[child_tid]=parent_pid;
+                            } catch(...) { /* Builder records malformed lifecycle facts. */ }
+                        }
+                    }
+                    builder.consume(std::move(event));
+                }
+            }
+        }
+        if(line_end==size)break;
+        line_start=line_end+1;++physical_line;
+    }
+    check_cancelled(control);
+    std::set<std::int64_t> ambiguous_process_tids;
+    for(const auto& item:process_conflict)if(item.second) {
+        processes.erase(item.first);ambiguous_process_tids.insert(item.first);
+    }
+    if(!builder.store.event_count)throw NoUsableEvents("Trace contains no usable events");
+    builder.finish(names,processes,ambiguous_process_tids);
+    auto result=std::make_shared<Store>(std::move(builder.store));
+    result->metadata["source_format"]="text_ftrace";
+    return result;
+}
+
+bool system_trace(const std::string& format,const std::string& path) {
+    const auto ext=extension(path);
+    return format=="openharmony_sys"||format=="sys"||ext==".sys";
+}
+bool fact_store(const std::string& format,const std::string& path) {
+    const auto ext=extension(path);
+    return format=="native_facts"||format=="perfsage_fact_store"||ext==".psfacts";
+}
+bool text_trace(const std::string& format,const std::string& path) {
+    const auto ext=extension(path);
+    return format=="text_ftrace"||format=="ftrace"||format=="text_trace"||
+        ext==".ftrace"||ext==".systrace"||ext==".trace"||ext==".txt";
+}
+bool trace_streamer_db(const std::string& format,const std::string& path) {
+    const auto ext=extension(path);
+    return format=="openharmony_sys_export"||format=="trace_streamer_db"||ext==".db"||ext==".sqlite";
+}
+
+std::set<std::string> sqlite_tables(SqliteApi& api,SqliteDb& db) {
+    std::set<std::string> result;
+    SqliteStatement query(api,db,"SELECT name FROM sqlite_master WHERE type IN ('table','view')");
+    while(query.next()) {
+        auto name=query.text(0,"table name",256);
+        if(name.empty()||name.find('\0')!=std::string::npos)
+            throw std::runtime_error("official Trace Streamer database has an invalid table name");
+        result.insert(std::move(name));
+        if(result.size()>10000)throw ParseBudgetExceeded("official Trace Streamer database table budget exceeded");
+    }
+    return result;
+}
+
+std::set<std::string> sqlite_columns(SqliteApi& api,SqliteDb& db,const std::string& table) {
+    static const std::set<std::string> allowed={"thread","process","thread_state","callstack",
+        "trace_range","instant","sched_slice","measure","stat","args","data_dict",
+        "cpu_measure_filter","file_system_sample","bio_latency_sample","perfsage_filemap",
+        "perfsage_filemap_meta","slice","thread_track","trace_bounds",
+        "actual_frame_timeline_slice","expected_frame_timeline_slice"};
+    if(!allowed.count(table))throw std::runtime_error("unexpected official Trace Streamer schema query");
+    SqliteStatement query(api,db,"PRAGMA table_info(\""+table+"\")");
+    std::set<std::string> result;
+    while(query.next()) {
+        auto name=query.text(1,"column name",256);
+        if(name.empty()||name.find('\0')!=std::string::npos)
+            throw std::runtime_error("official Trace Streamer database has an invalid column name");
+        result.insert(std::move(name));
+        if(result.size()>1000)throw ParseBudgetExceeded("official Trace Streamer database column budget exceeded");
+    }
+    return result;
+}
+
+void require_sqlite_columns(SqliteApi& api,SqliteDb& db,const std::string& table,
+    std::initializer_list<const char*> required) {
+    const auto columns=sqlite_columns(api,db,table);
+    for(const auto* name:required)if(!columns.count(name))
+        throw std::runtime_error("unsupported official Trace Streamer database schema: "+table+"."+name+" is missing");
+}
+
+// SQLite exports from Perfetto use utid/upid and thread tracks. Normalize with
+// connection-local TEMP views: no source DB writes and no fact serialization.
+bool normalize_perfetto_export(SqliteApi& api,SqliteDb& db,std::set<std::string>& tables) {
+    if(tables.count("callstack")||!tables.count("slice")||!tables.count("thread_track")||
+       !tables.count("thread")||!tables.count("process")||!tables.count("thread_state")||!tables.count("trace_bounds"))return false;
+    require_sqlite_columns(api,db,"thread",{"utid","tid","name","upid"});
+    require_sqlite_columns(api,db,"process",{"upid","pid","name"});
+    if(sqlite_columns(api,db,"process").count("machine_id")) {
+        SqliteStatement machines(api,db,"SELECT count(DISTINCT machine_id) FROM main.process WHERE machine_id IS NOT NULL");
+        if(machines.next()&&machines.integer(0,"machine count")>1)
+            throw std::runtime_error("multi-machine Perfetto exports require machine-scoped thread identities");
+    }
+    require_sqlite_columns(api,db,"thread_track",{"id","utid","name"});
+    require_sqlite_columns(api,db,"slice",{"id","parent_id","name","ts","dur","track_id"});
+    require_sqlite_columns(api,db,"thread_state",{"id","ts","dur","utid","cpu","state"});
+    require_sqlite_columns(api,db,"trace_bounds",{"start_ts","end_ts"});
+    const bool io_wait=sqlite_columns(api,db,"thread_state").count("io_wait");
+    db.run("CREATE TEMP VIEW process AS SELECT upid AS ipid,pid,name FROM main.process");
+    db.run("CREATE TEMP VIEW thread AS SELECT utid AS itid,tid,name,upid AS ipid FROM main.thread");
+    const std::string states="CREATE TEMP VIEW thread_state AS SELECT s.id,s.ts,s.dur,t.tid,s.cpu,"+
+        std::string(io_wait?"CASE WHEN s.state='D' AND s.io_wait=1 THEN 'D-IO' ELSE s.state END":"s.state")+
+        " AS state FROM main.thread_state s JOIN main.thread t ON t.utid=s.utid";
+    db.run(states.c_str());
+    // Named custom thread tracks are retained as asynchronous observations;
+    // thread ownership alone does not prove synchronous stack semantics.
+    db.run("CREATE TEMP VIEW callstack AS SELECT s.id,s.parent_id,coalesce(s.name,'') AS name,s.ts,s.dur,tt.utid AS callid,CASE WHEN tt.name IS NULL THEN NULL ELSE s.id END AS cookie FROM main.slice s JOIN main.thread_track tt ON tt.id=s.track_id");
+    db.run("CREATE TEMP VIEW trace_range AS SELECT start_ts,end_ts FROM main.trace_bounds");
+    // Other similarly named tables have different schemas. Do not silently
+    // interpret Perfetto args/stats/instant rows as Trace Streamer payloads.
+    std::set<std::string> compatible{"thread","process","thread_state","callstack","trace_range"};
+    for(const auto* name:{"actual_frame_timeline_slice","expected_frame_timeline_slice"})
+        if(tables.count(name))compatible.insert(name);
+    tables=std::move(compatible);return true;
+}
+
+std::uint64_t import_frame_timeline_rows(SqliteApi& api,SqliteDb& db,const std::set<std::string>& tables,
+    Store& store,bool perfetto,std::uint64_t limit,std::size_t max_record,const perfsage::unit::ControlView& control) {
+    std::uint64_t count=0;store.metadata["frame_timeline"]=Array{};
+    if(!perfetto)return 0;
+    for(const bool actual:{false,true}) {
+        const std::string table=actual?"actual_frame_timeline_slice":"expected_frame_timeline_slice";
+        if(!tables.count(table))continue;
+        require_sqlite_columns(api,db,table,{"id","ts","dur","upid","surface_frame_token","display_frame_token","layer_name"});
+        if(actual)require_sqlite_columns(api,db,table,{"present_type","on_time_finish","prediction_type","jank_type"});
+        const auto columns=sqlite_columns(api,db,table);
+        const auto optional=[&](const char* name) {return actual&&columns.count(name)?std::string("f.")+name:std::string("NULL");};
+        const std::string extra=std::string(actual?"f.present_type,f.on_time_finish,f.prediction_type,f.jank_type":"NULL,NULL,NULL,NULL")+
+            ","+optional("gpu_composition")+","+optional("is_buffer");
+        SqliteStatement query(api,db,"SELECT f.id,f.ts,f.dur,f.upid,p.pid,f.surface_frame_token,f.display_frame_token,f.layer_name,"+
+            std::string(extra)+" FROM "+table+" f LEFT JOIN main.process p ON p.upid=f.upid ORDER BY f.ts,f.id");
+        while(query.next()) {
+            check_cancelled(control);if(++count>limit)throw ParseBudgetExceeded("FrameTimeline row budget exceeded");
+            const I id=query.integer(0,"FrameTimeline id"),start=query.integer(1,"FrameTimeline timestamp"),duration=query.integer(2,"FrameTimeline duration");
+            if(id<0||start<0||duration< -1||(duration>=0&&start>(std::numeric_limits<I>::max)()-duration))
+                throw std::runtime_error("invalid FrameTimeline time or row identity");
+            const I upid=query.integer(3,"FrameTimeline process identity");
+            const I surface=query.is_null(5)?I(0):query.integer(5,"SurfaceFrame token");
+            const I display=query.is_null(6)?I(-1):query.integer(6,"DisplayFrame token");
+            if(upid<0||surface<0)throw std::runtime_error("invalid FrameTimeline token identity");
+            store.append_event("frame_timeline",Object{{"id",id},{"actual",actual},{"start_ns",start},
+                {"end_ns",duration<0?I(-1):start+duration},{"upid",upid},
+                {"pid",query.is_null(4)?I(-1):query.integer(4,"FrameTimeline pid")},
+                {"surface_token",surface},{"display_token",display},{"layer_name",query.text(7,"FrameTimeline layer",max_record)},
+                {"present_type",query.text(8,"FrameTimeline present type",128)},
+                {"on_time_finish",query.is_null(9)?I(-1):query.integer(9,"FrameTimeline on time finish")},
+                {"prediction_type",query.text(10,"FrameTimeline prediction",128)},
+                {"jank_type",query.text(11,"FrameTimeline jank type",max_record)},
+                // Optional exporter flags stay unknown when absent or invalid;
+                // valid base timeline facts must not be discarded for them.
+                {"gpu_composition",query.type(12)==kSqliteInteger&&
+                    (query.integer(12,"gpu composition")==0||query.integer(12,"gpu composition")==1)?Value(query.integer(12,"gpu composition")):Value()},
+                {"is_buffer",query.type(13)==kSqliteInteger&&
+                    (query.integer(13,"buffer update")==0||query.integer(13,"buffer update")==1)?Value(query.integer(13,"buffer update")):Value()}});
+        }
+    }
+    return count;
+}
+
+std::uint64_t import_frame_timeline(SqliteApi& api,SqliteDb& db,const std::set<std::string>& tables,
+    Store& store,bool perfetto,std::uint64_t limit,std::size_t max_record,const perfsage::unit::ControlView& control) {
+    try {return import_frame_timeline_rows(api,db,tables,store,perfetto,limit,max_record,control);}
+    catch(const ParseBudgetExceeded&){throw;}
+    catch(const std::runtime_error& error) {
+        check_cancelled(control);
+        // An optional export family cannot invalidate usable scheduler/stack
+        // facts. Preserve explicit failure; never admit a partial positive join.
+        store.metadata["frame_timeline_import_error"]=std::string(error.what());
+        return 0;
+    }
+}
+
+std::string sqlite_cookie(SqliteStatement& query,int column,const char* label,std::size_t limit) {
+    if(query.is_null(column))return {};
+    if(query.type(column)==kSqliteInteger)return std::to_string(query.integer(column,label));
+    if(query.type(column)==kSqliteText)return query.text(column,label,limit);
+    throw std::runtime_error(std::string("official Trace Streamer ")+label+" must be integer or text");
+}
+
+std::string trim_ascii(std::string value) {
+    const auto first=value.find_first_not_of(" \t\r\n\f\v");
+    if(first==std::string::npos)return {};
+    const auto last=value.find_last_not_of(" \t\r\n\f\v");
+    return value.substr(first,last-first+1);
+}
+
+bool parse_integer_text(std::string value,std::int64_t& output,int base=10,bool* out_of_range=nullptr) {
+    value=trim_ascii(std::move(value));
+    if(value.empty())return false;
+    std::string normalized;normalized.reserve(value.size());
+    const char* first=value.data();const char* last=first+value.size();
+    char sign=0;if(*first=='+'||*first=='-'){sign=*first;++first;}
+    if(first==last)return false;
+    if(base==0) {
+        base=10;
+        if(last-first>2&&first[0]=='0') {
+            if(first[1]=='x'||first[1]=='X'){base=16;first+=2;}
+            else if(first[1]=='o'||first[1]=='O'){base=8;first+=2;}
+            else if(first[1]=='b'||first[1]=='B'){base=2;first+=2;}
+            else if(std::any_of(first+1,last,[](char c){return c!='0';}))return false;
+        }
+    }
+    if(first==last)return false;
+    if(sign=='-')normalized.push_back(sign);
+    normalized.append(first,last);
+    const auto parsed=std::from_chars(normalized.data(),normalized.data()+normalized.size(),output,base);
+    if(parsed.ec==std::errc::result_out_of_range&&out_of_range)*out_of_range=true;
+    return parsed.ec==std::errc()&&parsed.ptr==normalized.data()+normalized.size();
+}
+
+std::int64_t sqlite_integer_value(const Value& value,const char* label) {
+    if(const auto* integer=std::get_if<std::int64_t>(&value.data))return *integer;
+    if(const auto* string=std::get_if<std::string>(&value.data)) {
+        std::int64_t parsed=0;bool overflow=false;
+        if(parse_integer_text(*string,parsed,10,&overflow))return parsed;
+        if(overflow)throw std::runtime_error(std::string("official Trace Streamer Binder ")+label+" exceeds signed 64-bit range");
+    }
+    throw std::runtime_error(std::string("official Trace Streamer Binder ")+label+" is not a signed integer");
+}
+
+std::string semantic_function_name(std::string name) {
+    // Match trace_streamer._function_name via sys_trace._semantic_marker for
+    // the B marker shape used to normalize exported callstack names.
+    static const std::regex suffix(R"(\|[MI][0-9]+(?:\|.*)?$)");
+    name=std::regex_replace(name,suffix,"");
+    if(name.rfind("B|",0)!=0)return name;
+    const auto second=name.find('|',2);
+    const auto third=second==std::string::npos?std::string::npos:name.find('|',second+1);
+    if(second==std::string::npos||third==std::string::npos||third+1>=name.size())return name;
+    std::int64_t pid=0;
+    const auto* first=name.data()+2;const auto* last=name.data()+second;
+    const auto parsed=std::from_chars(first,last,pid);
+    if(parsed.ec!=std::errc()||parsed.ptr!=last)return name;
+    return name.substr(third+1);
+}
+
+struct SqliteFileStamp {
+    bool exists=false;
+    std::uint64_t size=0;
+    std::filesystem::file_time_type modified{};
+    bool operator==(const SqliteFileStamp& other)const noexcept {
+        return exists==other.exists&&size==other.size&&(!exists||modified==other.modified);
+    }
+};
+SqliteFileStamp sqlite_file_stamp(const std::filesystem::path& path) {
+    std::error_code error;
+    const auto exists=std::filesystem::exists(path,error);
+    if(error)throw std::runtime_error("cannot inspect official Trace Streamer database sidecar");
+    if(!exists)return {};
+    const auto size=std::filesystem::file_size(path,error);
+    if(error)throw std::runtime_error("cannot size official Trace Streamer database sidecar");
+    const auto modified=std::filesystem::last_write_time(path,error);
+    if(error)throw std::runtime_error("cannot read official Trace Streamer database modification time");
+    return {true,size,modified};
+}
+
+std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::uint64_t max_bytes,
+    std::uint64_t max_events,std::uint64_t max_record,const perfsage::unit::ControlView& control) {
+    const auto database_path=std::filesystem::u8path(path);
+    auto wal_path=database_path;wal_path+=std::filesystem::path("-wal");
+    const auto database_stamp=sqlite_file_stamp(database_path),wal_stamp=sqlite_file_stamp(wal_path);
+    if(!database_stamp.exists)throw std::runtime_error("cannot stat official Trace Streamer database");
+    if(database_stamp.size>max_bytes||wal_stamp.size>max_bytes-database_stamp.size)
+        throw ParseBudgetExceeded("official Trace Streamer database byte budget exceeded");
+    SqliteApi api;
+    SqliteDb db(api,path,control);
+    auto tables=sqlite_tables(api,db);
+    const bool perfetto=normalize_perfetto_export(api,db,tables);
+    for(const auto* table:{"thread","process","thread_state","callstack","trace_range"})
+        if(!tables.count(table))throw std::runtime_error("unsupported official Trace Streamer database schema: missing "+std::string(table));
+    require_sqlite_columns(api,db,"thread",{"itid","tid","name","ipid"});
+    require_sqlite_columns(api,db,"process",{"ipid","pid"});
+    require_sqlite_columns(api,db,"thread_state",{"id","ts","dur","tid","cpu","state"});
+    require_sqlite_columns(api,db,"callstack",{"id","parent_id","name","ts","dur","callid","cookie"});
+    const auto callstack_columns=sqlite_columns(api,db,"callstack");
+    require_sqlite_columns(api,db,"trace_range",{"start_ts","end_ts"});
+
+    bool has_events=false;
+    for(const auto* table:{"thread_state","callstack","instant","sched_slice","measure"}) {
+        if(!tables.count(table))continue;
+        SqliteStatement query(api,db,"SELECT 1 FROM \""+std::string(table)+"\" LIMIT 1");
+        if(query.next()){has_events=true;break;}
+    }
+    if(!has_events)throw NoUsableEvents("Trace Streamer database exported no usable events");
+
+    I first=0,last=0;
+    {
+        SqliteStatement query(api,db,"SELECT start_ts,end_ts FROM trace_range LIMIT 1");
+        if(!query.next())throw std::runtime_error("official Trace Streamer database has no trace range");
+        first=query.integer(0,"trace start");last=query.integer(1,"trace end");
+        if(first<0||last<=first)throw std::runtime_error("official Trace Streamer database has an invalid trace range");
+    }
+
+    std::uint64_t parsed_events=0,quality_count=0;
+    if(tables.count("stat")) {
+        require_sqlite_columns(api,db,"stat",{"stat_type","count"});
+        SqliteStatement query(api,db,"SELECT stat_type,coalesce(sum(count),0) FROM stat GROUP BY stat_type");
+        while(query.next()) {
+            const auto kind=query.text(0,"stat type",256);
+            const auto count=query.integer(1,"stat count");
+            if(count<0)throw std::runtime_error("official Trace Streamer stat count is negative");
+            if(kind=="received")parsed_events=std::uint64_t(count);
+            else if(kind=="data_lost"||kind=="invalid_data") {
+                if(std::uint64_t(count)>std::numeric_limits<std::uint64_t>::max()-quality_count)
+                    throw std::runtime_error("official Trace Streamer quality count overflow");
+                quality_count+=std::uint64_t(count);
+            }
+        }
+    }
+    if(parsed_events>max_events)throw ParseBudgetExceeded("official Trace Streamer event budget exceeded");
+    if(quality_count>std::uint64_t((std::numeric_limits<I>::max)()))
+        throw std::runtime_error("official Trace Streamer quality count exceeds signed 64-bit range");
+
+    std::map<I,I> processes_by_ipid;
+    std::map<I,std::vector<I>> process_candidates;
+    {
+        SqliteStatement query(api,db,"SELECT ipid,pid FROM process ORDER BY ipid");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer process row budget exceeded");
+            const auto ipid=query.integer(0,"process internal id");
+            if(ipid<0)throw std::runtime_error("official Trace Streamer process internal id is negative");
+            if(query.is_null(1))continue;
+            const auto pid=query.integer(1,"process id");
+            if(pid<0)throw std::runtime_error("official Trace Streamer process id is negative");
+            const auto inserted=processes_by_ipid.emplace(ipid,pid);
+            if(!inserted.second&&inserted.first->second!=pid)
+                throw std::runtime_error("official Trace Streamer process internal id is ambiguous");
+            process_candidates[ipid].push_back(pid);
+        }
+    }
+    std::map<I,I> itid_to_tid;
+    std::map<I,std::vector<std::pair<I,std::string>>> thread_candidates;
+    std::map<I,std::set<I>> tid_process_candidates;
+    std::map<I,std::set<std::string>> tid_name_candidates;
+    {
+        SqliteStatement query(api,db,"SELECT itid,tid,name,ipid FROM thread ORDER BY itid");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer thread row budget exceeded");
+            const auto itid=query.integer(0,"thread internal id");const auto tid=query.integer(1,"thread id");
+            const auto name=query.text(2,"thread name",std::size_t(max_record));
+            const auto ipid=query.is_null(3)?I(-1):query.integer(3,"thread process internal id");
+            if(itid<0||tid<0||ipid< -1)throw std::runtime_error("official Trace Streamer thread identity is negative");
+            if(!itid_to_tid.emplace(itid,tid).second)
+                throw std::runtime_error("official Trace Streamer thread internal id is duplicated");
+            thread_candidates[tid].emplace_back(itid,name);
+            tid_name_candidates[tid].insert(name);
+            const auto process=processes_by_ipid.find(ipid);
+            if(ipid>=0&&process!=processes_by_ipid.end())tid_process_candidates[tid].insert(process->second);
+        }
+    }
+
+    Builder builder;
+    auto& store=builder.store;
+    const auto frame_timeline_rows=import_frame_timeline(api,db,tables,store,perfetto,max_events,std::size_t(max_record),control);
+    store.metadata["frame_timeline_clock"]=perfetto&&store.metadata.at("frame_timeline_import_error").null()?"perfetto_trace_time":"unavailable";
+    store.first=first;store.last=last;
+    store.quality_count=quality_count;
+    Value candidates=Value::object(),process_names=Value::object(),wake_ambiguities=Value::array();
+    for(const auto& candidate:tid_process_candidates) {
+        Array values;for(const auto pid:candidate.second)values.emplace_back(pid);
+        if(candidate.second.size()>1)candidates[std::to_string(candidate.first)]=std::move(values);
+    }
+    if(tables.count("process")&&sqlite_columns(api,db,"process").count("name")) {
+        std::map<I,std::set<std::string>> names;
+        SqliteStatement query(api,db,"SELECT pid,name FROM process ORDER BY pid");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer process-name row budget exceeded");
+            if(query.is_null(0))continue;
+            const auto pid=query.integer(0,"process id");const auto name=query.text(1,"process name",std::size_t(max_record));
+            if(!name.empty()&&name.find('\0')==std::string::npos)names[pid].insert(name);
+        }
+        for(const auto& row:names)if(row.second.size()==1)process_names[std::to_string(row.first)]=*row.second.begin();
+    }
+    store.metadata["thread_process_candidates"]=std::move(candidates);
+    store.metadata["process_names"]=std::move(process_names);
+    store.metadata["wake_association_ambiguities"]=std::move(wake_ambiguities);
+    store.metadata["source_ref_kind"]="sqlite_row_id";
+    store.metadata["parsed_lines"]=0;
+    store.metadata["trace_bounds_ns"]=Array{first,last};
+    store.metadata["fact_capabilities"]=Object{{"scheduler","available"},{"functions","available"},
+        {"wakeup",tables.count("instant")?"available_when_recorded":"unavailable"},
+        {"async_finish_thread","unavailable"},{"async_raw_endpoints","unavailable_from_callstack"},
+        {"exited_and_unknown_state_rows","retained_as_counts_only"},
+        {"thread_lifecycles","unavailable_from_official_export_schema"},
+        {"io_intervals","unavailable_from_official_export_schema"},
+        {"block_requests","unavailable_from_official_export_schema"},
+        {"present_signals","unavailable_from_official_export_schema"},
+        {"cpu_idle_intervals","unavailable_from_official_export_schema"},
+        {"priorities",tables.count("sched_slice")?"imported_from_sched_slice":"unavailable"},
+        {"cpu_frequencies",tables.count("measure")&&tables.count("cpu_measure_filter")?"imported_from_measure":"unavailable"},
+        {"cpu_frequency_limits",tables.count("measure")&&tables.count("cpu_measure_filter")?"imported_from_measure":"unavailable"},
+        {"blocked_reasons",tables.count("args")&&tables.count("data_dict")?"imported_when_exported":"unavailable"},
+        {"binder",tables.count("args")&&tables.count("data_dict")&&
+            callstack_columns.count("cat")&&callstack_columns.count("argsetid")?
+            "available_for_import":"unavailable_from_export_schema"},
+        {"filemap",tables.count("perfsage_filemap")?"imported_from_native_supplement":"unavailable"},
+        {"file_io","unavailable_from_official_sample_tables"},{"bio_latency","unavailable_from_official_sample_tables"},
+        {"interrupt_payload","not_exported_as_queryable_rows"},
+        {"clock_sync_points","not_exported_as_queryable_rows"},{"resource_event_families","partial_native_import"}};
+
+    std::map<I,std::string> names_by_tid;
+    std::map<I,I> unique_processes;
+    std::set<I> ambiguous_process_tids;
+    for(const auto& row:thread_candidates) {
+        const auto tid=row.first;
+        if(tid_name_candidates[tid].size()==1)names_by_tid[tid]=*tid_name_candidates[tid].begin();
+        const auto pids=tid_process_candidates.find(tid);
+        if(pids!=tid_process_candidates.end()) {
+            if(pids->second.size()==1)unique_processes[tid]=*pids->second.begin();
+            else ambiguous_process_tids.insert(tid);
+        }
+    }
+
+    std::uint64_t max_ref=0;
+    struct PendingState {I start,end,tid,cpu,line,end_line;int kind;};
+    std::optional<PendingState> pending;
+    std::map<std::string,std::uint64_t> unquantified_state_counts;
+    auto flush_state=[&]() {
+        if(!pending)return;
+        if(pending->kind>=1&&pending->kind<=5)
+            store.states[pending->tid].push_back({pending->start,pending->end,pending->line,pending->end_line,pending->cpu,pending->kind});
+        pending.reset();
+    };
+    {
+        SqliteStatement query(api,db,"SELECT id,ts,dur,tid,cpu,state FROM thread_state WHERE dur>0 AND dur<9223372036854775807 ORDER BY tid,ts,id");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer thread-state row budget exceeded");
+            const auto row_id=query.integer(0,"thread-state row id");const auto start=query.integer(1,"thread-state timestamp");
+            const auto duration=query.integer(2,"thread-state duration");const auto tid=query.integer(3,"thread-state tid");
+            const auto cpu=query.is_null(4)?I(-1):query.integer(4,"thread-state CPU");const auto label=query.text(5,"thread state",128);
+            if(row_id<0||start<0||duration<=0||duration==(std::numeric_limits<I>::max)()||
+               start>(std::numeric_limits<I>::max)()-duration||cpu< -1)
+                throw std::runtime_error("official Trace Streamer thread-state row is out of range");
+            max_ref=std::max(max_ref,std::uint64_t(row_id));
+            int kind=0;
+            if(label=="Running")kind=1;else if(label=="R"||label=="R+")kind=2;
+            else if(label=="S")kind=3;else if(label=="D"||label=="D-NIO")kind=4;
+            else if(label=="D-IO")kind=5;else if(label=="X"||label=="x")kind=6;
+            if(kind<1||kind>5)++unquantified_state_counts[kind==6?"exited":"unknown"];
+            PendingState current{start,start+duration,tid,cpu,row_id,row_id,kind};
+            if(pending&&tid==pending->tid&&start<pending->end) {
+                if(cpu==pending->cpu&&kind==pending->kind) {
+                    if(current.end>pending->end){pending->end=current.end;pending->end_line=row_id;}
+                    continue;
+                }
+                current.start=pending->end;
+                if(current.start>=current.end)continue;
+            }
+            flush_state();pending=current;
+        }
+        flush_state();
+    }
+    Value state_counts=Value::object();
+    for(const auto& row:unquantified_state_counts)state_counts[row.first]=std::int64_t(row.second);
+
+    // Callstack spans are already materialized in the official export. Keep
+    // their SQLite row identity; do not infer raw async endpoint events.
+    struct ParentRef {I tid;std::int64_t local;};
+    struct PendingParent {I tid,parent_id;std::int64_t local;bool has_parent,asynchronous;};
+    std::map<I,std::vector<ParentRef>> call_ids;
+    std::vector<PendingParent> pending_parents;
+    std::uint64_t call_rows=0;
+    std::uint64_t async_rows=0;
+    Object parent_diagnostics{{"parent_references",0},{"resolved",0},{"root_rows",0},
+        {"missing",0},{"ambiguous",0},{"cross_thread",0},{"cycles",0},
+        {"async_parent_skipped",0}};
+    {
+        SqliteStatement query(api,db,"SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie,t.ipid FROM callstack c JOIN thread t ON t.itid=c.callid WHERE c.dur>0 AND c.dur<9223372036854775807 ORDER BY c.ts,c.id");
+        while(query.next()) {
+            check_cancelled(control);if(++call_rows>max_events)throw ParseBudgetExceeded("official Trace Streamer callstack row budget exceeded");
+            const auto row_id=query.integer(0,"callstack row id");const bool parent_null=query.is_null(1);
+            const auto parent_id=parent_null?I(-1):query.integer(1,"callstack parent id");
+            if(query.is_null(2))throw std::runtime_error("official Trace Streamer callstack name is NULL");
+            const auto raw_name=query.text(2,"callstack name",std::size_t(max_record));
+            const auto start=query.integer(3,"callstack timestamp");const auto duration=query.integer(4,"callstack duration");
+            const auto tid=query.integer(5,"callstack tid");const bool async=!query.is_null(6);
+            const auto cookie=sqlite_cookie(query,6,"callstack cookie",std::size_t(max_record));
+            const auto ipid=query.is_null(7)?I(-1):query.integer(7,"callstack process internal id");
+            if(row_id<0||start<0||duration<=0||duration==(std::numeric_limits<I>::max)()||
+               start>(std::numeric_limits<I>::max)()-duration||ipid< -1)
+                throw std::runtime_error("official Trace Streamer callstack row is out of range");
+            const auto end=start+duration;
+            const bool has_parent=!parent_null&&parent_id!=4294967295LL;
+            const auto process=ipid>=0?processes_by_ipid.find(ipid):processes_by_ipid.end();
+            Function function{start,end,row_id,row_id,tid,-1,
+                process==processes_by_ipid.end()?I(0):process->second,-1,
+                semantic_function_name(raw_name),cookie,async,true};
+            auto& rows=store.functions[tid];const auto local=static_cast<std::int64_t>(rows.size());
+            rows.push_back(std::move(function));call_ids[row_id].push_back({tid,local});
+            pending_parents.push_back({tid,parent_id,local,has_parent,async});
+            if(async)++async_rows;
+            max_ref=std::max(max_ref,std::uint64_t(row_id));
+        }
+    }
+    // The official export's ORDER BY ts,id does not guarantee that a parent
+    // row precedes its child. Resolve only after importing the complete
+    // callstack while retaining the original per-thread row order.
+    for(const auto& pending:pending_parents) {
+        if(pending.asynchronous) {++std::get<I>(parent_diagnostics["async_parent_skipped"].data);continue;}
+        if(!pending.has_parent) {++std::get<I>(parent_diagnostics["root_rows"].data);continue;}
+        ++std::get<I>(parent_diagnostics["parent_references"].data);
+        const auto found=call_ids.find(pending.parent_id);
+        if(found==call_ids.end()) {++std::get<I>(parent_diagnostics["missing"].data);continue;}
+        if(found->second.size()!=1) {++std::get<I>(parent_diagnostics["ambiguous"].data);continue;}
+        if(found->second.front().tid!=pending.tid) {++std::get<I>(parent_diagnostics["cross_thread"].data);continue;}
+        auto& child=store.functions[pending.tid][std::size_t(pending.local)];
+        child.parent=found->second.front().local;
+        ++std::get<I>(parent_diagnostics["resolved"].data);
+    }
+    // Parent links are a functional graph. TraceStreamer export row order is
+    // timestamp order, so forward references are valid; only cyclic ancestry
+    // is discarded. Keep unrelated imported rows and expose the repair count.
+    for(auto& thread:store.functions) {
+        auto& rows=thread.second;std::vector<std::uint8_t> color(rows.size(),0);
+        for(std::size_t origin=0;origin<rows.size();++origin) {
+            if(color[origin])continue;
+            std::vector<std::size_t> path;std::map<std::size_t,std::size_t> path_positions;
+            std::size_t cursor=origin;
+            bool ended_at_root=false;
+            while(color[cursor]==0) {
+                color[cursor]=1;path_positions[cursor]=path.size();path.push_back(cursor);
+                const auto parent=rows[cursor].parent;
+                if(parent<0){ended_at_root=true;break;}
+                cursor=std::size_t(parent);
+            }
+            const auto cycle=path_positions.find(cursor);
+            if(!ended_at_root&&color[cursor]==1&&cycle!=path_positions.end()) {
+                const auto cycle_begin=cycle->second;
+                for(std::size_t i=cycle_begin;i<path.size();++i) {
+                    rows[path[i]].parent=-1;
+                    ++std::get<I>(parent_diagnostics["cycles"].data);
+                }
+            }
+            for(const auto index:path)color[index]=2;
+        }
+    }
+    const auto cycle_count=std::get<I>(parent_diagnostics["cycles"].data);
+    if(cycle_count>0) {
+        auto& resolved=std::get<I>(parent_diagnostics["resolved"].data);
+        resolved=std::max<I>(0,resolved-cycle_count);
+    }
+    parent_diagnostics["complete"]=std::get<I>(parent_diagnostics["missing"].data)==0&&
+        std::get<I>(parent_diagnostics["ambiguous"].data)==0&&
+        std::get<I>(parent_diagnostics["cross_thread"].data)==0&&cycle_count==0;
+    store.metadata["callstack_parent_diagnostics"]=std::move(parent_diagnostics);
+    store.metadata["callstack_async_row_count"]=static_cast<I>(std::min<std::uint64_t>(async_rows,
+        std::uint64_t((std::numeric_limits<I>::max)())));
+    const auto unresolved_parents=std::get<I>(store.metadata.at("callstack_parent_diagnostics").at("missing").data)+
+        std::get<I>(store.metadata.at("callstack_parent_diagnostics").at("ambiguous").data)+
+        std::get<I>(store.metadata.at("callstack_parent_diagnostics").at("cross_thread").data)+cycle_count;
+    if(unresolved_parents>0) {
+        const auto value=static_cast<std::uint64_t>(unresolved_parents);
+        if(value>std::uint64_t((std::numeric_limits<I>::max)())-quality_count)
+            throw std::runtime_error("callstack parent quality count overflow");
+        quality_count+=value;store.quality_count=quality_count;
+    }
+
+    // Match TraceStreamerIndex._resource_events' Binder projection. These are
+    // explicitly typed transaction send/receive observations; no wait-owner
+    // claim is made here. The destination slice argument is the exported
+    // row-level identity used by the Python adapter to locate a receiver.
+    bool binder_imported=false;
+    if(tables.count("args")&&tables.count("data_dict")&&
+       callstack_columns.count("cat")&&callstack_columns.count("argsetid")) {
+        require_sqlite_columns(api,db,"args",{"argset","key","datatype","value"});
+        require_sqlite_columns(api,db,"data_dict",{"id","data"});
+        const std::string query_sql=
+            "SELECT c.id,c.ts,t.tid,c.name,k.data,a.datatype,"
+            "CASE WHEN a.datatype=1 THEN d.data ELSE a.value END,"
+            "receiver.id,receiver.ts,rt.tid,a.rowid "
+            "FROM callstack c JOIN thread t ON t.itid=c.callid "
+            "JOIN args a ON a.argset=c.argsetid "
+            "JOIN data_dict k ON k.id=a.key "
+            "LEFT JOIN data_dict d ON d.id=a.value AND a.datatype=1 "
+            "LEFT JOIN args da ON da.argset=c.argsetid AND da.key=(SELECT id FROM data_dict WHERE data='destination slice id' LIMIT 1) "
+            "LEFT JOIN callstack receiver ON receiver.id=da.value "
+            "LEFT JOIN thread rt ON rt.itid=receiver.callid "
+            "WHERE c.cat='binder' AND c.name IN ('binder transaction','binder transaction async') "
+            "ORDER BY c.ts,c.id,a.rowid";
+        SqliteStatement query(api,db,query_sql);
+        std::uint64_t rows=0;I previous_id=-1;std::map<std::string,Value> attributes;
+        I sender_stamp=0,sender_tid=0;std::string sender_name;
+        I sender_row=0;std::set<std::tuple<I,I,I>> receiver_candidates;
+        auto flush_binder=[&]() {
+            if(previous_id<0)return;
+            const auto transaction=attributes.find("transaction id");
+            if(transaction==attributes.end()) {
+                ++quality_count;
+                if(store.metadata["quality"].items().size()<20)
+                    store.metadata["quality"].push(Object{{"line",sender_row},
+                        {"reason","official_binder_transaction_missing_identity"}});
+                attributes.clear();previous_id=-1;return;
+            }
+            const auto identity=sqlite_integer_value(transaction->second,"transaction identity");
+            Object send{{"timestamp_ns",sender_stamp},{"event","binder_transaction"},
+                {"transaction",identity},{"emitter_tid",sender_tid},{"dest_proc",Value()},
+                {"dest_thread",Value()},{"reply",Value()},{"flags",0},{"source_line",sender_row}};
+            auto optional_integer=[&](const char* key,const char* field) {
+                const auto found=attributes.find(key);
+                if(found!=attributes.end())send[field]=sqlite_integer_value(found->second,field);
+            };
+            optional_integer("destination process","dest_proc");
+            optional_integer("destination thread","dest_thread");
+            optional_integer("reply transaction?","reply");
+            const auto flags=attributes.find("flags");
+            if(flags!=attributes.end()) {
+                std::string token;
+                if(const auto* raw=std::get_if<std::string>(&flags->second.data)) {
+                    const auto end=raw->find_first_of(" \t\r\n");token=raw->substr(0,end);
+                } else token=flags->second.json();
+                I parsed_flags=0;bool overflow=false;
+                if(parse_integer_text(token,parsed_flags,0,&overflow))send["flags"]=parsed_flags;
+                else if(overflow)throw std::runtime_error("official Trace Streamer Binder flags exceed signed 64-bit range");
+            }
+            store.metadata["binder_events"].push(Value(std::move(send)));
+            max_ref=std::max(max_ref,std::uint64_t(sender_row));
+            if(receiver_candidates.size()>1) {
+                ++quality_count;
+                if(store.metadata["quality"].items().size()<20)
+                    store.metadata["quality"].push(Object{{"line",sender_row},
+                        {"reason","official_binder_destination_slice_is_ambiguous"}});
+            } else if(!receiver_candidates.empty()) {
+                const auto [receiver_row,receiver_stamp,receiver_tid]=*receiver_candidates.begin();
+                if(receiver_row>=0&&receiver_stamp>=sender_stamp&&receiver_tid>=0) {
+                store.metadata["binder_events"].push(Object{{"timestamp_ns",receiver_stamp},
+                    {"event","binder_transaction_received"},{"transaction",identity},
+                    {"emitter_tid",receiver_tid},{"dest_proc",Value()},{"dest_thread",Value()},
+                    {"reply",Value()},{"flags",0},{"source_line",receiver_row}});
+                max_ref=std::max(max_ref,std::uint64_t(receiver_row));
+                }
+            }
+            attributes.clear();receiver_candidates.clear();previous_id=-1;
+        };
+        while(query.next()) {
+            check_cancelled(control);
+            if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer Binder row budget exceeded");
+            const auto row_id=query.integer(0,"Binder sender row");
+            if(row_id<0)throw std::runtime_error("official Trace Streamer Binder sender row is out of range");
+            if(previous_id>=0&&row_id!=previous_id)flush_binder();
+            if(previous_id<0) {
+                previous_id=row_id;sender_row=row_id;
+                sender_stamp=query.integer(1,"Binder sender timestamp");
+                sender_tid=query.integer(2,"Binder sender tid");
+                sender_name=query.text(3,"Binder call name",128);
+                if(sender_stamp<0||sender_tid<0||sender_name.empty())
+                    throw std::runtime_error("official Trace Streamer Binder sender identity is invalid");
+                receiver_candidates.clear();
+            }
+            if(!query.is_null(7)) {
+                    const auto receiver_row=query.integer(7,"Binder destination callstack row");
+                    const auto receiver_stamp=query.integer(8,"Binder receiver timestamp");
+                    const auto receiver_tid=query.integer(9,"Binder receiver tid");
+                    if(receiver_row<0||receiver_stamp<0||receiver_tid<0)
+                        throw std::runtime_error("official Trace Streamer Binder destination identity is invalid");
+                    receiver_candidates.emplace(receiver_row,receiver_stamp,receiver_tid);
+            }
+            const auto key=query.text(4,"Binder argument name",512);
+            const auto datatype=query.integer(5,"Binder argument datatype");
+            if(datatype<0||datatype>std::numeric_limits<int>::max())
+                throw std::runtime_error("official Trace Streamer Binder argument datatype is out of range");
+            if(query.is_null(6))continue;
+            const auto raw=sqlite_cookie(query,6,"Binder argument value",std::size_t(max_record));
+            if(query.type(6)==kSqliteInteger)attributes[key]=query.integer(6,"Binder argument value");
+            else attributes[key]=raw;
+        }
+        flush_binder();binder_imported=true;
+    }
+
+    if(tables.count("sched_slice")) {
+        require_sqlite_columns(api,db,"sched_slice",{"id","ts","dur","itid","cpu","priority"});
+        SqliteStatement query(api,db,"SELECT s.id,s.ts,t.tid,s.cpu,s.priority FROM sched_slice s JOIN thread t ON s.itid=t.itid WHERE s.dur>0 ORDER BY s.ts,s.id");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer scheduler-slice row budget exceeded");
+            const auto id=query.integer(0,"scheduler-slice row id");const auto stamp=query.integer(1,"scheduler-slice timestamp");
+            const auto tid=query.integer(2,"scheduler-slice tid");const auto cpu=query.is_null(3)?I(-1):query.integer(3,"scheduler-slice CPU");
+            const auto priority=query.integer(4,"scheduler-slice priority");
+            if(id<0||stamp<0||cpu< -1)throw std::runtime_error("official Trace Streamer scheduler-slice row is out of range");
+            store.timelines["priorities"][tid].push_back({stamp,priority,0,id,0});
+            max_ref=std::max(max_ref,std::uint64_t(id));
+        }
+    }
+
+    if(tables.count("measure")&&tables.count("cpu_measure_filter")) {
+        require_sqlite_columns(api,db,"measure",{"ts","filter_id","value"});
+        require_sqlite_columns(api,db,"cpu_measure_filter",{"id","name","cpu"});
+        {
+            SqliteStatement query(api,db,"SELECT m.rowid,m.ts,f.cpu,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id WHERE f.name='cpu_frequency' ORDER BY m.ts,m.rowid");
+            std::uint64_t rows=0;
+            while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer frequency row budget exceeded");
+                const auto id=query.integer(0,"frequency row id");const auto stamp=query.integer(1,"frequency timestamp");
+                const auto cpu=query.integer(2,"frequency CPU",true);const auto frequency=query.integer(3,"frequency value",true);
+                if(id<0||stamp<0)throw std::runtime_error("official Trace Streamer frequency row is out of range");
+                store.timelines["cpu_frequencies"][cpu].push_back({stamp,frequency,0,id,0});
+                max_ref=std::max(max_ref,std::uint64_t(id));
+            }
+        }
+        {
+            SqliteStatement query(api,db,"SELECT m.rowid,m.ts,f.cpu,f.name,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id WHERE f.name IN ('cpu_frequency_limits_max','cpu_frequency_limits_min') ORDER BY m.ts,m.rowid");
+            std::map<I,std::map<std::string,I>> pending_limits;std::uint64_t rows=0;
+            while(query.next()) {
+                check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer frequency-limit row budget exceeded");
+                const auto id=query.integer(0,"frequency-limit row id");const auto stamp=query.integer(1,"frequency-limit timestamp");
+                const auto cpu=query.integer(2,"frequency-limit CPU",true);const auto label=query.text(3,"frequency-limit name",128);
+                const auto value=query.integer(4,"frequency-limit value",true);
+                const bool is_max=label.size()>=4&&label.substr(label.size()-4)=="_max";
+                const bool is_min=label.size()>=4&&label.substr(label.size()-4)=="_min";
+                if(id<0||stamp<0||(!is_max&&!is_min))throw std::runtime_error("official Trace Streamer frequency-limit row is invalid");
+                auto& values=pending_limits[cpu];values[is_max?"max":"min"]=value;
+                if(values.size()==2) {
+                    store.timelines["cpu_frequency_limits"][cpu].push_back({stamp,values["min"],values["max"],id,0});
+                    max_ref=std::max(max_ref,std::uint64_t(id));
+                }
+            }
+        }
+    }
+
+    if(tables.count("args")&&tables.count("data_dict")) {
+        require_sqlite_columns(api,db,"args",{"argset","key","datatype","value"});
+        require_sqlite_columns(api,db,"data_dict",{"id","data"});
+        SqliteStatement query(api,db,"SELECT s.id,s.ts,s.dur,s.tid,s.state,d.data FROM thread_state s JOIN args a ON a.argset=s.arg_setid JOIN data_dict k ON k.id=a.key JOIN data_dict d ON d.id=a.value WHERE k.data='caller' AND a.datatype=1 AND s.dur>0 AND s.state IN ('D','D-IO','D-NIO') ORDER BY s.ts,s.id");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer blocked-reason row budget exceeded");
+            const auto id=query.integer(0,"blocked-reason row id");const auto stamp=query.integer(1,"blocked-reason timestamp");
+            const auto duration=query.integer(2,"blocked-reason duration");const auto tid=query.integer(3,"blocked-reason tid");
+            const auto state=query.text(4,"blocked-reason state",128);
+            const auto caller=query.text(5,"blocked-reason caller",std::size_t(max_record));
+            if(id<0||stamp<0||duration<=0||stamp>(std::numeric_limits<I>::max)()-duration)
+                throw std::runtime_error("official Trace Streamer blocked-reason row is out of range");
+            if(state!="D"&&state!="D-IO"&&state!="D-NIO")continue;
+            auto& mapping=std::get<Object>(store.metadata["blocked_reasons"].data);
+            auto found=mapping.find(std::to_string(tid));
+            if(found==mapping.end())found=mapping.emplace(std::to_string(tid),Value::array()).first;
+            found->second.push(Object{{"timestamp_ns",stamp},{"caller",caller},{"io_wait",state=="D-IO"?1:0},
+                {"source_line",id},{"raw",caller},{"wait_start_ns",stamp},{"wait_end_ns",stamp+duration},
+                {"wait_duration_ns",duration},{"resolved_wait_state",state=="D-IO"?"io":"d"},
+                {"relation_kind","same_thread_state_row_identity"},{"wait_owner_claim",false}});
+            max_ref=std::max(max_ref,std::uint64_t(id));
+        }
+    }
+
+    bool file_io_imported=false;
+    if(tables.count("file_system_sample")&&tables.count("data_dict")) {
+        const auto fs_columns=sqlite_columns(api,db,"file_system_sample");
+        const std::set<std::string> required={"id","start_ts","end_ts","ipid","itid","type","fd","file_id"};
+        if(std::includes(fs_columns.begin(),fs_columns.end(),required.begin(),required.end())) {
+            require_sqlite_columns(api,db,"data_dict",{"id","data"});
+            const auto error_expr=fs_columns.count("error_code")?"f.error_code":"NULL";
+            SqliteStatement query(api,db,"SELECT f.id,f.start_ts,f.end_ts,t.tid,f.ipid,f.type,f.fd,f.file_id,d.data,"+
+                std::string(error_expr)+" FROM file_system_sample f JOIN thread t ON t.itid=f.itid "+
+                "LEFT JOIN data_dict d ON d.id=f.file_id WHERE f.end_ts>f.start_ts ORDER BY f.start_ts,f.id");
+            struct FileIoRow {I id,start,end,tid,pid,kind,fd,path_id;bool success;};
+            std::vector<FileIoRow> rows;std::vector<I> packed;std::vector<I> resolved;
+            std::uint64_t count=0;
+            while(query.next()) {
+                check_cancelled(control);
+                if(++count>max_events)throw ParseBudgetExceeded("official Trace Streamer file-system row budget exceeded");
+                const auto id=query.integer(0,"file-system row id");const auto start=query.integer(1,"file-system start");
+                const auto end=query.integer(2,"file-system end");const auto tid=query.integer(3,"file-system tid");
+                const auto pid=query.integer(4,"file-system process internal id");const auto kind=query.integer(5,"file-system operation");
+                const auto fd=query.is_null(6)?I(-1):query.integer(6,"file-system fd");
+                const auto path_id=query.is_null(7)?I(-1):query.integer(7,"file-system path id");
+                const auto path=query.text(8,"file-system path",std::size_t(max_record));
+                const auto error=query.is_null(9)?std::string():sqlite_cookie(query,9,"file-system error code",256);
+                if(id<0||start<0||end<=start||tid<0||pid<0||kind<0||fd< -1||path_id< -1)
+                    throw std::runtime_error("official Trace Streamer file-system row is out of range");
+                const auto normalized_error=trim_ascii(error);
+                const bool success=normalized_error.empty()||normalized_error=="0"||normalized_error=="0x0";
+                const auto interned_path=path.empty()?I(-1):store.intern_resource_path(path);
+                rows.push_back({id,start,end,tid,pid,kind,fd,interned_path,success});
+                packed.insert(packed.end(),{pid,kind,fd,interned_path,
+                    success?I(1):I(0),start,end});
+                max_ref=std::max(max_ref,std::uint64_t(id));
+            }
+            if(!rows.empty()) {
+                resolved.resize(rows.size());
+                if(perfsage_file_descriptor_paths(packed.data(),rows.size(),resolved.data())!=0)
+                    throw std::runtime_error("official Trace Streamer file descriptor history is invalid");
+            }
+            for(std::size_t i=0;i<rows.size();++i) {
+                const auto& row=rows[i];const auto source=resolved[i];
+                const FileIoRow* source_row=source>=0&&std::uint64_t(source)<rows.size()?&rows[std::size_t(source)]:nullptr;
+                const auto path_id=source_row?source_row->path_id:I(-1);
+                const auto resolution=path_id<0?2:row.path_id>=0?0:1;
+                store.file_io_events.push_back({row.start,row.end,row.tid,row.pid,row.id,row.fd,row.kind,
+                    path_id,source_row?source_row->id:I(-1),row.success,resolution});
+            }
+            file_io_imported=true;
+        }
+    }
+
+    bool bio_latency_imported=false;
+    if(tables.count("bio_latency_sample")&&tables.count("data_dict")) {
+        const auto bio_columns=sqlite_columns(api,db,"bio_latency_sample");
+        const std::set<std::string> required={"id","start_ts","end_ts","itid"};
+        const auto path_column=bio_columns.count("path")?"path":bio_columns.count("path_id")?"path_id":nullptr;
+        if(std::includes(bio_columns.begin(),bio_columns.end(),required.begin(),required.end())&&path_column) {
+            require_sqlite_columns(api,db,"data_dict",{"id","data"});
+            SqliteStatement query(api,db,std::string("SELECT f.id,f.start_ts,f.end_ts,t.tid,d.data FROM bio_latency_sample f ")+ 
+                "JOIN thread t ON t.itid=f.itid LEFT JOIN data_dict d ON d.id=f."+path_column+
+                " WHERE f.end_ts>f.start_ts ORDER BY f.start_ts,f.id");
+            std::uint64_t rows=0;
+            while(query.next()) {
+                check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer BIO row budget exceeded");
+                const auto id=query.integer(0,"BIO row id");const auto start=query.integer(1,"BIO start");
+                const auto end=query.integer(2,"BIO end");const auto tid=query.integer(3,"BIO tid");
+                const auto path=query.text(4,"BIO path",std::size_t(max_record));
+                if(id<0||start<0||end<=start||tid<0)
+                    throw std::runtime_error("official Trace Streamer BIO row is out of range");
+                const auto path_id=path.empty()?I(-1):store.intern_resource_path(path);
+                store.bio_latency_events.push_back({start,end,tid,id,path_id,path_id<0?2:0});
+                max_ref=std::max(max_ref,std::uint64_t(id));
+            }
+            bio_latency_imported=true;
+        }
+    }
+
+    if(tables.count("perfsage_filemap")) {
+        require_sqlite_columns(api,db,"perfsage_filemap",{"source_offset","ts","tid","cpu","dev","ino","folio_order"});
+        SqliteStatement query(api,db,"SELECT source_offset,ts,tid,cpu,dev,ino,folio_order FROM perfsage_filemap ORDER BY ts,source_offset");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer filemap row budget exceeded");
+            const auto source_offset=query.integer(0,"filemap source offset");const auto stamp=query.integer(1,"filemap timestamp");
+            const auto tid=query.integer(2,"filemap tid");const auto cpu=query.is_null(3)?I(-1):query.integer(3,"filemap CPU");
+            const auto dev=query.text(4,"filemap device",128);const auto ino_text=query.text(5,"filemap inode",128);
+            const auto order=query.integer(6,"filemap folio order");
+            std::uint64_t inode=0;const auto* begin=ino_text.data();const auto* end=begin+ino_text.size();
+            int base=10;if(ino_text.size()>2&&ino_text[0]=='0'&&ino_text[1]=='x'){begin+=2;base=16;}
+            const auto parsed=std::from_chars(begin,end,inode,base);
+            if(source_offset<0||stamp<0||cpu< -1||order< -1||parsed.ec!=std::errc()||parsed.ptr!=end)
+                throw std::runtime_error("official Trace Streamer filemap row is invalid or out of range");
+            Value event=Object{{"timestamp_ns",stamp},{"issuer_tid",tid},{"source_line",source_offset},
+                {"source_offset",source_offset},{"dev",dev},
+                {"ino",inode<=std::uint64_t((std::numeric_limits<I>::max)())?Value(I(inode)):Value()},{"ino_text",ino_text},
+                {"event","mm_filemap_add_to_page_cache"}};
+            if(order>=0) {
+                if(order>=63)throw std::runtime_error("official Trace Streamer folio order exceeds page-count range");
+                event["folio_order"]=order;event["page_count"]=I(1)<<order;
+            }
+            store.append_event("filemap_events",std::move(event));
+        }
+    }
+
+    struct BlockedState {I end,start,row_id;int kind;};
+    std::map<std::pair<I,I>,std::vector<BlockedState>> blocked_exact;
+    {
+        SqliteStatement query(api,db,"SELECT id,ts,dur,tid,state FROM thread_state WHERE dur>0 AND state IN ('S','D','D-IO','D-NIO') ORDER BY tid,ts,id");
+        std::uint64_t rows=0;
+        while(query.next()) {
+            check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer blocked-state row budget exceeded");
+            const auto id=query.integer(0,"blocked-state row id");const auto start=query.integer(1,"blocked-state timestamp");
+            const auto duration=query.integer(2,"blocked-state duration");const auto tid=query.integer(3,"blocked-state tid");
+            const auto label=query.text(4,"blocked-state label",128);
+            if(id<0||start<0||duration<=0||start>(std::numeric_limits<I>::max)()-duration)
+                throw std::runtime_error("official Trace Streamer blocked-state row is out of range");
+            const auto kind=label=="S"?3:label=="D-IO"?5:4;
+            blocked_exact[{tid,start+duration}].push_back({start+duration,start,id,kind});
+            max_ref=std::max(max_ref,std::uint64_t(id));
+        }
+    }
+    if(tables.count("instant")) {
+        require_sqlite_columns(api,db,"instant",{"ts","name","ref","wakeup_from","ref_type"});
+        std::set<std::pair<I,I>> ambiguous_block_end;
+        // The DB accessor contract yields unknown when more than one raw
+        // blocked row could own the same endpoint.
+        {
+            SqliteStatement query(api,db,"SELECT ts,name,ref,wakeup_from,ref_type,rowid FROM instant WHERE name='sched_wakeup' AND ref_type='itid' ORDER BY ts,rowid");
+            std::uint64_t rows=0;
+            while(query.next()) {
+                check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer instant row budget exceeded");
+                const auto stamp=query.integer(0,"instant timestamp");const auto name=query.text(1,"instant name",128);
+                const auto wakee_itid=query.is_null(2)?I(-1):query.integer(2,"instant wakee itid");
+                const auto waker_itid=query.is_null(3)?I(-1):query.integer(3,"instant waker itid");
+                const auto ref_type=query.text(4,"instant ref type",128);const auto row_id=query.integer(5,"instant row id");
+                if(stamp<0||row_id<0)throw std::runtime_error("official Trace Streamer instant row is out of range");
+                const auto wakee=itid_to_tid.find(wakee_itid),waker=itid_to_tid.find(waker_itid);
+                if(wakee==itid_to_tid.end()||waker==itid_to_tid.end()||name!="sched_wakeup"||ref_type!="itid")continue;
+                I wait_start=-1,wait_line=-1;int state=0;
+                const auto candidates=blocked_exact.find({wakee->second,stamp});
+                if(candidates!=blocked_exact.end()) {
+                    if(candidates->second.size()==1){wait_start=candidates->second[0].start;
+                        wait_line=candidates->second[0].row_id;state=candidates->second[0].kind;}
+                    else ambiguous_block_end.insert({wakee->second,stamp});
+                }
+                // Match TraceStreamerIndex.iter_wakes source_line semantics:
+                // the blocked thread_state row when uniquely known, otherwise 0.
+                store.wakes[wakee->second].push_back({stamp,waker->second,wakee->second,wait_start,wait_line,
+                    wait_line>=0?wait_line:I(0),state,1,false});
+            }
+        }
+        for(const auto& key:ambiguous_block_end)store.metadata["wake_association_ambiguities"].push(
+            Object{{"wakee_tid",key.first},{"timestamp_ns",key.second},{"reason","multiple_blocked_intervals_end_at_wake"}});
+    }
+
+    // Add optional official process names, aggregate table row counts, and
+    // explicit capability caveats without fabricating absent payloads.
+    std::uint64_t fact_rows=0;
+    auto add_fact_rows=[&](std::uint64_t count){
+        if(count>std::numeric_limits<std::uint64_t>::max()-fact_rows)
+            throw std::runtime_error("official Trace Streamer fact count overflow");
+        fact_rows+=count;
+    };
+    add_fact_rows(call_rows);add_fact_rows(frame_timeline_rows);
+    for(const auto& row:store.states)add_fact_rows(row.second.size());
+    for(const auto& row:store.wakes)add_fact_rows(row.second.size());
+    if(fact_rows>std::uint64_t((std::numeric_limits<I>::max)()))
+        throw std::runtime_error("official Trace Streamer fact count exceeds signed 64-bit range");
+    store.event_count=parsed_events;
+    store.line_count=std::max<std::uint64_t>(max_ref,parsed_events);
+    if(!store.event_count)store.event_count=1; // Builder::finish uses non-empty as its invariant.
+    // Trace Streamer caller payloads are attached to the same thread_state row
+    // through argset. Keep that exact identity instead of running the text
+    // Builder's timestamp-nearest state resolver over these prelinked rows.
+    Value exact_blocked_reasons=std::move(store.metadata["blocked_reasons"]);
+    store.metadata["blocked_reasons"]=Value::object();
+    builder.finish(names_by_tid,unique_processes,ambiguous_process_tids);
+    store.metadata["blocked_reasons"]=std::move(exact_blocked_reasons);
+    // The shared text builder tie-breaks by value; the official SQLite
+    // adapter's source order is (timestamp,rowid), which controls same-time
+    // supply updates. Restore that deterministic DB order after finish().
+    for(auto& family:store.timelines)for(auto& thread:family.second)
+        std::stable_sort(thread.second.begin(),thread.second.end(),[](const auto& a,const auto& b){
+            return std::tie(a.stamp,a.line)<std::tie(b.stamp,b.line);
+        });
+    store.event_count=parsed_events;
+    store.first=first;store.last=last;
+    store.metadata["source_format"]=perfetto?"perfetto_sqlite_export":"openharmony_sys_export";
+    store.metadata["fact_capabilities"]["frame_timeline"]=!store.metadata.at("frame_timeline_import_error").null()?
+        "invalid_optional_export_family":perfetto&&frame_timeline_rows?"imported_from_perfetto_sqlite":"unavailable";
+    if(perfetto)store.metadata["fact_capabilities"]["non_thread_tracks"]="not_imported_as_synchronous_functions";
+    store.metadata["source_ref_kind"]="sqlite_row_id";
+    store.metadata["event_count_authority"]=parsed_events?"trace_streamer_stat_received":"unavailable";
+    store.metadata["fact_row_count"]=std::int64_t(fact_rows);
+    store.metadata["source_row_id_max"]=std::int64_t(max_ref);
+    store.metadata["fact_capabilities"]["binder"]=binder_imported?"imported_from_callstack_arguments":
+        "unavailable_from_export_schema";
+    store.metadata["fact_capabilities"]["file_io"]=file_io_imported?"imported_from_file_system_samples":
+        "unavailable_from_official_sample_schema";
+    store.metadata["fact_capabilities"]["bio_latency"]=bio_latency_imported?"imported_from_bio_samples":
+        "unavailable_from_official_sample_schema";
+    store.metadata["nonquantitative_state_counts"]=std::move(state_counts);
+    if(!(sqlite_file_stamp(database_path)==database_stamp)||!(sqlite_file_stamp(wal_path)==wal_stamp))
+        throw std::runtime_error("Trace Streamer database changed while native facts were being imported");
+    return std::make_shared<Store>(std::move(store));
+}
+
+} // namespace
+
+std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,const Value& descriptor,
+    const Value& policy,std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const perfsage::unit::ControlView& control,bool metadata_only) {
+    const auto build=metadata_only?perfsage_sys_metadata_build:perfsage_sys_facts_build;
+    const char* const* names=nullptr;std::size_t name_count=0;const char* fields[6]{};
+    std::vector<std::string> owned_names;
+    const auto& adapter=descriptor.at("present_fence_adapter").null()?policy.at("present_fence_adapter"):descriptor.at("present_fence_adapter");
+    std::array<std::string,6> field_names{{"display_id","layer_id","active_sequence","slot_index","refresh_hz","virtual_display"}};
+    if(object(adapter)) {
+        const auto* input_names=array(adapter.at("event_names"));
+        if(input_names)for(const auto& name:*input_names) {
+            const auto* value=string(name);if(!value||value->empty())throw std::runtime_error("invalid present fence adapter event name");
+            owned_names.push_back(*value);
+        }
+        const char* keys[]={"display_field","layer_field","sequence_field","slot_field","refresh_hz_field","virtual_field"};
+        for(std::size_t field=0;field<6;++field) {
+            const auto value=text(adapter.at(keys[field]));if(!value.empty())field_names[field]=value;
+        }
+    }
+    for(std::size_t field=0;field<field_names.size();++field)fields[field]=field_names[field].c_str();
+    std::vector<const char*> name_ptrs;name_ptrs.reserve(owned_names.size());
+    for(const auto& name:owned_names)name_ptrs.push_back(name.c_str());
+    names=name_ptrs.empty()?nullptr:name_ptrs.data();name_count=name_ptrs.size();
+    const bool assume_continuous=object(adapter)&&boolean_value(adapter.at("assume_continuous"));
+    void* handle=nullptr;
+    const auto rc=build(mapped.data,mapped.size,max_bytes,max_events,max_line,
+        control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle);
+    if(rc!=0) {
+        const char* error=perfsage_sys_facts_error();
+        if(rc==3)throw ParseBudgetExceeded(error&&*error?error:"native HiTrace parser budget exceeded");
+        if(!metadata_only&&error&&std::string(error)=="no supported text Trace events found")
+            throw NoUsableEvents("Trace contains no usable events");
+        throw std::runtime_error(error&&*error?error:"native HiTrace fact build failed");
+    }
+    if(!handle)throw std::runtime_error("native HiTrace fact builder returned no owner");
+    return std::shared_ptr<void>(handle,perfsage_facts_free);
+}
+
+
+void supplement_export_metadata(Store& store,const Value& descriptor,const Value& asset,
+    const Value& policy,std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const perfsage::unit::ControlView& control) {
+    const auto& supplement=asset.at("source_supplement");if(supplement.null())return;
+    if(!object(supplement)||text(supplement.at("source_id"))!=text(descriptor.at("source_id"))||
+       supplement.at("sha256").json()!=descriptor.at("sha256").json())
+        throw std::runtime_error("export metadata supplement has a different source identity");
+    const auto path=text(supplement.at("path"));
+    if(path.empty()||path.find('\0')!=std::string::npos||!system_trace(text(supplement.at("format")),path))
+        throw std::runtime_error("export metadata supplement must be a prepared SYS asset");
+    const auto file=perfsage::native_io_path(path);
+    const auto size=std::filesystem::file_size(file);
+    const auto modified=std::filesystem::last_write_time(file);
+    perfsage::MappedInput mapped(path.c_str(),max_bytes);
+    auto owner=build_system_store(mapped,descriptor,policy,max_bytes,max_events,max_line,control,true);
+    auto& raw=perfsage::facts::mutable_view(owner.get());
+    store.decode_statistics=raw.decode_statistics;
+    if(mapped.size!=size||std::filesystem::file_size(file)!=size||std::filesystem::last_write_time(file)!=modified)
+        throw std::runtime_error("raw SYS changed during export metadata supplementation");
+    Object families;
+    const std::pair<const char*,const char*> selected[]={
+        {"thread_lifecycles","thread_lifecycles"},{"clock_sync_points","clock_sync_points"},
+        {"interrupt_intervals","interrupt_payload"},{"cpu_idle_intervals","cpu_idle_intervals"},
+        {"async_marker_endpoints","async_raw_endpoints"},{"instant_markers","instant_markers"},
+        {"block_requests","block_requests"},{"io_intervals","io_intervals"},{"filemap_events","filemap"},{"present_signals","present_signals"}};
+    for(const auto& item:selected) {
+        auto& value=raw.metadata[item.first];
+        if(value.null())continue;
+        if(Store::compact_family(item.first))store.move_event_family_from(raw,item.first);
+        else store.metadata[item.first]=std::move(value);
+        store.metadata["fact_capabilities"][item.second]=raw.quality_count?
+            "partial_raw_sys_metadata_scan":"imported_from_complete_raw_sys_metadata_scan";
+        families[item.first]=Object{{"source_ref_kind",std::string(item.first)=="filemap_events"?"sys_byte_offset":"source_line"},
+            {"source_id",descriptor.at("source_id")}};
+    }
+    // Timing anchors come from actual decoded events, never the SQLite row ID.
+    store.metadata["first_observed_event_ns"]=raw.first;
+    store.metadata["raw_metadata_supplement"]=Object{{"schema","native-export-metadata-supplement/1"},
+        {"identity",supplement},{"source_ref_kind","source_line"},{"families",std::move(families)},
+        {"status",raw.quality_count?"partial":"observed"},{"quality_count",static_cast<I>(raw.quality_count)},
+        {"first_ns",raw.first},{"last_ns",raw.last},
+        {"scanned_events",raw.metadata.at("supplement_scanned_events")}};
+    if(raw.quality_count) {
+        store.quality_count+=raw.quality_count;
+        store.metadata["raw_metadata_quality"]=raw.metadata.at("quality");
+    }
+}
+
+namespace perfsage::unit {
+
+SourceSet load_sources(const Value& descriptors,const Value& input_assets,
+    const Value& parser_policy,const ControlView& control) {
+    const auto* rows=array(descriptors);
+    if(!rows)throw std::runtime_error("source descriptors must be an array");
+    if(!array(input_assets))throw std::runtime_error("prepared input assets must be an array");
+    if(!object(parser_policy))throw std::runtime_error("parser policy must be an object");
+    const auto max_bytes=std::uint64_t(parser_limit(parser_policy,"max_bytes","max_trace_bytes",256LL*1024*1024));
+    const auto max_events=std::uint64_t(parser_limit(parser_policy,"max_events","max_events_per_trace",1000000));
+    const auto max_record=std::uint64_t(parser_limit(parser_policy,"max_record_bytes","max_record_bytes",65536));
+    SourceSet result;result.entries.reserve(rows->size());
+    for(std::size_t index=0;index<rows->size();++index) {
+        check_cancelled(control);
+        SourceEntry entry;entry.descriptor=(*rows)[index];
+        const auto* desc=object(entry.descriptor);
+        if(!desc) {
+            set_failure(entry,"failed","source descriptor must be an object");
+            result.entries.push_back(std::move(entry));continue;
+        }
+        // Application selection is independent of the file/container format.
+        // Freeze it per source so discovery, radar and investigation agree.
+        auto selected=parser_policy.at("frame_platform");
+        const auto& by_side=parser_policy.at("frame_platform_by_side");
+        if(!by_side.null())selected=by_side.at(entry.descriptor.at("side").text());
+        if(!selected.null()) {
+            const auto name=selected.text();
+            if(name!="all"&&name!="aosp"&&name!="harmony"&&name!="guest")
+                throw std::invalid_argument("invalid selected application platform");
+            entry.descriptor["frame_platform"]=selected;
+            entry.descriptor["analysis_platform"]=selected;
+        }
+        auto asset=asset_for(input_assets,index,entry.descriptor);
+        const auto status=descriptor_status(entry.descriptor);
+        if(status!="observed"&&status!="discovered") {
+            Object families;
+            for(const auto* family:{"scheduler","functions","async_markers","thread_lifecycle","clock_sync",
+                "priorities","cpu_frequency","cpu_frequency_limits","wakeup","blocked_reasons","binder",
+                "io_intervals","filemap","file_io","bio_latency","interrupts","cpu_idle","present_signals",
+                "nonquantitative_states","block_requests"})
+                families[family]=Object{{"status","not_attempted"},{"row_count",0},{"complete",false},
+                    {"reason","source_not_admitted_by_frozen_descriptor"}};
+            entry.diagnostics=Object{{"status",status},{"source_index",std::int64_t(index)},
+                {"reason","source_not_admitted_by_frozen_descriptor"},
+                {"fact_family_coverage",Object{{"schema","native-fact-family-coverage/1"},
+                    {"families",Value(std::move(families))}}}};
+            result.entries.push_back(std::move(entry));continue;
+        }
+        if(!asset.value) {
+            set_failure(entry,"failed","prepared input asset is missing for source_id");
+            result.entries.push_back(std::move(entry));continue;
+        }
+        const auto asset_status=text(asset.value->at("status"));
+        if(!asset_status.empty()&&asset_status!="observed"&&asset_status!="discovered") {
+            set_failure(entry,asset_status,text(asset.value->at("error")).empty()?
+                "prepared input asset was not admitted":text(asset.value->at("error")));
+            result.entries.push_back(std::move(entry));continue;
+        }
+        const auto path=asset.path;
+        const auto format=asset.format;
+        if(path.find('\0')!=std::string::npos) {
+            set_failure(entry,"failed","prepared input asset path contains NUL");
+            result.entries.push_back(std::move(entry));continue;
+        }
+        if(path.empty()||format.empty()) {
+            set_failure(entry,"failed","prepared input asset must provide path and format");
+            result.entries.push_back(std::move(entry));continue;
+        }
+        try {
+            check_cancelled(control);
+            std::uint64_t event_count=0,quality_count=0;
+            Store* mutable_store=nullptr;
+            const bool recovered=is_recovery_asset(asset);
+            const auto expected_identity=recovered?asset.value->at("identity"):
+                recovery_identity(entry.descriptor,parser_policy,*asset.value);
+            if(recovered)validate_recovery_context(expected_identity,entry.descriptor,parser_policy);
+            // Version plans may omit a checksum before acquisition. Bind
+            // dependency queries to the acquired snapshot without rewriting
+            // the immutable plan or confusing the downloaded asset's path
+            // with the source identity. Recovery reuses this saved input bind.
+            Object dependency_snapshot{{"source_id",entry.descriptor.at("source_id")}};
+            auto checksum=entry.descriptor.at("sha256");
+            if(checksum.null()||checksum.text().empty())checksum=expected_identity.at("input").at("sha256");
+            if(!checksum.null())dependency_snapshot["sha256"]=checksum;
+            for(const auto* key:{"side","plan_identity","acquisition_identity","file_identity"})
+                if(!entry.descriptor.at(key).null())dependency_snapshot[key]=entry.descriptor.at(key);
+            entry.descriptor["dependency_source_snapshot"]=std::move(dependency_snapshot);
+            const auto& execution=parser_policy.at("_native_execution");
+            if(object(execution)) {
+                const auto& preparation=execution.at("preparation_identity");
+                const auto& input=expected_identity.at("input");
+                if(object(preparation)&&!input.at("trace_streamer_identity").null()&&
+                   preparation.at("trace_streamer_identity").json()!=input.at("trace_streamer_identity").json())
+                    throw std::runtime_error("Trace Streamer preparation identity changed; create a new analysis");
+            }
+            if(fact_store(format,path)) {
+                auto owned=std::make_shared<Store>(Store::load(path,control.cancelled));
+                validate_recovery_asset(asset,*owned,expected_identity);
+                event_count=owned->event_count;quality_count=owned->quality_count;
+                mutable_store=owned.get();entry.store=mutable_store;entry.owner=owned;
+            } else if(system_trace(format,path)) {
+                perfsage::MappedInput mapped(path.c_str(),max_bytes);
+                entry.owner=build_system_store(mapped,entry.descriptor,parser_policy,max_bytes,max_events,max_record,control,false);
+                mutable_store=&perfsage::facts::mutable_view(entry.owner.get());entry.store=mutable_store;
+                event_count=entry.store->event_count;quality_count=entry.store->quality_count;
+            } else if(text_trace(format,path)) {
+                perfsage::MappedInput mapped(path.c_str(),max_bytes);
+                auto owned=build_text_facts(mapped,max_bytes,max_events,max_record,parser_policy,control);
+                event_count=owned->event_count;quality_count=owned->quality_count;
+                mutable_store=owned.get();entry.store=mutable_store;entry.owner=std::move(owned);
+            } else if(trace_streamer_db(format,path)) {
+                auto owned=build_trace_streamer_facts(path,max_bytes,max_events,max_record,control);
+                supplement_export_metadata(*owned,entry.descriptor,*asset.value,parser_policy,max_bytes,max_events,max_record,control);
+                event_count=owned->event_count;quality_count=owned->quality_count;
+                mutable_store=owned.get();entry.store=mutable_store;entry.owner=std::move(owned);
+            } else {
+                const auto ext=extension(path);
+                const std::string reason="unsupported source format; provide a declared native fact store or prepared SYS/text/Trace Streamer database asset";
+                set_failure(entry,"unsupported",reason);
+                result.entries.push_back(std::move(entry));continue;
+            }
+            if(!entry.store)throw std::runtime_error("source builder completed without a Store");
+            auto actual_format=entry.store->metadata.at("source_format").text();
+            if(actual_format.empty())actual_format=system_trace(format,path)?"openharmony_sys":
+                text_trace(format,path)?"text_ftrace":"native_facts";
+            if(mutable_store) {
+                mutable_store->metadata["source_format"]=actual_format;
+                if(mutable_store->metadata.at("fact_family_coverage").null())
+                    mutable_store->metadata["fact_family_coverage"]=fact_family_coverage(*mutable_store,actual_format,recovered);
+            }
+            entry.descriptor["status"]="observed";
+            entry.descriptor["error"]=Value();
+            // Public source provenance describes the original input, not the
+            // extracted/converted asset consumed by the fact builder.
+            if(entry.descriptor.at("format").null())entry.descriptor["format"]=actual_format;
+            entry.descriptor["fact_format"]=actual_format;
+            if(!asset.value->at("conversion").null())entry.descriptor["conversion"]=asset.value->at("conversion");
+            for(const auto* field:{"archive_member","adapter_caveats","trace_streamer_identity"})
+                if(!asset.value->at(field).null())entry.descriptor[field]=asset.value->at(field);
+            auto alignment=perfsage::unit::source_clock_alignment(entry.descriptor,*entry.store);
+            const auto& frozen_alignment=entry.descriptor.at("clock_alignment");
+            // Existing callers may supply an explicitly frozen clock map. It
+            // remains usable when the source has no native wall-clock anchor;
+            // it must never mask conflicting/malformed native sync evidence.
+            if(text(alignment.at("status"))=="wall_clock_anchor_missing"&&object(frozen_alignment)&&
+               text(frozen_alignment.at("status"))=="aligned"&&integer(frozen_alignment.at("offset_ns"))&&
+               integer(frozen_alignment.at("uncertainty_ns"))&&frozen_alignment.at("uncertainty_ns").integer()>=0)
+                alignment=frozen_alignment;
+            entry.descriptor["clock_alignment"]=std::move(alignment);
+            std::string recovery_error;
+            if(recovered)entry.recovery_asset=*asset.value;
+            else if(mutable_store) {
+                try {
+                    recovery_error=persist_recovery(*mutable_store,entry.descriptor,*asset.value,
+                        expected_identity,control,entry.recovery_asset);
+                } catch(const std::exception& error) {
+                    if(cancelled(control))throw;
+                    recovery_error=error.what();
+                }
+            }
+            const auto* recovery_fields=object(entry.recovery_asset);
+            const bool has_recovery_asset=recovery_fields&&!recovery_fields->empty();
+            entry.diagnostics=Object{{"status",quality_count||!recovery_error.empty()?"partial":"observed"},
+                {"source_index",std::int64_t(index)},{"format",actual_format},
+                {"event_count",std::int64_t(event_count)},{"quality_count",std::int64_t(quality_count)},
+                {"recovery_status",!has_recovery_asset?
+                    (recovery_error.empty()?"unavailable":"failed"):"saved"}};
+            entry.diagnostics["fact_family_coverage"]=mutable_store->metadata.at("fact_family_coverage");
+            entry.diagnostics["clock_alignment"]=entry.descriptor.at("clock_alignment");
+            entry.diagnostics["event_decoding"]=entry.store->decode_statistics.at("status").null()?
+                Value(Object{{"status","not_recorded"}}):entry.store->decode_statistics;
+            if(!mutable_store->metadata.at("callstack_parent_diagnostics").null())
+                entry.diagnostics["callstack_parent_diagnostics"]=mutable_store->metadata.at("callstack_parent_diagnostics");
+            if(!recovery_error.empty())entry.diagnostics["recovery_error"]=recovery_error;
+            if(recovered)entry.diagnostics["recovery_status"]="reused";
+        } catch(const perfsage::InputSizeLimitExceeded& error) {
+            if(cancelled(control))throw;
+            set_failure(entry,"budget_exhausted",error.what());
+            entry.descriptor["error_code"]="parse_budget_exhausted";
+        } catch(const perfsage::EmptyInputError& error) {
+            if(cancelled(control))throw;
+            set_failure(entry,"unsupported",error.what());
+            entry.descriptor["skipped_invalid"]=true;
+            entry.descriptor["error_code"]="invalid_trace";
+        } catch(const SqliteUnavailable& error) {
+            if(cancelled(control))throw;
+            set_failure(entry,"unsupported",error.what());
+        } catch(const std::exception& error) {
+            if(cancelled(control))throw;
+            set_failure(entry,"failed",error.what());
+        }
+        result.entries.push_back(std::move(entry));
+    }
+    check_cancelled(control);
+    return result;
+}
+
+} // namespace perfsage::unit

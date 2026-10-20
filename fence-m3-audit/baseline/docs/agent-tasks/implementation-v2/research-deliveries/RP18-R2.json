@@ -1,0 +1,588 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP18",
+  "topic_name": "前驱任务与生产消费积压：P02谓词修订",
+  "author_revision": 2,
+  "bundle": {
+    "revision": 2,
+    "author": "RP18-R2 独立第二轮研究者",
+    "date": "2026-10-18",
+    "reviewer": "RG5",
+    "state": "revision2_submitted_for_independent_review_not_accepted",
+    "scope": [
+      "RP18.P02"
+    ],
+    "research_only": true,
+    "product_implementation_changed": false,
+    "native_path_executed": false,
+    "production_approval": false,
+    "benefit_verified": false,
+    "no_real_trace_used": true
+  },
+  "lineage": {
+    "reason": "RG5 immutable rolling revise decision; explicitly assigned independent sidecar to preserve user's revision1",
+    "readonly_parents": [
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP18.md",
+        "sha256": "ea7fbc88b5ebb8065e3e0e71f3945b5aa2dbc086b8a6779a392d51047677c9ea",
+        "bytes": 34894
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP18.json",
+        "sha256": "fa61119a8f6c3167d367e05e727a1370fb8ebad7a2849986995841bd7e030f4d",
+        "bytes": 57146
+      },
+      {
+        "path": "outputs/sprint-20261018-rg5/auto-review/RP18-P02-rolling.md",
+        "sha256": "2f382df7bdd0ad5afd197c5b742df7d3d35a5bd2004d0f2849601ba88856439b",
+        "bytes": 6314
+      }
+    ],
+    "revises_proposal": "RP18.P02",
+    "does_not_reopen": [
+      "RP18.P01",
+      "RP18.P03",
+      "RP18.P04",
+      "RP18.P05",
+      "RP18.P06"
+    ]
+  },
+  "question": "How to separate observed queue-blocking state, objective abnormality, and action eliminability without contradictory predicates?",
+  "objectives": [
+    "jank"
+  ],
+  "analysis_objectives": [
+    "frame_jank"
+  ],
+  "r00": {
+    "package_id": "R00-RP18",
+    "owner": "A06",
+    "reviewer": "RG5",
+    "gap_ids": [
+      "GAP.RP18.short-burst-counterexample"
+    ],
+    "existing": {
+      "k01_refs": [
+        "bufferqueue_wait",
+        "buffer_release"
+      ],
+      "disposition": "reuse existing single-frame proof/action; add no duplicated solver"
+    }
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "S01",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "path": "surface/src/buffer_queue.cpp",
+      "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+      "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+      "bytes": 103902,
+      "local_body": "outputs/sprint-20261018-rg5/auto-review/raw/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/buffer_queue.cpp",
+      "method": "independent full-body SHA256 and Git blob SHA1; exact line/control-flow read",
+      "commit_path_binding": "reused original RG5 commit:path/public URL binding; this run additionally checks AOSP local tree",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "line_ranges": [
+        [
+          117,
+          120
+        ],
+        [
+          298,
+          302
+        ],
+        [
+          341,
+          360
+        ],
+        [
+          378,
+          416
+        ],
+        [
+          903,
+          927
+        ],
+        [
+          1118,
+          1151
+        ],
+        [
+          1529,
+          1548
+        ]
+      ],
+      "exact_excerpt": "return static_cast<uint32_t>(bufferQueueCache_.size());",
+      "evidence_type": "source_verified_not_trace_observed"
+    },
+    {
+      "id": "S02",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "path": "libs/gui/BufferQueueProducer.cpp",
+      "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+      "sha256": "5486f236decd9db98e89bb23c9f726f374f38bbc613979f4c3befea27671cd2b",
+      "bytes": 75762,
+      "local_body": "outputs/sprint-20261018-rg5/auto-review/raw/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueProducer.cpp",
+      "method": "independent full-body SHA256 and Git blob SHA1; exact line/control-flow read",
+      "commit_path_binding": "local git rev-parse commit:path",
+      "independent_tree_blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "line_ranges": [
+        [
+          176,
+          178
+        ],
+        [
+          240,
+          253
+        ],
+        [
+          342,
+          455
+        ],
+        [
+          518,
+          524
+        ],
+        [
+          1182,
+          1196
+        ]
+      ],
+      "exact_excerpt": "if (flagGatedBufferHasBeenQueued && dequeuedCount >= mCore->mMaxDequeuedBufferCount) {",
+      "evidence_type": "source_verified_not_trace_observed"
+    }
+  ],
+  "project_snapshot": {
+    "readonly_binding": "outputs/sprint-20261018-rp18-r2/input-binding.json",
+    "working_tree_has_other_inflight_changes": true
+  },
+  "coverage": {
+    "gap_id": "GAP.RP18.short-burst-counterexample",
+    "disposition": "needs_context",
+    "research_increment": "revised three-axis predicates and executable counterexamples; pending independent review",
+    "implementation_state": "not_implemented",
+    "no_observable_rule_when": "typed state/initial state/capture coverage absent; raw RequestBuffer marker insufficient"
+  },
+  "proposals": [
+    {
+      "proposal_key": "RP18.P02",
+      "author_revision": 2,
+      "question_id": "R00-RP18.short-burst-vs-backlog",
+      "proposal_type": "mechanism_rule",
+      "status": "research_candidate_pending_independent_review",
+      "question": "How to separate observed queue-blocking state, objective abnormality, and action eliminability without contradictory predicates?",
+      "mechanism": "Segment request eligibility by exact platform branch and queue/config instance; summarize blocked intervals without treating resolution or timeout as normality. Assess objective and action separately.",
+      "optimization_action": "Reuse existing prepare_buffer_release_change only when its independent source/effect/last-use/Fence gates pass; queue-state research never bypasses readiness or proves benefit.",
+      "fixed_source_evidence": [
+        {
+          "id": "S01",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "path": "surface/src/buffer_queue.cpp",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+          "bytes": 103902,
+          "local_body": "outputs/sprint-20261018-rg5/auto-review/raw/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/buffer_queue.cpp",
+          "method": "independent full-body SHA256 and Git blob SHA1; exact line/control-flow read",
+          "commit_path_binding": "reused original RG5 commit:path/public URL binding; this run additionally checks AOSP local tree",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "line_ranges": [
+            [
+              117,
+              120
+            ],
+            [
+              298,
+              302
+            ],
+            [
+              341,
+              360
+            ],
+            [
+              378,
+              416
+            ],
+            [
+              903,
+              927
+            ],
+            [
+              1118,
+              1151
+            ],
+            [
+              1529,
+              1548
+            ]
+          ],
+          "exact_excerpt": "return static_cast<uint32_t>(bufferQueueCache_.size());",
+          "evidence_type": "source_verified_not_trace_observed"
+        },
+        {
+          "id": "S02",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "sha256": "5486f236decd9db98e89bb23c9f726f374f38bbc613979f4c3befea27671cd2b",
+          "bytes": 75762,
+          "local_body": "outputs/sprint-20261018-rg5/auto-review/raw/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueProducer.cpp",
+          "method": "independent full-body SHA256 and Git blob SHA1; exact line/control-flow read",
+          "commit_path_binding": "local git rev-parse commit:path",
+          "independent_tree_blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "line_ranges": [
+            [
+              176,
+              178
+            ],
+            [
+              240,
+              253
+            ],
+            [
+              342,
+              455
+            ],
+            [
+              518,
+              524
+            ],
+            [
+              1182,
+              1196
+            ]
+          ],
+          "exact_excerpt": "if (flagGatedBufferHasBeenQueued && dequeuedCount >= mCore->mMaxDequeuedBufferCount) {",
+          "evidence_type": "source_verified_not_trace_observed"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "project_path": "native/unit_investigation.cpp",
+          "functions": [
+            "append_buffer_dependencies",
+            "UnitQueryPort::buffer_dependencies"
+          ],
+          "line_ranges": [
+            [
+              358,
+              365
+            ],
+            [
+              414,
+              424
+            ],
+            [
+              2198,
+              2202
+            ],
+            [
+              2466,
+              2470
+            ]
+          ],
+          "role": "actual existing normal/child investigation calls append_buffer_dependencies, attaches BufferDependencyIndex investigation and release_facts to native_frame_work_facts"
+        },
+        {
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "functions": [
+            "BufferDependencyIndex::investigate",
+            "BufferDependencyIndex::release_facts",
+            "buffer_dependency_explanations"
+          ],
+          "line_ranges": [
+            [
+              162,
+              288
+            ],
+            [
+              290,
+              366
+            ],
+            [
+              368,
+              425
+            ]
+          ],
+          "role": "reuse immutable Store, wait interval union, identity/wake/generation and original explanation; add only approved narrow evidence projection"
+        },
+        {
+          "project_path": "native/unit_optimization_advisor.cpp",
+          "functions": [
+            "append_evidence",
+            "gate"
+          ],
+          "line_ranges": [
+            [
+              68,
+              85
+            ],
+            [
+              103,
+              119
+            ]
+          ],
+          "role": "existing same_queue_release evidence composition, not proof of consumer fault"
+        },
+        {
+          "project_path": "native/unit_buffer_solution.cpp",
+          "functions": [
+            "prepare_buffer_release_change"
+          ],
+          "line_ranges": [
+            [
+              24,
+              81
+            ]
+          ],
+          "role": "existing second-level action gates remain authoritative; no duplicate action generator"
+        },
+        {
+          "project_path": "native/fact_store.cpp",
+          "line_ranges": [
+            [
+              480,
+              490
+            ]
+          ],
+          "role": "C/S/F are instant markers; C value currently remains in marker name, not typed queue occupancy stream"
+        }
+      ],
+      "required_facts": [
+        {
+          "name": "identity",
+          "necessary": "source/boot/namespace/process lifetime + queue instance; request invocation and buffer generation where applicable",
+          "missing": "unknown; never consumer-name or numeric queue ID alone across captures"
+        },
+        {
+          "name": "coverage",
+          "necessary": "half-open checked range, initial state provenance, all relevant state transitions and effective config epochs, emitter/capture capability and loss/truncation status",
+          "missing": "state at isolated observed points only; interval unknown"
+        },
+        {
+          "name": "oh_state",
+          "necessary": "cache_used, free_count, sole-free-is-last-flushed, total_queue_size, reserve_slots, consumer status, blocking mode",
+          "missing": "RequestBuffer queueSize/reserve alone insufficient; dirty_depth remains separate nullable metric"
+        },
+        {
+          "name": "aosp_state",
+          "necessary": "active slot states, queued pending count, actual getMaxBufferCountLocked value, free-buffer/free-slot/allowAllocation/shared-buffer state, caller, maxDequeued and feature-flag-or-hasQueued gate, acquired/maxAcquired, async/nonblocking/abandoned, release-channel build flag",
+          "missing": "bare dequeueBuffer or counter keyed by consumer name cannot reconstruct this"
+        },
+        {
+          "name": "wait_and_outcome",
+          "necessary": "existing actual blocked scheduling spans + request range; typed return value and branch proof; successful dequeue and successful queueBuffer tracked separately",
+          "missing": "unknown outcome; duration/closed call never implies success"
+        },
+        {
+          "name": "transition",
+          "necessary": "same queue release/cancel/capacity/config/status operation + pre/post eligibility with ordering; original sched wake for wake linkage",
+          "missing": "end_trigger unknown or multiple candidates, not automatically release"
+        },
+        {
+          "name": "objective",
+          "necessary": "authorized frame/presentation/response objective and deadline; causal critical-path/wait intersection; all relevant endpoint and clock coverage",
+          "missing": "normality and deadline attribution unknown; adjacent doFrame spacing not deadline"
+        },
+        {
+          "name": "action",
+          "necessary": "existing same-buffer generation, verified source/build/change-site and last-use/independence/same-fence/error-path contract",
+          "missing": "candidate or needs_context only; no arbitrary increase-buffer advice"
+        }
+      ],
+      "predicates": {
+        "interval_semantics": "[start_ns,end_ns); same-timestamp transitions require original ordering, otherwise split with unknown boundary; retain prior segments after state transition",
+        "oh_request_blocked": "complete_bound_valid_segment && alive && block_mode && !usable_free && cache_used >= total_queue_size-reserve_slots",
+        "metric_validity": "OH integer counts nonnegative, reserve<=capacity, free<=cache; source-bound additional invariants checked; contradictory metric snapshots unknown rather than normalized. AOSP typed count/state consistency required.",
+        "oh_usable_free": "free_count>0 && !(free_count==1 && sole_free_is_last_flushed)",
+        "oh_condition_ready": "complete_bound_valid_segment && alive && (usable_free || cache_used < total_queue_size-reserve_slots)",
+        "oh_no_consumer": "complete_bound_segment && !alive; not healthy-ready, including the status-change disjunct of WaitForCondition",
+        "aosp_branch_priority": [
+          "unknown if coverage/fields invalid",
+          "abandoned => unavailable",
+          "(build flag || hasQueued) && dequeued>=maxDequeued => producer_dequeued_limit",
+          "tooMany=(queued>actualMaxBufferCount); if tooMany no shared/free-slot success",
+          "else choose shared or free slot using caller and allowAllocation",
+          "if retry && (nonblocking||async) && acquired<=maxAcquired => would_block_path",
+          "else retry => queued_excess_blocked or slot_unavailable_blocked; no retry => request_condition_ready"
+        ],
+        "interval_summary": [
+          "unknown if any coverage gap/unbound instance",
+          "continuously_request_blocked_observed iff every nonempty covered segment is a request-blocked state",
+          "mixed_states_observed iff full coverage and both blocked and other states",
+          "no_request_blocked_segment_observed iff full coverage and no blocked segment; this is not normal or global mechanism exclusion"
+        ],
+        "sustained_word": "No new millisecond/count threshold. Report measured continuously blocked range; cross-frame candidate separately requires >=2 distinct existing victim observations and same dependency. A duration alone never authorizes sustained abnormal backlog.",
+        "queue_backlog_claim": "queued_excess may describe AOSP queue backlog; OH request_blocked is capacity/reuse pressure only. OH dirty backlog requires separate dirty_depth/consumer transitions, cannot infer from cache_used.",
+        "objective_status": [
+          "deadline_impact_supported only actual missed authorized deadline + positive critical wait intersection + complete target/causal coverage",
+          "within_checked_policy only explicit reviewed policy + full checked population/endpoint/causal coverage + all policy obligations within bounds, including deadline; never merely short/once/timeout/expanded",
+          "unknown otherwise; local contrary observation does not refute unexamined earlier/later intervals"
+        ],
+        "action_status": [
+          "candidate when plausible but missing gate facts",
+          "implementation_conditions_met only existing ready gates",
+          "implemented only recorded actual application (not performed here)",
+          "benefit_verified only separate controlled correctness/performance record; measured wait and overlap are not savings"
+        ]
+      },
+      "causal_conditions": [
+        "Raw queue state and queue wait are observed/inferred facts with explicit coverage, not consumer-fault attribution.",
+        "Same queue identity + wake linked to a release proves at most existing release handoff relation; no entire wait ownership.",
+        "Capacity increase may terminate a prior fully observed blocked interval; preserve that interval and trigger separately. Multiple stages may coexist in one report, not one timestamp/state.",
+        "Timeout/WOULD_BLOCK neither prove normal nor refute queue blocking; dequeue success neither proves queueBuffer success nor display.",
+        "Not_applicable only a proven incompatible API/platform/build domain or wrong caller branch; missing tags, lost events, no matching marker and budget exhaustion are unknown/not_examined."
+      ],
+      "counterexamples": [
+        {
+          "id": "C1",
+          "input": "same bound queue continuously blocked until typed TIMED_OUT/NO_BUFFER; no deadline policy",
+          "expected": "retain observed blocked history, outcome timed_out/no_buffer, normality unknown, elimination unknown"
+        },
+        {
+          "id": "C2",
+          "input": "fully observed blocked [0,40), queue expands at40, eligible [40,50)",
+          "expected": "two disjoint states and mixed summary, trigger capacity_changed, earlier blocked span retained; no normal inference"
+        },
+        {
+          "id": "C3",
+          "input": "30ms required work +5ms causal wait, authorized deadline33ms, completion35ms, full proof",
+          "expected": "deadline_impact_supported despite one short wait; retain existing 10%/mechanism admission, no new threshold"
+        },
+        {
+          "id": "C4",
+          "input": "queueSize known but initial cache/free/slot occupancy unknown, or dropped/truncated transitions",
+          "expected": "interval unknown/complete=false; observed same-queue release may remain local fact, never normal/excluded"
+        },
+        {
+          "id": "C5",
+          "input": "AOSP no slot nonblocking returns WOULD_BLOCK vs free slot successful dequeue then actual queueBuffer result",
+          "expected": "distinct outcome facts; no submitted/presented claim on WOULD_BLOCK or successful dequeue alone"
+        },
+        {
+          "id": "C6",
+          "input": "dequeued reaches maxDequeued while totalMaxBufferCount large/free slot exists",
+          "expected": "producer_dequeued_limit branch, no full-capacity equivalence or consumer-blame"
+        },
+        {
+          "id": "C7",
+          "input": "OH high cache occupancy with available free buffer and low dirty depth",
+          "expected": "request_condition_ready; no dirty backlog merely from cache occupancy"
+        },
+        {
+          "id": "C8",
+          "input": "action same generation/last use/independence/Fence proven but no actual modification/replay",
+          "expected": "conditions met only, implemented=false, benefit unknown"
+        }
+      ],
+      "version_scope": {
+        "upstream_refs": [
+          "S01",
+          "S02"
+        ],
+        "aosp_release_channel": "both fixed compile branches documented; actual build flag must bind",
+        "device_applicability": "unknown until exact component/build/capture mapping; no general commercial compatibility claim",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "RP18 revision1 sustained and normal predicates overlap on expansion; timeout/short wait can be treated as counterevidence",
+        "after": "research predicates separate state history, target abnormality and action readiness; unresolved queue occupancy stays unknown",
+        "unchanged": [
+          "original first root name/order",
+          "bufferqueue_wait explanation and impact union",
+          "jank threshold and original admission",
+          "counts/statistics",
+          "query range/priorities/budgets",
+          "normal/unknown population",
+          "fact cache/ABI versions"
+        ]
+      },
+      "implementation_target": {
+        "owner": "A06",
+        "public_composition_owner": "A01",
+        "action_gate_owner": "A05",
+        "cpp": [
+          "native/unit_buffer_dependencies.cpp::BufferDependencyIndex::investigate (approved additive episode attachment)",
+          "native/unit_investigation.cpp existing enrichment composition (no new query)",
+          "existing D14 cross-scope composition must be mapped by A06/A00 before aggregation; no invented live detector API"
+        ],
+        "python": "no diagnosis/predicate implementation; existing persistence/report only after contract aligned",
+        "new_fields_status": "proposal only, not live API",
+        "proposed_addition": "episode.queue_state_evidence={schema:queue-request-state-evidence/1,segments,coverage,interval_summary,request_outcome,end_trigger,objective_assessment,missing}; separate references to existing action records",
+        "prerequisite": "actual typed occupancy/initial-state/return-code/capture adapters from P01/P05 not delivered by this R2; without them default observed_wait_only + unknown"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_dependency_traversals": 0,
+        "accounting": "single pass over existing admitted episode and already bound typed event span; O(events+episodes), not all-pairs; no full trace copy",
+        "caps": "reuse frozen work-evidence and existing dependency caps; no new independent allowance. If not covered in current cap vocabulary A06 requests exact A00 contract before implementation",
+        "truncation": "complete=false; exact unknown/omitted only if known, else null + lower bound; no normal on truncated input"
+      },
+      "test_cases": [
+        {
+          "id": "R2.LOGIC",
+          "status": "executed_research_spec_only",
+          "command": "runtime/venv/Scripts/python.exe outputs/sprint-20261018-rp18-r2/predicate_checks.py",
+          "expected": "exclusive branch states and five minimum counterexample families"
+        },
+        {
+          "id": "R2.NATIVE",
+          "status": "planned_not_run",
+          "input": "raw synthetic sched + actual OH/AOSP marker/typed-state adapters with correct initial states, losses, every C1-C8, same-time/half-open/config transitions",
+          "expected": "formal newly built native execute/restore/reduce path preserves old root/count/threshold/budget; same-queue local facts survive partial evidence; no evidence becomes normal"
+        },
+        {
+          "id": "R2.ACTION",
+          "status": "planned_not_run",
+          "input": "existing generation/last-use/Fence positives and negatives, expansion/timeout independent from gate",
+          "expected": "existing prepare_buffer_release_change behavior unchanged; source version unknown not ready; no benefit claim"
+        },
+        {
+          "id": "R2.MULTI",
+          "status": "planned_not_run",
+          "input": "multiple victim frames share one predecessor; duplicate and reversed receipts; other queue/same-name/crossboot; complete legitimate no-block control + incomplete control",
+          "expected": "same physical responsibility interval union, no multiplied impact or all-pairs; complete control only scoped contrary evidence, incomplete control unknown"
+        },
+        {
+          "id": "R2.COST",
+          "status": "planned_not_run",
+          "input": "same synthetic input and identical budgets fresh candidate vs same-source disabled-addition control; repeated cold/restore stages + process-tree memory",
+          "expected": "no extra query/traversal/Trace serialization; record wall/CPU/USS completeness; investigate regression, never drop facts for speed"
+        }
+      ],
+      "stop_conditions": [
+        "cancel propagates via existing ControlView; do not publish complete or normal",
+        "budget/cap => stop new details, preserve already proven local facts plus explicit gap",
+        "identity conflict/unsupported version => do not join or guess",
+        "no authorized deadline => objective unknown, never infer last-log endpoint",
+        "typed state absent => no state reconstruction from name/elapsed time; reuse existing wait proof only"
+      ],
+      "missing": [
+        "current production lacks complete typed occupancy/config/return state stream and initial-state proof",
+        "full request/release/Fence causal coverage and trusted build mapping for arbitrary real Trace",
+        "independent RG5 R2 review",
+        "new native implementation/build, raw-fixture engineering and cost verification",
+        "real business correctness and improvement verification by user"
+      ],
+      "duplicate_of": [
+        "K01:bufferqueue_wait (reuse only)",
+        "K01:buffer_release (reuse only)",
+        "RP18.P01/P05 fact prerequisites, not reimplemented here",
+        "RP18.P03 cross-victim union, not reimplemented here"
+      ]
+    }
+  ],
+  "checks": {
+    "receipt": "outputs/sprint-20261018-rp18-r2/predicate-checks.json",
+    "exhaustive_inputs": 4872,
+    "examples": 17,
+    "native_executed": false
+  },
+  "unresolved": [
+    "current production lacks complete typed occupancy/config/return state stream and initial-state proof",
+    "full request/release/Fence causal coverage and trusted build mapping for arbitrary real Trace",
+    "independent RG5 R2 review",
+    "new native implementation/build, raw-fixture engineering and cost verification",
+    "real business correctness and improvement verification by user"
+  ]
+}

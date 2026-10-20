@@ -1,0 +1,1978 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP20",
+  "bundle": {
+    "revision": 1,
+    "author": "探共因",
+    "date": "2026-10-18",
+    "reviewer": "RG5 核跨帧",
+    "implementation_owners": [
+      "A06",
+      "A04",
+      "A05"
+    ],
+    "status": "submitted_for_independent_review",
+    "production_import_schema": false
+  },
+  "question": "不同用例/应用/版本中的共同依赖如何识别与计量？为何不能把共同机制直接当共同瓶颈？",
+  "analysis_objectives": [
+    "frame_jank",
+    "startup_delay",
+    "interaction_latency"
+  ],
+  "r00_objective_mapping": {
+    "jank": "frame_jank",
+    "startup": "startup_delay",
+    "interaction_latency": "interaction_latency"
+  },
+  "r00_package_ref": {
+    "package_id": "R00-RP20",
+    "path": "src/perfsage/knowledge/research_pool_index.json",
+    "sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885",
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "k01_existing_refs": [],
+    "k01_existing_conclusion": "尚未研究：需要跨用例身份与依赖图，不能只按根因聚合。",
+    "r00_open_gaps": [
+      "GAP.RP20.shared-dependency-identity"
+    ],
+    "r00_required_facts": [
+      "dependency graph across cases"
+    ],
+    "next_task": "O06",
+    "validate_result": "pool.validate() returned an empty list this run"
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "OH-RS",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+      "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+      "sha256": "7b6c4750ae4337fdb25552f49e5358c1c34a7694b9dd00f02235b74fb44290b1",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob resolved via git rev-parse <pinned commit>:<path> in the local frozen mirror outputs/public-code-baseline-20261015/graphic.git; sha256 recomputed from git show output; blob equals the value already recorded in src/perfsage/knowledge/public_mechanism_baseline.json (oh-rs)"
+    },
+    {
+      "id": "OH-RS-H",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "1520a8da90aa0478dd113769e32c041e3f07050f",
+      "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.h",
+      "sha256": "6a64ebdbf0c05b39f34cbde9d9553f8ad2a32f6b217d4180a4ef082d145f77f2",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.h",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob + sha256 recomputed from the pinned commit tree in the local mirror"
+    },
+    {
+      "id": "OH-RSTD",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "1a721452d502a85299a40a7e0d213d4cd632ddb5",
+      "path": "rosen/modules/render_service_base/include/transaction/rs_transaction_data.h",
+      "sha256": "0f0cbcdf1a5b1de62f06aad599abd19667d8b3c6f311428263299b0240776ecb",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/include/transaction/rs_transaction_data.h",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob + sha256 recomputed from the pinned commit tree in the local mirror"
+    },
+    {
+      "id": "OH-CONN",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "7c5c8751ea0bda808c96065100f16c64199f5088",
+      "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_render_service_connection.cpp",
+      "sha256": "c722730a1dfc7450df60f3152d8a0ba4070275d6f535b4b8e84065c3dbdf51f4",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_render_service_connection.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob + sha256 recomputed from the pinned commit tree in the local mirror"
+    },
+    {
+      "id": "OH-PROXY",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "9b8265798908b46aafa4566bead90b2624d00f23",
+      "path": "rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connection_proxy.cpp",
+      "sha256": "eccc46fd3f2eb2a45ba193a70056be19e712313cd7293d389857e87cfc4d9c56",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connection_proxy.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob + sha256 recomputed from the pinned commit tree in the local mirror"
+    },
+    {
+      "id": "OH-HW",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+      "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+      "sha256": "a375d8c9d3200d288a6b99fcadde85e72d4a48ee3ca4e987548422418d0f369d",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob equals the oh-hardware blob already recorded in public_mechanism_baseline.json; sha256 recomputed from git show output"
+    },
+    {
+      "id": "OH-VSYNC",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "e2ae812397d6cb442657edccb49cfd1459d5d135",
+      "path": "rosen/modules/composer/vsync/src/vsync_distributor.cpp",
+      "sha256": "b7022d7645428a65783bb829ef8c789a09977874e575b64d5e46312b197bce68",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/composer/vsync/src/vsync_distributor.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob + sha256 recomputed from the pinned commit tree; file located by repo-wide git grep for GetRsDelayTime"
+    },
+    {
+      "id": "A-CHOREO",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+      "path": "core/java/android/view/Choreographer.java",
+      "sha256": "da0abe1d2672c398c459d7598bfb2cd0d666eb69b2ad9055c12348cce5e9542e",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: blob + sha256 recomputed from the pinned commit tree in the local mirror outputs/public-code-baseline-20261015/aosp-base.git"
+    },
+    {
+      "id": "A-BINDER",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "6b1e918a3c4711271bad467f540024e2759d5729",
+      "path": "core/java/android/os/Binder.java",
+      "sha256": null,
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/Binder.java",
+      "evidence_status": "blob_only_content_unverified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "this run: tree entry resolved only. The local aosp-base mirror is a partial clone; materializing the blob attempted a promisor fetch that failed with 'Permission denied' writing objects/pack/tmp_pack_* under the sandbox, so no line-level claim is made from this file"
+    },
+    {
+      "id": "A-BINDERPROXY",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "18d2afb8b1b583f7388db34275ba55a23bfd7544",
+      "path": "core/java/android/os/BinderProxy.java",
+      "sha256": null,
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/os/BinderProxy.java",
+      "evidence_status": "blob_only_content_unverified",
+      "device_build_mapping": "unknown",
+      "hash_verification": "same as A-BINDER: tree entry resolved, blob not materializable in the local partial clone this run"
+    }
+  ],
+  "current_implementation_snapshot_refs": [
+    {
+      "id": "native/unit_optimization_advisor.cpp",
+      "path": "native/unit_optimization_advisor.cpp",
+      "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7",
+      "lines": 309,
+      "note": "working-tree bytes this run; worktree is known dirty, so the digest fixes the reviewed content rather than claiming HEAD"
+    },
+    {
+      "id": "native/unit_grouping.cpp",
+      "path": "native/unit_grouping.cpp",
+      "sha256": "e720454deb802481f5597dc324d6f461c3f174c13d5f918a43ffd7fd0579e3bd",
+      "lines": 271,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/unit_business.cpp",
+      "path": "native/unit_business.cpp",
+      "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+      "lines": 653,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/unit_scopes.cpp",
+      "path": "native/unit_scopes.cpp",
+      "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+      "lines": 3285,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/unit_presentation.cpp",
+      "path": "native/unit_presentation.cpp",
+      "sha256": "95cd83ba73cc9de077be53f4ec5b3f55b5c1b580e3959c00d231e86a17df2785",
+      "lines": 100,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/fact_store.cpp",
+      "path": "native/fact_store.cpp",
+      "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+      "lines": 1375,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/transaction_identity.h",
+      "path": "native/transaction_identity.h",
+      "sha256": "ea6c5e3b50d35bc44770fff2f6c46bf166c4293486bb6273a442b550be2a6f18",
+      "lines": 83,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/public_mechanisms.cpp",
+      "path": "native/public_mechanisms.cpp",
+      "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290",
+      "lines": 164,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/unit_buffer_dependencies.cpp",
+      "path": "native/unit_buffer_dependencies.cpp",
+      "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+      "lines": 425,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/unit_population.cpp",
+      "path": "native/unit_population.cpp",
+      "sha256": "cbef83f07a683a35d7d900c55cf2fb59cdf16d070ec04d77b2511ad890ba2e1c",
+      "lines": 4965,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/unit_operations.cpp",
+      "path": "native/unit_operations.cpp",
+      "sha256": "8e6f07c70ff5b689f0a146e83302fdd3273a1fb6c6b9d6ae2d0ece73f2479870",
+      "lines": 547,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/unit_optimization_evidence.cpp",
+      "path": "native/unit_optimization_evidence.cpp",
+      "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85",
+      "lines": 181,
+      "note": "working-tree bytes this run"
+    },
+    {
+      "id": "native/analysis_unit.cpp",
+      "path": "native/analysis_unit.cpp",
+      "sha256": "66d85aa1ac7534e1c0b2585824804fdaeb94ee58b2697482913afa0e1a6f5f46",
+      "lines": 751,
+      "note": "working-tree bytes this run"
+    }
+  ],
+  "existing": {
+    "k01_refs": [],
+    "k01_note": "R00 dispatch_view for RP20 reports existing.k01_refs = [] and existing.conclusion = 尚未研究；this topic adds no K01 refs and must not invent them",
+    "reliable_conclusions": [
+      "Same-mechanism clustering is already implemented twice and neither layer proves a shared defect: optimization_portfolio groups by (recipe_id, root_cause_id) with shared_defect_proven=false / causal_claim=false / cross_scope_causal_claim=false / estimated_gain_ns=null, and unit_grouping::fold_groups clusters hypotheses by adaptive signature with counterexample downgrade and per-dimension scope_views.",
+      "OH per-application transaction identity is already implemented end to end: transaction_identity.h parses [pid,index] tuples all-or-nothing and separates selected / cache->deferred / skip to->index_skip; unit_scopes associates client MarshRSTransactionData with the service-side command slice and emits five selection_status values plus transaction_start_ns and rs_command_start_ns.",
+      "The OH render service is a real single-thread shared service with per-sender state: TransactionDataMap is unordered_map<pid_t, vector<...>> guarded by transitionDataMutex_, and ProcessCommandForUniRender iterates all senders' transactions on one thread; the hardware commit takes the whole screen's layer vector at once.",
+      "Name canonicalisation is not identity: canonical_thread folds CompThread_<n>/PresentFence_<n>/binder:<x>_<hex> into family names used by clustering and by the application resource lenses.",
+      "Binder endpoint pairing is typed and already carries the destination process and thread, with wait_owner_claim=false; buffer queue identity is keyed (process_id, queueId, sequence) with a stable generation_id.",
+      "Shared composition time must not be divided among applications: unit_presentation forces per_application_cpu_ns/per_application_gpu_ns to null and records physical_display_identity=unavailable.",
+      "Cross-execution aggregation exists only for the same business identity (unit_population folds away test_case_execution_id); it is not a cross-application or cross-case dependency view.",
+      "Physical execution identity is a business identity, not a physical time axis, and external clock domains require an explicit aligned clock_alignment with offset and uncertainty before any physical comparison.",
+      "Jank deduplication by metric_id already exists in the report layer, so cross-scope views must not add a second jank population.",
+      "Verified change locations exist only when external evidence is admitted: the default proposal location role is upstream_reference, and only OptimizationEvidence appends verified_*_site with repository/commit/path/symbol/line/sha256."
+    ],
+    "reused_without_redevelopment": [
+      "same-mechanism clustering, adaptive feature selection and counterexample downgrade",
+      "OH transaction-identity parsing and the five selection statuses",
+      "typed binder endpoint pairs",
+      "buffer queue generation identity",
+      "cross-execution business-identity view",
+      "metric_id jank deduplication and interval_union",
+      "physical_execution_identity and clock_alignment admission",
+      "verified change-location contract from OptimizationEvidence"
+    ]
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP20.shared-dependency-identity",
+      "disposition": "needs_context",
+      "proposal_refs": [
+        "RP20.shared-instance-identity-catalogue.v1",
+        "RP20.cross-scope-relation-taxonomy.v1",
+        "RP20.existing-rs-transaction-identity.v1"
+      ],
+      "implementation": "身份事实已有 4 类可用（service_thread/binder_endpoint/buffer_queue_generation/rs_transaction_slot），2 类不完整（surface_layer 缺物理显示身份、node 缺事务→节点边）；跨用例依赖图的归并语义仍不存在"
+    },
+    {
+      "gap_id": "GAP.RP20.no-cross-scope-aggregation",
+      "disposition": "needs_context",
+      "kind": "not_implemented",
+      "state": "open",
+      "is_new_gap": true,
+      "proposal_refs": [
+        "RP20.cross-scope-relation-taxonomy.v1"
+      ],
+      "implementation": "全仓无 opportunity_view / optimization-opportunity-view / cross-frame-opportunities / opportunity-grouping 实现；O06 要求的三类关系无输出对象"
+    },
+    {
+      "gap_id": "GAP.RP20.common-bottleneck-conditions",
+      "disposition": "needs_context",
+      "kind": "not_implemented",
+      "state": "open",
+      "is_new_gap": true,
+      "proposal_refs": [
+        "RP20.common-bottleneck-conditions.v1"
+      ],
+      "implementation": "共享服务侧只有 stage Running 并集与 selection_status；无饱和/排队判定与停止条件"
+    },
+    {
+      "gap_id": "GAP.RP20.shared-change-point-grouping",
+      "disposition": "needs_context",
+      "kind": "not_implemented",
+      "state": "open",
+      "is_new_gap": true,
+      "proposal_refs": [
+        "RP20.shared-change-point-grouping.v1"
+      ],
+      "implementation": "verified 位置只挂在单个 proposal 上；scope_refs 恒为单元素；无 change_group"
+    },
+    {
+      "gap_id": "GAP.RP20.cross-scope-measurement",
+      "disposition": "needs_context",
+      "kind": "not_implemented",
+      "state": "open",
+      "is_new_gap": true,
+      "proposal_refs": [
+        "RP20.cross-scope-dedup-and-denominator.v1"
+      ],
+      "implementation": "去重与并集原语已有，但跨范围 union 边界、多受害帧单责任、比率分母规则未成文"
+    },
+    {
+      "gap_id": "R00-RP20.cooccurrence-and-name-as-cause",
+      "disposition": "rejected_claims",
+      "proposal_refs": [
+        "RP20.reject-cooccurrence-and-name-identity.v1"
+      ],
+      "reason": "同时卡顿、同名线程/函数、同根因 ID、共享服务出现等待、共享合成分摊，五类推断各有代码级反例"
+    },
+    {
+      "gap_id": "SRC-GAP.aosp-core",
+      "disposition": "no_observable_rule",
+      "proposal_refs": [
+        "RP20.aosp-shared-service-facts.gap.v1"
+      ],
+      "reason": "RP20 固定来源不含 system_server/SurfaceFlinger/inputflinger；Binder.java 本轮仅解析到 blob"
+    },
+    {
+      "question_id": "R00-RP20.same-mechanism-clustering",
+      "disposition": "implemented",
+      "proposal_refs": [
+        "RP20.existing-same-mechanism-clustering.v1"
+      ],
+      "implementation": "仅指既有 fold_groups/counterexamples/scope_views 与 portfolio 分组，本轮未重跑、未激活、不声称收益"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP20.existing-same-mechanism-clustering.v1",
+      "question_id": "R00-RP20.same-mechanism-clustering",
+      "gap_ids": [
+        "GAP.RP20.shared-dependency-identity"
+      ],
+      "proposal_type": [
+        "fact",
+        "mechanism"
+      ],
+      "mechanism_type": "same_mechanism_clustering_already_present",
+      "optimization_action_type": "none_reuse_existing",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "reuses_existing_implementation",
+      "disposition": "implemented",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            1420,
+            1437
+          ],
+          "exact_excerpt": "for (auto& rsTransactionElem : *transactionDataEffective) {",
+          "control_flow_semantics": "One shared-service batch loops over all sender pids; the batch is therefore not attributable to one application.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_grouping.cpp",
+          "line_range": [
+            93,
+            155
+          ],
+          "meaning": "fold_groups：按 mechanism 分 cohort，coverage/cardinality/repeat 选 ≤3 特征，exact-match 签名成桶，输出 independent_observations/independent_sources/scope_count/validation_status",
+          "snapshot_ref": "native/unit_grouping.cpp"
+        },
+        {
+          "path": "native/unit_grouping.cpp",
+          "line_range": [
+            156,
+            203
+          ],
+          "meaning": "counterexamples 用非成员目标帧比对签名并降级 supported→candidate；scope_views 按 scope 维度独立聚合",
+          "snapshot_ref": "native/unit_grouping.cpp"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            282,
+            308
+          ],
+          "meaning": "opportunity_portfolio 只按 recipe_id/root_cause_id 分组，并写 shared_defect_proven=false",
+          "snapshot_ref": "native/unit_optimization_advisor.cpp"
+        },
+        {
+          "path": "src/perfsage/vnext/legacy_report_adapter.py",
+          "line_range": [
+            1423,
+            1498
+          ],
+          "meaning": "报告层真实消费 formal_groups/groups/scope_views",
+          "snapshot_ref": "legacy_report_adapter.py"
+        }
+      ],
+      "current_gap": "none for clustering; the gap is that scope_count>1 与 independent_sources>=2 没有区分「多范围命中」和「共享缺陷」的表达位",
+      "required_facts": [
+        "existing group.id / members / scope_views / counterexample_observations"
+      ],
+      "observable_edges": [
+        "group membership by mechanism signature",
+        "scope dimension values per member"
+      ],
+      "causal_conditions": [
+        "same mechanism after public alias normalisation",
+        "signature equality on the selected features"
+      ],
+      "counterexamples": [
+        "independent_sources>=2 does not prove one shared defect; counterexamples() may downgrade the group",
+        "same mechanism in two applications may be two independent per-process instances (see RP20.reject-cooccurrence-and-name-identity.v1)"
+      ],
+      "version_scope": {
+        "knowledge": "adaptive-deterministic-groups/5 (unit_grouping.cpp revision string)",
+        "policy": "current analysis policy; no version change requested"
+      },
+      "before_after_behavior": {
+        "before": "groups/formal_groups/scope_views and portfolio.groups already produced",
+        "after": "unchanged; new cross-scope views must reference these objects instead of adding a second clustering"
+      },
+      "implementation_target": {
+        "layer": "none (reuse only)",
+        "native_path": "native/unit_grouping.cpp",
+        "consumer": "A06 reads group.id and scope_views when building cross-scope relations"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": 0,
+        "note": "no additional scan; existing groups are already materialised before the aggregation point"
+      },
+      "test_cases": [
+        {
+          "id": "T20-01",
+          "kind": "positive",
+          "given": "same mechanism hits under two distinct application scope values",
+          "expect": "one group with scope_count>=2 and shared_defect_proven=false carried through to any new view"
+        },
+        {
+          "id": "T20-02",
+          "kind": "negative",
+          "given": "a normal target frame with the same signature is added",
+          "expect": "counterexample_observations>=1 and status downgraded supported->candidate (existing behaviour regression)"
+        }
+      ],
+      "missing": [],
+      "duplicate_of": null,
+      "extends_existing": null,
+      "handoff_to": "A06",
+      "validation_pipeline": "existing analysis regression plus the new relation tests",
+      "verification_plan": "regression only: assert existing group and portfolio fields are byte-identical for a fixed input"
+    },
+    {
+      "proposal_key": "RP20.existing-rs-transaction-identity.v1",
+      "question_id": "R00-RP20.same-mechanism-clustering",
+      "gap_ids": [
+        "GAP.RP20.shared-dependency-identity"
+      ],
+      "proposal_type": [
+        "fact"
+      ],
+      "mechanism_type": "per_sender_transaction_identity_on_shared_service",
+      "optimization_action_type": "none_reuse_existing",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "reuses_existing_implementation",
+      "disposition": "implemented",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "OH-PROXY",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "9b8265798908b46aafa4566bead90b2624d00f23",
+          "path": "rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connection_proxy.cpp",
+          "line_range": [
+            158,
+            159
+          ],
+          "exact_excerpt": "RS_TRACE_NAME_FMT(\"MarshRSTransactionData cmdCount: %lu, transactionFlag:[%d,%\" PRIu64 \"], timestamp:%ld\",",
+          "control_flow_semantics": "The client-side slice names the sender pid and the batch index; it is emitted while the transaction is being marshalled, before the IPC returns.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            1416,
+            1426
+          ],
+          "exact_excerpt": "RS_TRACE_NAME(\"RSMainThread::ProcessCommandUni\" + transactionFlags);",
+          "control_flow_semantics": "The outer slice carries the per-pid selection flags computed by CheckAndUpdateTransactionIndex; the nested per-transaction slice adds the explicit [pid:%d, index:%d] pair.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            1343,
+            1353
+          ],
+          "exact_excerpt": "transactionFlags += \" skip to[\" + std::to_string(pid) + \",\" + std::to_string(curIndex) + \"]\";",
+          "control_flow_semantics": "Ordered consumption requires curIndex == lastIndex+1; a persistent gap is skipped after SKIP_COMMAND_FREQ_LIMIT cycles, so the shared service can drop a client's commands.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/transaction_identity.h",
+          "line_range": [
+            13,
+            82
+          ],
+          "meaning": "TransactionIdentity=(int32 pid,uint64 index)；严格元组校验；selected/deferred/index_skip 三分类，任一处失败整体 false",
+          "snapshot_ref": "native/transaction_identity.h"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "line_range": [
+            748,
+            886
+          ],
+          "meaning": "客户端 MarshRSTransactionData 与服务端命令切片按 identity 关联；五种 selection_status；记录 transaction_start_ns/rs_command_start_ns/rs_thread_id/rs_frame_*；node_binding_status=unresolved",
+          "snapshot_ref": "native/unit_scopes.cpp"
+        },
+        {
+          "path": "native/public_mechanisms.cpp",
+          "line_range": [
+            68,
+            86
+          ],
+          "meaning": "perfsage_transaction_identities 把解析结果作为窄原生接口暴露",
+          "snapshot_ref": "native/public_mechanisms.cpp"
+        }
+      ],
+      "current_gap": "解析与逐帧关联已实现；缺跨应用归并（同一共享线程上多个 client 的关系）与事务→节点边",
+      "required_facts": [
+        "client pid + index",
+        "service-side selected/deferred/skipped identity",
+        "transaction_start_ns and rs_command_start_ns in the same trace clock"
+      ],
+      "observable_edges": [
+        "client MarshRSTransactionData slice",
+        "RSMainThread::ProcessCommandUni batch slice and nested [pid:%d, index:%d]",
+        "RSMainThread::DoComposition slice on the same thread"
+      ],
+      "causal_conditions": [
+        "identity equality on (pid,index) within one source and one trace clock",
+        "selection_status must be one of the five emitted values"
+      ],
+      "counterexamples": [
+        "an empty selection parse means the slice name carries no identity, not that zero transactions ran",
+        "a transaction held by SingleFrameComposer or dropped at CommitTransaction never appears in any batch",
+        "deferred (cache) does not mean executed in the next frame; skip does not prove ordered consumption"
+      ],
+      "version_scope": {
+        "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+        "reference": "OpenHarmony-6.0-Release component commit",
+        "build_conditions": [
+          "ProcessCommandUni path requires isUniRender_ and RS_ENABLE_GPU",
+          "the non-VK build omits the tid field of the Marsh slice"
+        ],
+        "device_build_mapping": "unknown"
+      },
+      "before_after_behavior": {
+        "before": "per-frame transaction associations with selection_status are already produced",
+        "after": "no change; A06 consumes them as atomic facts"
+      },
+      "implementation_target": {
+        "layer": "none (reuse only)",
+        "native_path": "native/unit_scopes.cpp",
+        "consumer": "A06 cross-scope aggregation"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": 0,
+        "note": "already materialised per frame"
+      },
+      "test_cases": [
+        {
+          "id": "T20-03",
+          "kind": "positive",
+          "given": "one client transaction with a matching command slice",
+          "expect": "selection_status=ordered_selection_observed and rs_command_start_ns recorded"
+        },
+        {
+          "id": "T20-04",
+          "kind": "negative",
+          "given": "a slice name without bracket tuples",
+          "expect": "identity_status unknown; no fabricated zero-transaction claim"
+        }
+      ],
+      "missing": [
+        "transaction_to_node_identity (already declared as required_evidence by the implementation)",
+        "physical presentation endpoint"
+      ],
+      "duplicate_of": null,
+      "extends_existing": null,
+      "handoff_to": "A06",
+      "validation_pipeline": "existing harmony association regression",
+      "verification_plan": "assert the five selection_status branches and the two recorded timestamps on fixed inputs"
+    },
+    {
+      "proposal_key": "RP20.shared-instance-identity-catalogue.v1",
+      "question_id": "GAP.RP20.shared-dependency-identity",
+      "gap_ids": [
+        "GAP.RP20.shared-dependency-identity"
+      ],
+      "proposal_type": [
+        "fact",
+        "mechanism"
+      ],
+      "mechanism_type": "shared_resource_instance_identity",
+      "optimization_action_type": "identity_and_comparability_contract_only",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "OH-RSTD",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "1a721452d502a85299a40a7e0d213d4cd632ddb5",
+          "path": "rosen/modules/render_service_base/include/transaction/rs_transaction_data.h",
+          "line_range": [
+            245,
+            245
+          ],
+          "exact_excerpt": "using TransactionDataMap = std::unordered_map<pid_t, std::vector<std::unique_ptr<RSTransactionData>>>;",
+          "control_flow_semantics": "The shared service stores all clients' transactions in one container keyed by sender pid, so the sender is the only per-client identity inside the shared state.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-RS-H",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "1520a8da90aa0478dd113769e32c041e3f07050f",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.h",
+          "line_range": [
+            710,
+            716
+          ],
+          "exact_excerpt": "TransactionDataMap cachedTransactionDataMap_;",
+          "control_flow_semantics": "Per-sender queues plus a skip map and a last-wait-time map are member state of one service object, i.e. one shared instance with per-client slots.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-HW",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "line_range": [
+            247,
+            247
+          ],
+          "exact_excerpt": "void RSHardwareThread::CommitAndReleaseLayers(OutputPtr output, const std::vector<LayerInfoPtr>& layers)",
+          "control_flow_semantics": "One commit call takes the whole screen layer vector, so its work belongs to all applications on that output, not to one client.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-CHOREO",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "path": "core/java/android/view/Choreographer.java",
+          "line_range": [
+            113,
+            114
+          ],
+          "exact_excerpt": "private static final ThreadLocal<Choreographer> sThreadInstance =",
+          "control_flow_semantics": "Choreographer is a per-thread instance; the same mechanism in two applications is two instances with no shared state.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/fact_store.cpp",
+          "line_range": [
+            819,
+            847
+          ],
+          "meaning": "typed_binder_endpoint_pair 提供 sender_tid/receiver_tid/dest_proc/dest_thread/reply 与半开区间，wait_owner_claim=false",
+          "snapshot_ref": "native/fact_store.cpp"
+        },
+        {
+          "path": "native/unit_buffer_dependencies.cpp",
+          "line_range": [
+            290,
+            334
+          ],
+          "meaning": "buffer 身份键 (process_id,queueId,sequence) 与 generation_id；缺 process identity/代次歧义均具名拒绝",
+          "snapshot_ref": "native/unit_buffer_dependencies.cpp"
+        },
+        {
+          "path": "native/unit_presentation.cpp",
+          "line_range": [
+            11,
+            26
+          ],
+          "meaning": "physical_display_identity=unavailable 且禁止按应用分摊共享合成时间",
+          "snapshot_ref": "native/unit_presentation.cpp"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "line_range": [
+            655,
+            672
+          ],
+          "meaning": "QuickPrepare 的 nodeId/pid 已有点位正则，但只服务首呈现路径，未成为通用节点身份",
+          "snapshot_ref": "native/unit_scopes.cpp"
+        }
+      ],
+      "current_gap": "6 类共享实例中 4 类身份可用、2 类不完整；没有统一元组与 missing 枚举",
+      "required_facts": [
+        "process_id / thread_id / thread incarnation",
+        "binder dest_proc / dest_thread / reply",
+        "buffer (process_id, queueId, sequence) and generation_id",
+        "RS transaction (pid, index) inside one ProcessCommand* slice",
+        "layer_name / surface_token (physical display identity unavailable)"
+      ],
+      "observable_edges": [
+        "service_thread shared by two clients",
+        "binder endpoint shared by two clients",
+        "buffer generation spanning producer and consumer",
+        "rs transaction slot inside a shared batch"
+      ],
+      "causal_conditions": [
+        "same source_id",
+        "same physical_execution_identity",
+        "same clock_domain"
+      ],
+      "counterexamples": [
+        "two applications each with their own RenderThread share a mechanism but no instance",
+        "layer names and thread names are display labels; canonical_thread folds CompThread_<n> into CompThread",
+        "the same physical BufferQueue observed from producer and consumer side is currently two keys because the key contains the release/consumer process id"
+      ],
+      "version_scope": {
+        "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+        "reference": "OpenHarmony-6.0-Release component commit",
+        "build_conditions": [
+          "nodeId high-32-bit creator pid only holds for the documented node-id protocol",
+          "physical display identity is not available in current facts"
+        ],
+        "device_build_mapping": "unknown"
+      },
+      "before_after_behavior": {
+        "before": "resource identities exist piecewise inside separate fact producers",
+        "after": "one shared_instance tuple with an explicit missing/unknown enumeration; no existing field changes"
+      },
+      "implementation_target": {
+        "layer": "native",
+        "native_path": "new bounded function next to native/unit_buffer_dependencies.cpp and native/unit_scopes.cpp facts, called from the existing optimisation aggregation entry",
+        "python_boundary": "assembly and projection only",
+        "consumer": "A06"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": "bounded by existing candidate caps; numeric cap to be frozen by U01/G00",
+        "note": "operates on already materialised facts; must respect ControlView cancellation"
+      },
+      "test_cases": [
+        {
+          "id": "T20-05",
+          "kind": "positive",
+          "given": "two client pids whose transactions are selected in the same shared batch",
+          "expect": "one shared_instance of class service_thread with both client refs"
+        },
+        {
+          "id": "T20-06",
+          "kind": "negative",
+          "given": "two applications each with a same-named RenderThread frame",
+          "expect": "no shared_instance; mechanism clustering may still group them"
+        },
+        {
+          "id": "T20-07",
+          "kind": "negative",
+          "given": "thread incarnation cannot be proven single",
+          "expect": "identity_status=unknown, not a merged instance"
+        }
+      ],
+      "missing": [
+        "transaction_to_node_identity",
+        "physical_display_identity",
+        "layer_name to application authoritative mapping",
+        "binder interface/transaction-code semantics"
+      ],
+      "duplicate_of": null,
+      "extends_existing": "RP20.existing-rs-transaction-identity.v1",
+      "handoff_to": "A06",
+      "validation_pipeline": "native unit tests with positive/negative identity fixtures",
+      "verification_plan": "identity equality/inequality table over the six resource classes; every unknown must be emitted as unknown"
+    },
+    {
+      "proposal_key": "RP20.cross-scope-relation-taxonomy.v1",
+      "question_id": "GAP.RP20.shared-dependency-identity",
+      "gap_ids": [
+        "GAP.RP20.shared-dependency-identity",
+        "GAP.RP20.no-cross-scope-aggregation"
+      ],
+      "proposal_type": [
+        "mechanism",
+        "match"
+      ],
+      "mechanism_type": "three_relation_kinds_are_not_derivable_from_each_other",
+      "optimization_action_type": "structure_only_not_an_optimisation",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            1006,
+            1025
+          ],
+          "exact_excerpt": "if (isUniRender_) {",
+          "control_flow_semantics": "UniRender and divided-render are different shared-service paths with different batch semantics; one relation kind cannot cover both.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-CHOREO",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "path": "core/java/android/view/Choreographer.java",
+          "line_range": [
+            369,
+            370
+          ],
+          "exact_excerpt": "return sThreadInstance.get();",
+          "control_flow_semantics": "Same mechanism, different instances: mechanism identity and instance identity are independent axes.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            282,
+            308
+          ],
+          "meaning": "existing grouping entry that a new relation view must not reinterpret",
+          "snapshot_ref": "native/unit_optimization_advisor.cpp"
+        },
+        {
+          "path": "native/unit_grouping.cpp",
+          "line_range": [
+            184,
+            203
+          ],
+          "meaning": "scope_views is the only existing per-scope aggregation; it is dimension-wise, not a relation",
+          "snapshot_ref": "native/unit_grouping.cpp"
+        },
+        {
+          "path": "native/unit_business.cpp",
+          "line_range": [
+            119,
+            187
+          ],
+          "meaning": "application_resource_lenses aggregates per application by lens item name; it is a comparison lens, not a dependency relation",
+          "snapshot_ref": "native/unit_business.cpp"
+        }
+      ],
+      "current_gap": "no output object distinguishes same_mechanism / same_change_object / common_physical_dependency",
+      "required_facts": [
+        "group refs and scope_views from the existing clustering",
+        "verified change locations from the existing evidence adapter",
+        "shared_instance tuples and victim intervals"
+      ],
+      "observable_edges": [
+        "group to scope mapping",
+        "proposal to verified location mapping",
+        "victim interval to shared instance mapping"
+      ],
+      "causal_conditions": [
+        "each relation is computed by its own entry and cites its own evidence refs",
+        "no relation may be inferred from another relation"
+      ],
+      "counterexamples": [
+        "same_mechanism plus a shared application pair does not upgrade to common_physical_dependency",
+        "same_change_object does not prove shared_defect_proven",
+        "common_physical_dependency does not divide shared CPU among clients"
+      ],
+      "version_scope": {
+        "policy": "opportunity-grouping/1 is the fixed policy revision name for grouping/sorting; any semantic change needs a new revision",
+        "note": "the relation object is a design increment, not an existing schema"
+      },
+      "before_after_behavior": {
+        "before": "only mechanism groups and a per-dimension scope view exist",
+        "after": "an additional cross-scope-dependencies/1 object with three relation kinds; optimisation-portfolio/1.groups keeps its current recipe/root grouping and order"
+      },
+      "implementation_target": {
+        "layer": "native aggregation next to the existing optimisation entry, projected by Python",
+        "native_path": "same translation unit family as native/unit_optimization_advisor.cpp",
+        "python_boundary": "save and project only; no Python relation rules",
+        "consumer": "A06, report and console via existing proposal projection points"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": "bounded; candidate and byte caps must be frozen before implementation",
+        "note": "consumes already materialised facts, respects cancellation, and marks complete=false on truncation"
+      },
+      "test_cases": [
+        {
+          "id": "T20-08",
+          "kind": "positive",
+          "given": "one member belongs to all three relations",
+          "expect": "three independent relation rows, each with its own evidence refs; population still counts the member once"
+        },
+        {
+          "id": "T20-09",
+          "kind": "negative",
+          "given": "same mechanism group with two application scopes",
+          "expect": "same_mechanism only; no common_physical_dependency without C1-C5"
+        },
+        {
+          "id": "T20-10",
+          "kind": "stability",
+          "given": "member input order permuted",
+          "expect": "relation ids and ordering unchanged"
+        }
+      ],
+      "missing": [
+        "frozen candidate/byte caps",
+        "agreed field names with D02/D15 consumers"
+      ],
+      "duplicate_of": null,
+      "extends_existing": "RP20.existing-same-mechanism-clustering.v1",
+      "handoff_to": "A06",
+      "validation_pipeline": "design-addendum D02/D14/D15 alignment plus native tests",
+      "verification_plan": "per-relation positive/negative fixtures; assert no relation is produced by another relation's inputs"
+    },
+    {
+      "proposal_key": "RP20.common-bottleneck-conditions.v1",
+      "question_id": "GAP.RP20.shared-dependency-identity",
+      "gap_ids": [
+        "GAP.RP20.shared-dependency-identity",
+        "GAP.RP20.common-bottleneck-conditions"
+      ],
+      "proposal_type": [
+        "mechanism"
+      ],
+      "mechanism_type": "shared_service_queueing_versus_cooccurrence",
+      "optimization_action_type": "no_action_until_queueing_evidence",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            1308,
+            1360
+          ],
+          "exact_excerpt": "if (curIndex == lastIndex + 1) {",
+          "control_flow_semantics": "Per-pid ordering is enforced by the client's own index continuity; when the sequence has a hole the service waits, and after SKIP_COMMAND_FREQ_LIMIT refresh periods it jumps forward, discarding the gap.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            3641,
+            3652
+          ],
+          "exact_excerpt": "std::lock_guard<std::mutex> lock(transitionDataMutex_);",
+          "control_flow_semantics": "All clients' commits enqueue under one mutex on the IPC thread, while processing happens on the main thread; the queueing interval has no trace emitter of its own.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-VSYNC",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "e2ae812397d6cb442657edccb49cfd1459d5d135",
+          "path": "rosen/modules/composer/vsync/src/vsync_distributor.cpp",
+          "line_range": [
+            1745,
+            1751
+          ],
+          "exact_excerpt": "int64_t VSyncDistributor::GetRsDelayTime(const int32_t pid)",
+          "control_flow_semantics": "A per-pid delay is added to the command timestamp before consumption; it is zero unless RS_ENABLE_DVSYNC_2 is compiled in.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-CONN",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "7c5c8751ea0bda808c96065100f16c64199f5088",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_render_service_connection.cpp",
+          "line_range": [
+            362,
+            380
+          ],
+          "exact_excerpt": "bool shouldDrop = RSUnmarshalThread::Instance().ReportTransactionDataStatistics(",
+          "control_flow_semantics": "Admission can drop a transaction at the IPC boundary and can route it to the single-frame composer instead of the indexed main-thread queue, so absence from a batch is not absence of submission.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_scopes.cpp",
+          "line_range": [
+            831,
+            880
+          ],
+          "meaning": "既有 selection_status 与 transaction_start_ns/rs_command_start_ns 是排队证据的唯一来源",
+          "snapshot_ref": "native/unit_scopes.cpp"
+        },
+        {
+          "path": "native/public_mechanisms.cpp",
+          "line_range": [
+            90,
+            145
+          ],
+          "meaning": "共享阶段的 Running 并集测量；共享实例 CPU 不得按应用分摊",
+          "snapshot_ref": "native/public_mechanisms.cpp"
+        },
+        {
+          "path": "native/unit_presentation.cpp",
+          "line_range": [
+            20,
+            22
+          ],
+          "meaning": "attribution_boundary 明确禁止按应用分摊共享合成时间",
+          "snapshot_ref": "native/unit_presentation.cpp"
+        }
+      ],
+      "current_gap": "no saturation/queueing predicate for a shared instance and no stop condition",
+      "required_facts": [
+        "victim half-open intervals in one metric axis",
+        "shared_instance activity intervals",
+        "selection_status per client",
+        "transaction_start_ns and rs_command_start_ns",
+        "client-side marshalling interval (upper bound correction)"
+      ],
+      "observable_edges": [
+        "enqueue to selection",
+        "selection to command slice",
+        "command slice to composition on the same thread"
+      ],
+      "causal_conditions": [
+        "C1 same shared_instance within one source, execution and clock domain",
+        "C2 half-open intersection on the same metric axis",
+        "C3 at least one of: multi-client fill with other clients runnable/sleeping; deferred or index_skip plus expanding transaction-to-command interval; typed binder round trip containing server execution",
+        "C4 victim interval counted once and no per-client CPU division",
+        "C5 complete denominator for any ratio"
+      ],
+      "counterexamples": [
+        "index wait caused by that client's own index gap is not another application's preemption, and after the limit the client's commands are dropped rather than delayed",
+        "a transaction may be dropped or diverge to the single-frame composer before any batch",
+        "the marshalling slice covers parcel write only, so marsh_start to command_start is an upper bound, not pure queueing",
+        "divided-render batches carry no pid in the slice name, so an empty selection is missing identity rather than proof of no work",
+        "shared composition time must not be divided among applications"
+      ],
+      "version_scope": {
+        "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+        "reference": "OpenHarmony-6.0-Release component commit",
+        "build_conditions": [
+          "per-pid delay is zero unless RS_ENABLE_DVSYNC_2",
+          "UniRender path requires isUniRender_ and RS_ENABLE_GPU",
+          "SKIP_COMMAND_FREQ_LIMIT and REFRESH_PERIOD are build constants"
+        ],
+        "device_build_mapping": "unknown"
+      },
+      "before_after_behavior": {
+        "before": "a shared stage cost and a selection status exist without a bottleneck verdict",
+        "after": "a candidate common_physical_dependency with explicit conditions, counterevidence and missing; no new root cause id and no change to the first root cause"
+      },
+      "implementation_target": {
+        "layer": "native decision",
+        "native_path": "new predicate over existing facts near the optimisation aggregation; reuse existing dependency and buffer facts",
+        "python_boundary": "projection only",
+        "consumer": "A06"
+      },
+      "budget_cost": {
+        "new_queries": "none beyond existing fact packets",
+        "new_bytes": "bounded; no recursive investigation",
+        "note": "budget exhaustion yields partial with a named reason, never a silent negative"
+      },
+      "test_cases": [
+        {
+          "id": "T20-11",
+          "kind": "positive",
+          "given": "two clients whose transactions are selected in the same batch and whose victim intervals intersect the service running intervals, with a third client deferred",
+          "expect": "common_physical_dependency candidate with C3 via multi-client fill and deferred status"
+        },
+        {
+          "id": "T20-12",
+          "kind": "negative",
+          "given": "index_skip only, no other client in the batch",
+          "expect": "needs_evidence; not promoted to a shared bottleneck"
+        },
+        {
+          "id": "T20-13",
+          "kind": "negative",
+          "given": "two applications jank at the same time with distinct instances",
+          "expect": "no edge; co-occurrence rejected"
+        },
+        {
+          "id": "T20-14",
+          "kind": "negative",
+          "given": "marshalling interval dominates while the command interval is flat",
+          "expect": "client-side attribution, not shared-service queueing"
+        }
+      ],
+      "missing": [
+        "enqueue timestamp emitter inside the shared service",
+        "transaction to node binding",
+        "device build flags for DVSync and skip limits"
+      ],
+      "duplicate_of": null,
+      "extends_existing": "RP20.shared-instance-identity-catalogue.v1",
+      "handoff_to": "A06",
+      "validation_pipeline": "native positive/negative fixtures plus an independent replay by A16 later",
+      "verification_plan": "falsifiable predictions P1/P2 from the markdown; both directions must be testable on fixed fixtures, no real data required"
+    },
+    {
+      "proposal_key": "RP20.shared-change-point-grouping.v1",
+      "question_id": "GAP.RP20.shared-dependency-identity",
+      "gap_ids": [
+        "GAP.RP20.shared-change-point-grouping"
+      ],
+      "proposal_type": [
+        "match"
+      ],
+      "mechanism_type": "shared_change_object_grouping",
+      "optimization_action_type": "grouping_only_not_an_action",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            1426,
+            1426
+          ],
+          "exact_excerpt": "RS_TRACE_NAME_FMT(\"[pid:%d, index:%d]\", rsTransactionElem.first, rsTransaction->GetIndex());",
+          "control_flow_semantics": "The emitted point identifies the client and batch only; it is an emission point, not a change location, so it cannot be used as a shared modification site.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            143,
+            208
+          ],
+          "meaning": "默认 component_locations 为 upstream_reference，role/applicability 显式标注；只有 solution.ready 才追加 verified 位置",
+          "snapshot_ref": "native/unit_optimization_advisor.cpp"
+        },
+        {
+          "path": "native/unit_optimization_evidence.cpp",
+          "line_range": [
+            140,
+            178
+          ],
+          "meaning": "verified location 含 repository/commit/path/symbol/line/sha256 与三种 verified 角色；digest 排除 snapshot_path 以保证稳定身份",
+          "snapshot_ref": "native/unit_optimization_evidence.cpp"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            136,
+            142
+          ],
+          "meaning": "scope_refs 目前恒为单元素数组，无多观测范围",
+          "snapshot_ref": "native/unit_optimization_advisor.cpp"
+        }
+      ],
+      "current_gap": "no change_group; multi-observation scope_refs missing; upstream references would silently look shareable",
+      "required_facts": [
+        "component_locations role",
+        "repository, 40-hex commit, path, symbol, line",
+        "location.sha256 preimage digest",
+        "normalised code_changes before/after"
+      ],
+      "observable_edges": [
+        "proposal to verified location",
+        "location to source preimage"
+      ],
+      "causal_conditions": [
+        "role is one of the verified roles",
+        "same repository, same commit, same path, same symbol, same line",
+        "same preimage sha256",
+        "same normalised code_changes"
+      ],
+      "counterexamples": [
+        "two applications sharing a library path but built at different commits are different change objects",
+        "same commit and path but different line or symbol are different change objects",
+        "upstream_reference roles never form a change group",
+        "one shared change object does not prove a shared defect"
+      ],
+      "version_scope": {
+        "policy": "design-addendum D02 change_groups; component version coordinate is repository+commit",
+        "note": "symbol_status remains caller_attested_not_ast_verified and must be surfaced"
+      },
+      "before_after_behavior": {
+        "before": "each proposal carries its own component_locations and a single scope_refs entry",
+        "after": "an additional change_group with member proposals; proposal_id algorithm unchanged; upstream-only locations excluded"
+      },
+      "implementation_target": {
+        "layer": "native aggregation reusing the existing evidence adapter output",
+        "native_path": "same translation unit family as native/unit_optimization_advisor.cpp",
+        "python_boundary": "projection only",
+        "consumer": "A06 with A05 for action review"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": "bounded by the number of proposals already present",
+        "note": "no source re-reading at analysis time"
+      },
+      "test_cases": [
+        {
+          "id": "T20-15",
+          "kind": "positive",
+          "given": "two proposals with the same verified location and identical code_changes",
+          "expect": "one change_group with two members and shared_defect_proven=false"
+        },
+        {
+          "id": "T20-16",
+          "kind": "negative",
+          "given": "same path and symbol but a different commit",
+          "expect": "two change groups"
+        },
+        {
+          "id": "T20-17",
+          "kind": "negative",
+          "given": "only upstream_reference locations",
+          "expect": "no change group; explicit ineligible reason"
+        }
+      ],
+      "missing": [
+        "multi-observation scope_refs contract",
+        "device build mapping for application change sites"
+      ],
+      "duplicate_of": null,
+      "extends_existing": null,
+      "handoff_to": "A06",
+      "validation_pipeline": "design-addendum D01 S-C / D02 acceptance O-B plus native tests",
+      "verification_plan": "identity table over (commit, path, symbol, line, preimage) with one differing field per case"
+    },
+    {
+      "proposal_key": "RP20.cross-scope-dedup-and-denominator.v1",
+      "question_id": "GAP.RP20.shared-dependency-identity",
+      "gap_ids": [
+        "GAP.RP20.cross-scope-measurement"
+      ],
+      "proposal_type": [
+        "measurement"
+      ],
+      "mechanism_type": "cross_scope_counting_and_union_rules",
+      "optimization_action_type": "accounting_contract_only",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "OH-HW",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "line_range": [
+            286,
+            288
+          ],
+          "exact_excerpt": "RS_TRACE_NAME_FMT(\"CommitLayers rate:%u,now:%\" PRIu64 \",vsyncId:%\" PRIu64 \",size:%zu,%s\",",
+          "control_flow_semantics": "One commit slice covers all layers of a screen, so its duration cannot be attributed per application without an authoritative mapping and a division rule; both are forbidden today.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-CHOREO",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "path": "core/java/android/view/Choreographer.java",
+          "line_range": [
+            1510,
+            1517
+          ],
+          "exact_excerpt": "public void onVsync(long timestampNanos, long physicalDisplayId, int frame,",
+          "control_flow_semantics": "Each application receives its own vsync callback, so a shared supply event is not a shared consumption interval.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/vnext/legacy_report_adapter.py",
+          "line_range": [
+            1239,
+            1249
+          ],
+          "meaning": "丢帧按 metric_id 去重，跨组只计一次",
+          "snapshot_ref": "legacy_report_adapter.py"
+        },
+        {
+          "path": "native/unit_population.cpp",
+          "line_range": [
+            4651,
+            4749
+          ],
+          "meaning": "跨执行视图的异常率分母为 measured 帧数，缺则 null",
+          "snapshot_ref": "native/unit_population.cpp"
+        },
+        {
+          "path": "native/unit_operations.cpp",
+          "line_range": [
+            25,
+            71
+          ],
+          "meaning": "外部时钟必须显式对齐；未知域拒绝",
+          "snapshot_ref": "native/unit_operations.cpp"
+        },
+        {
+          "path": "native/unit_business.cpp",
+          "line_range": [
+            191,
+            223
+          ],
+          "meaning": "physical_execution_identity 是业务身份，不是物理时间轴",
+          "snapshot_ref": "native/unit_business.cpp"
+        }
+      ],
+      "current_gap": "dedup and union primitives exist but the cross-scope rules are unwritten",
+      "required_facts": [
+        "observation identity",
+        "metric_id and measured denominators",
+        "physical_execution_identity and clock_domain",
+        "victim intervals per metric axis"
+      ],
+      "observable_edges": [
+        "member to observation",
+        "observation to metric_id"
+      ],
+      "causal_conditions": [
+        "union only within one physical execution, one clock domain and one metric axis",
+        "population comes only from complete denominators"
+      ],
+      "counterexamples": [
+        "counting the same jank frame once per relation kind inflates the population",
+        "unioning intervals across two collections fabricates a physical overlap",
+        "dividing one shared commit slice among applications violates the existing attribution boundary",
+        "treating an absent dimension as normal or zero"
+      ],
+      "version_scope": {
+        "policy": "design-addendum D02 measurement rules and D14 acceptance O-G..O-K",
+        "note": "no new user configuration; caps come from frozen internal budgets"
+      },
+      "before_after_behavior": {
+        "before": "per-object counts exist only inside their own producers",
+        "after": "explicit dedup and denominator fields on the new relation object; existing population and jank statistics unchanged"
+      },
+      "implementation_target": {
+        "layer": "native aggregation plus projection",
+        "native_path": "same aggregation unit; reuse interval_union and existing identity helpers",
+        "python_boundary": "projection only",
+        "consumer": "A06 with A04 for comparison semantics"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": "bounded; truncation must set complete=false with named reasons",
+        "note": "no re-scan of frames after aggregation"
+      },
+      "test_cases": [
+        {
+          "id": "T20-18",
+          "kind": "positive",
+          "given": "same observation in three relations",
+          "expect": "population counts it once; member_refs keep all three"
+        },
+        {
+          "id": "T20-19",
+          "kind": "negative",
+          "given": "two sources with intervals [0,10) and [5,15)",
+          "expect": "union_ns null with reason cross_clock_or_execution, not 15"
+        },
+        {
+          "id": "T20-20",
+          "kind": "negative",
+          "given": "missing application dimension",
+          "expect": "missing_dimensions lists it; no zero and no normal fill"
+        },
+        {
+          "id": "T20-21",
+          "kind": "negative",
+          "given": "one shared upstream blocking two victim frames",
+          "expect": "responsibility interval counted once with both member refs"
+        }
+      ],
+      "missing": [
+        "frozen candidate caps",
+        "agreed definition of the metric axis buckets"
+      ],
+      "duplicate_of": null,
+      "extends_existing": "RP20.cross-scope-relation-taxonomy.v1",
+      "handoff_to": "A06",
+      "validation_pipeline": "design-addendum D02 acceptance O-C..O-F plus native tests",
+      "verification_plan": "population invariance under relation fan-out; union only within one bucket; ratios null without complete denominators"
+    },
+    {
+      "proposal_key": "RP20.reject-cooccurrence-and-name-identity.v1",
+      "question_id": "R00-RP20.cooccurrence-and-name-as-cause",
+      "gap_ids": [
+        "R00-RP20.cooccurrence-and-name-as-cause"
+      ],
+      "proposal_type": [
+        "rejected_claim"
+      ],
+      "mechanism_type": "invalid_inference_families",
+      "optimization_action_type": "none",
+      "analysis_objectives": [
+        "frame_jank",
+        "startup_delay",
+        "interaction_latency"
+      ],
+      "status": "rejected",
+      "disposition": "rejected_claims",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-CHOREO",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "path": "core/java/android/view/Choreographer.java",
+          "line_range": [
+            113,
+            126
+          ],
+          "exact_excerpt": "Choreographer choreographer = new Choreographer(looper, VSYNC_SOURCE_APP);",
+          "control_flow_semantics": "A per-thread instance is created lazily, so identical trace names in two applications denote two instances.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "OH-RS",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "line_range": [
+            1344,
+            1358
+          ],
+          "exact_excerpt": "RS_LOGE(\"%{public}s skip to index:%{public}\" PRIu64 \", pid:%{public}d\",",
+          "control_flow_semantics": "A skipped index means the client's commands were discarded by the shared service; the observation is absence of work, not proof of delay caused by another client.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_grouping.cpp",
+          "line_range": [
+            211,
+            225
+          ],
+          "meaning": "canonical_thread 把 CompThread_<n>/PresentFence_<n>/binder:<x>_<hex> 折叠成族名",
+          "snapshot_ref": "native/unit_grouping.cpp"
+        },
+        {
+          "path": "native/unit_business.cpp",
+          "line_range": [
+            142,
+            163
+          ],
+          "meaning": "application_resource_lenses 以族名聚合 high_load_threads/blocking_threads/caller 项",
+          "snapshot_ref": "native/unit_business.cpp"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "line_range": [
+            300,
+            307
+          ],
+          "meaning": "既有分组已声明 causal_claim=false 与 shared_defect_proven=false",
+          "snapshot_ref": "native/unit_optimization_advisor.cpp"
+        },
+        {
+          "path": "native/unit_presentation.cpp",
+          "line_range": [
+            20,
+            22
+          ],
+          "meaning": "共享合成时间不得按应用分摊",
+          "snapshot_ref": "native/unit_presentation.cpp"
+        }
+      ],
+      "current_gap": "the five invalid inference families are not written down where implementers will read them",
+      "required_facts": [],
+      "observable_edges": [],
+      "causal_conditions": [],
+      "counterexamples": [
+        "co-occurrence: two applications jank in the same window with distinct instances",
+        "name identity: CompThread_0 and CompThread_1 canonicalise to the same family name",
+        "same root cause id or same mechanism group does not prove one shared defect",
+        "a shared service showing a wait does not prove the service is slow or that another client preempted",
+        "shared composition time must not be divided per application"
+      ],
+      "version_scope": {
+        "note": "applies to every reviewed component commit in R00; no device mapping claimed"
+      },
+      "before_after_behavior": {
+        "before": "the prohibitions exist scattered across grouping, presentation and portfolio code",
+        "after": "the same prohibitions are stated once and asserted by tests; no behaviour change intended"
+      },
+      "implementation_target": {
+        "layer": "native assertions feeding the new relation view, plus documentation",
+        "native_path": "negative tests around the aggregation entry",
+        "consumer": "A06, A16 for independent replay"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": 0,
+        "note": "test-only"
+      },
+      "test_cases": [
+        {
+          "id": "T20-22",
+          "kind": "negative",
+          "given": "two same-named canonical thread families with different tids",
+          "expect": "no identity merge; family name only used for display"
+        },
+        {
+          "id": "T20-23",
+          "kind": "negative",
+          "given": "a shared-service wait with a single client in the batch",
+          "expect": "no common bottleneck promotion"
+        }
+      ],
+      "missing": [],
+      "duplicate_of": null,
+      "extends_existing": null,
+      "handoff_to": "A06",
+      "validation_pipeline": "negative fixtures enforced in native tests",
+      "verification_plan": "each rejected claim has one failing fixture that must never produce a relation"
+    },
+    {
+      "proposal_key": "RP20.aosp-shared-service-facts.gap.v1",
+      "question_id": "GAP.RP20.shared-dependency-identity",
+      "gap_ids": [
+        "SRC-GAP.aosp-core"
+      ],
+      "proposal_type": [
+        "fact"
+      ],
+      "mechanism_type": "aosp_shared_service_source_gap",
+      "optimization_action_type": "none",
+      "analysis_objectives": [
+        "frame_jank",
+        "interaction_latency"
+      ],
+      "status": "blocked_on_source",
+      "disposition": "no_observable_rule",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-BINDER",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "6b1e918a3c4711271bad467f540024e2759d5729",
+          "path": "core/java/android/os/Binder.java",
+          "line_range": null,
+          "exact_excerpt": null,
+          "control_flow_semantics": "Not read this run: the blob could not be materialised from the local partial clone. No control-flow claim is made.",
+          "evidence_status": "blob_only_content_unverified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-CHOREO",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "path": "core/java/android/view/Choreographer.java",
+          "line_range": [
+            1496,
+            1517
+          ],
+          "exact_excerpt": "public void onVsync(long timestampNanos, long physicalDisplayId, int frame,",
+          "control_flow_semantics": "The application observes its own vsync callback; the system-side dispatch is not in the RP20 fixed source set.",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/fact_store.cpp",
+          "line_range": [
+            525,
+            530
+          ],
+          "meaning": "binder_events 提供 dest_proc/dest_thread/reply，可作为客户端可观测的服务进程/线程身份",
+          "snapshot_ref": "native/fact_store.cpp"
+        },
+        {
+          "path": "native/unit_presentation.cpp",
+          "line_range": [
+            11,
+            26
+          ],
+          "meaning": "AOSP 侧只有 SurfaceFrame/DisplayFrame 观测，且已声明分摊禁令与物理显示身份不可用",
+          "snapshot_ref": "native/unit_presentation.cpp"
+        }
+      ],
+      "current_gap": "no fixed AOSP source for system_server/SurfaceFlinger/inputflinger service internals",
+      "required_facts": [
+        "server-side queue/lock structure for the shared AOSP services",
+        "interface/transaction-code semantics",
+        "device build mapping"
+      ],
+      "observable_edges": [
+        "client binder send/receive pairing with dest_proc and dest_thread"
+      ],
+      "causal_conditions": [],
+      "counterexamples": [
+        "a binder transaction observed at the client does not prove which service method ran",
+        "client-side wait does not prove server-side saturation"
+      ],
+      "version_scope": {
+        "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "reference": "android-16.0.0_r1",
+        "device_build_mapping": "unknown"
+      },
+      "before_after_behavior": {
+        "before": "none",
+        "after": "none; the gap is recorded so no AOSP shared-bottleneck rule is invented"
+      },
+      "implementation_target": {
+        "layer": "blocked",
+        "native_path": null,
+        "consumer": "A17 to freeze additional sources, or G00 to scope AOSP claims down"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_bytes": 0,
+        "note": "no work until sources are frozen"
+      },
+      "test_cases": [
+        {
+          "id": "T20-24",
+          "kind": "negative",
+          "given": "an AOSP frame with a binder wait to a system service",
+          "expect": "client-side wait interval plus server process/thread identity only; no server-internal saturation claim"
+        }
+      ],
+      "missing": [
+        "system_server / SurfaceFlinger / inputflinger commit+paths",
+        "interface descriptor and transaction code semantics",
+        "device build mapping"
+      ],
+      "duplicate_of": null,
+      "extends_existing": null,
+      "handoff_to": "A17",
+      "validation_pipeline": "source freeze by R00/A17 before any AOSP shared-service rule",
+      "verification_plan": "none this round; explicitly blocked"
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "RP20-U-node-binding",
+      "state": "needs_context",
+      "missing": "transaction_to_node_identity; the implementation already declares node_binding_status=unresolved and required_evidence=transaction_to_node_identity",
+      "owner": "A06/U01"
+    },
+    {
+      "id": "RP20-U-physical-display",
+      "state": "needs_context",
+      "missing": "physical_display_identity=unavailable; layer_name to application authoritative mapping",
+      "owner": "U01/G00"
+    },
+    {
+      "id": "RP20-U-buffer-cross-side",
+      "state": "needs_context",
+      "missing": "a merge key for the same physical BufferQueue observed from producer and consumer side; the current key contains the release/consumer process id",
+      "owner": "A06/U01"
+    },
+    {
+      "id": "RP20-U-budget",
+      "state": "needs_context",
+      "missing": "cross-scope candidate count and byte caps are not frozen; must not scan all normal frames first and add budgets later",
+      "owner": "U01/G00"
+    },
+    {
+      "id": "RP20-U-enqueue-timestamp",
+      "state": "no_observable_rule",
+      "missing": "the shared service enqueues transactions under a mutex on the IPC thread with no trace emitter, so the pure queueing interval has no direct endpoint; only the client marshalling start and the command slice provide an upper bound",
+      "owner": "A06"
+    },
+    {
+      "id": "RP20-U-dvsync-build",
+      "state": "needs_context",
+      "missing": "per-pid delay is zero unless RS_ENABLE_DVSYNC_2; SKIP_COMMAND_FREQ_LIMIT and REFRESH_PERIOD are build constants; device build flags unknown",
+      "owner": "A17/构建资料方"
+    },
+    {
+      "id": "SRC-GAP.aosp-core",
+      "state": "needs_context",
+      "public_reference": "R00 source gap SRC-GAP.aosp-core already lists system/core as missing",
+      "remaining": "system_server/SurfaceFlinger/inputflinger service internals are not in the RP20 fixed source set; A-BINDER blob was resolvable but not materialisable this run",
+      "owner": "A17"
+    },
+    {
+      "id": "SRC-GAP.device-builds",
+      "state": "needs_context",
+      "public_reference": "R00 source gap SRC-GAP.device-builds already listed",
+      "remaining": "no device/vendor component mapping; all shared-service rules stay at upstream-reference level",
+      "owner": "A17/构建资料方"
+    },
+    {
+      "id": "RP20-U-real-effect",
+      "state": "no_observable_rule",
+      "missing": "no real-trace frequency, no cross-application shared-bottleneck rate and no measured gain; this round uses no real Trace",
+      "owner": "用户侧验证"
+    }
+  ],
+  "evidence_policy": {
+    "source_verified": "Only listed blobs with pinned commit, path, line range and exact excerpt; does not imply the whole repository branch or any device build",
+    "trace_observed": "none; no real or private Trace read this run",
+    "inferred": "shared_instance tuple, the three relation kinds, C1-C5, change_group key and the dedup rules are design, not implemented behaviour",
+    "unknown": "transaction to node, physical display identity, buffer cross-side merge, binder interface semantics, device build flags, real frequency and gain",
+    "source_possible_is_not_observed": true
+  },
+  "verification": {
+    "executed": [
+      "re-resolved every cited upstream blob from the pinned commit tree in the local frozen mirrors and recomputed content SHA-256",
+      "read and cross-checked every cited line range and excerpt via git show",
+      "read actual production control flow: unit_optimization_advisor.cpp, unit_grouping.cpp, unit_business.cpp, unit_scopes.cpp, unit_presentation.cpp, unit_buffer_dependencies.cpp, unit_population.cpp, unit_operations.cpp, fact_store.cpp, transaction_identity.h, public_mechanisms.cpp, unit_optimization_evidence.cpp, legacy_report_adapter.py",
+      "R00 package validation: research_pool.dispatch_view/boundary_for for RP20 and pool.validate() (empty list)",
+      "repo-wide search confirming that opportunity_view / optimization-opportunity-view / cross-frame-opportunities / opportunity-grouping have no implementation in native/** or src/perfsage/**",
+      "static self-check of both delivery files (field presence, references, line ranges, digests)"
+    ],
+    "not_executed": [
+      "native build",
+      "new detector, predicate or grouping implementation",
+      "real Trace analysis",
+      "performance or gain experiment",
+      "publish",
+      "independent RG5 review"
+    ],
+    "network": "no network access and no real data; upstream text came from project-frozen mirrors. The aosp-base mirror is a partial clone: Binder.java / BinderProxy.java blobs resolved from the tree but materialisation attempted a promisor fetch that failed with a sandbox write denial, so those two files carry no line-level claim",
+    "worktree": "the worktree has many uncommitted modifications; current implementation references are fixed by SHA-256 of the working-tree bytes and do not claim to be HEAD",
+    "static_validation": {
+      "status": "pass",
+      "proposal_count": 9,
+      "source_snapshots": 10,
+      "fixed_evidence_excerpts": 21,
+      "project_byte_snapshots": 13,
+      "r00_gaps_covered": 1,
+      "new_gaps": 4,
+      "planned_test_cases": 24,
+      "native_build_or_tests_run": false
+    },
+    "markdown_path": "docs/agent-tasks/implementation-v2/research-deliveries/RP20.md",
+    "markdown_sha256": "cfb9247a973d70a743050c2b7f72f5a73f04a9e738d7f12714cebb2f5dbba7a5",
+    "markdown_lines": 278
+  },
+  "delivery_boundary": {
+    "writes": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP20.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP20.json"
+    ],
+    "product_edits": false,
+    "shared_knowledge_edits": false,
+    "ledger_edits": false,
+    "other_agent_files_edited": false,
+    "frozen_baseline_edited": false,
+    "real_private_data_used": false,
+    "internal_llm_called": false,
+    "published": false,
+    "other_topic_started": false,
+    "subagents_spawned": false
+  },
+  "handoff": {
+    "review": "RG5 核跨帧",
+    "acceptance_meaning": "accepted only means research admission; it is not product correctness, implementation, measured gain or a release approval",
+    "after_review": [
+      "A06 implements the relation aggregation in native code",
+      "A04 aligns the comparison and denominator semantics",
+      "A05 reviews change_group eligibility",
+      "A17 registers the covered R00 gap and the four new gaps, and freezes any additional AOSP sources before AOSP shared-service rules"
+    ],
+    "automatic_message_sent": false
+  },
+  "production_consumer_chain": [
+    {
+      "path": "native/unit_business.cpp",
+      "line_range": [
+        225,
+        284
+      ],
+      "meaning": "全人口合并阶段：共用解释 → 逐帧解释/影响准入 → 建议 → portfolio；是 O06 关系归并唯一同时具备全人口与建议前位置的真实入口",
+      "snapshot_ref": "native/unit_business.cpp"
+    },
+    {
+      "path": "native/analysis_unit.cpp",
+      "line_range": [
+        650,
+        656
+      ],
+      "meaning": "另一条写入 native_optimization_portfolio 的真实调用点",
+      "snapshot_ref": "native/analysis_unit.cpp"
+    },
+    {
+      "path": "native/unit_optimization_advisor.cpp",
+      "line_range": [
+        282,
+        308
+      ],
+      "meaning": "既有机会分组：只按 recipe/root cause，causal_claim=false；不可作为共同依赖发现入口",
+      "snapshot_ref": "native/unit_optimization_advisor.cpp"
+    },
+    {
+      "path": "native/unit_grouping.cpp",
+      "line_range": [
+        236,
+        270
+      ],
+      "meaning": "project_business_groups 把 groups/formal_groups/scope_views/native_scope_measurements 写入 analysis，是跨范围视图的既有上游",
+      "snapshot_ref": "native/unit_grouping.cpp"
+    },
+    {
+      "path": "native/unit_scopes.cpp",
+      "line_range": [
+        748,
+        886
+      ],
+      "meaning": "逐应用事务身份链的唯一生产点（含 transaction_start_ns / rs_command_start_ns）",
+      "snapshot_ref": "native/unit_scopes.cpp"
+    },
+    {
+      "path": "native/fact_store.cpp",
+      "line_range": [
+        819,
+        847
+      ],
+      "meaning": "typed binder endpoint pairing 的唯一生产点",
+      "snapshot_ref": "native/fact_store.cpp"
+    },
+    {
+      "path": "native/unit_presentation.cpp",
+      "line_range": [
+        11,
+        26
+      ],
+      "meaning": "共享合成归属边界与物理显示身份不可用的既有声明",
+      "snapshot_ref": "native/unit_presentation.cpp"
+    },
+    {
+      "path": "src/perfsage/vnext/legacy_report_adapter.py",
+      "line_range": [
+        1423,
+        1498
+      ],
+      "meaning": "报告层真实消费 groups/scope_views/optimization_proposals；新关系对象沿此投影",
+      "snapshot_ref": "legacy_report_adapter.py"
+    },
+    {
+      "path": "src/perfsage/startup_native_report.py",
+      "line_range": [
+        33,
+        35
+      ],
+      "meaning": "启动侧既有 proposal 投影通道",
+      "snapshot_ref": "startup_native_report.py"
+    }
+  ]
+}

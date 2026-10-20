@@ -1,0 +1,249 @@
+"""Isolated vNext orchestration: import, analyze, render, resume and compare."""
+from contextlib import nullcontext
+from pathlib import Path
+from time import perf_counter
+import logging
+
+from perfsage.result_retention import clean_completed_run
+from .catalog import Catalog
+from .run_pipeline import AnalysisContext
+from .phase_progress import PhaseProgress
+from .task_graph import build as build_task_graph
+
+from functools import partial
+from .run_admission import create_run, revise_run, _configuration, time_id
+from .run_store import read_json, write_json, append_event
+from .source_snapshot import _source_snapshot_error
+from .run_control import (AnalysisCancelled, request_cancel, cancellation_requested,
+    _raise_if_cancelled, _clear_cancellation, _cancel_path)
+from .run_identity import _analysis_fingerprint
+from .run_publication import render_run, publish_trace, _export_reconciliation
+from .history_snapshots import freeze_history
+
+LOG=logging.getLogger('perfsage.vnext')
+
+
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False):
+    if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
+    run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
+    _raise_if_cancelled(run,'analysis_start')
+    workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
+    if workers<1 or workers>64:raise ValueError('workers must be between 1 and 64')
+    if any(row.get('acquisition_ref') for row in manifest['sources']):
+        if source_lifecycle is None:raise ValueError('deferred sources require their acquisition owner')
+        source_lifecycle.validate(manifest['sources'])
+    analysis_fingerprint=_analysis_fingerprint(manifest,backend)
+    snapshot_errors={}
+    with PhaseProgress('source_validation',run_id=manifest['run_id'],finished=0,total=len(manifest.get('sources',[]))) as progress:
+        for position,row in enumerate(manifest.get('sources',[]),1):
+            progress.update(side=row.get('side'),current=row.get('path'))
+            snapshot_errors[row['source_id']]=_source_snapshot_error(row)
+            progress.update(finished=position)
+    snapshot_errors={key:value for key,value in snapshot_errors.items() if value}
+    existing_path=run/'analysis.json'
+    if resume and existing_path.is_file():
+        existing=read_json(existing_path)
+        from .native_checkpoints import completed_kernel_matches
+        if (not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
+                and completed_kernel_matches(run)
+                and existing.get('status')=='succeeded' and (not capture_case_receipt
+                    or _has_single_case_receipt(run,analysis_fingerprint))):
+            LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
+            append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='successful_analysis_fingerprint_match')
+            with publication_guard():
+                if not (run/'reconciliation.json').is_file():
+                    existing['task_graph']=build_task_graph(
+                        existing.get('sources',[]),existing.get('findings',[]),existing.get('decisions',[]),
+                        existing.get('groups',[]),existing.get('optimizations',[]),
+                        config.get('constraints',{}),existing.get('codrax'),
+                        population_discovery=existing.get('population_discovery'),
+                        deep_investigation_plan=existing.get('deep_investigation_plan'),
+                        llm=existing.get('llm'))
+                    write_json(existing_path,existing)
+                    _export_reconciliation(run,existing)
+                if not (run/'report.html').is_file():render_run(run)
+            return existing
+    catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
+    started=perf_counter()
+    context = AnalysisContext(
+        run=run,
+        manifest=manifest,
+        config=config,
+        workers=workers,
+        backend=backend,
+        analysis_fingerprint=analysis_fingerprint,
+        catalog=catalog,
+        started=started,
+        publication_guard=publication_guard,
+        source_lifecycle=source_lifecycle,
+    )
+    LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
+                manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
+                len(manifest.get('local_scopes') or []))
+    from .native_execution import run_trace
+    from perfsage.native_unit import NativeUnitCancelled
+    try:
+        return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,
+            load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
+                context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
+                result_refs=context.config.get('history_result_refs'),
+                read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
+                comparison_pairs=context.config.get('history_comparison_pairs')),
+            publish=partial(publish_trace,context))
+    except NativeUnitCancelled as exc:
+        raise AnalysisCancelled(str(exc)) from exc
+
+
+def _has_single_case_receipt(run,fingerprint):
+    order=run/'native-unit-order.json'
+    if order.is_file():
+        header=read_json(order)
+        refs=header.get('receipts') or []
+        return (header.get('schema')=='native-analysis-unit-order/1' and
+                header.get('analysis_fingerprint')==fingerprint and len(refs)==1 and
+                Path(refs[0]['path']).is_file())
+    return False
+
+
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False):
+    """Run analysis and durably record terminal failures without caching them."""
+    run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
+    catalog=Catalog(run.parent/'catalog.sqlite')
+    if resume:_clear_cancellation(run,manifest['run_id'])
+    try:
+        result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
+            capture_case_receipt=capture_case_receipt)
+        clean_completed_run(run,result['status'])
+        return result
+    except AnalysisCancelled as exc:
+        with publication_guard():
+            catalog.stage(manifest['run_id'],'analyze','cancelled',error=str(exc))
+            append_event(run,run_id=manifest['run_id'],stage='analyze',status='cancelled',
+                         error_type='AnalysisCancelled',error=str(exc))
+        raise
+    except KeyboardInterrupt:
+        try:
+            with publication_guard():
+                catalog.stage(manifest['run_id'],'analyze','cancelled',error='KeyboardInterrupt')
+                append_event(run,run_id=manifest['run_id'],stage='analyze',status='cancelled',error_type='KeyboardInterrupt')
+        finally:
+            raise
+    except Exception as exc:
+        try:
+            with publication_guard():
+                catalog.stage(manifest['run_id'],'analyze','failed',error='%s: %s' % (type(exc).__name__,exc))
+                append_event(run,run_id=manifest['run_id'],stage='analyze',status='failed',
+                             error_type=type(exc).__name__,error=str(exc))
+        except Exception:
+            LOG.exception('run_id=%s stage=analyze status=failure_record_failed',manifest['run_id'])
+        raise
+
+
+def _continue_investigation(run_dir, *, additional_nodes=256, observation_ids=None):
+    from .run_continuation import continue_run
+    from perfsage.native_unit import NativeUnitCancelled
+    try:
+        return continue_run(run_dir,additional_nodes=additional_nodes,observation_ids=observation_ids)
+    except NativeUnitCancelled as exc:
+        raise AnalysisCancelled(str(exc)) from exc
+
+
+def continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None):
+    """Explicitly continue a bounded investigation and record cancellation."""
+    run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
+    # Reissuing ``continue`` is an explicit resume of this continuation lane.
+    _clear_cancellation(run,manifest['run_id'])
+    catalog=Catalog(run.parent/'catalog.sqlite')
+    try:
+        result=_continue_investigation(run,additional_nodes=additional_nodes,
+                                       observation_ids=observation_ids)
+        clean_completed_run(run,result['status'])
+        return result
+    except AnalysisCancelled as exc:
+        catalog.stage(manifest['run_id'],'continue_investigation','cancelled',error=str(exc))
+        append_event(run,run_id=manifest['run_id'],stage='continue_investigation',status='cancelled',
+                     error_type='AnalysisCancelled',error=str(exc))
+        raise
+
+
+def run_status(run_dir):
+    run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
+    stages=Catalog(run.parent/'catalog.sqlite').stages(manifest['run_id'])
+    from .result_store import read_result
+    analysis=read_result(run/'analysis.json',('stage_metrics','analysis_fingerprint','sources','constraint_revision',
+        'analysis_execution_contract')) if (run/'analysis.json').is_file() else {}
+    native_mode=analysis.get('analysis_execution_contract')=='native-complete-unit/1'
+    stage_metrics=analysis.get('stage_metrics',[])
+    by_stage={}
+    for row in stage_metrics:
+        item=by_stage.setdefault(row.get('stage','unknown'),dict(hits=0,misses=0,elapsed_ms=0.0,
+                                                                  reasons={}))
+        item['hits' if row.get('cache_hit') else 'misses']+=1
+        item['elapsed_ms']=round(item['elapsed_ms']+float(row.get('elapsed_ms',0)),3)
+        reason=row.get('cache_reason') or ('not_cacheable_or_failed' if row.get('cache_hit') is None
+                                           else 'unspecified')
+        item['reasons'][reason]=item['reasons'].get(reason,0)+1
+    extractor_backends={};scheduler_backends={};marker_backends={};trace_conversions={}
+    for source in analysis.get('sources',[]):
+        name=source.get('extractor_backend','unknown')
+        extractor_backends[name]=extractor_backends.get(name,0)+1
+        name=source.get('scheduler_backend','unknown')
+        scheduler_backends[name]=scheduler_backends.get(name,0)+1
+        name=source.get('marker_backend','unknown')
+        marker_backends[name]=marker_backends.get(name,0)+1
+        if source.get('format')=='external_binary':
+            conversion=source.get('conversion') or {}
+            name=conversion.get('semantic_version','failed_or_missing')
+            trace_conversions[name]=trace_conversions.get(name,0)+1
+    cancel_request=(read_json(_cancel_path(run)) if cancellation_requested(run) else None)
+    return dict(run_id=manifest['run_id'],run_dir=str(run),stages=stages,
+        cancellation=dict(requested=cancel_request is not None,request=cancel_request),
+        lineage=dict(parent_run_id=manifest.get('parent_run_id'),revision_kind=manifest.get('revision_kind'),
+                     revision_id=manifest.get('revision_id'),
+                     constraint_revision=analysis.get('constraint_revision')),
+        execution_backend=dict(interval='cpp' if native_mode else manifest.get('config',{}).get('backend','unknown'),
+                               trace_extractors=extractor_backends,
+                               scheduler_semantics=scheduler_backends,
+                               marker_semantics=marker_backends,
+                               trace_conversions=trace_conversions),
+        cache=dict(hits=sum(item['hits'] for item in by_stage.values()),
+                   misses=sum(item['misses'] for item in by_stage.values()),by_stage=by_stage,
+                   analysis_fingerprint=analysis.get('analysis_fingerprint'),
+                   reuse_rule=('same source/config/kernel identity reuses native units on explicit resume; completed working facts are reclaimed; failed stages never count as success'
+                       if native_mode else 'same content/parser version reuses parse, shallow and deep facts; same observation/constraints/rule digest reuses investigation; failed stages never count as success')),
+        artifacts={name:str(run/name) for name in ('import.json','analysis.json','analysis-frame-explanations.json','reconciliation.json','report.html','events.jsonl') if (run/name).is_file()})
+
+
+def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
+
+    """Publication entry consumes derived data; all reduction is native."""
+
+    from .native_execution import publish_receipts
+
+    return publish_receipts(context.execution_input(),receipts,batch_count,excluded=excluded,
+        load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
+            context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
+                result_refs=context.config.get('history_result_refs'),
+                read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
+                comparison_pairs=context.config.get('history_comparison_pairs')),
+        publish=partial(publish_trace,context))
+
+
+def publish_derived_run(manifest,run,receipts,batch_count,*,workers):
+
+    """Application facade for committed immutable case shards only."""
+
+    run=Path(run).resolve();run.mkdir(parents=True,exist_ok=False)
+
+    config=manifest['config'];catalog=Catalog(run.parent/'catalog.sqlite')
+
+    catalog.create(manifest['run_id'],config,str(run/'import.json'))
+
+    write_json(run/'import.json',manifest)
+
+    context=AnalysisContext(run,manifest,config,workers,config.get('backend','numpy'),
+
+        _analysis_fingerprint(manifest,config.get('backend','numpy')),catalog,perf_counter())
+
+    return publish_case_receipts(context,receipts,batch_count)
+

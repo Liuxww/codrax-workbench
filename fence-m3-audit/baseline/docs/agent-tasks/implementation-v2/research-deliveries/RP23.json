@@ -1,0 +1,1557 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP23",
+  "topic_name": "源码增量和知识适用性",
+  "bundle": {
+    "revision": 1,
+    "author": "探版本",
+    "reviewer": "RG6 核方案",
+    "owner": "A17 知库",
+    "date": "2026-10-18",
+    "state": "ready_for_independent_research_review_not_production_approval",
+    "next_task": "K02"
+  },
+  "question": "固定源码/编译发版/版本映射如何判定变化与是否需要重开专题？未知商业构建如何只标上游参考？",
+  "analysis_objectives": [
+    "jank",
+    "startup",
+    "interaction_latency"
+  ],
+  "boundary": {
+    "write": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP23.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP23.json"
+    ],
+    "not_modified": [
+      "native/**",
+      "src/**",
+      "src/perfsage/knowledge/**",
+      "docs/agent-tasks/sprint-20261018/ledger.json",
+      "frozen baselines and expected outputs",
+      "other agents' deliveries and reviews"
+    ],
+    "data_used": "public fixed source mirrors, project documents and project code only; no real Trace, no private source, no internal LLM, no publication",
+    "evidence_grades": [
+      "observed: existing project code executed in this session with reproducible output",
+      "source_verified: upstream/project source body read with line numbers in this session",
+      "inferred: derived from code structure, not executed",
+      "unknown: input unavailable or not publicly obtainable"
+    ]
+  },
+  "r00": {
+    "package_id": "R00-RP23",
+    "revision": "research-pool/1",
+    "k01_refs": [],
+    "k01_topic_state": "research=studied, analysis=implemented, action=missing, verification=unverified",
+    "fixed_gaps": [
+      "GAP.RP23.version-domain-dedup",
+      "GAP.RP23.unknown-commercial-build"
+    ],
+    "fixed_sources": [
+      {
+        "id": "aosp-base",
+        "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+        "pin": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "pin_kind": "commit",
+        "mirror": "outputs/public-code-baseline-20261015/aosp-base.git"
+      },
+      {
+        "id": "oh-graphic",
+        "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+        "pin": "0fa4396a14a9717472a45ca45f184338760f720a",
+        "pin_kind": "commit",
+        "mirror": "outputs/public-code-baseline-20261015/graphic.git"
+      },
+      {
+        "id": "oh-arkui",
+        "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+        "pin": "36e564869291f147d2675c1098dae483eca47ba5",
+        "pin_kind": "commit",
+        "mirror": "outputs/public-code-baseline-20261015/arkui.git"
+      }
+    ],
+    "project_refs": [
+      "src/perfsage/evolution/applicability.py",
+      "docs/architecture-v1/README.md",
+      "docs/source-workspace-research.md"
+    ],
+    "source_gap_used": [
+      "SRC-GAP.device-builds"
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "snapshot_id": "KB.aosp-hwui",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+      "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp",
+      "verification": "pinned tree/blob identity resolved on the fixed local public mirror (ls-tree blob == recorded blob, blob object local); upstream body NOT re-read in this topic because no new mechanism claim is made",
+      "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "KB.aosp-art-jit",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "blob": "4ae3cd1f88b605012d49fabc87e1e17bbe1b4663",
+      "path": "compiler/jit/jit_compiler.cc",
+      "url": "https://android.googlesource.com/platform/art/+/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/compiler/jit/jit_compiler.cc",
+      "verification": "pinned tree/blob identity resolved on the fixed local public mirror; body not re-read",
+      "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "KB.aosp-art-class-linker",
+      "repository": "https://android.googlesource.com/platform/art",
+      "commit": "ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+      "blob": "b14eaae51b6df81d003f62157dcf868005e261a7",
+      "path": "runtime/class_linker.cc",
+      "url": "https://android.googlesource.com/platform/art/+/ed6c006bd06ae060bd9698fd2cb25c4865512ec3/runtime/class_linker.cc",
+      "verification": "pinned tree/blob identity resolved on the fixed local public mirror; body not re-read",
+      "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "KB.oh-rs",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+      "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+      "verification": "pinned tree/blob identity resolved on the fixed local public mirror; body not re-read",
+      "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "KB.oh-hardware",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+      "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+      "verification": "pinned tree/blob identity resolved on the fixed local public mirror; body not re-read",
+      "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "KB.oh-arkui",
+      "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+      "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "blob": "76cc96723cdbd48426bfa3a90250425868e9c47c",
+      "path": "frameworks/core/pipeline_ng/ui_task_scheduler.cpp",
+      "url": "https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/pipeline_ng/ui_task_scheduler.cpp",
+      "verification": "pinned tree/blob identity resolved on the fixed local public mirror; body not re-read",
+      "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    },
+    {
+      "snapshot_id": "KB.aosp-native-ipc",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "1c1b6f30a428d46fa26d541de4a361d9440dee30",
+      "path": "libs/binder/IPCThreadState.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/binder/IPCThreadState.cpp",
+      "verification": "pinned tree/blob identity resolved on the fixed local public mirror; body not re-read",
+      "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+      "applicability": "upstream_reference_not_vendor_build_mapping"
+    }
+  ],
+  "project_snapshot": {
+    "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "dirty_working_tree": true,
+    "warning": "HEAD identifies the repository base only. Per-file SHA256 below fixes the bytes actually read in this topic; concurrent edits are not owned by RP23.",
+    "files": [
+      {
+        "path": "src/perfsage/evolution/source_workspace.py",
+        "sha256": "0e05adb47d7ac9ccc25931916b35c5364863196a15155d8e18b10637ab45fe5f"
+      },
+      {
+        "path": "src/perfsage/evolution/scanner.py",
+        "sha256": "a3f5c2275b136aee98fcd073e2f18003bb704826b009fcf4c54785aca2e0a37a"
+      },
+      {
+        "path": "src/perfsage/evolution/store.py",
+        "sha256": "a429ab08be4f574f04fdf1f753d4bbac3d1510a4df477171f4744affe03a6a5a"
+      },
+      {
+        "path": "src/perfsage/evolution/review.py",
+        "sha256": "f74ed43ae2b0305b456f33c54fa3863b41930249e52ef01d55b397b075e74444"
+      },
+      {
+        "path": "src/perfsage/evolution/research.py",
+        "sha256": "8cdaaf472d776b1c0e91d39e47a7bbdfc81676a8ac53c08296120552db4efbe9"
+      },
+      {
+        "path": "src/perfsage/evolution/baseline.py",
+        "sha256": "005185efed304f755a1079030cd66ecc2a1aa0f1f77127c67f1fd5a6627a1b7c"
+      },
+      {
+        "path": "src/perfsage/evolution/applicability.py",
+        "sha256": "c9c192fe2ca446db1d4252f1a2816d12c0888540b0fb806085a966b64f2a1b1d"
+      },
+      {
+        "path": "src/perfsage/evolution/gaps.py",
+        "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7"
+      },
+      {
+        "path": "src/perfsage/evolution/pipeline.py",
+        "sha256": "566dffa316b84d5b6316b5a6aba3874150aecf9e46681277f12e6d00497fc9ca"
+      },
+      {
+        "path": "src/perfsage/evolution/implementation.py",
+        "sha256": "1c6f7e2a94f1e6de7282da6dc317bc58f168e7e3c0917c339c42ae2de3d21367"
+      },
+      {
+        "path": "src/perfsage/evolution/runtime.py",
+        "sha256": "ae60b7682daf517bf00b3bc5e762703f0b0f107461b452000757c85cd33b7658"
+      },
+      {
+        "path": "src/perfsage/evolution/packages.py",
+        "sha256": "b71602060bf510051804115dcb92f1d7eb8ceabdf9be5460a891d7e33e1306a2"
+      },
+      {
+        "path": "src/perfsage/evolution/cli.py",
+        "sha256": "fd4e7623311f0f42e4027548e621db9d0816b3f5bcb6fea8175b97bf84962639"
+      },
+      {
+        "path": "src/perfsage/knowledge/coverage_matrix.py",
+        "sha256": "bc3d4e0ce4e410d06f438bf4d57fc668b4366f4f6a05c3a6f0e772c67cf2834f"
+      },
+      {
+        "path": "src/perfsage/knowledge/research_pool.py",
+        "sha256": "113f6632a2e4759ed37b86bf1174a75625f1d97bc95c1eb04b5262825d88cefd"
+      },
+      {
+        "path": "src/perfsage/knowledge/public_mechanism_baseline.json",
+        "sha256": "146eec7c0028127ec68a94d08bfc9f90bea74da74ae74007e3392cbf864e2e57",
+        "canonical_json_sha256": "abf1654d9f4e3770a99557cd35ae22e9254e19c474c34262b79d6f8c66d0f2d2"
+      },
+      {
+        "path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+        "sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e"
+      },
+      {
+        "path": "src/perfsage/knowledge/research_pool_index.json",
+        "sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885"
+      },
+      {
+        "path": "src/perfsage/analysis/public_mechanisms.py",
+        "sha256": "3384487091afce6693f188ff49ccabbecae2928a1a7411d2ee281e47680f8fba"
+      },
+      {
+        "path": "src/perfsage/vnext/run_identity.py",
+        "sha256": "d31cadd6c915ace3e4b8e03d8b0a234fba56f758b3c956fe9c9de33786750007"
+      },
+      {
+        "path": "src/perfsage/runtime/artifacts.py",
+        "sha256": "69e9cde3fc91150d22a0d041f15919cc86840cb9569fcd88ce1e47a4b9f63fd1"
+      },
+      {
+        "path": "native/public_mechanisms.cpp",
+        "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290"
+      },
+      {
+        "path": "native/unit_supplementary_explanations.cpp",
+        "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+      },
+      {
+        "path": "native/unit_optimization_knowledge.cpp",
+        "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4"
+      },
+      {
+        "path": "native/unit_optimization_knowledge.h",
+        "sha256": "581e2e968a68435bca6b0dbc069173b286e1758ca3733c7b4a56302d2eee2ca6"
+      },
+      {
+        "path": "native/unit_optimization_advisor.cpp",
+        "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7"
+      },
+      {
+        "path": "native/unit_source_verification.cpp",
+        "sha256": "61da852c5a2d0158019356d00d732d4896547131ea75ce91c588fd2d4e4bf63b"
+      },
+      {
+        "path": "tests/test_source_workspace.py",
+        "sha256": "ae91e81ece1b47c9ac042a1d9892f9a240e87f33a2f6465433e728750ae8e8c0"
+      },
+      {
+        "path": "tests/test_knowledge_coverage_matrix.py",
+        "sha256": "8ee4b782bf307bf174c31c9f1dde6b950e855301f5c83a93e2e9bffbbe449c66"
+      },
+      {
+        "path": "tests/test_evolution_gaps.py",
+        "sha256": "6571111b542540320c38b1ea52d47e0c999f191ba646b5febf7c05a62870522b"
+      },
+      {
+        "path": "docs/architecture-v1/README.md",
+        "sha256": "1fdff16c860ccef6e4882c0950c3d671b14086bfa936e1757218631451ffca0f"
+      },
+      {
+        "path": "docs/source-workspace-research.md",
+        "sha256": "950af7e2ad83019c566e257609223ab11905bdb0dacbb5b0ed1d70fc656dc476"
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+        "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9"
+      },
+      {
+        "path": "AGENTS.md",
+        "sha256": "6348e3d188e8aef4266d1943fb6e3c9fb70e2b83619b7cd09c8f94fab1040e52"
+      }
+    ]
+  },
+  "reliable_conclusions": [
+    {
+      "id": "C1",
+      "statement": "Version applicability is exact component + exact reviewed commit + capture semantics; product version strings never order or approximate.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/applicability.py:8-23",
+        "src/perfsage/evolution/applicability.py:26-46"
+      ],
+      "boundary": "mapping_evidence is only required to be a non-empty string; its content is not validated."
+    },
+    {
+      "id": "C2",
+      "statement": "Unknown commercial builds are labelled upstream reference only, in both the Python projection and the native advisor, with device_source_location_verified=false.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/analysis/public_mechanisms.py:95-98",
+        "src/perfsage/analysis/public_mechanisms.py:107",
+        "native/unit_optimization_advisor.cpp:147-148",
+        "native/unit_optimization_advisor.cpp:154-168",
+        "src/perfsage/evolution/runtime.py:36-51"
+      ]
+    },
+    {
+      "id": "C3",
+      "statement": "Research input identity is a content digest over the frozen packet plus model/endpoint; a moving HEAD cannot re-pin an in-flight baseline.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/baseline.py:38-40",
+        "src/perfsage/evolution/store.py:10-11",
+        "src/perfsage/evolution/research.py:75-78",
+        "tests/test_source_workspace.py:55-72"
+      ],
+      "boundary": "Test assertion read from source; not re-executed in this sandbox (see missing)."
+    },
+    {
+      "id": "C4",
+      "statement": "Within one generation unchanged blobs are skipped, and unchanged commit maps plus unchanged chunking policy reuse the previous generation with zero research.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/scanner.py:35-38",
+        "src/perfsage/evolution/source_workspace.py:87",
+        "src/perfsage/evolution/source_workspace.py:121-123",
+        "src/perfsage/evolution/source_workspace.py:129-131",
+        "src/perfsage/evolution/store.py:23"
+      ],
+      "boundary": "Cross-generation dedup key is (path, git diff set), not content (blob)."
+    },
+    {
+      "id": "C5",
+      "statement": "Deletion and rename are explicit outputs (source_files.state=deleted, handoff.removed) and are never silently dropped.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/source_workspace.py:124-126",
+        "src/perfsage/evolution/source_workspace.py:159-161",
+        "src/perfsage/evolution/source_workspace.py:231-234",
+        "tests/test_source_workspace.py:75-84"
+      ],
+      "boundary": "A deletion produces no research packet and no gap; prior knowledge that cited that file is not re-examined."
+    },
+    {
+      "id": "C6",
+      "statement": "An unchanged blob does NOT guarantee zero cost: inventory-version, chunking-policy or plan changes re-scan or re-chunk, and a marker-rule change re-queues the whole file text.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/scanner.py:8",
+        "src/perfsage/evolution/scanner.py:36-55",
+        "src/perfsage/evolution/source_workspace.py:88",
+        "src/perfsage/evolution/baseline.py:23-25",
+        "src/perfsage/evolution/baseline.py:107-114"
+      ]
+    },
+    {
+      "id": "C7",
+      "statement": "The dedup key is digest(mechanism_id, missing_condition, version_domain[], fact_capabilities[]) and a new request is created only for a new counterexample on the same snapshot, or for a new snapshot.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/gaps.py:92-97",
+        "src/perfsage/evolution/gaps.py:140-145",
+        "src/perfsage/evolution/gaps.py:45-65",
+        "src/perfsage/knowledge/research_pool.py:348-371",
+        "tests/test_evolution_gaps.py:34-50",
+        "tests/test_evolution_gaps.py:105-115",
+        "tests/test_evolution_gaps.py:118-123"
+      ],
+      "boundary": "version_domain values are free-form strings; only non-emptiness is enforced."
+    },
+    {
+      "id": "C8",
+      "statement": "Public/internal access-domain isolation is default-deny at configuration, research, provenance, orchestration, artifact storage and private-workspace boundaries.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/cli.py:52-56",
+        "src/perfsage/evolution/research.py:45",
+        "src/perfsage/evolution/research.py:100-101",
+        "src/perfsage/evolution/review.py:27-28",
+        "src/perfsage/evolution/review.py:125-129",
+        "src/perfsage/evolution/pipeline.py:137-138",
+        "src/perfsage/evolution/pipeline.py:146-150",
+        "src/perfsage/runtime/artifacts.py:24-30",
+        "src/perfsage/runtime/artifacts.py:68-75",
+        "src/perfsage/evolution/implementation.py:34-39",
+        "src/perfsage/evolution/baseline.py:36-37"
+      ],
+      "boundary": "The chain does not validate delivered research artifacts' source references."
+    },
+    {
+      "id": "C9",
+      "statement": "The knowledge-to-kernel pin is a canonical-JSON digest + a hand-written kernel constant + an embedded literal that equals the canonical JSON today.",
+      "evidence_grade": "observed",
+      "refs": [
+        "src/perfsage/analysis/public_mechanisms.py:44-53",
+        "native/public_mechanisms.cpp:87-89",
+        "native/unit_supplementary_explanations.cpp:2437-2448",
+        "src/perfsage/knowledge/coverage_matrix.py:270-280"
+      ],
+      "observed_output": "validate=0; canonical sha256 == embedded sha256 == abf1654d9f4e3770a99557cd35ae22e9254e19c474c34262b79d6f8c66d0f2d2; embedded bytes == canonical bytes",
+      "boundary": "K01 checks that the digest string appears in the kernel source file, not that the embedded literal equals the JSON; mismatch is only caught at runtime."
+    },
+    {
+      "id": "C10",
+      "statement": "Knowledge revision changes produce a new proposal identity and a new analysis fingerprint; old analysis results are not rewritten.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "native/unit_optimization_advisor.cpp:146",
+        "native/unit_optimization_advisor.cpp:211",
+        "src/perfsage/vnext/run_identity.py:28-44",
+        "src/perfsage/evolution/packages.py:118-135",
+        "src/perfsage/evolution/packages.py:153-164"
+      ],
+      "boundary": "The fingerprint binds the human-maintained baseline version string, not the content digest."
+    },
+    {
+      "id": "C11",
+      "statement": "An actual change location requires a snapshot path + sha256 + line and an exact visible code block; any mismatch degrades with an explicit reason instead of silently keeping the old site.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "native/unit_source_verification.cpp:63-113"
+      ]
+    },
+    {
+      "id": "C12",
+      "statement": "Core snapshot digests invalidate prepared implementation tasks and evaluations instead of silently rebasing.",
+      "evidence_grade": "source_verified",
+      "refs": [
+        "src/perfsage/evolution/implementation.py:23-31",
+        "src/perfsage/evolution/implementation.py:114-115",
+        "src/perfsage/evolution/pipeline.py:188",
+        "src/perfsage/evolution/pipeline.py:191-193"
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "gap_id": "GAP.RP23.version-domain-dedup",
+      "disposition": "implemented",
+      "reason": "Dedup key (mechanism, missing condition, version domain, fact capability) and its reopen/no-reopen semantics already exist with positive and negative tests; what remains open is value canonicalisation, not the key.",
+      "implementation_refs": [
+        "src/perfsage/evolution/gaps.py:92-97",
+        "src/perfsage/evolution/gaps.py:140-145",
+        "tests/test_evolution_gaps.py:34-50",
+        "tests/test_evolution_gaps.py:105-115"
+      ],
+      "proposal_refs": [
+        "RP23.P01.version-domain-dedup-implemented",
+        "RP23.P02.canonical-version-identity"
+      ],
+      "k02_note": "Mark the key part implemented; keep the gap open only for the canonical value vocabulary (G1)."
+    },
+    {
+      "gap_id": "GAP.RP23.unknown-commercial-build",
+      "disposition": "no_observable_rule",
+      "reason": "Upstream-reference-only labelling and the closed ineligible-reason set are implemented; the device component build map itself is not publicly obtainable (R00 SRC-GAP.device-builds), so no device matching rule can be derived from public source.",
+      "implementation_refs": [
+        "src/perfsage/evolution/applicability.py:26-46",
+        "src/perfsage/analysis/public_mechanisms.py:95-98",
+        "native/unit_optimization_advisor.cpp:147-168"
+      ],
+      "proposal_refs": [],
+      "k02_note": "Keep open as an input gap for authorised build mapping; do not invent a device rule."
+    },
+    {
+      "gap_id": "GAP.RP23.version-domain-vocabulary",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "Two spellings of one version domain produce two gap ids (measured); the R00 reception records prose with 8-hex abbreviations while the code/tests imply component@version and applicability requires 40/64-hex commits.",
+      "proposal_refs": [
+        "RP23.P02.canonical-version-identity"
+      ],
+      "required_facts": [
+        "canonical component vocabulary from the frozen R00 source catalog",
+        "server-frozen repository alias list",
+        "decision on whether legacy free-text version_domain is kept as legacy_unparsed"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP23.delivery-source-domain-gate",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "Delivered research bundles are checked for proposal keys and file digests but their source_snapshot_refs are never resolved against the frozen public catalog, so the isolation chain ends before the artifact.",
+      "proposal_refs": [
+        "RP23.P03.delivery-source-domain-gate"
+      ],
+      "required_facts": [
+        "R00 catalog as the single allow-list",
+        "rule for pin-only references (blob/path null)",
+        "bounded read budget for author artifacts"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP23.knowledge-pin-resolution",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "K01 only asserts that the baseline digest string appears in the kernel file; it does not assert embedded-literal equality, does not resolve recipe URL commits against the catalog, and does not resolve baseline (commit,path,blob) triples. All three hold today when checked by hand.",
+      "proposal_refs": [
+        "RP23.P04.knowledge-pin-resolution"
+      ],
+      "required_facts": [
+        "decision on offline (K01) vs build-time ownership",
+        "repository canonical form shared with P02",
+        "behaviour when a local mirror is absent"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP23.upstream-staleness-reopen",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "No deterministic step compares a knowledge citation's recorded blob with a target commit, so 'upstream file changed -> re-open this mechanism' (and 'unchanged blob -> do not re-open') is manual; source deletions produce no gap.",
+      "proposal_refs": [
+        "RP23.P05.upstream-staleness-targeted-reopen"
+      ],
+      "required_facts": [
+        "explicit target commit supplied by the operator (never auto-follow HEAD)",
+        "local mirror mapping from the frozen catalog",
+        "gap kind choice from the K01 vocabulary (stale_artifact / version_unmapped)"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP23.incremental-text-reuse",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "A changed blob re-queues every 64-line chunk; an identical-blob rename re-queues under the new path; a marker-rule change re-queues the whole file text instead of the new marker excerpts.",
+      "proposal_refs": [
+        "RP23.P06.incremental-text-reuse"
+      ],
+      "required_facts": [
+        "decision on a text-identity research key (research.py identity contract change)",
+        "hunk-to-chunk intersection rule and its counterexamples",
+        "cross-file dependency boundary for reused chunks"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP23.analysis-identity-digest",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "The analysis fingerprint binds the baseline version string, not its content digest, although D16/E05 require digest invalidation; this is a business revision with cache-wide impact.",
+      "proposal_refs": [
+        "RP23.P07.analysis-identity-baseline-digest"
+      ],
+      "required_facts": [
+        "G00 decision whether knowledge content change must invalidate old analysis",
+        "explicit one-time invalidation and rollback plan",
+        "statement that this is not a structural refactor"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP23.P01.version-domain-dedup-implemented",
+      "question_id": "GAP.RP23.version-domain-dedup",
+      "proposal_type": "existing_capability_evidence",
+      "title": "去重键与重开语义已实现：按机制/缺失条件/版本域/事实能力，不重复开发",
+      "disposition": "implemented",
+      "status": "existing_capability_with_located_tests_no_new_code",
+      "fixed_source_evidence": [],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/evolution/gaps.py",
+          "line_range": [92, 97],
+          "symbol": "observe / identity_fields",
+          "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7"
+        },
+        {
+          "path": "src/perfsage/evolution/gaps.py",
+          "line_range": [140, 145],
+          "symbol": "revisions reuse unless a new counterexample appears",
+          "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7"
+        },
+        {
+          "path": "src/perfsage/knowledge/research_pool.py",
+          "line_range": [348, 371],
+          "symbol": "_validate_reception dedupe_groups",
+          "sha256": "113f6632a2e4759ed37b86bf1174a75625f1d97bc95c1eb04b5262825d88cefd"
+        },
+        {
+          "path": "tests/test_evolution_gaps.py",
+          "line_range": [34, 50],
+          "symbol": "repeated occurrences do not repeat research",
+          "sha256": "6571111b542540320c38b1ea52d47e0c999f191ba646b5febf7c05a62870522b"
+        },
+        {
+          "path": "tests/test_evolution_gaps.py",
+          "line_range": [105, 115],
+          "symbol": "new version domain vs new source revision reopen",
+          "sha256": "6571111b542540320c38b1ea52d47e0c999f191ba646b5febf7c05a62870522b"
+        },
+        {
+          "path": "tests/test_evolution_gaps.py",
+          "line_range": [118, 123],
+          "symbol": "concurrent occurrences create one request",
+          "sha256": "6571111b542540320c38b1ea52d47e0c999f191ba646b5febf7c05a62870522b"
+        }
+      ],
+      "required_facts": [
+        "mechanism_id (canonical id)",
+        "missing_condition (text)",
+        "version_domain (non-empty list of strings)",
+        "fact_capabilities (list of strings)",
+        "a frozen source_snapshot (baseline manifest or source generation)"
+      ],
+      "causal_conditions": [
+        "Same identity tuple and same source snapshot => the original research request is reused; wording and occurrence locations cannot cause duplicate research",
+        "A new counterexample on the same snapshot or a new snapshot creates a new revision with parent_request_id, never overwriting the old request"
+      ],
+      "counterexamples": [
+        "A different source snapshot with an unchanged identity tuple must reopen the request (design, not a duplicate)",
+        "Changing the free-text version_domain must NOT be used to force a reopen, because that is exactly the canonicalisation gap P02 addresses"
+      ],
+      "version_scope": {
+        "layer": "offline evolution/knowledge tooling",
+        "project_files": "see current_implementation_refs sha256",
+        "upstream": "not applicable; no Trace facts involved"
+      },
+      "before_after_behavior": {
+        "before": "Key and reopen semantics implemented and tested",
+        "after": "No change; K02 should mark the key implemented instead of re-implementing it"
+      },
+      "implementation_target": {
+        "owner": "A17 (K02) with A09 for gaps.py",
+        "python": "none (evidence only)",
+        "cpp": "none",
+        "change": "record the capability; do not re-derive the key or add a parallel dedup store"
+      },
+      "budget_cost": {
+        "policy": "no added cost",
+        "complexity": "none",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not applicable"
+      },
+      "test_cases": [
+        {
+          "id": "P01+",
+          "input": "Same tuple, different wording/evidence refs/no-op capability duplicates",
+          "expected": "created=false, same request_id",
+          "existing_refs": [
+            {
+              "path": "tests/test_evolution_gaps.py",
+              "line_range": [34, 50]
+            }
+          ]
+        },
+        {
+          "id": "P01-",
+          "input": "Empty version_domain, unknown kind, unrelated gap_ref, non-frozen snapshot",
+          "expected": "ValueError; no silent dedupe",
+          "existing_refs": [
+            {
+              "path": "tests/test_evolution_gaps.py",
+              "line_range": [126, 133]
+            }
+          ]
+        }
+      ],
+      "missing": [
+        "The tmp_path-based tests were not re-executed in this sandbox (PermissionError); claims rest on source reading of implementation and expectations"
+      ],
+      "duplicate_of": [],
+      "increment": "None. Records an existing capability with located implementation and tests so K02 does not rebuild it.",
+      "related_existing_refs": [
+        "K01:GAP.RP23.version-domain-dedup"
+      ]
+    },
+    {
+      "proposal_key": "RP23.P02.canonical-version-identity",
+      "question_id": "GAP.RP23.version-domain-vocabulary",
+      "new_gap": true,
+      "proposal_type": "fact_and_matching_constraint",
+      "title": "版本域与仓库身份需要规范形：同一版本域的不同写法目前产生不同缺口身份",
+      "disposition": "needs_context",
+      "status": "measured_identity_split_requires_shared_vocabulary",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "KB.aosp-hwui",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "exact_excerpt": null,
+          "evidence_state": "pin_resolved_blob_matched_body_not_inspected",
+          "semantics": "Catalog identity for this repository is the github.com/aosp-mirror URL, while native/unit_optimization_knowledge.cpp cites the same commit through android.googlesource.com/platform/frameworks/base."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/evolution/applicability.py",
+          "line_range": [39, 40],
+          "symbol": "matches exact repository string + commit membership",
+          "sha256": "c9c192fe2ca446db1d4252f1a2816d12c0888540b0fb806085a966b64f2a1b1d"
+        },
+        {
+          "path": "src/perfsage/evolution/gaps.py",
+          "line_range": [92, 97],
+          "symbol": "gap identity includes free-form version_domain strings",
+          "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7"
+        },
+        {
+          "path": "src/perfsage/knowledge/research_pool.py",
+          "line_range": [348, 371],
+          "symbol": "_validate_reception checks presence only",
+          "sha256": "113f6632a2e4759ed37b86bf1174a75625f1d97bc95c1eb04b5262825d88cefd"
+        },
+        {
+          "path": "src/perfsage/evolution/review.py",
+          "line_range": [61, 89],
+          "symbol": "research_url_aliases + trailing slash/.git normalisation for provenance",
+          "sha256": "f74ed43ae2b0305b456f33c54fa3863b41930249e52ef01d55b397b075e74444"
+        }
+      ],
+      "required_facts": [
+        "canonical component id from the R00 source_catalog",
+        "40-hex commit",
+        "server-frozen repository alias list (R00 catalog url + research_url_aliases)",
+        "separate free-text note field so wording cannot change identity"
+      ],
+      "observable_edges": [
+        "observed: ['AOSP base 99b01a65'] and ['aosp-base@99b01a65cc4c104933788b3143285ab6bae65827'] hash to different gap ids (2dd2e7d0... vs bfdb1bbf...)",
+        "source_verified: R00 review_reception version_domain values are prose with 8-hex abbreviations and Chinese annotations",
+        "source_verified: review.py normalises repository aliases for provenance, applicability.matches does not"
+      ],
+      "causal_conditions": [
+        "Normalisation must be loss-free and map back to the frozen catalog entry",
+        "Alias resolution must come from a server-frozen list only; model/user input can never extend it",
+        "Old ids must not be reused or reordered; legacy free-text domains stay as legacy_unparsed"
+      ],
+      "counterexamples": [
+        "Prefix matching would conflate platform_frameworks_base with platform_frameworks_av",
+        "Version ranges/ordering would violate the explicit 'product version strings are not ordering' rule",
+        "Hashing the human annotation together with the identity reintroduces the current defect"
+      ],
+      "version_scope": {
+        "layer": "knowledge/evolution metadata",
+        "project_files": "see current_implementation_refs sha256",
+        "device_build_mapping": "unknown; this proposal does not claim device applicability",
+        "other_versions": "not automatically applicable"
+      },
+      "before_after_behavior": {
+        "before": "Same version domain written two ways creates two gaps; one commit has two repository strings",
+        "after": "Canonical component@commit identifies one gap; repository aliases resolve through the frozen list; annotations are carried but not hashed; legacy values are preserved and flagged"
+      },
+      "implementation_target": {
+        "owner": "A17 (vocabulary + validation); A09 for gaps.py identity field; A00 to fix the aosp-base canonical repository string",
+        "python": [
+          "src/perfsage/knowledge/research_pool.py::_validate_reception",
+          "src/perfsage/evolution/gaps.py::observe"
+        ],
+        "cpp": "none - this is metadata identity, not a Trace computation; adding it to the kernel would duplicate parser/metadata duties",
+        "change": "Validate and canonicalise version_domain against the frozen catalog; do NOT relax applicability.matches in the same change"
+      },
+      "budget_cost": {
+        "policy": "pure string validation; no Trace, no model, no new query budget",
+        "complexity": "bounded by catalog size (17 sources); validate() currently ~0.057 s",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed; this prevents duplicate research, it is not a runtime gain"
+      },
+      "test_cases": [
+        {
+          "id": "P02+",
+          "input": "version_domain written as the catalog alias and as component@commit for the same source",
+          "expected": "identical gap_id; catalog validation passes"
+        },
+        {
+          "id": "P02-",
+          "input": "8-hex abbreviation, unknown component, comment-bearing string, prefix-similar repository",
+          "expected": "rejected with an explicit reason; no silent merge"
+        },
+        {
+          "id": "P02-legacy",
+          "input": "Existing R00 review_reception prose version_domain values",
+          "expected": "accepted as legacy_unparsed and preserved verbatim; no id rewrite"
+        }
+      ],
+      "missing": [
+        "Decision on the one canonical repository string for frameworks/base",
+        "Whether applicability.matches should ever accept aliases (needs A00 contract revision; this proposal says not now)"
+      ],
+      "duplicate_of": [],
+      "increment": "Adds a shared canonical vocabulary on top of an already implemented key; does not re-implement dedup or version matching.",
+      "related_existing_refs": [
+        "K01:GAP.RP23.version-domain-dedup",
+        "K01:baselines.recipe_knowledge",
+        "K01:baselines.public_mechanism_baseline"
+      ]
+    },
+    {
+      "proposal_key": "RP23.P03.delivery-source-domain-gate",
+      "question_id": "GAP.RP23.delivery-source-domain-gate",
+      "new_gap": true,
+      "proposal_type": "mechanism_and_fact",
+      "title": "研究产物中的源码引用必须能被冻结公开目录解析，否则隔离链在交付端断开",
+      "disposition": "needs_context",
+      "status": "gap_identified_no_validation_today",
+      "fixed_source_evidence": [],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/knowledge/research_pool.py",
+          "line_range": [230, 246],
+          "symbol": "_author_keys reads only proposal_key",
+          "sha256": "113f6632a2e4759ed37b86bf1174a75625f1d97bc95c1eb04b5262825d88cefd"
+        },
+        {
+          "path": "src/perfsage/knowledge/research_pool.py",
+          "line_range": [277, 297],
+          "symbol": "artifact existence + sha256 drift only",
+          "sha256": "113f6632a2e4759ed37b86bf1174a75625f1d97bc95c1eb04b5262825d88cefd"
+        },
+        {
+          "path": "src/perfsage/evolution/review.py",
+          "line_range": [71, 97],
+          "symbol": "the existing provenance gate that the delivery check should mirror",
+          "sha256": "f74ed43ae2b0305b456f33c54fa3863b41930249e52ef01d55b397b075e74444"
+        }
+      ],
+      "required_facts": [
+        "R00 source_catalog (id, repository, pin) as the allow-list",
+        "document_sources URLs as the only allowed non-commit references",
+        "explicit rule for pin-only references (blob/path null)",
+        "bounded read budget per author artifact"
+      ],
+      "observable_edges": [
+        "source_verified: research_pool validate() never reads source_snapshot_refs",
+        "observed: the 11 existing delivery JSON files are 40258..197395 bytes, all inside the 4 MiB read bound"
+      ],
+      "causal_conditions": [
+        "A reference is valid only if it resolves to a catalog entry with a matching pin",
+        "Device/vendor facts may only appear as unknown/needs_context, never as resolved references",
+        "Failures must be collected as problems, not raised, so one bad artifact does not stop the review round"
+      ],
+      "counterexamples": [
+        "A public file with the same name is not device evidence",
+        "Placeholder references with blob/path null must not be a loophole; they must be explicitly declared as pin-only",
+        "Internal mirror ids in a public topic must be rejected even if the commit string looks valid"
+      ],
+      "version_scope": {
+        "layer": "knowledge layer validation over frozen catalog",
+        "device_build_mapping": "unknown"
+      },
+      "before_after_behavior": {
+        "before": "A delivery can cite any repository/commit; only file digests and proposal keys are checked",
+        "after": "Out-of-catalog or domain-violating references are reported at reception; valid artifacts pass unchanged"
+      },
+      "implementation_target": {
+        "owner": "A17 (K02 reception)",
+        "python": [
+          "src/perfsage/knowledge/research_pool.py::_validate_reception"
+        ],
+        "cpp": "none - static artifact validation over metadata",
+        "change": "Add a source-reference resolver modelled on review.SourceVerifier's identity checks, but against the frozen catalog only (no Git access needed)"
+      },
+      "budget_cost": {
+        "policy": "bounded reads of author artifacts only; no Trace, no model",
+        "complexity": "O(references) string lookups; existing artifacts fit the 4 MiB bound",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed"
+      },
+      "test_cases": [
+        {
+          "id": "P03+",
+          "input": "Current RP01-RP08, RP17, RP27, RP31 bundles",
+          "expected": "all source references resolve; no problems added"
+        },
+        {
+          "id": "P03-",
+          "input": "Out-of-catalog commit, internal mirror id, file:// path, 8-hex commit",
+          "expected": "each produces a problem entry; validator still returns a list"
+        }
+      ],
+      "missing": [
+        "Whether any future topic is allowed to reference authorised device sources (today all 32 topics declare public catalogs)"
+      ],
+      "duplicate_of": [],
+      "increment": "Closes the last hop of an isolation chain that is already default-deny everywhere else (C8).",
+      "related_existing_refs": [
+        "K01:GAP.X-KB.nine-orphan-artifacts",
+        "R00:source_gaps"
+      ]
+    },
+    {
+      "proposal_key": "RP23.P04.knowledge-pin-resolution",
+      "question_id": "GAP.RP23.knowledge-pin-resolution",
+      "new_gap": true,
+      "proposal_type": "fact_and_verification",
+      "title": "知识 pin 必须可解析且内容一致：嵌入字面量、配方 commit、baseline 三元组三类校验前移到离线",
+      "disposition": "needs_context",
+      "status": "three_checks_feasible_and_true_today_missing_offline_assertion",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "KB.aosp-hwui",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "exact_excerpt": null,
+          "evidence_state": "ls-tree blob matched recorded blob on fixed mirror; body not inspected"
+        },
+        {
+          "snapshot_id": "KB.oh-rs",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "exact_excerpt": null,
+          "evidence_state": "ls-tree blob matched recorded blob on fixed mirror; body not inspected"
+        },
+        {
+          "snapshot_id": "KB.oh-arkui",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "76cc96723cdbd48426bfa3a90250425868e9c47c",
+          "path": "frameworks/core/pipeline_ng/ui_task_scheduler.cpp",
+          "exact_excerpt": null,
+          "evidence_state": "ls-tree blob matched recorded blob on fixed mirror; body not inspected"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/knowledge/coverage_matrix.py",
+          "line_range": [270, 280],
+          "symbol": "baseline digest presence + recipe revision presence",
+          "sha256": "bc3d4e0ce4e410d06f438bf4d57fc668b4366f4f6a05c3a6f0e772c67cf2834f"
+        },
+        {
+          "path": "native/public_mechanisms.cpp",
+          "line_range": [87, 89],
+          "symbol": "perfsage_public_mechanisms_baseline constant",
+          "sha256": "a7c9713a58c534107f45d06e78087475ed65c12edfd671f247f18da13525c290"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "line_range": [2437, 2448],
+          "symbol": "public_registry embedded literal + runtime digest check",
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+        },
+        {
+          "path": "native/unit_optimization_knowledge.cpp",
+          "line_range": [6, 21],
+          "symbol": "recipe reference URLs with pinned 40-hex commits",
+          "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4"
+        },
+        {
+          "path": "src/perfsage/analysis/public_mechanisms.py",
+          "line_range": [44, 53],
+          "symbol": "_verified_baseline canonicalisation",
+          "sha256": "3384487091afce6693f188ff49ccabbecae2928a1a7411d2ee281e47680f8fba"
+        }
+      ],
+      "required_facts": [
+        "canonical JSON serialisation (sort_keys, compact separators, ensure_ascii=False)",
+        "local mirror path per catalog source",
+        "exact commit for each recipe reference and baseline source",
+        "policy for absent mirrors or absent blobs"
+      ],
+      "observable_edges": [
+        "observed: validate()==0 while embedded literal bytes equal the canonical JSON of public_mechanism_baseline.json (both sha256 abf1654d...)",
+        "observed: 7/7 baseline sources resolve ls-tree blob == recorded blob with the blob object present locally",
+        "source_verified: 5 of 5 commit-bearing recipe URLs match source_catalog pins; one uses a different repository URL host for the same commit"
+      ],
+      "causal_conditions": [
+        "A recorded pin is trustworthy only if it resolves to the same blob/path at the recorded commit",
+        "Any mismatch degrades explicitly; knowledge and kernel constants are never auto-edited",
+        "Checks must not trigger Git lazy fetch and must not read blobs when ls-tree suffices"
+      ],
+      "counterexamples": [
+        "Commit existence is not blob equality (shallow/partial mirrors)",
+        "Comparing the embedded literal as raw text rather than as canonical JSON produces false failures",
+        "git show commit:path can require blob fetch and must not replace ls-tree for the identity check"
+      ],
+      "version_scope": {
+        "layer": "knowledge layer + read-only kernel artefacts",
+        "baseline_versions": [
+          "public-mechanisms/9-hitrace-envelope",
+          "optimization-knowledge/4-resource-solutions"
+        ],
+        "device_build_mapping": "unknown; a resolved pin is not device applicability"
+      },
+      "before_after_behavior": {
+        "before": "A tampered embedded literal or a wrong recipe/baseline pin passes offline validation and fails only at runtime or never",
+        "after": "All three pin classes are asserted offline; failures name the exact mechanism/source/path"
+      },
+      "implementation_target": {
+        "owner": "A17 (K01 validator); A01 if build-time checking is also wanted",
+        "python": [
+          "src/perfsage/knowledge/coverage_matrix.py::validate",
+          "new narrow resolver reusing scanner.git / review.SourceVerifier.git (no second Git layer)"
+        ],
+        "cpp": "read-only: native/public_mechanisms.cpp constant and native/unit_supplementary_explanations.cpp literal stay unchanged; do not move knowledge IO into the kernel",
+        "change": "Add offline assertions; no behaviour change in analysis"
+      },
+      "budget_cost": {
+        "policy": "offline only; about 13 ls-tree calls for baseline/lifecycle sources plus one 11.5 KB literal compare",
+        "complexity": "bounded metadata reads (2 MiB cap already in place)",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed"
+      },
+      "test_cases": [
+        {
+          "id": "P04+",
+          "input": "Current repository state",
+          "expected": "validate()==[]; all pins resolve; embedded literal equals canonical JSON"
+        },
+        {
+          "id": "P04-",
+          "input": "In-memory copy: change one character of the embedded registry literal without changing the constant",
+          "expected": "explicit problem naming the embedded literal, not a silent pass"
+        },
+        {
+          "id": "P04-",
+          "input": "In-memory copy: recipe commit replaced by deadbeef...",
+          "expected": "explicit 'pin not in frozen catalog' problem"
+        },
+        {
+          "id": "P04-unavailable",
+          "input": "Local mirror absent",
+          "expected": "unavailable status, never current"
+        }
+      ],
+      "missing": [
+        "Decision whether the canonical repository form is settled by P02 first (otherwise the recipe URL check false-fails)",
+        "Build-time ownership decision (A01)"
+      ],
+      "duplicate_of": [],
+      "increment": "Converts three manual/runtime-only invariants into offline assertions that already hold today.",
+      "related_existing_refs": [
+        "K01:baselines.public_mechanism_baseline",
+        "K01:baselines.recipe_knowledge"
+      ]
+    },
+    {
+      "proposal_key": "RP23.P05.upstream-staleness-targeted-reopen",
+      "question_id": "GAP.RP23.upstream-staleness-reopen",
+      "new_gap": true,
+      "proposal_type": "mechanism_and_optimization",
+      "title": "上游固定源码变化按 blob 判定并定向开缺口；未变 blob 不重开研究",
+      "disposition": "needs_context",
+      "status": "feasible_today_no_detector_exists",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "KB.aosp-hwui",
+          "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "exact_excerpt": null,
+          "evidence_state": "citation coordinates only; body not inspected"
+        },
+        {
+          "snapshot_id": "KB.oh-hardware",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "exact_excerpt": null,
+          "evidence_state": "citation coordinates only; body not inspected"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/knowledge/public_mechanism_baseline.json",
+          "line_range": [6, 14],
+          "symbol": "sources with repository/commit/path/blob",
+          "sha256": "146eec7c0028127ec68a94d08bfc9f90bea74da74ae74007e3392cbf864e2e57"
+        },
+        {
+          "path": "src/perfsage/evolution/gaps.py",
+          "line_range": [82, 165],
+          "symbol": "observe - the producer/consumer boundary the detector must feed",
+          "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7"
+        },
+        {
+          "path": "src/perfsage/evolution/source_workspace.py",
+          "line_range": [121, 126],
+          "symbol": "existing git diff / deletion recording",
+          "sha256": "0e05adb47d7ac9ccc25931916b35c5364863196a15155d8e18b10637ab45fe5f"
+        },
+        {
+          "path": "native/unit_source_verification.cpp",
+          "line_range": [63, 113],
+          "symbol": "the solution-layer precedent for digest-based degradation",
+          "sha256": "61da852c5a2d0158019356d00d732d4896547131ea75ce91c588fd2d4e4bf63b"
+        }
+      ],
+      "required_facts": [
+        "recorded (repository, commit, path, blob) per knowledge citation",
+        "explicit target commit supplied by the operator",
+        "local mirror mapping from the frozen catalog",
+        "gap kind from the K01 vocabulary"
+      ],
+      "observable_edges": [
+        "observed: 7/7 baseline citations resolve with ls-tree on the fixed mirrors, so the comparison primitive works today",
+        "source_verified: knowledge deletions have no gap producer (C5 boundary)",
+        "source_verified: solution-layer snapshot mismatch degrades explicitly (C11); the knowledge layer has no equivalent"
+      ],
+      "causal_conditions": [
+        "Unchanged blob at the same path => the cited text is unchanged => do not reopen research",
+        "Changed blob => the citation needs review (necessary, not sufficient, for a mechanism change)",
+        "Missing path => removed => must produce a gap",
+        "Unresolvable commit or absent mirror => unavailable, never current"
+      ],
+      "counterexamples": [
+        "A comment move or formatting change alters the blob but not the semantics",
+        "An unchanged blob does not prove behavioural equivalence under a macro/header change elsewhere",
+        "Line numbers shift with unrelated edits, so blob equality cannot prove the recorded line range still points at the same statement",
+        "A mechanism's behaviour may depend on files it never cited"
+      ],
+      "version_scope": {
+        "layer": "offline knowledge/evolution tooling",
+        "target_commit": "explicit operator input only; never auto-follow HEAD",
+        "device_build_mapping": "unknown"
+      },
+      "before_after_behavior": {
+        "before": "Knowledge freshness depends on a human-reviewed_on date; deletions produce no signal",
+        "after": "A deterministic report lists current/stale/removed/unavailable per citation; only stale/removed produce targeted gaps; unchanged blobs consume no research"
+      },
+      "implementation_target": {
+        "owner": "A17 (tool) + A09 (gap production)",
+        "python": [
+          "new narrow module src/perfsage/evolution/knowledge_staleness.py with citations()/assess()/to_observation()",
+          "src/perfsage/evolution/cli.py composition entry injecting scanner.git (dependency inversion, no second Git layer)"
+        ],
+        "cpp": "none - Git object metadata comparison must not enter the native kernel and must not touch Trace facts",
+        "change": "Add detector; do not auto-edit knowledge, do not auto-follow HEAD"
+      },
+      "budget_cost": {
+        "policy": "one ls-tree per citation (about 40 for the current knowledge set), offline, cacheable, no model calls",
+        "complexity": "bounded metadata reads; no Trace scan",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed; the claimed saving is 'unchanged blobs are not re-read', not measured human time"
+      },
+      "test_cases": [
+        {
+          "id": "P05+",
+          "input": "Target commit equals the recorded commit for every citation",
+          "expected": "all current, zero gaps, zero model calls"
+        },
+        {
+          "id": "P05+",
+          "input": "Local fixture repository where only DrawFrameTask.cpp gains a comment",
+          "expected": "exactly one stale citation with a canonical version_domain for the new commit"
+        },
+        {
+          "id": "P05-",
+          "input": "Cited file deleted",
+          "expected": "removed status and a gap"
+        },
+        {
+          "id": "P05-",
+          "input": "Branch name instead of 40-hex commit, or missing mirror",
+          "expected": "rejected / unavailable; never current"
+        }
+      ],
+      "missing": [
+        "Decision whether stale detection also needs block-level comparison rather than file-level blob equality (line-range validity)",
+        "Gap kind assignment must be confirmed by K02 against the K01 vocabulary"
+      ],
+      "duplicate_of": [],
+      "increment": "Adds the missing knowledge-layer analogue of the already implemented solution-layer digest degradation (C11) and turns the existing deletion record (C5) into an actionable gap.",
+      "related_existing_refs": [
+        "K01:baselines.public_mechanism_baseline",
+        "C11",
+        "C5"
+      ]
+    },
+    {
+      "proposal_key": "RP23.P06.incremental-text-reuse",
+      "question_id": "GAP.RP23.incremental-text-reuse",
+      "new_gap": true,
+      "proposal_type": "optimization",
+      "title": "已变更 blob 与点位清单变化：只重研变更分块与新增点位，不重复整文件",
+      "disposition": "needs_context",
+      "status": "redundant_work_located_reuse_requires_identity_decision",
+      "fixed_source_evidence": [],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/evolution/source_workspace.py",
+          "line_range": [113, 165],
+          "symbol": "_inventory chunking and per-path diff",
+          "sha256": "0e05adb47d7ac9ccc25931916b35c5364863196a15155d8e18b10637ab45fe5f"
+        },
+        {
+          "path": "src/perfsage/evolution/source_workspace.py",
+          "line_range": [121, 123],
+          "symbol": "--no-renames diff (rename = delete + add)",
+          "sha256": "0e05adb47d7ac9ccc25931916b35c5364863196a15155d8e18b10637ab45fe5f"
+        },
+        {
+          "path": "src/perfsage/evolution/scanner.py",
+          "line_range": [35, 55],
+          "symbol": "blob skip, inventory version, whole-text repacket",
+          "sha256": "a3f5c2275b136aee98fcd073e2f18003bb704826b009fcf4c54785aca2e0a37a"
+        },
+        {
+          "path": "src/perfsage/evolution/scanner.py",
+          "line_range": [56, 64],
+          "symbol": "existing per-marker excerpt packet builder to reuse",
+          "sha256": "a3f5c2275b136aee98fcd073e2f18003bb704826b009fcf4c54785aca2e0a37a"
+        },
+        {
+          "path": "src/perfsage/evolution/research.py",
+          "line_range": [75, 78],
+          "symbol": "research identity includes the whole change (commit-bound)",
+          "sha256": "8cdaaf472d776b1c0e91d39e47a7bbdfc81676a8ac53c08296120552db4efbe9"
+        },
+        {
+          "path": "src/perfsage/evolution/review.py",
+          "line_range": [53, 95],
+          "symbol": "ls-tree + blob + excerpt verification to re-run at the new commit",
+          "sha256": "f74ed43ae2b0305b456f33c54fa3863b41930249e52ef01d55b397b075e74444"
+        },
+        {
+          "path": "tests/test_source_workspace.py",
+          "line_range": [55, 84],
+          "symbol": "incremental/deletion/rename expectations",
+          "sha256": "ae91e81ece1b47c9ac042a1d9892f9a240e87f33a2f6465433e728750ae8e8c0"
+        }
+      ],
+      "required_facts": [
+        "hunk list per changed path (git diff -U0)",
+        "chunk text comparison between generations",
+        "new-commit provenance re-verification for every reused chunk",
+        "decision on a text-identity research key"
+      ],
+      "observable_edges": [
+        "source_verified: chunk identity is digest(change) and change carries source_ref.revision, so every chunk of a changed file is a new chunk in the new generation",
+        "source_verified: --no-renames makes an identical-blob rename a delete + add, so the content is re-queued under the new path",
+        "source_verified: store.files PK (repo,path) cannot recognise the same blob under another path",
+        "source_verified: scanner already builds per-marker +/-2 line excerpts for component sources"
+      ],
+      "causal_conditions": [
+        "Reuse is allowed only when the chunk text is byte-identical and the chunking policy is identical",
+        "Every reused chunk must be re-verified at the new commit and must cite the new commit/path/blob/line_range",
+        "Reuse must be auditable via reused_from=(commit, blob, line_range)",
+        "Reuse cannot skip cross-file dependency questions"
+      ],
+      "counterexamples": [
+        "CRLF normalisation changes the blob while the semantic block is unchanged; blob equality alone would never hit the reuse path",
+        "Reusing an old commit's source_ref inside a new generation fabricates evidence that does not match the pinned generation",
+        "A header/macro change can alter behaviour of textually identical code, so reuse saves reading, not behavioural equivalence"
+      ],
+      "version_scope": {
+        "layer": "offline research tooling",
+        "policy_versions": [
+          "source_workspace POLICY=whole-source/1-utf8-64-lines",
+          "scanner INVENTORY_VERSION=trace-inventory/3-art-cc"
+        ],
+        "device_build_mapping": "unknown"
+      },
+      "before_after_behavior": {
+        "before": "One-line edit re-queues all chunks of the file; identical-blob rename re-queues the content; marker-rule change re-queues the whole file text",
+        "after": "Only intersecting chunks and new markers are queued; reused chunks retain auditable provenance and new-commit verification"
+      },
+      "implementation_target": {
+        "owner": "A17/A09; A00 if the research identity contract changes",
+        "python": [
+          "src/perfsage/evolution/source_workspace.py::_inventory",
+          "src/perfsage/evolution/scanner.py::scan",
+          "src/perfsage/evolution/research.py::research (only if a text-identity key is approved)"
+        ],
+        "cpp": "none - offline research packet construction, no Trace computation",
+        "change": "Add hunk intersection and marker-delta packing; keep POLICY change as a full re-chunk by design"
+      },
+      "budget_cost": {
+        "policy": "reduces model calls and file reads; keeps the frozen daily request/token budgets unchanged; adds one local cat-file per reused chunk",
+        "complexity": "git diff -U0 per changed path; bounded by files_per_cycle=24 and max_file_bytes=524288",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed; no real corpus was used"
+      },
+      "test_cases": [
+        {
+          "id": "P06+",
+          "input": "130-line file with one edit on line 1",
+          "expected": "only chunk 1 re-queued; chunks 2-3 marked identical_text_reused with new-commit citations"
+        },
+        {
+          "id": "P06+",
+          "input": "git mv of an unchanged file",
+          "expected": "zero new model requests; valid new-path citation"
+        },
+        {
+          "id": "P06-",
+          "input": "Old commit source_ref present in a new generation",
+          "expected": "rejected as inconsistent evidence"
+        },
+        {
+          "id": "P06-",
+          "input": "POLICY change",
+          "expected": "full re-chunk, no reuse"
+        }
+      ],
+      "missing": [
+        "Whether a text-identity research key is acceptable (changes the research identity contract and audit trail)",
+        "Interaction with the frozen source budget when identical_text_reused rows must still be counted"
+      ],
+      "duplicate_of": [],
+      "increment": "Uses the existing chunking, diff and marker-excerpt machinery; does not add a new scanner or a new knowledge store.",
+      "related_existing_refs": [
+        "K01:GAP.RP23.version-domain-dedup",
+        "C4",
+        "C6"
+      ]
+    },
+    {
+      "proposal_key": "RP23.P07.analysis-identity-baseline-digest",
+      "question_id": "GAP.RP23.analysis-identity-digest",
+      "new_gap": true,
+      "proposal_type": "fact_and_mechanism",
+      "title": "分析身份绑的是知识版本字符串而不是内容摘要（需业务修订，不是重构）",
+      "disposition": "needs_context",
+      "status": "fact_verified_change_requires_g00_business_revision",
+      "fixed_source_evidence": [],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/vnext/run_identity.py",
+          "line_range": [28, 44],
+          "symbol": "analysis fingerprint",
+          "sha256": "d31cadd6c915ace3e4b8e03d8b0a234fba56f758b3c956fe9c9de33786750007"
+        },
+        {
+          "path": "src/perfsage/analysis/public_mechanisms.py",
+          "line_range": [44, 53],
+          "symbol": "the digest that already exists",
+          "sha256": "3384487091afce6693f188ff49ccabbecae2928a1a7411d2ee281e47680f8fba"
+        },
+        {
+          "path": "src/perfsage/knowledge/coverage_matrix.py",
+          "line_range": [270, 280],
+          "symbol": "digest pinned in K01",
+          "sha256": "bc3d4e0ce4e410d06f438bf4d57fc668b4366f4f6a05c3a6f0e772c67cf2834f"
+        }
+      ],
+      "required_facts": [
+        "G00 decision whether knowledge content change must invalidate old analysis",
+        "one-time invalidation scope and rollback plan",
+        "explicit statement that this is a business revision, not a refactor"
+      ],
+      "observable_edges": [
+        "source_verified: fingerprint uses public_mechanism_baseline()['version']",
+        "observed: content digest exists and equals the kernel constant today",
+        "inferred: content change without a version bump leaves the fingerprint unchanged (not executed)"
+      ],
+      "causal_conditions": [
+        "No change may be made until G00 classifies it as a business revision",
+        "If adopted, the digest must be bound in addition to (not silently replacing) any human version string",
+        "Frozen baselines and historic results must not be regenerated"
+      ],
+      "counterexamples": [
+        "'The version string is human-maintained so it is reliable' - nothing enforces the relation between content and version",
+        "'Binding the digest is free' - it invalidates every cached analysis identity once, which is exactly why D16/E05 requires an explicit evaluation"
+      ],
+      "version_scope": {
+        "layer": "analysis identity (Python)",
+        "baselines": [
+          "public-mechanisms/9-hitrace-envelope"
+        ],
+        "cache_impact": "one-time invalidation of analysis fingerprints if adopted"
+      },
+      "before_after_behavior": {
+        "before": "Knowledge content changes only affect identity through a manually bumped version string",
+        "after": "Proposed: identity additionally binds the canonical digest; behaviour change is explicit and bounded"
+      },
+      "implementation_target": {
+        "owner": "A04/A01 after G00 decision (not A17)",
+        "python": [
+          "src/perfsage/vnext/run_identity.py::_analysis_fingerprint"
+        ],
+        "cpp": "none - identity is Python orchestration; the kernel constant is read, not changed",
+        "change": "Do not implement without a G00 business revision and a frozen before/after comparison"
+      },
+      "budget_cost": {
+        "policy": "no runtime cost; potential one-time cache invalidation",
+        "complexity": "one fingerprint field",
+        "estimated_gain_ns": null,
+        "benefit_validation": "not performed; this is a correctness/identity question, not a performance gain"
+      },
+      "test_cases": [
+        {
+          "id": "P07+",
+          "input": "Content change with unchanged version string",
+          "expected": "distinct fingerprint (after approval)"
+        },
+        {
+          "id": "P07-",
+          "input": "Version-string-only change",
+          "expected": "identical fingerprint (after approval); recorded as one explicit revision"
+        },
+        {
+          "id": "P07-invariants",
+          "input": "Existing frozen baselines and in-flight tasks",
+          "expected": "unchanged; no regeneration"
+        }
+      ],
+      "missing": [
+        "G00 decision and business impact statement",
+        "Whether the product promise 'same input + same knowledge version => same conclusion' means version string or content digest (docs/architecture-v1/README.md states 'knowledge version')"
+      ],
+      "duplicate_of": [],
+      "increment": "Records a verified identity gap with the correct change class (business revision), instead of silently 'aligning' versions.",
+      "related_existing_refs": [
+        "K01:baselines.public_mechanism_baseline",
+        "C9",
+        "C10"
+      ],
+      "overlap_note": "Possible overlap with RP16 (knowledge change vs measurement change separation); RG6/library should merge rather than duplicate."
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "SRC-GAP.device-builds",
+      "state": "needs_context",
+      "owner": "A17 + 用户/构建方",
+      "missing": "Device/vendor component build map and capture semantics. Without it only upstream_reference_not_vendor_build_mapping is allowed; no device matching rule may be derived from public source."
+    },
+    {
+      "id": "RP23.U1.release-build-semantics",
+      "state": "needs_context",
+      "owner": "A17",
+      "missing": "A real codrax-component-build/1 sample with mapping_evidence; this topic never saw one, so 'mapping verified' remains unproven for any device."
+    },
+    {
+      "id": "RP23.U2.canonical-repository",
+      "state": "needs_context",
+      "owner": "A00",
+      "missing": "One canonical repository string for frameworks/base (github.com/aosp-mirror/... vs android.googlesource.com/platform/frameworks/base)."
+    },
+    {
+      "id": "RP23.U3.local-tests",
+      "state": "needs_context",
+      "owner": "A17/环境",
+      "missing": "tmp_path-based tests (test_source_workspace.py, test_evolution_gaps.py) could not run in this sandbox: PermissionError on the pytest temp directory. Their expectations were read from source, not executed."
+    },
+    {
+      "id": "RP23.U4.stale-gap-kind",
+      "state": "needs_context",
+      "owner": "K02",
+      "missing": "Which K01 gap kind (stale_artifact vs version_unmapped) a blob-level staleness observation should carry."
+    },
+    {
+      "id": "RP23.U5.text-identity-key",
+      "state": "needs_context",
+      "owner": "A00",
+      "missing": "Whether research.py may gain a text-identity key for identical chunks; that changes the research identity/audit contract."
+    }
+  ],
+  "rejected_claims": [
+    {
+      "claim": "An unchanged blob always means zero research cost",
+      "counterexample": "INVENTORY_VERSION / POLICY / chunk_lines changes re-scan or re-chunk; only unchanged inventory+policy guarantee the reuse of the previous generation (C6)."
+    },
+    {
+      "claim": "The same commit means the same knowledge version",
+      "counterexample": "The baseline version string is not derived from content; the analysis fingerprint binds the string, not the digest (C9, C10, P07)."
+    },
+    {
+      "claim": "The same upstream commit means the device build matches",
+      "counterexample": "applicability.matches additionally requires the component build entry, mapping_evidence and capture semantics; otherwise it is upstream reference only (C1, C2)."
+    },
+    {
+      "claim": "Product version strings can be compared or ordered",
+      "counterexample": "applicability.py:1 forbids it and validate_scope rejects latest/ranges (C1)."
+    },
+    {
+      "claim": "A different blob means the mechanism changed",
+      "counterexample": "Comments, formatting and unrelated branches change blobs; a changed blob only means the citation needs review (P05)."
+    },
+    {
+      "claim": "An identical blob means behaviour is equivalent",
+      "counterexample": "Macro/header/build-flag changes can alter the behaviour of textually identical code (P06)."
+    },
+    {
+      "claim": "Deleting a source file invalidates dependent knowledge automatically",
+      "counterexample": "Deletion is recorded in the handoff only; it produces no research packet and no gap (C5, P05)."
+    },
+    {
+      "claim": "Research artifacts automatically inherit the public domain",
+      "counterexample": "The reception validator never resolves source_snapshot_refs against the frozen catalog (C8 boundary, P03)."
+    },
+    {
+      "claim": "Passing source verification proves the causal mechanism",
+      "counterexample": "review.py records causal_validation=false, behavior_validation=false, release_approved=false (C8/C9 boundary)."
+    },
+    {
+      "claim": "Version mapping may follow upstream HEAD automatically",
+      "counterexample": "All research paths pin exact commits; materialize() never moves source refs (C3, P05)."
+    }
+  ],
+  "verification": {
+    "commands": [
+      {
+        "command": "runtime/venv/Scripts/python.exe -c \"import sys;sys.path.insert(0,'src');from perfsage.knowledge import coverage_matrix as m;print(len(m.validate()))\"",
+        "result": "0",
+        "kind": "observed"
+      },
+      {
+        "command": "canonical JSON sha256 vs embedded R\"registry(...)\" literal sha256 in native/unit_supplementary_explanations.cpp",
+        "result": "both abf1654d9f4e3770a99557cd35ae22e9254e19c474c34262b79d6f8c66d0f2d2; bytes equal",
+        "kind": "observed"
+      },
+      {
+        "command": "git -C outputs/public-code-baseline-20261015/<mirror>.git ls-tree <commit> -- <path>; git cat-file -e <blob>",
+        "result": "7/7 baseline sources: blob matches recorded value and object is present locally",
+        "kind": "observed"
+      },
+      {
+        "command": "perfsage.evolution.store.digest on two spellings of one version domain",
+        "result": "2dd2e7d0... != bfdb1bbf...",
+        "kind": "observed"
+      },
+      {
+        "command": "pytest tests/test_source_workspace.py tests/test_evolution_gaps.py tests/test_knowledge_coverage_matrix.py -q",
+        "result": "23 passed, 33 errors - all PermissionError on the pytest temp directory (sandbox), no assertion failures",
+        "kind": "environment_blocked"
+      }
+    ],
+    "not_run": [
+      "no native build",
+      "no real Trace",
+      "no internal LLM call",
+      "no publication",
+      "no modification of product source, shared knowledge, ledger or frozen baseline"
+    ],
+    "runtime_llm": false
+  },
+  "handoff": {
+    "to_reviewer": "RG6 核方案：decide each proposal_key. Critical checks: P02 must not relax applicability.matches; P04-2 false-fails unless P02 settles the canonical repository; P06 needs A00 approval if it changes research.py identity; P07 is a business revision, not a refactor.",
+    "to_owner": "A17 (K02): keep GAP.RP23.version-domain-dedup as implemented for the key and open a canonicalisation sub-gap; keep GAP.RP23.unknown-commercial-build as no_observable_rule awaiting authorised build mapping; allocate GAP.RP23.* ids by K01 rules for the five new gaps.",
+    "do_not": [
+      "do not re-implement the dedup key",
+      "do not relax version matching to make aliases work",
+      "do not auto-follow upstream HEAD",
+      "do not write device facts from public source",
+      "do not change analysis identity without a G00 business revision"
+    ],
+    "revision_policy": "Any revision of this bundle updates both RP23.md and RP23.json and increments bundle.revision."
+  }
+}

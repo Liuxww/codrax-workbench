@@ -5935,3 +5935,176 @@ C++ ScopePlanner 负责完整包名／末15字节 comm 匹配、歧义检查、�
 outputs/workbench-local/deployments/requested-application-20261019/verification.json。
 未部署远程机器，也未调用付费模型做真实回答质量验收；现有模型请求契约通过模拟
 端点验证资料注入与事实约束，真实内部Trace仍需用户复核。
+
+
+## 2026-10-20 Fence 窗口端点间隔修正（M1）
+
+按 `docs/fence-window-presentation-ledger-plan.md` §21.3 的 M1 边界实施：
+`fence_boundary` 与反向内核不动，只在边界路径的 gap 装配点改起点，并新增
+`endpoint_facts` 只读事实与 `present_fence_gap_absent`。
+
+构建：`--incremental --smoke-tests` 输出候选 `tmp/m1-candidate2/perfsage_vnext.dll`
+sha256 `972793795b173e40fbd4233bd730fef1479f9694ac44b02867c91a6c059e9268`，调用进程 exit code 0，16 个 smoke 可执行文件由
+`native_build_cache.py:85-93` 的非零即中止保证全部通过（含生产
+`refresh_fence_window_contributions` 的 complete 场景与 coverage kernel 数值）。
+`uml-model.json` 与 `04-kernel.dot/puml/svg` 同步 `endpoint_facts`，architecture
+测试 22 项通过。
+
+测试：M1+边界+time-fallback 28 项通过；Fence 相关回归集在隔离 jinja2 3.0.3 下
+106 通过 / 5 失败。本机 Python 3.8.3 自带 jinja2 2.11.2，缺少 `reporting.py` 导入的
+`pass_eval_context`，故报告渲染用例需在 `tmp/testdeps` 的隔离依赖下运行；
+该 5 项渲染用例在隔离依赖下全部通过，失败数由 10 降为 5。剩余 5 项均为
+`test_window_saved_explanations` 的既有投影断言不一致：`analysis_results[0]`
+是已保存补充解释而非主结论；`content_submission_summaries` 未投影为独立
+结果。已用 `git archive HEAD` 的隔离源码在同一环境复跑，失败用例与断言行
+完全一致；本轮未改该测试与 `window_report.py`，故非 M1 引入。
+
+真实样本：donghu 两个既有窗口回放（A 间隔 36.355→33.284 ms 且 `basis` 改为
+`wait_return_endpoint_delta`；B 跨三个 Fence 不再产出单间隔并记
+`endpoints_not_adjacent`）。两窗口均 `no_frame`、无首因、coverage
+`insufficient`，因此真实样本只证明未新增结果，不能证明首因保持；首因保持由
+合成用例（`function_load` supported，影响 41 ms）验证。
+
+## 2026-10-20 版本任务 66/66 后汇总 USS 超预算修复
+
+故障线索为最后日志 native_unit completed progress=66/66：全部用例批次完成后仍需
+执行原生版本归约。代码中存在整套 business_analyses 克隆常驻、完整回执索引提前
+复制、输出字段再次复制，以及去重集合保存全部记录 JSON 的额外占用；绑定还同时
+保留原生 JSON 缓冲与 Python 解码／对象树。修复直接进入已迁移的 C++ 汇总组合点。
+
+业务分析改为借用本次归约独占的已验证原始结果，按字段或当前批次作既有兼容投影；
+记录去重保存散列和行下标，命中时仍比较完整规范 JSON，保持相同 ID 不同内容的记录。
+全部 M02/M03/U02/R13/O04 和启动原始证据借用者完成后，再构造完整 receipt_index，
+逐项释放本次调用持有的原件，并向最终输出转移既有字段。外部回执文件和请求不变。
+Python 仅提前释放已返回的原生 JSON 缓冲，并复用 PhaseProgress 补 native_reduce
+开始、10 秒心跳及完成／失败日志（含批次数与检查点字节数）。不新增分析进程、
+不放宽 USS 预算、不缩减结果或根因范围、不改变原始根因顺序、统计、缓存版本与 ABI。
+
+实际构建及验证：build/perfsage-version-memory-before-20261020.dll 与
+build/perfsage-version-memory-after-20261020.dll。构建时曾有并行源码修改，前两次
+工作区构建被一致性门禁拒绝，未接受产物；随后冻结成对源码快照，只复用编译器、
+参数和全部源码／依赖内容逐项一致且对象 SHA 校验成功的缓存对象。两份最终库只差
+unit_population.cpp；修复候选全部原生源码的内容哈希与最终工作区一致，差异列表为空。
+候选库 SHA256：d6fdad373e2df7631c4f5497b0113be391b54d268b79372ee87fdf9c4a240a3c。
+实际生产 native_unit ABI 路径核心回归 68 passed（23.88 秒），M02/M03/U02/R13
+可选证据／预算／启动投影 66 passed（53.11 秒），合计 134 个不同测试通过。
+新测试覆盖回执及来源证据完整保留、原文件／请求不变、原始分析冲突拒绝、重复幂等、
+完整内容去重顺序和目标／基线计数；绑定覆盖解析前释放、异常、取消和单次释放。
+UML 模型校验和 git diff --check 通过，没有重生成冻结测试基线。
+
+66 个实际文件回执（33 target + 33 baseline），每批 800 条双侧投影的合成取证记录：
+检查点共 23,913,778 字节；完整归约输出 23,915,404 字节，修复前后规范完整输出
+逐字节一致，SHA256 均为
+69030b8ab17d9cab3eb251e7fda13f675362675bf1dceda6ee9d56c75821739f。
+独立父进程采样 USS（名义 20ms，实际 232／237 个样本，包含 JSON 解析；被测树只有
+一个计算进程）：峰值由 227,811,328 字节（217.26 MiB）降至 151,666,688 字节
+（144.64 MiB），下降 33.424%。完整调用墙钟 11.106／10.583 秒，运行时存在其他
+编译和测试任务，不把这组耗时差异解释为确定的吞吐提升。内部线程采样的初次观察
+不作为正式峰值依据，避免 JSON 解析持有 GIL 造成采样缺口。
+成对输入、完整输出和测量在忽略目录 tmp/version-memory-measurements-20261020，
+comparison.json 保存源码差异、输出摘要与 USS；源码快照和构建记录均保留用于核验。
+
+未切换默认原生库，未部署生产。真实 5000 秒故障任务未提供，仍需生产更新后复核；
+此合成实验不替代真实 Trace 准确率或 4000 份 Trace 的预算和吞吐验收。
+部署时同步更新 Python 并在生产平台重建／更新原生库，再重启服务。
+
+
+## 2026-10-20 指定应用无启动时保留默认结果
+
+旧内核行为回归已复现：公共应用选择与继承的旧启动硬过滤同时命中不存在包名时，
+默认启动实例被提前过滤为0；窗口输入应用标签还会被错误地当作观测身份，导致
+不存在应用被记为observed或默认启动被改名。直接修复C++ ScopePlanner，先发现
+默认候选，再优先选择唯一的指定应用；不存在、无法形成范围或身份歧义保留默认。
+窗口工作候选使用实际comm作为观测身份，保留默认排序、区间和共用根因规则。
+未提供公共选择字段时原内部过滤约定保持，不增加Python分析回退或新默认规则。
+
+同步contracts、migration、权威UML模型与04-kernel类图。新增行为测试要求默认
+启动真实非空，并覆盖不存在应用、自动识别窗口、继承硬过滤、目标无启动、中文
+别名和后15字节重名；相关实际ABI及报告发布回归40项、原生冒烟16项通过。
+未重生成冻结基线。构建来自忽略目录中的完整固定源码快照；最终接受库为
+82d80d5dfa648310276899031ae9427e79a753aa8952f7485c1e248b0f9f46c9，不把构建中途被依赖校验拒绝的候选当作发布产物。
+
+用现有220407962字节Trace进行两次实际启动任务执行及报告发布：
+默认1个启动／1条结论，指定明确不存在
+包名后仍为1个启动／1条结论；启动应用身份、
+开始结束／首帧时间及结论名称、阶段和路径对照一致，概览保留指定应用检查说明。
+两次执行状态分别为partial／partial，不提升原证据充分性。
+完整调用耗时296.32／307.68秒，包含扫描、原生取证、
+归约和报告发布；与回归并发运行，不作为纯内核速度对比或4000份Trace吞吐验收。
+实测记录outputs/startup-application-existing-20261020.json，报告与Trace均留在
+忽略目录，不提交真实数据或私人配置，不自动打开报告。
+
+启动回退本地部署验收：确认无活动任务后重启本地8765服务，加载上述已验证原生库，/health与首页200，核对进程加载身份。部署证据保存在忽略目录outputs/workbench-local/deployments/startup-application-fallback-20261020/verification.json。引擎复用身份已包含原生库摘要，旧空结果不作为新内核任务复用。
+
+
+## 2026-10-20 持久化与报告读取的后续内存排查
+
+在上轮 C++ 归约所有权修复之外，确认三处 Python IO 的重复分配：原生检查点先完整
+JSON 字符串→UTF-8 字节→解码字符串，result_writer 对整块元数据重复编码，报告的
+read_metadata 默认把完整 receipt_index 再解码／展开。以上属于存储、发布编排，
+按架构保留 Python；没有修改计算内核或增加 Python 根因实现。
+
+检查点／派生回执改为分段编码、同步散列、私有临时文件暂存，再在原有发布门内原子
+保存；编码和复制期间支持取消并清理临时文件。结果写入及元数据更新分段传输，共享
+从 artifact_io 提取的小块 CPython 编码探测，避免所有记录退化为逐 token 编码。
+ResultReader 增加显式 exclude 选择；对账、解释资产和外部报告跳过 receipt_index，
+render_run 仅读四项必要字段；原生识别仍核对源文件字段存在性。完整回执继续保存在
+结果文件，旧格式转换不删元数据。字段偏移、证据池、独立可变展开和缓存身份不变。
+同步 contracts、migration、UML 权威模型和 07-history 生成类图。
+
+使用上轮实际原生输出的合成 66 回执／每批次 800 条证明记录作为同一输入，
+原始完整结果 23,915,404 字节，SHA-256 为
+69030b8ab17d9cab3eb251e7fda13f675362675bf1dceda6ee9d56c75821739f。
+修改前 IO 模块独立保存，新鲜子进程逐项执行；外部父进程按名义 20ms 采样 USS，
+避免编码持有 GIL 遮挡采样，被测树只有一个任务进程。该实验是 IO 阶段峰值，
+不是把最终结果本身的存储成本或整个生产进程树视为常量。
+
+| 测量阶段 | 修改前 USS 峰值 | 修改后 USS 峰值 | 峰值下降 |
+| --- | ---: | ---: | ---: |
+| 检查点保存 | 140.81 MiB | 71.46 MiB | 49.25% |
+| 索引结果保存 | 82.71 MiB | 71.62 MiB | 13.42% |
+| 报告非回执元数据读取 | 78.52 MiB | 54.99 MiB | 29.96% |
+
+前后检查点文件 23,915,913 字节、索引文件 23,917,253 字节逐字节一致；摘要分别为
+cf0f8c3eef22234338780f4aa764416acaba2a25b07d2b3c4e8c70dfa408f7c4 和
+9f321752ac3166ee211edc82b57b2515f01d17018430c361c7a89add1f3829d4。
+报告实际消费元数据完全一致，摘要为
+b57f2ecb4c560552f4893d22ff007d28eec5a251a0479b47064b964770919d45。
+检查点耗时 1.900→1.853 秒；结果写入 0.484→1.283 秒；元数据读取 0.168→0.073 秒。
+原生编码快块保留后仍存在分段传输开销与检查点私有暂存 IO；当前运行有其他任务，
+不将单次耗时作为吞吐保证。采样数分别为 73/77、21/54、9/5；短读取阶段峰值为
+离散观察值。完整对照和输出保留在忽略目录 tmp/io-memory-measurements-20261020。
+
+最终相关回归 118 项通过、2 项因 Windows 目录符号链接不可用跳过，含实际已验证
+候选原生库 reduce 路径、批次发布、失败原子性、取消清理、UTF-8 字节／SHA／索引
+偏移、独立可变展开、无回执解码、原生解释门禁和完整报告投影对照。额外 Python
+分配测试验证大于 10 MiB 的检查点编码增量峰值小于 2 MiB（不是 USS 计量）。
+另两项既有冻结报告测试在新代码和本次修改前 IO 模块上均失败，失败签名相同：
+test_complete_report_payloads_match_frozen_baseline 的 empty 哈希不符；
+test_default_saved_projector_preserves_original_causes_and_separates_new_audits 的
+provisional evidence 不符。本轮未修改其直接调用的 legacy_report_adapter 或冻结基线，
+不将这两项标为通过，不通过重生成基线掩盖现存差异。
+
+本轮未部署、未切换默认原生库。此次仅 Python IO 变更；真实 5000 秒任务仍需生产
+复核。单个超大 JSON 字符串、最终结果对象本身、全量恢复读取及显式全量证据展开
+仍可能形成峰值，未宣称所有高内存问题已消除；不改变预算或丢弃取证规避超限。
+
+## 2026-10-20 版本源资产登记遇到服务数据库写锁
+
+用户栈定位到 worker → native_execution → source_preparation → VersionSourceLifecycle
+→ version_transfer.acquire_item → UploadSink.finish → Store.db 的 BEGIN IMMEDIATE。
+该失败栈确认了等待方，尚未确认线上具体持锁方。下载字节、散列及目录扫描本已退出
+服务写事务；本次修复元数据写锁准入：最多 30 秒，仅重试 SQLite BUSY／LOCKED 的
+WAL 配置和 BEGIN，每次驱动等待至多 100 毫秒；版本源等待期间检查既有取消信号，
+进入事务体前再检查。事务体、文件 rename 和 commit 均不重放。超过时限仍失败；
+增加超过 1 秒的持锁事务及锁等待超限日志，供现场追查持锁方。
+
+行为验证使用真实 SQLite 写锁，包括超过旧 10 秒等待后发布一次、等待中取消且零资产、
+总等待上限、非锁冲突错误立即失败、事务体异常回滚不重放及版本 acquire_item 单次传输。
+该职责为 Python 服务元数据与输入发布，不触及 C++ 分析规则或冻结分析输出。
+
+验证：相关输入、容量、下载事务和版本契约回归 106 passed／1 skipped
+（outputs/storage-contention-tests.log）；最终写锁专项 6 passed
+（outputs/storage-contention-final.log），版本传输只执行一次且资产、版本完成映射一致。
+01-application／02-runtime UML 均校验通过。未部署到用户测试机；现场持续持锁超过
+30 秒仍须依据新增 long_transaction／lock_timeout 日志定位，不能宣称已消除所有长期持锁。

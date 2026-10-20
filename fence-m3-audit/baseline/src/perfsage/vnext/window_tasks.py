@@ -1,0 +1,356 @@
+"""Thin platform task protocol. Hosting, auth and queue ownership stay external.
+
+Window and Trace tasks delegate to their existing execution engines.
+"""
+from pathlib import Path
+from threading import Event,Thread
+from contextlib import contextmanager
+from time import time
+from uuid import uuid4
+import json
+from .catalog import Catalog
+from .contracts import stable_id
+from .importer import digest
+from .window_inputs import validate_window_rows
+from ..report_recovery import atomic_text
+from .task_publication import PublicationGate
+
+SCHEMA='''CREATE TABLE IF NOT EXISTS window_task(
+ request_id TEXT PRIMARY KEY,run_id TEXT UNIQUE,payload TEXT,status TEXT,
+ cancel_requested INTEGER DEFAULT 0,owner TEXT,lease_until REAL DEFAULT 0);'''
+VERSION='window-task/1'
+
+
+class EngineChangedError(ValueError):
+    """Stable classification for a frozen task that cannot reuse checkpoints."""
+    code='analysis_engine_changed'
+
+
+def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite')
+
+
+def _engine_revision():
+    root=Path(__file__).resolve().parents[1]
+    versions=[(str(path.relative_to(root)),digest(path))
+        for path in sorted(root.rglob('*.py')) if path.relative_to(root).parts[0]!='workbench']
+    from ..evolution.runtime import analysis_identity
+    governed=analysis_identity()
+    if governed is not None:versions.append(('capability_snapshot',governed))
+    from ..native_unit import implementation_identity
+    versions.append(('native_unit_implementation',implementation_identity()))
+    return stable_id('window-engine',versions)
+
+
+def _task(db,run_id):
+    row=db.execute('SELECT payload,status,cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+    if not row:raise ValueError('unknown window task')
+    return json.loads(row[0]),row[1],bool(row[2]),row[3]
+
+
+def _input_identity(path,configuration):
+    identity=((configuration.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
+    if identity:
+        from ..source_identity import validate_identity
+        return validate_identity(path,identity)
+    return digest(path)
+
+
+def submit_window_task(workspace,request_id,rows,*,kind,configuration):
+    if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
+    if kind not in ('fence-gap','startup'):raise ValueError('unsupported window kind')
+    if not isinstance(configuration,dict):raise ValueError('configuration must be an operator-provided object')
+    rows=validate_window_rows(rows)
+    sources={}
+    for row in rows:
+        path=Path(row['trace']).resolve()
+        if not path.is_file():raise ValueError('platform must acquire local Trace before submission')
+        row['trace']=str(path)
+        if str(path) not in sources:sources[str(path)]=_input_identity(path,configuration)
+    request=dict(schema=VERSION,kind=kind,rows=rows,configuration=configuration,sources=sources,
+        engine_revision=_engine_revision())
+    return _submit(workspace,request_id,request)
+
+
+def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None):
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata)
+
+
+def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None):
+    """Freeze whole Trace inputs for automatic launch discovery."""
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup')
+
+
+def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None):
+    """Freeze immutable locators; the owning worker acquires bytes per execution."""
+    from .source_lifecycle import validate_plan
+    if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
+    sources=validate_plan(sources)
+    if not any(row['side']=='target' for row in sources):raise ValueError('source plan needs target inputs')
+    snapshots={}
+    for context in (configuration.get('source_contexts') or {}).values():
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
+            snapshots[str(Path(path).resolve())]=digest(path)
+    for row in sources:
+        if not row.get('acquisition_ref'):snapshots[row['path']]=_input_identity(row['path'],configuration)
+    if configuration.get('local_tool_directory'):
+        for name in ('scope_catalog.py','io_file_map.py'):
+            path=Path(configuration['local_tool_directory'])/name
+            if path.is_file():snapshots[str(path.resolve())]=digest(path)
+    if metrics is not None:
+        metrics=str(Path(metrics).resolve())
+        if not Path(metrics).is_file():raise ValueError('metric file missing')
+        snapshots[metrics]=digest(metrics)
+    request=dict(schema=VERSION,kind='trace',metrics=metrics,inputs=[row['path'] for row in sources if row['side']=='target'],
+        baseline=[row['path'] for row in sources if row['side']=='baseline'],planned_sources=sources,
+        configuration=configuration,sources=snapshots,engine_revision=_engine_revision())
+    return _submit(workspace,request_id,request)
+
+
+def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None):
+    """Freeze an explicit Trace file set, not a mutable directory glob."""
+    from .importer import _directory_candidates,_trace_candidate
+    if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
+    def expand(values):
+        if not isinstance(values,list) or not values:raise ValueError('inputs must be a nonempty path list')
+        found=[]
+        for value in values:
+            if not isinstance(value,str) or not value:raise ValueError('input path must be a string')
+            root=Path(value).resolve()
+            if not root.exists():raise ValueError('input path missing')
+            paths=[root] if root.is_file() else _directory_candidates(root,configuration.get('trace_conversion'))
+            found.extend(str(p) for p in paths if _trace_candidate(p,configuration.get('trace_conversion')))
+        if not found:raise ValueError('input has no Trace files')
+        return list(dict.fromkeys(found))
+    targets=expand(inputs);baselines=expand(baseline) if baseline else []
+    if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
+    sources={path:_input_identity(path,configuration) for path in targets+baselines}
+    if source_bindings is not None:
+        from .source_bindings import validate_bindings
+        validate_bindings(source_bindings,targets+baselines)
+        for path,row in source_bindings.items():
+            if row['sha256']!=sources[path] or row['side']!=('target' if path in targets else 'baseline'):
+                raise ValueError('registered source content or role changed')
+    for context in (configuration.get('source_contexts') or {}).values():
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
+            sources[str(Path(path).resolve())]=digest(path)
+    if configuration.get('local_tool_directory'):
+        for name in ('scope_catalog.py','io_file_map.py'):
+            script=Path(configuration['local_tool_directory'])/name
+            if script.is_file():sources[str(script.resolve())]=digest(script)
+    if metrics is not None:
+        metrics=str(Path(metrics).resolve())
+        if not Path(metrics).is_file():raise ValueError('metric file missing')
+        sources[metrics]=digest(metrics)
+    request=dict(schema=VERSION,kind=kind,inputs=targets,baseline=baselines,metrics=metrics,
+        configuration=configuration,sources=sources,engine_revision=_engine_revision())
+    if source_bindings is not None:request['source_bindings']=source_bindings
+    if acquisition_metadata is not None:
+        if (not isinstance(acquisition_metadata,dict) or set(acquisition_metadata)!={'source_contexts','prepared_local_tools'}
+                or set(acquisition_metadata['source_contexts'])!=set(targets+baselines)):
+            raise ValueError('acquisition metadata must cover exact input sources')
+        for context in acquisition_metadata['source_contexts'].values():
+            for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else []):
+                sources[str(Path(path).resolve())]=digest(path)
+        request['acquisition_metadata']=acquisition_metadata
+    return _submit(workspace,request_id,request)
+
+
+def _submit(workspace,request_id,request):
+    if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
+    from ..analysis_execution_policy import deterministic_configuration
+    request=dict(request,configuration=deterministic_configuration(request['configuration']),
+                 execution_policy='deterministic-native/1')
+    encoded=json.dumps(request,sort_keys=True,ensure_ascii=False,allow_nan=False)
+    catalog=_catalog(workspace)
+    catalog.initialize(SCHEMA)
+    with catalog.db() as db:
+        prior=db.execute('SELECT run_id,payload FROM window_task WHERE request_id=?',(request_id,)).fetchone()
+        if prior:
+            if prior[1]!=encoded:raise ValueError('submission idempotency conflict')
+            run_id=prior[0]
+        else:
+            run_id=uuid4().hex
+            db.execute('INSERT INTO window_task(request_id,run_id,payload,status) VALUES(?,?,?,?)',
+                (request_id,run_id,encoded,'queued'))
+    run=Path(workspace).resolve()/run_id;run.mkdir(exist_ok=True)
+    return window_task_status(workspace,run_id)
+
+
+def window_task_status(workspace,run_id,*,artifact_base_url=None):
+    catalog=_catalog(workspace)
+    with catalog.db(write=False) as db:
+        request,status,cancelled,_=_task(db,run_id)
+        lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+    run=Path(workspace).resolve()/run_id
+    execution=Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run
+    artifacts={name:str(execution/name)
+        for name in ('result.json','analysis.json','report.html') if (execution/name).is_file()}
+    if artifact_base_url:
+        from urllib.parse import urlsplit
+        if urlsplit(artifact_base_url).scheme not in ('https','http'):raise ValueError('artifact base must be http(s)')
+        artifacts={name:artifact_base_url.rstrip('/')+'/'+run_id+'/'+name for name in artifacts}
+    notice={}
+    try:notice=json.loads((execution/'input-notice.json').read_text(encoding='utf-8'))
+    except (OSError,ValueError):pass
+    return dict(schema=VERSION,run_id=run_id,run_dir=str(run),kind=request['kind'],status=status,input_notice=notice,
+        cancel_requested=cancelled,lease_active=status=='running' and lease>time(),artifacts=artifacts)
+
+
+def lookup_window_task(workspace,request_id):
+    """Recover an acknowledged submission without touching engine-owned tables.
+
+    A missing workspace or task is a read-only miss; callers retry the same
+    frozen request ID rather than inventing a new run.
+    """
+    path=Path(workspace).resolve()/'catalog.sqlite'
+    if not path.is_file():return None
+    import sqlite3
+    with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
+        exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='window_task'").fetchone()
+        if not exists:return None
+        row=db.execute('SELECT run_id FROM window_task WHERE request_id=?',(request_id,)).fetchone()
+    return window_task_status(workspace,row[0]) if row else None
+
+
+def cancel_window_task(workspace,run_id):
+    catalog=_catalog(workspace)
+    with PublicationGate(workspace,run_id).hold():
+        with catalog.db(write=False) as db:request,status,_,_=_task(db,run_id)
+        if status in ('completed','partial'):return window_task_status(workspace,run_id)
+        with catalog.db() as db:
+            db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
+        execution=Path(workspace).resolve()/'e'/run_id
+        if request['kind']=='trace' and (execution/'import.json').is_file():
+            from perfsage.vnext.run_control import request_cancel
+            request_cancel(execution)
+    return window_task_status(workspace,run_id)
+
+
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False):
+    """External queue calls this synchronously; leases prevent duplicate workers.
+
+    Complete native units commit ordered durable receipts. The cancellation
+    flag is observed inside native execution; owner/lease fencing still guards
+    every publication. Partial units retain recovery inputs and budget state.
+    """
+    if execution_workers is not None and (type(execution_workers) is not int or not 1<=execution_workers<=64):
+        raise ValueError('execution_workers must be an integer in 1..64')
+    if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
+    catalog=_catalog(workspace);owner=uuid4().hex
+    gate=PublicationGate(workspace,run_id)
+    with gate.hold():
+        with catalog.db(write=False) as db:
+            request,status,cancelled,_=_task(db,run_id)
+            lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        if capture_case_receipt and request['kind']!='trace':raise ValueError('derived case receipt is only supported for Trace tasks')
+        if status=='completed' or (status=='running' and lease>time()):return dict(run_id=run_id,status=status)
+        if cancelled and not resume:return dict(run_id=run_id,status='cancelled')
+        if status!='queued' and not resume:raise ValueError('task needs explicit resume')
+        with catalog.db() as db:
+            db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,time()+120,run_id))
+    stop=Event();run=Path(workspace).resolve()/run_id
+    from perfsage.vnext.run_store import append_event
+    completed_sources=set()
+    def heartbeat():
+        while not stop.wait(20):
+            with catalog.db() as db:db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=?',(time()+120,run_id,owner))
+    def is_cancelled():
+        with catalog.db(write=False) as db:
+            _,_,cancelled,current=_task(db,run_id)
+            return cancelled or current!=owner
+    def commit(path,batch):
+        with publication_guard():
+            checkpoint=run/('checkpoint-'+stable_id('source',path)+'.json')
+            old=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else []
+            by_row={row['window']['row']:row for row in old}
+            by_row.update({row['window']['row']:row for row in batch if row.get('status') not in ('failed','cancelled')})
+            atomic_text(checkpoint,json.dumps(list(by_row.values()),ensure_ascii=False,allow_nan=False))
+            completed_sources.add(path)
+            append_event(run,stage='windows',finished=len(completed_sources),total=len(request['sources']),unit='traces')
+    @contextmanager
+    def publication_guard():
+        # Owner transitions share this per-task gate. Slow publication never
+        # holds the workspace-wide SQLite writer lock.
+        with gate.hold():
+            with catalog.db(write=False) as db:
+                state=db.execute('SELECT cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+            if not state:raise ValueError('unknown window task')
+            cancelled,current=state
+            if current!=owner:raise RuntimeError('task lease superseded before publication')
+            if cancelled:raise RuntimeError('task cancelled before publication')
+            with catalog.db() as db:
+                changed=db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=? AND cancel_requested=0',
+                                   (time()+120,run_id,owner)).rowcount
+                if changed!=1:raise RuntimeError('task lease superseded or cancelled before publication')
+            yield
+    thread=Thread(target=heartbeat,daemon=True);thread.start()
+    try:
+        revision=_engine_revision()
+        if revision!=request['engine_revision']:raise EngineChangedError('engine changed; submit a new task')
+        for path,identity in request['sources'].items():
+            if _input_identity(path,request['configuration'])!=identity:raise ValueError('task input content changed')
+        if request['kind']=='trace':
+            from .engine import create_run,analyze_run
+            execution=Path(workspace).resolve()/'e'/run_id
+            if not (execution/'import.json').is_file():
+                marker=execution/'task-initialization.json'
+                initialization=stable_id('task-initialization',request)
+                if execution.exists():
+                    if not marker.is_file() or json.loads(marker.read_text(encoding='utf-8')).get('identity')!=initialization:
+                        raise ValueError('incomplete import does not belong to this frozen task')
+                else:
+                    execution.mkdir(parents=True)
+                    atomic_text(marker,json.dumps(dict(identity=initialization)))
+                options=dict(planned_sources=request['planned_sources']) if request.get('planned_sources') else {}
+                if options and source_lifecycle is None:raise ValueError('source plan requires acquisition owner')
+                if execution_workers is not None:options['runtime_workers']=execution_workers
+                if request.get('source_bindings') is not None:options['source_bindings']=request['source_bindings']
+                if request.get('acquisition_metadata') is not None:options['acquisition_metadata']=request['acquisition_metadata']
+                create_run(request['inputs'],Path(workspace).resolve()/'e',run_id=run_id,baseline=request['baseline'],
+                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True,**options)
+            if is_cancelled():
+                result={'status':'cancelled'}
+            else:
+                options=dict(source_lifecycle=source_lifecycle) if request.get('planned_sources') else {}
+                if execution_workers is not None:options['workers']=execution_workers
+                if capture_case_receipt:options['capture_case_receipt']=True
+                result=analyze_run(execution,resume=resume,publication_guard=publication_guard,**options)
+        else:
+            from .mode_execution import run_rows,run_startup_inputs
+            config=request['configuration']
+            runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
+            if request['kind']=='startup' and 'inputs' in request:
+                result=run_startup_inputs(request['inputs'],run,baselines=request.get('baseline',()),
+                    configuration=config,workers=runtime_workers,cancelled=is_cancelled,
+                    publication_guard=publication_guard,resume=resume)
+            else:
+                legacy_path=run/'startup-checkpoints.json'
+                completed_records={}
+                if request['kind']=='startup' and legacy_path.is_file():
+                    from ..startup_checkpoint import decode_decision
+                    completed_records={key:decode_decision(value) for key,value in
+                        json.loads(legacy_path.read_text(encoding='utf-8')).items()}
+                completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
+                    for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
+                result=run_rows(request['rows'],run,kind=request['kind'],configuration=config,
+                    workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
+                    resume=resume,completed_batches=completed,completed_records=completed_records,
+                    on_batch=commit if request['kind']=='fence-gap' else None)
+        terminal=str(result.get('status','completed')).lower()
+        final=('cancelled' if is_cancelled() or terminal=='cancelled' else
+               'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')
+    except Exception:
+        if is_cancelled():final='cancelled'
+        else:
+            with gate.hold(),catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=?",(run_id,owner))
+            raise
+    finally:stop.set();thread.join(timeout=1)
+    with gate.hold():
+        with catalog.db() as db:
+            state=db.execute('SELECT owner,cancel_requested FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+            if state and state[1]:final='cancelled'
+            changed=db.execute('UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=?',(final,run_id,owner)).rowcount
+        if changed and final=='completed' and not defer_retention:
+            from ..result_retention import clean_completed_run
+            clean_completed_run(Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run,final)
+    return window_task_status(workspace,run_id)

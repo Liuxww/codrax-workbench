@@ -1,0 +1,45 @@
+{
+  "jank_threshold_ms": 16.67,
+  "report_context": {
+    "target_version": "synthetic-android-w-target",
+    "baseline_version": "synthetic-android-w-baseline",
+    "external_validation": true,
+    "synthetic_public_evaluation": true,
+    "public_code_evaluation": true
+  },
+  "frames": [
+    {
+      "trace_path_id": "synthetic-trace-code-001",
+      "function_name": "frame-0001",
+      "matched_trace_path_id": "synthetic-base-code-001",
+      "matched_function_name": "base-frame-0001",
+      "app_name": "synthetic-system-ui",
+      "test_scene_name": "synthetic-first-frame",
+      "atom_scene_operation": "synthetic-open-page",
+      "function_cost": 27.4,
+      "matched_function_cost": 15.2,
+      "matched_status": "基线未丢帧",
+      "codrax_cause_1": "主线程关键路径同步读取状态文件",
+      "root_cause_id_1": "SYNTHETIC-ROOT-IO-001",
+      "perfsage_category_1": "io_blocking",
+      "codrax_impact_ms_1": 9.6,
+      "cause_source_1": "codrax_validated",
+      "evidence_1": "android.view.FrameCoordinator.prepareFrame调用StateStore.loadState并同步读取公开合成状态文件（影响时差9.6ms）",
+      "cause_context_json_1": {
+        "thread_name": "synthetic-main",
+        "thread_role": "main_thread",
+        "main_blocked_function": "android.view.FrameCoordinator.prepareFrame",
+        "call_stack_functions": [
+          "android.view.FrameCoordinator.prepareFrame",
+          "android.view.StateStore.loadState"
+        ],
+        "io_file": [
+          {
+            "path": "/data/system/public_state.bin",
+            "count": 7
+          }
+        ]
+      }
+    }
+  ]
+}

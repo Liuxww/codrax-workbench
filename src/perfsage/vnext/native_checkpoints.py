@@ -2,12 +2,43 @@
 from pathlib import Path
 import hashlib
 import json
+import tempfile
+from contextlib import contextmanager
 from perfsage import native_unit
-from perfsage.report_recovery import atomic_json
+from perfsage.json_stream import utf8_chunks
+from perfsage.report_recovery import atomic_json, atomic_binary
 from .execution_control import check_cancelled as _check
 
 def _encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+
+
+_ENCODER=json.JSONEncoder(ensure_ascii=False,allow_nan=False,separators=(',',':'))
+
+
+@contextmanager
+def _spooled(value,cancelled):
+    # Encode once before validating/publishing the continuation, preserving the
+    # original validation order. The private disk spool owns the exact hashed
+    # bytes until the publication gate accepts this attempt; no giant str/bytes
+    # pair or partially published outcome survives failure/cancellation.
+    with tempfile.TemporaryFile(mode='w+b') as stream:
+        digest=hashlib.sha256();size=0
+        for chunk in utf8_chunks(value,_ENCODER):
+            _check(cancelled)
+            stream.write(chunk);digest.update(chunk);size+=len(chunk)
+        stream.seek(0)
+        yield stream,digest.hexdigest(),size
+
+
+def _publish_spooled(path,source,cancelled):
+    def write(destination):
+        while True:
+            _check(cancelled)
+            chunk=source.read(65536)
+            if not chunk:break
+            destination.write(chunk)
+    atomic_binary(path,write)
 
 def _document(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
@@ -24,7 +55,9 @@ def _request_identity(request):
     # Attempts and task-owned staging locations do not redefine an observation.
     values={key: value for key, value in request.items()
             if key not in ('attempt', 'input_assets', 'continuation', 'budget_receipt', 'execution_slots')}
-    return hashlib.sha256(_encode(values)).hexdigest()
+    digest=hashlib.sha256()
+    for chunk in utf8_chunks(values,_ENCODER):digest.update(chunk)
+    return digest.hexdigest()
 
 def _save_outcome(root, request, outcome, guard, cancelled):
     expected=(request['unit_identity'], request['analysis_fingerprint'], request['attempt'])
@@ -46,36 +79,35 @@ def _save_outcome(root, request, outcome, guard, cancelled):
     analysis=outcome.get('analysis')
     if not isinstance(analysis, dict) or not isinstance(_execution_status(analysis), str):
         raise native_unit.NativeUnitRejected('native unit omitted its business result/status')
-    raw=_encode(outcome)
-    destination=root/(request['unit_identity']+'.json')
-    sources=analysis.get('sources')
-    reusable=(all(row.get('status')=='observed' or row.get('analysis_skipped') for row in sources)
-              if isinstance(sources, list) and sources else
-              str(_execution_status(analysis)).lower() in ('succeeded', 'completed', 'pass'))
-    reusable=reusable and str(_execution_status(analysis)).lower() not in ('partial','failed','cancelled')
-    reference=dict(schema='native-analysis-unit-reference/1', path=str(destination),
-                   sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw),
-                   run_id=request['manifest']['run_id'],
-                   unit_identity=request['unit_identity'], analysis_fingerprint=request['analysis_fingerprint'],
-                   analysis_unit_identity=request.get('analysis_unit_identity',request['unit_identity']),
-                   request_identity=_request_identity(request), implementation=request['implementation'],
-                   source_identities=_sources_identity(request['manifest']['sources']), reusable=reusable)
-    continuation=outcome.get('continuation')
-    if not isinstance(continuation,dict) or not isinstance(continuation.get('investigation',{}),dict):
-        raise native_unit.NativeUnitRejected('native unit omitted its continuation object')
-    eligible=continuation.get('investigation',{}).get('eligible_observation_ids')
-    if request['kind']=='trace' or eligible is not None:
-        if (not isinstance(eligible,list) or any(not isinstance(value,str) or not value for value in eligible)
-                or len(set(eligible))!=len(eligible)):
-            raise native_unit.NativeUnitRejected('native unit omitted the continuation eligibility inventory')
-        reference['continuation_observation_ids']=eligible
-    with guard():
-        _check(cancelled)
-        root.mkdir(parents=True, exist_ok=True)
-        from perfsage.report_recovery import atomic_text
-        atomic_text(destination, raw.decode('utf-8'))
-        atomic_json(destination.with_suffix('.reference.json'), reference, ensure_ascii=False)
-    return reference
+    with _spooled(outcome,cancelled) as (stream,digest,size):
+        destination=root/(request['unit_identity']+'.json')
+        sources=analysis.get('sources')
+        reusable=(all(row.get('status')=='observed' or row.get('analysis_skipped') for row in sources)
+                  if isinstance(sources, list) and sources else
+                  str(_execution_status(analysis)).lower() in ('succeeded', 'completed', 'pass'))
+        reusable=reusable and str(_execution_status(analysis)).lower() not in ('partial','failed','cancelled')
+        reference=dict(schema='native-analysis-unit-reference/1', path=str(destination),
+                       sha256=digest, bytes=size,
+                       run_id=request['manifest']['run_id'],
+                       unit_identity=request['unit_identity'], analysis_fingerprint=request['analysis_fingerprint'],
+                       analysis_unit_identity=request.get('analysis_unit_identity',request['unit_identity']),
+                       request_identity=_request_identity(request), implementation=request['implementation'],
+                       source_identities=_sources_identity(request['manifest']['sources']), reusable=reusable)
+        continuation=outcome.get('continuation')
+        if not isinstance(continuation,dict) or not isinstance(continuation.get('investigation',{}),dict):
+            raise native_unit.NativeUnitRejected('native unit omitted its continuation object')
+        eligible=continuation.get('investigation',{}).get('eligible_observation_ids')
+        if request['kind']=='trace' or eligible is not None:
+            if (not isinstance(eligible,list) or any(not isinstance(value,str) or not value for value in eligible)
+                    or len(set(eligible))!=len(eligible)):
+                raise native_unit.NativeUnitRejected('native unit omitted the continuation eligibility inventory')
+            reference['continuation_observation_ids']=eligible
+        with guard():
+            _check(cancelled)
+            root.mkdir(parents=True, exist_ok=True)
+            _publish_spooled(destination,stream,cancelled)
+            atomic_json(destination.with_suffix('.reference.json'), reference, ensure_ascii=False)
+        return reference
 
 def _saved(root, request, *, resume):
     path=root/(request['unit_identity']+'.reference.json')
@@ -128,31 +160,17 @@ def completed_kernel_matches(run):
 
 def stage_derived_receipts(run,receipts,fingerprint,guard,cancelled):
     root=run/'native-unit-checkpoints';references=[]
-
     with guard():
-
         root.mkdir(parents=True,exist_ok=True)
-
         for index,part in enumerate(receipts):
-
             _check(cancelled)
-
             if part.get('schema')=='native-analysis-unit-reference/1':references.append(part);continue
-
             # Lossless legacy receipt codec adaptation is storage IO only. The
-
             # native reducer owns matching, validation and all statistical work.
-
-            path=root/('derived-%d.json'%index);raw=_encode(part)
-
-            from perfsage.report_recovery import atomic_text
-
-            atomic_text(path,raw.decode('utf-8'))
-
-            references.append(dict(schema='native-derived-receipt-reference/1',path=str(path),
-
-                sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw),
-
-                codec='case-checkpoint-receipt/1',analysis_fingerprint=fingerprint))
-
+            path=root/('derived-%d.json'%index)
+            with _spooled(part,cancelled) as (stream,digest,size):
+                _publish_spooled(path,stream,cancelled)
+                references.append(dict(schema='native-derived-receipt-reference/1',path=str(path),
+                    sha256=digest,bytes=size,
+                    codec='case-checkpoint-receipt/1',analysis_fingerprint=fingerprint))
     return references

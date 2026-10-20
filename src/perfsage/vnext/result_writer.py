@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+from perfsage.json_stream import utf8_chunks
 from .checkpoint_evidence import _lists
 
 
@@ -44,7 +45,7 @@ def write_indexed(path,value):
                         target[location[-1]]=tags;paths.append(prefix+list(location))
                     return root
                 with temporary.open('wb',buffering=65536) as stream:
-                    def emit(item):stream.write(ENCODER.encode(item).encode('utf8'))
+                    def emit(item):stream.writelines(utf8_chunks(item,ENCODER))
                     stream.write(b'{');emit(STORAGE);stream.write(b':');emit(dict(schema=SCHEMA,paths=[]))
                     for key,item in value.items():
                         stream.write(b',');emit(key);stream.write(b':');field_start=stream.tell()
@@ -83,7 +84,7 @@ def update_fields(path,updates):
     fields={};paths=[location for location in index['paths'] if location[0] not in updates]
     try:
         with reader._open() as source,temporary.open('wb',buffering=65536) as dest:
-            def emit(value):dest.write(ENCODER.encode(value).encode('utf8'))
+            def emit(value):dest.writelines(utf8_chunks(value,ENCODER))
             def copy(start,length):
                 source.seek(start)
                 while length:

@@ -1,0 +1,23 @@
+{
+  "schema": "codrax-public-source-run-order/1",
+  "scope": "Existing local mirrors only; all selected source/document files in each pinned repository, not the earlier three-file corpus.",
+  "execution": "Run one repository at a time. Review source-verified proposals before implementing effective mechanisms. No automatic implementation or publication.",
+  "repositories": [
+    {"priority":1,"id":"oh-ipc","mirror":"outputs/public-code-baseline-20261015/ipc.git","focus":"IPC/Binder waiting, server execution, replies and upstream dependencies"},
+    {"priority":2,"id":"oh-ffrt","mirror":"outputs/public-code-baseline-20261015/ffrt.git","focus":"Task lifecycle, dependencies, coroutine waits, scheduling and locks"},
+    {"priority":3,"id":"aosp-native","mirror":"outputs/public-code-baseline-20261015/aosp-native.git","focus":"Binder, BufferQueue, SurfaceFlinger and presentation"},
+    {"priority":4,"id":"oh-graphic","mirror":"outputs/public-code-baseline-20261015/graphic.git","focus":"RS transactions, unified render, composition and Fence"},
+    {"priority":5,"id":"aosp-base","mirror":"outputs/public-code-baseline-20261015/aosp-base.git","focus":"Application startup, UI, RenderThread and framework dependencies"},
+    {"priority":6,"id":"oh-arkui","mirror":"outputs/public-code-baseline-20261015/arkui.git","focus":"Layout, drawing, animation and UI lifecycle"},
+    {"priority":7,"id":"aosp-art","mirror":"outputs/public-code-baseline-20261015/aosp-art.git","focus":"GC, allocation, runtime locks, suspend and JIT"},
+    {"priority":8,"id":"oh-runtime","mirror":"outputs/lock-baseline-sources-20261016/oh-runtime.git","focus":"Ark GC, runtime waits, mutators and allocation"},
+    {"priority":9,"id":"aosp-bionic","mirror":"outputs/lock-baseline-sources-20261016/aosp-bionic.git","focus":"pthread/futex, PI locks and condition variables"},
+    {"priority":10,"id":"oh-musl","mirror":"outputs/lock-baseline-sources-20261016/oh-musl.git","focus":"OH libc locking, futex, waits and reacquisition"},
+    {"priority":11,"id":"aosp-kernel","mirror":"outputs/lock-baseline-sources-20261016/aosp-kernel.git","focus":"Scheduling, futex, Binder, IO and kernel-side dependencies"},
+    {"priority":12,"id":"oh-kernel","mirror":"outputs/lock-baseline-sources-20261016/oh-kernel.git","focus":"OH scheduler, futex, IO and platform kernel mechanisms"},
+    {"priority":13,"id":"oh-hitrace","mirror":"outputs/public-code-baseline-20261015/hitrace.git","focus":"Trace producer semantics, levels, async IDs and completeness"},
+    {"priority":14,"id":"oh-smartperf","mirror":"outputs/public-code-baseline-20261015/smartperf.git","focus":"Official decoding and exported database evidence semantics"}
+  ],
+  "not_present_in_existing_mirrors": ["AOSP system/core", "OpenHarmony ability_runtime", "OpenHarmony window_manager", "OpenHarmony docs"],
+  "completion": "This is an execution order, not a research completion or mechanism coverage claim."
+}

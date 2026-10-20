@@ -1,5 +1,162 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-20 M2 事实接线复核修正（成本/时间域/身份）
+
+本段修正上一节的三处过度声明，不进入 M3/M4/M5：
+
+- **查询成本**：`FramePresentationIndex::window_facts` 不再逐窗遍历全部 FT 行，改为按
+  Source 惰性建立 start 排序 + max-end 树；构建 O(R log R)，窗口查询最坏
+  O(log R + 命中行·log R) 的树节点访问，窗前开始的长跨/开区间行不会漏；
+  `ContentPathIndex::commit_facts` 同样惰性建立 start 排序 + max-end 树，不再收集全部命中
+  后排序；`present_signals` 按 Source 一次按 Trace 时间排序（O(S log S)），每窗口
+  `lower_bound` 取片，cap 达到即停止。`scan.frame_timeline|commit|present_signals`
+  暴露 `rows_examined` 与 `index_rows|family_rows`，但 `rows_examined` 只统计实际检查的
+  叶子行，**不包含树节点访问、排序/建树工作和输出投影成本**；输出 cap 不掩盖扫描成本。实测：FT
+  304 行窗内 4 行检查 4 行；commit 203 行窗内 1 条检查 1 行；信号宽窗检查 1/1、无信号窗
+  0/1。`off` 不建立这些惰性索引/缓存。
+- **时间域**：`present_signals.signal_ns` 是 Trace 事件时间；display_id/slot 和任意
+  adapter `event_names` 都不证明独立 display 时钟。账本改为 `clock_kind=trace`、
+  `time_domain=unknown`、`timestamp_semantics=trace_event_time`，
+  `role=presentation_tick` 仅作 `role_basis=configured_present_signal` 的候选；没有声明的
+  时钟/角色映射时机会轴不产生 observed。渲染/RS tick、rate-only、wait-return 都不造机会，
+  VRR/direct scanout 保持 unknown，`delivery_eligible` 恒 false。
+- **FT 身份与覆盖**：`frame_timeline_ref` 加入 `actual|expected` 表域与行 id，两表同 id
+  不冲突；actual/expected 同 id 用例已覆盖。覆盖不再凭 `imported_from_perfetto_sqlite`
+  断言 complete 或使用 store.first/last：有真实事实族收据时用收据；只有导入成功时给
+  `partial`、`coverage=null`，reason
+  `frame_timeline_import_succeeded_family_coverage_not_recorded`；导入失败/空表给
+  `unavailable`。binder/present_signals/thread_lifecycle 的真实 complete 收据不降级。
+
+本段修正上一节“FT complete”和“显式 present signal 产生 observed tick”的表述；事实仍只
+是候选，提交关联仍为观测 candidate，层身份保持显式未知。验收：账本 + Fence 端点
+**45 passed**（含大量窗外 FT/长跨、200 个窗外 commit、多窗口、actual/expected 同 id、
+覆盖不明/失败/空表、渲染反例、信号扫描计数），官方 smoke **16/16 exit 0**，产物
+`a10d1114a0951ccc1943aa253f24ebb59eab3472a5e0018a2f1ad780e2d025b4`。图册落盘仍受限。
+
+## 2026-10-20 M2 呈现与覆盖事实接线（diagnose-only）
+
+M2 诊断账本现在消费既有 `FramePresentationIndex`、`ContentPathIndex` 的 commit 事实、
+`fact_family_coverage` 和 `present_signals`，全部是 C++ 内部只读组合：无新 7 列 C ABI、
+无 Python 重算、无服务容器。`plan_scopes` 在 `diagnose` 下按 Source 惰性缓存
+`FramePresentationIndex`（整个规划调用复用，不逐窗重建）；commit/信号按窗口有界读取；
+`off` 不新增扫描，旧输出不变，`on` 仍拒绝。新增成本：每个有诊断账本的 Source 一次 FT
+行索引、每窗口一次有界 commit/信号读取和 coverage 元数据读取。
+
+FrameTimeline：`frame_timeline[]` 投影真实 actual/expected 行（token/upid/pid/layer/
+start/end/present_type/prediction/jank），`frame_timeline_ref` 含 Source 且跨窗口稳定；
+`clock_kind=trace`、`time_domain=unknown`、`presentation_claim=false`、
+`delivery_eligible=false`。同一 token+layer 多行标 `layer_association_status=ambiguous`，
+不按最近时间或单 token 强配；`presentation_status` 只是 FT 行声明的类型，不是
+`presented_associated`。`frame_timeline_clock` 不可用或能力未导入时准确标
+`unavailable` 并给 reason，已导入但窗口无行不是 unavailable。
+
+Commit：从已采集 `CommitLayers` 标记读取 batch/vsync/now/declared `size`、`Names` 与
+`zorder`；`names_complete` 只在解析数与声明 size 一致且无 malformed/空名时为真；
+`layer_identity_complete` 恒为 false，名称列表不是稳定层身份，`names_count==size`、
+截断或缺失都不能证明某层未换代；重复同名层 `identity_status=ambiguous`，唯一名称只是
+`candidate`。
+
+覆盖：binder/present_signals/thread_lifecycle 复用 `fact_family_coverage` 收据的
+status/complete/coverage/row_count/reason；FrameTimeline 使用
+`fact_capabilities.frame_timeline` 与 `frame_timeline_clock`（`source_api` 为
+`fact_capabilities_frame_timeline`）。整族 complete 不等于 marker-specific complete，
+acquire/commit/flush 三个标记族保持 `partial`；不再把已采集的 binder/FT/lifecycle 硬写成
+`unavailable`。
+
+显示 tick（**已被上节复核修正**：Trace 时间不能当 display 时钟）：仅 collection 明确声明
+display 时钟/角色时机会轴才可为 `observed`；本段 present_signals 只有 Trace 事件时间，机会轴
+不产生 observed。rate-only 为 `estimated` 且 opportunities 为空，wait-return 与渲染 tick
+不造机会，VRR/direct scanout 保持 unknown。`requests`/需求仍归 M4，不用历史周期证明当前需求。
+
+有界与截断：FT 128、commit 32、signal 256 行/个上限，`truncated_scopes` kind 含
+`frame_timeline|commit|coverage`，`affected_rows` 仅在精确可知时填写，否则 null 并记录
+`limit`。验收：M2 账本 + Fence 端点经真实 analysis-unit API 共 38 passed，覆盖 FT 存在/
+缺失、同 token 跨 source/多窗口稳定命名域、歧义不强配、FT 覆盖透出、commit 完整/缺字段/
+截断/重复同名、rate-only 与 observed tick 的 deadline 语义、off/diagnose/on；原生 smoke
+16/16 exit 0。图册落盘仍受限（见 handoff）。
+
+## 2026-10-20 M2 Buffer 账本接线（diagnose-only）
+
+`plan_scopes` 在 `diagnose` 下按 Source 惰性建立一个只读 `BufferDependencyIndex`，由本次
+规划调用的局部缓存持有、随调用销毁；同一 Source 的多个窗口复用同一索引，不逐窗重建。
+`off` 不构造也不查询生命周期事实，旧 `frame_decision`/统计不变；`diagnose` 只追加
+`presentation_ledger`；`on` 仍在本轮前拒绝。账本内部删除了窗口内
+`flush_by_sequence` 的提交身份判定，改为消费 `buffer_lifecycle(start,end,128,control)`；
+未暴露服务容器或单例。调查阶段在确有 Buffer 等待证据时会另行按 Source 惰性建立自己的
+索引，因此“diagnose 账本 + Buffer 等待调查”组合下同一 Source 可能扫描两次；这是当前
+跨阶段边界的显式成本，不伪称单例复用。
+
+层观测按 queue 与观测锚点分组：`instance_id` 含 source/pid/queue/锚点行，`pid`/`tid`/
+`node_id` 只取真实观测值（node 来自内容索引，缺失为 null）；`(pid,queue)` 锚点只是展示
+提示，`identity_status` 只能是 `candidate|ambiguous|unresolved`。生命周期区间相交数量为 1
+不是完整覆盖证明，不得升级为稳定层连续性或 `unique`；缺 `thread_lifecycles` 保持
+`unresolved`，`thread_incarnation` 为 null，同名重建/PID/queue 复用不合并为稳定实例。
+
+提交代次直接使用访问器的 source 稳定 `submission_instance`（含 acquire 源行）；
+`release_ns` 取实际观测归还，`generation_status` 为 `observed|ambiguous|unresolved`。
+`submit_ns` 只在同一 source 的同一 queue+sequence 下，flush 严格位于来源内已证明的区间
+（上一代实际 release，或该资源此前没有任何观测 acquire/release 的来源起点）与 acquire
+之间，且该区间在**来源内**只有一条观测 flush 时才绑定；窗口起点不是代次边界，窗口内
+唯一不是来源内唯一。acquire 之后的 flush、多条候选（包括窗外候选）、前一代仍未归还或
+归还歧义、缺少可信下界时保持 `unresolved`，绝不“最近 flush = 唯一身份”；关联成立时
+`submit_evidence_ref` 指向实际绑定的 flush 源行，否则为 null。层只是候选观察组，
+`(pid,queue)` 锚点不证明 PID/queue 生命周期复用，M3/M4 不得把 candidate/ambiguous
+当作稳定层。只有 flush 没有 acquire 的提交保留为 `submission_status=submitted_only`，用
+`submission-candidate/<source>/<queue>/<sequence>/<flush row>` 观测身份、
+`generation_status=unresolved`，不伪造 acquire；未被代次消费的 release 只作为
+`released` 层事件保留。观察到归还后不再声明 `missing:buffer_queue_release`；存在
+submitted-only 时追加 `missing:submission_identity`。`release` 只是资源归还，
+`presentation_evidence` 始终保持空数组，`release_ns` 非空不表示呈现。
+
+有界与预算：访问器查询实际成本为 O(资源数 × log(每资源代次数) + 输出行数)，并非仅窗口
+行或纯 logN；提交关联另按每个代次 O(log flush + 候选) 查询来源内 flush。账本对 interval
+使用 32 行、生命周期与 flush 各 128 行上限；`truncated` 合并 interval/生命周期/flush
+截断，`truncated_scopes` 记录 `limit`，`affected_rows` 只在 API 给出精确遗漏数时填数，
+否则为 null（queue_generations 与 interval 仅报告 cap，不得伪填 128）。截断写入收据并
+将状态降为 `partial`，不得把截断当作“没有事件”。本段不接 FrameTimeline、
+fact_family_coverage 或 commit 层事实，不做 M3 判定。
+
+验收：`tests/test_native_presentation_ledger_m2.py` 与 `test_native_fence_gap_endpoints.py`
+经真实 analysis-unit API 共 31 passed，覆盖窗前 acquire/窗后 release、同 queue+sequence
+两代复用、submitted-only、acquire 后的 flush 不倒绑、窗外候选/无前界反例、release-only、
+缺 lifecycle、跨窗身份与关联不变性、关联证据截断、多 source 各自账本、`off`/`diagnose`
+旧字段对照、interval/flush 截断收据和“已见 release 仍不声称呈现”。
+原生 smoke 16/16 exit 0。产物路径与源码身份见 `tmp/fence-m2-handoff.md`。
+
+## 2026-10-20 Buffer 代次只读窗口事实（M2 访问器）
+
+`BufferDependencyIndex::buffer_lifecycle(start_ns,end_ns,limit,control)` 是 M2 诊断用的
+只读窄访问器：复用既有 Acquire/Release 标记索引与 `thread_lifecycles`，不新增解析器、
+C ABI、持久格式或缓存版本，也不输出呈现/丢帧判定。访问器本身不改旧字段；账本消费见上一节。
+
+窗口严格半开 `[start,end)`；`start==end` 是空窗口，`start>end` 明确报错。窗口保留
+“acquire 在窗内”“release 在窗内（含 window 起点）”“acquire 在窗前且未归还或归还晚于
+窗起点”三类事实；窗前归还恰好等于窗起点不构成窗前持有，只作为窗起点的 release 事实
+保留。窗前 acquire、窗后 release 的代次因此不会漏记。
+
+每个观测 acquire 输出一行 `fact_kind=generation`，归还只接受同资源、位于该 acquire
+之后且不晚于下一次 acquire 的最早观测 release；同刻且 `source_ref_kind=sqlite_row_id`
+时无可信顺序，仍保留归还事实但标 `release_ambiguous=true` 与
+`generation_status=ambiguous`，不静默丢弃。未被任何代次消费的 release 以
+`fact_kind=release_only`、`acquire_ns=null` 的原始事实输出，不强行配对、不合并不同资源。
+`release` 只表示资源归还：每行固定 `release_is_display_end=false`，不得当显示结束。
+
+身份：`resource_id`（pid/queue/sequence）与 `submission_instance` 含 Source 命名域；
+`submission_instance` 锚定观测 acquire 源行，跨窗口稳定，同 queue+sequence 经 release
+再用得到不同代次 ID。`layer_anchor_*` 只取全索引内同 (pid,queue) 的首次观测行，仅为
+层次提示；`layer_identity_status` 只可能 `candidate|ambiguous|unavailable`，不能证明
+稳定层，不合并同名重建或 PID/queue 复用。`incarnation_status` 由 thread_lifecycles
+覆盖判定：缺失或无覆盖为 `unavailable`、多于一个为 `ambiguous`，绝不默认 `unique`。
+
+有界与取消：`eligible_rows`/`omitted_rows` 对每个唯一事实只计一次（acquire/release
+同在窗内不双计），`truncated` 仅在确有未输出 eligible 行时为真，`limit=0` 也精确计数；
+状态为 `observed|partial|unavailable`。代次索引仅在 diagnose 查询时按 Source 惰性派生
+并缓存，取消或异常不发布部分索引；窗口按资源二分定位窗前最后一代，不逐 release 全扫，
+避免平方扫描。除窗口事实外，每行携带**来源内**的 `previous_release_ns`（该 acquire 前
+最近的实际归还，可空）与 `prior_generation_unresolved`（更早代次仍无可信归还）；它们由
+全索引派生，不随窗口或行截断改变，供账本判断提交下界。访问器不输出提交层事实或 M3
+判定。账本消费后的字段与截断口径见上一节。
+
 ## 2026-10-19 SYS JSON 标记前缀兼容
 
 容器头定位由 C++ sys_decoder 负责，新增窄 C ABI
@@ -3219,3 +3376,104 @@ Python 和前端只投影保存的事实：缩略图标明起终 Fence、对应 
 “未检测到丢帧”，不能凭缺帧排除问题。不同窗口独立回退，概览给出逐来源检查说明。
 裁切普通帧范围时同步重映射 metric_index、scope_ordinal 与 frame_index，保持绑定
 完整；不可将先前其他应用的索引留在选定应用结果中。
+
+
+## 2026-10-20 Fence 窗口端点间隔与相邻性准入
+
+`present_fence_gap` 只表示同一显示 wait 流中**相邻且序号连续**的一对 wait 返回
+端点之差；`fence_boundary` 仍是 `[首个 Fence.start, 末个 Fence.end)`，两者不再
+共用起点：
+
+- 起点取 `start_fence` 已保存的 `end_ns`（wait 返回上界），终点取
+  `end_fence.end_ns`；`basis=wait_return_endpoint_delta`、`adjacency=proven`、
+  `timestamp_semantics=wait_return_upper_bound`；
+- `ContentPathIndex.match_fence_window` 只读返回 `endpoint_facts`
+  （`adjacent`、`continuous`、两端 `serial`），不改变边界、匹配或选帧算法；
+- 进入 bounded 且拿到可用边界对时，若端点不相邻（窗口跨多个 Fence）、首尾同一
+  Fence、序号断裂或端点区间非法，**不产出** `present_fence_gap`，改记
+  `present_fence_gap_absent.reason`：`endpoints_not_adjacent` /
+  `single_endpoint` / `serial_not_continuous` / `endpoint_range_invalid`；
+  `fence_boundary`、帧调查、输入计数与入口阈值全部保留，贡献收据按既有规则
+  降为 `insufficient`；
+- 边界歧义或 `unavailable` 时委托既有反向/回退路径，**不新增**上述 diagnostic；
+  既有 `external_frame_resolution` reason 继续说明歧义或缺证据，回退行为不变；
+- 反向区间内核 `perfsage_fence_application_range` 继续使用其已选相邻端点对，
+  `basis=observed_consecutive_fence_endpoints`，不新增 `adjacency`；
+- 公用投影只在产出方显式声明 `basis` 时输出 gap，不默认升级来源。
+
+
+## 2026-10-20 指定应用启动分析的默认结果保留
+
+configuration.application_name 是可回退的应用选择，不是启动发现的硬过滤条件。
+有该字段时 auto_startup_scopes 先发现默认启动候选，继承的
+_native_startup_execution.application 不得提前清空候选；未提供公共选择字段时，
+旧内部显式过滤约定保持。启动窗口优先按共用完整包名／comm 后15字节规则匹配
+已发现的启动；未匹配时保留原默认候选及启动范围，不将用户输入标签作为观测身份。
+window_startup_candidates 的 observed_application_name 来自 Trace 的实际线程；
+概览应用名称和 application_check 基于该身份，不能把窗口 application_name 中的
+不存在包名写为 observed。工作候选只在确有指定应用时优先该应用，否则沿原排序。
+本次修正只恢复已有回退契约，不增加检测规则、查询预算或更改冻结输出基线。
+
+
+## 2026-10-20 版本汇总结果所有权与内存峰值
+
+版本任务在最后一条 native_unit completed N/N 后进入既有 C++ reduce_receipts，
+不能把该日志解释为整个版本分析或报告已经发布。Python 在 native_reduce 阶段通过
+既有 PhaseProgress 记录开始、周期心跳、完成／失败和已提交回执数及文件字节数。
+
+归约器对已验证、由本次调用独占拥有的 resolved_value 保持唯一原始结果所有权；
+业务分析列表只保存只读指针，原有业务兼容投影按所需字段／当前批次生成，不再
+常驻一整套逐批次分析副本。原始结果保持完整，供冲突检查、M02/M03/U02/R13/O04
+使用；不可把报告裁剪后的投影当成原始证据。记录合并去重表只保存散列和已拥有行的
+下标，散列命中仍比较完整规范 JSON，碰撞不会合并不同记录；不另存全部序列化证据。
+正向 finding 的冲突判断仍基于相同
+业务兼容投影，名称、顺序、统计和原有可选证据预算保持。
+
+所有原始借用者（含启动证据合并）完成后，再按首次接受顺序构造完整 receipt_index，
+逐项投影并释放本次归约拥有的已消费 receipt；向最终结果转移既有归约字段所有权。
+不改外部不可变回执文件、请求、SHA 验证、重复／冲突／来源唯一性和恢复约定，
+不删除结果、缩短调查范围、放宽预算或重生成冻结基线。全部结果本身仍占内存，
+该修复消除重复驻留，不声明最终结果大小与来源总量无关。
+
+native_unit 绑定在原生调用返回后复制 JSON 传输字节，立即释放原生结果句柄，再
+解码并建立 Python 对象；异常和取消保持只释放一次，活跃原生调用不得提前释放。
+没有 Python 规则回退，没有新增分析进程或切换 USS 计量口径。
+
+
+## 2026-10-20 持久化和报告选择读取的内存约定
+
+本次职责属于 Python 存储 IO 和报告编排，不修改 C++ 的事实、根因、归约或预算。
+native_checkpoints 在私有临时文件中分段编码原生完整 outcome，同时计算原有 UTF-8
+SHA-256 和字节数；仅在既有 publication_guard 接受后原子写入相同内容及 reference。
+失败／取消自动关闭临时文件，写入失败保留旧目标；沿用 Windows 原子替换重试规则。
+continuation 校验仍在 outcome 完整编码之后、发布之前；编码和发布循环增加取消检查。
+派生旧回执沿相同 IO 路径保存，已有原生文件引用保持原身份、顺序和对象。
+编码选项、字段顺序、文件 schema、请求身份、回执校验、缓存版本不变。
+代价为一次私有临时写入和复制，不保留整份编码字符串／字节副本。
+
+json_stream.utf8_chunks(value, encoder) 保留调用者编码选项；共享既有小块探测，
+小对象使用 CPython 编码、大容器分段，传输块至多 64 KiB。
+单个超大字符串的转义仍由标准 JSONEncoder 生成，不声称标量峰值恒定。
+result_writer 的完整保存与 update_fields 使用该传输，证据池逐条散列、字段／finding
+偏移、记录顺序、独立可变展开和自包含归档不变；错误不得替换已有文件。
+
+ResultReader.read_metadata(*, exclude=()) 是显式字段排除能力，默认保持既有所有
+非 findings 元数据读取；exclude 必须为名称集合，不能传单个字符串或非字符串。
+当前带 fields 索引的结果在解码和证据展开之前排除字段；旧 JSON 无 ijson 时仍有
+整份解析兼容路径，不声称该历史路径峰值有界。排除只影响投影，不删除文件内容。
+reconciliation、frame_explanation_assets、external_report 排除未消费的 receipt_index；
+render_run 仅读 run_id/task_graph/coverage/status。旧文件转为自包含索引文件时仍完整
+保留元数据。原生判定仍通过相同代际读者的 has_field('receipt_index') 和 unit_count
+存在性核对，不因排除回执而启用 Python 调查。外部报告仍消费已准备解释，不重算。
+
+### 工作台版本源登记的写锁准入（2026-10-20）
+
+`Store.db(write=True, cancelled=None)` 的 WAL 配置和 BEGIN IMMEDIATE 共用 30 秒准入上限；
+SQLite 每次最多等待 100 毫秒，仅 SQLITE_BUSY／SQLITE_LOCKED（含扩展码）在准入阶段
+继续等待，其他错误立即抛出。取得锁后的事务体和 commit 不重放，异常按原约定回滚；
+读连接仍为只读，事务内 busy_timeout 仍为 10 秒。版本 acquire_item 将既有取消检查
+传入 `UploadSink.finish(..., cancelled=...)`，锁等待中及获得锁后、进入事务体前复核取消，
+取消返回既有 cancelled；已下载文件在等待期间保留，不重启传输。耗尽准入时限仍明确失败，
+不视为成功或某个 Trace 无问题。写锁占有超过 1 秒记录 long_transaction 的耗时与调用位置；
+锁等待超限记录 lock_timeout。日志用于定位持锁方，不代表已确认特定线上持锁来源。
+该变更属于 Python 输入发布及服务元数据持久化，不迁入 C++，不改变分析规则、预算或缓存身份。

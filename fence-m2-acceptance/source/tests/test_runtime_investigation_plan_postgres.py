@@ -1,0 +1,6 @@
+import pytest
+from test_runtime_postgres import repository
+from test_runtime_investigation_plan import test_plan_authority_is_immutable_policy_bound_and_cancel_fenced as authority
+
+
+def test_plan_authority_on_postgres(repository):authority(repository)

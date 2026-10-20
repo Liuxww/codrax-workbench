@@ -1,0 +1,45 @@
+"""Cooperative run control and admission headroom; no analysis or report decisions."""
+from pathlib import Path
+from time import time
+from .catalog import Catalog
+from .run_store import read_json, write_json, append_event
+CANCEL_FILE="cancel.request.json"
+
+class AnalysisCancelled(RuntimeError):
+    """A durable, user-requested stop that can later be resumed."""
+
+def _cancel_path(run):return Path(run)/CANCEL_FILE
+
+def cancellation_requested(run):return _cancel_path(run).is_file()
+
+def request_cancel(run_dir,reason='user_requested'):
+    """Persist a cooperative cancellation request for an active vNext run."""
+    run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
+    payload=dict(schema='perfsage-vnext-cancel/1',run_id=manifest['run_id'],requested_at=time(),
+                 reason=str(reason or 'user_requested'))
+    write_json(_cancel_path(run),payload)
+    append_event(run,run_id=manifest['run_id'],stage='cancel',status='requested',reason=payload['reason'])
+    Catalog(run.parent/'catalog.sqlite').stage(manifest['run_id'],'cancel','requested',str(_cancel_path(run)))
+    return payload
+
+def _raise_if_cancelled(run,stage):
+    path=_cancel_path(run)
+    if not path.is_file():return
+    try:request=read_json(path)
+    except Exception:request={'reason':'cancel_request_unreadable'}
+    raise AnalysisCancelled('%s during %s' % (request.get('reason') or 'user_requested',stage))
+
+def _clear_cancellation(run,run_id):
+    path=_cancel_path(run)
+    if not path.exists():return False
+    path.unlink()
+    append_event(run,run_id=run_id,stage='resume',status='cancel_request_cleared')
+    return True
+
+def memory_headroom(run, workers):
+    from ..parse_admission import settings,memory_sample
+    policy=settings(run.parent,workers=workers)
+    budget=policy.get('memory_bytes')
+    if budget is None:return True
+    used,available=memory_sample(policy.get('root_pid'))
+    return available>0 and used<budget

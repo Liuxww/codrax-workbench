@@ -1,0 +1,667 @@
+{
+  "schema": "codrax-ffrt-observability-matrix/1",
+  "baseline": {
+    "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+    "reference": "OpenHarmony-6.0-Release",
+    "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+    "boundary": "公开固定上游源码；不代表商业设备或厂商分支。TraceStreamer/HiTrace sink 在本轮没有固定 commit 源码可核验。"
+  },
+  "interpretation": {
+    "distinctions": [
+      "代码中的 StartTrace/FinishTrace/FinishAsyncTrace 调用是源码事实；事件最终采用的原始文本/二进制编码、时钟域、无匹配 End 的序列化和数据库落点需要 HiTrace/TraceStreamer 源码或真实格式样例。",
+      "下方 synthetic_examples 是 Codrax 归一化输入的合成测试事实，不是设备采集格式样例。",
+      "时间单位仅在 PerfSage TraceStreamer adapter 投影中名为 start_ns/end_ns；对应官方源 Trace clock 的单位与 clock id 尚未核验。",
+      "源码存在调用不等于 Trace 中一定可见；可见性还依赖编译宏、动态 tag、采集范围、丢失情况及 parser 支持。"
+    ],
+    "identity_contract": {
+      "task_gid": "uint64；固定实现为 FFRT 进程内递增计数，注释称 global unique in this process。没有跨进程全局唯一保证。",
+      "async_cookie": "FFRT Async API taskId 参数是 int32。固定源码没有定义 uint64 不可表示值的映射；不得假定截断、回绕或符号扩展。",
+      "minimum_safe_join": "同一 FFRT 实例的 PID + 进程 incarnation + 经目标构建/格式验证的一对一完整 gid-cookie 映射。若 cookie-only 事件没有完整 gid 可恢复，则不和 uint64 文本 marker 硬连。",
+      "thread_id": "不是 task identity；协程可以迁移线程，线程只属于该执行片段/事件。",
+      "duplicate_policy": "同标识多事件仅在点位语义允许多次时保留为多观察；冲突、重复采集或身份字段缺失须带状态，不能去重成一个事件或任意选一条。"
+    },
+    "activation": {
+      "compile_time": "marker implementations require FFRT_OH_TRACE_ENABLE; disabled branch defines marker macros as no-ops.",
+      "runtime": "implemented marker macros check _IsTagEnabled(HITRACE_TAG_FFRT).",
+      "trace_level": "FFRT_TRACE_LEVEL gates ScopedTrace scopes, not the direct marker macro checks shown here. Device build configuration is not known.",
+      "record_level": "TaskEnqueue aggregate counter code is compiled only at FFRT_TRACE_RECORD_LEVEL >= 2. Fixed BUILD.gn debug define is level 1; device build may differ."
+    }
+  },
+  "points": [
+    {
+      "point_id": "FFRT_READY_MARKER_R",
+      "producer": "FFRT_READY_MARKER(gid) -> FFRT_TRACE_ASYNC_END(\"R\", gid)",
+      "callsites": [
+        "唯一 marker emission site: src/sched/stask_scheduler.cpp::STaskScheduler::PushTaskGlobal, before que->EnQueue.",
+        "Callers found by fixed-commit tree search include CPUEUTask::Ready, QueueTask::Ready, UVTask::Ready and IOTask::Ready through scheduler PushTaskGlobal calls; actual emitting implementation depends on selected scheduler implementation.",
+        "Comment at the emission site says normal task ready to enqueue; do not broaden to every readiness route or queue insert."
+      ],
+      "conditions": "Compile trace enabled and runtime FFRT tag enabled; marker call path reaches this STaskScheduler implementation.",
+      "source_payload": "async name R; cookie argument is task->gid converted at an int32 API boundary. Wire/raw print representation is unverified.",
+      "synthetic_example": {
+        "synthetic": true,
+        "kind": "async_marker_endpoint",
+        "action": "F",
+        "name": "R",
+        "cookie": "41",
+        "pid": 2201,
+        "process_incarnation": 3,
+        "ts_ns": 1230000
+      },
+      "identity": "Cookie is not safely equivalent to full gid unless target mapping and incarnation prove exact one-to-one correspondence. No start/end span identity is implied.",
+      "official_database": {
+        "retained": "unknown",
+        "table_fields": "unknown; local pinned SmartPerf/TraceStreamer source not present",
+        "reason": "No unmatched-End parser or sink implementation was verified at a concrete OH6 commit."
+      },
+      "perfsage": {
+        "retained": "Current raw-text parser only turns F into a span when exactly one pending S exists; otherwise records async_marker_end_without_unique_begin and clears candidates. SQLite adapter reads callstack rows with dur > 0 and projects cookie; this says nothing about whether upstream emitted/inserted the unmatched event.",
+        "current_cpp": "native/ffrt_markers.h does not recognize R async endpoints. public_lifecycle admission marks async events incomplete and C++ lifecycle does not consume R."
+      },
+      "proves": [
+        "If source event is independently preserved and mapped, observed marker reached the callsite immediately before this implementation enters its EnQueue critical section."
+      ],
+      "must_not_infer": [
+        "EnQueue succeeded",
+        "scheduler made task executable",
+        "ready timestamp for all task types",
+        "queue wait duration from unrelated async pair",
+        "absence of ready on missing marker"
+      ],
+      "missing_duplicate_conflict": "Preserve raw endpoint if supplied; missing stays unknown. Same cookie with multiple possible task incarnations is ambiguous. Duplicate raw rows are not silently deduplicated.",
+      "source_refs": [
+        "mechanisms-addendum.json#/proposals/0/source_evidence/1",
+        "mechanisms-addendum.json#/proposals/0/source_evidence/2",
+        "upstream_evidence:ready-cpu",
+        "upstream_evidence:ready-queue",
+        "upstream_evidence:ready-uv",
+        "upstream_evidence:ready-io"
+      ]
+    },
+    {
+      "point_id": "FFRT_BLOCK_MARKER_B",
+      "producer": "FFRT_BLOCK_MARKER(gid) -> FFRT_TRACE_ASYNC_END(\"B\", gid)",
+      "callsites": [
+        "src/eu/co_routine.cpp::CoYield after CoSwitchOutTransaction",
+        "src/tm/io_task.cpp::IOTask::Execute when the executor callback returns a non-ready status"
+      ],
+      "conditions": "Compile trace enabled, runtime tag enabled, and call path reaches one of the two source callsites.",
+      "source_payload": "async name B; int32 cookie boundary. Raw event serialization/retention unknown.",
+      "synthetic_example": {
+        "synthetic": true,
+        "kind": "async_marker_endpoint",
+        "action": "F",
+        "name": "B",
+        "cookie": "41",
+        "pid": 2201,
+        "process_incarnation": 3,
+        "ts_ns": 1240000
+      },
+      "identity": "Same cookie constraints as R. B is not an interval begin or suspend-completion acknowledgment.",
+      "official_database": {
+        "retained": "unknown",
+        "table_fields": "unknown"
+      },
+      "perfsage": {
+        "retained": "No raw endpoint fact in current C++ lifecycle contract; text parser drops unmatched async End; public_lifecycle excludes async marker from complete synchronous facts.",
+        "current_cpp": "No B endpoint marker kind."
+      },
+      "proves": [
+        "The corresponding source path reached the B macro call."
+      ],
+      "must_not_infer": [
+        "task truly suspended",
+        "wait object or target task",
+        "suspend interval duration",
+        "wake reason",
+        "that no block happened when B is absent"
+      ],
+      "missing_duplicate_conflict": "Unknown if absent. Repeated B observations can be distinct yield/pending events; retain occurrences and source provenance.",
+      "source_refs": [
+        "mechanisms-addendum.json#/proposals/0/source_evidence/0",
+        "mechanisms-addendum.json#/proposals/2/source_evidence/2",
+        "upstream_evidence:normal-run-slice"
+      ]
+    },
+    {
+      "point_id": "FFRT_TASKDONE_MARKER_F",
+      "producer": "FFRT_TASKDONE_MARKER(gid) -> FFRT_TRACE_ASYNC_END(\"F\", gid)",
+      "callsites": [
+        "src/tm/cpu_task.cpp::CPUEUTask::Execute",
+        "src/tm/queue_task.cpp::QueueTask::Finish",
+        "src/tm/uv_task.cpp::UVTask::ExecuteImpl",
+        "No IOTask callsite found in fixed tracked tree."
+      ],
+      "conditions": "Compile trace enabled, runtime tag enabled, and a path containing one of these callsites executes.",
+      "source_payload": "async name F; int32 cookie boundary; output form and unmatched End behavior unknown.",
+      "synthetic_example": {
+        "synthetic": true,
+        "kind": "async_marker_endpoint",
+        "action": "F",
+        "name": "F",
+        "cookie": "41",
+        "pid": 2201,
+        "process_incarnation": 3,
+        "ts_ns": 1290000
+      },
+      "identity": "Potentially lossy int32 cookie; task gid is uint64 process-local.",
+      "official_database": {
+        "retained": "unknown",
+        "table_fields": "unknown"
+      },
+      "perfsage": {
+        "retained": "Current text parser requires unique async S; SQLite adapter only sees positive-duration callstack records. C++ lifecycle parser does not admit F async endpoint.",
+        "current_cpp": "No F marker kind."
+      },
+      "proves": [
+        "A specific F callsite was reached if the source path and marker are independently verified."
+      ],
+      "must_not_infer": [
+        "uniform terminal state",
+        "successful user work",
+        "dependencies released",
+        "object freed",
+        "task done if F is missing"
+      ],
+      "missing_duplicate_conflict": "F is one of several site-specific observations; conflicting status must remain separate. Missing F is unknown because IO completion and queue cancellation paths do not share this callsite.",
+      "source_refs": [
+        "mechanisms-addendum.json#/proposals/1/source_evidence/0",
+        "mechanisms-addendum.json#/proposals/1/source_evidence/1",
+        "mechanisms-addendum.json#/proposals/1/source_evidence/2",
+        "upstream_evidence:uv-run-slice",
+        "upstream_evidence:queue-cancel",
+        "mechanisms-addendum.json#/proposals/1/source_evidence/3",
+        "mechanisms-addendum.json#/proposals/1/source_evidence/4",
+        "mechanisms-addendum.json#/proposals/1/source_evidence/5",
+        "mechanisms-addendum.json#/proposals/1/source_evidence/6"
+      ]
+    },
+    {
+      "point_id": "FFRT_EXECUTOR_TASK_SUBMIT_MARKER_P",
+      "producer": "FFRT_EXECUTOR_TASK_SUBMIT_MARKER(gid) -> FFRT_TRACE_ASYNC_END(\"P\", gid)",
+      "callsites": [
+        "src/dm/dependence_manager.cpp::onSubmitUV before uvTask->Ready",
+        "No IO submit callsite found; onSubmitIO creates task then calls Ready directly."
+      ],
+      "conditions": "UV submit branch and enabled trace/tag.",
+      "source_payload": "async name P; int32 cookie boundary; endpoint invocation before Ready.",
+      "synthetic_example": {
+        "synthetic": true,
+        "kind": "async_marker_endpoint",
+        "action": "F",
+        "name": "P",
+        "cookie": "41",
+        "pid": 2201,
+        "process_incarnation": 3,
+        "ts_ns": 1220000
+      },
+      "identity": "Same async cookie limitation; do not confuse this P endpoint with synchronous text marker P <gid>.",
+      "official_database": {
+        "retained": "unknown",
+        "table_fields": "unknown"
+      },
+      "perfsage": {
+        "retained": "Async endpoint not kept as lifecycle fact. Existing C++ parser's P-space submission parser handles full gid synchronous text marker only.",
+        "current_cpp": "Does not recognize async P endpoint."
+      },
+      "proves": [
+        "UV onSubmit path reached its submit marker site."
+      ],
+      "must_not_infer": [
+        "IO submit",
+        "executor task ready/enqueued",
+        "execution start",
+        "task terminal"
+      ],
+      "missing_duplicate_conflict": "Missing P does not imply no executor submission. Duplicates remain distinct observations unless event identity proves duplicate capture.",
+      "source_refs": [
+        "mechanisms-addendum.json#/proposals/0/source_evidence/0",
+        "mechanisms-addendum.json#/proposals/3/source_evidence/0",
+        "upstream_evidence:submit-uv",
+        "upstream_evidence:submit-normal"
+      ]
+    },
+    {
+      "point_id": "FFRT_SYNC_TEXT_MARKERS",
+      "producer": "FFRT_SUBMIT_MARKER, FFRT_TASK_BEGIN/END, FFRT_EXECUTOR_TASK_BEGIN/END, FFRT_WAKE_TRACER, and FFRT_BLOCK_TRACER",
+      "callsites": [
+        "Normal task P <gid>: src/dm/sdependence_manager.cpp::onSubmit.",
+        "FFRT<label>|<gid> execution slice: src/eu/co_routine.cpp::CoStart loop; each switch-out ends a slice, so coroutine migration can create multiple thread-local slices.",
+        "FFRTex_task|<gid> executor slice: UVTask callback and IOTask callback.",
+        "FFWK|<gid>: CoWake before Ready/TransferTask; coroutine fast path also emits it without queue transition; dependency release paths also emit before Ready.",
+        "P[sq_<qid>]|<gid> macro exists but fixed-tree search found no callsite."
+      ],
+      "conditions": "Compile trace enabled and runtime FFRT tag enabled. Trace payloads are synchronous StartTrace/FinishTrace names; no direct task object id field beyond textual gid in these names.",
+      "source_payload": "Payload strings are exact source-level names. Hitrace output text/event form and clock conversion unknown.",
+      "synthetic_example": {
+        "synthetic": true,
+        "name": "FFWK|41",
+        "begin_ns": 1231000,
+        "end_ns": 1231001,
+        "pid": 2201,
+        "tid": 98
+      },
+      "identity": "Text marker embeds decimal uint64 gid. Safe join still requires PID plus process incarnation. TID identifies emitting thread only; coroutine may resume on another TID. FFWK target gid is not sender/waker task identity.",
+      "official_database": {
+        "retained": "unknown",
+        "table_fields": "unknown"
+      },
+      "perfsage": {
+        "retained": "public_lifecycle.py admits FFRT*, FFWK and P/sq marker names. C++ parser recognizes submission P-space/P[sq], execution FFRT...|gid and wake FFWK|gid. FFBK names are not currently admitted by the Python prefix filter.",
+        "async_pairing": "Synchronous spans can be complete only if source begin/end and process/thread incarnation checks succeed; adapter mapping alone does not prove upstream semantics."
+      },
+      "proves": [
+        "A synchronous marker span or point was observed, subject to raw event integrity; text gid is a more complete source identity than async int32 cookie."
+      ],
+      "must_not_infer": [
+        "FFWK is successful enqueue, unique wake cause, sender, or dependency owner",
+        "execution slice is whole task lifetime",
+        "FFBK is true suspend interval or object identity"
+      ],
+      "missing_duplicate_conflict": "Keep repeated FFWK observations; do not choose one nearest wake. Missing slices are unknown under disabled tag, compiled-out marker or incomplete capture.",
+      "source_refs": [
+        "mechanisms-addendum.json#/proposals/2/source_evidence/0",
+        "src/perfsage/analysis/public_lifecycle.py lines 68-75 (project adapter)",
+        "native/ffrt_markers.h lines 6-26 (current C++ parser)",
+        "upstream_evidence:submit-normal",
+        "upstream_evidence:normal-run-slice",
+        "upstream_evidence:uv-run-slice",
+        "upstream_evidence:wake-fast",
+        "upstream_evidence:wake-cowake"
+      ]
+    },
+    {
+      "point_id": "FFRT_TRACE_RECORD_TASKENQUEUE",
+      "producer": "FFRTTraceRecord::TaskEnqueue<taskType>(qos)",
+      "callsites": "Ready paths increment aggregate counters; exact output is a dump/statistics report, not an event carrying task gid.",
+      "conditions": "Counter implementation compiled only when FFRT_TRACE_RECORD_LEVEL >= 2; fixed BUILD.gn debug preset sets level 1.",
+      "source_payload": "Aggregate counter index taskType and qos; no gid or per-task timestamp.",
+      "synthetic_example": {
+        "synthetic": true,
+        "record": "enqueueCounter += 1",
+        "task_type": "normal",
+        "qos": 3
+      },
+      "identity": "No task identity; cannot associate to a specific ready point.",
+      "official_database": {
+        "retained": "not a trace event database fact; FFRT diagnostic record output source exists",
+        "table_fields": "not applicable"
+      },
+      "perfsage": {
+        "retained": "not an event in current lifecycle parser"
+      },
+      "proves": [
+        "At most aggregate count change in configurations where level >= 2 and the counter is available."
+      ],
+      "must_not_infer": [
+        "ready timestamp or count for a particular gid",
+        "queue wait or causal task mapping"
+      ],
+      "missing_duplicate_conflict": "Unavailable counter is not zero. Do not join aggregates to tasks by time or count alignment.",
+      "source_refs": [
+        "FFRT manifest include/dfx/trace_record/ffrt_trace_record.h blob 70ffa9e54746c3f6a9cc1aaad9789ec247baced1 lines 206-211",
+        "FFRT manifest BUILD.gn blob bb95e59e958c777d3c907ecd199a8c1f53a1c49a lines 46-54",
+        "upstream_evidence:aggregate-enqueue",
+        "upstream_evidence:build-trace-levels"
+      ]
+    },
+    {
+      "point_id": "FFBK_TAG_AND_FFWK",
+      "producer": "Synchronous StartTrace(name)/FinishTrace() macros with source payload FFBK<tag>|<gid> and FFWK|<gid>.",
+      "callsites": [
+        "FFBK: dep/chd/dat in src/dm/sdependence_manager.cpp; fd in src/eu/io_poller.cpp; mtx/smx in sync mutex sources; slp/yld in sleep.cpp; cnd/cnt in wait_queue.cpp.",
+        "FFWK: src/eu/co_routine.cpp CoWake before Ready/TransferTask; fast path emits before returning without queue transition; src/tm/scpu_task.cpp dependency/child/data wake paths emit before Ready/notify."
+      ],
+      "conditions": "Compile trace enabled and runtime tag enabled. Marker can be absent on thread-blocking paths or from paths not using FFRT coroutine hooks.",
+      "source_payload": "Sync span name embeds target/current gid and a fixed source tag only. It does not embed object address, awaited gid, owner, wake source or token.",
+      "synthetic_example": {
+        "synthetic": true,
+        "name": "FFBKmtx|41",
+        "begin_ns": 1250000,
+        "end_ns": 1250001,
+        "pid": 2201,
+        "tid": 98
+      },
+      "identity": "Textual full gid plus emitter PID/incarnation; TID is execution context. Tags are site labels, not identities of synchronization objects.",
+      "official_database": {
+        "retained": "unknown",
+        "table_fields": "unknown"
+      },
+      "perfsage": {
+        "retained": "FFWK admitted and parsed as observation; current Python prefix admission omits FFBK. C++ parser doesn't recognize FFBK. Existing wake candidate already preserves multiple wake observations."
+      },
+      "proves": [
+        "Reaching a specific tagged marker site; FFWK site observation for that target gid."
+      ],
+      "must_not_infer": [
+        "actual wait interval",
+        "object/lock owner",
+        "target task dependency",
+        "which wake is causal",
+        "waker identity"
+      ],
+      "missing_duplicate_conflict": "Repeated tags/wakes are allowed observations; keep all. No marker or no later wake is not proof of no block/wake.",
+      "source_refs": [
+        "mechanisms-addendum.json#/proposals/2/source_evidence/0",
+        "mechanisms-addendum.json#/proposals/2/source_evidence/1",
+        "mechanisms-addendum.json#/proposals/2/source_evidence/2",
+        "upstream_evidence:block-chd",
+        "upstream_evidence:block-dat",
+        "upstream_evidence:block-fd",
+        "upstream_evidence:block-mtx",
+        "upstream_evidence:block-smx",
+        "upstream_evidence:block-sleep",
+        "upstream_evidence:block-yield",
+        "upstream_evidence:block-cnd",
+        "upstream_evidence:block-cnt",
+        "upstream_evidence:wake-fast",
+        "upstream_evidence:wake-cowake",
+        "upstream_evidence:wake-dep"
+      ]
+    }
+  ],
+  "adapter_evidence": [
+    {
+      "repository": "ssh://git@ssh.github.com:443/Liuxww/PerfSage.git",
+      "commit": "e8db627dafcc40e81e80de01efc554faba401053",
+      "path": "src/perfsage/native_trace.py",
+      "blob": "e355c3a219d90366c4ab761ee4e209bd1b63fdfe",
+      "line_range": "1155-1164",
+      "exact_excerpt": "                        elif action=='F':\n                            parts=(None,str(native_marker['pid']),native_marker['name'],native_marker['cookie']) if native_marker else body.split('|',3)\n                            if len(parts)!=4 or not parts[1].isdigit() or not parts[2] or not parts[3]:\n                                raise TraceExtractionError('invalid async marker end')\n                            key=(int(parts[1]),parts[2],parts[3]);candidates=async_pending[key]\n                            if len(candidates)!=1:\n                                issue(line,'async_marker_end_without_unique_begin');candidates.clear()\n                            else:\n                                node=candidates.pop();node.update(end_ns=stamp,end_line=line,finish_tid=tid)\n                                spans[node['owner_tid']].append(node)"
+    },
+    {
+      "repository": "ssh://git@ssh.github.com:443/Liuxww/PerfSage.git",
+      "commit": "e8db627dafcc40e81e80de01efc554faba401053",
+      "path": "src/perfsage/trace_streamer.py",
+      "blob": "c0d0888c7abff2fa58ac3a887801f9e2542e165e",
+      "line_range": "360-369",
+      "exact_excerpt": "        query = ('SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie,t.ipid FROM callstack c '+\n                 'JOIN thread t ON t.itid=c.callid WHERE c.dur>0 AND c.dur<9223372036854775807'+\n                 clause+' ORDER BY c.ts,c.id')\n        if limit is not None: query += ' LIMIT '+str(int(limit))\n        for row_id,parent,name,start,duration,tid,cookie,ipid in self.db.execute(query,values):\n            yield dict(id=row_id,parent_id=None if cookie is not None or parent in (None,4294967295) else parent,\n                       function_name=self._semantic_name(name),start_ns=start,end_ns=start+duration,\n                       owner_tid=tid,finish_tid=None if cookie is not None else tid,\n                       begin_line=row_id,end_line=row_id,async_marker=cookie is not None,\n                       process_id=self._processes.get(ipid))"
+    },
+    {
+      "repository": "ssh://git@ssh.github.com:443/Liuxww/PerfSage.git",
+      "commit": "e8db627dafcc40e81e80de01efc554faba401053",
+      "path": "src/perfsage/analysis/public_lifecycle.py",
+      "blob": "fb9f0e9ee4f683f410e150f562653b35eaa7cbe2",
+      "line_range": "66-75",
+      "exact_excerpt": "                # Admission here is only payload transport reduction; native\n                # task_marker validates the complete producer shape and identity.\n                if not name.startswith(('FFRT','H:FFRT','FFWK|','H:FFWK|','P ','H:P ','P[sq_','H:P[sq_')):continue\n                begin=_integer(row.get('start_ns'));finish=_integer(row.get('end_ns'))\n                encoded=name.encode();self._keep.append(encoded);self.functions.append(row)\n                epoch=incarnation(owner,begin);last=max(begin,finish-1)\n                complete=(not is_non_stack_marker(row) and row.get('marker_complete',True) and row.get('complete',True)\n                    and epoch>0 and epoch==incarnation(owner,last) and incarnation(tid,begin)>0\n                    and incarnation(tid,begin)==incarnation(tid,last))\n                functions.append(_Function(begin,finish,tid,owner,epoch,int(complete),encoded))"
+    },
+    {
+      "repository": "ssh://git@ssh.github.com:443/Liuxww/PerfSage.git",
+      "commit": "e8db627dafcc40e81e80de01efc554faba401053",
+      "path": "native/ffrt_markers.h",
+      "blob": "2c2245b8e4bfaf3124f040fc3beedf561fa6a677",
+      "line_range": "6-27",
+      "exact_excerpt": "enum class FfrtMarker {none,submission,execution,wake};\ninline bool ffrt_number(std::string_view text,uint64_t& value) {\n    if(text.empty()||text.front()<'0'||text.front()>'9')return false;\n    const auto result=std::from_chars(text.data(),text.data()+text.size(),value);\n    return result.ec==std::errc{}&&result.ptr==text.data()+text.size();\n}\ninline FfrtMarker ffrt_marker(std::string_view name,uint64_t& gid) {\n    if(name.compare(0,2,\"H:\")==0)name.remove_prefix(2);\n    if(name.compare(0,5,\"FFWK|\")==0)\n        return ffrt_number(name.substr(5),gid)?FfrtMarker::wake:FfrtMarker::none;\n    if(name.compare(0,2,\"P \")==0)return ffrt_number(name.substr(2),gid)?FfrtMarker::submission:FfrtMarker::none;\n    if(name.compare(0,5,\"P[sq_\")==0) {\n        const auto close=name.find(\"]|\");uint64_t queue=0;\n        if(close==std::string_view::npos||!ffrt_number(name.substr(5,close-5),queue))return FfrtMarker::none;\n        return ffrt_number(name.substr(close+2),gid)?FfrtMarker::submission:FfrtMarker::none;\n    }\n    if(name.compare(0,4,\"FFRT\")==0) {\n        const auto split=name.rfind('|');\n        if(split!=std::string_view::npos&&split>4&&ffrt_number(name.substr(split+1),gid))return FfrtMarker::execution;\n    }\n    return FfrtMarker::none;\n}"
+    }
+  ],
+  "fixed_tree_search_results": [
+    {
+      "query": "git grep FFRT_TRACE_ASYNC_BEGIN <fixed-commit> --",
+      "result": "只有定义与 no-op 定义；没有实际调用点。"
+    },
+    {
+      "query": "git grep FFRT_SERIAL_QUEUE_TASK_SUBMIT_MARKER <fixed-commit> --",
+      "result": "只有定义与 no-op 定义；没有实际调用点。"
+    },
+    {
+      "query": "git grep FFRT_TASKDONE_MARKER <fixed-commit> --",
+      "result": "CPU、QueueTask、UVTask 调用；未发现 IOTask 调用。"
+    },
+    {
+      "query": "git grep FFRT_BLOCK_TRACER <fixed-commit> -- '*.cpp'",
+      "result": "dep/chd/dat/fd/mtx/smx/slp/yld/cnd/cnt 十个 tag；详细 callsites 在 FFBK_TAG_AND_FFWK 条目。"
+    }
+  ],
+  "upstream_evidence": [
+    {
+      "evidence_id": "ready-cpu",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/tm/cpu_task.cpp",
+      "blob": "bfa1f941b3e4a1d28a1f588cf9abbc25463f8f3f",
+      "line_range": "53-63",
+      "exact_excerpt": "void CPUEUTask::Ready()\n{\n    int qos = qos_();\n    bool notifyWorker = notifyWorker_;\n    this->SetStatus(TaskStatus::READY);\n    bool isRisingEdge = FFRTFacade::GetSchedInstance()->GetScheduler(qos_).PushTaskGlobal(this, false);\n    FFRTTraceRecord::TaskEnqueue<ffrt_normal_task>(qos);\n    if (notifyWorker) {\n        FFRTFacade::GetEUInstance().NotifyTask<TaskNotifyType::TASK_ADDED_RTQ>(qos, false, isRisingEdge);\n    }\n}",
+      "purpose": "CPUEUTask Ready 调用 scheduler PushTaskGlobal"
+    },
+    {
+      "evidence_id": "ready-queue",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/tm/queue_task.cpp",
+      "blob": "4d1dded879983422fdebb7ff8fed341aaf53c3ec",
+      "line_range": "74-82",
+      "exact_excerpt": "void QueueTask::Ready()\n{\n    QoS taskQos = qos_;\n    FFRTTraceRecord::TaskSubmit<ffrt_queue_task>(taskQos);\n    this->SetStatus(TaskStatus::READY);\n    bool isRisingEdge = FFRTFacade::GetSchedInstance()->GetScheduler(taskQos).PushTaskGlobal(this, false);\n    FFRTTraceRecord::TaskEnqueue<ffrt_queue_task>(taskQos);\n    FFRTFacade::GetEUInstance().NotifyTask<TaskNotifyType::TASK_ADDED_RTQ>(taskQos, false, isRisingEdge);\n}",
+      "purpose": "QueueTask Ready 调用 scheduler PushTaskGlobal"
+    },
+    {
+      "evidence_id": "ready-uv",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/tm/uv_task.cpp",
+      "blob": "a2d1259a8ca733b7441d11c39b4a9d486391b9c5",
+      "line_range": "29-36",
+      "exact_excerpt": "        FFRTTraceRecord::TaskEnqueue<ffrt_uv_task>(taskQos);\n        return;\n    }\n    SetStatus(TaskStatus::READY);\n    bool isRisingEdge = FFRTFacade::GetSchedInstance()->GetScheduler(taskQos).PushTaskGlobal(this, false);\n    FFRTTraceRecord::TaskEnqueue<ffrt_uv_task>(taskQos);\n    FFRTFacade::GetEUInstance().NotifyTask<TaskNotifyType::TASK_ADDED_RTQ>(taskQos, false, isRisingEdge);\n}",
+      "purpose": "UVTask Ready 调用 scheduler PushTaskGlobal"
+    },
+    {
+      "evidence_id": "ready-io",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/tm/io_task.h",
+      "blob": "088e7f76b0b2810089fa48b405b8f49a2899e856",
+      "line_range": "31-39",
+      "exact_excerpt": "    void Ready() override\n    {\n        QoS taskQos = qos_;\n        FFRTTraceRecord::TaskSubmit<ffrt_io_task>(taskQos);\n        SetStatus(TaskStatus::READY);\n        FFRTFacade::GetSchedInstance()->GetScheduler(taskQos).PushTaskGlobal(this);\n        FFRTTraceRecord::TaskEnqueue<ffrt_io_task>(taskQos);\n        FFRTFacade::GetEUInstance().NotifyTask<TaskNotifyType::TASK_LOCAL>(taskQos);\n    }",
+      "purpose": "IOTask Ready 调用 scheduler PushTaskGlobal"
+    },
+    {
+      "evidence_id": "submit-uv",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/dm/dependence_manager.cpp",
+      "blob": "d67ca00955e753627f2febd915829c4c7bfbba4d",
+      "line_range": "33-40",
+      "exact_excerpt": "void DependenceManager::onSubmitUV(ffrt_executor_task_t *task, const task_attr_private *attr)\n{\n    FFRT_TRACE_SCOPE(1, onSubmitUV);\n    UVTask* uvTask = TaskFactory<UVTask>::Alloc();\n    new(uvTask) UVTask(task, attr);\n    FFRT_EXECUTOR_TASK_SUBMIT_MARKER(uvTask->gid);\n    uvTask->Ready();\n}",
+      "purpose": "Async executor P 只在 UV submit 路径发出且位于 Ready 前"
+    },
+    {
+      "evidence_id": "submit-normal",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/dm/sdependence_manager.cpp",
+      "blob": "7e2d58258539233c1bcf0722e0880d3311c9ea30",
+      "line_range": "84-91",
+      "exact_excerpt": "#ifdef FFRT_ENABLE_HITRACE_CHAIN\n    if (TraceChainAdapter::Instance().HiTraceChainGetId().valid == HITRACE_ID_VALID) {\n        task->traceId_ = TraceChainAdapter::Instance().HiTraceChainCreateSpan();\n    }\n#endif\n    FFRT_SUBMIT_MARKER(task->gid);\n#ifdef FFRT_ASYNC_STACKTRACE\n    {",
+      "purpose": "同步 P <gid> 的 normal submit 调用位"
+    },
+    {
+      "evidence_id": "normal-run-slice",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/eu/co_routine.cpp",
+      "blob": "6eaa144537bb73f13116e1e4811c129a2fd7cc9a",
+      "line_range": "439-467",
+      "exact_excerpt": "    FFRTTraceRecord::TaskRun(task->GetQos(), task);\n    for (;;) {\n        ffrt::TaskLoadTracking::Begin(task);\n#ifdef FFRT_ASYNC_STACKTRACE\n        FFRTSetStackId(task->stackId);\n#endif\n        FFRT_TASK_BEGIN(task->label, task->gid);\n        CoSwitchInTransaction(task);\n#ifdef FFRT_TASK_LOCAL_ENABLE\n        SwitchTsdToTask(co->task);\n#endif\n#ifdef FFRT_ENABLE_HITRACE_CHAIN\n        if (task->traceId_.valid == HITRACE_ID_VALID) {\n            TraceChainAdapter::Instance().HiTraceChainRestoreId(&task->traceId_);\n        }\n#endif\n#ifdef ASAN_MODE\n        /* thread to co start */\n        __sanitizer_start_switch_fiber((void **)&co->asanFakeStack, GetCoStackAddr(co), co->stkMem.size);\n#endif\n        // mark tasks as EXECUTING which waked by CoWakeFunc that blocked by CoWait before\n        task->SetStatus(TaskStatus::EXECUTING);\n        /* thread switch to co */\n        CoSwitch(&co->thEnv->schCtx, &co->ctx);\n#ifdef ASAN_MODE\n        /* co to thread finish */\n        __sanitizer_finish_switch_fiber(co->asanFakeStack, (const void**)&co->asanFiberAddr, &co->asanFiberSize);\n#endif\n        FFRT_TASK_END();",
+      "purpose": "FFRT task begin/end 包围一个 coroutine switch-in slice"
+    },
+    {
+      "evidence_id": "uv-run-slice",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/tm/uv_task.cpp",
+      "blob": "a2d1259a8ca733b7441d11c39b4a9d486391b9c5",
+      "line_range": "68-76",
+      "exact_excerpt": "        task->SetStatus(TaskStatus::EXECUTING);\n        FFRTTraceRecord::TaskExecute<ffrt_uv_task>(taskQos);\n        FFRT_EXECUTOR_TASK_BEGIN(task->gid);\n        func(task->uvWork, taskQos);\n        FFRT_TASK_END();\n        FFRT_TASKDONE_MARKER(task->gid); // task finish marker for uv task\n        FFRTTraceRecord::TaskDone<ffrt_uv_task>(taskQos);\n        task->DecDeleteRef();\n        task = FFRTFacade::GetSchedInstance()->GetScheduler(taskQos).PickWaitingUVTask();",
+      "purpose": "UV executor callback span、F 与引用递减顺序"
+    },
+    {
+      "evidence_id": "queue-cancel",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/tm/queue_task.h",
+      "blob": "a191806d378d0cc0530c96a4dc6df9d9437634ab",
+      "line_range": "157-163",
+      "exact_excerpt": "    void Cancel() override\n    {\n        FFRT_LOGD(\"cancel task[%llu] %s succ\", gid, label.c_str());\n        SetStatus(TaskStatus::CANCELED);\n        Notify();\n        Destroy();\n    }",
+      "purpose": "QueueTask cancel 状态及无 taskdone marker 的控制流"
+    },
+    {
+      "evidence_id": "wake-fast",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/eu/co_routine.cpp",
+      "blob": "6eaa144537bb73f13116e1e4811c129a2fd7cc9a",
+      "line_range": "493-501",
+      "exact_excerpt": "        FFRTTraceRecord::TaskCoSwitchOut(task);\n        // Fast path: skip state transition\n        if ((*pending)(task)) {\n            // The ownership of the task belongs to other host(cv/mutex/epoll etc)\n            // And the task cannot be accessed any more.\n            return 0;\n        }\n        FFRT_WAKE_TRACER(task->gid); // fast path wk\n        coRoutineEnv->runningCo = co;",
+      "purpose": "Coroutine fast path 发 FFWK 后返回且跳过状态转换"
+    },
+    {
+      "evidence_id": "wake-cowake",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/eu/co_routine.cpp",
+      "blob": "6eaa144537bb73f13116e1e4811c129a2fd7cc9a",
+      "line_range": "553-565",
+      "exact_excerpt": "    // Fast path: state transition without lock\n    task->coWakeType = type;\n    FFRT_WAKE_TRACER(task->gid);\n    switch (task->type) {\n        case ffrt_normal_task: {\n            task->Ready();\n            break;\n        }\n        case ffrt_queue_task: {\n            QueueTask* sTask = reinterpret_cast<QueueTask*>(task);\n            auto handle = sTask->GetHandler();\n            handle->TransferTask(sTask);\n            break;",
+      "purpose": "CoWake FFWK 在 Ready/TransferTask 之前"
+    },
+    {
+      "evidence_id": "wake-dep",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/tm/scpu_task.cpp",
+      "blob": "68a0ee9617b52cbd627d624dc4e9688d622a1dec",
+      "line_range": "44-50",
+      "exact_excerpt": "void SCPUEUTask::DecDepRef()\n{\n    if (--dataRefCnt.submitDep == 0) {\n        FFRT_LOGD(\"Undependency completed, enter ready queue, task[%lu], name[%s]\", gid, label.c_str());\n        FFRT_WAKE_TRACER(gid);\n        Ready();\n    }",
+      "purpose": "dependency release FFWK 在 Ready 前"
+    },
+    {
+      "evidence_id": "block-chd",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/dm/sdependence_manager.cpp",
+      "blob": "7e2d58258539233c1bcf0722e0880d3311c9ea30",
+      "line_range": "155-181",
+      "exact_excerpt": "void SDependenceManager::onWait()\n{\n    auto ctx = ExecuteCtx::Cur();\n    auto baseTask = (ctx->task && ctx->task->type == ffrt_normal_task) ? ctx->task : DependenceManager::Root();\n    auto task = static_cast<SCPUEUTask*>(baseTask);\n\n    if (task->Block() == BlockType::BLOCK_THREAD) {\n        std::unique_lock<std::mutex> lck(task->mutex_);\n        task->MultiDependenceAdd(Dependence::CALL_DEPENDENCE);\n        FFRT_LOGD(\"onWait name:%s gid=%lu\", task->GetLabel().c_str(), task->gid);\n        task->waitCond_.wait(lck, [task] { return task->childRefCnt == 0; });\n        task->Wake();\n        return;\n    }\n\n    auto childDepFun = [](CoTask* task) -> bool {\n        auto sTask = static_cast<SCPUEUTask*>(task);\n        std::lock_guard<std::mutex> lck(sTask->mutex_);\n        if (sTask->childRefCnt == 0) {\n            return false;\n        }\n        sTask->MultiDependenceAdd(Dependence::CALL_DEPENDENCE);\n        return true;\n    };\n    FFRT_BLOCK_TRACER(task->gid, chd);\n    CoWait(childDepFun);\n}",
+      "purpose": "child wait marker 与 thread/coroutine 分支"
+    },
+    {
+      "evidence_id": "block-dat",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/dm/sdependence_manager.cpp",
+      "blob": "7e2d58258539233c1bcf0722e0880d3311c9ea30",
+      "line_range": "215-238",
+      "exact_excerpt": "    if (task->Block() == BlockType::BLOCK_THREAD) {\n        dataDepFun();\n        std::unique_lock<std::mutex> lck(task->mutex_);\n        task->MultiDependenceAdd(Dependence::DATA_DEPENDENCE);\n        FFRT_LOGD(\"onWait name:%s gid=%lu\", task->GetLabel().c_str(), task->gid);\n        task->waitCond_.wait(lck, [task] { return task->dataRefCnt.waitDep == 0; });\n        task->Wake();\n        return;\n    }\n\n    auto pendDataDepFun = [dataDepFun](ffrt::CoTask* task) -> bool {\n        auto sTask = static_cast<SCPUEUTask*>(task);\n        dataDepFun();\n        FFRT_LOGD(\"onWait name:%s gid=%lu\", sTask->GetLabel().c_str(), sTask->gid);\n        std::lock_guard<std::mutex> lck(sTask->mutex_);\n        if (sTask->dataRefCnt.waitDep == 0) {\n            return false;\n        }\n        sTask->MultiDependenceAdd(Dependence::DATA_DEPENDENCE);\n        return true;\n    };\n    FFRT_BLOCK_TRACER(task->gid, dat);\n    CoWait(pendDataDepFun);\n}",
+      "purpose": "data wait marker 与 pending predicate"
+    },
+    {
+      "evidence_id": "block-fd",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/eu/io_poller.cpp",
+      "blob": "b327846ffeaff3fdb918a9035145f2ba6e73b734",
+      "line_range": "466-474",
+      "exact_excerpt": "    FFRT_BLOCK_TRACER(task->gid, fd);\n    if (task->Block() == BlockType::BLOCK_THREAD) {\n        std::unique_lock<std::mutex> lck(task->mutex_);\n        if (epoll_ctl(m_epFd, EPOLL_CTL_ADD, fd, &ev) == 0) {\n            task->waitCond_.wait(lck);\n        }\n        task->Wake();\n        m_syncFdCnt--;\n        return;",
+      "purpose": "fd tag 和 thread blocking 分支"
+    },
+    {
+      "evidence_id": "block-mtx",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/sync/mutex.cpp",
+      "blob": "0d76938d4e4a4d0c64689753f77224b4ab773ad3",
+      "line_range": "240-246",
+      "exact_excerpt": "        FFRT_BLOCK_TRACER(task->gid, mtx);\n        CoWait([this](CoTask* task) -> bool {\n            wlock.lock();\n            if (l.load(std::memory_order_relaxed) != sync_detail::WAIT) {\n                wlock.unlock();\n                return false;\n            }",
+      "purpose": "mutex coroutine wait tag"
+    },
+    {
+      "evidence_id": "block-smx",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/sync/shared_mutex.cpp",
+      "blob": "9315fe130fb3d5d9c4a6dd60098c27aaeff67b1b",
+      "line_range": "108-115",
+      "exact_excerpt": "        FFRT_BLOCK_TRACER(task->gid, smx);\n        CoWait([&](CoTask* task) -> bool {\n            task->we.wtType = wtType;\n            wList.PushBack(task->we.node);\n            mut.unlock();\n            return true;\n        });\n    }",
+      "purpose": "shared mutex coroutine wait tag"
+    },
+    {
+      "evidence_id": "block-sleep",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/sync/sleep.cpp",
+      "blob": "6eb5eaf18c6bfe4217a0c2c5529bc9a238700a9d",
+      "line_range": "51-55",
+      "exact_excerpt": "    FFRT_BLOCK_TRACER(ExecuteCtx::Cur()->task->gid, slp);\n    CoWait([&](CoTask* task) -> bool {\n        return DelayedWakeup(to, &task->we, cb);\n    });\n}",
+      "purpose": "sleep coroutine tag"
+    },
+    {
+      "evidence_id": "block-yield",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/sync/sleep.cpp",
+      "blob": "6eb5eaf18c6bfe4217a0c2c5529bc9a238700a9d",
+      "line_range": "64-79",
+      "exact_excerpt": "void ffrt_yield()\n{\n    auto curTask = ffrt::ExecuteCtx::Cur()->task;\n    if (curTask == nullptr || curTask->Block() == ffrt::BlockType::BLOCK_THREAD) {\n        std::this_thread::yield();\n        if (curTask) {\n            curTask->Wake();\n        }\n        return;\n    }\n    FFRT_BLOCK_TRACER(curTask->gid, yld);\n    CoWait([](ffrt::CoTask* task) -> bool {\n        CoRoutineFactory::CoWakeFunc(task, CoWakeType::NO_TIMEOUT_WAKE);\n        return true;\n    });\n}",
+      "purpose": "yield tag 只在 coroutine path"
+    },
+    {
+      "evidence_id": "block-cnd",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/sync/wait_queue.cpp",
+      "blob": "e60f705b7b85d4a73c3294696252b050613e9750",
+      "line_range": "93-105",
+      "exact_excerpt": "    CoTask* coTask = static_cast<CoTask*>(task);\n    coTask->wue = new (std::nothrow) WaitUntilEntry(task);\n    FFRT_COND_RETURN_VOID(coTask->wue == nullptr, \"new WaitUntilEntry failed\");\n    FFRT_BLOCK_TRACER(coTask->gid, cnd);\n    CoWait([&](CoTask* task) -> bool {\n        std::lock_guard lg(wqlock);\n        push_back(task->wue);\n        lk->unlock(); // Unlock needs to be in wqlock protection, guaranteed to be executed before lk.lock after CoWake\n        // The ownership of the task belongs to WaitQueue list, and the task cannot be accessed anymore.\n        return true;\n    });\n    delete coTask->wue;\n    coTask->wue = nullptr;",
+      "purpose": "condition wait tag before CoWait"
+    },
+    {
+      "evidence_id": "block-cnt",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "src/sync/wait_queue.cpp",
+      "blob": "e60f705b7b85d4a73c3294696252b050613e9750",
+      "line_range": "148-166",
+      "exact_excerpt": "        }\n        FFRT_LOGD(\"task(%d) time is up\", task->gid);\n        CoRoutineFactory::CoWakeFunc(static_cast<CoTask*>(task), CoWakeType::TIMEOUT_WAKE);\n    });\n    FFRT_BLOCK_TRACER(task->gid, cnt);\n    CoWait([&](CoTask* task) -> bool {\n        WaitUntilEntry* we = task->wue;\n        std::lock_guard lg(wqlock);\n        push_back(we);\n        lk->unlock(); // Unlock needs to be in wqlock protection, guaranteed to be executed before lk.lock after CoWake\n        if (DelayedWakeup(we->tp, we, we->cb)) {\n            // The ownership of the task belongs to WaitQueue list, and the task cannot be accessed anymore.\n            return true;\n        } else {\n            if (!WeTimeoutProc(this, we)) {\n                // The ownership of the task belongs to WaitQueue list, and the task cannot be accessed anymore.\n                return true;\n            }\n            task->coWakeType = CoWakeType::TIMEOUT_WAKE;",
+      "purpose": "timed counter wait tag before CoWait"
+    },
+    {
+      "evidence_id": "trace-config",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace/ffrt_trace.h",
+      "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+      "line_range": "67-73",
+      "exact_excerpt": "#ifdef FFRT_OH_TRACE_ENABLE\nconstexpr uint64_t HITRACE_TAG_FFRT = (1ULL << 13); // ffrt tasks.\nbool IsTagEnabled(uint64_t tag);\nvoid StartTrace(uint64_t label, const std::string& value, float limit = -1);\nvoid FinishTrace(uint64_t label);\nvoid StartAsyncTrace(uint64_t label, const std::string& value, int32_t taskId, float limit = -1);\nvoid FinishAsyncTrace(uint64_t label, const std::string& value, int32_t taskId);",
+      "purpose": "FFRT tracing compile-time API guard and int32 async argument"
+    },
+    {
+      "evidence_id": "trace-noop-branch",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace/ffrt_trace.h",
+      "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+      "line_range": "260-273",
+      "exact_excerpt": "#else\n#define FFRT_TRACE_BEGIN(tag)\n#define FFRT_TRACE_END()\n#define FFRT_TRACE_ASYNC_BEGIN(tag, tid)\n#define FFRT_TRACE_ASYNC_END(tag, tid)\n#define FFRT_TRACE_COUNT(tag, value)\n#define FFRT_TRACE_SCOPE(level, tag)\n#define FFRT_SUBMIT_MARKER(gid)\n#define FFRT_TASK_BEGIN(tag, gid)\n#define FFRT_BLOCK_TRACER(gid, tag)\n#define FFRT_WAKE_TRACER(gid)\n#define FFRT_EXECUTOR_TASK_BEGIN(gid)\n#define FFRT_SERIAL_QUEUE_TASK_SUBMIT_MARKER(qid, gid)\n#endif",
+      "purpose": "tracing disabled branch makes marker macros no-op"
+    },
+    {
+      "evidence_id": "aggregate-enqueue",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "include/dfx/trace_record/ffrt_trace_record.h",
+      "blob": "70ffa9e54746c3f6a9cc1aaad9789ec247baced1",
+      "line_range": "206-211",
+      "exact_excerpt": "    template<ffrt_executor_task_type_t taskType>\n    static inline void TaskEnqueue(int qos)\n    {\n#if (FFRT_TRACE_RECORD_LEVEL >= FFRT_TRACE_RECORD_LEVEL_2)\n        g_recordTaskCounter_[taskType][qos].enqueueCounter.fetch_add(1, std::memory_order_relaxed);\n#endif",
+      "purpose": "TaskEnqueue counter aggregates by type and qos without gid/time"
+    },
+    {
+      "evidence_id": "build-trace-levels",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "path": "BUILD.gn",
+      "blob": "bb95e59e958c777d3c907ecd199a8c1f53a1c49a",
+      "line_range": "46-54",
+      "exact_excerpt": "  ffrt_debug_defines = [\n    \"FFRT_LOG_LEVEL=3\",\n    \"FFRT_BBOX_ENABLE\",\n    \"FFRT_OH_EVENT_RECORD\",\n    \"FFRT_CO_BACKTRACE_OH_ENABLE\",\n    \"FFRT_OH_TRACE_ENABLE\",\n    \"FFRT_TRACE_LEVEL=1\",\n    \"FFRT_TRACE_RECORD_LEVEL=1\",\n    \"FFRT_SEND_EVENT\",",
+      "purpose": "fixed GN debug define values for trace and record level"
+    }
+  ]
+}

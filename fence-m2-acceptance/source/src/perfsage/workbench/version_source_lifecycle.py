@@ -1,0 +1,181 @@
+"""Version acquisition owner composed into the existing bounded case pipeline."""
+from .case_selection import selected_cases
+import json
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event,Lock
+from .contracts import WorkbenchError,request_digest
+from .storage import encode
+from .version_provider import create_provider
+from .version_units import execution_identity,capture_name
+from .input_inventory import input_kind
+from .prepared_metadata import contexts,attach_prepared_map
+from .version_transfer import acquire_item,source_failure
+from ..vnext.contracts import stable_id
+from ..vnext.importer import scan
+
+
+def owns_versions(store,request):
+    with store.db() as db:
+        return any(json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(key,)).fetchone()[0]).get('version_groups')
+                   for key in request['dataset_ids'])
+
+
+class VersionSourceLifecycle:
+    def __init__(self,store,job,request,cancelled,progress):
+        self.store,self.job,self.request=store,job,request
+        self.cancelled,self.progress=cancelled,progress
+        self.cases=selected_cases(request)
+        self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
+        allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
+        self.download_workers=max(1,int(allocation))
+        self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
+        self.objects={};self.sources=[]
+        self.residency_limit=0
+        try:
+            self._plan()
+            import logging
+            logging.getLogger(__name__).warning(
+                'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_bytes=%s sources=%s',
+                allocation,self.download_workers,self.residency_limit,len(self.sources))
+        except BaseException:self.close();raise
+
+    def close(self):
+        self.stop.set();self.pool.shutdown(wait=True)
+
+    def _cancelled(self):return self.stop.is_set() or self.cancelled()
+
+    def _scan(self,path,side,identity=None,prepared_format=None):
+        config=self.request['configuration'];path=str(Path(path).resolve())
+        return scan([path],{path:side},workers=1,
+            event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),
+            max_bytes=int(config.get('budgets',{}).get('max_trace_bytes',256*1024*1024)),
+            trace_conversion=config.get('trace_conversion'),
+            immutable_sources={path:identity} if identity else None,
+            prepared_formats={path:prepared_format} if identity else None,defer_immutable=True)[0].to_dict()
+
+    def _plan(self):
+        from .dataset_roles import apply_role
+        from .worker import frozen_inputs
+        with self.store.db() as db:
+            datasets=[]
+            for key in self.request['dataset_ids']:
+                data=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(key,self.job['project_id'])).fetchone()
+                if data is None:raise WorkbenchError('input_changed',409)
+                datasets.append(dict(data))
+            limits=[json.loads(row['request']).get('limits',{}).get('max_project_bytes',2*1024**3) for row in datasets]
+            owned={row['id'] for row in datasets if json.loads(row['request']).get('version_groups')}
+            occupied=sum(row['size'] for row in db.execute('SELECT size,kind,dataset_id FROM assets WHERE project_id=? AND available=1',(self.job['project_id'],))
+                         if row['kind']!='trace' or row['dataset_id'] not in owned)
+        self.residency_limit=min(limits)-occupied
+        if self.residency_limit<=0:raise WorkbenchError('capacity_exceeded',507)
+        for data in datasets:
+            frozen=json.loads(data['request'])
+            from .dataset_deletion import require_available
+            with self.store.db() as db:require_available(db,{},data['id'])
+            if frozen.get('version_abandoned') or frozen.get('version_cleanup',{}).get('status') in ('cleaning','failed','released'):
+                raise WorkbenchError('version_data_cleaned',410)
+            if not frozen.get('version_groups'):
+                entries=frozen_inputs(self.store,self.job,dict(self.request,dataset_ids=[data['id']]))
+                for entry in entries:
+                    if entry['kind']!='trace':continue
+                    row=self._scan(entry['path'],entry['side'],entry.get('file_identity'),entry.get('format'))
+                    row.update(entry.get('prepared_context') or {},side=entry['side'])
+                    self.sources.append(row)
+                continue
+            manifest=json.loads(data['manifest'] or '{}');grouped=contexts(manifest.get('entries',[]))
+            prepared_maps={row['data_directory']:row['path'] for row in (manifest.get('prepared_metadata') or {}).get('maps',[])}
+            for group in frozen['version_groups']:
+                for item in group['items']:
+                    if item['kind']!='trace' or input_kind(item.get('file_path') or item['name'])!='trace':continue
+                    identity=execution_identity(item)
+                    if self.cases and (identity or {}).get('test_case_name') not in self.cases:continue
+                    key=encode([group['selection_id'],item['id']]);ref=encode([data['id'],key])
+                    context=encode([group['selection_id'],item.get('path_prefix','').strip('/')])
+                    side=apply_role(dict(side=group['side']),self.request,data['id'])['side']
+                    acquisition_identity=stable_id('version-object-snapshot',[frozen['version_provider'],
+                        frozen.get('version_download_fingerprint'),group['snapshot_id'],group['version_revision'],
+                        item['revision'],item.get('file_path'),item['size'],item.get('sha256')])
+                    source_id=stable_id('version-source',[data['id'],key,side,acquisition_identity])
+                    folder=Path((identity or {}).get('case_directory','unidentified')).name
+                    planned=self.store.project_dir(data['project_id'])/'planned-version'/source_id/folder/'hitrace'/capture_name(item)
+                    auxiliary=dict(grouped.get(context) or {})
+                    auxiliary.update(next((row.get('prepared_context') or {} for row in manifest.get('entries',[]) if row.get('context_key')==context),{}))
+                    auxiliary=attach_prepared_map(auxiliary,prepared_maps)
+                    row=dict(source_id=source_id,path=str(planned),side=side,status='discovered',
+                        size_bytes=item['size'],sha256=item.get('sha256'),format='unverified_trace',
+                        max_size_bytes=frozen['limits']['max_upload_bytes'],
+                        acquisition_ref=ref,business_identity_required=True)
+                    row['acquisition_identity']=acquisition_identity
+                    row.update(auxiliary,prepared_source_id=item['id'],capture_name=capture_name(item))
+                    if identity:row.update(identity)
+                    row['acquisition_group']=dict(dataset_id=data['id'],selection_id=group['selection_id'])
+                    row['plan_identity']=stable_id('source-plan',row)
+                    self.objects[ref]=dict(dataset=data,request=frozen,group=group,item=item,context=context,source=row)
+                    self.sources.append(row)
+        if not any(row['side']=='target' for row in self.sources):raise WorkbenchError('test_case_unavailable',409)
+
+    def validate(self,sources):
+        with self.store.db() as db:
+            settings=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+            current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(self.job['id'],)).fetchone()
+        if not current or current['attempt']!=self.job['attempt'] or current['cancel_requested']:
+            raise WorkbenchError('cancelled',409)
+        if not settings:raise WorkbenchError('provider_unavailable',503)
+        provider=create_provider(json.loads(settings[0]),self.store.root)
+        for row in sources:
+            if not row.get('acquisition_ref'):continue
+            entry=self.objects.get(row['acquisition_ref'])
+            if not entry or any(row.get(key)!=entry['source'].get(key) for key in ('source_id','side','path','plan_identity','acquisition_identity','sha256','size_bytes','max_size_bytes')):
+                raise WorkbenchError('input_changed',409)
+            frozen=entry['request']
+            if frozen['version_provider']!=[provider.settings['id'],provider.settings['revision']]:raise WorkbenchError('snapshot_expired',409)
+            if frozen.get('version_download_fingerprint') and frozen['version_download_fingerprint']!=request_digest(provider.settings.get('download')):
+                raise WorkbenchError('snapshot_expired',409)
+        return provider
+
+    def _acquire(self,row,provider,check):
+        check()
+        if self._cancelled():raise WorkbenchError('cancelled',409)
+        entry=self.objects[row['acquisition_ref']]
+        asset=acquire_item(self.store,self.job,entry['dataset'],entry['request'],provider,entry['group'],entry['item'],entry['context'],'trace',self._cancelled)
+        check()
+        scanned=self._scan(asset['storage_path'],row['side'])
+        actual=dict(row,**{key:value for key,value in scanned.items() if key not in ('source_id','side')})
+        actual.pop('acquisition_ref',None)
+        actual['acquired_ref']=row['acquisition_ref'];actual['acquired_asset_id']=asset['id']
+        with self.lock:
+            self.done+=1
+            self.progress('download',downloaded_files=self.done,total_files=len(self.objects))
+        return actual
+
+    def acquire(self,sources,check):
+        provider=self.validate(sources)
+        def acquire_source(row):
+            try:return self._acquire(row,provider,check)
+            except WorkbenchError as error:
+                check()
+                if self._cancelled():raise WorkbenchError('cancelled',409) from None
+                if not source_failure(error):raise
+                failed=dict(row,status='failed',error=error.code,error_code=error.code,
+                    retryable=error.retryable,acquisition_status='failed',
+                    acquisition_attempts=getattr(error,'acquisition_attempts',1))
+                with self.lock:
+                    self.done+=1
+                    self.progress('download',downloaded_files=self.done,total_files=len(self.objects),
+                        source_id=row['source_id'],error_code=error.code)
+                return failed
+        futures=[self.pool.submit(acquire_source,row) if row.get('acquisition_ref') else None for row in sources]
+        # Completion order never changes input order or the case budget ledger.
+        return [future.result() if future else row for row,future in zip(sources,futures)]
+
+    def release(self,sources):
+        for source in sources:
+            ref=source.get('acquired_ref') or source.get('acquisition_ref')
+            if not ref:continue
+            entry=self.objects[ref];key=encode([entry['group']['selection_id'],entry['item']['id']])
+            from .version_release import release_item
+            release_item(self.store,entry['dataset']['id'],key,self.job)
+        with self.lock:
+            self.completed+=1
+            self.progress('analysis',released_case_batches=self.completed,execution_progress=dict(stage='case_release',finished=self.completed,unit='cases'))

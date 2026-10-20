@@ -1,0 +1,173 @@
+import json
+
+import pytest
+
+from test_workbench_scheduler import store,job,get_job
+from perfsage.workbench.job_authority import (request_cancel,record_worker_outcome,
+    begin_attempt,bind_process,record_process_exit,record_launch_failure,reject_queued,recover_attempt,
+    request_resume,prepare_recovery_publication)
+from perfsage.workbench.worker import authorized
+
+
+def running(store,name='task',**overrides):
+    job(store,name,status='running',attempt=1,**overrides)
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO attempts(id,job_id,number,status,started) VALUES(?,?,1,?,1)',('attempt-'+name,name,'running'))
+
+
+def complete(store,status='completed',attempt=1,now=10):
+    with store.db(write=True) as db:
+        return record_worker_outcome(db,'task',attempt,status,{'phase':'publication'},authorized=authorized,now=now)
+
+
+def test_late_cancel_cannot_change_completed_task(store):
+    running(store);assert complete(store)
+    with store.db(write=True) as db:
+        row=request_cancel(db,'task',stop_running=True,error_code='resource_limit',now=11)
+    assert row['status']=='completed' and not row['cancel_requested'] and row['error_code'] is None
+
+
+def test_terminal_outcome_is_idempotent_and_rejects_stale_failure(store):
+    running(store);assert complete(store)
+    assert complete(store,now=20)
+    assert not complete(store,status='failed',now=21)
+    assert get_job(store,'task')['updated']==10
+    with store.db() as db:assert db.execute('SELECT finished FROM attempts WHERE job_id=?',('task',)).fetchone()[0]==10
+
+
+def test_cancel_wins_before_completion(store):
+    running(store)
+    with store.db(write=True) as db:request_cancel(db,'task',expected_attempt=1,stop_running=True)
+    assert complete(store)
+    assert get_job(store,'task')['status']=='cancelled'
+
+
+def test_old_attempt_cannot_cancel_or_finish_new_owner(store):
+    running(store)
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET attempt=2 WHERE id=?',('task',))
+        assert request_cancel(db,'task',expected_attempt=1) is None
+    assert not complete(store,attempt=1)
+    assert get_job(store,'task')['status']=='running'
+
+
+def test_nonterminal_engine_ack_requires_recovery_not_false_completion(store):
+    running(store);assert complete(store,status='running')
+    assert get_job(store,'task')['status']=='recovery_required'
+    with store.db() as db:assert db.execute('SELECT status FROM attempts WHERE job_id=?',('task',)).fetchone()[0]=='worker_lost'
+
+
+def test_revoked_account_cannot_publish_success(store):
+    running(store)
+    with store.db(write=True) as db:db.execute('UPDATE users SET enabled=0 WHERE id=?',('u1',))
+    assert complete(store)
+    assert get_job(store,'task')['status']=='cancelled'
+
+
+def test_late_resource_sample_cannot_cancel_just_completed_worker(store,monkeypatch):
+    from perfsage.workbench.scheduler import Scheduler
+    running(store)
+    class Process:
+        def poll(self):return None
+    class Tree:
+        process=Process()
+        def sample(self):
+            complete(store)
+            return dict(uss_bytes=2000,peak_uss_bytes=2000,rss_bytes=2000,peak_rss_bytes=2000,
+                cpu_seconds=0,process_count=1,elapsed_seconds=0)
+    scheduler=Scheduler(store,dict(workers=1,max_tree_rss_bytes=1000))
+    scheduler.active['task']=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=1)
+    monkeypatch.setattr(scheduler,'_cancel_engine',lambda *args:pytest.fail('late sample cancelled completed engine'))
+    try:scheduler._poll()
+    finally:scheduler.output_sampler.close();scheduler.result_cleanup.close()
+    assert get_job(store,'task')['status']=='completed'
+    assert not get_job(store,'task')['cancel_requested']
+
+
+def test_begin_attempt_is_fenced_and_registers_once(store):
+    job(store,'task')
+    with store.db(write=True) as db:
+        assert begin_attempt(db,'task',0,authorized=authorized,workers=4,parse_admission={},now=10)==1
+        assert begin_attempt(db,'task',0,authorized=authorized,workers=4,parse_admission={},now=10) is None
+    assert get_job(store,'task')['attempt']==1
+    with store.db() as db:assert db.execute("SELECT COUNT(*) FROM attempts WHERE job_id='task'").fetchone()[0]==1
+
+
+def test_cancel_during_launch_prevents_process_gate_binding(store):
+    running(store)
+    with store.db(write=True) as db:
+        request_cancel(db,'task',expected_attempt=1)
+        assert not bind_process(db,'task',1,123,'owned',authorized=authorized)
+        assert record_launch_failure(db,'task',1,now=11)
+    assert get_job(store,'task')['status']=='cancelled'
+
+
+def test_old_exit_and_launch_failure_cannot_touch_new_attempt(store):
+    running(store)
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET attempt=2,projection='{}' WHERE id='task'")
+        assert not record_process_exit(db,'task',1,1,{'phase':'old'},now=10)
+        assert not record_launch_failure(db,'task',1,now=10)
+    assert get_job(store,'task')['status']=='running'
+    assert json.loads(get_job(store,'task')['projection'])=={}
+
+
+def test_exit_preserves_published_terminal_timestamp(store):
+    running(store);complete(store,now=10)
+    with store.db(write=True) as db:assert record_process_exit(db,'task',1,0,{},now=20)
+    assert get_job(store,'task')['status']=='completed' and get_job(store,'task')['updated']==10
+
+
+def test_stale_active_tree_is_closed_without_projecting_new_owner(store):
+    from perfsage.workbench.scheduler import Scheduler
+    running(store)
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET attempt=2 WHERE id='task'")
+    class Process:
+        def poll(self):return 0
+    class Tree:
+        process=Process();closed=False
+        def sample(self):return dict(uss_bytes=0,rss_bytes=0)
+        def close(self):self.closed=True
+    tree=Tree();scheduler=Scheduler(store,dict(workers=1))
+    scheduler.active['task']=dict(tree=tree,attempt=1)
+    try:scheduler._poll()
+    finally:scheduler.output_sampler.close();scheduler.result_cleanup.close()
+    assert tree.closed and not scheduler.active
+    assert get_job(store,'task')['status']=='running'
+
+
+def test_queue_rejection_cannot_overwrite_started_attempt(store):
+    running(store)
+    with store.db(write=True) as db:assert not reject_queued(db,'task',1,'failed','old_snapshot')
+    assert get_job(store,'task')['status']=='running'
+
+
+def test_recovery_cannot_overwrite_terminal_or_new_attempt(store):
+    running(store);complete(store)
+    with store.db(write=True) as db:
+        assert not recover_attempt(db,'task',1,'recovery_required',{},owner_alive=False)
+        assert not recover_attempt(db,'task',0,'recovery_required',{},owner_alive=False)
+    assert get_job(store,'task')['status']=='completed'
+
+
+def test_resume_is_explicit_and_old_outcome_cannot_finish_it(store):
+    running(store);complete(store,status='cancelled')
+    with store.db(write=True) as db:
+        row=request_resume(db,'task',1,'cancelled','u2',now=20)
+    assert row['status']=='queued' and row['explicit_resume']==1 and not row['cancel_requested']
+    assert json.loads(row['projection'])['resume_actor']=='u2'
+    assert not complete(store,status='completed',attempt=1)
+
+
+def test_changed_engine_is_not_resumable(store):
+    running(store);complete(store,status='failed')
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET error_code='analysis_engine_changed' WHERE id='task'")
+        assert request_resume(db,'task',1,'failed','u1') is None
+
+
+def test_recovery_publication_cannot_reopen_cancelled_or_completed_owner(store):
+    running(store);complete(store)
+    with store.db(write=True) as db:
+        assert not prepare_recovery_publication(db,'task',1,authorized=authorized)
+    assert get_job(store,'task')['status']=='completed'

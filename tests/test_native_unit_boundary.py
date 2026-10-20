@@ -39,6 +39,18 @@ def test_complete_request_is_one_call_and_releases_result(monkeypatch):
     assert state=={'calls':[request],'freed':[123]}
 
 
+def test_native_json_buffer_is_released_before_python_tree_allocation(monkeypatch):
+    _,state=library(monkeypatch,raw=b'{"rows":["retained evidence"]}')
+    loads=json.loads
+    def observe(value,*args,**kwargs):
+        if isinstance(value,str):
+            assert state['freed']==[123]
+        return loads(value,*args,**kwargs)
+    monkeypatch.setattr(native_unit.json,'loads',observe)
+    assert native_unit.reduce({})=={'rows':['retained evidence']}
+    assert state['freed']==[123]
+
+
 @pytest.mark.parametrize('raw,code,error',[(b'[]',0,native_unit.NativeUnitRejected),
     (b'not JSON',0,native_unit.NativeUnitRejected),(b'\xff',0,native_unit.NativeUnitRejected),
     (b'{"error":"invalid scope"}',2,native_unit.NativeUnitRejected),(b'',4,MemoryError)])

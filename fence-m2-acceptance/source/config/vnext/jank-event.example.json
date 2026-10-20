@@ -1,0 +1,7 @@
+{
+  "jank_detection": {
+    "mode": "jank_event_sync",
+    "jank_frames_gt": 6,
+    "jank_frame_period_ms": 16
+  }
+}

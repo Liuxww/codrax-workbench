@@ -1,0 +1,162 @@
+{
+  "schema": "fence-m2-acceptance-source/1",
+  "head": "0767d806abe5c67fedea9d69c6a5273ebea6f85c",
+  "artifact": {
+    "path": "fence-m2-acceptance/artifacts/perfsage_vnext.dll",
+    "sha256": "a03bc4e740b8ca82a618076ebfe8237190d6de437d9ae4b3aecaa1648b8d2ce8"
+  },
+  "files": [
+    {
+      "path": "native/analysis_unit_contract.h",
+      "status": "modified",
+      "sha256": "1717144ccc6cd34743bdd79519f6c26c6ca4d6770d5e90bbfe16676861008fb5"
+    },
+    {
+      "path": "native/unit_buffer_dependencies.cpp",
+      "status": "modified",
+      "sha256": "edd11837f26aaf1acb844bb66af242ebf011e00499be363b5b2871592364b9a7"
+    },
+    {
+      "path": "native/unit_buffer_dependencies.h",
+      "status": "modified",
+      "sha256": "b700f90f60d82460c78968746979acdf3e5acabeb5f82270999dc7133812c355"
+    },
+    {
+      "path": "native/unit_content_paths.cpp",
+      "status": "modified",
+      "sha256": "c7faa725f8b2cb1dbf16a1a416953322a05f8ff5c97d1b365d6f4e4847aec985"
+    },
+    {
+      "path": "native/unit_content_paths.h",
+      "status": "modified",
+      "sha256": "4ec6511499f975522f50be8e4e37baa5c1e088d4dcbd23f01e32cf1ec41b3f74"
+    },
+    {
+      "path": "native/unit_population.cpp",
+      "status": "modified",
+      "sha256": "319fcd4c763a4ea7c2043a219077a549d6df24d6bab5fea1f44b33e0e766fb10"
+    },
+    {
+      "path": "native/unit_presentation.cpp",
+      "status": "modified",
+      "sha256": "9d352a7c28114b22e0a57be46f0243f67633071280b9275a3aeecfe4e7fdb06f"
+    },
+    {
+      "path": "native/unit_presentation.h",
+      "status": "modified",
+      "sha256": "ad45dd2de0f6f44bbd54653c95a3ad52ce81c3e009366f44fc0118756b3844c1"
+    },
+    {
+      "path": "native/unit_presentation_ledger.cpp",
+      "status": "added",
+      "sha256": "1d38cfe5620eff57a2006f080af3b68045932c8d507f682a1b18060dbd75f671"
+    },
+    {
+      "path": "native/unit_presentation_ledger.h",
+      "status": "added",
+      "sha256": "ad895190c649606647840623911ed76c00b3da2035c78d19e2c18a3f23523b56"
+    },
+    {
+      "path": "native/unit_scopes.cpp",
+      "status": "modified",
+      "sha256": "be8f7cf94862b67ab8d575b6e8a030b037b0746e4a9e499132f7ea269c38b305"
+    },
+    {
+      "path": "src/perfsage/vnext/build_native.py",
+      "status": "modified",
+      "sha256": "3c8cfb1051babd3f0da23675d21b9f320e67bfb37911f27011dd5a510eab09c6"
+    },
+    {
+      "path": "src/perfsage/vnext/run_admission.py",
+      "status": "modified",
+      "sha256": "daaaa1d8bee23920bb4f6feba97a33b898aa4326bb810c36deec31fd6209a64c"
+    },
+    {
+      "path": "tests/native_analysis_dependencies_smoke.cpp",
+      "status": "modified",
+      "sha256": "8f4f54344b95311c24ab631f7920fad9bd14737d239fb2f772c1eb5f4debca5a"
+    },
+    {
+      "path": "tests/native_content_paths.cpp",
+      "status": "modified",
+      "sha256": "380aa96a96510d47ca3d2286759c72a101d240b1e7b3116c07aaccccf6b7e753"
+    },
+    {
+      "path": "tests/native_requested_profile_smoke.cpp",
+      "status": "modified",
+      "sha256": "6553655986394293b5b25e8787e95f7788dff052254fe2589a61f870023c1189"
+    },
+    {
+      "path": "tests/test_native_fence_gap_endpoints.py",
+      "status": "added",
+      "sha256": "0a27e62d9773e37ca74ccec142d9588eff2e2d32900ed8fc2f75ab738f4e4717"
+    },
+    {
+      "path": "tests/test_native_parallel_1_sources_scopes.py",
+      "status": "modified",
+      "sha256": "3076b2c9873f93568996c5b428985a2b6f70c9cde80d598496870a22fb2bb4f2"
+    },
+    {
+      "path": "tests/test_native_presentation_ledger_m2.py",
+      "status": "added",
+      "sha256": "8e02866aba0e90ffe9c5328d386e372540aaeb0d3f2e73b53c14d04df789272c"
+    },
+    {
+      "path": "docs/architecture-v1/contracts.md",
+      "status": "modified",
+      "sha256": "aa5213d678cdb96da7502aebcecc7e93dc249b8490c1193a52df40a22b9dd7fa"
+    },
+    {
+      "path": "docs/architecture-v1/migration.md",
+      "status": "modified",
+      "sha256": "99ba8bfab2050c4a6d8ae461a4d20fd589018f9209fae39daf30222d7445a0ec"
+    },
+    {
+      "path": "docs/architecture-v1/uml-model.json",
+      "status": "modified",
+      "sha256": "166c68105719575e858148a01fa0b73d8f786c5fc4815006ef9d146b24285282"
+    },
+    {
+      "path": "docs/architecture-v1/04-kernel.dot",
+      "status": "modified",
+      "sha256": "b0fab9cc4b6c07e18ab53d865c6a133a401fe269ba4387a052f1d7bf9f30b972"
+    },
+    {
+      "path": "docs/architecture-v1/04-kernel.puml",
+      "status": "modified",
+      "sha256": "6988aca5e4e53dfeb58abbcee6a0c040abd12aa2951eaa396f16d5605d4c9018"
+    },
+    {
+      "path": "docs/architecture-v1/04-kernel.svg",
+      "status": "modified",
+      "sha256": "ecf1e0e992562f3d41a2594d39dd21b9ac278e029d725c151deaffb6f27aa115"
+    },
+    {
+      "path": "docs/fence-window-presentation-ledger-interface.md",
+      "status": "added",
+      "sha256": "5951db522e14422e3888fa288e12ebfadab3b6f4600edef8858902aa647bb2af"
+    },
+    {
+      "path": "docs/fence-window-presentation-ledger-plan.md",
+      "status": "added",
+      "sha256": "abf654817d0d143009760684ef80538bd3a9fca3a971cf46a0d26888fa387fd5"
+    },
+    {
+      "path": "docs/fence-window-presentation-ledger-review-plan.md",
+      "status": "added",
+      "sha256": "7ffaae750cd9f6b9b6d9e18638fe0f392d8ec5ba9298f3545a0c91a1e4e35568"
+    }
+  ],
+  "unexpected_files": [],
+  "excluded_from_snapshot": [
+    "tmp/",
+    "accessor-build/",
+    "fence-m2-native-check/",
+    "fence-m2-acceptance/native-objects/",
+    "fence-m2-acceptance/artifacts/*.build.json",
+    "real traces",
+    "logs",
+    "task-local psutil pydeps",
+    "active working tree other-task changes"
+  ]
+}

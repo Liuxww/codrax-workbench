@@ -10,8 +10,8 @@ from test_native_parallel_1_sources_scopes import _source,_config,STARTUP_TRACE
 from test_native_fence_application_load import trace
 
 
-def execute(tmp_path,path,app=None,kind='trace',rows=()):
-    config=_config()
+def execute(tmp_path,path,app=None,kind='trace',rows=(),configuration=None):
+    config=_config() if configuration is None else configuration
     if app is not None:config['application_name']=app
     source=_source('s',path,platform='aosp',
         format='openharmony_sys_export' if path.suffix=='.db' else 'text_ftrace',
@@ -19,7 +19,9 @@ def execute(tmp_path,path,app=None,kind='trace',rows=()):
     manifest=dict(run_id='requested-app',config=config,sources=[source],metrics=[],local_scopes=[],comparison_context={})
     request=_request(manifest,'requested-app','test',native_unit.implementation_identity(),kind=kind,rows=rows)
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'))]
-    return native_unit.execute(request)['analysis']
+    result=native_unit.execute(request)['analysis']
+    result.setdefault('findings',result.get('scope_findings',[]))
+    return result
 
 
 def check(result):
@@ -164,3 +166,67 @@ def test_system_thread_name_is_not_admitted_as_requested_application(tmp_path):
     result=execute(tmp_path,trace(tmp_path/'system-name.db'),'Android.Anim')
     assert check(result)['status']=='application_not_observed'
     assert check(result)['selection']=='default_analysis'
+
+
+@pytest.mark.parametrize('label',['com.missing.app','自动识别'])
+def test_missing_requested_startup_window_keeps_default_startup(tmp_path,label):
+    path=tmp_path/'startup-window.ftrace';path.write_bytes(STARTUP_TRACE.read_bytes())
+    row=dict(row=2,source_id='s',start_ms=1970,end_ms=2040,
+             application_name='com.example.app',platform='aosp')
+    before=execute(tmp_path,path,kind='startup',rows=[row])
+    assert before['startup_calculations']['startups']
+    after=execute(tmp_path,path,'com.missing.app','startup',[dict(row,application_name=label)])
+    assert check(after)['selection']=='default_analysis'
+    actual=after['startup_calculations']['startups'];expected=before['startup_calculations']['startups']
+    assert [(r['application_name'],r['start_ns'],r['end_ns']) for r in actual]==[(r['application_name'],r['start_ns'],r['end_ns']) for r in expected]
+    assert [(r['thread_id'],r['start_ns'],r['end_ns']) for r in after['findings']]==[(r['thread_id'],r['start_ns'],r['end_ns']) for r in before['findings']]
+
+
+def test_requested_startup_window_uses_shared_application_matching(tmp_path):
+    path=tmp_path/'wechat-startup.ftrace'
+    path.write_text(STARTUP_TRACE.read_text('utf8').replace('com.example.app','com.tencent.mm'),encoding='utf8')
+    row=dict(row=2,source_id='s',start_ms=1970,end_ms=2040,application_name='微信',platform='aosp')
+    result=execute(tmp_path,path,'微信','startup',[row])
+    assert check(result)['status']=='observed'
+    assert result['startup_calculations']['startups']
+
+
+def test_inherited_startup_filter_does_not_erase_default_results(tmp_path):
+    path=tmp_path/'inherited.ftrace';path.write_bytes(STARTUP_TRACE.read_bytes())
+    config=_config();config['_native_startup_execution']={'application':'com.missing.app'}
+    result=execute(tmp_path,path,'com.missing.app','startup',configuration=config)
+    assert check(result)['selection']=='default_analysis'
+    assert result['startup_calculations']['startups']
+    assert {r['application_name'] for r in result['startup_calculations']['startups']}=={'com.example.app'}
+
+
+def test_requested_app_without_startup_keeps_other_startup_in_window(tmp_path):
+    path=tmp_path/'no-target-startup.ftrace'
+    path.write_text(STARTUP_TRACE.read_text('utf8')+
+        'com.target.app-777 ( 777) [001] .... 2.015000000: print: B|777|ordinaryWork\n'
+        'com.target.app-777 ( 777) [001] .... 2.018000000: print: E\n',encoding='utf8')
+    row=dict(row=2,source_id='s',start_ms=1970,end_ms=2040,application_name='com.target.app',platform='aosp')
+    result=execute(tmp_path,path,'com.target.app','startup',[row])
+    assert check(result)['selection']=='default_analysis'
+    assert check(result)['status'] in ('no_startup_observed','insufficient_evidence')
+    assert {r['application_name'] for r in result['startup_calculations']['startups']}=={'com.example.app'}
+
+
+def test_ambiguous_requested_startup_keeps_unique_default_window_application(tmp_path):
+    import re
+    package='com.first.collision.shared.app';original=STARTUP_TRACE.read_text('utf8')
+    lines=original.splitlines(True)
+    for pid in (200,300):
+        for line in original.splitlines(True):
+            if not line.startswith(('com.example.app-','RenderThread-')):continue
+            line=re.sub(r'(?<!\d)(100|101)(?!\d)',lambda m:str(pid+int(m[1])-100),line)
+            lines.append(line.replace('com.example.app',package[-15:]))
+    lines.sort(key=lambda line:float(re.search(r'(\d+\.\d+):',line)[1]))
+    path=tmp_path/'ambiguous-startup-window.ftrace';path.write_text(''.join(lines),encoding='utf8')
+    row=dict(row=2,source_id='s',start_ms=1970,end_ms=2040,application_name='com.example.app',platform='aosp')
+    before=execute(tmp_path,path,kind='startup',rows=[row])
+    after=execute(tmp_path,path,package,'startup',[row])
+    assert check(after)['status']=='application_identity_ambiguous'
+    assert check(after)['selection']=='default_analysis'
+    assert len(before['startup_calculations']['startups'])==1
+    assert {r['application_name'] for r in after['startup_calculations']['startups']}=={'com.example.app'}

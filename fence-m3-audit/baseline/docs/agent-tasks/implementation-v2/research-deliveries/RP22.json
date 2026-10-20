@@ -1,0 +1,890 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP22",
+  "bundle": {
+    "revision": 1,
+    "author": "探组合",
+    "date": "2026-10-18",
+    "timezone": "Asia/Shanghai",
+    "status": "research_delivery_pending_independent_review",
+    "contract": "research-proposal-bundle/1",
+    "not_a_claim": "研究准入不等于实现、验收或收益；本包未修改产品源码、共享知识、台账或冻结基线，未运行原生构建/测试，未使用真实 Trace。"
+  },
+  "question": "同改法的前置/依赖与实现互斥如何表达？重叠工作如何避免双计收益？",
+  "objectives": ["jank", "startup"],
+  "analysis_objectives": ["frame_jank", "startup_delay"],
+  "r00": {
+    "package_id": "R00-RP22",
+    "revision": "research-pool/1",
+    "index": "src/perfsage/knowledge/research_pool_index.json",
+    "handoff": "docs/agent-tasks/implementation-v2/research-pool/README.md",
+    "k01_topic": "RP22",
+    "k01_refs": [],
+    "existing_conclusion": "尚无动作组合表达；portfolio 只做机会分组且不证明共同缺陷。",
+    "fixed_gap": [
+      "GAP.RP22.mutually-exclusive-actions",
+      "GAP.RP22.overlapping-work-refs"
+    ],
+    "sources": [],
+    "documents": [],
+    "project_refs": [
+      "native/unit_optimization_advisor.cpp",
+      "docs/agent-tasks/sprint-20261018/g00-design-map.md"
+    ],
+    "reviewer": "RG6",
+    "owner": "A05",
+    "next_task": "S04"
+  },
+  "source_snapshot_refs": [],
+  "source_snapshot_note": {
+    "no_upstream_sources": true,
+    "reason": "R00 为 RP22 冻结的 sources 与 documents 均为空（项目内专题）。本包因此不引用上游 repository/commit/blob，改以工作树文件 SHA-256 + 行号 + 原文摘录作为固定来源。",
+    "upstream_mechanism_references_used_only_as_quoted_recipe_knowledge": [
+      "https://developer.android.com/topic/performance/issues/render",
+      "https://developer.android.com/topic/performance/graphics/load-bitmap",
+      "https://developer.android.com/topic/performance/appstartup/analysis-optimization",
+      "https://developer.android.com/topic/performance/threads",
+      "https://developer.android.com/topic/performance/anrs/diagnose-and-fix-anrs",
+      "https://developer.android.com/topic/performance/memory-overview",
+      "https://android.googlesource.com/platform/frameworks/support/+/edd8bafb328feda384a1048242a66d77f12b6699/recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java#2195",
+      "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/buffer_queue.cpp#L1118",
+      "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/pipeline/skia/SkiaPipeline.cpp#301",
+      "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/EglManager.cpp#621"
+    ],
+    "upstream_disclaimer": "上述 URL 仅转述 unit_optimization_knowledge.cpp 已冻结的配方 reference 字段；本次未重新核对其控制流，不作为本包任何结论的证据，也不代表设备构建映射。"
+  },
+  "project_snapshot": {
+    "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "head_date": "2026-10-17T20:10:01+08:00",
+    "dirty_workspace": true,
+    "dirty_entry_count": 110,
+    "head_is_not_worktree_identity": true,
+    "note": "工作树含 RS2 在途未提交改动（16 个 native/* 与 14 个未跟踪 native/unit_*_solution*），因此引用以工作树 blob SHA-256 为准。unit_optimization_advisor.cpp 摘要与 A05 S01 交接记录一致，即引用的是 S01 之后的字节。",
+    "files": [
+      {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "note": "A05 S01 后字节；S01 未改 portfolio"},
+      {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4"},
+      {"path": "native/unit_optimization_knowledge.h", "sha256": "581e2e968a68435bca6b0dbc069173b286e1758ca3733c7b4a56302d2eee2ca6"},
+      {"path": "native/unit_optimization_evidence.cpp", "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85"},
+      {"path": "native/unit_resource_solution_support.h", "sha256": "a14b82c22caea6d87d4dc5c2f02cd4f48264d3c02badc425e51b336c8bd3ac3c"},
+      {"path": "native/decision_projection.cpp", "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b"},
+      {"path": "native/analysis_unit.cpp", "sha256": "66d85aa1ac7534e1c0b2585824804fdaeb94ee58b2697482913afa0e1a6f5f46"},
+      {"path": "native/unit_business.cpp", "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b"},
+      {"path": "native/unit_investigation.cpp", "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0"},
+      {"path": "native/unit_supplementary_explanations.cpp", "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"},
+      {"path": "native/unit_json.cpp", "sha256": "4e655d7cd094d3d5f07b6480e3883a9fd2e3f79672a62937317ca871dde5c1f2"},
+      {"path": "src/perfsage/vnext/legacy_report_adapter.py", "sha256": "30c08da4ef72e6817c72a2755070b06816d8a91d38fbc9fd3c4df2d499feb545"},
+      {"path": "src/perfsage/vnext/external_report.py", "sha256": "b97e01ad3c0b3100bdc13c0ef26e0d918ab6de36ae9ad299825364f8d315a60e"},
+      {"path": "src/perfsage/startup_native_report.py", "sha256": "feb6966d3478b5daf61783ac7a362942b19ec66d9309d6005b1e83ef0ef3823b"},
+      {"path": "src/perfsage/startup_report.py", "sha256": "a4b7f841a2c6777be9c592e82d03bf53ad440f374cb42ce6ea77d45f4a76b6fc"},
+      {"path": "tests/test_native_optimization_advisor.py", "sha256": "834a60654740703ef871c0ad69284f887ba3d7ab65e7b767525eebacffa4ba37"},
+      {"path": "docs/native-optimization-advice.md", "sha256": "5eb36e9ce6179d40c8515b9bf6117bb56401113877a2a27b0ed111ade4343eaf"},
+      {"path": "docs/agent-tasks/sprint-20261018/A05-handoff.md", "sha256": "3fa867c2fee0a83fb796bee86abb8e19634505279213b7bee1ad5108f7541bf3"},
+      {"path": "docs/agent-tasks/sprint-20261018/g00-design-map.md", "sha256": "4b60f06fe8f90c82b6f97cc377960949ff8c19fc38332e4c61bdcb1c0b21ac5e"},
+      {"path": "docs/architecture-v1/optimization-patterns.md", "sha256": "981bd8409bb7f24bbeafff851a11ee39734de7862321fbcd11ed740b78e36898"},
+      {"path": "docs/architecture-v1/external-optimization-loop.md", "sha256": "d63b16094e9cdcb97951c0188dd5293dcf7719b0ff4be8d4eb56e2fe77e32558"},
+      {"path": "docs/architecture-v1/contracts.md", "sha256": "6d6a7228b91bc0f4f00ebcdecd8c07c37d9cc828d5271fe76aae5929b9e93c5a"},
+      {"path": "docs/agent-tasks/implementation-v2/design-addendum.md", "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9"}
+    ]
+  },
+  "existing_reliable_conclusions": [
+    {
+      "id": "E1",
+      "claim": "同一规范根因在一个 finding 内只留一条诊断，影响取最大，refs 累积；同根因的多个原生来源不求和。",
+      "evidence": [
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "226-239", "excerpt": "const auto [it,inserted]=positions.emplace(id,diagnoses.size()); ... if(measured>d.amount) {d.amount=measured; ...} d.refs.emplace_back(ref);"}
+      ],
+      "increment": "既有；本专题不重做防双计聚合器。"
+    },
+    {
+      "id": "E2",
+      "claim": "收益不相加、收益未知为 null 已是既有显式约定。",
+      "evidence": [
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "181-183", "excerpt": "{\"impact_basis\",Object{{\"observed_contribution_ns\",diagnosis.amount},{\"kind\",\"measured_diagnostic_contribution\"},{\"accounting\",\"reference_only_not_added_to_diagnosis_or_other_proposals\"}}}"},
+        {"path": "native/unit_resource_solution_support.h", "line_range": "44-51", "excerpt": "{\"estimated_gain_ns\",Value()},{\"accounting\",\"references_only_no_change_to_root_or_statistics\"}"},
+        {"path": "docs/native-optimization-advice.md", "line_range": "167", "excerpt": "候选的收益未知为null，observed_contribution仅引用诊断最大已测影响，不把重复来源求和。"}
+      ],
+      "increment": "既有；不需要新建收益模型。"
+    },
+    {
+      "id": "E3",
+      "claim": "proposal_id 稳定可复算，但含 source_id/observation_id/knowledge_revision，因此不是动作身份。",
+      "evidence": [
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "146", "excerpt": "const auto id=stable_identity(\"repair-proposal\",Array{knowledge,at(finding,\"source_id\"),at(finding,\"observation_id\"),diagnosis.id,recipe.identity,solution.digest});"},
+        {"path": "native/unit_json.cpp", "line_range": "189-254", "excerpt": "std::string stable_identity(std::string_view prefix,const facts::Value& value){ ... Sha256 sha;sha.update(canonical); return std::string(prefix)+\"-\"+sha.finish().substr(0,16);}"},
+        {"path": "native/analysis_unit.cpp", "line_range": "304-323", "excerpt": "stable_integer_identity(\"observation\",Array{metric.at(\"metric_id\"),source_id,index,scope.start_ns,scope.end_ns,scope.tid}) / stable_identity(\"scope-observation\",Array{source_id,scope.purpose,...})"}
+      ],
+      "increment": "既有；本专题只用来证明「不能用 proposal_id 当动作身份」。"
+    },
+    {
+      "id": "E4",
+      "claim": "portfolio 已按 (recipe_id, root_cause_id) 分组、去重 proposal_id、拒绝因果与收益。",
+      "evidence": [
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "282-308", "excerpt": "const auto key=at(p,\"recipe_id\").text()+\"/\"+at(p,\"root_cause_id\").text(); ... row[\"estimated_gain_ns\"]=Value(); row[\"accounting\"]=\"opportunity_group_only_not_jank_population_or_gain\"; ... {\"cross_scope_causal_claim\",false}"},
+        {"path": "docs/architecture-v1/contracts.md", "line_range": "143", "excerpt": "portfolio只分组引用，不建立跨帧／应用／版本因果、不充当丢帧分母或加总收益。"},
+        {"path": "docs/architecture-v1/contracts.md", "line_range": "87", "excerpt": "portfolio 不进入丢帧分母。"}
+      ],
+      "increment": "既有；本专题只追加键，不改键与顺序。"
+    },
+    {
+      "id": "E5",
+      "claim": "输入侧已有机制级排除通道 constraints.exclude_mechanisms（17 固定名），在提案生成前生效；不是动作间关系。",
+      "evidence": [
+        {"path": "native/unit_investigation.cpp", "line_range": "125-143", "excerpt": "static const std::array<const char*,17> names{{\"function_load\",\"cpu_supply\",\"lock_contention\",...}}; ... exclude_mechanisms must be an array or null"},
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "131-135", "excerpt": "bool excluded(const Value& finding,const std::string& id) {for(const auto& entry:rows(at(at(finding,\"constraints\"),\"exclude_mechanisms\"))) if(entry.text()==id)return true; return false;}"},
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "229", "excerpt": "if(id.empty()||id==\"unknown\"||id==\"excluded_by_constraint\"||excluded(finding,id)||perfsage_public_mechanism_role(id.c_str())==1)return;"}
+      ],
+      "increment": "既有；本专题不新建不可用机制表。"
+    },
+    {
+      "id": "E6",
+      "claim": "精确的非相加区间代数已存在：frame_responsibility 严格不重叠分区 + owned 累计断言；unite/span_rows 提供有序已合并半开区间。",
+      "evidence": [
+        {"path": "native/unit_investigation.cpp", "line_range": "791-801", "excerpt": "for(const auto& interval:responsibility.intervals) {if(interval.start_ns!=cursor||interval.end_ns<=interval.start_ns||interval.end_ns>frame.end) return fail(\"invalid_responsibility_partition\"); cursor=interval.end_ns; ...} if(cursor!=frame.end)return fail(\"invalid_responsibility_partition\");"},
+        {"path": "native/unit_investigation.cpp", "line_range": "876-884", "excerpt": "if(main_owned<0||render_owned<0||main_owned>duration||render_owned>duration||main_owned+render_owned!=duration) return fail(\"invalid_responsibility_partition\"); ... {\"accounting\",cumulative?\"cumulative_thread_time\":\"responsibility_path\"}, ... {\"ownership_intervals\",std::move(owner_rows)}"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": "68-81", "excerpt": "std::vector<Span> unite(std::vector<Span> value) {std::sort(value.begin(),value.end()); ... if(span.first<=out.back().second) out.back().second=std::max(out.back().second,span.second); else out.push_back(span);}"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": "849-853", "excerpt": "A span_rows(const std::vector<Span> &spans) { A out; for (auto span : spans) out.emplace_back(O{{\"start_ns\", span.first}, {\"end_ns\", span.second}}); return out;}"}
+      ],
+      "increment": "既有；本专题不新建区间库或时间轴所有权模型。"
+    },
+    {
+      "id": "E7",
+      "claim": "覆盖度记账与收益记账已分开：覆盖度按 identity 取 max、跨 identity 求和、再夹到 required；收益侧无 required 可夹，只能做并集。",
+      "evidence": [
+        {"path": "native/unit_investigation.cpp", "line_range": "1353-1365", "excerpt": "std::map<std::string,I> distinct_impacts; ... if(impact>0)distinct_impacts[identity]=std::max(distinct_impacts[identity],impact); I total=0;for(const auto& item:distinct_impacts)add_checked(total,item.second,...); const I explained=std::min(required,total);"}
+      ],
+      "increment": "既有；本专题据此反对把覆盖度口径搬到收益。"
+    },
+    {
+      "id": "E8",
+      "claim": "20 配方中仅 6 个有二级适配器，其余恒为 candidate；仅 4 个有专项 witness gate，其余 16 个 evidence_refs 恒空。",
+      "evidence": [
+        {"path": "native/unit_optimization_evidence.cpp", "line_range": "48-51", "excerpt": "const bool buffer=recipe==\"buffer_release\"; const bool resource=recipe==\"rv_incremental\"||recipe==\"image_target_size\"||recipe==\"io_access\"; ... if(!transformation&&recipe!=\"capture_disable\"&&recipe!=\"forced_sync_disable\") {out.reason=\"semantic_evidence_adapter_not_implemented\";return out;}"},
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "104-122", "excerpt": "case Gate::measured_work:return true; ... case Gate::full_invalidation ... case Gate::same_queue_release ... case Gate::capture ... case Gate::forced_sync"},
+        {"path": "docs/agent-tasks/sprint-20261018/A05-handoff.md", "line_range": "42", "excerpt": "6条二级的C2–C7共同字段见上表，14条只有候选保留未知。"}
+      ],
+      "increment": "既有；本专题据此把默认关系定为 compatible_unknown。"
+    },
+    {
+      "id": "E9",
+      "claim": "portfolio 已在原生生成但无 Python 消费方；报告链逐条消费 per-finding 提案，启动报告把同一观测下所有 finding 的提案无去重 extend 成平列表。",
+      "evidence": [
+        {"path": "native/analysis_unit.cpp", "line_range": "654", "excerpt": "analysis[\"native_optimization_portfolio\"]=optimization_portfolio(analysis,control);"},
+        {"path": "native/unit_business.cpp", "line_range": "281-282", "excerpt": "project_optimization_advice(analysis[\"findings\"],control,f(manifest,\"sources\")); analysis[\"native_optimization_portfolio\"]=optimization_portfolio(analysis,control);"},
+        {"path": "tests/test_native_optimization_advisor.py", "line_range": "53", "excerpt": "assert analysis['native_optimization_portfolio']['groups']"},
+        {"path": "src/perfsage/startup_native_report.py", "line_range": "33-35", "excerpt": "costs=[];supplements=[];optimization_proposals=[]; for finding in owned: optimization_proposals.extend(finding.get('native_optimization_proposals') or [])"},
+        {"path": "src/perfsage/startup_report.py", "line_range": "56-76", "excerpt": "def optimization_proposals_markup(proposals): ... for proposal in proposals: ... markup+='<details><summary>'+... "}
+      ],
+      "increment": "既有产物 + 缺口：本专题的 M01 只做接线与附加键。"
+    }
+  ],
+  "coverage": [
+    {
+      "gap_id": "GAP.RP22.mutually-exclusive-actions",
+      "disposition": "needs_context",
+      "reason": "判据已可写（O01 前像、O02 顺序、O03 反向限制），但今天无任何一对能证同前像或同 buffer 代次；现状正确输出为 compatible_unknown。缺的是设备改动位置与后移工作的 buffer 代次，不是设计。",
+      "proposal_refs": ["RP22.O01.exclusivity-by-preimage.v1", "RP22.O02.buffer-release-vs-readback-defer-ordering.v1", "RP22.O03.opposing-direction-limitations.v1"],
+      "verification": "源码已核（静态可证）；未运行、未观测。"
+    },
+    {
+      "gap_id": "GAP.RP22.overlapping-work-refs",
+      "disposition": "needs_context",
+      "reason": "work interval identity 对部分 cause 家族已存在（*_detail.intervals、frame_responsibility.ownership_intervals），但 advisor 消费的全部家族未确认，且 16/20 配方无 witness 区间。本包给出取值优先级与「用 cause.start_ns 会得到 100% 假重叠」的反例。",
+      "proposal_refs": ["RP22.F03.cause-interval-identity.v1", "RP22.F02.no-computed-union.v1"],
+      "verification": "源码已核；hypotheses detail 家族覆盖面未逐一核完（见 unresolved）。"
+    },
+    {
+      "gap_id": "GAP.RP22.action-identity-grouping",
+      "new_gap": true,
+      "disposition": "not_implemented",
+      "reason": "portfolio 分组键含 root_cause_id，同一配方被多个规范机制命中时会把同一动作输出成多行；不是收益双计，而是动作计数/呈现重复。K01 未登记该缺口。",
+      "proposal_refs": ["RP22.F01.action-identity-vs-root-cause.v1", "RP22.M01.portfolio-action-identity-and-consumer.v1"],
+      "verification": "源码已核；多锁类共存为源码可发生、本次未观测。"
+    },
+    {
+      "gap_id": "GAP.RP22.portfolio-not-consumed",
+      "new_gap": true,
+      "disposition": "not_implemented",
+      "reason": "已生成的 native_optimization_portfolio 无 Python 消费方；报告侧无跨帧动作分组且对同一观测的提案无去重呈现。",
+      "proposal_refs": ["RP22.M01.portfolio-action-identity-and-consumer.v1"],
+      "verification": "源码已核（生成点与消费点均定位）。"
+    },
+    {
+      "gap_id": "GAP.RP22.action-requires",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "buffer_release 的释放后窗口与 readback_defer 的后移工作有可判定的顺序约束；但 readback 家族证据不携带 buffer 代次，today 只能 unknown。与 GAP.RP22.mutually-exclusive-actions 同属相容性判定，建议并入而不另立编号。",
+      "proposal_refs": ["RP22.O02.buffer-release-vs-readback-defer-ordering.v1"],
+      "verification": "源码已核（配方 after/exclusion 原文 + witness 取值路径）。"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP22.F01.action-identity-vs-root-cause.v1",
+      "question_id": "GAP.RP22.action-identity-grouping",
+      "proposal_type": "fact_mechanism",
+      "title": "portfolio 分组键把动作身份与诊断身份混在一起：同一配方多规范根因会输出多行同一动作",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "288", "excerpt": "const auto key=at(p,\"recipe_id\").text()+\"/\"+at(p,\"root_cause_id\").text();"},
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "249", "excerpt": "const auto& recipe=catalog.data[i];if(!includes(recipe.mechanisms,diagnosis.id))continue;"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "124", "excerpt": "{\"lock_scope\",\"lock_contention,java_monitor,art_runtime_lock,mixed_java_locks\",\"P08.01,P08.05\","},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "164", "excerpt": "{\"allocation_lifetime\",\"gc_pause,gc_execution,object_allocation,memory_direct_reclaim,memory_reclaim\",\"P12.01,P12.02,P12.04\","},
+        {"path": "native/decision_projection.cpp", "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b", "line_range": "40-43", "excerpt": "if(identity==\"lock_contention\"||identity==\"java_monitor\"||identity.compare(0,19,\"scheduler_repeated_\")==0){const std::string lock(kind);if(lock==\"java_monitor\"||lock==\"art_runtime_lock\"||lock==\"mixed_java_locks\")identity=lock;}"},
+        {"path": "native/decision_projection.cpp", "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b", "line_range": "94-99", "excerpt": "bool same=mechanisms[i]==mechanisms[j]&&!mechanisms[i].empty(); ... selected[i]=static_cast<int64_t>(j);decisions[i]=same?1:2;"},
+        {"path": "native/conclusion_impact.h", "sha256": "e386ff795d565fbb7c22ee1e13ca0ec6f34d5f533169ef0b5ea58691272328ee", "line_range": "7-13", "excerpt": "inline std::int64_t conclusion_impact_threshold(std::int64_t start, std::int64_t end) { ... const auto duration = end - start; return duration / 10 + (duration % 10 != 0); }"}
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "282-308", "what": "optimization_portfolio 分组与行构造"},
+        {"path": "docs/native-optimization-advice.md", "line_range": "175-177", "what": "既有 portfolio 语义：按配方与规范 ID 聚合唯一候选引用，计数仅为已观察候选诊断数"}
+      ],
+      "required_facts": [
+        "同一 finding 内 ≥2 个不同规范根因（如 java_monitor 与 art_runtime_lock）",
+        "每个根因的 impact_duration_ns ≥ ceil((end_ns-start_ns)/10)",
+        "两个根因的 canonical ID 都命中同一配方的 mechanisms 列表"
+      ],
+      "observable_edges": [
+        "proposal.root_cause_id 不同、proposal.recipe_id 相同、proposal.pattern_ids/title 相同",
+        "portfolio.groups 出现多行、每行 observed_diagnosis_count=1、estimated_gain_ns=null"
+      ],
+      "causal_conditions": [
+        "规范 ID 不同：lock_kind 覆盖产生 java_monitor/art_runtime_lock/mixed_java_locks 三个不同字符串",
+        "合并不发生：perfsage_merge_conclusions 仅在 mechanisms 字符串相等时判 same，三者互不相等",
+        "advisor 对三个 ID 各自建诊断，互不去重（positions 以规范 ID 为键）"
+      ],
+      "counterexamples": [
+        "两个根因在 merge 阶段归一到同一规范 ID → positions 只留一条取最大值 → 1 行（正确）",
+        "配方只命中 1 个机制或该机制同帧只能出现一次 → 1 行",
+        "不同 observation 的同一配方同一根因 → 1 行且 observed_diagnosis_count>1（既有正确能力）",
+        "任意 impact 低于门槛 → eligible 失败，不产生该根因的提案"
+      ],
+      "version_scope": {
+        "applies_to": "optimization-knowledge/4-resource-solutions（unit_optimization_knowledge.h L27）与之对应的本节算法",
+        "not_applies_to": "知识版本升级后配方 mechanisms 列表变化须重核；设备/厂商增量未覆盖"
+      },
+      "before_after_behavior": {
+        "before": "同一动作在不同规范根因下被输出为多行 portfolio group，行间无任何关系字段；消费方无法区分「N 个动作」与「1 个动作 × N 个根因」",
+        "after": "（提案）group 内追加 action_identity；同一动作的多行共享同一 action_identity，仍保留各自 root_cause_id 与 proposal_refs",
+        "invariant": "groups 的键、顺序、既有字段与 cross_scope_causal_claim=false 不变；首根因、顺序与统计不变"
+      },
+      "implementation_target": {
+        "language": "C++",
+        "file": "native/unit_optimization_advisor.cpp::optimization_portfolio（附加字段）",
+        "new_file_if_relation_logic_grows": "native/unit_optimization_actions.cpp（g00-design-map.md L41 已预约）",
+        "python": "不参与判定；仅投影",
+        "abi_change": "none",
+        "contract_sync_required": ["docs/architecture-v1/contracts.md 的 optimization-action-plan/1 待实施条目", "A00 合入 U-OPPORTUNITY"]
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_budget_dimension": "none",
+        "compute": "每次 portfolio 遍历已有 proposals，多一次 stable_identity（SHA-256 over canonical JSON）",
+        "memory": "无新增长期副本；借用已有 Value",
+        "truncation": "若动作数超内部上限，须保留 examined/eligible/unknown/omitted 与 complete=false"
+      },
+      "test_cases": {
+        "positive": "合成 finding：primary=java_monitor、hypotheses 含 art_runtime_lock，两者 impact 均 >10% 窗口 → 断言 2 行 group、recipe_id 均为 lock_scope、两行 action_identity 相同而 root_cause_id 不同",
+        "negative": "两根因归一为同一规范 ID → 断言 1 行 group 且 observed_diagnosis_count=1",
+        "missing_evidence": "impact 低于 10% 门槛 → 该根因无提案，无对应行",
+        "determinism": "输入 finding/hypotheses 顺序置换后 portfolio 逐字节相同",
+        "no_regression": "既有 tests/test_native_optimization_advisor.py L53 的 groups 断言与冻结基线逐字段相同（只多新键）"
+      },
+      "missing": [
+        "无真实 Trace 观测证明同一帧同时存在两个 ≥10% 的锁类根因",
+        "未运行原生构建与测试；本结论为静态可证"
+      ],
+      "duplicate_of": null,
+      "increment": "新增缺口定位与动作身份方案；不改既有分组语义。",
+      "related_existing_refs": ["E1", "E3", "E4", "E9"]
+    },
+    {
+      "proposal_key": "RP22.F02.no-computed-union.v1",
+      "question_id": "GAP.RP22.overlapping-work-refs",
+      "proposal_type": "fact_mechanism",
+      "title": "现有「不双计」是声明 + 同根因取最大，没有任何代码计算不同根因/不同动作的工作区间并集",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "232-238", "excerpt": "const auto measured=impact(cause); if(measured>d.amount) {d.amount=measured;d.thread_id=...; d.scope=...;} d.refs.emplace_back(ref);"},
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "181-183", "excerpt": "{\"impact_basis\",Object{{\"observed_contribution_ns\",diagnosis.amount},{\"kind\",\"measured_diagnostic_contribution\"},{\"accounting\",\"reference_only_not_added_to_diagnosis_or_other_proposals\"}}}"},
+        {"path": "native/unit_investigation.cpp", "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0", "line_range": "1353-1365", "excerpt": "distinct_impacts[identity]=std::max(distinct_impacts[identity],impact); ... const I explained=std::min(required,total);"},
+        {"path": "docs/architecture-v1/optimization-patterns.md", "sha256": "981bd8409bb7f24bbeafff851a11ee39734de7862321fbcd11ed740b78e36898", "line_range": "308-312", "excerpt": "同一观测按实际责任路径求半开区间并集；... 同帧多模式覆盖同一区间只计一次。 ... 「删掉某节点可改善多少」需要重算其依赖路径 ... 不能把所有方案的独立收益相加。"},
+        {"path": "docs/architecture-v1/optimization-patterns.md", "sha256": "981bd8409bb7f24bbeafff851a11ee39734de7862321fbcd11ed740b78e36898", "line_range": "22", "excerpt": "一个改动可以同时命中几个模式，但同一影响区间不得因标签数而重复计量。"}
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "226-239", "what": "同规范根因取最大"},
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "282-308", "what": "portfolio 以 null 收益回避加总"}
+      ],
+      "required_facts": [
+        "两个不同规范根因各自的工作区间（半开、cause 级）",
+        "两者是否落在同一来源/执行/时钟/度量轴（D12 WorkEvidenceView 的最小身份集）"
+      ],
+      "observable_edges": [
+        "同一 finding 内两个 proposal 的 observed_contribution_ns 各自独立、无扣减",
+        "proposal 无 work_interval / overlapping_work_refs 字段（advisor L169-185 全文无该键）"
+      ],
+      "causal_conditions": [
+        "同规范根因 → 取 max（已防止同根因求和）",
+        "不同规范根因 → 各自 amount，互不扣减",
+        "impact_basis.accounting 只是字符串声明，不参与任何计算"
+      ],
+      "counterexamples": [
+        "同一段 Running 上 function_load 与 gc_pause 同时被准入 → 两 proposal 的 observed_contribution_ns 相加可超过窗口 100%",
+        "把覆盖度的 min(required,total) 口径套到收益 → 收益没有 required 可夹，会凭空造出上限"
+      ],
+      "version_scope": {
+        "applies_to": "optimization-knowledge/4-resource-solutions 与当前 advisor 实现",
+        "not_applies_to": "D12 WorkEvidenceView / D14 cross-frame-opportunities/1 尚不存在，不能据此声称已实现"
+      },
+      "before_after_behavior": {
+        "before": "收益不相加依赖文件级声明与 null，消费方加总不会被代码阻止",
+        "after": "（提案）在关系产物中给出按区间并集计算的 overlapping_work_refs，并显式标注哪些 proposal 的收益不可相加",
+        "invariant": "impact_basis 与 expected_effect 语义不变；不引入经验证收益数字"
+      },
+      "implementation_target": {
+        "language": "C++",
+        "file": "native/unit_optimization_actions.cpp（新建，挂同一 advisor 组合点）",
+        "python": "不计算",
+        "abi_change": "none"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "new_budget_dimension": "none",
+        "compute": "对已存在的 k 个提案做区间并集，O(k log k)",
+        "memory": "借用 cause 的 intervals 视图，不复制区间列表"
+      },
+      "test_cases": {
+        "positive": "两 proposal 区间相交 → overlapping_work_refs 记录并集与两侧引用，且标注可加性为 union_only",
+        "negative": "两 proposal 区间不相交 → 无 overlapping_work_refs，各自 impact_basis 保持原值",
+        "missing_evidence": "任一方无 cause 级区间 → work_interval_unknown，不产生并集，不回退到 finding 范围",
+        "determinism": "同一输入重复执行并集与引用顺序稳定"
+      },
+      "missing": [
+        "hypotheses[] 各 detail 家族是否都带 intervals 未逐一核完",
+        "advisor 消费的三族 cause 中 primary_conclusion 的区间来源未完全追踪"
+      ],
+      "duplicate_of": null,
+      "increment": "把「收益不相加」从声明落实为可计算并集，并给出与覆盖度口径的边界。",
+      "related_existing_refs": ["E1", "E2", "E6", "E7"]
+    },
+    {
+      "proposal_key": "RP22.F03.cause-interval-identity.v1",
+      "question_id": "GAP.RP22.overlapping-work-refs",
+      "proposal_type": "fact_mechanism",
+      "title": "工作区间必须取 cause 级 intervals；cause.start_ns/end_ns 是 finding 范围投影，误用会造成 100% 假重叠",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"path": "native/unit_supplementary_explanations.cpp", "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe", "line_range": "2585-2606", "excerpt": "const I start = integer(finding, \"start_ns\"), end = integer(finding, \"end_ns\"), tid = integer(finding, \"thread_id\"), ... detail[\"intervals\"] = span_rows(spans); out.emplace_back(O{{... {\"start_ns\", start}, {\"end_ns\", end}, ..."},
+        {"path": "native/unit_supplementary_explanations.cpp", "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe", "line_range": "3440-3447", "excerpt": "{\"start_ns\", f(finding, \"start_ns\")}, {\"end_ns\", f(finding, \"end_ns\")}, ... {\"investigation_detail\", O{{\"calls\", count}, {\"intervals\", span_rows(unite(spans))}}}}"},
+        {"path": "native/unit_supplementary_explanations.cpp", "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe", "line_range": "68-81", "excerpt": "std::vector<Span> unite(std::vector<Span> value) {...}"},
+        {"path": "native/unit_supplementary_explanations.cpp", "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe", "line_range": "849-853", "excerpt": "A span_rows(const std::vector<Span> &spans) { A out; for (auto span : spans) out.emplace_back(O{{\"start_ns\", span.first}, {\"end_ns\", span.second}}); return out;}"},
+        {"path": "native/unit_investigation.cpp", "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0", "line_range": "876-884", "excerpt": "if(main_owned+render_owned!=duration) return fail(\"invalid_responsibility_partition\"); result.responsibility=Object{{...{\"accounting\",cumulative?\"cumulative_thread_time\":\"responsibility_path\"},...{\"ownership_intervals\",std::move(owner_rows)}};"}
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "99-103", "what": "marker_ref 只带点位 start/end，不是被移除工作区间"},
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "71-73", "what": "evidence 过滤条件：marker_complete、scheduler_coverage_complete、非 async、非 non_stack_marker"}
+      ],
+      "required_facts": [
+        "cause 级、已 unite 的半开区间列表",
+        "区间所属线程代次与来源/执行/时钟身份"
+      ],
+      "observable_edges": [
+        "cause.investigation_detail.intervals 为 [{start_ns,end_ns}]",
+        "cause.start_ns/end_ns 恒等于 finding.start_ns/end_ns",
+        "frame_responsibility.ownership_intervals 为严格不重叠分区且 main_owned+render_owned==duration"
+      ],
+      "causal_conditions": [
+        "cause 的 start_ns/end_ns 由 finding 写入而非由该 cause 的 spans 计算",
+        "cause 真实跨度只经 span_rows(unite(spans)) 写入 detail.intervals"
+      ],
+      "counterexamples": [
+        "同帧 java_monitor 与 io_blocking 两个 proposal 都用 cause.start_ns/end_ns → 交集 100% → 误判两个动作移除同一段工作",
+        "直接用 trace_markers 且不过滤 marker_complete/scheduler_coverage_complete/is_async → 异步点位与不完整栈被当成工作区间",
+        "用 frame_responsibility 的分区去覆盖未纳入该分区的 cause → 区间语义不同，不能混用"
+      ],
+      "version_scope": {
+        "applies_to": "当前 unit_supplementary_explanations 的 supplementary/frame_work 家族构造",
+        "not_applies_to": "hypotheses[] 的 function_detail/wait_detail/io_detail/sleep_detail 是否带 intervals 未核完"
+      },
+      "before_after_behavior": {
+        "before": "提案里没有任何工作区间；唯一区间线索是 gated 配方的点位 marker",
+        "after": "（提案）关系产物按优先级取 ownership_intervals → *_detail.intervals → 过滤后的 trace_markers，并对空值记 work_interval_unknown",
+        "invariant": "不改 cause 结构、不改 detail.intervals 生成、不改 advisor 过滤条件"
+      },
+      "implementation_target": {
+        "language": "C++",
+        "file": "native/unit_optimization_actions.cpp（只读借用，不新增事实）",
+        "python": "不计算",
+        "abi_change": "none"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "compute": "区间合并 O(n log n)，n 为该 cause 的 spans 数（已 unite，量级小）",
+        "memory": "借用视图，不复制定点列表"
+      },
+      "test_cases": {
+        "positive": "构造两 cause、各自 intervals 不相交 → 关系产物无重叠、各自区间原样出现",
+        "negative": "断言绝不使用 cause.start_ns/end_ns：两 cause 的 cause 级区间不相交但 finding 范围相同 → 仍判不相交",
+        "missing_evidence": "cause 无 intervals → work_interval_unknown，且不出现以 finding 范围代替的区间",
+        "determinism": "intervals 顺序与 unite 结果稳定"
+      },
+      "missing": [
+        "各 cause 家族的 intervals 覆盖面未逐一枚举",
+        "prime_conclusion 的区间来源未追踪"
+      ],
+      "duplicate_of": null,
+      "increment": "给出工作区间的正确取值优先级与一个会必然出错的取值方式，防止 S04 在实现时踩坑。",
+      "related_existing_refs": ["E6"]
+    },
+    {
+      "proposal_key": "RP22.O01.exclusivity-by-preimage.v1",
+      "question_id": "GAP.RP22.mutually-exclusive-actions",
+      "proposal_type": "optimization_action_relation",
+      "title": "互斥按「验证过的修改前像」判定（repository+commit+path+line+sha256+before），不按配方名或机制名",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"path": "native/unit_optimization_evidence.cpp", "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85", "line_range": "140-145", "excerpt": "const auto& site=at(context,transformation?\"change_site\":\"enablement_site\"); ... if(!hex(digest,64)||!hex(at(site,\"commit\").text(),40)||!nonempty(at(site,\"repository\"))||!relative_path(at(site,\"path\").text())||...||at(site,\"line\").integer()<=0)return fail(\"actual_change_location_missing\");"},
+        {"path": "native/unit_optimization_evidence.cpp", "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85", "line_range": "158-164", "excerpt": "out.location=Object{{\"repository\",...},{\"commit\",...},{\"path\",...},{\"symbol\",...},{\"line\",line},{\"sha256\",digest},{\"role\",\"verified_enablement_site\"},...}; out.change=Object{{\"before\",before},{\"after\",after},{...}};"},
+        {"path": "native/unit_optimization_evidence.cpp", "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85", "line_range": "177", "excerpt": "out.reason=prepared_change.reason;out.location[\"role\"]=buffer?\"verified_consumer_handoff_site\":\"verified_resource_change_site\";"},
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "147-153", "excerpt": "Value location=Object{{\"url\",recipe.reference},{\"symbol\",recipe.change_target},{\"role\",\"upstream_reference\"},{\"applicability\",\"upstream_reference_not_device_change_location\"}};"},
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "196-203", "excerpt": "result[\"research_level\"]=2;result[\"status\"]=\"proposed\";result[\"readiness\"]=\"ready_for_implementation\"; ... result[\"component_locations\"].items().push_back(solution.location); ... result[\"code_changes\"]=Array{solution.change};"},
+        {"path": "docs/agent-tasks/sprint-20261018/g00-design-map.md", "sha256": "4b60f06fe8f90c82b6f97cc377960949ff8c19fc38332e4c61bdcb1c0b21ac5e", "line_range": "90-92", "excerpt": "optimization-action-plan/1 的 mutually_exclusive/requires/overlapping_work_refs/verification_plan/rollback_plan/limitations 依据实际动作、位置/前像和被移除工作；缺依据为 compatible_unknown。"}
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_optimization_knowledge.h", "sha256": "581e2e968a68435bca6b0dbc069173b286e1758ca3733c7b4a56302d2eee2ca6", "line_range": "7-24", "what": "Recipe 结构无任何关系字段"},
+        {"path": "docs/architecture-v1/contracts.md", "line_range": "43-44", "what": "optimization-action-plan/1 是待实施合同，未实现"}
+      ],
+      "required_facts": [
+        "双方 research_level=2 且 source_content_verified=true",
+        "component_locations[] 中 role ∈ verified_resource_change_site / verified_consumer_handoff_site / verified_enablement_site 的 repository/commit/path/line/sha256",
+        "code_changes[0].before 的前像字面量"
+      ],
+      "observable_edges": [
+        "同 path 且同 sha256 且同 line 且同 before → 同一前像被两种替换",
+        "role=upstream_reference 的位置不含 commit/line，不能当修改位置"
+      ],
+      "causal_conditions": [
+        "ready 提案的两处位置由同一 SourceSnapshotVerifier 校验后才写入",
+        "非 ready 提案只有 upstream_reference，其 URL 天然不同，不能作为相容性的证据"
+      ],
+      "counterexamples": [
+        "用上游参考 URL 判冲突 → 永不冲突的假结论",
+        "用配方/机制名判冲突 → lock_scope 覆盖 4 机制的伪互斥",
+        "同 path 同 line 但 before 不同（版本不同）→ 判同一前像会掩盖真实冲突",
+        "同一前像被两配方以相同 after 修改 → 那是同一动作重复提出，应合并而非互斥",
+        "把「未发现冲突」写成「可组合」→ 缺依据必须是 compatible_unknown"
+      ],
+      "version_scope": {
+        "applies_to": "20 配方中 6 个有二级适配器的；其余 14 个恒为 compatible_unknown",
+        "not_applies_to": "设备构建映射缺失时不能把公开上游 commit 当设备前像（SRC-GAP.device-builds 下游）"
+      },
+      "before_after_behavior": {
+        "before": "两个 ready 提案之间没有任何相容性信息，报告并列展示",
+        "after": "（提案）relations 给出 mutually_exclusive（同前像）或 compatible_unknown（附 reason），互斥动作可审阅但不得当成同时实施",
+        "invariant": "不改 proposal_id、不改 groups、不把关系结论写成收益或实施状态"
+      },
+      "implementation_target": {
+        "language": "C++",
+        "file": "native/unit_optimization_actions.cpp（新建，g00-design-map.md L41 已预约）",
+        "call_site": "project_optimization_advice 之后、optimization_portfolio 同层",
+        "python": "不参与判定",
+        "abi_change": "none"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "compute": "O(k^2) 比较，k 为单元内 ready 提案数",
+        "limit": "须设 k 上限并输出 examined/eligible/unknown/omitted 与 complete=false，禁止静默截断"
+      },
+      "test_cases": {
+        "positive": "两 ready 提案同 repository/commit/path/line/sha256/before → 1 条 mutually_exclusive，两侧 proposal_id 均保留",
+        "negative": "同 path 不同 before → compatible_unknown + preimage_mismatch（不是 mutually_exclusive）",
+        "missing_evidence": "一方 research_level=1 → compatible_unknown + upstream_reference_not_change_site",
+        "determinism": "输入顺序置换后 relations 逐字节相同",
+        "no_regression": "groups、proposal_id、首根因与丢帧统计不变；冻结基线逐字段对照"
+      },
+      "missing": [
+        "无任何一对现配方可证同前像（6 个适配器分属不同仓库/符号），因此本规则今天只会输出 compatible_unknown",
+        "configuration 类（capture_disable）的前像键需另行定义（setprop 脚本行而非源码块）"
+      ],
+      "duplicate_of": null,
+      "increment": "首次给出可证伪的互斥判据与其必要条件，并明确今天应为全部 unknown。",
+      "related_existing_refs": ["E8", "E2"]
+    },
+    {
+      "proposal_key": "RP22.O02.buffer-release-vs-readback-defer-ordering.v1",
+      "question_id": "GAP.RP22.action-requires",
+      "proposal_type": "optimization_action_relation",
+      "title": "buffer_release 的释放后窗口与 readback_defer 的后移工作：requires 条件是「后移工作不访问被释放的 buffer 代次」",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "89", "excerpt": "最后一次CPU访问与GPU提交完成后，原样传递覆盖下游使用的release Fence归还Buffer，再做独立工作；不要求Fence此时已经发信号"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "91", "excerpt": "仍需CPU访问／借用引用、GPU依赖没有被正确release Fence覆盖、独立工作有资源或顺序依赖、仅凭释放通知推断整段等待责任"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "69", "excerpt": "目标完成不等待非必要结果；单独管理附属任务的错误、取消、输出与资源释放"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "71", "excerpt": "截图／保存就是用户目标、事务或测试要求完整结果、Fence尚未就绪不能提前访问"},
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "76-85", "excerpt": "for(const auto& e:rows(at(packet,\"episodes\")))for(const auto& link:rows(at(e,\"release_links\"))) { poll(c);if(!yes(at(link,\"queue_identity_confirmed\")))continue; ... {\"queue_id\",at(link,\"queue_id\")},{\"buffer_sequence\",at(link,\"buffer_sequence\")}..."},
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "114-119", "excerpt": "case Gate::forced_sync: for(const auto* f:e.functions)if(at(*f,\"thread_id\").integer(-1)==tid&&hitrace_name(at(*f,\"name\").text())==\"Finishing GPU work\") {witness=f;break;}"}
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_optimization_knowledge.cpp", "line_range": "64", "what": "readback_defer 的机制族：graphics_readback_cpu/graphics_readback_wait/graphics_readback_fence_wait/image_encode"},
+        {"path": "native/unit_optimization_advisor.cpp", "line_range": "104-122", "what": "各 gate 的 witness 取值；readback 家族只经 forced_sync 取 Finishing GPU work"}
+      ],
+      "required_facts": [
+        "buffer 代次身份：queue_id + buffer_sequence（来自 release_links 且 queue_identity_confirmed=true）",
+        "后移工作（readback/encode）的 cause 级区间",
+        "后移工作是否引用同一 queue_id/buffer_sequence"
+      ],
+      "observable_edges": [
+        "buffer_release 的 evidence_refs 携带 queue_id/buffer_sequence/wake/release",
+        "readback_defer 的证据不含任何 buffer 标识"
+      ],
+      "causal_conditions": [
+        "buffer_release 把「独立工作」移到 Release 之后",
+        "readback_defer 把读回/编码移出关键路径并可与其他工作重排",
+        "两者会争用同一段释放后窗口"
+      ],
+      "counterexamples": [
+        "两者同帧同线程 → 判依赖（时间相邻当因果，RG6 明确拒绝）",
+        "以「读回要等 Fence」为由认定冲突 → buffer_release 已声明不要求 Fence 已发信号",
+        "以「都是 P06/P05 时机范式」为由判可组合 → 范式相同不证明顺序相容",
+        "缺少 buffer 代次却输出 requires satisfied → 把未知当已证"
+      ],
+      "version_scope": {
+        "applies_to": "optimization-knowledge/4-resource-solutions 的两个配方原文",
+        "not_applies_to": "OH/其他渲染路径的 buffer 语义未覆盖"
+      },
+      "before_after_behavior": {
+        "before": "两方案并列展示，用户无法知道同时实施是否破坏 release Fence 契约",
+        "after": "（提案）relations 输出 requires{from:readback_defer,to:buffer_release,condition:deferred_work_does_not_use_released_buffer_generation,status}；未知为 unknown",
+        "invariant": "不改配方文本、不改 gate、不改 buffer_release 的二级准入条件"
+      },
+      "implementation_target": {
+        "language": "C++",
+        "file": "native/unit_optimization_actions.cpp",
+        "python": "不计算",
+        "abi_change": "none"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "compute": "仅当两侧提案同时存在时一次区间相交",
+        "memory": "复用已有 release_refs"
+      },
+      "test_cases": {
+        "positive": "后移工作区间整段在 [acquire, release) 之前且不引用该代次 → requires.status=satisfied",
+        "negative": "后移工作区间与 [acquire, release) 相交且 buffer_sequence 相同 → mutually_exclusive_at_ordering，并引用 buffer_release.exclusion 原文",
+        "missing_evidence": "readback_defer 无 buffer 代次 → compatible_unknown + missing_buffer_generation",
+        "negative_control": "只有一侧存在 → 不产生关系行"
+      },
+      "missing": [
+        "readback 家族当前不携带 buffer 代次（这是本提案今天无法判定的直接原因）",
+        "后移工作与 buffer 代次的关联需要新增证据字段，属 D12 WorkEvidenceView 的下游"
+      ],
+      "duplicate_of": null,
+      "increment": "首次把两个具体配方的顺序相容性写成可证伪的条件，并指出缺什么事实才能判定。",
+      "related_existing_refs": ["E5", "E8"]
+    },
+    {
+      "proposal_key": "RP22.O03.opposing-direction-limitations.v1",
+      "question_id": "GAP.RP22.mutually-exclusive-actions",
+      "proposal_type": "optimization_action_relation",
+      "title": "反向影响对：缓存 vs 驻留收缩、预热 vs 延迟初始化，可共存但同一度量轴不可相加",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "43", "excerpt": "采样过小损失画质，缓存过大增加GC，不能将整段解码墙钟承诺为收益"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "39-42", "excerpt": "缓存键包含资源版本、尺寸、格式和变换；目标失效时取消旧请求 ... 核对缩放／旋转／色彩与清晰度、首次和后续呈现、解码CPU、分配及缓存驻留"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "169-171", "excerpt": "消除可证实的临时转换；缩短已结束资产的所有权；有界分块处理，保留异步借用与清理 ... 只有GC点位、运行时预期缓存、异步引用仍有效或RSS变化被误判泄漏"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "79", "excerpt": "在合法上下文内复用资源；只更新变化区域；必要首次准备评估有界预热"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "83", "excerpt": "错误跨context复用会破坏图形正确性，预热可能增加启动成本"},
+        {"path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "line_range": "179-182", "excerpt": "非必要模块在首次使用时受控初始化；编译准备仅采用匹配版本的官方能力，不关闭JIT ... 验证冷／温／热启动、首次功能、初始化失败、内存与完整就绪，防止成本转移"},
+        {"path": "docs/architecture-v1/optimization-patterns.md", "sha256": "981bd8409bb7f24bbeafff851a11ee39734de7862321fbcd11ed740b78e36898", "line_range": "317-318", "excerpt": "组合冲突须显式决策：缓存／池可能增加GC，预取可能恶化IO，批处理可能增大首项延迟，加并行可能增加排队和内存，降质不能改善无关调度瓶颈。可组合不等于应全部启用。"}
+      ],
+      "current_implementation_refs": [
+        {"path": "docs/agent-tasks/implementation-v2/design-addendum.md", "line_range": "262", "what": "S04 的 limitations 字段与前像/被移除工作依据"},
+        {"path": "docs/architecture-v1/optimization-patterns.md", "line_range": "313-314", "what": "没有经验证排序公式时不编造分数"}
+      ],
+      "required_facts": [
+        "同一分析对象（同一 startup/operation/帧范围）与同一度量轴",
+        "两侧方案在同一单元内同时出现"
+      ],
+      "observable_edges": [
+        "image_target_size 与 allocation_lifetime 同时为 candidate/proposed",
+        "texture_reuse 与 startup_initialization 同时为 candidate/proposed"
+      ],
+      "causal_conditions": [
+        "image_target_size 的复用缓存增加堆驻留，可能抬高 GC 暂停（其 risk 原文）",
+        "texture_reuse 的预热把成本前移到启动（其 risk 原文），与 startup_initialization 的方向相反"
+      ],
+      "counterexamples": [
+        "把「都属于 P05 时机范式」当同类 → 范式相同不等于作用方向相同",
+        "在不同分析对象上套用同一对 limitation",
+        "给出未实测的百分比或把 direction 默认成 beneficial",
+        "把 limitation 写进排序分 → 违反不编造分数"
+      ],
+      "version_scope": {
+        "applies_to": "optimization-knowledge/4-resource-solutions 的配方文本",
+        "not_applies_to": "未在本构建实测；方向在具体负载下可能反转"
+      },
+      "before_after_behavior": {
+        "before": "两个方向相反的方案并列，读者可能相加收益",
+        "after": "（提案）limitations 记录 {pair, metric, direction, basis_line, status}；未实测时 direction=unknown",
+        "invariant": "不改配方、不改 impact_basis、不产生收益数字、不参与排序"
+      },
+      "implementation_target": {
+        "language": "C++",
+        "file": "native/unit_optimization_actions.cpp（limitations 段）",
+        "python": "只投影",
+        "abi_change": "none"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "compute": "常量对表匹配（2 对）",
+        "note": "新增配对须先有源码 basis 行，否则不得加入"
+      },
+      "test_cases": {
+        "positive": "两对方案分别同时出现 → 恰 2 条 limitation，direction 取自配方文本",
+        "negative": "只出现一侧 → 0 条 limitation",
+        "missing_evidence": "未实测 → direction=unknown，status=needs_measurement",
+        "no_regression": "limitations 不进入任何排序字段，groups 与 proposal_id 不变"
+      },
+      "missing": [
+        "无实测：两对反向影响的方向与幅度都未在本构建验证",
+        "配对表是否应继续扩展（预取×IO、批处理×首项延迟）本次未覆盖"
+      ],
+      "duplicate_of": null,
+      "increment": "把 §7 的组合冲突原则落成两条有源码 basis 的具体限制，并明确不进排序分。",
+      "related_existing_refs": ["E2"]
+    },
+    {
+      "proposal_key": "RP22.M01.portfolio-action-identity-and-consumer.v1",
+      "question_id": "GAP.RP22.portfolio-not-consumed",
+      "proposal_type": "matching_projection",
+      "title": "在既有 portfolio 上追加 action_identity 与 relations，并让它成为唯一跨帧动作分组点；报告改为消费它",
+      "status": "research_candidate",
+      "fixed_source_evidence": [
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "286-304", "excerpt": "for(const auto& p:rows(at(finding,\"native_optimization_proposals\"))) {... g.refs.emplace_back(Object{{\"proposal_id\",id},{\"scope_refs\",at(p,\"scope_refs\")}}); ... row[\"observed_diagnosis_count\"]=I(...); row[\"source_count\"]=I(...); row[\"proposal_refs\"]=std::move(entry.second.refs); row[\"causal_claim\"]=false;row[\"shared_defect_proven\"]=false;row[\"estimated_gain_ns\"]=Value();"},
+        {"path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "line_range": "306-307", "excerpt": "return Object{{\"schema\",\"optimization-portfolio/1\"},{\"knowledge_revision\",...},{\"groups\",std::move(output)},{\"cross_scope_causal_claim\",false}};"},
+        {"path": "src/perfsage/startup_native_report.py", "sha256": "feb6966d3478b5daf61783ac7a362942b19ec66d9309d6005b1e83ef0ef3823b", "line_range": "33-35", "excerpt": "costs=[];supplements=[];optimization_proposals=[]; for finding in owned: optimization_proposals.extend(finding.get('native_optimization_proposals') or [])"},
+        {"path": "src/perfsage/startup_report.py", "sha256": "a4b7f841a2c6777be9c592e82d03bf53ad440f374cb42ce6ea77d45f4a76b6fc", "line_range": "56-76", "excerpt": "def optimization_proposals_markup(proposals): if not proposals:return '' ... for proposal in proposals: ... markup+='<details><summary>'+...'</summary>'"},
+        {"path": "tests/test_native_optimization_advisor.py", "sha256": "834a60654740703ef871c0ad69284f887ba3d7ab65e7b767525eebacffa4ba37", "line_range": "53", "excerpt": "assert analysis['native_optimization_portfolio']['groups']"}
+      ],
+      "current_implementation_refs": [
+        {"path": "native/analysis_unit.cpp", "line_range": "654", "what": "portfolio 生成点（每单元末尾）"},
+        {"path": "native/unit_business.cpp", "line_range": "281-282", "what": "advice 后立即生成 portfolio"},
+        {"path": "src/perfsage/vnext/legacy_report_adapter.py", "line_range": "989-990", "what": "单帧 target 透传提案"},
+        {"path": "src/perfsage/vnext/external_report.py", "line_range": "107-108", "what": "摘要透传提案"}
+      ],
+      "required_facts": [
+        "portfolio 与 findings 在同一原生单元内（已满足）",
+        "ready 提案的已验证前像 sha256/path/line 以构成动作身份"
+      ],
+      "observable_edges": [
+        "portfolio.groups 已存在但无消费方",
+        "同一观测下多个 finding 的提案被无去重 extend"
+      ],
+      "causal_conditions": [
+        "proposal_id 含 observation_id，跨帧必然不同，不能作为动作身份",
+        "proposal_id 含 knowledge_revision，知识升级会改变全部 id"
+      ],
+      "counterexamples": [
+        "用 recipe_id 单独分组 → lock_scope 的 4 机制被合成一个动作，丢失 owner/原子性归属",
+        "用 proposal_id 分组 → 等于不分组",
+        "在报告里合并 finding → 违反保留首根因/顺序/统计",
+        "把关系结论当收益估计 → 收益仍恒为 null"
+      ],
+      "version_scope": {
+        "applies_to": "optimization-portfolio/1 与当前四处 Python 消费点",
+        "not_applies_to": "D14 cross-frame-opportunities/1 与 D15 optimization-action-plan/1 尚不存在，不能声称已实现"
+      },
+      "before_after_behavior": {
+        "before": "同一动作在同一 startup 的不同 finding 中被渲染成多张独立卡片；portfolio 未被读取",
+        "after": "（提案）group 内追加 action_identity 与 relations；报告以 portfolio 表达「同一动作 N 个观测」，逐帧根因原样保留",
+        "invariant": "groups 键、顺序、既有字段、cross_scope_causal_claim=false、首根因与统计不变"
+      },
+      "implementation_target": {
+        "language": "C++ 与 Python 分工",
+        "cpp": "native/unit_optimization_advisor.cpp::optimization_portfolio（附加键）；关系逻辑在 native/unit_optimization_actions.cpp",
+        "python": "src/perfsage/startup_native_report.py、src/perfsage/startup_report.py 改为读 portfolio；legacy 与 external_report 保持原透传",
+        "owners": ["A05 提案/原生", "A07 报告投影", "A00 合入 U-OPPORTUNITY"],
+        "abi_change": "none"
+      },
+      "budget_cost": {
+        "new_queries": 0,
+        "compute": "每 group 一次 stable_identity；报告侧一次按 action_identity 分组",
+        "memory": "不再新增逐卡片副本；平列表改为分组视图"
+      },
+      "test_cases": {
+        "positive": "两观测同配方同根因 → 1 组、observed_diagnosis_count=2、两引用 action_identity 相同",
+        "negative": "同配方两个不同规范根因（java_monitor 与 art_runtime_lock）→ 2 组，action_identity 相同而 root_cause_id 不同，报告须能显示「同一动作、两个根因」",
+        "missing_evidence": "非 ready 提案的 action_identity 标 identity_scope=recipe_only，不与 ready 归并",
+        "determinism": "分组与渲染顺序稳定；知识版本升级后 action_identity 变化而历史结果不变",
+        "no_regression": "groups 与冻结基线逐字段相同（只多新键）；首根因/顺序/统计/人口分母不变"
+      },
+      "missing": [
+        "报告侧改造需 A07 与 A05 对齐精确字段与展示契约",
+        "configuration 类动作的前像键未定稿"
+      ],
+      "duplicate_of": null,
+      "increment": "把既有但闲置的 portfolio 接成唯一跨帧分组点，并给出不被 proposal_id 污染的动作身份构造。",
+      "related_existing_refs": ["E3", "E4", "E9"]
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "GAP.RP22.mutually-exclusive-actions",
+      "state": "open",
+      "disposition": "needs_context",
+      "required": [
+        "设备构建的实际 change_site（repository/commit/path/line/sha256/before）才能证同前像",
+        "readback 家族携带 buffer 代次才能判定 O02 的 requires"
+      ],
+      "next": "S04",
+      "gap_closed": false
+    },
+    {
+      "id": "GAP.RP22.overlapping-work-refs",
+      "state": "open",
+      "disposition": "needs_context",
+      "required": [
+        "hypotheses[] 的 function_detail/wait_detail/io_detail/sleep_detail 是否都带 intervals",
+        "primary_conclusion 的区间来源",
+        "16 个 measured_work 配方的 witness 区间是否需要新增（属 D12 WorkEvidenceView 下游）"
+      ],
+      "next": "S04",
+      "gap_closed": false
+    },
+    {
+      "id": "GAP.RP22.action-identity-grouping",
+      "new_gap": true,
+      "state": "open",
+      "disposition": "not_implemented",
+      "required": ["知库按 new_gap 追加到 K01 后再由 S04 实现"],
+      "next": "S04",
+      "gap_closed": false
+    },
+    {
+      "id": "GAP.RP22.portfolio-not-consumed",
+      "new_gap": true,
+      "state": "open",
+      "disposition": "not_implemented",
+      "required": ["A05/A07 对齐报告展示契约", "A00 合入 U-OPPORTUNITY"],
+      "next": "S04",
+      "gap_closed": false
+    },
+    {
+      "id": "GAP.RP22.action-requires",
+      "new_gap": true,
+      "state": "open",
+      "disposition": "needs_context",
+      "required": ["readback 家族的 buffer 代次绑定", "是否并入 GAP.RP22.mutually-exclusive-actions 由 RG6/A00 决定"],
+      "next": "S04",
+      "gap_closed": false
+    }
+  ],
+  "validation": {
+    "scope": "静态源码与文档核对；未运行、未观测、未发布",
+    "source_read": {
+      "r00_package": "pool.dispatch_view(index, k01, 'RP22') 实际执行并阅读",
+      "project_code": [
+        "native/unit_optimization_advisor.cpp（全文 309 行）",
+        "native/unit_optimization_knowledge.cpp（全文 227 行）",
+        "native/unit_optimization_knowledge.h",
+        "native/unit_optimization_evidence.cpp（全文 181 行）",
+        "native/unit_resource_solution_support.h",
+        "native/unit_resource_solution.cpp",
+        "native/decision_projection.cpp（规范 ID 与合并段）",
+        "native/analysis_unit.cpp（observation_id 与 portfolio 组合点）",
+        "native/unit_business.cpp（三个组合点）",
+        "native/unit_investigation.cpp（排除机制表、责任分区、覆盖度记账）",
+        "native/unit_supplementary_explanations.cpp（unite/span_rows/cause 区间构造）",
+        "native/unit_json.cpp（stable_identity）",
+        "native/conclusion_impact.h、native/public_mechanisms.h"
+      ],
+      "python": [
+        "src/perfsage/startup_native_report.py",
+        "src/perfsage/startup_report.py",
+        "src/perfsage/vnext/legacy_report_adapter.py",
+        "src/perfsage/vnext/external_report.py"
+      ],
+      "docs": [
+        "AGENTS.md",
+        "docs/agent-tasks/implementation-v2/README.md",
+        "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+        "docs/agent-tasks/implementation-v2/research-parallel-checklist.md（统一产物合同与 RP22 指令）",
+        "docs/agent-tasks/implementation-v2/design-addendum.md D12–D16",
+        "docs/agent-tasks/implementation-v2/research-pool/README.md",
+        "docs/agent-tasks/implementation-v2/research-deliveries/README.md",
+        "docs/architecture-v1/optimization-patterns.md（全文）",
+        "docs/architecture-v1/external-optimization-loop.md",
+        "docs/architecture-v1/contracts.md（相关条目）",
+        "docs/native-optimization-advice.md",
+        "docs/agent-tasks/sprint-20261018/g00-design-map.md",
+        "docs/agent-tasks/sprint-20261018/A05-handoff.md"
+      ],
+      "not_read": [
+        "docs/architecture-v1/optimization-conclusion-mapping.md（未逐项核 86 模式映射）",
+        "docs/native-resource-solutions.md / native-buffer-release-solution.md（只经 A05 交接与 knowledge 表转引）"
+      ]
+    },
+    "native_build": "not_run",
+    "native_test": "not_run",
+    "dll": "not_used",
+    "real_trace_observed": false,
+    "private_material_used": false,
+    "llm_calls": "none",
+    "published": false,
+    "frozen_baselines_changed": false,
+    "product_source_modified": false,
+    "shared_knowledge_modified": false,
+    "ledger_modified": false,
+    "other_agents_artifacts_modified": false,
+    "business_benefit_verified": false,
+    "evidence_level_per_conclusion": {
+      "source_verified_static": [
+        "RP22.F01.action-identity-vs-root-cause.v1",
+        "RP22.F02.no-computed-union.v1",
+        "RP22.F03.cause-interval-identity.v1",
+        "RP22.O01.exclusivity-by-preimage.v1",
+        "RP22.O02.buffer-release-vs-readback-defer-ordering.v1",
+        "RP22.O03.opposing-direction-limitations.v1",
+        "RP22.M01.portfolio-action-identity-and-consumer.v1"
+      ],
+      "observed_this_run": [],
+      "assumption": [
+        "同帧多锁类根因可同时 ≥10% 准入（源码可发生，未观测）",
+        "后移工作与 buffer 代次的关联在真实 Trace 可取（当前证据字段不含）"
+      ],
+      "unknown": [
+        "hypotheses[] 各 detail 家族的 intervals 覆盖面",
+        "configuration 类动作的前像等价键",
+        "两对反向影响的真实方向与幅度"
+      ]
+    },
+    "artifact_checks": {
+      "writes_only_two_files": true,
+      "json_parse": "validated",
+      "md_json_proposal_keys_match": true
+    }
+  },
+  "handoff": {
+    "reviewer": "RG6",
+    "reviewer_name": "核方案",
+    "implementation_owner": "A05",
+    "secondary_owner": "A06",
+    "review_requested": true,
+    "review_completed": false,
+    "production_approval": false,
+    "review_focus": [
+      "F01 是否为动作计数重复而非收益双计",
+      "今天是否应全部输出 compatible_unknown",
+      "O01 是否只应用 ready 前像、before 不同应判 unknown",
+      "O02 条件是否应为「后移工作不访问被释放的 buffer 代次」",
+      "M01 是否只追加键、不动 groups 键与顺序",
+      "GAP.RP22.action-requires 是否并入 G1",
+      "三个新 gap 是否由知库按 new_gap 追加而非本页改矩阵"
+    ],
+    "after_acceptance": [
+      "A05 在 native/unit_optimization_actions.cpp 实现关系判定并接同一 advisor 组合点",
+      "A05 为 optimization-portfolio/1 追加 action_identity/relations/complete 并保持既有键",
+      "A07 让报告消费 portfolio 表达同一动作多观测，保留逐帧首根因",
+      "A00 合入 U-OPPORTUNITY 与 optimization-action-plan/1 精确合同，并登记新 gap",
+      "实现后须有真实原生调用、正反例与冻结基线对照；accepted 不等于收益已验证"
+    ]
+  }
+}

@@ -1,0 +1,1329 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP29",
+  "title": "图像、媒体、网页与其他内容生产",
+  "bundle": {
+    "revision": 1,
+    "author": "探内容",
+    "date": "2026-10-18",
+    "reviewer": "RG8 核响应",
+    "implementation_owners": ["A10", "A05"],
+    "status": "submitted_for_independent_review",
+    "production_import_schema": false,
+    "not_a_capability_claim": "研究准入材料；不是在线规则、不是收益证明、不是发布批准。"
+  },
+  "question": "解码/上传/媒体/网页内容更新的工作量、缓存、目标内容和真实消费者如何影响帧、首屏与交互，哪些可转成确定性事实查询与条件？",
+  "analysis_objectives": ["frame_jank", "startup_delay"],
+  "secondary_objectives": ["interaction_latency"],
+  "objective_rationale": "R00-RP29 固定 objectives=jank/startup。本专题的纹理上传调用线程阻塞（最长 2s 栅栏等待）与读回同步/超时证据同时服务操作响应慢，因此作为 secondary 记录，但不改变 R00 的目标登记，也不改任何既有指标口径。",
+  "r00_package_ref": {
+    "package_id": "R00-RP29",
+    "path": "src/perfsage/knowledge/research_pool_index.json",
+    "sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885",
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "dispatch_view_check": "本轮以 research_pool.dispatch_view(load(), k01.load(), 'RP29') 取冻结包：sources=aosp-base@99b01a6…(core/java/android/view, core/java/android/os, core/java/android/text, libs/hwui, graphics/java/android/graphics)、oh-graphic-surface@173b05e…(surface/src/buffer_queue.cpp)；project_refs=docs/architecture-v1/aosp-content-update-paths.md、docs/native-resource-solutions.md、native/unit_image_solution.cpp",
+    "boundary_respected": "仅写本专题 md/json；未写产品源码、共享知识、台账、冻结基线或他人产物。",
+    "handoff": "docs/agent-tasks/sprint-20261018/A17-handoff.md#r00"
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "A-IMGDEC-JNI",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "90fd3d87cba7f2a256bc3a56bef2b28b82a5bb83",
+      "path": "libs/hwui/jni/ImageDecoder.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "note": "从本地冻结镜像 aosp-base.git 的固定 commit 树解析 blob 并逐行读取；blob 由 rev-parse 得到。"
+    },
+    {
+      "id": "A-IMGDEC-HWUI",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "a9a5db8181bae4d8c2466a5e1f8d354a4e0c39fb",
+      "path": "libs/hwui/hwui/ImageDecoder.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-IMGDEC-HWUI-H",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "b3781b52a418d9bb4b7eb5d06cdc176b18fe92a6",
+      "path": "libs/hwui/hwui/ImageDecoder.h",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-IMGDEC-JAVA",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+      "path": "graphics/java/android/graphics/ImageDecoder.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "note": "Java 侧 Identity 段落来源；nDecodeBitmap 声明与 A-IMGDEC-JNI 方法表签名逐字符一致（本轮已比对）。"
+    },
+    {
+      "id": "A-TRACEUTILS",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "441b833b5dd70837f752ee290ce3c9f95e51a684",
+      "path": "libs/gui/include/gui/TraceUtils.h",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "note": "ATRACE_FORMAT 的定义：把格式化串交给 ATRACE_BEGIN，产生调用线程上的 begin/end 对（不是 ATRACE_FORMAT_INSTANT）。"
+    },
+    {
+      "id": "A-HWUPLOAD",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "236c3736816e0b5962294200b4e795110043d673",
+      "path": "libs/hwui/HardwareBitmapUploader.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-READBACK",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "2f15722a23e0ffa70034f2263f2fc985d468c424",
+      "path": "libs/hwui/Readback.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-RPROXY",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "e4be5fa8d39e289fd95742b6cc21666245975892",
+      "path": "libs/hwui/renderthread/RenderProxy.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-SHADER",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "22f59a67bccbb9e40451805c9e86e0bbc5037439",
+      "path": "libs/hwui/pipeline/skia/ShaderCache.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-BMFACT-JAVA",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "a5535c8d8485a6d2226cc3eea5cb44e83d4abe22",
+      "path": "graphics/java/android/graphics/BitmapFactory.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-BMFACT-CPP",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "8b43f1db84af0c36ed20b346e5637d9612128686",
+      "path": "libs/hwui/jni/BitmapFactory.cpp",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown"
+    },
+    {
+      "id": "A-MEDIACODEC",
+      "repository": "https://android.googlesource.com/platform/frameworks/base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "d0676e693b951e838a09ead046ecf7f7dc4c7076",
+      "path": "media/java/android/media/MediaCodec.java",
+      "evidence_status": "source_verified",
+      "device_build_mapping": "unknown",
+      "note": "只核 Java API 层 Trace 段落；frameworks/av（MediaCodec 服务/Codec2/ACodec）不在固定来源（SRC-GAP.media），其正文本轮不可核。"
+    }
+  ],
+  "source_access_limits": [
+    {
+      "id": "LIMIT.partial-clone",
+      "what": "本地 aosp-base.git 是 partial clone；以下 blob 不在本地且 promisor 拉取被沙箱写权限拒绝，本轮未读取：graphics/java/android/graphics/Bitmap.java（image_encode 发射点）、native/graphics/jni/imagedecoder.cpp。",
+      "consequence": "image_encode 是否有框架发射点保持 unknown；ImageDecoder 是否还有第二套 JNI 实现保持未核（已用方法表签名一致性作为主证据，并在 proposals 中标注为仅源码可能）。",
+      "owner": "A17/来源方"
+    },
+    {
+      "id": "SRC-GAP.media",
+      "what": "R00 已登记的 frameworks/av 与 OH media 缺口未关闭。",
+      "consequence": "RP29 只交 needs_context 与准入/排除规则，不写 codec 规则。",
+      "owner": "R00/A17"
+    },
+    {
+      "id": "SRC-GAP.third-party-ui",
+      "what": "Chromium/ArkWeb/RNOH 无支持版本清单（RP08 负责桥接层）。",
+      "consequence": "网页内容只按 Surface 生产者进入帧证据；内部工作不建规则。",
+      "owner": "RP08/R00"
+    }
+  ],
+  "current_implementation_snapshot_refs": [
+    {"id": "native/aosp_markers.h", "path": "native/aosp_markers.h", "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_image_solution.cpp", "path": "native/unit_image_solution.cpp", "sha256": "6e5efc4c4505953d1bfab7f2f1f4d094e409389f727b03dc71763dff373d88a0", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_image_solution.h", "path": "native/unit_image_solution.h", "sha256": "37205ba9cf6ca319f73916725422536f119d2d304c834638734c73bbaff2a687", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_supplementary_explanations.cpp", "path": "native/unit_supplementary_explanations.cpp", "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_optimization_knowledge.cpp", "path": "native/unit_optimization_knowledge.cpp", "sha256": "aec745c50f73e99135803d165c491fb3babb0f4e5a1ac8054924467d6fee19b4", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_optimization_evidence.cpp", "path": "native/unit_optimization_evidence.cpp", "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_optimization_advisor.cpp", "path": "native/unit_optimization_advisor.cpp", "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_frame_work_facts.cpp", "path": "native/unit_frame_work_facts.cpp", "sha256": "655015a435db983534124fe2292457700a4585fb528dfa1592aa7ba8b0cd48ad", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_content_paths.cpp", "path": "native/unit_content_paths.cpp", "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/analysis_evidence.h", "path": "native/analysis_evidence.h", "sha256": "541c4f825882001455ba7dfdb35c9f7a022d8218fcec6430353c50b5079b5d1c", "basis": "uncommitted_worktree_bytes"},
+    {"id": "native/unit_resource_solution.cpp", "path": "native/unit_resource_solution.cpp", "sha256": "8fbc99604fe50e912fe86d727a82195678852f2532fc5f3a2f4885ebbfe04b6b", "basis": "uncommitted_worktree_bytes"},
+    {"id": "docs/architecture-v1/aosp-content-update-paths.md", "path": "docs/architecture-v1/aosp-content-update-paths.md", "sha256": "9823abcce1264e318758a3944ddf47369a65ac86666d030092abbb2face105a5", "basis": "uncommitted_worktree_bytes"},
+    {"id": "docs/native-resource-solutions.md", "path": "docs/native-resource-solutions.md", "sha256": "026ec8a2b6881273241404e4cd213d06a0baeb25f9a8706a653277d1241ac971", "basis": "uncommitted_worktree_bytes"},
+    {"id": "src/perfsage/knowledge/research_pool_index.json", "path": "src/perfsage/knowledge/research_pool_index.json", "sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885", "basis": "uncommitted_worktree_bytes"},
+    {"id": "src/perfsage/knowledge/knowledge_coverage_matrix.json", "path": "src/perfsage/knowledge/knowledge_coverage_matrix.json", "sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e", "basis": "uncommitted_worktree_bytes"}
+  ],
+  "existing": {
+    "k01_refs": ["image_decode", "image_encode", "texture_upload", "shader_compile", "image_target_size", "texture_reuse", "readback_defer"],
+    "reliable_conclusions": [
+      "逐帧工作种类实测已存在：W::image_decode（ImageDecoder_nDecodeBitmap 或 \"Decoding WxH bitmap\"）、W::bitmap_transfer（\"CPU -> gralloc transfer (WxH)\"）、W::readback（RenderProxy 三个读回名与 copySurfaceInto）、W::readback_fence（必须在同线程 copySurfaceInto 内）、W::shader_cache（initShaderDiskCache/load/store/saveToDiskLocked）、W::context_creation、W::gpu_completion；只计同线程 Running 并集，等待另计（native/unit_supplementary_explanations.cpp:441-519）。",
+      "名字级规则仍并存 30 余条（image_decode/image_encode/texture_upload/shader_compile 各有名称正则与最小阈值），其中 android 平台 image_decode 会剔除已类型化点位，避免同一 native 解码既算 Running 又算墙钟（native/unit_supplementary_explanations.cpp:521-618，剔除在 539-542）。",
+      "图像二级能力已实现并有历史验收：ImageDecoder 目标尺寸（requires_decoded==measured output、纵横比、64x 上限）、同线程相邻解码复用（content_sha256+resource_generation+configuration_generation）、BitmapFactory 采样；均 introduced_cache=false、cache_reuse_claim=false（native/unit_image_solution.cpp:141-294）。",
+      "二级入口有硬门禁：recipe=image_target_size → 组件名 must be framework → frameworks/base + 固定 commit + mapping_evidence + capture=atrace/application；intent.kind=interactive_rendering 且 required_outputs 恰为 [display]；change_site 需 64 位 sha256/40 位 commit/1 基 line/snapshot 与逐行 before 块核验（native/unit_optimization_evidence.cpp:112-152）。",
+      "同一 advisor 覆盖普通帧、窗口与启动：platform_supported 依次取 scope.platform、observation.startup_platform、observation.window.platform，缺省平台则跳过（native/unit_optimization_advisor.cpp:123-130,210,280-306）。",
+      "内容生产者已按真实 Surface／BLAST／EGL／OH NativeWindow 分型并给出证据引用，且显式 presentation_claim=false、target_validation=unresolved（native/unit_content_paths.cpp:117-182,198-212）。",
+      "资源方案配方文本已存在：image_target_size/readback_defer/texture_reuse 三者的前提、反例、验证与边界（native/unit_optimization_knowledge.cpp:34-43,64-73,74-83）。"
+    ],
+    "k01_note_conflict": {
+      "k01_note": "GAP 登记 note 写着“仅 BitmapFactory 目标像素采样是 L2；ImageDecoder、纹理复用、读回延后只有 L1。”",
+      "contradiction": "native/unit_image_solution.cpp:141-266 已实现 ImageDecoder 目标尺寸与相邻解码复用；docs/native-resource-solutions.md:124-126 记载 RS2 已实现这两项。",
+      "resolution": "同一矩阵 status.analysis.state=implemented 且 refs 指向 unit_image_solution.cpp，note 为过期表述。建议 A17 按 K02 修正登记；本专题不改共享知识。"
+    }
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP29.decoder-identity",
+      "disposition": "needs_context",
+      "proposal_refs": ["RP29.F01.image-decoder-trace-identity.v1", "RP29.F02.decoder-target-trace-crosscheck.v1"],
+      "implementation": "“解码器参数/资源身份”在 res 采集开启时可从 Java 身份段落（ID#w/h/dw/dh;src）取得编码尺寸、期望尺寸与来源描述；content generation（字节内容/资源版本）仍不可得，需外部合同或新采集。"
+    },
+    {
+      "gap_id": "GAP.RP29.media-pipeline-coverage",
+      "disposition": "needs_context",
+      "proposal_refs": ["RP29.M01.media-codec-coverage-declaration.v1"],
+      "implementation": "frameworks/av 不在固定来源；Java 层只有调用侧段落；解码→Surface 的供给已由内容图覆盖。无可核 codec 执行证据，故只交准入/排除规则。"
+    },
+    {
+      "gap_id": "GAP.RP29.no-l2-texture-readback",
+      "disposition": "needs_context",
+      "proposal_refs": ["RP29.A01.readback-consumer-gate.v1", "RP29.F03.texture-upload-caller-witness.v1"],
+      "implementation": "texture_reuse 缺纹理/上下文代次与合法性证明，L2 仍不实现；readback_defer 缺消费者身份，“结果非当前目标”无法自证。F03 只补上传成本的调用侧可观测性，不是复用动作。"
+    },
+    {
+      "gap_id": "GAP.RP29.decoder-content-generation",
+      "disposition": "needs_context",
+      "kind": "no_rule",
+      "state": "open",
+      "new_gap": true,
+      "proposal_refs": ["RP29.F01.image-decoder-trace-identity.v1"],
+      "implementation": "来源描述（Resource{name=…}/URI）不等于内容字节或资源版本；同名不同内容、URI 覆盖、90 字符截断都会使“同一资源”不成立。"
+    },
+    {
+      "gap_id": "GAP.RP29.vulkan-upload-witness",
+      "disposition": "needs_context",
+      "kind": "no_rule",
+      "state": "open",
+      "new_gap": true,
+      "proposal_refs": ["RP29.F03.texture-upload-caller-witness.v1"],
+      "implementation": "SkiaVulkan 管线的硬件位图上传没有调用线程侧 ATRACE_FORMAT；只有上传线程上的 __func__ 段落。需要真实设备确认 getRenderPipelineType 分支与是否仍走 GrallocUploadThread。"
+    },
+    {
+      "gap_id": "GAP.RP29.readback-consumer-identity",
+      "disposition": "needs_context",
+      "kind": "not_implemented",
+      "state": "open",
+      "new_gap": true,
+      "proposal_refs": ["RP29.A01.readback-consumer-gate.v1"],
+      "implementation": "读回结果谁消费、是否当前目标，Trace 内无身份；需要 reviewed API 映射与消费者 attestation。"
+    },
+    {
+      "gap_id": "GAP.RP29.web-internal-work",
+      "disposition": "needs_context",
+      "kind": "no_rule",
+      "state": "open",
+      "new_gap": true,
+      "proposal_refs": ["RP29.W01.web-content-producer-only.v1"],
+      "implementation": "Chromium/ArkWeb 无固定 commit；本轮只把网页内容当作 Surface 生产者证据。"
+    },
+    {
+      "gap_id": "GAP.RP29.image-encode-emitter",
+      "disposition": "no_observable_rule",
+      "kind": "no_rule",
+      "state": "open",
+      "new_gap": true,
+      "proposal_refs": ["RP29.X01.rejected-claims.v1"],
+      "implementation": "Bitmap.java blob 本轮不可读（partial clone 拉取被拒），image_encode 是否由框架发射未核；只有名称正则，不能据此下结论。"
+    },
+    {
+      "question_id": "R00-RP29.existing-image-capability",
+      "disposition": "implemented",
+      "proposal_refs": ["RP29.E01.existing-image-capability.v1"],
+      "implementation": "指既有 RS1/RS2 代码与收据；本轮未重跑构建/回归，不声称收益。"
+    },
+    {
+      "question_id": "R00-RP29.name-is-cost",
+      "disposition": "rejected_claims",
+      "reason": "解码/上传/读回/编译任一点位名都不能单独证明单位成本、缓存未命中或 GPU 执行；见 X01 的 8 条反例。"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP29.E01.existing-image-capability.v1",
+      "question_id": "R00-RP29.existing-image-capability",
+      "gap_ids": ["R00-RP29.existing-image-capability"],
+      "proposal_type": ["existing_capability_evidence"],
+      "mechanism_type": "existing_two_level_image_pipeline",
+      "optimization_action_type": "none_already_implemented",
+      "analysis_objectives": ["frame_jank", "startup_delay"],
+      "status": "research_candidate",
+      "disposition": "implemented",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-IMGDEC-JNI",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "90fd3d87cba7f2a256bc3a56bef2b28b82a5bb83",
+          "path": "libs/hwui/jni/ImageDecoder.cpp",
+          "line_range": [251, 261],
+          "exact_excerpt": "ATRACE_CALL();",
+          "control_flow_semantics": "静态 JNI 函数 ImageDecoder_nDecodeBitmap 的第一条语句发射调用线程上的同步段落，名字为 __func__（限定名被去掉），因此实测名恰为 ImageDecoder_nDecodeBitmap；紧随其后是 setTargetSize(targetWidth,targetHeight)，失败抛 ISE。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-JNI",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "90fd3d87cba7f2a256bc3a56bef2b28b82a5bb83",
+          "path": "libs/hwui/jni/ImageDecoder.cpp",
+          "line_range": [332, 358],
+          "exact_excerpt": "ATRACE_FORMAT(\"Decoding %dx%d bitmap\", bitmapInfo.width(), bitmapInfo.height());",
+          "control_flow_semantics": "bitmapInfo 来自 decoder->getOutputInfo()，其契约是“缩放、原点校正与裁剪后的最终尺寸”（A-IMGDEC-HWUI-H:54-56）；该段紧邻 SkCodec::Result result=decoder->decode(...)，因此 payload 是输出位图像素，不是 codec 采样解码尺寸。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-HWUI",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "a9a5db8181bae4d8c2466a5e1f8d354a4e0c39fb",
+          "path": "libs/hwui/hwui/ImageDecoder.cpp",
+          "line_range": [127, 142],
+          "exact_excerpt": "int sampleSize = mCodec->computeSampleSize(&decodeSize);",
+          "control_flow_semantics": "setTargetSize 先把目标尺寸换成 codec 采样尺寸（mDecodeSize 缩小、fSampleSize 设置），剩余缩放由 getAndroidPixels 的矩阵完成；所以“输出像素下降”与“codec 解码像素下降”不是同一量，CPU 收益不按像素比线性。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-BMFACT-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "a5535c8d8485a6d2226cc3eea5cb44e83d4abe22",
+          "path": "graphics/java/android/graphics/BitmapFactory.java",
+          "line_range": [680, 691],
+          "exact_excerpt": "Trace.traceBegin(Trace.TRACE_TAG_GRAPHICS, \"decodeBitmap\");",
+          "control_flow_semantics": "BitmapFactory 的 decodeBitmap/decodeFileDescriptor（:775、:849）是 graphics 类别下的手工段落，payload 不含尺寸，因此目标尺寸必须由合同提供。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_image_solution.cpp", "line_range": [141, 266], "meaning": "decoder_target + decoder_reuse：目标尺寸、相邻复用、拒绝原因与附加字段（introduced_cache=false）", "snapshot_ref": "native/unit_image_solution.cpp"},
+        {"path": "native/unit_image_solution.cpp", "line_range": [270, 306], "meaning": "BitmapFactory 采样与固定优先级分发（target→reuse→sampling，不静默回退）", "snapshot_ref": "native/unit_image_solution.cpp"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [441, 519], "meaning": "13 类工作种类逐帧实测（含 image_decode/bitmap_transfer/readback/readback_fence/shader_cache）", "snapshot_ref": "native/unit_supplementary_explanations.cpp"},
+        {"path": "native/unit_optimization_evidence.cpp", "line_range": [112, 152], "meaning": "二级入口门禁：组件=framework、intent.required_outputs=[display]、change_site 源码块逐行核验", "snapshot_ref": "native/unit_optimization_evidence.cpp"},
+        {"path": "docs/native-resource-solutions.md", "line_range": [124, 131], "meaning": "RS2 实现与仍未覆盖项（Compose/Lazy、通用图片缓存键、EXIF/裁剪/密度）", "snapshot_ref": "docs/native-resource-solutions.md"}
+      ],
+      "current_gap": "能力存在但登记不一致（K01 note 说 ImageDecoder 只有 L1）；同时缺少“这一帧到底解码了多少”的 trace 侧身份，导致目标尺寸只能由外部合同断言。",
+      "required_facts": [
+        "已绑定解码调用行（同 tid、完整 B/E、非 async、scheduler 覆盖完整）",
+        "实测 Running（同线程并集）与该帧/启动范围的贡献门槛",
+        "recipe=image_target_size 时的组件/意图/change_site 外部证据"
+      ],
+      "observable_edges": [
+        {"edge": "decode_running_on_analyzed_thread", "source": "native/unit_supplementary_explanations.cpp:486-519", "ordinary_trace": "可观测（点位存在即绑定；不证明缓存未命中）"},
+        {"edge": "decoded_output_pixels", "source": "A-IMGDEC-JNI:357", "ordinary_trace": "可观测（payload 为输出像素）"},
+        {"edge": "displayed_pixels", "ordinary_trace": "unknown；无 View 边界/变换事实"},
+        {"edge": "resource_content_generation", "ordinary_trace": "unknown；无内容哈希采集"}
+      ],
+      "causal_conditions": [
+        "结论只使用同线程实测 Running；等待与墙钟不得计入 CPU。",
+        "输出像素 > 目标像素只说明“可能可降采样”，不单独构成动作；动作仍走合同与 10% 贡献门槛。",
+        "既有 change 字段、reason、优先级顺序保持不变；新增只允许附加字段。"
+      ],
+      "counterexamples": [
+        "解码结果被放大显示或后续需要原始像素时，降采样会损失画质。",
+        "两次相邻解码之间发生配置/资源变化时复用会显示旧图。",
+        "把“Decoding WxH”当 codec 解码像素，会把矩阵缩放与分配开销误当解码成本。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "native_commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+        "device_build_mapping": "unknown",
+        "other_versions": "ImageDecoder 在较新版本迁移到 mainline 模块，点位与 JNI 位置需按目标构建重核（见 LIMIT.partial-clone）"
+      },
+      "before_after_behavior": {
+        "current": "图像目标尺寸/相邻复用已可输出；未设置目标尺寸的帧只有 L1 candidate。",
+        "proposed": "无代码变更；本提案用于结项证据与修正 K01 note。",
+        "example_only_before": "同一帧 image_decode candidate 有实测 Running，但无编码/期望尺寸。",
+        "example_only_after": "（由 F01/F02 提供，本提案不改行为）"
+      },
+      "implementation_target": {
+        "kind": "none_evidence_only",
+        "files": ["native/unit_image_solution.cpp", "docs/native-resource-solutions.md", "src/perfsage/knowledge/knowledge_coverage_matrix.json"],
+        "note": "不改代码；登记修正由 A17 在 K02 执行，本专题只提供矛盾证据。"
+      },
+      "budget_cost": {"new_trace_queries": 0, "new_budget_dimension": false, "extra_bytes_per_finding": 0, "runtime_estimate": "0"},
+      "test_cases": [
+        {"kind": "positive", "case": "已实现路径：RS1/RS2 收据中的目标尺寸与相邻复用正例仍在测试集中（不重跑，仅引用）", "expected": "研究结项引用，不冒充本轮运行"},
+        {"kind": "negative", "case": "合同 target>=实测输出", "expected": "拒绝（image_decoder_target_not_a_downscale），与现实现一致"},
+        {"kind": "missing", "case": "缺 build/intent/change_site", "expected": "拒绝（component_build_unverified 等），不改 L1"}
+      ],
+      "missing": [
+        "本轮未重跑原生构建、487 项回归与 38 场景对照（历史收据只作历史证据）",
+        "K01 note 修正需 A17 执行"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP29.F01.image-decoder-trace-identity.v1",
+      "question_id": "GAP.RP29.decoder-identity",
+      "gap_ids": ["GAP.RP29.decoder-identity", "GAP.RP29.decoder-content-generation"],
+      "proposal_type": ["fact", "mechanism"],
+      "mechanism_type": "java_trace_source_identity_for_image_decode",
+      "optimization_action_type": "identity_fact_only_no_action",
+      "analysis_objectives": ["frame_jank", "startup_delay"],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-IMGDEC-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+          "path": "graphics/java/android/graphics/ImageDecoder.java",
+          "line_range": [1857, 1862],
+          "exact_excerpt": "Trace.traceBegin(Trace.TRACE_TAG_RESOURCES, \"ImageDecoder#decodeBitmap\");",
+          "control_flow_semantics": "整段解码在 resources 类别下被一个手写段落包住；紧接着 callHeaderDecoded(listener) 之后再进入 ImageDecoderSourceTrace，所以身份段落反映 listener 里 setTargetSize 的结果。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+          "path": "graphics/java/android/graphics/ImageDecoder.java",
+          "line_range": [2139, 2156],
+          "exact_excerpt": "mResourceTracingEnabled = Trace.isTagEnabled(Trace.TRACE_TAG_RESOURCES);",
+          "control_flow_semantics": "身份段落的开启条件是 resources 类别被采集：未开启时 try-with-resources 里既不 begin 也不 end，Trace 中不会出现该行（不是空字符串行）。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+          "path": "graphics/java/android/graphics/ImageDecoder.java",
+          "line_range": [2109, 2127],
+          "exact_excerpt": "builder.append(\"ID#w=\");",
+          "control_flow_semantics": "固定顺序拼出 ID#w=<编码宽>;h=<编码高>[;dw=<期望宽>;dh=<期望高>];src=<Source.toString()>；dw/dh 仅在期望尺寸与编码尺寸不同时出现，因此“缺 dw/dh”本身是“未设置目标尺寸”的正向信息。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+          "path": "graphics/java/android/graphics/ImageDecoder.java",
+          "line_range": [529, 537],
+          "exact_excerpt": "return \"Resource{name=\" + mResources.getResourceName(mResId) + \"}\";",
+          "control_flow_semantics": "资源来源给出的是资源名（可读名或失败回退），不是资源版本或字节哈希；配置/主题切换后同名不代表同像素。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+          "path": "graphics/java/android/graphics/ImageDecoder.java",
+          "line_range": [309, 315],
+          "exact_excerpt": "uri = uri.substring(0, 80) + \"..\" + uri.substring(uri.length() - 10);",
+          "control_flow_semantics": "URI 来源超过 90 字符会被裁剪成“前 80 + .. + 后 10”，因此来源串不能当唯一键；不同资源可能裁剪后相同。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-TRACEUTILS",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "441b833b5dd70837f752ee290ce3c9f95e51a684",
+          "path": "libs/gui/include/gui/TraceUtils.h",
+          "line_range": [24, 58],
+          "exact_excerpt": "ATRACE_BEGIN(buf);",
+          "control_flow_semantics": "ATRACE_FORMAT 把格式化串交给 ATRACE_BEGIN（同步 begin/end 对，与 ATRACE_FORMAT_INSTANT 的 instant 不同），因此 'Decoding WxH bitmap' 是可被栈嵌套判定使用的同步段，而不是 async 段。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "native/aosp_markers.h", "line_range": [60, 90], "meaning": "dimensions()/work() 现只识别 ImageDecoder_nDecodeBitmap 与 \"Decoding W x H bitmap\"，没有任何来源身份解析", "snapshot_ref": "native/aosp_markers.h"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [401, 416], "meaning": "现有图片身份只是从相邻切片名里正则抓带扩展名的文件名，ID# 语法不含扩展名，抓不到", "snapshot_ref": "native/unit_supplementary_explanations.cpp"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [585, 617], "meaning": "image_decode/image_encode 候选的 detail 追加“已识别图片 N 个”，是既有业务口径", "snapshot_ref": "native/unit_supplementary_explanations.cpp"}
+      ],
+      "current_gap": "L1 image_decode 只有“哪类工作多久”，没有“解的是哪个来源、编码多大、是否已设目标尺寸”；跨帧/跨操作比较与 RP17 的 same_input_key 因此缺一维。",
+      "required_facts": [
+        "同一 tid 上形如 ID#w=<dec>;h=<dec>[;dw=<dec>;dh=<dec>];src=<非空文本> 的完整 B/E 行（marker_complete=true、非 async）",
+        "该行的包含链与已绑定 ImageDecoder_nDecodeBitmap 行一致（同 tid，行区间包含关系，不是时间近邻）",
+        "resources 类别确实被采集：以该行存在性证明，不以配置声明证明",
+        "同一次解码内该行的唯一性（多行不同内容 → ambiguous）"
+      ],
+      "observable_edges": [
+        {"edge": "encoded_size_w_h", "source": "A-IMGDEC-JAVA:2112-2115", "ordinary_trace": "res 类别开启时可观测"},
+        {"edge": "desired_size_dw_dh", "source": "A-IMGDEC-JAVA:2117-2123", "ordinary_trace": "仅当期望≠编码时出现"},
+        {"edge": "source_description", "source": "A-IMGDEC-JAVA:2125-2126", "ordinary_trace": "可观测但可能被裁剪；Resource 名为可读名"},
+        {"edge": "content_bytes_or_version", "ordinary_trace": "unknown"},
+        {"edge": "decode_wall_vs_running", "source": "native/unit_frame_work_facts.cpp:114-120", "ordinary_trace": "可观测（states_ns 与完整覆盖标记）"}
+      ],
+      "causal_conditions": [
+        "身份只在“同一解码调用的包含关系”内成立；同一线程上时间相邻的另一段 ID# 行不得配到该解码。",
+        "标识必须复用既有绑定纪律：同 tid + 名字精确 + start/end 精确 + marker_complete + scheduler_coverage_complete + 非 async + 非 non_stack_marker。",
+        "dw/dh 缺失按“未设置目标尺寸”处理，但只在“来源行存在且语法完整”时成立；行缺失一律 unknown，不推断“没有解码”。",
+        "身份字段只做展示与跨实例比较的输入，不改变实测 Running、根因选态、统计与冻结输出。",
+        "src 只保留有界短形式（建议 ≤128 字节，超过则截断并置 identity_complete=false）；不得因该字段引入路径/账户等敏感信息的新落盘。"
+      ],
+      "counterexamples": [
+        "resources 类别未采集：只有 gfx 下的 ImageDecoder_nDecodeBitmap 与 Decoding 行，身份缺失 → 不得推断“应用没设置目标尺寸”。",
+        "URI 被裁剪到 90 字符：两个不同 CDN 版本可能得到同一 src 串。",
+        "Resource{name=…} 同名但在不同 configuration（density/theme）下解码：尺寸与像素可能不同。",
+        "同一 URI 的字节被服务端替换：名称相同、内容不同 → 不是同有效输入。",
+        "BitmapFactory 路径（decodeBitmap/decodeFileDescriptor）不产生 ID# 行，不能据此给 BitmapFactory 解码配身份。",
+        "把身份串当作内容哈希去做跨帧复用判定，会误删必要重解码。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown",
+        "other_versions": "ID# 语法与 res 段落由 Java 层实现，随 ImageDecoder 模块化迁移可能变化；需按目标构建重核（LIMIT.partial-clone）"
+      },
+      "before_after_behavior": {
+        "current": "image_decode candidate 只有 measured Running 与边界文案；detail 里可能追加“已识别图片 N 个”（来自文件名正则），ID# 语法不被解析。",
+        "proposed": "同一 candidate 增加附加字段 work_identity={api, encoded_w, encoded_h, desired_w?, desired_h?, source_text(≤128), identity_complete}；现有 detail 文案、reason、顺序、统计不变。",
+        "example_only_before": "candidate: id=image_decode, measured=12.4ms, detail=“包含分配和后处理…”",
+        "example_only_after": "candidate 同上，附加 work_identity.api=ImageDecoder, encoded=1080x1920, desired=270x480, source_text=\"Resource{name=com.x:drawable/hero}\", identity_complete=true；detail 与 measured 不变"
+      },
+      "implementation_target": {
+        "kind": "native_cpp",
+        "files": [
+          "native/aosp_markers.h（新增纯函数 decoder_trace_identity(std::string_view) → 结构体；严格语法，无正则、无堆分配）",
+          "native/unit_supplementary_explanations.cpp（aosp_work_candidates 的 W::image_decode 分支填附加字段；不得改 detail 文案与既有合并顺序）"
+        ],
+        "not_touched": ["native/analysis_evidence.h:118 的 13 槽规则表（本提案不新增工作种类，supplementary ABI 不变）"],
+        "baseline_warning": "若冻结对比按完整 JSON 相等，新增附加字段会让对照失败；必须在同一业务修订中由 G00 登记新增字段并更新对照口径，不得静默改基线。"
+      },
+      "budget_cost": {
+        "new_trace_queries": 0,
+        "new_budget_dimension": false,
+        "work": "在已有 native_frame_work_facts.functions 数组上多一遍 O(n) 扫描（n=该帧函数数），按 1024 行一次取消检查",
+        "extra_bytes_per_finding": "≤192",
+        "runtime_estimate": "未测；结构上与既有 scan_output_size 同级"
+      },
+      "test_cases": [
+        {"kind": "positive", "case": "同 tid 的完整 ID# 行包含已绑定解码行，且 resources 行存在", "expected": "work_identity 齐备，identity_complete=true，measured/detail 不变"},
+        {"kind": "positive", "case": "无 dw/dh（期望=编码）", "expected": "desired_* 缺省，identity_complete=true 且 target_size_applied=false"},
+        {"kind": "negative", "case": "ID# 行在另一线程，或在时间上相邻但不包含解码行", "expected": "不绑定，identity 缺失"},
+        {"kind": "negative", "case": "两行 ID# 内容不同且都包含同一次解码", "expected": "ambiguous → identity_complete=false，不选其一"},
+        {"kind": "negative", "case": "语法坏（顺序错、缺分号、负号、空 src、控制字符、超 512 字节）", "expected": "解析失败 → identity 缺失，不产生任何 finding 或错误根因"},
+        {"kind": "missing", "case": "只有 gfx 段（resources 未采集）", "expected": "identity 缺失，候选仍按现有规则输出"},
+        {"kind": "cancel", "case": "大函数集在扫描中取消", "expected": "抛 resource solution / supplementary 取消，不发布半初始化结果"}
+      ],
+      "missing": [
+        "resources 类别是否在目标采集配置中开启（配置/设备事实，需授权）",
+        "是否需要在 Python 投影与报告中暴露该字段（P01/N02 接线，非本专题）",
+        "附加字段是否会改变冻结对照的相等性判定 → G00/U01 决定登记口径"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP29.F02.decoder-target-trace-crosscheck.v1",
+      "question_id": "GAP.RP29.decoder-identity",
+      "gap_ids": ["GAP.RP29.decoder-identity"],
+      "proposal_type": ["mechanism", "conditional_optimization"],
+      "mechanism_type": "contract_target_vs_trace_desired_size_crosscheck",
+      "optimization_action_type": "guard_existing_target_size_action",
+      "analysis_objectives": ["frame_jank", "startup_delay"],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-IMGDEC-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+          "path": "graphics/java/android/graphics/ImageDecoder.java",
+          "line_range": [1170, 1188],
+          "exact_excerpt": "mDesiredWidth = width;",
+          "control_flow_semantics": "setTargetSize 只写 mDesiredWidth/mDesiredHeight，且“此调用与该 setter 只有最后一次生效”；真正生效的结果体现在身份段落的 dw/dh 与输出几何。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-JAVA",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "419929a390072169e3aa6c0b4167d54426d38a97",
+          "path": "graphics/java/android/graphics/ImageDecoder.java",
+          "line_range": [1844, 1851],
+          "exact_excerpt": "public static Bitmap decodeBitmap(@NonNull Source src,",
+          "control_flow_semantics": "带 listener 的重载要求 listener 非空（否则抛 IAE），因此生产中“加目标尺寸”必然走 onHeaderDecoded；这也约束生成代码的模板形状。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-IMGDEC-HWUI",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "a9a5db8181bae4d8c2466a5e1f8d354a4e0c39fb",
+          "path": "libs/hwui/hwui/ImageDecoder.cpp",
+          "line_range": [104, 143],
+          "exact_excerpt": "mOptions.fSampleSize = sampleSize;",
+          "control_flow_semantics": "目标尺寸→采样尺寸→剩余矩阵缩放；因此“目标=输出像素”只说明最终位图大小，不能推出 codec 采样比。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_image_solution.cpp", "line_range": [141, 212], "meaning": "decoder_target 只用合同 target 与实测输出做下采样/纵横比/64 倍合理性检查，不与 trace 的期望尺寸交叉核验", "snapshot_ref": "native/unit_image_solution.cpp"},
+        {"path": "native/unit_image_solution.cpp", "line_range": [80, 102], "meaning": "bind_decode 已要求同线程完整同步调用且实测输出像素唯一，交叉核验可复用同一批行", "snapshot_ref": "native/unit_image_solution.cpp"}
+      ],
+      "current_gap": "外部合同可以声明任意 target（只要小于实测输出且纵横比一致）就 ready；若应用实际已设置目标尺寸或期望尺寸与合同不一致，会给出与实际调用不符的修改建议。",
+      "required_facts": [
+        "F01 的身份行（存在性、dw/dh、identity_complete）",
+        "已绑定解码行的实测输出像素（既有 scan_output_size）",
+        "合同声明的 target 宽高与语义字段（既有）"
+      ],
+      "observable_edges": [
+        {"edge": "desired_equals_contract", "ordinary_trace": "resources 采集时可判定"},
+        {"edge": "target_already_applied", "ordinary_trace": "resources 采集时可判定（dw/dh 存在）"},
+        {"edge": "codec_sample_ratio", "ordinary_trace": "unknown；trace 不暴露 computeSampleSize 结果"}
+      ],
+      "causal_conditions": [
+        "身份行存在且含 dw/dh：合同 target 必须恰等于 (dw,dh)，否则拒绝（image_decoder_target_contradicts_trace）。",
+        "身份行存在且无 dw/dh（期望=编码尺寸）：说明该调用未设目标尺寸；若合同声明更小的 target，则与本帧 trace 不矛盾，可继续既有检查（这是唯一允许输出的情形）。",
+        "身份行缺失：保持现状（不拒绝、不新增 unknown 根因），cross_check=absent。",
+        "输出像素与 codec 采样像素分列，不得互相替代；CPU 收益不得按像素比推算。"
+      ],
+      "counterexamples": [
+        "合同 target 等于实测输出（未真正降采样）→ 既有实现已拒绝，交叉核验不应放宽。",
+        "合同 target 与 dw/dh 不同但两者都小于编码尺寸：仍必须拒绝，因为改的不是被观测到的那次调用。",
+        "身份行存在、dw/dh 存在且等于合同 target：说明应用已设置目标尺寸，此时“再加 listener”会重复设置，收益为 0（应只输出“已设置”结论，不产生变更加）。",
+        "resources 未采集时若强行按“缺 dw/dh=未设置”处理，会把已设置目标尺寸的帧误判为可优化。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown",
+        "other_versions": "listener 重载与 setTargetSize 语义按目标构建重核"
+      },
+      "before_after_behavior": {
+        "current": "合同 target 只与实测输出比较；不核对 trace 的期望尺寸。",
+        "proposed": "decoder_target 增加可选交叉核验：verified（dw/dh=合同，附加字段 desired_from_trace）/contradicted（拒绝）/absent（现状）。change.before/after 与 reason 前缀不变，新增拒绝原因仅在矛盾时出现。",
+        "example_only_before": "合同 target=270x480、测量输出 1080x1920 → ready，但仍用原语句“加 listener”",
+        "example_only_after": "trace dw=540;dh=960 ≠ 合同 → failure(image_decoder_target_contradicts_trace)，不给变更加"
+      },
+      "implementation_target": {
+        "kind": "native_cpp",
+        "files": ["native/unit_image_solution.cpp（decoder_target 内新增身份查找与两个附加 change 字段；复用 resource_solution_support::rows/poll）"],
+        "not_touched": ["ready() 结构、change.before/after 生成、优先级分发、10% 贡献门槛、change_site 门禁"],
+        "cost_note": "与 F01 共用同一次行扫描；若 F01 已把身份挂在候选上，本项应读取同一结果而不是再扫一遍。"
+      },
+      "budget_cost": {"new_trace_queries": 0, "new_budget_dimension": false, "work": "复用 F01 的身份结果；否则单次 O(n) 扫描", "extra_bytes_per_finding": "≤64"},
+      "test_cases": [
+        {"kind": "positive", "case": "身份行无 dw/dh、合同 target<输出、纵横比一致", "expected": "ready，cross_check=absent_or_unset，行为与今相同"},
+        {"kind": "negative", "case": "dw/dh=合同的 target 更小但合同另写更小值", "expected": "拒绝 image_decoder_target_contradicts_trace"},
+        {"kind": "negative", "case": "身份行语法完整但 src 被裁剪", "expected": "仍可用于 dw/dh 判定，但 identity_complete=false 不用于跨实例比较"},
+        {"kind": "missing", "case": "身份行缺失", "expected": "不拒绝、不加字段，保持旧输出"},
+        {"kind": "cancel", "case": "扫描中取消", "expected": "抛取消，不返回半成品 SolutionEvidence"}
+      ],
+      "missing": ["resources 采集可用性", "是否允许在报告中显示“已设置目标尺寸，不需要变更”这一状态（P01 投影决定）"],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP29.F03.texture-upload-caller-witness.v1",
+      "question_id": "GAP.RP29.vulkan-upload-witness",
+      "gap_ids": ["GAP.RP29.vulkan-upload-witness", "GAP.RP29.no-l2-texture-readback"],
+      "proposal_type": ["fact", "mechanism"],
+      "mechanism_type": "hardware_bitmap_upload_caller_side_blocking",
+      "optimization_action_type": "observability_only_no_action",
+      "analysis_objectives": ["frame_jank", "startup_delay", "interaction_latency"],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-HWUPLOAD",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "236c3736816e0b5962294200b4e795110043d673",
+          "path": "libs/hwui/HardwareBitmapUploader.cpp",
+          "line_range": [187, 224],
+          "exact_excerpt": "ATRACE_FORMAT(\"CPU -> gralloc transfer (%dx%d)\", bitmap.width(), bitmap.height());",
+          "control_flow_semantics": "EGL 上传器在调用线程发射该段，范围内同步 runSync 到 GrallocUploadThread（glEGLImageTargetTexture2DOES+glTexSubImage2D+glFlush），随后在调用线程 eglClientWaitSyncKHR 等待栅栏；即该段既含调用线程 CPU 也含跨线程/栅栏阻塞。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-HWUPLOAD",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "236c3736816e0b5962294200b4e795110043d673",
+          "path": "libs/hwui/HardwareBitmapUploader.cpp",
+          "line_range": [140, 140],
+          "exact_excerpt": "#define FENCE_TIMEOUT 2000000000",
+          "control_flow_semantics": "调用线程最多阻塞 2 秒等待上传栅栏；超时只 ALOGE（:219-221），之后仍返回 true，因此“上传慢”可以是一次成功但极长的阻塞。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-HWUPLOAD",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "236c3736816e0b5962294200b4e795110043d673",
+          "path": "libs/hwui/HardwareBitmapUploader.cpp",
+          "line_range": [244, 274],
+          "exact_excerpt": "mGrContext->submit(GrSyncCpu::kYes);",
+          "control_flow_semantics": "Vulkan 上传器没有 'CPU -> gralloc transfer' 段：只有 runSync 目标线程上的 ATRACE_CALL（__func__=onUploadHardwareBitmap）与 kYes 的 CPU 同步提交；调用线程侧除 allocateHardwareBitmap 外层段外无可识别点位。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-HWUPLOAD",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "236c3736816e0b5962294200b4e795110043d673",
+          "path": "libs/hwui/HardwareBitmapUploader.cpp",
+          "line_range": [442, 475],
+          "exact_excerpt": "sk_sp<Bitmap> HardwareBitmapUploader::allocateHardwareBitmap(const SkBitmap& sourceBitmap) {",
+          "control_flow_semantics": "两条管线共同的外层：调用线程 ATRACE_CALL，内部依次 determineFormat/makeHwCompatible/AHardwareBuffer_allocate/createUploader/uploadHardwareBitmap；作为调用侧唯一稳定点位。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "native/aosp_markers.h", "line_range": [71, 90], "meaning": "work() 只把 'CPU -> gralloc transfer (%dx%d)' 映射为 bitmap_transfer；allocateHardwareBitmap 与 onUploadHardwareBitmap 都落 none", "snapshot_ref": "native/aosp_markers.h"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [441, 447], "meaning": "bitmap_transfer 的边界文案已写明“包含跨线程同步；仅算当前线程 Running”", "snapshot_ref": "native/unit_supplementary_explanations.cpp"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [334, 336], "meaning": "名称规则 texture_upload 只匹配 glTexImage2D/glTexSubImage2D/uploadTexture/UploadBitmap", "snapshot_ref": "native/unit_supplementary_explanations.cpp"}
+      ],
+      "current_gap": "SkiaVulkan 管线下硬件位图上传在调用线程上没有任何类型化或名称化证据；上传线程段又不在帧 scope 内，于是“这一帧被上传阻塞”完全不可见（与既有 EGL 路径不对称）。",
+      "required_facts": [
+        "被分析线程上的 allocateHardwareBitmap 完整同步段（该线程 Running/等待状态轴）",
+        "是否存在同帧 Bitmap.copy/createBitmap(Config.HARDWARE)/TextureView 采样等业务语义（外部 reviewed 语义，不由点位名推断）",
+        "渲染管线类型（SkiaGL/SkiaVulkan）与是否真的发生硬件位图分配",
+        "上传线程身份（GrallocUploadThread）用于排除跨线程误配"
+      ],
+      "observable_edges": [
+        {"edge": "caller_side_upload_block", "source": "A-HWUPLOAD:442-475", "ordinary_trace": "可观测（__func__ 段落，名字稳定）"},
+        {"edge": "egl_transfer_payload_wh", "source": "A-HWUPLOAD:188", "ordinary_trace": "可观测（GL 管线）"},
+        {"edge": "vulkan_upload_thread_work", "source": "A-HWUPLOAD:248-269", "ordinary_trace": "在 GrallocUploadThread 上可观测，但不得归因于帧"},
+        {"edge": "upload_peer_completion_time", "ordinary_trace": "unknown；无跨线程依赖边"}
+      ],
+      "causal_conditions": [
+        "只有被分析线程上的点位可用于该帧/启动范围的 CPU 实测；上传线程上的段落只作诊断，不计入本帧工作。",
+        "measured=running 并集；waiting 单独统计并标注为“与本帧 CPU 不同轴”；两者不得相加成“上传成本”。",
+        "同一次上传若同时出现 allocateHardwareBitmap 与其内层 'CPU -> gralloc transfer'，两者同为 bitmap_transfer，按区间并集去重，不计两次。",
+        "2s 栅栏超时只说明阻塞上界存在，不说明本次实际耗时；无实测时长不得给“最多 2s”作为收益或损失。"
+      ],
+      "counterexamples": [
+        "Vulkan 管线：只有上传线程段 → 若按上传线程段判本帧，会把别的线程的工作算到调用者。",
+        "位图已在 GPU（AHardwareBuffer 复用）：不再调用 allocateHardwareBitmap，段不存在；不能由此断言“没上传”。",
+        "AHardwareBuffer_allocate 满足 CPU_READ_NEVER/GPU_SAMPLED_IMAGE，失败时返回 nullptr（:463-466）→ 段存在但上传失败，不能断言上传成功。",
+        "GrallocUploadThread 上的 glTexSubImage2D 会被名称规则 texture_upload 命中，若该线程进入某 scope 会误判。",
+        "应用自己的 glTexImage2D（自管 GL 纹理）与该框架路径是不同机制，不能合并成同一结论。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown",
+        "other_versions": "上传实现随 HWUI 管线（GL/Vulkan/Graphite）变化；本 pin 中 libs/hwui/gl/Program.cpp 已不存在，说明后端集合与旧版本不同"
+      },
+      "before_after_behavior": {
+        "current": "EGL 管线：bitmap_transfer 候选出现；Vulkan 管线：该帧无任何上传相关候选。",
+        "proposed": "work('allocateHardwareBitmap')→bitmap_transfer：两管线都产生调用侧候选；Vulkan 下单列 evidence.pipeline=unknown 且 boundary 新增“若存在内层 'CPU -> gralloc transfer' 则为 EGL，否则上传线程段不可归因”。",
+        "example_only_before": "Vulkan 帧：只有 image_decode/其他候选，无 texture 相关条目",
+        "example_only_after": "同帧出现 bitmap_transfer(allocateHardwareBitmap) measured=0.8ms running + waiting=180ms，detail 说明跨线程同步与上传线程段不归因"
+      },
+      "implementation_target": {
+        "kind": "native_cpp",
+        "files": [
+          "native/aosp_markers.h（work() 增加 text==\"allocateHardwareBitmap\" → Work::bitmap_transfer；纯字符串比较）",
+          "native/unit_supplementary_explanations.cpp（bitmap_transfer 定义的方向/边界文案补充 Vulkan 情形；不改 measured 计算与合并顺序）"
+        ],
+        "not_touched": ["native/analysis_evidence.h:118 的 13 槽表（不新增种类）", "名称正则规则表（不删 glTexImage2D 等既有匹配）"],
+        "risk": "新增名称映射会让某些此前不产生候选的帧多出 bitmap_transfer 候选；属于“解释追加”，但会改变报告条目数量，需按业务增量登记并做旧库对照。"
+      },
+      "budget_cost": {"new_trace_queries": 0, "new_budget_dimension": false, "work": "work() 单次字符串比较；候选生成沿用既有 O(selected) 合并", "extra_bytes_per_finding": "≤8 条 markers 上限内"},
+      "test_cases": [
+        {"kind": "positive", "case": "同线程 allocateHardwareBitmap 完整段 + 无内层 transfer 段", "expected": "产生 bitmap_transfer，pipeline=unknown，running 只算 CPU"},
+        {"kind": "positive", "case": "EGL：allocateHardwareBitmap 包含 'CPU -> gralloc transfer (WxH)'", "expected": "一条 bitmap_transfer，measured 为并集（不双计），payload 尺寸进入 detail"},
+        {"kind": "negative", "case": "只有 GrallocUploadThread 的 onUploadHardwareBitmap/glTexSubImage2D", "expected": "不产生本帧 bitmap_transfer"},
+        {"kind": "negative", "case": "段存在但 AHardwareBuffer_allocate 失败（无后续上传段）", "expected": "候选存在但 detail 标注“分配失败不能断言上传成功”"},
+        {"kind": "missing", "case": "无任何上传段", "expected": "不产生候选，不推断“没有上传”"},
+        {"kind": "cancel", "case": "候选生成中取消", "expected": "抛取消，不发布半成品"}
+      ],
+      "missing": [
+        "设备上的 getRenderPipelineType 实际分支（SkiaGL vs SkiaVulkan）",
+        "是否需要新增“等待轴”在报告中单列（现有 measured 与 waiting 已分轴，但报告文案待接线）",
+        "纹理复用的合法性（上下文丢失/内容变化/不同设备配置）仍缺事实，本提案不产生 texture_reuse 动作"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP29.A01.readback-consumer-gate.v1",
+      "question_id": "GAP.RP29.readback-consumer-identity",
+      "gap_ids": ["GAP.RP29.readback-consumer-identity", "GAP.RP29.no-l2-texture-readback"],
+      "proposal_type": ["mechanism", "action_gate"],
+      "mechanism_type": "graphics_readback_necessity_and_consumer",
+      "optimization_action_type": "defer_nonessential_readback",
+      "analysis_objectives": ["frame_jank", "interaction_latency"],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-READBACK",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "2f15722a23e0ffa70034f2263f2fc985d468c424",
+          "path": "libs/hwui/Readback.cpp",
+          "line_range": [58, 100],
+          "exact_excerpt": "ATRACE_NAME(\"sync_wait\");",
+          "control_flow_semantics": "copySurfaceInto 先在源 Surface 上取 Buffer，再在 :93-100 以 500ms*timeoutMultiplier 等源栅栏，超时返回 CopyResult::Timeout 并放弃本次读回；sync_wait 段只在这个函数体内出现，因此“同线程 copySurfaceInto 内含 sync_wait”是唯一合法嵌套。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-RPROXY",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "e4be5fa8d39e289fd95742b6cc21666245975892",
+          "path": "libs/hwui/renderthread/RenderProxy.cpp",
+          "line_range": [205, 213],
+          "exact_excerpt": "ATRACE_NAME(\"RenderProxy#copyLayerInto readback\");",
+          "control_flow_semantics": "RenderThread 侧读回包装有显式 ATRACE_NAME；同文件 :476、:488 分别是 copyHWBitmapInto / copyImageInto 的读回名，用于区分“从 HW 位图/图像读回”与“从 Layer 读回”。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-RPROXY",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "e4be5fa8d39e289fd95742b6cc21666245975892",
+          "path": "libs/hwui/renderthread/RenderProxy.cpp",
+          "line_range": [439, 444],
+          "exact_excerpt": "void RenderProxy::copySurfaceInto(ANativeWindow* window, std::shared_ptr<CopyRequest>&& request) {",
+          "control_flow_semantics": "调用线程侧的 copySurfaceInto 包装没有自己的 ATRACE_NAME，真正带名的段在 RenderThread（A-READBACK:59 ATRACE_CALL）；因此调用线程上看不到读回名，RT 线程上才看得到。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "native/aosp_markers.h", "line_range": [75, 79], "meaning": "readback 认 RenderProxy 三名单与 copySurfaceInto/copyLayerInto/copyImageInto；sync_wait 单列为 readback_fence", "snapshot_ref": "native/aosp_markers.h"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [448, 456], "meaning": "readback/readback_wait/readback_fence 三条定义与“必须处于同线程 copySurfaceInto 内”的既有嵌套门槛", "snapshot_ref": "native/unit_supplementary_explanations.cpp"},
+        {"path": "native/unit_optimization_knowledge.cpp", "line_range": [64, 73], "meaning": "readback_defer 配方的必要工作、动作、反例与验证（含“截图/保存就是用户目标”“Fence 未就绪不能提前访问”）", "snapshot_ref": "native/unit_optimization_knowledge.cpp"},
+        {"path": "native/unit_resource_solution.cpp", "line_range": [1, 20], "meaning": "资源二级分发入口；readback_defer 目前没有对应 prepare_* 分支", "snapshot_ref": "native/unit_resource_solution.cpp"}
+      ],
+      "current_gap": "readback_defer 只有一级配方文本：Trace 能证明“这次操作里发生了读回/等待”，但无法证明“结果不是当前目标完成义务”“调用方不会立即 join”“延后不破坏像素正确性”，因此没有二级适配器（K01 GAP.RP29.no-l2-texture-readback）。",
+      "required_facts": [
+        "绑定的读回调用行（同 tid、完整 B/E、非 async），以及 readback_fence 必须嵌套于同线程 copySurfaceInto",
+        "读回源（Surface/Layer/HW bitmap/Image）与目标像素用途，由 reviewed API 映射给出，不由段名推断",
+        "结果消费者身份：读回完成后的首个消费者（保存/上传/截图返回/解码后处理）与是否在当前操作完成义务内",
+        "是否同步 join：调用线程在读回返回后是否立即使用结果（同线程后续调用或用例等待）",
+        "当前操作的 required_outputs（既有 intent.required_outputs=[display] 门禁）"
+      ],
+      "observable_edges": [
+        {"edge": "readback_cpu", "source": "native/aosp_markers.h:75-77", "ordinary_trace": "可观测"},
+        {"edge": "readback_sync_wait", "source": "A-READBACK:93-100", "ordinary_trace": "可观测且可超时"},
+        {"edge": "readback_consumer", "ordinary_trace": "unknown"},
+        {"edge": "readback_result_is_user_goal", "ordinary_trace": "unknown；必须外部 attestation"}
+      ],
+      "stop_conditions": [
+        "没有消费者身份：停止，只保留 L1 readback 候选，不给 proposal。",
+        "sync_wait 返回超时（500ms*multiplier）：记录 Timeout 事实，停止在该分支推断 GPU/生产慢。",
+        "读回结果就是用户目标（截图保存、分享、PixelCopy 返回值）：停止，禁止建议延后。",
+        "源为 protected 内容（A-READBACK:87-89）：直接失败分支，停止后续推断。"
+      ],
+      "causal_conditions": [
+        "只有“读回不属于当前目标完成义务”且“消费者可安全移出且不会被立即 join”两条同时被 attestation 覆盖时，才允许 ready。",
+        "动作必须保留错误/取消/输出/资源释放语义；不得只让主线程提前返回而目标未完成。",
+        "读回等待与下游工作不叠加计量：读回区间与其后的消费区间分开报告。"
+      ],
+      "counterexamples": [
+        "截图/保存本身是用户目标：延后等于让用户更晚拿到结果。",
+        "调用方在读回返回后同一帧内立即编码上传：移出关键路径仍需等待，收益为 0。",
+        "PixelCopy/MediaProjection 需要完整像素与正确色彩空间，延后可能拿到过期帧。",
+        "源栅栏超时被当成“GPU 慢”：实际是超时放弃，像素可能从未拷贝成功。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown",
+        "other_versions": "读回实现与超时倍数（Properties::timeoutMultiplier）随版本/属性变化"
+      },
+      "before_after_behavior": {
+        "current": "只输出 readback / readback_wait / readback_fence 的实测 Running 或阻塞与边界文案；不产生二级动作。",
+        "proposed": "（本轮不实现）未来 `graphics-readback-defer-contract/1`：schema+evidence_ref+readback 绑定+source_kind+consumer_semantics+target_semantics+lifetime_semantics+verification；C++ 在 unit_resource_solution.cpp 分发到新的 prepare_readback_change，复用 locate/threshold 与 change_site 门禁。",
+        "example_only_before": "readback candidate 出现且 measured 与 waiting 都有值，无方案",
+        "example_only_after": "（合同齐备时）输出“把非目标读回移出关键路径”的前后行为与验证计划；本轮不具备该合同"
+      },
+      "implementation_target": {
+        "kind": "not_implemented_this_round",
+        "future_files": ["native/unit_resource_solution.cpp（分发）", "native/unit_readback_solution.cpp（新）", "native/unit_optimization_evidence.cpp（contract 校验）"],
+        "why_not_now": "缺消费者身份与“非目标”attestation；且改法是控制流移动，无法用单行 before/after 块验证，超出既有 SourceSnapshotVerifier 的能力。"
+      },
+      "budget_cost": {"new_trace_queries": 0, "new_budget_dimension": true, "note": "若未来接入需要新增合同字段与消费者映射，属业务契约变更，须 G00 明确", "extra_bytes_per_finding": "0（本轮）"},
+      "test_cases": [
+        {"kind": "positive", "case": "（未来）读回非目标 + 消费者可移出", "expected": "ready 且给出前后行为与验证计划"},
+        {"kind": "negative", "case": "读回结果即截图目标", "expected": "拒绝，reason=readback_is_user_goal"},
+        {"kind": "negative", "case": "sync_wait 超时", "expected": "记录 Timeout，不产生动作"},
+        {"kind": "missing", "case": "无消费者 attestation", "expected": "不 ready，保持 L1"},
+        {"kind": "cancel", "case": "长扫描取消", "expected": "抛取消"}
+      ],
+      "missing": ["消费者身份事实", "reviewed API 入口映射（PixelCopy/SurfaceControl 截图/MediaProjection 等）", "G00 对新增合同字段的准入"],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP29.M01.media-codec-coverage-declaration.v1",
+      "question_id": "GAP.RP29.media-pipeline-coverage",
+      "gap_ids": ["GAP.RP29.media-pipeline-coverage"],
+      "proposal_type": ["fact", "source_gap_declaration", "action_gate"],
+      "mechanism_type": "media_codec_admission_boundary",
+      "optimization_action_type": "none_until_source_available",
+      "analysis_objectives": ["frame_jank", "startup_delay"],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-MEDIACODEC",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "d0676e693b951e838a09ead046ecf7f7dc4c7076",
+          "path": "media/java/android/media/MediaCodec.java",
+          "line_range": [3156, 3156],
+          "exact_excerpt": "Trace.traceBegin(Trace.TRACE_TAG_VIDEO, \"MediaCodec::queueInputBuffer#java\");",
+          "control_flow_semantics": "Java API 层的提交/取用被 video 类别段落标注（另有 queueInputBuffers/queueSecureInputBuffer/dequeueInputBuffer/queueRequest-queue）；这些只描述调用侧提交，不含 codec 服务或硬件执行。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-MEDIACODEC",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "d0676e693b951e838a09ead046ecf7f7dc4c7076",
+          "path": "media/java/android/media/MediaCodec.java",
+          "line_range": [4323, 4408],
+          "exact_excerpt": "public final void releaseOutputBuffer(int index, boolean render) {",
+          "control_flow_semantics": "该文件全部 6 处 Trace 段落都在输入/请求侧（3156/3219/3497/3549/3594/4108）；releaseOutputBuffer 的两个 public 重载（:4323、:4376）与 native 声明（:4408）体内均无 Trace，因此 render=true 在 Java 层没有发射，提交→上屏在本层断开。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "docs/architecture-v1/aosp-content-update-paths.md", "line_range": [29, 33], "meaning": "既有结论：解码→Surface 是 producer 来源扩展，releaseOutputBuffer(render) 与期望时间不是实际显示成功", "snapshot_ref": "docs/architecture-v1/aosp-content-update-paths.md"},
+        {"path": "native/unit_content_paths.cpp", "line_range": [117, 182], "meaning": "跨进程内容生产者的关联（服务图→queueBuffer→Fence），不依赖 codec 内部", "snapshot_ref": "native/unit_content_paths.cpp"},
+        {"path": "docs/architecture-v1/aosp-content-update-paths.md", "line_range": [98, 103], "meaning": "P1：媒体/相机生产与特殊流覆盖仍是待补来源，不得把“服务源码未读完”写成设备事实", "snapshot_ref": "docs/architecture-v1/aosp-content-update-paths.md"}
+      ],
+      "current_gap": "媒体 codec 工作量（解码/编码耗时、codec 服务或硬件执行、Surface 切换代次）在当前点位不可见；只有应用侧提交与最终 Surface 供给。",
+      "required_facts": [
+        "frameworks/av 的 repo+40 位 commit+具体 path（MediaCodec/ACodec/Codec2/Surface 输出与 render 分支）",
+        "设备 codec 映射（哪一层在设备上生效；SRC-GAP.device-builds）",
+        "codec 线程/服务身份与 queue/Fence 代次（用于把内容供给与 codec 执行分开）",
+        "若使用 Java 段落：所在类别（video）是否被采集"
+      ],
+      "observable_edges": [
+        {"edge": "caller_side_codec_api", "source": "A-MEDIACODEC:3156-4108", "ordinary_trace": "video 类别开启时可观测"},
+        {"edge": "decoder_output_supply", "source": "native/unit_content_paths.cpp:117-182", "ordinary_trace": "可观测（queueBuffer/Fence 关联）"},
+        {"edge": "codec_execution_time", "ordinary_trace": "unknown（无可核来源）"},
+        {"edge": "render_success_after_releaseOutputBuffer", "ordinary_trace": "unknown（Java 层无发射）"}
+      ],
+      "exclusion_conditions": [
+        "不得由 MediaCodec::*#java 段落推断编解码成本、codec 忙或硬件慢。",
+        "不得把 releaseOutputBuffer(render=true) 当实际显示成功（既有禁止项）。",
+        "不得把 video 段落缺失当作“没有解码”或“没有视频”。",
+        "不得把其他进程/线程的 codec 工作按时间重叠归因到当前帧。"
+      ],
+      "stop_conditions": [
+        "缺 frameworks/av 固定 commit 与实际 build 映射：停止，不建任何 codec 规则。",
+        "只有 Java 提交段落而无队列/栅栏证据：停止在“应用侧提交开销”，不进入内容供给结论。",
+        "内容供给已由内容图给出：媒体结论应停在那里，不追加 codec 猜测。"
+      ],
+      "optimization_conditions": [
+        "只有同时具备 codec 侧固定来源与设备映射、且能给出同一次操作的实测 codec 工作时，才考虑“降低分辨率/换 codec/改缓冲数”等动作。",
+        "任何缓冲数/码率类建议必须另有 queue 深度与消费速率证据，禁止由丢帧反推。"
+      ],
+      "causal_conditions": [
+        "媒体工作的归属只能沿两条已核链：应用侧提交（video 段落，调用线程）与 Surface 供给（queueBuffer/Fence/内容图）；两者不得互相替代。",
+        "任何 codec 成本结论都必须由固定的 frameworks/av 源码分支+设备映射支撑；在此之前 codec 执行一律记为 unknown。",
+        "内容图的 producer/presentation 判据保持既有纪律：presentation_claim=false、target_validation=unresolved 不得被媒体段落改写。"
+      ],
+      "counterexamples": [
+        "视频卡顿时 Surface 供给正常但 codec 慢：当前点位看不出，不能靠猜测补根因。",
+        "releaseOutputBuffer(render=true) 返回后仍未上屏：接口成功不是呈现成功。",
+        "不同实例/多窗口切 Surface：同一 codec 名在不同 Surface 上不可合并。",
+        "Java 段落被应用自己的 tracer 同名干扰。"
+      ],
+      "version_scope": {
+        "base_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+        "device_build_mapping": "unknown",
+        "other_versions": "frameworks/av 与厂商 codec 组件不在本次固定来源；Java 段落位置随版本变化"
+      },
+      "before_after_behavior": {
+        "current": "媒体内容只通过内容图表现为 Surface 生产者/队列/Fence 事实；无 codec 工作结论。",
+        "proposed": "无代码变更；本提案固定“不建规则”的边界与将来准入清单，避免后续用名字凑根因。",
+        "example_only_before": "视频操作丢帧，内容图显示供给缺失；无 codec 结论",
+        "example_only_after": "（同前，直到获得固定来源与设备映射）"
+      },
+      "implementation_target": {
+        "kind": "none_source_gap",
+        "files": [],
+        "note": "缺口关闭需要 R00/A17 补来源；实现 owner 不因本提案改代码。"
+      },
+      "budget_cost": {"new_trace_queries": 0, "new_budget_dimension": false, "extra_bytes_per_finding": 0},
+      "test_cases": [
+        {"kind": "negative", "case": "只有 MediaCodec::dequeueInputBuffer#java", "expected": "不得产出 codec 慢结论"},
+        {"kind": "negative", "case": "releaseOutputBuffer(render=true) 无后续队列证据", "expected": "不得宣称已显示"},
+        {"kind": "missing", "case": "无 video 段落与无队列证据", "expected": "保持未知，不新增待确认根因"}
+      ],
+      "missing": ["frameworks/av 固定 commit 与 path", "设备 codec 映射", "codec/服务线程身份与 queue 深度事实"],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP29.W01.web-content-producer-only.v1",
+      "question_id": "GAP.RP29.web-internal-work",
+      "gap_ids": ["GAP.RP29.web-internal-work"],
+      "proposal_type": ["fact", "source_gap_declaration"],
+      "mechanism_type": "web_content_as_surface_producer",
+      "optimization_action_type": "none_until_framework_source",
+      "analysis_objectives": ["frame_jank", "startup_delay"],
+      "status": "research_candidate",
+      "disposition": "needs_context",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "native/unit_content_paths.cpp",
+          "repository": "project",
+          "commit": null,
+          "blob": null,
+          "path": "native/unit_content_paths.cpp",
+          "line_range": [145, 182],
+          "exact_excerpt": "std::string path=callback&&has(*callback,\"SurfaceView[\")?\"surfaceview_blast\":",
+          "control_flow_semantics": "内容生产者按 SurfaceView 回调 / RT 自驱 / OH NativeWindow / EGL 交换 / 普通 buffer producer 分型，输出 evidence.presentation_claim=false、target_validation=unresolved；不询问生产者内部框架。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "docs/architecture-v1/aosp-content-update-paths.md",
+          "repository": "project",
+          "commit": null,
+          "blob": null,
+          "path": "docs/architecture-v1/aosp-content-update-paths.md",
+          "line_range": [35, 38],
+          "exact_excerpt": "跨进程嵌入内容",
+          "control_flow_semantics": "既有结论：跨进程/嵌入式内容可按 package/child Surface/layer 映射，但不扫描全系统任意线程；一段输出可以是下一段输入，不能每个 API 记一次显示帧。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_content_paths.cpp", "line_range": [198, 212], "meaning": "queueBuffer/eglSwapBuffers/onFrameAvailable 的发现规则（不依赖框架名）", "snapshot_ref": "native/unit_content_paths.cpp"},
+        {"path": "native/unit_content_paths.h", "line_range": [6, 41], "meaning": "结构契约：生产者证据不是呈现判据；缺目标/生产者/呈现适配器时保持 false/-1", "snapshot_ref": "native/unit_content_paths.h"}
+      ],
+      "current_gap": "网页内容（WebView/ArkWeb/Chromium）内部工作（脚本、布局、光栅、GPU 合成）没有固定来源与点位，无法成为确定性结论；帧上只能看到它作为 Surface 生产者的供给事实。",
+      "required_facts": [
+        "ArkWeb/Chromium 的 repo+40 位 commit+path（SRC-GAP.third-party-ui，由 RP08 负责桥接层身份）",
+        "网页内容所在的 Surface/TextureView 实例与宿主操作映射（现有内容图可给）",
+        "渲染进程身份与是否跨进程（按 package/child Surface 映射，不扫全系统）"
+      ],
+      "observable_edges": [
+        {"edge": "web_content_submission", "source": "native/unit_content_paths.cpp:198-212", "ordinary_trace": "可观测（queueBuffer/eglSwapBuffers）"},
+        {"edge": "web_internal_layout_raster", "ordinary_trace": "unknown"},
+        {"edge": "web_visible_freshness", "ordinary_trace": "unknown；需目标内容需求与呈现证据"}
+      ],
+      "exclusion_conditions": [
+        "不得把 WebView 的缺失帧当 Chromium 内部慢的证明。",
+        "不得重复 RP08 的 Flutter/RNOH/ArkWeb 桥接身份设计（duplicate_of 见下）。",
+        "不得把离屏渲染/截图/编码输入当作上屏证据（既有禁止项）。"
+      ],
+      "stop_conditions": [
+        "无框架固定来源：停止，只保留 Surface 生产者事实。",
+        "宿主 PID 无帧但嵌入内容进程有帧：停止在宿主未绘制，不判“网页卡死”。"
+      ],
+      "optimization_conditions": [
+        "只有当供给事实（目标内容应在何时更新）明确缺失且生产者可定位时，才讨论内容供给优化；内部机制优化等来源补齐。"
+      ],
+      "causal_conditions": [
+        "网页内容的帧证据只来自生产者/消费者关联（queueBuffer、eglSwapBuffers、onFrameAvailable、Fence），不来自框架内部段落。",
+        "跨进程内容按 package/child Surface/layer 映射，扫描范围限于当前操作目标，不扫全系统任意线程。",
+        "网页框架内部结论在固定 repo+commit 与设备映射同时具备前一律 unknown；本提案不改变任何既有呈现判据。"
+      ],
+      "counterexamples": [
+        "宿主应用没有 doFrame，但 WebView 的 Surface 仍在更新：不是网页没内容。",
+        "WebView 使用 TextureView 时输入通知≠宿主已采样（aosp-content-update-paths.md:42-53）。",
+        "跨进程嵌入内容的生产者不在宿主 PID 内。"
+      ],
+      "version_scope": {"device_build_mapping": "unknown", "other_versions": "网页框架版本未固定，任何内部结论都不适用"},
+      "before_after_behavior": {
+        "current": "网页内容只作为 Surface 生产者/消费者事实出现。",
+        "proposed": "无代码变更；固定边界并与 RP08 去重。",
+        "example_only_before": "网页操作内出现 surfaceview_blast 提交与 Fence",
+        "example_only_after": "（同前，不追加 Chromium 内部根因）"
+      },
+      "implementation_target": {"kind": "none_source_gap", "files": [], "note": "等 RP08/SRC-GAP.third-party-ui 补齐来源后再评估。"},
+      "budget_cost": {"new_trace_queries": 0, "new_budget_dimension": false, "extra_bytes_per_finding": 0},
+      "test_cases": [
+        {"kind": "negative", "case": "宿主无帧但嵌入 Surface 有提交", "expected": "宿主未绘制，不判网页内部慢"},
+        {"kind": "missing", "case": "无框架来源", "expected": "保持未知，不建规则"}
+      ],
+      "missing": ["ArkWeb/Chromium 固定版本", "网页渲染进程与 Surface 实例映射（部分可由内容图给出）"],
+      "duplicate_of": "RP08.P03（ArkWeb 桥接身份；以 RP08 实际 proposal_key 为准，A17 归并时对齐）"
+    },
+    {
+      "proposal_key": "RP29.X01.rejected-claims.v1",
+      "question_id": "R00-RP29.name-is-cost",
+      "gap_ids": ["GAP.RP29.image-encode-emitter", "R00-RP29.name-is-cost"],
+      "proposal_type": ["rejected_claim"],
+      "mechanism_type": "name_or_marker_is_not_cost",
+      "optimization_action_type": "none",
+      "analysis_objectives": ["frame_jank", "startup_delay", "interaction_latency"],
+      "status": "research_candidate",
+      "disposition": "rejected_claims",
+      "action_ready": false,
+      "fixed_source_evidence": [
+        {
+          "source_snapshot_ref": "A-HWUPLOAD",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "236c3736816e0b5962294200b4e795110043d673",
+          "path": "libs/hwui/HardwareBitmapUploader.cpp",
+          "line_range": [216, 226],
+          "exact_excerpt": "ALOGE_IF(waitStatus != EGL_CONDITION_SATISFIED_KHR,",
+          "control_flow_semantics": "栅栏等待失败只记日志，函数继续返回 true：段名存在不等于上传成功，也不等于实际耗时接近超时。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-READBACK",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "2f15722a23e0ffa70034f2263f2fc985d468c424",
+          "path": "libs/hwui/Readback.cpp",
+          "line_range": [92, 100],
+          "exact_excerpt": "return request->onCopyFinished(CopyResult::Timeout);",
+          "control_flow_semantics": "sync_wait 超时返回 Timeout 并放弃读回：读到 sync_wait 不代表像素已拿到，更不代表 GPU 慢。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        },
+        {
+          "source_snapshot_ref": "A-SHADER",
+          "repository": "https://android.googlesource.com/platform/frameworks/base",
+          "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+          "blob": "22f59a67bccbb9e40451805c9e86e0bbc5037439",
+          "path": "libs/hwui/pipeline/skia/ShaderCache.cpp",
+          "line_range": [84, 107],
+          "exact_excerpt": "ATRACE_NAME(\"ShaderCache::load\");",
+          "control_flow_semantics": "缓存 load/store 与 shader 编译是不同工作；本 pin 只存在 ShaderCache 段（且 libs/hwui 下已无 GL Program.cpp），编译点位只能来自应用/厂商自埋。",
+          "evidence_status": "source_verified",
+          "trace_observed_this_run": false
+        }
+      ],
+      "current_implementation_refs": [
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [310, 336], "meaning": "名称级规则表（shader_compile/image_decode/image_encode/texture_upload）与最小阈值", "snapshot_ref": "native/unit_supplementary_explanations.cpp"},
+        {"path": "native/unit_supplementary_explanations.cpp", "line_range": [478, 481], "meaning": "shader_cache 定义边界：load 可未命中，store 不证明本帧编译", "snapshot_ref": "native/unit_supplementary_explanations.cpp"}
+      ],
+      "current_gap": "名称级规则容易让使用者把“点位/段名”当作单位成本或缓存未命中证据。",
+      "rejected_claims": [
+        {"claim": "出现 image_decode 段即说明解码是主要原因", "why_not": "只证明同线程实测 Running 存在；是否关键路径要另看目标内容与消费者。"},
+        {"claim": "两次同名解码即缓存未命中或重复工作", "why_not": "需要内容/代次/尺寸/失败重试；同一文件可能因目标变化合法重解（既有合同要求 content_sha256+generation）。"},
+        {"claim": "Decoding WxH 就是 codec 解码像素", "why_not": "A-IMGDEC-HWUI-H:54-56 规定 getOutputInfo 是最终尺寸；采样另由 computeSampleSize 决定。"},
+        {"claim": "CPU -> gralloc transfer 段长=GPU 上传耗时", "why_not": "该段含跨线程 runSync 与栅栏等待，只有 Running 是 CPU；等待是另一轴。"},
+        {"claim": "sync_wait 出现即 GPU 慢", "why_not": "源栅栏可能无效或超时（500ms*multiplier 后放弃）。"},
+        {"claim": "ShaderCache::load 命中/未命中可代表编译次数", "why_not": "load 可提前返回、store 不证明编译；本 pin 无框架编译点位。"},
+        {"claim": "MediaCodec 提交段落可代表 codec 耗时", "why_not": "只有 Java 调用侧；codec 服务/硬件不在固定来源。"},
+        {"claim": "image_encode 规则命中即框架编码", "why_not": "Bitmap.java blob 本轮不可读，框架发射未核；只有名称正则。"}
+      ],
+      "required_facts": [
+        "该点位/段名在固定源码中的发射器与控制流（谁发射、在哪个线程、区间覆盖什么）",
+        "同线程实测 Running 与等待分轴（states_ns + 完整覆盖标记）",
+        "被删除/被优化工作的真实触发路径（业务调用方与目标内容）",
+        "若声称缓存未命中：内容/资源版本/尺寸/配置代次与失效事件"
+      ],
+      "causal_conditions": [
+        "任何机制结论至少需要“发射器可核 + 区间可核 + 归属线程可核”三条同时成立。",
+        "单位成本结论必须在相同工作种类、相同有效计数与可比负载下给出；父函数墙钟不能替代 CPU。",
+        "名称/段存在性只允许作为“本次发生了某类工作”的证据，不允许升级为原因、成本或收益。",
+        "以上 8 条被拒绝的断言在任何新增规则、报告文案与方案文本中不得复活。"
+      ],
+      "counterexamples": ["见 rejected_claims 逐条源码依据"],
+      "version_scope": {"base_commit": "99b01a65cc4c104933788b3143285ab6bae65827"},
+      "before_after_behavior": {
+        "current": "名称规则与类型化规则并存，报告已给边界文案但仍可能被误用。",
+        "proposed": "无行为变更；作为审查与实现的拒绝清单，任何新规则不得违反这 8 条。",
+        "example_only_before": "（无）",
+        "example_only_after": "（无）"
+      },
+      "implementation_target": {"kind": "none_policy", "files": [], "note": "供 RG8 与 A10/A05 在实现与文档中引用。"},
+      "budget_cost": {"new_trace_queries": 0, "new_budget_dimension": false, "extra_bytes_per_finding": 0},
+      "test_cases": [
+        {"kind": "negative", "case": "构造仅含 sync_wait 的帧", "expected": "不得产出 GPU 慢或上传慢结论"},
+        {"kind": "negative", "case": "构造仅含 ShaderCache::store 的帧", "expected": "不得产出 shader 编译结论"}
+      ],
+      "missing": ["image_encode 框架发射点（Bitmap.java 不可读）"],
+      "duplicate_of": null
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "RP29-U-capture-res",
+      "state": "needs_context",
+      "missing": "resources（res）与 video 采集类别的可用性属采集配置/设备事实，本次未读取任何真实 Trace 或配置。",
+      "impact": "F01/F02 的身份交叉核验在 res 未开时不可用（保持现状，不惩罚）。",
+      "owner": "采集配置 owner / U01"
+    },
+    {
+      "id": "RP29-U-partial-clone",
+      "state": "needs_context",
+      "missing": "aosp-base 镜像为 partial clone，Bitmap.java 与 native/graphics/jni/imagedecoder.cpp 的 blob 拉取被沙箱写权限拒绝，本轮未读。",
+      "impact": "image_encode 发射点 unknown；ImageDecoder 是否还有第二套 JNI 实现仅以方法表签名一致性支撑。",
+      "owner": "A17"
+    },
+    {
+      "id": "RP29-U-k01-note",
+      "state": "needs_context",
+      "missing": "K01 RP29 note 与已实现代码/RS2 收据矛盾（称 ImageDecoder 只有 L1）。",
+      "impact": "研究登记失真；不影响能力存在。",
+      "owner": "A17（K02）"
+    },
+    {
+      "id": "RP29-U-vulkan-branch",
+      "state": "no_observable_rule",
+      "missing": "设备上 getRenderPipelineType 的实际分支与是否仍用 GrallocUploadThread。",
+      "impact": "F03 只能声明“两管线调用侧都有段”，不能声明设备一定走哪条。",
+      "owner": "A10/构建资料方"
+    },
+    {
+      "id": "RP29-U-readback-consumer",
+      "state": "needs_context",
+      "missing": "读回结果消费者与“非当前目标”attestation。",
+      "impact": "readback_defer 二级适配器无法实现。",
+      "owner": "A05/G00"
+    },
+    {
+      "id": "RP29-U-baseline-additive",
+      "state": "needs_context",
+      "missing": "F01/F03 新增附加字段/新增候选会改变报告条目集合，冻结对照口径需 G00 登记。",
+      "impact": "不得静默重录基线；业务增量须单列并做旧库对照。",
+      "owner": "G00/U01"
+    },
+    {
+      "id": "SRC-GAP.media",
+      "state": "needs_context",
+      "public_reference": "R00 SRC-GAP.media 已列 frameworks/av 与 OH media 缺口。",
+      "remaining": "本轮未关闭；不写 codec 规则。",
+      "owner": "R00/A17"
+    },
+    {
+      "id": "SRC-GAP.third-party-ui",
+      "state": "needs_context",
+      "public_reference": "R00 SRC-GAP.third-party-ui（RP08 范围）。",
+      "remaining": "本轮不重复；网页内容只按 Surface 生产者处理。",
+      "owner": "RP08"
+    }
+  ],
+  "evidence_policy": {
+    "source_verified": "上游仅列固定 repository+40 位 commit+blob+path+line_range+exact_excerpt；均来自本地冻结镜像的固定 commit 树，逐行读取。",
+    "trace_observed": "本次没有；未读取任何真实/私人 Trace。文中“可观测”指该点位存在于固定源码且在已接入事实结构中，不等于样本中出现过。",
+    "inferred": "F01 的身份字段、F02 的交叉核验、F03 的调用侧候选、A01 的合同骨架均为设计，未实现、未验证。",
+    "unknown": "设备构建映射、res/video 采集开启、ImageDecoder 迁移后的实际 JNI 实现、媒体/codec 内部、网页框架内部、真实收益。",
+    "source_possible_is_not_observed": true,
+    "time_adjacency_is_not_causality": true
+  },
+  "verification": {
+    "executed": [
+      "读取 AGENTS.md、implementation-v2/README.md、priority-and-depth.md、research-parallel-checklist.md（统一产物合同）、design-addendum.md D12-D16",
+      "research_pool.dispatch_view(load(),k01.load(),'RP29') 取冻结包并核对 objective/sources/project_refs/gaps/boundary",
+      "coverage_matrix 读取 RP29 topic 与 3 个 gap 的 required_facts/state",
+      "上游正文逐行核对（本地 aosp-base.git@99b01a6…、aosp-native.git@2827a4a…）：ImageDecoder.cpp(jni/hwui/hwui-h)、ImageDecoder.java、BitmapFactory.java/.cpp、HardwareBitmapUploader.cpp、Readback.cpp、RenderProxy.cpp、ShaderCache.cpp、MediaCodec.java、gui/TraceUtils.h",
+      "生产控制流阅读：unit_image_solution.cpp/.h、unit_supplementary_explanations.cpp、unit_optimization_knowledge.cpp、unit_optimization_evidence.cpp、unit_optimization_advisor.cpp、unit_frame_work_facts.cpp、unit_content_paths.cpp/.h、analysis_evidence.h、unit_resource_solution.cpp、unit_resource_solution_support.h、aosp_markers.h、hitrace_name.h",
+      "核对 ImageDecoder.java nDecodeBitmap 声明与 libs/hwui/jni/ImageDecoder.cpp 方法表签名逐字符一致",
+      "确认本 pin 的 libs/hwui 树中不存在 gl/Program.cpp（ls-tree 全树 58336 项），ShaderCache 段为唯一 shader 相关框架点位",
+      "交付前两文件字段、引用、摘要与短原文静态核验"
+    ],
+    "not_executed": [
+      "原生构建、pytest 回归、ABI 验证",
+      "任何真实 Trace 分析或性能实验",
+      "产品代码、共享知识、台账、基线修改",
+      "应用补丁、发布、内网 LLM"
+    ],
+    "historical_tests": "RS1/RS2 的 316 项 ABI 回归、487 项回归（486 通过/1 既有失败）、38 场景对照只作历史证据，不代表本轮运行。",
+    "network": "未联网；上游正文取自项目已冻结镜像。残留缺口见 unresolved（partial clone）。",
+    "worktree": "存在大量未提交修改；实现引用以 sha256 固定当前字节，不假称属于 HEAD。",
+    "static_validation": {
+      "status": "pass",
+      "proposal_count": 8,
+      "source_snapshots": 12,
+      "fixed_evidence_items": 27,
+      "project_byte_snapshots": 15,
+      "r00_gaps_covered": 3,
+      "new_gaps": 5,
+      "planned_test_cases": 33,
+      "native_build_or_tests_run": false,
+      "checks": [
+        "json.load 通过；8 提案均含 proposal_key/question_id/fixed_source_evidence/current_implementation_refs/required_facts/causal_conditions/counterexamples/version_scope/before_after_behavior/implementation_target/budget_cost/test_cases/missing/duplicate_of",
+        "md 中逐条出现 8 个 proposal_key；无 trace_observed_this_run=true 的证据条目",
+        "coverage 覆盖 R00 三个 gap + 5 个新 gap + 2 个 question 处置"
+      ]
+    },
+    "markdown_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2"
+  },
+  "delivery_boundary": {
+    "writes": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json"
+    ],
+    "product_edits": false,
+    "shared_knowledge_edits": false,
+    "ledger_edits": false,
+    "frozen_baseline_edits": false,
+    "real_private_data_used": false,
+    "internal_llm_called": false,
+    "published": false,
+    "other_topic_started": false,
+    "subagents_spawned": false
+  },
+  "handoff": {
+    "review": "RG8 核响应",
+    "acceptance_meaning": "只代表研究准入，不代表实现/产品/收益或发布批准",
+    "after_review": [
+      "A10/A05 分别实现 F01/F03（A10）与 F02/A01（A05）中的已准入部分",
+      "A17 按 gap 登记（含 5 个新 gap 与 K01 note 修正）",
+      "U01/G00 处理“新增附加字段/新增候选与冻结对照口径”的业务增量登记"
+    ],
+    "automatic_message_sent": false
+  },
+  "production_consumer_chain": [
+    {"path": "native/unit_supplementary_explanations.cpp", "line_range": [434, 519], "meaning": "逐帧工作种类候选的唯一生产者；F01/F03 的落点", "snapshot_ref": "native/unit_supplementary_explanations.cpp"},
+    {"path": "native/aosp_markers.h", "line_range": [71, 90], "meaning": "点位→工作种类的唯一映射；F01/F03 的落点", "snapshot_ref": "native/aosp_markers.h"},
+    {"path": "native/unit_image_solution.cpp", "line_range": [296, 306], "meaning": "图像二级分发入口；F02 的落点", "snapshot_ref": "native/unit_image_solution.cpp"},
+    {"path": "native/unit_resource_solution.cpp", "line_range": [8, 20], "meaning": "资源配方分发（image/io/list/buffer）；A01 未来接入点", "snapshot_ref": "native/unit_resource_solution.cpp"},
+    {"path": "native/unit_optimization_evidence.cpp", "line_range": [112, 152], "meaning": "二级门禁与源码块核验；所有 ready 方案的必经点", "snapshot_ref": "native/unit_optimization_evidence.cpp"},
+    {"path": "native/unit_optimization_advisor.cpp", "line_range": [123, 130], "meaning": "平台判定：普通帧/窗口/启动共用，缺平台则跳过", "snapshot_ref": "native/unit_optimization_advisor.cpp"},
+    {"path": "native/unit_content_paths.cpp", "line_range": [117, 182], "meaning": "内容生产者与呈现证据边界；M01/W01 的消费者", "snapshot_ref": "native/unit_content_paths.cpp"},
+    {"path": "native/unit_frame_work_facts.cpp", "line_range": [114, 120], "meaning": "工作行字段契约（states_ns/complete/marker_complete/is_async）；F01 的输入结构", "snapshot_ref": "native/unit_frame_work_facts.cpp"},
+    {"path": "native/analysis_evidence.h", "line_range": [110, 135], "meaning": "supplementary 证据包与 13 槽规则表；本专题刻意不改以保持 ABI", "snapshot_ref": "native/analysis_evidence.h"}
+  ]
+}

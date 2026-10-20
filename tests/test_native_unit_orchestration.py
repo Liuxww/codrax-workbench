@@ -15,6 +15,16 @@ def request():
         'unit','fingerprint',dict(abi=1,artifact_sha256='a'*64))
 
 
+def test_reduction_phase_is_visible_after_all_batches_and_closes_on_cancel(monkeypatch,caplog):
+    def cancel(*args,**kwargs):raise native_unit.NativeUnitCancelled('stop reduction')
+    monkeypatch.setattr(native_unit,'reduce',cancel)
+    with pytest.raises(native_unit.NativeUnitCancelled,match='stop reduction'):
+        execution._reduce({'run_id':'version-run'},[{'bytes':123}], 'fp',{},cancelled=lambda:False)
+    assert 'stage=native_reduce status=running' in caplog.text
+    assert 'stage=native_reduce status=failed' in caplog.text
+    assert 'units=1 checkpoint_bytes=123' in caplog.text
+
+
 def outcome(value):
     return dict(schema='native-analysis-unit-result/1',unit_identity=value['unit_identity'],
         analysis_fingerprint=value['analysis_fingerprint'],attempt=value['attempt'],

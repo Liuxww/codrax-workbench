@@ -1,0 +1,150 @@
+{
+  "schema": "codrax-r01-test-vectors/1",
+  "status": "synthetic_only_not_executed",
+  "interval_convention": "[start_ns,end_ns)",
+  "vectors": [
+    {
+      "id": "T01_out_of_order_exact_aosp_id",
+      "facts": [
+        {"kind":"DrawFrames","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":44,"vsync_id":9002,"start_ns":200,"end_ns":240,"complete":true},
+        {"kind":"doFrame","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":41,"vsync_id":9002,"start_ns":100,"end_ns":250,"complete":true}
+      ],
+      "expected_association": "same frame by exact vsync_id despite input order and different TID",
+      "expected_conclusion": "one app/RenderThread frame candidate; merged wall interval [100,250)",
+      "must_not_conclude": ["sum UI and RT span durations","GPU complete","buffer queued","presented"]
+    },
+    {
+      "id": "T02_nearest_time_wrong_id",
+      "facts": [
+        {"kind":"doFrame","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":41,"vsync_id":80,"start_ns":100,"end_ns":140,"complete":true},
+        {"kind":"DrawFrames","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":44,"vsync_id":81,"start_ns":141,"end_ns":190,"complete":true}
+      ],
+      "expected_association": "unmatched",
+      "expected_conclusion": "no same-frame link",
+      "must_not_conclude": ["associate by 1 ns distance"]
+    },
+    {
+      "id": "T03_missing_draw_event",
+      "facts": [
+        {"kind":"doFrame","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":41,"vsync_id":82,"start_ns":100,"end_ns":160,"complete":true},
+        {"kind":"trace_integrity","complete_for_scope":false,"drop_count":null}
+      ],
+      "expected_association": "no DrawFrames association",
+      "expected_conclusion": "draw outcome unknown",
+      "must_not_conclude": ["application did not draw","application drew but did not submit"]
+    },
+    {
+      "id": "T04_duplicate_identity",
+      "facts": [
+        {"kind":"doFrame","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":41,"vsync_id":83,"start_ns":100,"end_ns":140,"complete":true},
+        {"kind":"DrawFrames","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":44,"vsync_id":83,"start_ns":110,"end_ns":160,"complete":true},
+        {"kind":"DrawFrames","trace_epoch":"e1","process_lifetime":"p1","pid":41,"tid":45,"vsync_id":83,"start_ns":111,"end_ns":161,"complete":true}
+      ],
+      "expected_association": "ambiguous",
+      "expected_conclusion": "retain facts; do not choose one renderer span",
+      "must_not_conclude": ["nearest DrawFrames is the correct one"]
+    },
+    {
+      "id": "T05_early_ui_unblock",
+      "facts": [
+        {"kind":"doFrame","vsync_id":84,"start_ns":100,"end_ns":160,"complete":true},
+        {"kind":"postAndWait","tid":41,"start_ns":110,"end_ns":130,"complete":true},
+        {"kind":"DrawFrames","vsync_id":84,"tid":44,"start_ns":112,"end_ns":155,"complete":true},
+        {"kind":"context_draw_observed","vsync_id":84,"start_ns":132,"end_ns":150}
+      ],
+      "expected_association": "same frame; UI wait ended before RT draw",
+      "expected_conclusion": "postAndWait does not cover full DrawFrames/context.draw",
+      "must_not_conclude": ["postAndWait duration equals total draw","postAndWait is GPU wait"]
+    },
+    {
+      "id": "T06_transaction_index_pid_scope",
+      "facts": [
+        {"kind":"transaction_send","trace_epoch":"e1","process_lifetime":"a","pid":50,"index":7,"start_ns":100},
+        {"kind":"transaction_send","trace_epoch":"e1","process_lifetime":"b","pid":51,"index":7,"start_ns":101},
+        {"kind":"ProcessCommandUni","trace_epoch":"e1","process_lifetime":"rs","flags":[{"pid":50,"index":7},{"pid":51,"index":7}],"start_ns":200,"end_ns":250,"complete":true}
+      ],
+      "expected_association": "two exact tuple matches, separately scoped by process lifetime",
+      "expected_conclusion": "one processing batch contains two transactions",
+      "must_not_conclude": ["index 7 is a global transaction identity","one ProcessCommandUni equals one app frame"]
+    },
+    {
+      "id": "T07_old_buffer_reused_across_rs_frames",
+      "facts": [
+        {"kind":"app_queue","trace_epoch":"e1","queue_generation":"q9","frame_number":25,"buffer_generation":"b4","app_vsync_id":400,"start_ns":100},
+        {"kind":"CommitLayers","trace_epoch":"e1","screen_id":0,"vsync_id":700,"buffer_generation":"b4","start_ns":200},
+        {"kind":"CommitLayers","trace_epoch":"e1","screen_id":0,"vsync_id":701,"buffer_generation":"b4","start_ns":300}
+      ],
+      "expected_association": "two RS commits reference one observed old app buffer",
+      "expected_conclusion": "one app submission; later composition reuse",
+      "must_not_conclude": ["two new app frames","app_vsync_id 400 equals RS vsyncIds 700 or 701"]
+    },
+    {
+      "id": "T08_reverse_lookup_before_window",
+      "facts": [
+        {"kind":"app_frame","trace_epoch":"e1","process_lifetime":"p1","vsync_id":502,"start_ns":40,"end_ns":80,"bridge_token":"x"},
+        {"kind":"composition","trace_epoch":"e1","display_id":0,"sf_vsync_id":910,"start_ns":120,"end_ns":150,"bridge_token":"x"},
+        {"kind":"analysis_window","start_ns":100,"end_ns":160,"lookback_start_ns":0}
+      ],
+      "expected_association": "reverse link to pre-window app frame using exact bridge token",
+      "expected_conclusion": "source frame precedes window but is linkable",
+      "must_not_conclude": ["discard source because its interval starts before query window","equate vsync_id 502 and 910"]
+    },
+    {
+      "id": "T09_reverse_lookup_without_bridge",
+      "facts": [
+        {"kind":"app_frame","trace_epoch":"e1","process_lifetime":"p1","vsync_id":502,"start_ns":40,"end_ns":80},
+        {"kind":"composition","trace_epoch":"e1","display_id":0,"sf_vsync_id":910,"start_ns":120,"end_ns":150},
+        {"kind":"analysis_window","start_ns":100,"end_ns":160,"lookback_start_ns":0}
+      ],
+      "expected_association": "unresolved",
+      "expected_conclusion": "composition and earlier app frame remain independent facts",
+      "must_not_conclude": ["nearest prior app frame caused this composition"]
+    },
+    {
+      "id": "T10_half_open_touch_and_overlap_union",
+      "facts": [
+        {"kind":"postAndWait","start_ns":0,"end_ns":10},
+        {"kind":"syncFrameState","start_ns":6,"end_ns":16},
+        {"kind":"context_draw","start_ns":16,"end_ns":22},
+        {"kind":"next_event","start_ns":22,"end_ns":26}
+      ],
+      "expected_association": "postAndWait overlaps syncFrameState on [6,10); context_draw touches syncFrameState at 16 but does not overlap; next_event touches context_draw at 22 but does not overlap",
+      "expected_conclusion": "union of first three phase spans is [0,22), duration 22; overlapping 4 ns charged once",
+      "must_not_conclude": ["add phase durations to obtain 26 ns","treat touching half-open endpoints as overlap"]
+    },
+    {
+      "id": "T11_draw_observed_but_submit_coverage_missing",
+      "facts": [
+        {"kind":"doFrame","trace_epoch":"e1","process_lifetime":"p1","vsync_id":85,"start_ns":100,"end_ns":150,"complete":true},
+        {"kind":"DrawFrames","trace_epoch":"e1","process_lifetime":"p1","vsync_id":85,"start_ns":105,"end_ns":160,"complete":true},
+        {"kind":"draw_result","trace_epoch":"e1","process_lifetime":"p1","vsync_id":85,"result":"draw_branch_entered"},
+        {"kind":"queue_observation","complete_for_scope":false,"drop_count":null}
+      ],
+      "expected_association": "app frame and draw branch are positively observed",
+      "expected_conclusion": "draw observed; submission status unknown because queue observation is incomplete",
+      "must_not_conclude": ["drawn but not submitted","presented"]
+    },
+    {
+      "id": "T12_submitted_without_present_identity",
+      "facts": [
+        {"kind":"app_queue","trace_epoch":"e1","queue_generation":"q9","frame_number":26,"buffer_generation":"b5","status":"success","start_ns":100},
+        {"kind":"sf_composition","trace_epoch":"e1","display_id":0,"vsync_id":911,"layer_id":7,"start_ns":140,"end_ns":180},
+        {"kind":"present_fence","trace_epoch":"e1","display_id":0,"signal_ns":190,"fence_timeline_id":null,"fence_point_sequence":null}
+      ],
+      "expected_association": "queue is positive; composition and fence identities are not bridged to buffer generation b5",
+      "expected_conclusion": "submitted; presentation of that app buffer unknown",
+      "must_not_conclude": ["app frame presented","Fence signal belongs to b5"]
+    },
+    {
+      "id": "T13_pre_do_frame_work_without_dependency",
+      "facts": [
+        {"kind":"previous_frame_end","vsync_id":84,"time_ns":80},
+        {"kind":"worker_task","start_ns":82,"end_ns":96,"thread_id":99,"parent_id":null,"message_id":null,"frame_id":null},
+        {"kind":"doFrame","vsync_id":85,"start_ns":100,"end_ns":150,"complete":true}
+      ],
+      "expected_association": "worker task is an observed preceding interval [82,96), with no current-frame link",
+      "expected_conclusion": "retain as inter-frame work candidate; no causation decision",
+      "must_not_conclude": ["worker task caused doFrame delay based on time order alone"]
+    }
+  ]
+}

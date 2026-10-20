@@ -1,0 +1,2112 @@
+const API = '/api/workbench/v1';
+const pageRelease = document.querySelector?.('meta[name="workbench-release"]')?.content;
+let releaseChanged = false, bootstrapPending = true, disconnected = false;
+const $ = id => document.getElementById(id);
+function randomId() {
+  if(typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2,'0')).join('');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+}
+const state = {user: null, csrf: '', project: null, projects: [], datasets: [], jobs: [], profiles: [], generation: 0, jobCursor: null, datasetCursor: null, selectedJob: null, detailRevision: 0, pending: null, reruns: new Map(), polling: false, inputLimits: {}};
+const versionGroups = [
+  {id:'target-1',label:'数据组 1',product:'version-product',version:'version-number'},
+  {id:'target-2',label:'数据组 2',product:'version-target-2-product',version:'version-target-2-number'}
+];
+let versionImportPending = null;
+async function loadVersionDatasets(generation=state.generation) {
+  const result=await request('/version-datasets');
+  if(generation!==state.generation) return;
+  state.versionDatasets=result.datasets || [];
+  const box=$('version-registered');box.replaceChildren();
+  for(const row of state.versionDatasets) {
+    const item=node('div',undefined,'row');
+    item.append(node('span',`${row.name} · ${labels[row.status] || row.status}`),button('放弃并清理',()=>releaseVersion(row.dataset_id)));
+    box.append(item);
+  }
+  if(!state.versionDatasets.length) box.append(node('p','尚无版本数据。'));
+  $('version-capacity-status').textContent=state.versionDatasets.length
+    ? `已登记 ${state.versionDatasets.length} 份版本数据；每份在分析完成后自动清理原始文件。`
+    : '';
+}
+async function releaseVersion(datasetId) {
+  if(!window.confirm(`放弃版本数据 ${datasetId} 并删除其下载的原始文件？报告和历史记录会保留；恢复分析需要重新获取数据。`)) return;
+  await request(`/datasets/${encodeURIComponent(datasetId)}/release-version`,{method:'POST',body:{}});
+  await loadVersionDatasets();
+}
+function clearVersionGroup(group, resetProduct=false) {
+  group.revision=(group.revision || 0)+1;group.files=null;group.filesLoading=false;group.versionsQuery=null;group.versionsProduct=null;
+  if(resetProduct) {group.productsQuery=null;group.productChoices=[];$(group.product+'-filter').value='';options($(group.product),[{id:'',name:'点击加载产品'}],x=>x.name);$(group.product).value='';}
+  group.versionChoices=[];$(group.version+'-filter').value='';$(group.version+'-filter').disabled=!$(group.product).value;
+  options($(group.version),[{id:'',name:'请先选择产品'}],x=>x.name);
+  $(group.version).value='';$(group.version).disabled=!$(group.product).value;
+  $('version-'+group.id+'-files').replaceChildren();
+  $('version-'+group.id+'-files').removeAttribute('aria-busy');
+}
+function versionQueryPath() {if(!state.project) throw new Error('请先登录。');return `/projects/${encodeURIComponent(state.project.id)}/version/`;}
+function filterVersionChoices(group,action) {
+  const key=action==='products'?'product':'version',select=$(group[key]),old=select.value;
+  const items=group[key+'Choices'] || [];
+  const normalize=value=>String(value || '').normalize('NFKC').toLocaleLowerCase();
+  const terms=normalize($(group[key]+'-filter').value).trim().split(/\s+/).filter(Boolean);
+  const matching=items.filter(item=>terms.every(term=>normalize(item.name+' '+item.id).includes(term)));
+  const selected=items.find(item=>item.id===old);
+  const visible=selected && !matching.some(item=>item.id===old) ? [selected,...matching] : matching;
+  options(select,[{id:'',name:matching.length?'请选择':items.length?'没有匹配项':'暂无选项'},...visible],item=>item===selected && !matching.includes(item)?item.name+'（已选择）':item.name,old);
+  select.value=selected ? old : '';
+}
+async function loadVersionChoices(group,action) {
+  if(group.loading) return;
+  if(action==='versions' && !$(group.product).value) return;
+  group.loading=true;const generation=state.generation,revision=group.revision || 0;
+  const product=$(group.product).value;
+  try {
+    const body=action==='products'?{}:{parent_query_id:group.productsQuery,selected_id:product};
+    const result=await request(versionQueryPath()+action,{method:'POST',body});
+    if(generation!==state.generation || revision!==(group.revision || 0)) return;
+    const select=$(action==='products'?group.product:group.version),old=select.value;
+    group[action==='products'?'productChoices':'versionChoices']=result.items;
+    filterVersionChoices(group,action);
+    if(action==='products') {group.productsQuery=result.query_id;if(old && !select.value) clearVersionGroup(group);}
+    else {group.versionsQuery=result.query_id;group.versionsProduct=product;}
+    $('version-status').textContent=result.items.length?'请选择产品和版本，将自动纳入该版本的全部文件。':'内部工具未返回可选数据。';
+  } finally {group.loading=false;}
+}
+function loadingLine(text) {return node('p',text,'loading-line');}
+async function loadVersionFiles(group) {
+  group.revision=(group.revision || 0)+1;group.files=null;group.filesLoading=false;
+  const generation=state.generation,revision=group.revision;
+  const container=$('version-'+group.id+'-files');container.replaceChildren();
+  container.removeAttribute('aria-busy');
+  if(!$(group.version).value) return;
+  if(group.versionsProduct!==$(group.product).value) throw new Error('产品已改变，请重新加载版本。');
+  // The provider can take seconds: show that the file list is still arriving so the
+  // version is not mistaken for ready.
+  group.filesLoading=true;container.setAttribute('aria-busy','true');
+  container.append(loadingLine('正在加载版本数据，请稍候…'));
+  let result;
+  try {
+    result=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
+  } catch(error) {
+    if(generation===state.generation && revision===group.revision) container.replaceChildren();
+    throw error;
+  } finally {
+    if(generation===state.generation && revision===group.revision) {
+      group.filesLoading=false;container.removeAttribute('aria-busy');
+    }
+  }
+  if(generation!==state.generation || revision!==group.revision) return;
+  container.replaceChildren();
+  group.files=result;
+  if(!result.file_count) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
+  container.append(node('p',`已纳入该版本全部 ${result.file_count} 个文件（${result.trace_count} 份 Trace${result.test_case_count ? `，${result.test_case_count} 个用例` : ''}），无需选择文件；运行分析时自动下载。`));
+}
+// Console registrations carry no role: "target" is only the frozen default, and the
+// analysis request's dataset roles decide which side each dataset contributes.
+function versionSelectionDraft() {
+  const groups=[];
+  for(const group of versionGroups) {
+    const product=$(group.product).value,version=$(group.version).value;
+    if(!product && !version) continue;
+    const label=group.label || '所选版本';
+    if(!product || !version) throw new Error(`${label}：请先选择产品和版本。`);
+    if(group.filesLoading) throw new Error(`${label}的数据正在加载，请等待数据加载完成后再创建。`);
+    if(!group.files) throw new Error(`${label}的数据尚未加载完成，请重新选择版本后重试。`);
+    if(!group.files.file_count) throw new Error(`${label}暂无可用数据，请重新选择版本。`);
+    groups.push({selection_id:group.id,side:'target',product_id:product,version_id:version,query_id:group.files.query_id});
+  }
+  if(!groups.length) throw new Error('至少选择一组数据。');
+  return groups;
+}
+for(const group of versionGroups) {
+  $(group.product+'-filter').addEventListener('input',()=>filterVersionChoices(group,'products'));
+  $(group.version+'-filter').addEventListener('input',()=>filterVersionChoices(group,'versions'));
+  $(group.product+'-filter').addEventListener('focus',()=>guarded(()=>loadVersionChoices(group,'products')));
+  $(group.version+'-filter').addEventListener('focus',()=>guarded(()=>loadVersionChoices(group,'versions')));
+  for(const event of ['focus','pointerdown']) {
+    $(group.product).addEventListener(event,()=>guarded(()=>loadVersionChoices(group,'products')));
+    $(group.version).addEventListener(event,()=>guarded(()=>loadVersionChoices(group,'versions')));
+  }
+  $(group.product).addEventListener('change',()=>clearVersionGroup(group));
+  $(group.version).addEventListener('change',()=>guarded(()=>loadVersionFiles(group)));
+}
+async function submitVersionSelection(groups,generation=state.generation) {
+  const digest=JSON.stringify(groups);
+  if(!versionImportPending || versionImportPending.digest!==digest) versionImportPending={digest,key:randomId()};
+  $('version-download').disabled=true;
+  try {
+    const result=await request(`/projects/${encodeURIComponent(state.project.id)}/version-import`,{method:'POST',body:{groups,request_key:versionImportPending.key}});
+    if(generation!==state.generation) return;
+    if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(result.id);
+    $('version-status').textContent=result.job_id?'正在准备操作执行列表和 inode 映射，不下载原始 Trace。准备完成后可创建分析任务。':'版本已登记。此数据接口不提供辅助文件，原始 Trace 将在分析时获取。';
+    await Promise.all([loadDatasets(),loadJobs(),loadVersionDatasets()]);
+    return result;
+  } finally {$('version-download').disabled=false;}
+}
+$('version-download').addEventListener('click',()=>guarded(async()=>{
+  if($('version-download').disabled) return;
+  await submitVersionSelection(versionSelectionDraft());
+}));
+
+async function resolveAssistantVersion(parameters,checkCurrent) {
+  checkCurrent();
+  const side=parameters.side || 'target';
+  const products=await request(versionQueryPath()+'products',{method:'POST',body:{}});checkCurrent();
+  const choices=(products.items || []).filter(item=>!parameters.product_name || item.id===parameters.product_name || item.name===parameters.product_name);
+  const matches=[];let cursor=0;
+  // Provider metadata only; bounded requests, no Trace downloads or fuzzy guessing.
+  await Promise.all(Array.from({length:Math.min(4,choices.length)},async()=>{
+    while(cursor<choices.length) {
+      checkCurrent();const product=choices[cursor++];
+      const versions=await request(versionQueryPath()+'versions',{method:'POST',body:{parent_query_id:products.query_id,selected_id:product.id}});
+      checkCurrent();
+      for(const version of versions.items || []) if(version.id===parameters.version_name || version.name===parameters.version_name)
+        matches.push({product,version,query:versions.query_id});
+    }
+  }));
+  if(matches.length!==1) throw new Error(matches.length?'该版本对应多个产品，请在消息中补充产品名称，或在数据接入中选择。':'未找到该版本，请核对版本号和产品名称。');
+  const match=matches[0];checkCurrent();
+  const summary=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:match.query,selected_id:match.version.id}});checkCurrent();
+  if(!summary.file_count || summary.status==='ambiguous') throw new Error('该版本没有可用数据，或数据存在歧义，请重新选择。');
+  return [{selection_id:side+'-1',side,product_id:match.product.id,version_id:match.version.id,query_id:summary.query_id}];
+}
+
+async function prepareAssistantSourceAnalysis(parameters,generation,initial,prepare,execution='review') {
+  const conversation=state.assistantConversation;
+  const checkCurrent=()=>assertAssistantContext(generation,conversation);
+  if(state.assistantExecuting) tab('assistant');
+  const answer=assistantMessage(initial);
+  answer.dataset.task='analysis';answer.children[1].hidden=true;
+  answer.className+=' chat-directory-loading';answer.setAttribute('aria-busy','true');
+  try {
+    const admitted=await prepare(checkCurrent);checkCurrent();
+    await uploadAssistantAttachments(generation,[{id:admitted.id}],text=>renderChatText(answer.children[0],text),()=>conversation!==state.assistantConversation);
+    checkCurrent();
+    await fillAssistantAnalysis({...parameters,mode:parameters.mode || 'frame_duration',dataset_ids:[admitted.id]});checkCurrent();
+    if(state.assistantExecuting) tab('assistant');
+    if(execution==='auto') {
+      renderChatText(answer.children[0],'数据已准备完成，正在提交分析。');
+      await runAssistantAnalysis(generation,conversation);
+    } else {
+      renderChatText(answer.children[0],'数据已准备完成，请在弹窗中确认分析设置。');
+      openAnalysisDialog(generation);
+    }
+  } catch(error) {
+    renderChatText(answer.children[0],error.message || '数据准备未完成，请重试。');throw error;
+  } finally {
+    answer.className=answer.className.replace(' chat-directory-loading','');answer.removeAttribute('aria-busy');
+  }
+}
+const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',ready:'已准备',running:'执行中',submitting:'交接中',stopping:'正在停止',cancel_requested:'正在停止',cancelled:'已取消',completed:'已完成',partial:'部分完成',failed:'失败',recovery_required:'待恢复',interrupted:'已中断',pending:'待准备'};
+  Object.assign(labels,{cleaned:'原始数据已清理',cleanup_pending:'正在清理'});
+  labels.registered='已登记，分析时下载';
+Object.assign(labels,{succeeded:'已完成',started:'已开始',loading:'加载中',loaded:'已加载',skipped:'已跳过',unsupported:'不支持',budget_exhausted:'预算已耗尽'});
+const stageLabels = {prepare:'校验输入',download:'下载输入',submit:'引擎交接',launch:'启动进程',analysis:'分析执行',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',deep_representatives:'代表帧深度分析',deep_query:'深度取证',shallow_observations:'识别帧与初步筛查',startup:'启动分析',startup_discovery:'识别启动窗口',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告',report_render:'生成报告',publication:'校验并发布报告',scope_catalog:'获取用例和操作',operation_sequence:'生成操作序列',inode_mapping:'生成 inode 映射',auxiliary_ready:'辅助数据准备完成',case_batch:'按用例分批分析',scan:'扫描输入',import:'接入数据',cleanup:'清理过程数据',verification:'校验分析结果',validation:'校验分析结果',matching:'匹配目标与基线帧',codrax:'深入分析'};
+Object.assign(stageLabels,{target_jank_detection:'目标接入与丢帧检测',target_admission:'筛选问题操作与基线',baseline_admission:'按需接入基线'});
+Object.assign(stageLabels,{input_discovery:'扫描输入',input_identity:'校验文件身份',input_hash:'正在哈希'});
+Object.assign(labels,{not_analyzed:'未分析'});
+function stageLabel(stage,empty='等待执行') {
+  if(!stage) return empty;
+  const round = /^deep_population_validation_round_(\d+)$/.exec(stage);
+  return round ? `全量深度校验 · 第 ${round[1]} 轮` : stageLabels[stage] || '处理中';
+}
+const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_credentials:'用户名或密码不正确。',password_change_required:'请先修改一次性密码。',not_found:'资源不存在或当前账号无权访问。',revision_conflict:'成员修订已变化，请重新读取后修改。',last_project_admin:'项目须保留至少一位有效管理员。',last_platform_admin:'平台须保留至少一位有效管理员。',login_rate_limited:'登录尝试过于频繁，请稍后再试。',csrf_rejected:'会话校验失败，请刷新后重新登录。',capacity_exceeded:'工作区容量不足。',upload_too_large:'文件超出上传限制。',input_changed:'输入内容已变化，请重新导入。'};
+Object.assign(errors,{provider_unavailable:'内部数据工具不可用，请检查 version_source 配置与服务连接。',snapshot_expired:'查询快照已变化，请重新选择产品和版本。',version_query_expired:'查询已过期，请重新加载产品和版本。',version_data_not_ready:'版本数据尚未全部准备成功，请查看下载准备任务。',version_content_changed:'下载内容与选择时的文件身份不符，已停止准备。',version_preparation_failed:'所选版本数据包含不能准备的文件，未作为完整测试发布。'});
+Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
+Object.assign(errors,{input_unavailable:'输入文件暂时不可用，请检查共享目录连接后重试。'});
+let noticeTimer;
+function notice(message = '') {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = message;
+  if(message) noticeTimer = setTimeout(() => {$('notice').textContent = '';},6000);
+}
+$('notice').addEventListener('click',() => notice());
+Object.assign(errors,{archive_busy:'已有归档或加载正在进行，请完成后重试。',archive_unavailable:'归档目录不可用，请检查远端挂载和服务账号权限。',history_results_archived:'引用的历史结果已归档，请先加载结果再提交分析。'});
+Object.assign(errors,{window_reference_ambiguous_or_unregistered:'Excel 中的相对 Trace 引用没有唯一匹配。请填写服务器上的具体文件绝对路径或 HTTP/HTTPS 下载链接；不能填写目录。',window_trace_not_found:'Excel 引用的 Trace 文件不存在或引用了目录。路径必须能被服务运行机器访问。'});
+Object.assign(errors,{invalid_relative_path:'共享目录路径必须相对于所选来源根，开头不要加 / 或 \\，也不要填写盘符或 ..。',no_supported_inputs:'所选目录没有可准备的 Trace，请检查相对路径和文件格式。'});
+Object.assign(errors,{invalid_windows:'时间窗无效：请填写模板第一张表中的 Trace 文件、应用名和有效的开始/结束毫秒时间。空模板不能用于分析。',unsupported_window_format:'时间窗支持 .xlsx 或 JSON，请使用可下载的 Excel 模板。'});
+Object.assign(errors,{username_exists:'用户名已存在，请换一个用户名。',registration_rate_limited:'注册过于频繁，请稍后重试。'});
+Object.assign(errors,{invalid_archive:'压缩包损坏或格式不支持，请使用有效 ZIP 文件。',invalid_archive_path:'压缩包包含不合法的文件路径，请重新打包。',duplicate_archive_path:'压缩包中存在重复文件路径，请重新打包。',unsupported_archive_member:'压缩包包含加密文件或特殊文件，请使用普通文件重新打包。',archive_no_traces:'ZIP 中没有支持的 Trace 文件。'});
+Object.assign(errors,{version_capacity_busy:'该版本数据正在使用，请先停止相关任务。',version_data_cleaned:'原始数据已清理或已申请清理，请按版本重新获取数据后分析。'});
+Object.assign(errors,{dataset_roles_required:'多份数据必须各自指定目标或基线角色。'});
+Object.assign(errors,{invalid_analysis_threshold:'阈值须为不小于 1ms 的正数。'});
+Object.assign(errors,{analysis_engine_changed:'分析引擎已变更，原任务不能恢复。请点击“重新分析（新任务）”，或重新提交分析任务；原任务和报告保留。'});
+Object.assign(errors,{task_must_stop_before_delete:'任务尚未停止。请先取消任务，等待退出后再删除。',task_data_in_use:'相关数据正在被其他任务使用，暂时不能删除。',task_deletion_pending:'正在清理任务数据。',task_deletion_failed:'任务数据未全部清理，请再次点击删除重试。',unsafe_deletion_path:'清理路径未通过安全检查，未删除外部文件。'});
+function registrationForm(open) {
+  $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
+  $('default-login').hidden = open;
+  $('login-form').hidden = open; $('register-form').hidden = !open;
+  $('register-open').hidden = open; $('login-open').hidden = !open;
+  $('login-password').value = ''; $('register-password').value = ''; $('register-confirm').value = '';
+}
+function rows(result, key) {return Array.isArray(result) ? result : result?.items || result?.[key] || [];}
+function node(tag, text, className) {const value = document.createElement(tag); if (text !== undefined && text !== null) value.textContent = String(text); if (className) value.className = className; return value;}
+function button(text, action) {const result = node('button', text); result.type = 'button'; result.addEventListener('click', () => guarded(async () => {if(result.disabled) return; result.disabled = true; try {await action();} finally {result.disabled = false;}})); return result;}
+function capability(action) {
+  const project = state.project;
+  const actions = project?.allowed_actions || project?.capabilities || [];
+  return actions.includes(action) || ({analyze:['task.submit','dataset.write'],read:['report.read']}[action] || []).some(x => actions.includes(x));
+}
+async function request(path, options = {}) {
+  if(releaseChanged) throw serviceError('release_changed','服务已更新，请刷新页面以载入新版本。未提交的表单请先保存。');
+  const method = options.method || 'GET';
+  const headers = {...options.headers};
+  if(pageRelease) headers['X-Workbench-Release']=pageRelease;
+  if (method !== 'GET' && method !== 'HEAD') headers['X-CSRF-Token'] = state.csrf;
+  let body = options.body;
+  if (body !== undefined && !(body instanceof Blob)) {headers['Content-Type'] = 'application/json'; body = JSON.stringify(body);}
+  let response;
+  const controller=(method==='GET' || options.timeout_ms) && typeof AbortController!=='undefined'?new AbortController():null;
+  const timeout=controller?setTimeout(()=>controller.abort(),options.timeout_ms || 15000):null;
+  const abort=()=>controller?.abort();
+  if(options.signal?.aborted) abort();else options.signal?.addEventListener('abort',abort,{once:true});
+  try {response = body instanceof Blob && options.onUploadProgress && typeof XMLHttpRequest!=='undefined'
+    ? await uploadResponse(API+path,headers,body,options.onUploadProgress)
+    : await fetch(API + path, {method, headers, body, signal:controller?.signal || options.signal, credentials:'same-origin', cache:'no-store'});}
+  catch (error) {
+    if(options.signal?.aborted) throw serviceError('assistant_cancelled','已停止等待；已接入的数据和后台任务不受影响。');
+    if(body instanceof Blob) throw serviceError('upload_interrupted','上传连接中断，无法确认本文件是否已接收。已完成的文件保留，请恢复连接后重试；系统会先检查能否复用，避免重复上传。');
+    throw serviceError('service_unavailable','服务暂时无法连接，正在等待恢复。提交操作不会自动重发，请恢复后重试。');
+  }
+  finally {if(timeout!==null) clearTimeout(timeout);options.signal?.removeEventListener('abort',abort);}
+  const serverRelease=response.headers?.get('X-Workbench-Release');
+  if(pageRelease && serverRelease && pageRelease!==serverRelease) {
+    releaseChanged=true;
+    throw serviceError('release_changed','服务已更新，请刷新页面以载入新版本。未提交的表单请先保存。');
+  }
+  if(response.ok && options.onEvent && response.body?.getReader) {
+    const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',result;
+    const streamTimer=setTimeout(()=>controller?.abort(),options.timeout_ms || 125000);
+    options.signal?.addEventListener('abort',abort,{once:true});
+    try {
+      while(true) {
+        const {value,done}=await reader.read();
+        pending+=decoder.decode(value || new Uint8Array(),{stream:!done});
+        if(pending.length>262144) throw serviceError('invalid_response','回答数据超过限制。');
+        let end;
+        while((end=pending.indexOf('\n'))>=0) {
+          const line=pending.slice(0,end);pending=pending.slice(end+1);if(!line.trim()) continue;
+          const event=JSON.parse(line);
+          if(event.type==='error') throw serviceError(event.error_code,event.message || '回答暂未完成。');
+          if(event.type==='result') result=event.result;else options.onEvent(event);
+        }
+        if(done) break;
+      }
+      if(!result) throw serviceError('invalid_response','回答连接中断，请重试；不会自动提交任务。');
+      return result;
+    } catch(error) {
+      if(options.signal?.aborted) throw serviceError('assistant_cancelled','已停止生成，后台分析任务不受影响。');
+      throw error;
+    } finally {clearTimeout(streamTimer);options.signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});}
+  }
+  let content;
+  try {content=response.status===204?{}:await response.json();}
+  catch(error) {throw serviceError([502,503,504].includes(response.status)?'service_unavailable':'invalid_response',
+    [502,503,504].includes(response.status)?'服务正在重启或暂时不可用，正在等待恢复。':'服务返回了无效响应，请检查服务日志。');}
+  if(!content || typeof content!=='object' || Array.isArray(content)) throw serviceError('invalid_response','服务返回了无效响应，请检查服务日志。');
+  if([502,503,504].includes(response.status) && !content.error_code) throw serviceError('service_unavailable','服务正在重启或暂时不可用，正在等待恢复。');
+  if (!response.ok) {
+    const code = content.error_code || content.code || 'request_failed';
+    if (response.status === 401 && path !== '/login') signedOut();
+    const error = new Error(errors[code] || content.message || `请求失败（${response.status}）`);
+    error.code = code; throw error;
+  }
+  return content;
+}
+function serviceError(code,message) {const error=new Error(message);error.code=code;return error;}
+function uploadResponse(url,headers,body,onProgress) {
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();xhr.open('POST',url);xhr.withCredentials=true;
+    for(const [key,value] of Object.entries(headers)) xhr.setRequestHeader(key,value);
+    xhr.upload.addEventListener('progress',event=>onProgress(event.loaded,event.lengthComputable?event.total:body.size));
+    xhr.addEventListener('error',()=>reject(new Error('upload network error')));
+    xhr.addEventListener('abort',()=>reject(new Error('upload aborted')));
+    xhr.addEventListener('load',()=>resolve({status:xhr.status,ok:xhr.status>=200&&xhr.status<300,headers:{get:key=>xhr.getResponseHeader(key)},json:async()=>JSON.parse(xhr.responseText)}));
+    xhr.send(body);
+  });
+}
+async function readBatch(tasks) {
+  const results=await Promise.allSettled(tasks);
+  const failed=results.find(x=>x.status==='rejected');
+  if(failed) throw failed.reason;
+  return results.map(x=>x.value);
+}
+async function guarded(action) {try {notice(); await action();} catch (error) {notice(error.message || '操作未完成，请稍后重试。');}}
+async function busy(form, action) {
+  const buttons = [...form.querySelectorAll('button[type=submit]')];
+  if (form.dataset.busy) return;
+  form.dataset.busy = 'true'; buttons.forEach(x => x.disabled = true);
+  try {return await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
+}
+function signedOut() {
+  if(analysisDialogContext) closeAnalysisDialog();
+  for(const item of assistantConversations) clearTimeout(item.saveTimer);
+  clearTimeout(state.conversationSearchTimer);state.conversationListing=[];
+  $('version-registered').replaceChildren();$('version-download').disabled=false;
+  versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
+  state.assistantJobScope = null;
+  $('assistant-panel').hidden = true; $('assistant-toggle').setAttribute('aria-expanded','false');
+  $('assistant-messages').replaceChildren(); $('assistant-input').value = ''; state.assistantHistory=[];
+  assistantConversations.length=0;state.assistantAttachments=[];state.assistantJobNodes=[];state.assistantConversation=null;$('assistant-attachments').replaceChildren();$('assistant-conversations').replaceChildren();
+  state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
+  state.pending = null; state.reruns.clear(); state.selectedJob = null;
+  $('workspace').hidden = true; $('account').hidden = true; $('password-panel').hidden = true; $('login-panel').hidden = false;
+  document.querySelectorAll('dialog[open]').forEach(x => x.close()); $('report-frame').removeAttribute('src');
+}
+function options(select, items, label, selected) {
+  select.replaceChildren();
+  for (const item of items) {const option = node('option', label(item)); option.value = item.id; select.append(option);}
+  if (selected && items.some(x => x.id === selected)) select.value = selected;
+}
+function tab(name,userInitiated=false) {
+  if(name==='codrax') name='cluster';
+  if(!userInitiated && state.assistantExecuting && ['jobs','analysis','codrax'].includes(name)) return;
+  if(name !== 'jobs') closeJobDetail();
+  state.activeTab=name;
+  $('workspace').dataset.page=name;
+  for (const item of document.querySelectorAll('[data-tab]')) item.setAttribute('aria-selected', String(item.dataset.tab === name));
+    $('page-title').textContent = {jobs:'任务管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',cluster:'集群监控',assistant:'Codrax'}[name];
+  $('new-analysis').hidden = name === 'analysis' || name === 'assistant';
+    for (const item of ['datasets','analysis','jobs','cluster','assistant']) $('tab-' + item).hidden = item !== name;
+  if(name==='cluster') {loadClusterNodes();loadClusterPerformance();loadCodraxSlots();}
+}
+function merge(old, incoming) {const seen = new Set(); return [...incoming,...old].filter(x => {if(seen.has(x.id)) return false; seen.add(x.id); return true;}).sort((a,b) => b.created-a.created || b.id.localeCompare(a.id));}
+async function enter(session) {
+  state.user = session.user || session; state.csrf = session.csrf || state.csrf;
+  $('username').textContent = state.user.username; $('username').title = `公开账号 ID：${state.user.id}`; $('account').hidden = false; $('login-panel').hidden = true;
+  $('users-open').hidden = false;
+  $('project-open').hidden = true;
+  if (state.user.must_change) {showPassword(); $('password-back').hidden = true; return;}
+  $('workspace').hidden = false; $('password-panel').hidden = true; $('password-back').hidden = false;
+  tab('assistant');$('assistant-panel').hidden=false;
+  const [workspace,capabilities] = await readBatch([request('/workspace',{method:'POST',body:{}}),request('/capabilities')]); state.projects = [workspace];
+  state.inputLimits = capabilities.input_limits || {};
+  $('upload-limits').textContent = state.inputLimits.max_upload_bytes ? `单文件上限 ${(state.inputLimits.max_upload_bytes/1048576).toFixed(0)} MiB；归档输入总容量 ${(state.inputLimits.max_project_bytes/1073741824).toFixed(1)} GiB。` : '上传容量由服务器配置。';
+  options($('project-select'), state.projects, x => x.name, state.project?.id);
+  $('empty-project').hidden = state.projects.length > 0; $('project-content').hidden = !state.projects.length;
+  if (state.projects.length) await selectProject(workspace.id);
+  tab('assistant'); await readBatch([loadCodraxSlots(),loadVersionDatasets(),loadSavedConversations()]);
+}
+async function selectProject(id) {
+  versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
+  const generation = ++state.generation;
+  if(state.project?.id !== id) {state.pending = null; state.reruns.clear();}
+  state.project = state.projects.find(x => x.id === id); state.datasets = []; state.jobs = []; state.selectedJob = null;
+  state.datasetRoles={};state.datasetPage=0;
+  state.historySelected=new Map();state.historyChoices=[];state.historyCursor=null;state.historyRevision=(state.historyRevision || 0)+1;renderHistoryChoices();
+  closeJobDetail(); $('import-controls').hidden = !capability('analyze'); 
+  $('analysis-submit').disabled = !capability('analyze'); $('analysis-help').textContent = capability('analyze') ? '' : '请重新登录后提交分析。';
+  $('root-select').replaceChildren(); $('directory-submit').disabled = true;
+  await readBatch([loadDatasets(false,generation),loadJobs(false,generation),loadProfiles(generation),loadRoots(generation)]);
+}
+async function loadRoots(generation) {
+  const id = state.project.id;
+  try {
+    const result = await request('/roots');
+    if (generation !== state.generation) return;
+    const roots = rows(result,'roots'); state.roots = roots; options($('root-select'),roots,x => (x.label || x.id)+(x.available === false ? '（目录不可访问）' : ''));
+    $('directory-submit').disabled = !roots.length || !capability('analyze');
+    $('roots-help').textContent = roots.length ? '选择已配置的挂载目录，可浏览子目录或填写根内相对路径。填写 . 可导入整个来源根。' : '尚未配置共享目录，请在部署配置的 shared_directories 中添加挂载路径。';
+  } catch (error) {if (generation === state.generation) $('roots-help').textContent = '当前无可用授权根，可以通过上传接入文件。';}
+}
+async function loadProfiles(generation) {
+  const result = await request('/profiles');
+  if (generation !== state.generation) return;
+  state.profiles = rows(result,'profiles'); updateProfiles();
+  if (!state.profiles.length) $('analysis-help').textContent = '尚未登记分析配置，请检查服务配置。';
+}
+function submissionProject() {
+  const selected = [...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value);
+  const owners = new Set(state.datasets.filter(x => selected.includes(x.id)).map(x => x.project_id));
+  if(owners.size > 1) throw new Error('这些旧数据存于不同归档范围，请分别提交分析；任务和报告仍在首页统一展示。');
+  return [...owners][0] || state.project.id;
+}
+function profileDisplayName(profile) {
+  return profile?.name === '基础规则（无模型）' ? '默认分析' : (profile?.name || '默认分析');
+}
+function updateProfiles() {
+  updateAnalysisRanges();
+  let owner; try {owner = submissionProject();} catch(error) {return;}
+  options($('profile-select'),state.profiles.filter(x => !x.project_id || x.project_id === owner),profileDisplayName,$('profile-select').value);
+}
+function updateAnalysisRanges() {
+  const selected=new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value));
+  const hasExcel=state.datasets.some(data=>selected.has(data.id) && (data.has_excel_windows || (data.assets || []).some(asset=>asset.kind==='windows' && /\.xlsx$/i.test(asset.name || ''))));
+  const previous=$('kind-select').value;
+  options($('kind-select'),[{id:'trace',name:'丢帧分析'},{id:'startup',name:'应用启动分析'}],item=>item.name,previous);
+  const startup=$('kind-select').value==='startup';
+  const duration=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_duration';
+  const interval=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_interval';
+  // Excel windows and explicit ranges are analysed as fence gaps.
+  const fenceGap=!startup && (hasExcel || Boolean(state.analysisTimeRange));
+  $('duration-threshold-field').hidden=!duration;$('duration-threshold').disabled=!duration;
+  $('duration-threshold-number').disabled=!duration;
+  $('frame-interval-threshold-field').hidden=!interval;$('frame-interval-threshold-number').disabled=!interval;
+  $('fence-gap-threshold-field').hidden=!fenceGap;$('fence-gap-threshold-number').disabled=!fenceGap;
+  if(state.analysisTimeRange) {
+    const range=state.analysisTimeRange;
+    $('mode-field').hidden=true;$('mode-select').disabled=true;
+    $('analysis-input-help').textContent=`时间窗${startup?'启动':'丢帧'}分析：${range.start_ms/1000}s～${range.end_ms/1000}s。`;
+    return hasExcel;
+  }
+  $('mode-field').hidden=startup;$('mode-select').disabled=startup;
+  $('analysis-input-help').textContent=startup ? (hasExcel ? '时间窗启动分析：按 Excel 的开始、结束时间分析。' : '雷达启动分析：自动识别应用启动，分析到首帧。') : (hasExcel ? '按 Excel 时间窗分析丢帧。' : '使用整个 Trace，按所选方式识别丢帧。');
+  return hasExcel;
+}
+$('kind-select').addEventListener('change',updateAnalysisRanges);
+$('mode-select').addEventListener('change',updateAnalysisRanges);
+$('duration-threshold').addEventListener('input',()=>{$('duration-threshold-number').value=$('duration-threshold').value;});
+const THRESHOLD_FIELDS={'frame-interval-threshold-number':16.7,'fence-gap-threshold-number':33.3};
+for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) if(!$(field).value) $(field).value=String(value);
+function setDurationThreshold(value) {
+  $('duration-threshold-number').value=String(value);
+  const number=Number(value);
+  if(Number.isFinite(number) && number>=33.3) {
+    $('duration-threshold').max=String(Math.max(500,number));
+    $('duration-threshold').value=String(number);
+  }
+}
+$('duration-threshold-number').addEventListener('input',()=>setDurationThreshold($('duration-threshold-number').value));
+async function loadDatasets(more = false, generation = state.generation, poll = false) {
+  const suffix = more && state.datasetCursor ? '&cursor=' + encodeURIComponent(state.datasetCursor) : '';
+  const result = await request(`/datasets?limit=20${suffix}`);
+  if (generation !== state.generation) return;
+  const items = rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id));
+  // A tab refresh must not discard older datasets already loaded by pagination.
+  // Incoming records own current status, including completed version preparation.
+  state.datasets = merge(state.datasets,items);
+  if (!poll) state.datasetCursor = result.next_cursor || null;
+  renderDatasets();
+}
+Object.assign(labels,{deleting:'正在删除',deletion_failed:'删除未完成',deleted:'已删除'});
+Object.assign(errors,{dataset_in_use:'数据正在准备或分析，请先停止相关任务再删除。',dataset_deleted:'数据已删除，请重新接入后创建分析任务。',dataset_deletion_failed:'本地文件清理失败，请检查服务目录权限后重试删除。'});
+async function deleteDataset(data) {
+  const source=data.source_type==='shared' ? '共享目录源文件保持不变。' : '平台独占的本地输入文件将被清理。';
+  if(!confirm(`删除“${datasetName(data)}”？${source}任务记录和报告保留，依赖这些数据的任务将无法续跑。`)) return;
+  await request(`/datasets/${encodeURIComponent(data.id)}`,{method:'DELETE'});
+  state.deletedDatasetIds ||= new Set();state.deletedDatasetIds.add(data.id);
+  state.datasets=state.datasets.filter(item=>item.id!==data.id);
+  delete state.datasetRoles?.[data.id];state.recentDatasetIds?.delete(data.id);
+  renderDatasets();notice('数据已删除，任务记录和报告保留。');
+  await loadDatasets();await loadVersionDatasets();
+}
+function renderDatasetManager() {
+  const container=$('data-manager');container.replaceChildren();
+  const table=node('table',undefined,'runs-table');const body=node('tbody');
+  const head=node('thead');const heading=node('tr');
+  for(const title of ['数据','来源','状态','操作'])heading.append(node('th',title));head.append(heading);table.append(head);
+  for(const data of state.datasets.filter(item=>item.status!=='deleted')) {
+    const row=node('tr');const name=node('td');name.append(node('strong',datasetName(data)),node('p',datasetDescription(data),'muted'));
+    if(data.error_code)name.append(node('p',errors[data.error_code] || data.error_code,'muted'));
+    const actions=node('td');const remove=button(data.status==='deletion_failed'?'重试删除':data.status==='deleting'?'继续删除':'删除',()=>deleteDataset(data));
+    actions.append(remove);row.append(name,node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',labels[data.status] || data.status),actions);body.append(row);
+  }
+  table.append(body);container.append(table);
+  $('dataset-count').textContent=`已接入 ${body.children.length} 份`;
+  if(!body.children.length)container.append(node('p','尚未接入数据。'));
+  const more=button('加载更多',()=>loadDatasets(true));more.hidden=!state.datasetCursor;container.append(more);
+}
+  function datasetCanAnalyze(data) {
+    return ['ready','completed'].includes(data.status) ||
+      (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
+  }
+  let casePickerDraft=null,casePickerContext=null;
+  function testCasePickerContext(ids,names){return JSON.stringify([ids.slice().sort(),names]);}
+  function updateTestCaseSummary(){
+    const select=$('analysis-test-case'),names=[...select.options].filter(option=>option.selected).map(option=>option.value);
+    $('analysis-test-case-count').textContent=names.length ? `已选 ${names.length} 个用例` : '全部用例';
+    $('analysis-test-case-summary').textContent=names.length ? names.slice(0,3).join('、')+(names.length>3 ? ` 等 ${names.length} 个用例` : '') : select.options.length ? `共 ${select.options.length} 个可选用例，默认全部分析` : '选择数据后可指定分析范围';
+    $('analysis-test-case-open').disabled=select.disabled;
+  }
+  function filteredTestCases(){
+    const query=$('case-picker-search').value.trim().toLocaleLowerCase();
+    return [...$('analysis-test-case').options].map(option=>option.value).filter(name=>name.toLocaleLowerCase().includes(query));
+  }
+  function updateCasePickerStatus(){
+    const count=casePickerDraft?.size || 0;
+    $('case-picker-status').textContent=count ? `已选择 ${count} 个用例` : '未选择，分析全部用例';
+  }
+  function renderCasePicker(){
+    if(!casePickerDraft)return;
+    const list=$('case-picker-list'),names=filteredTestCases();list.replaceChildren();
+    for(const name of names){
+      const label=node('label',undefined,'case-picker-option'),input=node('input');
+      input.type='checkbox';input.value=name;input.checked=casePickerDraft.has(name);
+      label.className='case-picker-option'+(input.checked?' is-selected':'');
+      input.addEventListener('change',()=>{
+        if(input.checked)casePickerDraft.add(name);else casePickerDraft.delete(name);
+        label.className='case-picker-option'+(input.checked?' is-selected':'');updateCasePickerStatus();
+      });
+      label.append(input,node('span',name));list.append(label);
+    }
+    if(!names.length)list.append(node('p','没有匹配的用例，试试其他关键词。','case-picker-empty'));
+    $('case-picker-results').textContent=`显示 ${names.length} / ${$('analysis-test-case').options.length} 个`;
+    $('case-picker-all').disabled=!names.length;updateCasePickerStatus();
+  }
+  function openCasePicker(){
+    if($('analysis-test-case').disabled)return;
+    casePickerDraft=new Set([...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value));
+    casePickerContext=testCasePickerContext([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value),[...$('analysis-test-case').options].map(option=>option.value));
+    $('case-picker-search').value='';renderCasePicker();$('case-picker-dialog').showModal();$('case-picker-search').focus();
+  }
+  $('analysis-test-case-open').addEventListener('click',openCasePicker);
+  $('case-picker-search').addEventListener('input',renderCasePicker);
+  $('case-picker-all').addEventListener('click',()=>{if(!casePickerDraft)return;for(const name of filteredTestCases())casePickerDraft.add(name);renderCasePicker();});
+  $('case-picker-clear').addEventListener('click',()=>{if(!casePickerDraft)return;casePickerDraft.clear();renderCasePicker();});
+  for(const id of ['case-picker-close','case-picker-cancel'])$(id).addEventListener('click',()=>$('case-picker-dialog').close());
+  $('case-picker-dialog').addEventListener('close',()=>{casePickerDraft=null;casePickerContext=null;});
+  $('case-picker-confirm').addEventListener('click',()=>{
+    if(!casePickerDraft)return;
+    for(const option of $('analysis-test-case').options)option.selected=casePickerDraft.has(option.value);
+    updateTestCaseSummary();$('case-picker-dialog').close();
+  });
+  function updateTestCases(){
+    const select=$('analysis-test-case'),previous=[...select.options].filter(option=>option.selected).map(option=>option.value);
+    const ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
+    const datasets=ids.map(id=>state.datasets.find(data=>data.id===id));
+    const cases=datasets.length?[...new Set(datasets[0]?.test_cases || [])].filter(name=>datasets.every(data=>(data?.test_cases || []).includes(name))).sort():[];
+    if($('case-picker-dialog').open && casePickerContext!==testCasePickerContext(ids,cases)){$('case-picker-dialog').close();casePickerDraft=null;casePickerContext=null;}
+    select.replaceChildren();
+    for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
+    select.disabled=!cases.length;
+    $('analysis-test-case-help').textContent=!ids.length?'默认分析全部用例，也可点击选择多个用例。':
+      cases.length?'点击选择用例，自由勾选分析范围；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
+    updateTestCaseSummary();
+  }
+  function datasetName(data) {
+    return data.name || (data.assets || []).slice(0,3).map(asset=>asset.name).join('；') || data.id;
+  }
+  function datasetDescription(data) {
+    const created=data.created ? new Date(data.created*1000).toLocaleString('zh-CN') : '';
+    return [created,data.id.slice(-8),...(data.preparation_warnings || []).map(row=>row.message)].filter(Boolean).join(' · ');
+  }
+  function chooseDatasetForAnalysis(id) {
+    const data=state.datasets.find(item=>item.id===id);
+    if(!data || !datasetCanAnalyze(data)) throw new Error('数据尚未准备完成，请先查看准备任务。');
+    for(const input of $('dataset-selection').querySelectorAll('input')) input.checked=input.value===id;
+    submissionProject();updateProfiles();updateTestCases();tab('analysis');notice('已选择：'+datasetName(data)+'。可再勾选需要对比的基线数据。');
+  }
+  function renderDatasets() {
+  renderDatasetManager();
+  const selected = new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value));
+  state.datasetRoles ||= {};
+  for(const select of $('dataset-selection').querySelectorAll('select')) state.datasetRoles[select.dataset.id]=select.value;
+  $('dataset-selection').replaceChildren();
+    const ready = state.datasets.filter(datasetCanAnalyze);
+  const pageSize=10;
+  state.datasetPage=Math.min(state.datasetPage || 0,Math.max(0,Math.ceil(ready.length/pageSize)-1));
+  for (const [index,data] of ready.entries()) {
+    const label = node('label',undefined,'check'); const input = node('input'); input.type = 'checkbox'; input.value = data.id; input.checked = selected.has(data.id);
+    input.addEventListener('change',() => guarded(async () => {
+      state.datasetRoles ||= {};
+      if(input.checked && !state.datasetRoles[data.id]) {
+        const others=[...$('dataset-selection').querySelectorAll('input:checked')].filter(item=>item!==input);
+        state.datasetRoles[data.id]=others.length ? 'baseline' : 'target';
+      }
+      const role=input.parentElement?.querySelector?.('select');
+      if(role && state.datasetRoles[data.id]) role.value=state.datasetRoles[data.id];
+      submissionProject(); updateProfiles();updateTestCases();
+    }));
+    label.hidden=Math.floor(index/pageSize)!==state.datasetPage;
+    const role=node('select');role.dataset.id=data.id;role.setAttribute('aria-label',datasetName(data)+'在本次分析中的角色');
+    for(const [value,title] of [['target','目标'],['baseline','基线']]) {const option=node('option',title);option.value=value;role.append(option);}
+    role.value=state.datasetRoles[data.id] || 'target';role.addEventListener('change',()=>{state.datasetRoles[data.id]=role.value;});
+      label.append(input,node('span',datasetName(data)+' · '+datasetDescription(data)+(state.recentDatasetIds?.has(data.id)?' · 本次接入':'')),role); $('dataset-selection').append(label);
+  }
+    if (!ready.length) $('dataset-selection').append(node('p','尚无可分析的数据，请先上传 Trace 或创建版本数据。'));
+  const pager=node('div',undefined,'row');
+  const previous=button('上一页',()=>{state.datasetPage--;renderDatasets();});previous.disabled=!state.datasetPage;
+  const next=button('下一页',async()=>{
+    const nextPage=state.datasetPage+1;
+    if(nextPage*pageSize>=ready.length && state.datasetCursor) await loadDatasets(true);
+    state.datasetPage=nextPage;renderDatasets();
+  });next.disabled=(state.datasetPage+1)*pageSize>=ready.length && !state.datasetCursor;
+  pager.append(previous,node('span',`第 ${state.datasetPage+1} 页 · 已加载 ${ready.length} 份数据`),next);$('dataset-selection').append(pager);
+  updateTestCases();
+  updateProfiles();
+}
+async function loadJobs(more = false, generation = state.generation, poll = false) {
+  const suffix = more && state.jobCursor ? '&cursor=' + encodeURIComponent(state.jobCursor) : '';
+  const queryRevision = state.jobQueryRevision || 0;
+  const filters = ($('job-search').value.trim() ? '&q='+encodeURIComponent($('job-search').value.trim()) : '') + ($('job-status-filter').value ? '&status='+encodeURIComponent($('job-status-filter').value) : '');
+  const scope = state.assistantJobScope || {};
+  const scopedFilters = Object.entries(scope).map(([key,value]) => '&'+key+'='+encodeURIComponent(value)).join('');
+  const result = await request(`/jobs?limit=20${filters}${scopedFilters}${suffix}`);
+  if(queryRevision !== (state.jobQueryRevision || 0)) return;
+  if (generation !== state.generation) return;
+  const items = rows(result,'jobs'); state.jobs = more ? merge(items,state.jobs) : poll ? merge(state.jobs,items) : items;
+  if (!poll) state.jobCursor = result.next_cursor || null;
+  $('jobs-more').hidden = !state.jobCursor; renderJobs();updateAssistantJobs();
+}
+async function submitJobAction(job,action) {
+  if(action==='resume' && job.error_code==='analysis_engine_changed') throw new Error(errors.analysis_engine_changed);
+  if(action==='rerun' && !state.reruns.has(job.id)) state.reruns.set(job.id,randomId());
+  return request(`/jobs/${encodeURIComponent(job.id)}/${action}`,{method:'POST',body:action==='rerun' ? {request_key:state.reruns.get(job.id)} : {}});
+}
+function jobActions(job, only) {
+  const row = node('div',undefined,'row'); const actions = job.allowed_actions || [];
+  if(only) return jobActions({...job,allowed_actions:actions.filter(action => action === only),error_code:only==='resume' ? job.error_code : null});
+  for(const [action,title] of [['archive','归档结果'],['load-results','加载结果']]) {
+    if(actions.includes(action)) row.append(button(title,async () => {
+      if(action==='archive' && !confirm('归档校验成功后将释放本机报告及结果文件，保留任务记录。是否继续？')) return;
+      await submitJobAction(job,action);
+      notice(action==='archive' ? '归档已开始，完成后释放本机结果空间。' : '加载已开始，完成后可通过原任务查看报告。');
+      await loadJobs();await showJob(job.id);
+    }));
+  }
+  if (actions.includes('cancel')) row.append(button('请求取消',async () => {await submitJobAction(job,'cancel'); await loadJobs();}));
+  if(job.kind==='analysis' && job.error_code==='analysis_engine_changed' && (actions.includes('rerun') || only==='resume')) row.append(button('恢复原任务',() => notice(errors.analysis_engine_changed)));
+  if (actions.includes('resume') && job.error_code!=='analysis_engine_changed') row.append(button('恢复原任务',async () => {await submitJobAction(job,'resume'); await loadJobs();}));
+  if (actions.includes('rerun')) row.append(button('重新分析（新任务）',async () => {
+    const result = await submitJobAction(job,'rerun');
+    await loadJobs(); await showJob(result.id);
+    notice('新任务已接受，原任务及报告保留。重复点击返回同一新任务；再次分析可从新任务发起。');
+  }));
+  if(actions.includes('delete')) row.append(button('删除任务',async () => {
+    if(!confirm('永久删除此任务、报告、归档副本和不再被其他任务使用的本地输入及过程数据。共享目录原文件不会删除。此操作不可撤销，是否继续？')) return;
+    await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'});
+    if(state.selectedJob===job.id) closeJobDetail();
+    state.jobs=state.jobs.filter(item=>item.id!==job.id);
+    await loadJobs();await loadDatasets();
+    notice('任务及其独占数据已删除；共享原文件和其他任务使用的数据已保留。');
+  }));
+  return row;
+}
+function jobStatus(job) {
+  if(job.scheduled_at && ['queued','accepted','ready'].includes(job.status) && !job.cancel_requested) return `预约执行：${new Date(job.scheduled_at*1000).toLocaleString()}${job.scheduled_at*1000<=Date.now() ? '（已到时间，等待资源）' : ''}`;
+  const storage=job.result_storage?.state;
+  if(storage && storage!=='local') return `${labels[job.status] || '状态待确认'} · ${{archived:'结果已归档',archiving:'正在归档',restoring:'正在加载',archive_failed:'归档失败',restore_failed:'加载失败'}[storage] || '存储状态待确认'}`;
+  return job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status)
+    ? '正在停止（尚未确认退出）' : labels[job.status] || '状态待确认';
+}
+function jobTitle(job) {return job.display_name || (job.trace_names || []).join('、') || (job.kind === 'prepare' ? '数据准备' : 'Trace 分析');}
+function durationText(seconds) {
+  const value=Math.max(0,Math.round(seconds));
+  if(value<60) return `${value} 秒`;
+  const minutes=Math.floor(value/60);
+  if(minutes<60) return value%60 ? `${minutes} 分 ${value%60} 秒` : `${minutes} 分钟`;
+  const hours=Math.floor(minutes/60);
+  return minutes%60 ? `${hours} 小时 ${minutes%60} 分` : `${hours} 小时`;
+}
+// A throughput estimate, not a deadline: the current stage's own count refines
+// the step position, and no figure is shown before the ratio means anything.
+function progressEta(job,steps,execution,progress) {
+  if(execution.stage==='input_discovery') return '';
+  const resources=progress.resources || {};
+  const elapsed=Number.isFinite(job.elapsed_seconds) ? job.elapsed_seconds
+    : Number.isFinite(resources.elapsed_seconds) ? resources.elapsed_seconds : null;
+  if(elapsed===null || elapsed<=0) return '';
+  const within=Number.isFinite(execution.total) && execution.total>0 && Number.isFinite(execution.finished)
+    ? Math.min(1,Math.max(0,execution.finished/execution.total)) : 0;
+  const fraction=(steps.step_index-1+within)/steps.step_total;
+  if(fraction<=0.1) return `已用 ${durationText(elapsed)} · 估算中`;
+  const remaining=Math.max(0,elapsed*(1-fraction)/fraction);
+  return remaining<30 ? `已用 ${durationText(elapsed)} · 即将完成`
+    : `已用 ${durationText(elapsed)} · 约剩 ${durationText(remaining)}`;
+}
+function progressNode(job) {
+  const progress=job.progress || {}, execution=progress.execution_progress || {};
+  const stage=execution.stage || progress.phase;
+  const done=execution.finished ?? (progress.phase==='prepare' ? progress.prepared_files : progress.downloaded_files);
+  const total=execution.total ?? (progress.phase==='prepare' ? progress.prepare_total : progress.total_files);
+  const unit=execution.unit==='files' ? ' 个文件' : execution.unit==='startups' ? ' 次启动' : execution.unit==='windows' ? ' 个窗口' : execution.unit==='traces' || stage==='parse' ? ' 份 Trace' : ['investigate','deep_evidence'].includes(stage) ? ' 帧' : '';
+  // Ordered task steps come from the backend; without them the stage's own
+  // count is still all there is to show.
+  const steps=Number.isInteger(execution.step_index) && Number.isInteger(execution.step_total) && execution.step_total>0 ? execution : null;
+  const box=node('div',undefined,'task-progress');
+  const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
+  if(steps) box.append(node('span',`步骤 ${steps.step_index}/${steps.step_total}${steps.step_label ? ' · '+steps.step_label : ''}`,'task-step'));
+  const scanText=stage==='input_discovery' ? ` · 已扫描 ${execution.scanned_directories ?? 0} 个目录、${execution.scanned_files ?? 0} 个文件` : '';
+  const stageText=`${stageLabel(stage)}${scanText}${stage!=='input_discovery' && Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`;
+  box.append(node('span',steps ? '本阶段 · '+stageText : stageText));
+  if(stage==='download' && progress.current_file)box.append(node('span',`${progress.current_file}${Number.isFinite(progress.downloaded_bytes)?' · '+(progress.downloaded_bytes/1048576).toFixed(1)+' MiB':''}`));
+  if(['input_discovery','input_identity','input_hash'].includes(stage) && progress.current_file)box.append(node('span',progress.current_file));
+  if(!terminal && stage==='parse' && execution.current_file)box.append(node('span',`等待解析返回：${execution.current_file} · ${execution.wait_elapsed_s ?? 0} 秒 · 已派发 ${execution.in_flight ?? 0} 份${execution.queued ? ' · 待派发 '+execution.queued+' 份' : ''}`));
+  if(steps && !terminal) {const eta=progressEta(job,steps,execution,progress);if(eta) box.append(node('span',eta,'task-eta'));}
+  if(!terminal && steps) {const bar=node('progress');bar.max=steps.step_total;bar.value=Math.min(steps.step_index,steps.step_total);bar.setAttribute('aria-label','任务整体进度');box.append(bar);}
+  else if(!terminal && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
+  return box;
+}
+function renderJobs() {
+  const list = $('jobs-list'); list.replaceChildren();
+  $('jobs-count').textContent = `已加载 ${state.jobs.length} 条记录`;
+  if (!state.jobs.length) {const row = node('tr');const cell = node('td','没有匹配的任务记录。','empty-table');cell.setAttribute('colspan','6');row.append(cell);list.append(row);}
+  for (const job of state.jobs) {
+    const row = node('tr');row.dataset.jobId = job.id;
+    const status = node('td');status.append(node('span',jobStatus(job),`status status-${job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status) ? 'stopping' : job.status}`),progressNode(job));
+    const title = node('td',undefined,'run-title');const link = button(jobTitle(job),() => showJob(job.id));link.className = 'run-link';link.title = jobTitle(job);title.append(link,node('span',`${job.kind === 'prepare' ? '数据准备' : '分析'} · ${job.id.slice(-8)}`,'run-id'));title.title = job.id;
+    const actor = node('td',job.creator_name || job.creator || '—','run-actor');actor.title = job.creator_name || job.creator || '';
+    const created = node('td',new Date(job.created*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}),'run-time');created.title = new Date(job.created*1000).toLocaleString('zh-CN');
+    const elapsed = node('td',Number.isFinite(job.elapsed_seconds) ? `${job.elapsed_seconds.toFixed(1)} s` : '—','run-duration');
+    const actions = node('td',undefined,'run-actions');actions.append(button('详情',() => showJob(job.id)));
+    if(job.report_artifact_id) {const download = node('a','报告');download.href = API+`/artifacts/${encodeURIComponent(job.report_artifact_id)}/download`;download.setAttribute('download','');actions.append(download);}
+    const available=job.allowed_actions || [];
+    if(available.length) {const more = node('details',undefined,'actions-menu');more.append(node('summary','更多'));const menu=jobActions(job);menu.className='action-options';more.append(menu);actions.append(more);}
+    row.append(status,title,actor,created,elapsed,actions);list.append(row);
+  }
+}
+async function showJob(id) {
+  const generation = state.generation;
+  const revision = ++state.detailRevision;
+  if(state.selectedJob !== id) {$('job-detail-content').replaceChildren(); $('artifact-list').replaceChildren();}
+  state.selectedJob = id;
+  const [detail,artifacts] = await Promise.all([request(`/jobs/${encodeURIComponent(id)}`),request(`/jobs/${encodeURIComponent(id)}/artifacts`)]);
+  if (generation !== state.generation || state.selectedJob !== id || revision !== state.detailRevision) return;
+  $('job-detail').hidden = false; $('job-detail-backdrop').hidden = false; $('job-detail-content').replaceChildren();
+  const job = detail.job || detail; $('job-detail-content').append(node('h3',jobTitle(state.jobs.find(item => item.id === id) || job)),node('p',`${job.id} · ${jobStatus(job)}`,'detail-identity'),jobActions(job));
+  if((detail.creation_choices || []).length) {
+    const card=node('section',null,'job-creation-choices');card.append(node('h4','创建时的选择'));
+    const list=node('dl');
+    for(const choice of detail.creation_choices) list.append(node('dt',choice.label),node('dd',choice.value));
+    card.append(list);$('job-detail-content').append(card);
+  }
+  const storage=job.result_storage;
+  if(storage && storage.state!=='local') {
+    $('job-detail-content').append(node('p',storage.state==='archived' ? '结果保存在归档服务器；加载后可在线查看和下载，无需重新分析。' : `结果传输：${(storage.finished_bytes/1048576).toFixed(1)} / ${(storage.total_bytes/1048576).toFixed(1)} MiB`));
+    if(storage.error_code) $('job-detail-content').append(node('p',errors[storage.error_code] || `结果传输未完成：${storage.error_code}。原始有效结果仍保留，可重试。`));
+  }
+  $('job-detail-content').append(progressNode({...job,progress:detail.progress || job.progress}));
+  if(detail.progress) {
+    const progress = detail.progress, resources = progress.resources || {};
+    $('job-detail-content').append(progressNode(detail));
+    if(Number.isFinite(resources.elapsed_seconds)) $('job-detail-content').append(node('p',`本次执行已用 ${resources.elapsed_seconds.toFixed(1)} 秒`));
+    for(const error of progress.input_errors || []) $('job-detail-content').append(node('p',
+      `${error.name || '输入文件'}：${error.message || errors[error.error_code] || error.error_code}`));
+  }
+  if(job.error_code && job.error_code !== 'analysis_failed') $('job-detail-content').append(node('p',errors[job.error_code] || `任务信息：${job.error_code}`));
+  if(detail.analysis_diagnostic?.resource_limit_kind === 'memory') {
+    const metric=detail.analysis_diagnostic.memory_metric === 'uss' ? '任务进程树独占内存（USS）' : '任务内存';
+    $('job-detail-content').append(node('p',`${metric}超过服务配置的内存预算，分析已停止。`));
+  }
+  if(detail.analysis_diagnostic?.resource_limit_kind === 'wall_time') {
+    const diagnostic=detail.analysis_diagnostic;
+    $('job-detail-content').append(node('p',`任务已运行 ${Math.round(diagnostic.time_observed_seconds)} 秒，超过配置的整体运行时限 ${diagnostic.time_budget_seconds} 秒。`));
+  }
+  if(['output_size','disk_free','cpu_time','process_count'].includes(detail.analysis_diagnostic?.resource_limit_kind)) {
+    const reason={output_size:'分析结果超出服务容量限制',disk_free:'工作区空间不足',cpu_time:'分析超出服务计算限额',process_count:'任务进程数超出服务上限'}[detail.analysis_diagnostic.resource_limit_kind];
+    $('job-detail-content').append(node('p',`${reason}，请联系平台维护人员。`));
+  }
+  if(job.status === 'completed') $('job-detail-content').append(node('p','本轮执行结束；是否充分检查须看报告中的证据、覆盖与预算限制，未知不等于正常或已排除。'));
+  if(detail.progress?.input_notice?.message) $('job-detail-content').append(node('p',detail.progress.input_notice.message));
+  if(job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status)) $('job-detail-content').append(node('p','停止请求已保存，等待后台确认进程退出。'));
+  // Internal coverage and failure diagnostics stay in the backend, not the user-facing reply.
+  const analysisError = detail.analysis_diagnostic?.analysis_error_code;
+  if(analysisError && analysisError !== 'analysis_failed' && !job.error_code) $('job-detail-content').append(node('p',errors[analysisError] || '部分分析未完成。'));
+  if (job.status === 'partial') $('job-detail-content').append(node('p','部分来源未完成；已生成的结果不代表全部输入已检查。'));
+  if (job.status === 'recovery_required') $('job-detail-content').append(node('p','任务失联，等待明确恢复。恢复沿用原任务和预算；重新分析会建立新任务。'));
+  if((detail.attempts || []).length) {
+    $('job-detail-content').append(node('h3','执行尝试（最新在前）'));
+    for(const attempt of detail.attempts) $('job-detail-content').append(node('p',`第 ${attempt.number} 次 · ${labels[attempt.status] || '状态待确认'} · ${stageLabel(attempt.phase,'尚未开始')} · ${new Date(attempt.started*1000).toLocaleString('zh-CN')}${attempt.finished ? ' → ' + new Date(attempt.finished*1000).toLocaleString('zh-CN') : ''}${attempt.reason ? ' · ' + attempt.reason : ''}`));
+    if(detail.attempts_truncated) $('job-detail-content').append(node('p','仅显示最近 20 次执行尝试。'));
+  }
+  $('artifact-list').replaceChildren();
+  for (const artifact of rows(artifacts,'artifacts')) {
+    if(['result.json','analysis.json'].includes(artifact.name)) continue;
+    const row = node('p'); row.append(node('span',artifact.name + ' '));
+    if (artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(button('在线阅读',() => openReport(artifact,id,job.project_id)));
+    if ((artifact.allowed_actions || []).includes('download')) {const link = node('a','下载'); link.href = API + `/artifacts/${encodeURIComponent(artifact.id)}/download`; link.setAttribute('download',''); row.append(link);}
+    $('artifact-list').append(row);
+  }
+  if (!rows(artifacts,'artifacts').length) $('artifact-list').append(node('p',storage?.state==='archived' || storage?.state==='restoring' || storage?.state==='restore_failed' ? '结果已归档，请使用“加载结果”，不需要重新分析。' : '暂无已发布产物；失败或取消的任务可能没有报告。证据不足的已完成分析仍可报告其缺口。'));
+  return job;
+}
+let reportBridge = null;
+function openReport(artifact, jobId, projectId) {
+  const loadId = randomId(); reportBridge = {loadId,jobId,artifactId:artifact.id,projectId};
+  $('report-title').textContent = artifact.name; $('evidence-status').textContent = '证据定位仅限服务登记项；未登记时提供摘要或下载，不自动打开查看器。';
+  $('report-frame').src = API + `/artifacts/${encodeURIComponent(artifact.id)}/online?load_id=${encodeURIComponent(loadId)}`;
+  $('report-dialog').showModal();
+}
+window.addEventListener('message',event => {
+  if (!reportBridge || !$('report-dialog').open || event.source !== $('report-frame').contentWindow || event.origin !== 'null') return;
+  const data = event.data;
+  if (!data || data.type !== 'perfsage.evidence' || data.load_id !== reportBridge.loadId || typeof data.evidence_id !== 'string') return;
+  // The host resolves registered evidence; it never opens a report-supplied URL.
+  document.dispatchEvent(new CustomEvent('workbench-evidence',{detail:{...reportBridge,evidenceId:data.evidence_id}}));
+});
+document.addEventListener('workbench-evidence',event => guarded(async () => {
+  const reference = event.detail;
+  const evidence = await request(`/jobs/${encodeURIComponent(reference.jobId)}/evidence/${encodeURIComponent(reference.evidenceId)}`);
+  if (reportBridge?.loadId !== reference.loadId) return;
+  $('evidence-status').replaceChildren(node('pre',JSON.stringify(evidence.summary || evidence,null,2)));
+  if ((evidence.allowed_actions || []).includes('download') && typeof evidence.asset_id === 'string' && evidence.asset_id) {
+    const link = node('a','下载该证据的原始 Trace');
+    link.href = API + `/projects/${encodeURIComponent(reference.projectId)}/assets/${encodeURIComponent(evidence.asset_id)}/download`;
+    link.setAttribute('download',''); $('evidence-status').append(link);
+  }
+}));
+function showPassword() {$('workspace').hidden = true; $('password-panel').hidden = false; $('password-current').focus();}
+async function loadUsers() {const users = rows(await request('/admin/users'),'users'); $('users-list').replaceChildren(); for(const user of users) $('users-list').append(node('p',`${user.username} · ${user.enabled ? '有效' : '已禁用'} · ${user.id}`));}
+let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
+async function loadClusterPerformance(generation=state.generation) {
+  if(clusterPerformancePending) return;clusterPerformancePending=true;
+  try {
+    const value=await request('/cluster/performance');if(generation!==state.generation) return;
+    const box=$('cluster-performance');box.replaceChildren();const local=value.console;
+    const seconds=local.average_execution_seconds;
+    const rows=[['运行中分析',local.running],['等待中分析',local.waiting],['近一小时完成',`${local.jobs_per_hour} 任务/h`],
+      ['平均执行耗时',typeof seconds==='number'?`${seconds.toFixed(1)} 秒`:'未采集'],['Trace 处理速度','未采集']];
+    if(value.cluster) {
+      rows.push(['集群 Worker 占用',value.cluster.workers_reserved]);
+      for(const stage of value.cluster.stages) rows.push([({'trace-analysis':'Trace 工作单元','result-assembly':'报告汇总','frame-deepening':'深入调查'})[stage.stage]||'计算单元',`${stage.per_minute.toFixed(2)} 单元/分钟`]);
+    }
+    for(const [title,text] of rows) {const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(text)));box.append(card);}
+    $('cluster-performance-status').textContent=`控制台分析任务：近一小时部分成功 ${local.partial}、失败 ${local.failed}、取消 ${local.cancelled}。平均执行耗时含重试、不含排队；集群单元速度采用最近五分钟固定窗口。${value.cluster?`旧提交中 ${value.cluster.unrecorded_commits||0} 份缺少时间记录，未纳入速度统计。`:'集群效率指标尚未接入或暂不可读。'}`;
+  } catch(error) {if(generation===state.generation) $('cluster-performance-status').textContent='效率指标读取失败，已有展示可能已过期。';}
+  finally {clusterPerformancePending=false;}
+}
+function clusterBytes(value) {
+  if(typeof value!=='number'||!Number.isFinite(value)||value<0) return '未采集';
+  return value>=1073741824?`${(value/1073741824).toFixed(1)} GiB`:value>=1048576?`${(value/1048576).toFixed(1)} MiB`:`${(value/1024).toFixed(1)} KiB`;
+}
+async function loadClusterNodes(generation=state.generation) {
+  if(clusterPending) return;clusterPending=true;
+  try {
+    const result=await request(`/cluster/nodes?after=${encodeURIComponent(clusterCursor)}&limit=50`);
+    if(generation!==state.generation) return;
+    const box=$('cluster-nodes');box.replaceChildren();$('cluster-summary').replaceChildren();
+    clusterNext=result.next_cursor;
+    $('cluster-prev').disabled=!clusterPages.length;$('cluster-next').disabled=!clusterNext;
+    if(!result.configured) {$('cluster-status').textContent='尚未接入集群控制面。接入后将在这里显示真实节点，不以本机 Agent 槽位替代。';return;}
+    const summary=result.summary;
+    $('cluster-status').textContent=`状态自动刷新 · 节点约 10 秒上报一次 · 更新于 ${new Date(result.checked_at*1000).toLocaleTimeString('zh-CN')}`;
+    for(const [title,value] of [['已注册节点',summary.total],['在线节点',summary.online],['已隔离节点',summary.quarantined],['注册 Worker 总额',summary.workers_total]]) {
+      const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(value)));$('cluster-summary').append(card);
+    }
+    const names={idle:'在线 · 空闲',busy:'在线 · 计算中',offline:'心跳超时',quarantined:'已隔离',unknown:'状态未知'};
+    for(const item of result.items) {
+      const card=node('article',undefined,'cluster-node'),heading=node('div',undefined,'cluster-node-heading');
+      heading.append(node('h2',item.node_id),node('span',names[item.status]||'状态未知','cluster-state'));card.append(heading);
+      const online=['idle','busy'].includes(item.status),metrics=online?item.metrics:{};
+      card.append(node('p',`Worker ${item.workers_reserved} / ${item.workers_total} · ${item.hold_count} 份资源持有记录`));
+      const meter=node('progress');meter.max=Math.max(1,item.workers_total);meter.value=item.workers_reserved;meter.setAttribute('aria-label','Worker 占用');card.append(meter);
+      card.append(node('p',`CPU ${typeof metrics.cpu_percent==='number'?metrics.cpu_percent.toFixed(1)+'%':'未采集'} · 整机内存 ${clusterBytes(metrics.memory_used)} / ${clusterBytes(metrics.memory_total)}`));
+      card.append(node('p',`网络接收 ${clusterBytes(metrics.network_rx_bps)}/s · 发送 ${clusterBytes(metrics.network_tx_bps)}/s`));
+      card.append(node('p',`预约内存 ${clusterBytes(item.memory_reserved)} · 待释放本地存储 ${clusterBytes(item.storage_reserved)}`,'muted'));
+      card.append(node('p',item.last_seen?`最后心跳 ${new Date(item.last_seen*1000).toLocaleString('zh-CN')}`:'尚无心跳','muted'));
+      if(item.work.length) {
+        const list=node('ul');for(const work of item.work) list.append(node('li',`${work.task_id} · ${stageLabels[work.stage]||({'trace-analysis':'Trace 分析','result-assembly':'汇总报告','frame-deepening':'深入调查'})[work.stage]||'计算任务'}${work.lease_expired?' · 租约过期待恢复':''}${!work.workers?' · 等待资源释放':''}`));card.append(list);
+      }
+      box.append(card);
+    }
+    if(!result.items.length) box.append(node('p','暂无已注册计算节点。'));
+  } catch(error) {if(generation===state.generation) $('cluster-status').textContent='集群状态读取失败，当前展示可能已过期。';}
+  finally {clusterPending=false;}
+}
+$('cluster-next').addEventListener('click',()=>{if(clusterNext&&!clusterPending){clusterPages.push(clusterCursor);clusterCursor=clusterNext;loadClusterNodes();}});
+$('cluster-prev').addEventListener('click',()=>{if(clusterPages.length&&!clusterPending){clusterCursor=clusterPages.pop();loadClusterNodes();}});
+async function loadCodraxSlots(generation = state.generation) {
+  try {
+    const result = await request('/codrax/slots');
+    if(generation !== state.generation) return;
+    const slots = result.items || [], statuses = {busy:'分析运行占用',idle:'工作台空闲',unknown:'占用状态未知',disabled:'未启用',unavailable:'不可用'};
+    $('codrax-slots').replaceChildren();
+    $('codrax-summary').textContent = !result.configuration_complete ? '部分配置无法读取，槽位信息可能不完整。' : !slots.length ? '当前未发现或配置 Codrax 槽位。' : `${slots.length} 个槽位 · ${slots.filter(x => x.status === 'busy').length} 个由分析任务占用 · 更新于 ${new Date(result.checked_at*1000).toLocaleTimeString('zh-CN')}`;
+    for(const slot of slots) {
+      const status = slot.status === 'discovered' ? `已发现，未接入分析 · ${{running:'正在独立运行',idle:'当前无运行进程',unknown:'运行状态未知'}[slot.runtime_status] || '运行状态未知'}` : statuses[slot.status] || '占用状态未知';
+      const visual = slot.status === 'discovered' ? (slot.runtime_status === 'running' ? 'busy' : slot.runtime_status === 'idle' ? 'idle' : 'unknown') : Object.hasOwnProperty.call(statuses,slot.status) ? slot.status : 'unknown';
+      const row = node('div',undefined,`slot-item slot-${visual}`); row.title = `${slot.name}：${status}`; row.tabIndex = 0; row.setAttribute('aria-label',row.title);
+      const meter = node('span',undefined,'slot-meter'); meter.setAttribute('aria-hidden','true');
+      meter.append(node('span',undefined,'slot-block'));
+        row.append(node('strong',slot.name),meter);
+        const variant = agentIconVariant(slot);
+        const icon = node('span',undefined,`codrax-icon robot-color-${variant % 5} robot-expression-${variant % 5} robot-detail-${Math.floor(variant / 5)}`); icon.setAttribute('aria-hidden','true');
+        const head = node('span',undefined,'robot-head'), face = node('span',undefined,'robot-face');
+        face.append(node('span',undefined,'robot-smile')); head.append(face);
+        const body = node('span',undefined,'robot-body'); body.append(node('span',undefined,'robot-core'));
+        icon.append(head,body); row.append(icon);
+        row.append(node('p',{busy:'正在运行',idle:'空闲',unknown:'状态未知',disabled:'未启用',unavailable:'不可用'}[visual],'slot-state'));
+        if(slot.concurrency_per_run) row.append(node('p',`运行调用 ${slot.running_calls ?? '未知'} · 每任务并发 ${slot.concurrency_per_run}`,'slot-count'));
+        const performance = slot.performance;
+        const rate = performance?.throughput_per_minute;
+        row.append(node('p',speedLabel(rate)+(performance?.source === 'last_run' ? '（最近一次）' : ''),'slot-speed'));
+        if(performance) row.append(node('p',`本轮完成 ${performance.successful} 次 · 失败 ${performance.failed} 次`,'slot-count'));
+      for(const id of slot.job_ids || []) {const action = button('查看任务',()=>openAssistantJob(id));action.title = id;row.append(action);}
+      $('codrax-slots').append(row);
+    }
+    return result;
+  } catch(error) {if(generation === state.generation) {
+      const message = '槽位状态读取失败，无法确认是否占用。';$('codrax-summary').textContent = message;
+      const row = node('div',undefined,'slot-item slot-unknown');row.title = message;row.tabIndex = 0;row.setAttribute('aria-label',message);
+      const meter = node('span',undefined,'slot-meter');meter.setAttribute('aria-hidden','true');meter.append(node('span',undefined,'slot-block'));row.append(meter);$('codrax-slots').replaceChildren(row);
+      row.append(node('p','状态未知','slot-state'),node('p','分析速度 暂无数据','slot-speed'));
+  }}
+}
+function agentIconVariant(slot) {
+  const number = String(slot.name || '').match(/(\d+)\s*$/);
+  if(number && Number.isSafeInteger(Number(number[1]))) return (Number(number[1]) % 15 + 14) % 15;
+  let hash = 0;
+  for(const character of String(slot.id || slot.name || 'Codrax')) hash = (Math.imul(hash,31) + character.charCodeAt(0)) >>> 0;
+  return hash % 15;
+}
+function speedLabel(rate) {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0
+    ? `分析速度 ${rate.toFixed(1)} 次/分钟` : '分析速度：暂无实测';
+}
+function updateAssistantScrollButton() {
+  const log=$('assistant-messages');
+  $('assistant-scroll-latest').hidden=!(log.scrollHeight-log.scrollTop-log.clientHeight>80);
+}
+$('assistant-scroll-latest').addEventListener('click',()=>{
+  const log=$('assistant-messages');log.scrollTop=log.scrollHeight;updateAssistantScrollButton();
+});
+$('assistant-messages').addEventListener('scroll',updateAssistantScrollButton,{passive:true});
+window.addEventListener('resize',updateAssistantScrollButton);
+if(typeof MutationObserver!=='undefined')new MutationObserver(updateAssistantScrollButton).observe($('assistant-messages'),{childList:true,subtree:true,characterData:true});
+if(typeof ResizeObserver!=='undefined')new ResizeObserver(updateAssistantScrollButton).observe($('assistant-messages'));
+
+function assistantMessage(text, user = false) {
+  const log = $('assistant-messages');
+  if(user) log.replaceChildren(...[...log.children].filter(item=>item.className!=='chat-welcome'));
+  const message = conversationMessage(text,user);log.append(message);
+  updateConversationPresentation();
+  const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
+  if(conversation) {conversation.transcript=[...(conversation.transcript || []),message].slice(-100);scheduleConversationSave(conversation);}
+  while(log.children.length > 30) log.firstElementChild.remove();
+  log.scrollTop = log.scrollHeight;updateAssistantScrollButton(); return message;
+}
+function openAssistant(open) {
+  $('assistant-panel').hidden = false;tab(open ? 'assistant' : 'jobs');$('assistant-toggle').setAttribute('aria-expanded',String(open));
+  if(open) $('assistant-input').focus(); else $('assistant-toggle').focus();
+}
+async function applyAssistantPlan(plan, generation) {
+  if(generation !== state.generation || !state.user) return;
+  const originConversation=state.assistantConversation;
+  const runMutation=perform=>assistantRunMutation(generation,perform,originConversation);
+  const {action,status = '',query = '',job_id = ''} = plan;
+  const execute=plan.execution==='auto';
+  if(action==='model_info') return;
+  if(action==='browse_directory') {await fillAssistantDirectory(plan.parameters);await browseDirectory(plan.parameters.relative_path);assistantMessage('已打开指定目录。');return;}
+  if(action==='new_conversation') {newAssistantConversation();return;}
+  if(['archive_conversation','delete_conversation','rename_conversation'].includes(action)) {
+    const item=assistantConversations.find(value=>value.id===state.assistantConversation);
+    if(!item) throw new Error('请先打开要操作的对话。');
+    const perform=async()=>{
+      saveAssistantConversation(false);clearTimeout(item.saveTimer);await persistConversation(item);
+      if(action==='delete_conversation') {
+        await request('/conversations/'+encodeURIComponent(item.id),{method:'DELETE',body:{revision:item.revision}});
+        item.deleted=true;assistantConversations.splice(assistantConversations.indexOf(item),1);
+        state.assistantConversation=null;$('assistant-messages').replaceChildren();
+      } else if(action==='archive_conversation') {
+        const result=await request('/conversations/'+encodeURIComponent(item.id),{method:'PATCH',body:{revision:item.revision,archived:true}});
+        Object.assign(item,{archived:true,revision:result.revision});
+      } else {item.title=plan.parameters.name;await persistConversation(item);}
+      renderConversationList();
+    };
+    if(execute) await runMutation(perform);else assistantConfirm(assistantMessage('操作当前对话'),'确认对话操作',generation,perform);return;
+  }
+  if(action==='source_comparison') {
+    if(!Array.isArray(plan.parameters?.sources) || plan.parameters.sources.length!==2) {assistantMessage('请明确目标和基线的两份来源。');return;}
+    const conversation=state.assistantConversation,ids=[],roles={};
+    const check=()=>{assertAssistantContext(generation,conversation);if(generation!==state.generation || conversation!==state.assistantConversation) throw new Error('会话已改变，停止提交分析。');};
+    assistantMessage('正在准备对比来源；未指定目标和基线时，第一份为目标，第二份为基线。');
+    for(const source of plan.parameters.sources) {
+      check();let admitted;
+      if(source.source_kind==='directory') {
+        admitted=await request(`/projects/${encodeURIComponent(state.project.id)}/datasets`,{method:'POST',body:{sources:[{root_id:source.root_id,relative_path:source.relative_path,side:source.side,kind:'trace'}]}});
+      } else if(source.source_kind==='dataset') {
+        admitted={id:source.dataset_id};
+      } else {
+        const groups=await resolveAssistantVersion(source,check);check();
+        admitted=await submitVersionSelection(groups,generation);
+      }
+      check();ids.push(admitted.id);roles[admitted.id]=source.side;
+      await uploadAssistantAttachments(generation,[{id:admitted.id}],text=>assistantMessage(text),()=>conversation!==state.assistantConversation);
+    }
+    check();await fillAssistantAnalysis({...plan.parameters,dataset_ids:ids,dataset_roles:roles});check();
+    if(execute) await runAssistantAnalysis(generation,originConversation);else openAnalysisDialog(generation);return;
+  }
+  if(action==='import_links') {
+    if(!plan.parameters?.urls?.length) {assistantMessage('请提供需要接入的 HTTP 或 HTTPS 下载链接。');return;}
+    const parameters=plan.parameters,prepare=async()=>{
+      const links=parameters.urls.map(url=>({url,side:parameters.side || 'target'}));
+      const draft=JSON.stringify(links);state.assistantLinkKeys ||= new Map();
+      if(!state.assistantLinkKeys.has(draft)) state.assistantLinkKeys.set(draft,randomId());
+      return request(`/projects/${encodeURIComponent(state.project.id)}/download-links`,{method:'POST',body:{links,request_key:state.assistantLinkKeys.get(draft)}});
+    };
+    if(parameters.analysis_kind) await prepareAssistantSourceAnalysis(parameters,generation,'正在下载链接数据并准备分析…',prepare,plan.execution);
+    else if(execute) await runMutation(async()=>{await prepare();await loadDatasets();await loadJobs();assistantMessage('已提交链接下载准备任务。');});
+    else assistantConfirm(assistantMessage('准备下载所选链接。'),'下载数据',generation,prepare);
+    return;
+  }
+  if(action==='delete_dataset' || action==='release_version') {
+    const id=plan.parameters.dataset_ids[0],perform=async()=>{
+      if(action==='delete_dataset') {
+        await request(`/datasets/${encodeURIComponent(id)}`,{method:'DELETE'});
+        state.deletedDatasetIds ||= new Set();state.deletedDatasetIds.add(id);
+        state.datasets=state.datasets.filter(item=>item.id!==id);delete state.datasetRoles?.[id];
+      } else await request(`/datasets/${encodeURIComponent(id)}/release-version`,{method:'POST',body:{}});
+      await loadDatasets();await loadVersionDatasets();assistantMessage('数据操作已提交。');
+    };
+    if(execute) await runMutation(perform);else assistantConfirm(assistantMessage(`操作数据 ${id}`),'确认数据操作',generation,perform);return;
+  }
+  if(action==='window_template') {const answer=assistantMessage('时间窗模板：'),link=node('a','下载 Excel 模板');link.href=API+'/templates/windows.xlsx';link.setAttribute('download','');answer.append(link);return;}
+  if(action==='history') {tab('analysis');$('history-review').open=true;await loadHistoryChoices();assistantMessage('已展示可用于分析对比的历史任务。');return;}
+  if(action==='projects') {const answer=assistantMessage('项目列表：');for(const project of rows(await request('/projects'),'projects'))answer.append(node('p',`${project.name} · ${project.id}`));return;}
+  if(action==='create_project') {
+    const perform=async()=>{await request('/projects',{method:'POST',body:{name:plan.parameters.name}});await enter({user:state.user,csrf:state.csrf});};
+    if(execute) await runMutation(perform);else assistantConfirm(assistantMessage(`创建项目 ${plan.parameters.name}`),'创建项目',generation,perform);return;
+  }
+  if(action==='create_account') {await loadUsers();$('users-dialog').showModal();$('user-name').focus();assistantMessage('已打开账号创建表单，请在表单中填写用户名与密码。');return;}
+  if(action==='statistics') {
+    const data=plan.statistics,answer=assistantMessage(`${data.group_label}统计 · ${data.observation_count} 条已分析记录`);
+    renderStatistics(answer,data);return;
+  }
+  if(action==='chat') {
+    const answer=assistantMessage(plan.reply),conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
+    if(plan.report_job_id) await appendReportCard(answer,plan.report_job_id,generation);
+    const lastUser=conversation?.lastUser || [...(conversation?.history || [])].reverse().find(x=>x.role==='user')?.content;
+    if(lastUser) answer.children[1].append(messageAction('重新生成','M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-2l2 2M4 17l2 2a7 7 0 0 0 12-2',()=>{if($('assistant-form').dataset.busy || state.assistantMutationBusy) return;const history=conversation.history.slice(0,-2);conversation.history=history;state.assistantHistory=history;return sendAssistant(lastUser);}));
+    return;
+  }
+  if(['reports','download','evidence'].includes(action)) {
+    tab('jobs');const job=await showJob(job_id);
+    if(generation !== state.generation) return;
+    if(action === 'evidence') {
+      const id = plan.parameters?.evidence_id;
+      if(!id) {assistantMessage('请提供该任务中已登记的证据 ID。');return;}
+      const evidence = await request(`/jobs/${encodeURIComponent(job_id)}/evidence/${encodeURIComponent(id)}`);
+      if(generation === state.generation) {
+        const answer=assistantMessage(JSON.stringify(evidence.summary || evidence,null,2));
+        if((evidence.allowed_actions || []).includes('download') && evidence.asset_id) {const link=node('a','下载该证据的原始 Trace');link.href=API+`/projects/${encodeURIComponent(job.project_id)}/assets/${encodeURIComponent(evidence.asset_id)}/download`;link.setAttribute('download','');answer.append(link);}
+      }return;
+    }
+    const artifacts = rows(await request(`/jobs/${encodeURIComponent(job_id)}/artifacts`),'artifacts');
+    if(generation !== state.generation) return;
+    const answer = assistantMessage(artifacts.length ? '该任务已发布的输出文件如下，请选择下载或在线阅读。' : '该任务暂无已发布报告或输出文件。');
+    for(const artifact of artifacts) {
+      const row = node('p',artifact.name+' ');
+      if((artifact.allowed_actions || []).includes('download')) {const link=node('a','下载');link.href=API+`/artifacts/${encodeURIComponent(artifact.id)}/download`;link.setAttribute('download','');row.append(link);}
+      if(action === 'reports' && artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(button('在线阅读',() => openReport(artifact,job_id,job.project_id)));
+      answer.append(row);
+    }return;
+  }
+  if(['cancel','resume','rerun','job','archive','load-results','delete_job'].includes(action)) {
+    const detail = await request(`/jobs/${encodeURIComponent(job_id)}`);
+    if(generation !== state.generation) return;
+    const job = detail.job || detail;
+    tab('jobs');
+    if(action === 'job') {await showJob(job.id);const answer=assistantMessage(`${job.id} · ${jobStatus(job)} · ${jobTitle(job)}`);answer.append(progressNode(job),button('打开任务详情',()=>openAssistantJob(job.id)));return;}
+    const message = assistantMessage(`任务 ${job.id} 当前${jobStatus(job)}。${action === 'rerun' ? '重新分析会创建新任务。' : ''}`);
+    if(!(job.allowed_actions || []).includes(action==='delete_job'?'delete':action)) {message.append(node('p','当前状态不支持该操作，请刷新任务详情。'));return;}
+    const perform=async()=>{
+      const result=action==='delete_job' ? await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'}) : await submitJobAction(job,action);
+      await loadJobs();assistantMessage(`${action==='rerun' ? result.id : job.id}：请求已接受。`);
+    };
+    if(execute) await runMutation(perform);
+    else assistantConfirm(message,({cancel:'确认请求取消',resume:'确认恢复',rerun:'确认重新分析',archive:'确认归档结果','load-results':'确认加载结果',delete_job:'确认删除任务'})[action],generation,perform);
+    return;
+  }
+  if(action === 'jobs') {
+    state.assistantJobScope = plan.period || plan.kind ? {period:plan.period || '',kind:plan.kind || '',time_basis:plan.time_basis || 'created'} : null;
+    tab('jobs');$('job-search').value = query;$('job-status-filter').value = status;
+    state.jobQueryRevision = (state.jobQueryRevision || 0)+1;state.jobCursor = null;await loadJobs();
+    if(generation === state.generation) {
+      const periods = {today:'今天',today_morning:'今天上午（北京时间 00:00–12:00）',yesterday:'昨天',yesterday_morning:'昨天上午（北京时间 00:00–12:00）'};
+      const scopeText = state.assistantJobScope ? `${periods[plan.period] || ''}${plan.time_basis === 'started' ? '开始执行的' : '提交的'}${plan.kind === 'analysis' ? '分析任务' : '任务'}：` : '';
+      const message = assistantMessage(`${scopeText}已筛选任务，当前加载 ${state.jobs.length} 条匹配记录。可从列表直接下载已发布的报告。`);
+      for(const job of state.jobs.slice(0,20)) {const row=node('div',`${job.id} · ${jobStatus(job)} · ${jobTitle(job)}`);row.append(progressNode(job),button('查看报告',()=>sendAssistant(`查看 ${job.id} 的报告`,{action:'reports',job_id:job.id})));message.append(row);}
+      if(state.assistantJobScope) message.append(button('清除时间和类型筛选',async () => {state.assistantJobScope=null;state.jobQueryRevision=(state.jobQueryRevision || 0)+1;state.jobCursor=null;await loadJobs();}));
+    }return;
+  }
+  if(action === 'agents') {
+    const result=await loadCodraxSlots();if(generation!==state.generation) return;
+    if(!result) {assistantMessage('Agent 状态读取失败，无法确认占用情况。');return;}
+    const answer=assistantMessage(result.configuration_complete ? '当前 Agent 状态：' : '部分配置无法读取，以下状态可能不完整。');
+    for(const slot of result.items || []) answer.append(node('p',`${slot.name} · ${{busy:'忙碌',idle:'空闲',disabled:'未启用',unavailable:'不可用',unknown:'未知',discovered:'已发现（未接入分析）'}[slot.status] || '未知'} · ${speedLabel(slot.performance?.throughput_per_minute)}`));
+    if(!result.items?.length) answer.append(node('p','没有已配置的 Agent 槽位。'));
+    answer.append(button('打开集群监控',()=>tab('cluster',true)));return;
+  }
+  if(action === 'analysis' || action === 'submit_analysis') {
+    if(execute && plan.parameters?.dataset_ids?.length) {
+      await uploadAssistantAttachments(generation,plan.parameters.dataset_ids.map(id=>({id})),text=>assistantMessage(text),()=>{
+        const current=assistantConversations.find(item=>item.id===originConversation);
+        return originConversation!==state.assistantConversation || !!current?.cancelled;
+      });
+    }
+    await fillAssistantAnalysis(plan.parameters || {});
+    if(generation !== state.generation) return;
+    assertAssistantContext(generation,originConversation);
+    if(execute) await runAssistantAnalysis(generation,originConversation);else openAnalysisDialog(generation);return;
+  }
+  if(action === 'import_directory') {
+    await fillAssistantDirectory(plan.parameters || {});if(generation !== state.generation) return;
+    assertAssistantContext(generation,originConversation);
+    if(plan.parameters?.analysis_kind) {
+      const draft=directoryDraft();
+      await prepareAssistantSourceAnalysis(plan.parameters,generation,'正在加载目录并准备分析配置…',async()=>{
+        if(JSON.stringify(directoryDraft())!==JSON.stringify(draft)) throw new Error('目录选择已改变，请重新确认。');
+        return submitDirectory();
+      },plan.execution);
+      return;
+    }
+    const draft=directoryDraft(), answer=assistantMessage('确认从登记目录导入以下数据：');answer.append(node('pre',JSON.stringify(draft,null,2)));
+    const perform=() => {if($('directory-form').dataset.busy) throw new Error('目录表单正在提交，请等待结果。');if(JSON.stringify(directoryDraft()) !== JSON.stringify(draft)) throw new Error('目录表单已改变，请重新确认。');return submitDirectory();};
+    if(execute) await runMutation(perform);else assistantConfirm(answer,'确认导入',generation,perform);return;
+  }
+  if(action === 'import_version') {
+    await prepareAssistantSourceAnalysis(plan.parameters || {},generation,'正在查找版本并准备分析配置…',async checkCurrent=>{
+      const groups=await resolveAssistantVersion(plan.parameters || {},checkCurrent);checkCurrent();
+      return submitVersionSelection(groups,generation);
+    },plan.execution);return;
+  }
+  if(['upload','directory','version'].includes(action)) {
+    tab('datasets');$('source-select').value = action;$('source-select').dispatchEvent(new Event('change'));
+    if(action === 'directory') await fillAssistantDirectory(plan.parameters || {});
+    if(action === 'upload') {if(plan.parameters?.kind) {if(!['trace','windows'].includes(plan.parameters.kind)) throw new Error('当前上传入口仅支持 Trace / ZIP 和 Excel 时间窗。');$('upload-kind').value=plan.parameters.kind;}}
+    assistantMessage(action === 'version' ? '已打开按版本获取。选择产品和版本后纳入全部 Trace，无需选择文件。' : '已打开数据接入，请选择文件或确认登记目录内的相对路径。');return;
+  }
+  if(action === 'datasets' || action === 'more_datasets') {tab('datasets');await loadDatasets(action === 'more_datasets');if(generation !== state.generation) return;const answer=assistantMessage(`当前加载 ${state.datasets.length} 个数据集。`);for(const data of state.datasets) answer.append(node('p',`${data.id} · ${labels[data.status] || data.status} · ${(data.assets || []).map(x=>x.name).join('、')}`));return;}
+  if(action === 'dataset_files') {
+    const ids=plan.parameters?.dataset_ids || [];
+    tab('datasets');await loadAssistantDatasets(ids);if(generation !== state.generation) return;
+    if(!ids.length) {assistantMessage('请提供数据集 ID，或先查询数据集。');return;}
+    const answer=assistantMessage('所选数据集的原始文件：');
+    for(const id of ids) {const data=state.datasets.find(x=>x.id===id);if(!data) {answer.append(node('p',`${id} 不在当前加载范围，请加载更多数据后选择。`));continue;}
+      for(const asset of data.assets || []) {const link=node('a',asset.name);link.href=API+`/projects/${encodeURIComponent(data.project_id)}/assets/${encodeURIComponent(asset.id)}/download`;link.setAttribute('download','');const row=node('p');row.append(link);answer.append(row);}
+    }return;
+  }
+  if(action === 'profiles' || action === 'roots') {
+    if(action === 'profiles') await loadProfiles(generation);else await loadRoots(generation);
+    if(generation !== state.generation) return;
+    const values=action === 'profiles' ? state.profiles : state.roots;
+    const answer=assistantMessage(action === 'profiles' ? '可用分析配置：' : '已登记数据来源：');
+    for(const value of values || []) answer.append(node('p',`${action === 'profiles' ? profileDisplayName(value) : (value.name || value.label || value.id)} · ${value.id}`));
+    if(!values?.length) answer.append(node('p','当前没有可用项。'));return;
+  }
+  if(action === 'more_jobs') {tab('jobs');if(!state.jobCursor) {assistantMessage('当前筛选范围没有更多任务。');return;}await loadJobs(true);if(generation === state.generation) assistantMessage(`当前加载 ${state.jobs.length} 条任务。`);return;}
+  if(action === 'resources' || action === 'accounts') {await loadUsers();if(generation !== state.generation) return;$('users-dialog').showModal();await loadResources();if(generation !== state.generation) return;assistantMessage(action === 'resources' ? '已打开服务状态与活动任务。' : '已打开账号管理，请在表单中完成账号操作；不要在对话中发送密码。');if(action === 'resources') {const resources=await request('/admin/resources');if(generation === state.generation) assistantMessage(JSON.stringify({limits:resources.limits,jobs:resources.jobs},null,2));}return;}
+  if(action === 'audit') {const value=await request('/admin/audit?limit=20');if(generation !== state.generation) return;const answer=assistantMessage('最近 20 条操作记录：');for(const item of value.items || []) answer.append(node('p',`${new Date(item.created*1000).toLocaleString('zh-CN')} · ${item.actor || '系统'} · ${item.action} · ${item.object_id || ''}`));if(!value.items?.length) answer.append(node('p','暂无操作记录。'));return;}
+  if(action === 'password') {showPassword();assistantMessage('已打开修改密码表单，请在表单中输入密码。');return;}
+  if(action === 'reset_account' || action === 'disable_account') {
+    const id=plan.parameters?.account_id;
+    if(!id) {assistantMessage('请提供账号 ID 或明确用户名，先查询账号管理可查看可用账号。');return;}
+    const users=rows(await request('/admin/users'),'users');if(generation !== state.generation) return;
+    const account=users.find(x=>x.id===id);if(!account) throw new Error('指定账号不存在。');
+    const answer=assistantMessage(action === 'disable_account' ? `确认禁用 ${account.username}（${id}）？其会话将失效，后台任务会请求取消。` : `重置 ${account.username}（${id}）的密码。请在下方密码框填写，不会发送给对话模型。`);
+    if(action === 'disable_account') {
+      const perform=async()=>{await request(`/admin/users/${encodeURIComponent(id)}/disable`,{method:'POST',body:{}});if(id===state.user?.id) signedOut();};
+      if(execute) await runMutation(perform);else assistantConfirm(answer,'确认禁用账号',generation,perform);
+    }
+    else {
+      const label=node('label','新密码'), input=node('input');input.type='password';input.autocomplete='new-password';input.required=true;input.maxLength=1024;label.append(input);answer.append(label);
+      assistantConfirm(answer,'确认重置密码',generation,async () => {if(!input.value.length) throw new Error('密码不能为空。');await request(`/admin/users/${encodeURIComponent(id)}/reset`,{method:'POST',body:{password:input.value}});input.value='';if(id===state.user?.id) signedOut();});
+    }return;
+  }
+  if(action === 'account') {assistantMessage(`当前登录账号：${state.user.username || state.user.id} · ${state.user.id}`);return;}
+  if(action === 'logout') {const answer=assistantMessage('退出后需要重新登录，后台任务继续执行。'),perform=async()=>{await request('/logout',{method:'POST',body:{}});signedOut();};if(execute) await runMutation(perform);else assistantConfirm(answer,'确认退出登录',generation,perform);return;}
+  if(action === 'refresh') {await Promise.all([loadJobs(),loadDatasets(),loadCodraxSlots()]);if(generation === state.generation) assistantMessage('任务、数据和 Agent 状态已刷新。');return;}
+  if(action === 'model_info') return;
+  assistantMessage(plan.target_required ? '请提供任务 ID，或先打开任务详情后明确说“这个任务”。多个结果请先查询并选择。' : '支持任务查询、详情、报告与证据、终止/恢复/重跑、数据接入、分析表单填写与提交确认、Agent、服务状态、操作记录和账号入口。修改任务需先明确目标；历史只使用你显式选择的 ID。');
+}
+function assistantAnalysisSummary(draft) {
+  const lines=['将按以下设置分析，点击“确认提交分析”后提交：'];
+  if(draft.application_name) lines.push(`指定应用：${draft.application_name}；未发现对应问题时保留默认结果并注明`);
+  if(draft.test_case_names?.length || draft.test_case_name)lines.push(`测试用例：${(draft.test_case_names || [draft.test_case_name]).join('、')}（全部执行）`);
+  lines.push(`分析强度：${{low:'低',medium:'中（推荐）',high:'高'}[draft.analysis_intensity || 'medium']}；强度越高，分析速度可能越慢`);
+  if(draft.scheduled_at) lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}（${Intl.DateTimeFormat().resolvedOptions().timeZone}），未到时间不会开始分析`);
+  for(const [index,id] of draft.dataset_ids.entries()) {
+    const data=state.datasets.find(item=>item.id===id);
+    const role=draft.dataset_roles?.[id]==='baseline' ? '基线数据' : '目标数据';
+    lines.push(`${role}：${data?.name || `第 ${index+1} 份数据`}`);
+  }
+  lines.push(`分析内容：${{trace:'丢帧分析',startup:'应用启动分析','fence-gap':'时间窗丢帧分析'}[draft.kind] || '所选分析类型'}`);
+  lines.push(`分析平台：${{all:'安卓和鸿蒙',aosp:'安卓应用',harmony:'鸿蒙应用',guest:'卓易通应用'}[draft.frame_platform] || '所选平台'}`);
+  if(draft.frame_platform_by_side) lines.push(`对比平台：目标${draft.frame_platform_by_side.target==='guest' ? '卓易通应用' : '安卓应用'}，基线${draft.frame_platform_by_side.baseline==='guest' ? '卓易通应用' : '安卓应用'}`);
+  if(draft.kind==='trace') lines.push(`丢帧判定：按${{frame_duration:'帧耗时',frame_interval:'帧间隔',present_fence:'PresentFence 连续性',jank_event_sync:'雷达事件'}[draft.mode] || '所选方式'}识别`);
+  if(draft.windows?.length) lines.push(`分析范围：${draft.windows.map(window=>`${window.start_ms/1000}s～${window.end_ms/1000}s`).join('；')}（Trace 时间轴）`);
+  else if(draft.kind==='fence-gap' || draft.dataset_ids.some(id=>state.datasets.find(item=>item.id===id)?.has_excel_windows)) lines.push('分析范围：Excel 提供的时间窗');
+  const profile=state.profiles.find(item=>item.id===draft.profile_id);
+  if(profile?.name) lines.push(`分析配置：${profileDisplayName(profile)}`);
+  if(draft.history_ids.length) lines.push(`历史结果：对照 ${draft.history_ids.length} 份已选择的结果`);
+  lines.push(`分析强度：${{low:'低',medium:'中',high:'高'}[draft.analysis_intensity || 'medium']}`);
+  if(draft.mode==='frame_duration' && draft.duration_threshold_ms)lines.push(`帧耗时阈值：${draft.duration_threshold_ms} ms`);
+  if(draft.frame_interval_threshold_ms)lines.push(`帧间隔阈值：${draft.frame_interval_threshold_ms} ms`);
+  if(draft.fence_gap_threshold_ms)lines.push(`Fence 间隔阈值（两个 Fence 结束时间之差）：${draft.fence_gap_threshold_ms} ms`);
+  if(draft.scheduled_at)lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}`);
+  return lines.join('\n');
+}
+function assistantConfirm(answer,label,generation,action,acknowledge=true) {
+  const conversation=state.assistantConversation;
+  const control=node('button',label);control.type='button';control.addEventListener('click',async () => {
+    if(control.disabled || state.assistantMutationBusy) return;control.disabled=true;
+    try {state.assistantExecuting=state.activeTab==='assistant';await assistantRunMutation(generation,action,conversation);if(generation === state.generation) {if(acknowledge) assistantMessage('操作已提交，实际结果请查看工作台状态。');saveAssistantConversation();}}
+    catch(error) {if(generation === state.generation) {assistantMessage(error.message);control.disabled=false;}}
+    finally {state.assistantExecuting=false;}
+  });answer.append(control);
+}
+function assertAssistantContext(generation,conversation) {
+  if(generation!==state.generation || !state.user || conversation!==state.assistantConversation || assistantConversations.find(item=>item.id===conversation)?.cancelled)throw new Error('登录、会话或等待状态已改变，请重新发起操作。');
+}
+async function assistantRunMutation(generation,action,conversation=state.assistantConversation) {
+  if(state.assistantMutationBusy) throw new Error('已有操作正在提交，请等待结果。');
+  assertAssistantContext(generation,conversation);
+  state.assistantMutationBusy=true;
+  try {
+    assertAssistantContext(generation,conversation);
+    return await action();
+  } finally {state.assistantMutationBusy=false;}
+}
+async function runAssistantAnalysis(generation,conversation=state.assistantConversation) {
+  assertAssistantContext(generation,conversation);
+  assistantMessage(assistantAnalysisSummary(analysisDraft()));
+  await assistantRunMutation(generation,async()=>{
+    const job=await submitAnalysis();
+    if(generation===state.generation && conversation===state.assistantConversation) {
+      state.selectedJob=job.id;tab('assistant',true);
+      const answer=assistantMessage(`${jobTitle(job)} · ${job.reused?'已关联相同任务':'分析已提交'}`);answer.dataset.task='analysis';
+      if(job.reused && job.status==='completed') await appendReportCard(answer,job.id,generation);
+      else answer.append(assistantJobProgress(job));
+    }
+  },conversation);
+}
+async function fillAssistantAnalysis(parameters) {
+  const generation=state.generation;
+  $('analysis-application').value=parameters.application_name || '';
+  const applicationOnly=parameters.application_name && Object.keys(parameters).every(key=>['application_name','dataset_ids'].includes(key));
+  if(applicationOnly) {
+    const selected=[...$('dataset-selection').querySelectorAll('input:checked')].map(x=>x.value).sort();
+    if(!parameters.dataset_ids || JSON.stringify(selected)===JSON.stringify([...parameters.dataset_ids].sort())) return;
+  }
+  $('analysis-intensity').value=parameters.analysis_intensity || 'medium';
+  setDurationThreshold(33.3);
+  for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) $(field).value=String(value);
+  if(parameters.dataset_ids) {
+    const selected=new Set(parameters.dataset_ids);
+    const traceNames=state.datasets.filter(d=>selected.has(d.id)).flatMap(d=>d.assets || []).filter(a=>a.kind==='trace').map(a=>a.name || '');
+    $('platform-select').value=traceNames.length && traceNames.every(name=>/\.sys$/i.test(name)) ? 'harmony' : traceNames.length && traceNames.every(name=>/\.(?:ftrace|systrace)$/i.test(name)) ? 'aosp' : 'all';
+    $('mode-select').value='frame_duration';$('kind-select').value='trace';
+  }
+  if(parameters.duration_threshold_ms) setDurationThreshold(parameters.duration_threshold_ms);
+  if(parameters.frame_interval_threshold_ms) $('frame-interval-threshold-number').value=String(parameters.frame_interval_threshold_ms);
+  if(parameters.fence_gap_threshold_ms) $('fence-gap-threshold-number').value=String(parameters.fence_gap_threshold_ms);
+  if(parameters.scheduled_at) {
+    const date=new Date(parameters.scheduled_at);
+    if(!Number.isFinite(date.getTime()) || date.getTime()<=Date.now()) throw new Error('预约时间已经过去，请重新指定。');
+    const local=new Date(date.getTime()-date.getTimezoneOffset()*60000);
+    $('analysis-scheduled-at').value=local.toISOString().slice(0,16);
+  } else if(parameters.dataset_ids) $('analysis-scheduled-at').value='';
+  if(parameters.dataset_ids) {
+    await loadAssistantDatasets(parameters.dataset_ids);const wanted=new Set(parameters.dataset_ids);
+    if(generation !== state.generation || !state.user) throw new Error('登录状态已改变。');
+    const traceNames=state.datasets.filter(data=>wanted.has(data.id)).flatMap(data=>data.assets || []).filter(asset=>asset.kind==='trace').map(asset=>asset.name || '');
+    $('platform-select').value=traceNames.length && traceNames.every(name=>/\.sys$/i.test(name)) ? 'harmony' : traceNames.length && traceNames.every(name=>/\.(?:ftrace|systrace)$/i.test(name)) ? 'aosp' : 'all';
+    const inputs=[...$('dataset-selection').querySelectorAll('input')];
+    if([...wanted].some(id=>!inputs.some(input=>input.value===id))) throw new Error('指定数据未准备完成或不在当前加载范围，请先选择数据。');
+    for(const input of inputs) input.checked=wanted.has(input.value);
+    state.datasetRoles ||= {};
+    for(const [index,id] of parameters.dataset_ids.entries()) state.datasetRoles[id]=parameters.dataset_roles?.[id] || (parameters.dataset_ids.length===2 && index===1 ? 'baseline' : 'target');
+    for(const select of $('dataset-selection').querySelectorAll('select')) select.value=state.datasetRoles[select.dataset.id] || 'target';
+    updateProfiles();for(const option of $('analysis-test-case').options)option.selected=false;updateTestCases();
+    if(!parameters.history_ids) {state.historySelected=new Map();renderHistoryChoices();}
+  }
+  if(parameters.profile_id) {if(![...$('profile-select').options].some(x=>x.value===parameters.profile_id)) throw new Error('分析配置不适用于所选数据。');$('profile-select').value=parameters.profile_id;}
+  if(parameters.dataset_ids) state.analysisTimeRange=null;
+  if(parameters.time_range) {
+    const range=parameters.time_range;
+    if(!Number.isFinite(range.start_ms) || !Number.isFinite(range.end_ms) || range.start_ms<0 || range.end_ms<=range.start_ms) throw new Error('分析时间窗无效。');
+    state.analysisTimeRange={...range,dataset_ids:[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value)};
+  }
+  if(parameters.analysis_kind) { const hasExcel=updateAnalysisRanges(); if(!['trace','fence-gap','startup'].includes(parameters.analysis_kind)) throw new Error('请选择丢帧分析或应用启动分析。'); if(parameters.analysis_kind==='fence-gap' && !hasExcel && !state.analysisTimeRange) throw new Error('时间窗分析需要 Excel 或明确的起止时间。'); $('kind-select').value=parameters.analysis_kind==='startup' ? 'startup' : 'trace';updateAnalysisRanges(); }
+  if(parameters.mode) { if(!['frame_duration','present_fence','jank_event_sync','frame_interval'].includes(parameters.mode)) throw new Error('当前控制台不提供此故障识别方式，请选择帧耗时、Fence、雷达或帧间隔。'); $('mode-select').value=parameters.mode; }
+  if(parameters.history_ids) {state.historySelected=new Map(parameters.history_ids.map(id=>[id,state.jobs.find(job=>job.id===id) || {id,kind:'analysis'}]));renderHistoryChoices();}
+  if(parameters.frame_platform) $('platform-select').value=parameters.frame_platform;
+  if(parameters.frame_platform_by_side) $('platform-select').value=parameters.frame_platform_by_side.target==='guest' ? 'guest_vs_aosp' : 'aosp_vs_guest';
+  if(parameters.test_case_names || parameters.test_case_name) {
+    const names=parameters.test_case_names || [parameters.test_case_name];
+    const options=[...$('analysis-test-case').options];
+    if(!names.every(name=>options.some(option=>option.value===name)))throw new Error('指定用例不在所选数据中，请核对用例名称。');
+    for(const option of options)option.selected=names.includes(option.value);
+    updateTestCaseSummary();
+  }
+  updateAnalysisRanges();
+}
+async function loadAssistantDatasets(ids) {
+  const generation=state.generation;
+  if(!ids.length || ids.some(id=>!state.datasets.some(data=>data.id===id))) await loadDatasets();
+  if(generation !== state.generation || !state.user) return;
+  if(ids.some(id=>!state.datasets.some(data=>data.id===id)) && state.datasetCursor) await loadDatasets(true);
+}
+async function fillAssistantDirectory(parameters) {
+  const generation=state.generation;
+  tab('datasets');$('source-select').value='directory';$('source-select').dispatchEvent(new Event('change'));
+  await loadRoots(state.generation);
+  if(generation !== state.generation || !state.user) throw new Error('登录状态已改变。');
+  if(parameters.root_id) $('root-select').value=parameters.root_id;
+  if(parameters.relative_path) $('relative-path').value=parameters.relative_path;
+}
+async function sendAssistant(message, shortcut) {
+  if(!state.user || $('assistant-form').dataset.busy || state.assistantMutationBusy) return;
+  if(!state.assistantConversation) newAssistantConversation();
+  const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
+  if(!conversation) return;
+  conversation.lastUser=message;
+  if(conversation && conversation.title==='新对话') {conversation.title=message.slice(0,24);selectAssistantConversation(conversation.id);}
+  openAssistant(true); assistantMessage(message,true);
+  const generation = state.generation;
+  conversation.busy=true;conversation.cancelled=false;conversation.controller=typeof AbortController!=='undefined'?new AbortController():null;
+  const activity=assistantActivity(conversation);saveAssistantConversation();updateAssistantComposer();
+  const profile=$('profile-select').value,selectedJob=state.selectedJob;
+  let preview=null,previewText='',previewFrame=null;
+  const flushPreview=()=>{previewFrame=null;if(preview && !preview.hidden && state.assistantConversation===conversation.id) {
+    const log=$('assistant-messages'),follow=log.scrollHeight-log.scrollTop-log.clientHeight<100;
+    renderChatText(preview.children[0],previewText);if(follow) log.scrollTop=log.scrollHeight;
+  }};
+    try {
+      if(shortcut) {state.assistantExecuting=true;await applyAssistantPlan(shortcut,generation);return;}
+      await uploadAssistantAttachments(generation,conversation.attachments,activity.update,()=>conversation.cancelled);
+      if(conversation.cancelled) throw new Error('已停止等待；附件保留在数据接入中。');
+      activity.update('正在理解请求并生成分析草案…');
+      const attachment_ids=conversation.attachments.map(x=>x.id).filter(Boolean);
+      const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
+      const result = await request(streaming?'/assistant/stream':'/assistant/plan',{method:'POST',signal:conversation.controller?.signal,timeout_ms:125000,
+        ...(streaming?{onEvent:event=>{
+          if(generation!==state.generation || conversation.cancelled || state.assistantConversation!==conversation.id) return;
+          if(event.type==='status') activity.update(event.message);
+          if(event.type==='text') {
+            activity.update('正在生成回答（待校验）…');
+            if(!preview) {preview=conversationMessage('');preview.setAttribute('aria-busy','true');$('assistant-messages').append(preview);}
+            previewText=event.text;
+            if(previewFrame===null) previewFrame=requestAnimationFrame(flushPreview);
+          }
+        }}:{}),body:{message,history:conversation.history || [],attachment_ids,profile_id:profile,...(selectedJob ? {selected_job_id:selectedJob} : {})}});
+      if(preview) preview.hidden=true;
+      if(generation !== state.generation) return;
+      conversation.history=[...(conversation.history || []),{role:'user',content:message},
+        {role:'assistant',content:result.plan?.action==='chat'?result.plan.reply.slice(0,4096):`已返回操作建议：${result.plan?.action || 'help'}`}].slice(-6);
+      if(state.assistantConversation!==conversation.id) {conversation.pendingResult=result;activity.update('请求已处理，返回此对话查看操作建议。');return;}
+      state.assistantHistory=conversation.history;state.assistantExecuting=true;
+      if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);
+      if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},generation);
+    } catch(error) {activity.update(error.message);}
+    finally {if(previewFrame!==null) cancelAnimationFrame(previewFrame);if(preview) preview.hidden=true;state.assistantExecuting=false;conversation.busy=false;activity.finish();if(state.assistantConversation===conversation.id) {saveAssistantConversation();updateAssistantComposer();}else guarded(()=>persistConversation(conversation));}
+}
+$('assistant-toggle').addEventListener('click',() => openAssistant(true));
+$('assistant-close').addEventListener('click',() => openAssistant(false));
+$('assistant-panel').addEventListener('keydown',event => {if(event.key === 'Escape') openAssistant(false);});
+$('assistant-form').addEventListener('submit',event => {event.preventDefault();if($('assistant-form').dataset.busy || state.assistantMutationBusy) return;const message = $('assistant-input').value.trim();if(message) {$('assistant-input').value = '';sendAssistant(message);}});
+const assistantShortcuts = {'查看正在运行的任务':{action:'jobs',status:'running'},'查看 Agent 状态':{action:'agents'},'新建分析':{action:'analysis'}};
+document.querySelectorAll('[data-assistant]').forEach(item => item.addEventListener('click',() => sendAssistant(item.dataset.assistant,assistantShortcuts[item.dataset.assistant])));
+// Persist only text and verified references, never DOM actions or file bytes.
+const assistantConversations=[];
+function updateConversationPresentation() {
+  const populated=[...$('assistant-messages').children].some(x=>x.className!=='chat-welcome' && !x.hidden);
+  $('assistant-panel').dataset.empty=String(!populated);
+}
+function messageAction(label,path,action) {
+  const control=button('',action);control.setAttribute('aria-label',label);control.title=label;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),shape=document.createElementNS('http://www.w3.org/2000/svg','path');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');shape.setAttribute('d',path);svg.append(shape);control.append(svg);return control;
+}
+function statisticsCsv(rows, groupLabel) {
+  const cell=value=>'"'+String(typeof value==='string' && /^(?:\s*[=+@\-]|[\t\r])/.test(value)?"'"+value:value).replace(/"/g,'""')+'"';
+  return '\ufeff'+[[groupLabel,'版本侧','已分析记录数','区间总时长(ms)','主要根因影响时长(ms)','已知影响记录数','生成工具'],
+    ...rows.map(row=>[row.name,row.side,row.count,row.duration_ms,row.impact_ms,row.impact_known_count,'Codrax'])].map(row=>row.map(cell).join(',')).join('\r\n');
+}
+function renderStatistics(answer,data) {
+  const box=node('section',undefined,'chat-statistics'),controls=node('div',undefined,'statistics-controls');
+  let sortKey=data.query.metric,descending=true;
+  const metric=node('select'),filter=node('input');
+  metric.setAttribute('aria-label','统计指标');filter.setAttribute('aria-label','筛选统计类别');filter.placeholder='筛选类别…';
+  for(const [value,label] of [['count','记录数量'],['duration_ms','区间总时长'],['impact_ms','主要根因影响时长']]) {const item=node('option',label);item.value=value;metric.append(item);}
+  metric.value=data.query.metric;
+  const plot=node('div',undefined,'statistics-plot'),caption=node('p'),table=node('table'),scroll=node('div',undefined,'statistics-table-scroll');scroll.append(table);
+  const selectedRows=()=>data.rows.filter(row=>row.name.toLowerCase().includes(filter.value.trim().toLowerCase())).sort((a,b)=>{
+    const difference=typeof a[sortKey]==='number'?a[sortKey]-b[sortKey]:String(a[sortKey]).localeCompare(String(b[sortKey]),'zh-CN');return descending?-difference:difference;
+  });
+  const csv=button('导出筛选 CSV',()=>{const blob=new Blob([statisticsCsv(selectedRows(),data.group_label)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),link=node('a');link.href=url;link.download='statistics.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+  const excel=node('a','导出全量 Excel');excel.href=API+`/jobs/${encodeURIComponent(data.job_id)}/statistics?`+new URLSearchParams({...data.query,format:'xlsx'});excel.setAttribute('download','');
+  const detail=button('查看分析任务',()=>openAssistantJob(data.job_id));
+  controls.append(metric,filter,csv,excel,detail);box.append(controls,caption,plot,scroll,node('p',data.scope,'statistics-accounting'),node('p',data.accounting,'statistics-accounting'),node('p','Codrax','codrax-statistics-watermark'));answer.append(box);
+  answer.statisticsRef={job_id:data.job_id,...data.query};
+  const number=value=>Number(value).toLocaleString('zh-CN',{maximumFractionDigits:3});
+  const svgNode=(tag,attrs={},text)=>{const item=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,value] of Object.entries(attrs)) item.setAttribute(key,String(value));if(text!==undefined) item.textContent=text;return item;};
+  function redraw() {
+    answer.statisticsRef={...data.query,job_id:data.job_id,chart:'auto',metric:metric.value};
+    const rows=selectedRows(),key=metric.value,unit=key==='count'?'条':'ms',total=rows.reduce((sum,row)=>sum+row[key],0);
+    const chartType=rows.length<2 ? 'table' : data.chart==='pie' && key==='count' ? 'pie' : 'bar';
+    caption.textContent=`筛选后 ${rows.length} 个类别 · 合计 ${number(total)} ${unit}（数量按记录去重，时长按记录累计）`;
+    table.replaceChildren();const head=node('thead'),headRow=node('tr');
+    for(const [field,label] of [['name',data.group_label],['side','版本侧'],['count','记录数'],['duration_ms','区间时长(ms)'],['impact_ms','主要根因影响(ms)'],['impact_known_count','已知影响记录数']]) {
+      const th=node('th'),sort=button(label+(sortKey===field?(descending?' ↓':' ↑'):''),()=>{descending=sortKey===field?!descending:true;sortKey=field;redraw();});sort.setAttribute('aria-label','按'+label+'排序');th.append(sort);headRow.append(th);
+    }
+    head.append(headRow);const body=node('tbody');
+    for(const row of rows) {const tr=node('tr');for(const value of [row.name,row.side==='target'?'目标':'基线',row.count,row.duration_ms,row.impact_ms,row.impact_known_count]) tr.append(node('td',typeof value==='number'?number(value):value));body.append(tr);}
+    table.append(head,body);plot.replaceChildren();plot.hidden=chartType==='table';
+    if(!rows.length) {plot.append(node('p','没有符合筛选条件的记录。'));return;}
+    if(chartType==='table') return;
+    const items=rows.slice(0,20),max=Math.max(1,...items.map(row=>row[key])),svg=svgNode('svg',{viewBox:`0 0 720 ${chartType==='bar'?items.length*34+32:330}`,role:'img','aria-label':`${data.group_label} ${chartType==='pie'?'饼图':'柱状图'}，单位${unit}`});
+    const tip=row=>`${row.name} · ${row.side==='target'?'目标':'基线'}：${number(row[key])} ${unit}`;
+    const select=row=>{filter.value=row.name;redraw();};
+    const selectable=(shape,row)=>{shape.append(svgNode('title',{},tip(row)));shape.setAttribute('tabindex','0');shape.setAttribute('role','button');shape.setAttribute('aria-label',tip(row));shape.addEventListener('click',()=>select(row));shape.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' ') {event.preventDefault();select(row);}});return shape;};
+    if(chartType==='bar') {
+      items.forEach((row,index)=>{const y=16+index*34;svg.append(svgNode('text',{x:0,y:y+16},row.name.length>24?row.name.slice(0,24)+'…':row.name));svg.append(selectable(svgNode('rect',{x:250,y,width:400*row[key]/max,height:22,rx:4,fill:row.side==='target'?'#333':'#999'}),row));svg.append(svgNode('text',{x:658,y:y+16},number(row[key])));});
+    } else if(chartType==='pie') {
+      if(total<=0) {plot.append(node('p','当前指标总值为0，无法绘制占比。'));return;}
+      let angle=-Math.PI/2;
+      items.forEach((row,index)=>{const next=angle+row[key]/total*Math.PI*2,color=`hsl(215 10% ${25+index%10*6}%)`;
+        if(row[key]>0) {const shape=row[key]===total?svgNode('circle',{cx:160,cy:160,r:125,fill:color}):svgNode('path',{d:`M160 160 L${160+125*Math.cos(angle)} ${160+125*Math.sin(angle)} A125 125 0 ${next-angle>Math.PI?1:0} 1 ${160+125*Math.cos(next)} ${160+125*Math.sin(next)} Z`,fill:color,stroke:'#fff','stroke-width':1});svg.append(selectable(shape,row));}
+        svg.append(svgNode('text',{x:310,y:18+index*15},`${row.name.slice(0,24)} · ${number(row[key])} ${unit} · ${number(row[key]/total*100)}%`));angle=next;
+      });
+    }
+    plot.append(svg);if(rows.length>20) plot.append(node('p','图中显示当前排序前20项；表格和CSV保留全部筛选记录。'));
+  }
+  metric.addEventListener('change',()=>{sortKey=metric.value;descending=true;redraw();});filter.addEventListener('input',redraw);redraw();
+}
+// Render a bounded Markdown subset with DOM nodes, never model-provided HTML.
+function chatInline(parent,text) {
+  const pattern=/(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\(([^\s)]+)\))/g;
+  let start=0,match;
+  while((match=pattern.exec(text))) {
+    if(match.index>start) parent.append(document.createTextNode(text.slice(start,match.index)));
+    if(match[2]) parent.append(node('strong',match[2]));
+    else if(match[3]) parent.append(node('code',match[3]));
+    else {
+      let url;try {url=new URL(match[5],location.origin);}catch {}
+      if(url && ['https:','http:'].includes(url.protocol)) {
+        const link=node('a',match[4]);link.href=url.href;link.rel='noopener noreferrer';link.target='_blank';parent.append(link);
+      } else parent.append(document.createTextNode(match[0]));
+    }
+    start=pattern.lastIndex;
+  }
+  if(start<text.length) parent.append(document.createTextNode(text.slice(start)));
+}
+function renderChatText(content,text,user=false) {
+  text=String(text ?? '');content.replaceChildren();content.dataset.rawText=text;
+  content.className=user?'chat-message-text':'chat-message-text chat-prose';
+  if(user) {content.textContent=text;return;}
+  const lines=text.replace(/\r\n/g,'\n').split('\n');let i=0;
+  const add=(tag,value,parent=content)=>{const item=node(tag);chatInline(item,value);parent.append(item);return item;};
+  const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(x=>x.trim());
+  while(i<lines.length) {
+    const line=lines[i];
+    if(!line.trim()) {i++;continue;}
+    if(/^```/.test(line.trim())) {
+      const body=[];i++;while(i<lines.length && !/^```/.test(lines[i].trim())) body.push(lines[i++]);
+      const pre=node('pre');pre.append(node('code',body.join('\n')));content.append(pre);i++;continue;
+    }
+    if(line.includes('|') && i+1<lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1])) {
+      const wrap=node('div',undefined,'chat-table-wrap'),table=node('table'),head=node('thead'),row=node('tr');
+      cells(line).forEach(value=>add('th',value,row));head.append(row);table.append(head);const body=node('tbody');i+=2;
+      while(i<lines.length && lines[i].trim() && lines[i].includes('|')) {const row=node('tr');cells(lines[i++]).forEach(value=>add('td',value,row));body.append(row);}
+      table.append(body);wrap.append(table);content.append(wrap);continue;
+    }
+    const heading=/^\s*(#{1,3})\s+(.+)$/.exec(line);
+    if(heading) {add('h'+(heading[1].length+1),heading[2]);i++;continue;}
+    const bullet=/^\s*(?:[-*]|\d+[.)])\s+(.+)$/.exec(line);
+    if(bullet) {
+      const ordered=/^\s*\d/.test(line),list=node(ordered?'ol':'ul');
+      while(i<lines.length) {const next=(ordered?/^\s*\d+[.)]\s+(.+)$/:/^\s*[-*]\s+(.+)$/).exec(lines[i]);if(!next) break;add('li',next[1],list);i++;}
+      content.append(list);continue;
+    }
+    const paragraph=[line];i++;
+    while(i<lines.length && lines[i].trim() && !/^\s*(?:#{1,3}\s|[-*]\s|\d+[.)]\s|```)/.test(lines[i]) && !(lines[i].includes('|') && i+1<lines.length && /^[\s|:-]+$/.test(lines[i+1]))) paragraph.push(lines[i++]);
+    add('p',paragraph.join('\n'));
+  }
+}
+function conversationMessage(text,user=false) {
+  const message=node('div',undefined,user?'assistant-question':'assistant-answer');
+  const content=node('div');renderChatText(content,text,user);message.append(content);
+  const tools=node('div',undefined,'chat-message-tools');
+  tools.append(messageAction('复制','M9 9h11v11H9zM5 15H4V4h11v1',async()=>{if(typeof navigator==='undefined' || !navigator.clipboard) throw new Error('浏览器不支持复制，请手动选择文本。');await navigator.clipboard.writeText(content.dataset.rawText ?? content.textContent);notice('已复制');}));
+  if(user) tools.append(messageAction('编辑后重发','m4 16 12-12 4 4-12 12H4zM13 7l4 4',()=>{if($('assistant-form').dataset.busy) return;$('assistant-input').value=content.textContent;$('assistant-input').focus();}));
+  message.append(tools);return message;
+}
+async function appendReportCard(answer,jobId,generation=state.generation) {
+  answer.reportRef=jobId;
+  const card=node('section',undefined,'chat-report-card');card.append(node('strong','完整分析报告'));
+  answer.append(card);
+  try {
+    const [detail,artifacts]=await Promise.all([request(`/jobs/${encodeURIComponent(jobId)}`),request(`/jobs/${encodeURIComponent(jobId)}/artifacts`)]);
+    if(generation!==state.generation) return;
+    const job=detail.job || detail,report=rows(artifacts,'artifacts').find(x=>['codrax-report.html','report.html'].includes(x.name) && x.media_type==='text/html');
+    if(!report) {card.append(node('p','报告暂不可用，请查看任务状态。'));return;}
+    card.append(node('p',jobTitle(job)));
+    const actions=node('div',undefined,'chat-report-actions'),allowed=report.allowed_actions || [];
+    if(allowed.includes('online')) actions.append(button('在线阅读',()=>openReport(report,jobId,job.project_id)));
+    if(allowed.includes('download')) {const link=node('a','下载报告');link.href=API+`/artifacts/${encodeURIComponent(report.id)}/download`;link.setAttribute('download','');actions.append(link);}
+    card.append(actions);
+  } catch(error) {if(generation===state.generation) card.append(node('p','报告链接暂不可用，可稍后从任务管理打开。'));}
+}
+function conversationSnapshot(item) {
+  const messages=(item.transcript || item.messages || []).filter(x=>x.className==='assistant-question' || x.className==='assistant-answer').map(x=>({role:x.className==='assistant-question'?'user':'assistant',content:((x.statisticsRef || x.reportRef)?(x.children[0].dataset.rawText ?? x.children[0].textContent):[...x.children].filter(c=>c.className!=='chat-message-tools').map(c=>c.dataset.rawText ?? c.textContent).join('\n')).slice(0,32768),...(x.statisticsRef?{statistics:x.statisticsRef}:{}),...(x.reportRef?{report_job_id:x.reportRef}:{})}));
+  if(item.pendingResult) {const result=item.pendingResult,content=result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768)});}
+  return {title:item.title,messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,draft:(item.input || '').slice(0,4096)};
+}
+function scheduleConversationSave(item) {
+  clearTimeout(item.saveTimer);item.saveTimer=setTimeout(()=>{if(state.assistantConversation===item.id) saveAssistantConversation(false);guarded(()=>persistConversation(item));},600);
+}
+async function persistConversation(item) {
+  if(!state.user || item.owner!==state.user.id || item.unloaded || item.conflict || item.deleted) return;
+  const generation=state.generation,snapshot=conversationSnapshot(item);
+  item.saveQueue=(item.saveQueue || Promise.resolve()).catch(()=>{}).then(async()=>{
+    if(generation!==state.generation || !state.user || item.conflict || item.deleted) return;
+    try {const result=await request('/conversations/'+encodeURIComponent(item.id),{method:'PUT',body:{revision:item.revision || 0,snapshot}});if(generation===state.generation) {item.revision=result.revision;item.updated=Date.now()/1000;}}
+    catch(error) {if(error.code==='conversation_changed') item.conflict=true;throw error;}
+  });return item.saveQueue;
+}
+async function loadSavedConversations() {
+  const generation=state.generation;
+  const result=await request('/conversations?'+new URLSearchParams({query:$('conversation-search').value || '',archived:String($('conversation-archived').checked || false)}));
+  if(generation!==state.generation) return;
+  const saved=rows(result,'items');
+  state.conversationListing=saved;
+  for(const item of saved) if(!assistantConversations.some(x=>x.id===item.id)) assistantConversations.push({...item,owner:state.user.id,unloaded:true});
+  renderConversationList();
+  if(!state.assistantConversation && saved.length && !$('conversation-search').value && !$('conversation-archived').checked) await openSavedConversation(saved.reduce((latest,item)=>item.updated>latest.updated?item:latest).id);
+}
+async function openSavedConversation(id) {
+  const item=assistantConversations.find(x=>x.id===id);if(!item) return;
+  if(item.unloaded || item.conflict) {
+    const generation=state.generation,data=await request('/conversations/'+encodeURIComponent(id));if(generation!==state.generation) return;
+    const value=data.snapshot,transcript=value.messages.map(x=>{
+      const message=conversationMessage(x.content,x.role==='user');
+      if(x.report_job_id) {message.reportRef=x.report_job_id;appendReportCard(message,x.report_job_id,generation);}
+      if(x.statistics) {
+        message.statisticsRef=x.statistics;
+        message.append(button('加载图表与表格',async()=>{
+          const ref=x.statistics,{job_id,...query}=ref,currentGeneration=state.generation;
+          const result=await request(`/jobs/${encodeURIComponent(job_id)}/statistics?`+new URLSearchParams(query));
+          if(currentGeneration!==state.generation) return;
+          message.replaceChildren(...[...message.children].slice(0,2));renderStatistics(message,result);
+        }));
+      }
+      return message;
+    });
+    Object.assign(item,{...data,title:value.title,transcript,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id,unloaded:false,conflict:false});
+  if(item.selectedJob) {const link=node('div',undefined,'assistant-answer');link.append(node('p','此会话关联的分析任务'),button('查看任务',()=>openAssistantJob(item.selectedJob)));item.messages.push(link);}
+  }
+  selectAssistantConversation(id);
+}
+function renderConversationList() {
+  const search=($('conversation-search').value || '').toLowerCase(),archived=!!$('conversation-archived').checked;
+  const known=new Set((state.conversationListing || []).map(x=>x.id));
+  const items=assistantConversations.filter(x=>!!x.archived===archived && (!search || known.has(x.id) || x.title.toLowerCase().includes(search))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned) || (b.updated || 0)-(a.updated || 0));
+  $('assistant-conversations').replaceChildren();
+  for(const item of items) {
+    const row=node('div',undefined,'conversation-row'),control=button((item.pinned?'★ ':'')+item.title,()=>openSavedConversation(item.id));control.setAttribute('aria-current',String(item.id===state.assistantConversation));
+    const menu=node('details'),summary=node('summary','⋯');summary.setAttribute('aria-label',item.title+'的会话操作');menu.append(summary);
+    const change=async changes=>{if(item.busy) throw new Error('请等待当前回复完成。');await openSavedConversation(item.id);saveAssistantConversation(false);clearTimeout(item.saveTimer);await persistConversation(item);const result=await request('/conversations/'+encodeURIComponent(item.id),{method:'PATCH',body:{revision:item.revision,...changes}});Object.assign(item,changes,{revision:result.revision});renderConversationList();};
+    menu.append(button(item.pinned?'取消置顶':'置顶',()=>change({pinned:!item.pinned})),button('重命名',async()=>{await openSavedConversation(item.id);const title=window.prompt('会话名称',item.title);if(!title?.trim()) return;item.title=title.trim().slice(0,128);await persistConversation(item);renderConversationList();}),button(item.archived?'取消归档':'归档',()=>change({archived:!item.archived})),button('删除对话',async()=>{if(item.busy) throw new Error('请等待当前回复完成。');if(!window.confirm('仅删除对话记录，不删除报告或停止任务。继续？')) return;await openSavedConversation(item.id);clearTimeout(item.saveTimer);await persistConversation(item);await request('/conversations/'+encodeURIComponent(item.id),{method:'DELETE',body:{revision:item.revision}});assistantConversations.splice(assistantConversations.indexOf(item),1);state.assistantConversation=null;$('assistant-messages').replaceChildren();renderConversationList();}));row.append(control,menu);$('assistant-conversations').append(row);
+  }
+}
+function updateAssistantComposer() {
+  const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
+  const busy=!!conversation?.busy;
+  if(busy) $('assistant-form').dataset.busy='true';else delete $('assistant-form').dataset.busy;
+  for(const control of $('assistant-form').querySelectorAll('button[type=submit]')) control.disabled=busy;
+  $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':'性能分析工作台';
+}
+function assistantActivity(conversation) {
+  const answer=assistantMessage(''),label=node('span','正在接入附件…'),bar=node('progress'),elapsed=node('small'),cancel=button('停止等待',()=>{conversation.cancelled=true;conversation.controller?.abort();label.textContent='正在停止等待；上传中的文件会完成接入，不自动重发。';});
+  answer.className='assistant-answer chat-activity';answer.append(label,bar,elapsed,cancel);
+  const started=Date.now();let timer;
+  const tick=()=>{if(!conversation.busy) return;elapsed.textContent=`已等待 ${Math.floor((Date.now()-started)/1000)} 秒`;timer=setTimeout(tick,1000);};tick();
+  return {update:(text,loaded,total)=>{label.textContent=text;if(Number.isFinite(total)&&total>0) {bar.max=total;bar.value=loaded;}else bar.removeAttribute('value');},finish:()=>{clearTimeout(timer);bar.hidden=true;cancel.disabled=true;cancel.hidden=true;elapsed.hidden=true;if(['正在接入附件…','正在理解请求并生成分析草案…','正在处理请求…','正在读取已发布报告…','正在生成回答…','正在生成回答（待校验）…'].includes(label.textContent)) {label.textContent='请求已处理。';answer.hidden=true;}}};
+}
+function assistantJobProgress(job) {
+  const box=node('div',undefined,'chat-task-progress');renderAssistantJobProgress(box,job);
+  state.assistantJobNodes=[...(state.assistantJobNodes || []),{id:job.id,box}].slice(-100);return box;
+}
+function renderAssistantJobProgress(box,job) {
+  const published=['completed','partial'].includes(job.status);
+  const heading=node('div',undefined,'chat-task-heading');
+  heading.append(node('strong','分析任务'),node('small',String(job.id || '').replace(/^job-/, '').slice(-8),'chat-task-id'));
+  const status=node('span',jobStatus(job),'chat-task-status');
+  box.dataset.status=job.status || 'unknown';
+  box.setAttribute('role','group');box.setAttribute('aria-label','分析任务状态');
+  const action=button(published?'查看报告':'查看任务',()=>published
+    ? sendAssistant(`查看 ${job.id} 的报告`,{action:'reports',job_id:job.id})
+    : openAssistantJob(job.id));
+  action.className='chat-task-action';
+  box.replaceChildren(heading,status,progressNode(job),action);
+  for(const check of job.progress?.application_checks || []) if(check.message) box.append(node('p',check.message));
+}
+async function openAssistantJob(id) {
+  tab('jobs',true);
+  return showJob(id);
+}
+function updateAssistantJobs() {
+  for(const item of state.assistantJobNodes || []) {const job=state.jobs.find(x=>x.id===item.id);if(job) renderAssistantJobProgress(item.box,job);}
+}
+function newAssistantConversation() {
+  if(state.assistantMutationBusy) return;
+  if(assistantConversations.length>=200) {notice('最多保存 200 个会话，请删除不再需要的对话。');return;}
+  saveAssistantConversation();
+  const conversation={id:randomId(),owner:state.user?.id,title:'新对话',messages:[],history:[],attachments:[],input:'',selectedJob:null};
+  assistantConversations.unshift(conversation);selectAssistantConversation(conversation.id);
+}
+function saveAssistantConversation(persist=true) {
+  const previous=assistantConversations.find(x=>x.id===state.assistantConversation);
+  if(previous && !previous.unloaded) {Object.assign(previous,{messages:[...$('assistant-messages').children],history:state.assistantHistory || [],attachments:state.assistantAttachments || [],input:$('assistant-input').value,selectedJob:state.selectedJob});if(persist) scheduleConversationSave(previous);}
+}
+function selectAssistantConversation(id) {
+  if(state.assistantMutationBusy) return;
+  saveAssistantConversation();const conversation=assistantConversations.find(x=>x.id===id);if(!conversation) return;
+  state.assistantConversation=id;state.assistantHistory=conversation.history;state.assistantAttachments=conversation.attachments;
+  state.selectedJob=conversation.selectedJob;
+  $('assistant-input').value=conversation.input;$('assistant-messages').replaceChildren(...conversation.messages);
+  if(!conversation.messages.length) {const welcome=node('div',undefined,'chat-welcome');welcome.append(node('h2','今天需要分析什么？'),node('p','上传 Trace，告诉我你想查找、分析或对比的问题。'));$('assistant-messages').append(welcome);}
+  $('assistant-title').textContent=conversation.title;
+  updateConversationPresentation();
+  renderConversationList();
+  renderAssistantAttachments();openAssistant(true);updateAssistantComposer();
+  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+}
+function renderAssistantAttachments() {
+  const list=$('assistant-attachments');list.replaceChildren();
+  for(const item of state.assistantAttachments || []) {
+    const name=item.file?.name || item.name;
+    const row=node('div',undefined,'chat-attachment');row.append(node('span',`${name} · ${item.id ? '已上传（不重复上传）' : (item.file.size/1048576).toFixed(1)+' MiB'}`));
+    row.append(button('移除',()=>{if($('assistant-form').dataset.busy) return;state.assistantAttachments=state.assistantAttachments.filter(x=>x!==item);renderAssistantAttachments();}));list.append(row);
+  }
+}
+const attachmentHashes=new WeakMap();
+function hashAttachment(file,update,cancelled) {
+  if(attachmentHashes.has(file)) return Promise.resolve(attachmentHashes.get(file));
+  return new Promise((resolve,reject)=>{
+    const url=new URL('/web/upload-hash.js',location.origin);
+    const script=document.querySelector('script[src*="/web/app.js"]');
+    if(script) url.search=new URL(script.src,location.href).search;
+    const worker=new Worker(url);let timer;
+    const finish=(error,hash)=>{clearInterval(timer);worker.terminate();if(error) reject(error);else {attachmentHashes.set(file,hash);resolve(hash);}};
+    timer=setInterval(()=>{if(cancelled()) finish(new Error('已停止等待。'));},250);
+    worker.onerror=()=>finish(new Error('附件校验失败，请重试。'));
+    worker.onmessage=event=>{
+      if(cancelled()) {finish(new Error('已停止等待。'));return;}
+      if(event.data.error) finish(new Error(event.data.error));
+      else if(event.data.sha256) finish(null,event.data.sha256);
+      else update(`正在检查 ${file.name} 是否已上传 · ${Math.floor(event.data.loaded/Math.max(1,event.data.total)*100)}%`,event.data.loaded,event.data.total);
+    };
+    worker.postMessage({file});
+  });
+}
+async function admitAttachment(file,projectId,side,kind,generation,update=()=>{},cancelled=()=>false) {
+  const stale=()=>cancelled() || generation!==state.generation || projectId!==state.project?.id;
+  const sha256=await hashAttachment(file,update,stale);
+  if(stale()) throw new Error('项目或登录状态已改变，停止上传。');
+  const base=`/projects/${encodeURIComponent(projectId)}/uploads`;
+  const reused=await request(base+'/reuse',{method:'POST',body:{name:file.name,sha256,size:file.size,kind,...(side?{side}:{})}});
+  if(stale()) throw new Error('项目或登录状态已改变，停止上传。');
+  if(reused.reused) {update(`已复用 ${file.name}，无需重复上传。`);return reused;}
+  if(file.size>8*1048576) return chunkedAttachment(file,base,side,kind,sha256,update,stale);
+  update(`正在上传 ${file.name}…`,0,file.size);
+  const query=new URLSearchParams({name:file.name,kind});if(side) query.set('side',side);
+  return request(base+'?'+query,{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'},onUploadProgress:(loaded,total)=>update(`上传 ${file.name} · ${Math.floor(loaded/Math.max(1,total)*100)}% · ${(loaded/1048576).toFixed(1)}/${(total/1048576).toFixed(1)} MiB`,loaded,total)});
+}
+async function chunkedAttachment(file,base,side,kind,sha256,update,stale) {
+  const session=await request(base+'/sessions',{method:'POST',body:{name:file.name,size:file.size,sha256,kind,...(side?{side}:{})}});
+  const chunkSize=session.chunk_size,parallel=session.parallel_requests;
+  if(!Number.isInteger(chunkSize) || chunkSize<1 || chunkSize>4*1048576 || !Number.isInteger(parallel) || parallel<1 || parallel>4
+      || !/^upload-[0-9a-f]{32}$/.test(session.session_id) || !Array.isArray(session.received)) throw new Error('分块上传会话响应无效。');
+  const count=Math.ceil(file.size/chunkSize),received=new Set(session.received),inflight=new Map();
+  if([...received].some(index=>!Number.isInteger(index) || index<0 || index>=count)) throw new Error('分块上传回执无效。');
+  const length=index=>Math.min(chunkSize,file.size-index*chunkSize);
+  let confirmed=[...received].reduce((sum,index)=>sum+length(index),0),next=0,failure=null;
+  const sessionPath=base+'/sessions/'+encodeURIComponent(session.session_id);
+  const progress=()=>{
+    const loaded=Math.min(file.size,confirmed+[...inflight.values()].reduce((sum,value)=>sum+value,0));
+    update(`分块上传 ${file.name} · ${Math.floor(loaded/Math.max(1,file.size)*100)}% · 已确认 ${received.size}/${count} 块`,loaded,file.size);
+  };
+  progress();
+  async function worker() {
+    while(!failure) {
+      if(stale()) throw new Error('已停止等待；已确认的分块保留，重新选择同一文件可继续。');
+      const index=next++;if(index>=count) return;if(received.has(index)) continue;
+      const chunk=file.slice(index*chunkSize,(index+1)*chunkSize);
+      const digest=await hashAttachment(chunk,()=>{},stale);
+      for(let attempt=0;;attempt++) {
+        if(stale()) throw new Error('已停止等待；已确认的分块保留。');
+        inflight.set(index,0);
+        try {
+          await request(sessionPath+'/chunks/'+index,{method:'POST',body:chunk,
+            headers:{'Content-Type':'application/octet-stream','X-Chunk-SHA256':digest},
+            onUploadProgress:loaded=>{inflight.set(index,Math.min(chunk.size,loaded));progress();}});
+          inflight.delete(index);received.add(index);confirmed+=length(index);progress();break;
+        } catch(error) {
+          inflight.delete(index);progress();
+          if(attempt>=2 || !['upload_interrupted','service_unavailable','upload_busy'].includes(error.code)) throw error;
+          await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(parallel,count)},()=>worker().catch(error=>{failure ||= error;})));
+  if(failure) throw failure;
+  if(stale()) throw new Error('已停止等待；已确认的分块保留。');
+  update(`分块已接收，正在校验 ${file.name}…`,file.size,file.size);
+  return request(sessionPath+'/complete',{method:'POST',body:{},timeout_ms:125000});
+}
+async function loadIncompleteUploads() {
+  if(!state.project) return;
+  const project=state.project.id,generation=state.generation;
+  const value=await request(`/projects/${encodeURIComponent(project)}/uploads/sessions`);
+  if(generation!==state.generation || project!==state.project?.id) return;
+  const box=$('upload-sessions');box.replaceChildren();
+  for(const item of value.items || []) {
+    const row=node('div',undefined,'row');
+    row.append(node('span',`${item.name} · 已确认 ${item.received.length} 块 · 重新选择原文件可继续`),
+      button('取消并清理',async()=>{await request(`/projects/${encodeURIComponent(project)}/uploads/sessions/${encodeURIComponent(item.session_id)}`,{method:'DELETE'});await loadIncompleteUploads();}));
+    box.append(row);
+  }
+  if(!value.items?.length) box.append(node('p','没有未完成的分块上传。'));
+}
+$('upload-sessions-refresh').addEventListener('click',()=>guarded(loadIncompleteUploads));
+async function uploadAssistantAttachments(generation,attachments=state.assistantAttachments || [],update=()=>{},cancelled=()=>false) {
+  for(const item of attachments) {
+    if(item.id) continue;
+    if(cancelled()) throw new Error('已停止等待。');
+    if(generation!==state.generation || !state.project) throw new Error('登录状态已改变，停止上传。');
+    if(item.file.size>state.inputLimits.max_upload_bytes) throw new Error(`${item.file.name} 超出上传上限。`);
+    const data=await admitAttachment(item.file,state.project.id,item.side || 'target',/\.xlsx$/i.test(item.file.name)?'windows':'trace',generation,update,cancelled);
+    if(generation!==state.generation) return;
+    item.id=data.id;if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(data.id);renderAssistantAttachments();
+    update(`附件已接入：${item.file.name}。正在等待后台准备…`);
+  }
+  if(attachments.length) {
+    const deadline=Date.now()+120000;
+    while(true) {
+      if(cancelled() || generation!==state.generation) throw new Error('已停止等待；后台准备任务继续执行。');
+      await loadDatasets();await loadAssistantDatasets(attachments.map(x=>x.id));
+      const data=attachments.map(item=>state.datasets.find(x=>x.id===item.id));
+      if(data.every(item=>item && datasetCanAnalyze(item))) break;
+      const failed=data.find(item=>item && ['failed','cancelled','cleaned'].includes(item.status));
+      if(failed) throw new Error('附件准备未完成：'+(errors[failed.error_code] || failed.error_code || labels[failed.status] || failed.status));
+      if(Date.now()>=deadline) throw new Error('附件仍在后台准备，可稍后重发请求；不会重复上传。');
+      update(`后台准备附件 · ${data.filter(item=>item && datasetCanAnalyze(item)).length}/${attachments.length} 已就绪，可切换页面或新建对话。`);
+      await new Promise(resolve=>setTimeout(resolve,2000));
+    }
+  }
+}
+$('assistant-new').addEventListener('click',newAssistantConversation);
+$('assistant-attach').addEventListener('click',()=>{if(!$('assistant-form').dataset.busy) $('assistant-files').click();});
+$('assistant-files').addEventListener('change',()=>{
+  if($('assistant-form').dataset.busy) return;
+  if(!state.assistantConversation) newAssistantConversation();
+  const files=[...$('assistant-files').files];const attachments=state.assistantAttachments || [];
+  if(attachments.length+files.length>10) {assistantMessage('每次对话最多添加 10 个附件。');return;}
+  for(const file of files) {if(!/\.(sys|ftrace|systrace|trace|perfetto-trace|zip|xlsx)$/i.test(file.name)) {assistantMessage(`${file.name} 不是支持的 Trace、ZIP 或 Excel 时间窗附件。`);continue;}attachments.push({file,side:attachments.length===1?'baseline':'target'});}
+  state.assistantAttachments=attachments;$('assistant-files').value='';renderAssistantAttachments();
+});
+$('assistant-input').addEventListener('keydown',event=>{if(event.key==='Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault();if(!$('assistant-form').dataset.busy) $('assistant-form').requestSubmit();}});
+$('assistant-input').addEventListener('input',()=>saveAssistantConversation());
+$('conversation-search').addEventListener('input',()=>{clearTimeout(state.conversationSearchTimer);state.conversationSearchTimer=setTimeout(()=>guarded(loadSavedConversations),300);});
+$('conversation-archived').addEventListener('change',()=>guarded(loadSavedConversations));
+async function loadResources() {
+  if (!state.user) return;
+  const [health,resources] = await Promise.all([request('/admin/health'),request('/admin/resources')]);
+  $('service-admin').hidden = false; $('service-health').textContent = `服务状态：${health.status || '未知'}（共享工作台）`;
+  $('service-jobs').replaceChildren();
+  const jobs = resources.active_jobs || [];
+  if (!jobs.length) $('service-jobs').append(node('p','当前没有需要运维停止的活动任务。'));
+  for (const job of jobs) {
+    const row = node('article'); row.append(node('p',`${job.id} · ${job.kind} · ${job.cancel_requested ? '正在停止' : labels[job.status] || job.status}`));
+    if (!job.cancel_requested) row.append(button('请求停止',async () => {
+      const reason = $('stop-reason').value.trim();
+      if (!reason || reason.length > 256) {$('service-stop-status').textContent = '请填写 1 至 256 个字符的停止原因。'; return;}
+      $('service-stop-status').textContent = '正在提交停止请求…';
+      let feedback;
+      try {
+        await request(`/admin/jobs/${encodeURIComponent(job.id)}/stop`,{method:'POST',body:{reason}});
+        feedback = '停止请求已保存，尚未代表进程已经退出。';
+      } catch(error) {
+        feedback = error.code === 'task_not_active' || error.code === 'state_conflict'
+          ? '任务状态已变化，停止请求未成功。'
+          : `停止请求未成功：${error.message}`;
+      }
+      $('service-stop-status').textContent = feedback;
+      try {await loadResources(); $('service-stop-status').textContent = feedback + ' 活动任务列表已刷新。';}
+      catch(error) {
+        $('service-stop-status').textContent = feedback + ' 列表刷新未成功，请重新刷新服务状态。';
+        $('service-jobs').querySelectorAll('button').forEach(item => item.disabled = true);
+      }
+    }));
+    $('service-jobs').append(row);
+  }
+}
+$('login-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {const session = await request('/login',{method:'POST',body:{username:$('login-username').value,password:$('login-password').value}}); $('login-password').value = ''; await enter(session);}));});
+$('default-login').addEventListener('click',event => guarded(() => busy(event.target,async () => {const session=await request('/login',{method:'POST',body:{username:'guest',password:'guest123'}}); await enter(session);})));
+$('register-open').addEventListener('click',() => {notice();registrationForm(true);});
+$('login-open').addEventListener('click',() => {notice();registrationForm(false);});
+$('register-form').addEventListener('submit',event => {event.preventDefault();guarded(() => busy(event.target,async () => {
+  if($('register-password').value !== $('register-confirm').value) throw new Error('两次密码不一致。');
+  const username=$('register-username').value;
+  await request('/register',{method:'POST',body:{username,password:$('register-password').value}});
+  $('login-username').value=username;registrationForm(false);notice('注册成功，请登录。');$('login-password').focus();
+}));});
+$('logout').addEventListener('click',() => guarded(async () => {await request('/logout',{method:'POST',body:{}}); signedOut();}));
+$('account-id').addEventListener('click',() => notice(`你的公开账号 ID：${state.user.id}\n可以将此 ID 提供给项目管理员加入项目。`));
+$('password-open').addEventListener('click',showPassword);
+$('password-back').addEventListener('click',() => guarded(() => enter({user:state.user,csrf:state.csrf})));
+$('password-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/password',{method:'POST',body:{current_password:$('password-current').value,new_password:$('password-new').value}}); $('password-current').value = ''; $('password-new').value = ''; signedOut(); notice('密码已修改，请重新登录。');}));});
+function closeJobDetail() {
+  state.selectedJob = null;state.detailRevision += 1;
+  $('job-detail').hidden = true;$('job-detail-backdrop').hidden = true;
+}
+$('job-detail-close').addEventListener('click',closeJobDetail);
+$('job-detail-backdrop').addEventListener('click',closeJobDetail);
+let searchTimer;
+function filterJobs() {state.jobQueryRevision = (state.jobQueryRevision || 0)+1;state.jobCursor = null;guarded(() => loadJobs());}
+$('job-search').addEventListener('input',() => {clearTimeout(searchTimer);searchTimer = setTimeout(filterJobs,300);});
+$('job-status-filter').addEventListener('change',filterJobs);
+$('new-analysis').addEventListener('click',() => tab('analysis',true));
+$('import-data').addEventListener('click',() => tab('datasets'));
+async function refreshCurrentPage() {
+  const control = $('refresh');
+  if(control.disabled) return;
+  control.disabled = true;
+  try {
+    switch(state.activeTab) {
+      case 'jobs': await loadJobs(); break;
+      case 'datasets': await loadDatasets(); break;
+      case 'cluster': await Promise.all([loadClusterNodes(),loadClusterPerformance(),loadCodraxSlots()]); break;
+      case 'analysis': await loadDatasets(); break;
+    }
+  } finally {control.disabled = false;}
+}
+$('refresh').addEventListener('click',() => guarded(refreshCurrentPage));
+document.querySelectorAll('[data-tab]').forEach(x => x.addEventListener('click',() => tab(x.dataset.tab,true)));
+document.querySelectorAll('[data-close]').forEach(x => x.addEventListener('click',() => $(x.dataset.close).close()));
+$('report-dialog').addEventListener('close',() => {reportBridge = null; $('report-frame').removeAttribute('src');});
+$('jobs-more').addEventListener('click',() => guarded(() => loadJobs(true)));
+Object.assign(errors,{
+  excel_selected_as_trace:'Excel 文件不能按 Trace / ZIP 上传，请将类型改为“Excel 时间窗”。',
+  non_excel_selected_as_windows:'当前类型为“Excel 时间窗”，仅支持 .xlsx；Trace 或 ZIP 请将类型改为“Trace / ZIP”。'
+});
+$('upload-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {
+  const files = [...$('upload-files').files]; const projectId = state.project.id; const generation = state.generation;
+  for(const file of files) if(file.size > state.inputLimits.max_upload_bytes) throw new Error(`${file.name} 超出单文件上限 ${(state.inputLimits.max_upload_bytes/1048576).toFixed(0)} MiB，尚未上传。`);
+  const kind = $('upload-kind').value;
+  if(!['trace','windows'].includes(kind)) throw new Error('请选择 Trace / ZIP 或 Excel 时间窗。');
+  if(kind==='trace' && files.some(file=>/\.xlsx?$/i.test(file.name))) throw new Error('Excel 文件不能按 Trace / ZIP 上传，请将类型改为“Excel 时间窗”。');
+  if(kind==='windows' && files.some(file=>!/\.xlsx$/i.test(file.name))) throw new Error('当前类型为“Excel 时间窗”，仅支持 .xlsx；Trace 或 ZIP 请将类型改为“Trace / ZIP”。');
+  $('upload-progress').hidden = false; $('upload-progress').max = files.length; $('upload-progress').value = 0;
+  try {for (const [index,file] of files.entries()) {if(generation !== state.generation) throw new Error('项目已切换，后续文件尚未上传。');
+    $('upload-status').textContent = `正在上传 ${index+1}/${files.length}：${file.name}（进度按完成文件计）`;
+    const admitted=await admitAttachment(file,projectId,null,kind,generation,text=>{$('upload-status').textContent=text;});
+    if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(admitted.id);
+    $('upload-progress').value = index+1; await loadDatasets();}
+    $('upload-status').textContent = `${files.length} 个文件上传完成，准备状态请在任务管理中查看；创建分析任务时选择已上传数据。`; $('upload-files').value = '';
+  } finally {$('upload-progress').hidden = true;}
+}));});
+  $('source-select').addEventListener('change',() => {
+    const source = $('source-select').value;
+    $('upload-form').hidden = source !== 'upload';
+    $('link-form').hidden = source !== 'link';
+    $('directory-form').hidden = source !== 'directory';
+    $('version-source').hidden = source !== 'version';
+  });
+Object.assign(errors,{invalid_download_url:'请填写有效的 HTTP / HTTPS 下载直链，不支持账号密码或片段。',duplicate_download_url:'下载链接重复，请去掉重复行。',unsupported_trace_link:'链接文件名不是支持的 Trace 或 ZIP；下载地址不含文件名时请指定文件名。'});
+let linkSubmission=null;
+async function submitLinks() {
+  return busy($('link-form'),async()=>{
+    const urls=$('link-urls').value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean),name=$('link-name').value.trim();
+    if(!urls.length)throw new Error('请填写 Trace 下载链接。');
+    if(name && urls.length!==1)throw new Error('指定文件名时请只填写一个链接。');
+    const links=urls.map(url=>({url,...(name?{name}:{})}));
+    const draft=JSON.stringify({project:state.project.id,links});
+    if(linkSubmission?.draft!==draft)linkSubmission={draft,key:randomId()};
+    const result=await request(`/projects/${encodeURIComponent(state.project.id)}/download-links`,{method:'POST',body:{links,request_key:linkSubmission.key}});
+    state.recentDatasetIds ||= new Set();state.recentDatasetIds.add(result.id);
+    $('link-status').textContent='已创建下载准备任务。请在任务管理查看进度，准备完成后在新建分析中选择这份数据。';
+    linkSubmission=null;await loadDatasets();await loadJobs();return result;
+  });
+}
+$('link-form').addEventListener('submit',event=>{event.preventDefault();guarded(submitLinks);});
+let directoryBrowseRevision=0;
+async function browseDirectory(relative='.',cursor='') {
+  const root=$('root-select').value,generation=state.generation,revision=++directoryBrowseRevision;
+  if(!root) throw new Error('请先选择共享目录。');
+  const result=await request(`/roots/${encodeURIComponent(root)}/browse?`+new URLSearchParams({relative_path:relative,cursor}));
+  if(generation!==state.generation || revision!==directoryBrowseRevision || root!==$('root-select').value) return;
+  const list=$('directory-browser');list.replaceChildren();
+  $('relative-path').value=result.relative_path;
+  if(relative!=='.') {const parts=relative.replace(/\\/g,'/').split('/').filter(x=>x!=='.');parts.pop();list.append(button('上一级',()=>browseDirectory(parts.join('/') || '.')));}
+  for(const item of result.items || []) {
+    const row=node('div');
+    if(item.kind==='directory') row.append(button('打开 '+item.name,()=>browseDirectory(item.relative_path)));
+    else row.append(node('span',item.name));
+    row.append(button('选择',async()=>{$('relative-path').value=item.relative_path;}));list.append(row);
+  }
+  if(!result.items?.length) list.append(node('p','此目录没有可显示的子目录或 Trace 文件。'));
+  if(result.next_cursor) list.append(button('下一页',()=>browseDirectory(relative,result.next_cursor)));
+}
+$('directory-browse').addEventListener('click',()=>guarded(()=>browseDirectory($('relative-path').value.trim() || '.')));
+$('root-select').addEventListener('change',()=>{directoryBrowseRevision++;$('relative-path').value='.';$('directory-browser').replaceChildren();});
+function directoryDraft() {
+  const root=(state.roots || []).find(x=>x.id === $('root-select').value);
+  if(!root || !$('relative-path').value.trim()) throw new Error('请选择已登记来源根并填写根内相对路径。');
+  const relative=$('relative-path').value.trim();
+  if(/^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative) || relative.replace(/\\/g,'/').split('/').includes('..')) throw new Error('请填写来源根内的相对路径，开头不要加 / 或 \\，也不要填写盘符或 ..。例如 global/trace/用例目录。');
+  if(root.available === false) throw new Error('共享目录不可访问，请检查服务器挂载和服务账号的读取权限。');
+  return {projectId:root.project_id || state.project.id,sources:[{root_id:root.id,relative_path:$('relative-path').value,kind:'trace'}]};
+}
+async function submitDirectory() {
+  return busy($('directory-form'),async () => {const draft=directoryDraft();const admitted=await request(`/projects/${encodeURIComponent(draft.projectId)}/datasets`,{method:'POST',body:{sources:draft.sources}});if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(admitted.id);await loadDatasets();await loadJobs();return admitted;});
+}
+$('directory-form').addEventListener('submit',event => {event.preventDefault();guarded(submitDirectory);});
+function renderHistoryChoices() {
+  const selected=state.historySelected || new Map(),box=$('history-choices');box.replaceChildren();
+  $('history-selected').textContent=selected.size ? `已选择 ${selected.size} 个历史任务` : '未选择历史任务';
+  for(const [id,job] of selected) {
+    const item=node('div',undefined,'history-selected-item');item.append(node('span',`${jobTitle(job)} · ${id.slice(-8)}`),button('移除',()=>{state.historySelected.delete(id);renderHistoryChoices();}));box.append(item);
+  }
+  for(const job of state.historyChoices || []) {
+    const label=node('label',undefined,'history-choice'),input=node('input');input.type='checkbox';input.value=job.id;input.checked=selected.has(job.id);input.disabled=!job.available;
+    input.addEventListener('change',()=>{state.historySelected ||= new Map();if(input.checked) state.historySelected.set(job.id,job);else state.historySelected.delete(job.id);renderHistoryChoices();});
+    const info=node('div');info.append(node('strong',jobTitle(job)),node('small',`${{trace:'丢帧分析',startup:'应用启动分析','fence-gap':'时间窗丢帧分析'}[job.analysis_kind] || '分析任务'} · ${new Date(job.created*1000).toLocaleString()} · ${labels[job.status]} · ${job.id.slice(-8)}`));
+    if(!job.available) info.append(node('small',job.unavailable_reason));label.append(input,info);box.append(label);
+  }
+  $('history-more').hidden=!state.historyCursor;
+}
+async function loadHistoryChoices(more=false) {
+  if(!state.project) return;
+  const project=state.project.id,generation=state.generation,revision=state.historyRevision=(state.historyRevision || 0)+1;
+  $('history-choice-status').textContent='正在加载历史任务…';
+  const query=$('history-search').value.trim(),suffix=more && state.historyCursor ? '&cursor='+encodeURIComponent(state.historyCursor) : '';
+  try {
+    const result=await request(`/projects/${encodeURIComponent(project)}/history-choices?limit=20&q=${encodeURIComponent(query)}${suffix}`);
+    if(generation!==state.generation || project!==state.project?.id || revision!==state.historyRevision) return;
+    const items=rows(result,'items');state.historyChoices=more ? merge(items,state.historyChoices || []) : items;state.historyCursor=result.next_cursor || null;
+    for(const job of items) if(state.historySelected?.has(job.id)) {if(job.available) state.historySelected.set(job.id,job);else state.historySelected.delete(job.id);}
+    renderHistoryChoices();$('history-choice-status').textContent=state.historyChoices.length ? '' : '暂无匹配的已完成分析任务。';
+  } catch(error) {if(revision===state.historyRevision && generation===state.generation) $('history-choice-status').textContent='历史任务加载失败，请点击搜索重试。';}
+}
+$('history-review').addEventListener('toggle',()=>{if($('history-review').open) loadHistoryChoices();});
+$('history-search-button').addEventListener('click',()=>loadHistoryChoices());
+$('history-more').addEventListener('click',()=>loadHistoryChoices(true));
+$('history-clear').addEventListener('click',()=>{state.historySelected=new Map();renderHistoryChoices();});
+$('history-search').addEventListener('keydown',event=>{if(event.key==='Enter') {event.preventDefault();loadHistoryChoices();}});
+function analysisDraft() {
+  const hasExcel=updateAnalysisRanges();
+  if (!capability('analyze')) throw new Error('请重新登录后提交分析。');
+  const dataset_ids = [...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value);
+  if(!dataset_ids.length) throw new Error('请选择至少一个准备完成的数据集。');
+  const range=state.analysisTimeRange;
+  if(range && JSON.stringify(range.dataset_ids)!==JSON.stringify(dataset_ids)) throw new Error('时间窗所选数据已改变，请重新指定起止时间。');
+  const kind=$('kind-select').value==='startup' ? 'startup' : hasExcel || range ? 'fence-gap' : 'trace';
+  const payload = {dataset_ids,profile_id:$('profile-select').value,kind,windows:[],history_ids:[...(state.historySelected || new Map()).keys()]};
+  const application=$('analysis-application').value.trim();
+  if(application) payload.application_name=application;
+  payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
+  const names=[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value);
+  if(names.length){
+    if(!dataset_ids.every(id=>names.every(name=>(state.datasets.find(data=>data.id===id)?.test_cases || []).includes(name))))throw new Error('所选用例已不属于当前数据，请重新选择。');
+    payload.test_case_names=names.sort();
+  }
+  payload.analysis_intensity=$('analysis-intensity').value || 'medium';
+  if(!['low','medium','high'].includes(payload.analysis_intensity)) throw new Error('请选择低、中或高分析强度。');
+  if($('analysis-scheduled-at').value) {
+    const date=new Date($('analysis-scheduled-at').value);
+    if(!Number.isFinite(date.getTime()) || date.getTime()<=Date.now()) throw new Error('请选择晚于现在的预约执行时间。');
+    payload.scheduled_at=date.toISOString();
+  }
+  if(range) {
+    const assets=dataset_ids.flatMap(id=>(state.datasets.find(data=>data.id===id)?.assets || []).filter(asset=>asset.kind==='trace'));
+    if(assets.length!==1) throw new Error('自然语言时间窗需明确对应一份 Trace，请只选择一份 Trace。');
+    payload.windows=[{asset_id:assets[0].id,start_ms:range.start_ms,end_ms:range.end_ms,application_name:'自动识别'}];
+  }
+  if(kind!=='startup') payload.mode=$('mode-select').value;
+  if(kind==='trace' && payload.mode==='frame_duration') {
+    const threshold=Number($('duration-threshold-number').value);
+    if(!Number.isFinite(threshold) || threshold<33.3) throw new Error('帧耗时阈值须至少为 33.3ms。');
+    payload.duration_threshold_ms=threshold;
+  }
+  if(kind==='trace' && payload.mode==='frame_interval') {
+    const threshold=Number($('frame-interval-threshold-number').value);
+    if(!Number.isFinite(threshold) || threshold<1) throw new Error('帧间隔阈值须至少为 1ms。');
+    payload.frame_interval_threshold_ms=threshold;
+  }
+  if(kind==='fence-gap') {
+    const threshold=Number($('fence-gap-threshold-number').value);
+    if(!Number.isFinite(threshold) || threshold<1) throw new Error('Fence 间隔阈值须至少为 1ms。');
+    payload.fence_gap_threshold_ms=threshold;
+  }
+  const selectedPlatform=$('platform-select').value || 'all';
+  if(['guest_vs_aosp','aosp_vs_guest'].includes(selectedPlatform)) {
+    if(kind!=='trace') throw new Error('跨平台对比请选择丢帧分析。');
+    if(!Object.values(payload.dataset_roles || {}).includes('baseline')) throw new Error('跨平台对比需要选择目标数据和基线数据。');
+    payload.frame_platform='all';
+    payload.frame_platform_by_side=selectedPlatform==='guest_vs_aosp' ? {target:'guest',baseline:'aosp'} : {target:'aosp',baseline:'guest'};
+  } else payload.frame_platform=selectedPlatform;
+  if(!payload.profile_id) throw new Error('尚无可用分析配置。');
+  if(kind!=='startup' && !['frame_duration','present_fence','jank_event_sync','frame_interval'].includes(payload.mode)) throw new Error('请选择帧耗时、Fence、雷达或帧间隔。');
+  return {projectId:submissionProject(),...payload};
+}
+async function submitAnalysis() {
+  return busy($('analysis-form'),async () => {
+  const {projectId,...payload}=analysisDraft();
+  const digest = JSON.stringify({projectId,...payload});
+  if(state.pending?.digest !== digest) state.pending = {digest,key:randomId()};
+  const job=await request(`/projects/${encodeURIComponent(projectId)}/jobs`,{method:'POST',body:{...payload,request_key:state.pending.key}});
+  await loadJobs();if(!analysisDialogContext) tab('jobs'); notice(job.reused ? (job.status==='completed'?'已找到相同任务的报告，直接返回结果。':'相同任务正在分析，已关联现有任务。') : '任务已接受。要独立重跑，请使用任务的“重新分析”。');
+  return job;
+  });
+}
+let analysisDialogContext=null;
+function openAnalysisDialog(generation) {
+  if($('analysis-form').dataset.busy) throw new Error('分析正在提交，请等待结果。');
+  analysisDialogContext={generation,conversation:state.assistantConversation};
+  $('analysis-dialog-error').textContent='';$('analysis-dialog-body').append($('analysis-form'));
+  $('analysis-submit').textContent='确认提交分析';updateAnalysisRanges();$('analysis-dialog').showModal();
+}
+function closeAnalysisDialog() {
+  analysisDialogContext=null;$('analysis-dialog').close();$('tab-analysis').append($('analysis-form'));
+  $('analysis-submit').textContent='提交后台分析';
+}
+$('analysis-dialog').addEventListener('close',()=>{if(analysisDialogContext) closeAnalysisDialog();});
+$('analysis-dialog').addEventListener('cancel',event=>{event.preventDefault();if(!$('analysis-form').dataset.busy) closeAnalysisDialog();});
+$('analysis-dialog-close').addEventListener('click',()=>{if(!$('analysis-form').dataset.busy) closeAnalysisDialog();});
+$('analysis-form').addEventListener('submit',async event => {
+  event.preventDefault();
+  if(!analysisDialogContext) return guarded(submitAnalysis);
+  const context=analysisDialogContext;
+  if($('analysis-form').dataset.busy) return;
+  try {
+    if(context.generation!==state.generation || context.conversation!==state.assistantConversation) throw new Error('会话已改变，请重新创建分析任务。');
+    $('analysis-dialog-error').textContent='';const job=await submitAnalysis();
+    if(job) {
+      closeAnalysisDialog();
+      if(context.generation===state.generation && context.conversation===state.assistantConversation) {
+        state.selectedJob=job.id;tab('assistant',true);
+        const answer=assistantMessage(`${jobTitle(job)} · ${job.reused ? (job.status==='completed'?'已复用分析结果':'已关联正在分析的任务') : '分析已提交'}`);answer.dataset.task='analysis';
+        if(job.reused && job.status==='completed') await appendReportCard(answer,job.id,context.generation);
+        else answer.append(assistantJobProgress(job));
+      }
+    }
+  } catch(error) {$('analysis-dialog-error').textContent=error.message || '提交未完成，请重试。';}
+});
+$('project-open').addEventListener('click',() => guarded(async () => {$('project-dialog').showModal();}));
+$('project-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/projects',{method:'POST',body:{name:$('project-name').value}}); $('project-dialog').close(); await enter({user:state.user,csrf:state.csrf});}));});
+$('users-open').addEventListener('click',() => guarded(async () => {await loadUsers(); $('users-dialog').showModal(); await loadResources();}));
+$('resources-refresh').addEventListener('click',() => guarded(loadResources));
+$('user-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/admin/users',{method:'POST',body:{username:$('user-name').value,password:$('user-password').value}}); $('user-password').value = ''; $('user-name').value = ''; await loadUsers();}));});
+async function poll() {
+  let delay = document.hidden ? 15000 : 4000;
+  if(releaseChanged) return;
+  if((bootstrapPending || state.user) && !state.polling) {
+    state.polling = true;
+    try {
+      // Probe once before concurrent reads during deployment recovery.
+      const status=await request('/status');
+      if(status.status!=='ok') throw serviceError('invalid_response','服务状态响应无效，请检查服务日志。');
+      if(bootstrapPending) {
+        const session=await request('/bootstrap');
+        if(session.user) await enter(session);
+        bootstrapPending=false;
+      }
+      if(state.user && state.project && !state.user.must_change) {
+        if(state.activeTab==='cluster') await Promise.all([loadClusterNodes(),loadClusterPerformance()]);
+        await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots(),loadVersionDatasets()]);
+        if(state.selectedJob) await showJob(state.selectedJob);
+        $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;
+      }
+      if(disconnected) {notice('服务已恢复。');disconnected=false;}
+    }
+    catch(error) {delay = 30000; disconnected=true; $('poll-status').textContent=error.code==='release_changed'?'服务已更新，请刷新页面':'更新暂停，等待服务恢复'; notice(error.message);}
+    finally {state.polling = false;}
+  }
+  if(!releaseChanged) setTimeout(poll,delay);
+}
+poll();

@@ -1,0 +1,79 @@
+{
+  "schema": "native-resource-measurements/1",
+  "summary": {
+    "median_cpu_frequency": null,
+    "median_cpu_max_limit": null,
+    "competing_running_ns": {},
+    "interrupt_ns": null,
+    "cpu_idle_ns": null,
+    "io_duration_ns": null,
+    "blocked_callers": null,
+    "binder_pair_count": null
+  },
+  "coverage": {
+    "median_cpu_frequency": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    },
+    "median_cpu_max_limit": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    },
+    "competing_running_ns": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    },
+    "interrupt_ns": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    },
+    "cpu_idle_ns": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    },
+    "io_duration_ns": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    },
+    "blocked_callers": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    },
+    "binder_pair_count": {
+      "status": "unavailable",
+      "requested_ns": 1000,
+      "known_ns": 0,
+      "unknown_ns": 1000,
+      "complete": false,
+      "evidence_refs": []
+    }
+  }
+}

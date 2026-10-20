@@ -317,7 +317,7 @@ class UploadSink:
         if _fingerprint(self.temporary.stat())!=expected:raise WorkbenchError('input_changed',409)
         self.digest,self.size=digest,size
 
-    def finish(self, version_context=None, dataset_context=None):
+    def finish(self, version_context=None, dataset_context=None, *, cancelled=None):
         context=version_context or dataset_context
         if self.closed:
             raise WorkbenchError('upload_closed', 409)
@@ -330,7 +330,8 @@ class UploadSink:
             self.stream.close()
             with self._capacity_guard():
                 disk=self._disk_usage()
-                with self.store.db(write=True) as db:
+                admission={'cancelled':cancelled} if cancelled is not None else {}
+                with self.store.db(write=True,**admission) as db:
                     account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
                     if not account or not account['enabled']:
                         raise WorkbenchError('resource_not_found', 404)

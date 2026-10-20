@@ -85,8 +85,17 @@ def _invoke(request, operation, cancelled):
         if flag.value or code == 5: raise NativeUnitCancelled('analysis cancelled during native execution')
         if code == 4: raise MemoryError('native unit allocation failed')
         if not result.data:raise NativeUnitRejected('native unit returned an empty result')
+        # The call has returned: copy the transport bytes, then release the
+        # native JSON allocation before building the much larger Python tree.
+        # Keep cancellation/error cleanup single-owner even if decoding fails.
+        raw = ctypes.string_at(result.data, result.size)
+        if result.owner:
+            owner=result.owner;result.owner=None;release(owner)
         try:
-            document = json.loads(ctypes.string_at(result.data, result.size).decode('utf-8'))
+            decoded=raw.decode('utf-8')
+            del raw
+            document = json.loads(decoded)
+            del decoded
         except (UnicodeError,ValueError) as exc:
             raise NativeUnitRejected('native unit returned invalid UTF-8/JSON') from exc
         if not isinstance(document, dict): raise NativeUnitRejected('native unit returned a non-object result')

@@ -1,0 +1,248 @@
+{
+  "schema": "codrax-mechanism-candidates/1",
+  "notice": "离线候选，不是已批准规则、行为验收或发布结论。固定 FFRT 基线：OpenHarmony-6.0-Release commit 8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b。",
+  "summary": {
+    "reliable_per_task_ready_time_found": false,
+    "uniform_terminal_event_found": false,
+    "wait_object_or_target_task_relation_found": false,
+    "reason": "R/B/F/P 使用 async End 形态且固定 FFRT tracked tree 没有 Begin producer 调用；R 在 PushTaskGlobal 的 EnQueue 前；F 随任务类型和分支而异；FFBK 只含 tag 与当前 gid。公开 TraceStreamer unmatched End 落表情况未核验。"
+  },
+  "proposals": [
+    {
+      "mechanism_id": "public.ffrt.async_end_is_site_observation",
+      "decision_conditions": [
+        "仅当原始 Trace 保留 action、时间、marker name、cookie、PID 与进程生命周期时，记录为 async_end_endpoint_observation。",
+        "固定 FFRT commit 中 R/B/F/P 的宏调用 FFRT_TRACE_ASYNC_END；完整 tracked-tree 搜索未找到 Begin producer 调用。此负向结果只限该 commit。",
+        "R 位于 STaskScheduler::PushTaskGlobal 中 que->EnQueue 之前；它表示到达该调用位的时间，不证明入队成功。",
+        "无匹配 Begin 时不得补造持续区间、ready 状态、终态或等待时长；上游 unmatched End 是否输出/落表未知。"
+      ],
+      "counterexamples": [
+        "F 后仍可能进行 FINISH 状态变更、onTaskDone 和依赖释放。",
+        "R 不等于工作线程开始执行，也不单独证明 EnQueue 成功。",
+        "按时间最近、线程、进程名或 gid 低位匹配 async cookie。",
+        "因 marker 缺失就判定没有 ready、完成或阻塞。"
+      ],
+      "required_tests": [
+        "async End 无 Begin：保留端点（若输入确实提供），不生成 span/ready/terminal",
+        "R 同生命周期且有经验证的无损 gid 映射：仅输出 R 点位观察",
+        "R cookie 不可无损映射或 PID incarnation 缺失：拒绝 full-gid join",
+        "marker 缺失且采集完整性未知：状态 unknown"
+      ],
+      "code_guidance": "实现位置是 upstream include/dfx/trace/ffrt_trace.h 的 endpoint 宏及 src/sched/stask_scheduler.cpp 的 R 调用；这些不是应用缺陷位置。C++ facts/parser 只可保留经输入契约定义的 endpoint observation，Python 负责原始 event 字段适配。调查应进一步核验设备 HiTrace serializer、队列插入结果与真实 scheduler 状态；没有相应证据只展示上游机制位置，不建议改队列或同步逻辑。建议修改的对象应由运行证据定位到具体应用调用方或设备实现后再选择，按同版本端点、入队/执行状态和生命周期事实验证；设备构建映射缺失时仅标上游参考。无已证实收益数字。",
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "include/dfx/trace/ffrt_trace.h",
+          "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+          "line_range": "208-217",
+          "exact_excerpt": "#define FFRT_TRACE_ASYNC_BEGIN(tag, tid) \\\n    do { \\\n        if (__builtin_expect(!!(_IsTagEnabled(HITRACE_TAG_FFRT)), 0)) \\\n            _StartAsyncTrace(HITRACE_TAG_FFRT, tag, tid, -1); \\\n    } while (false)\n#define FFRT_TRACE_ASYNC_END(tag, tid) \\\n    do { \\\n        if (__builtin_expect(!!(_IsTagEnabled(HITRACE_TAG_FFRT)), 0)) \\\n            _FinishAsyncTrace(HITRACE_TAG_FFRT, tag, tid); \\\n    } while (false)"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "include/dfx/trace/ffrt_trace.h",
+          "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+          "line_range": "278-281",
+          "exact_excerpt": "#define FFRT_READY_MARKER(gid) \\\n    { \\\n        FFRT_TRACE_ASYNC_END(\"R\", gid); \\\n    }"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/sched/stask_scheduler.cpp",
+          "blob": "e565cccbc3f9664f7f387df695d51eec1e8f5240",
+          "line_range": "34-40",
+          "exact_excerpt": "    FFRT_READY_MARKER(gid); // ffrt normal task ready to enqueue\n    {\n        std::lock_guard lg(*GetMutex());\n        // enqueue task and read size under lock-protection\n        que->EnQueue(task);\n        taskCount = que->Size();\n    }"
+        }
+      ]
+    },
+    {
+      "mechanism_id": "public.ffrt.taskdone_marker_is_not_uniform_terminal",
+      "decision_conditions": [
+        "把 F 作为 taskdone_marker_observation；FINISH/CANCELED 等状态须另有同任务生命周期的状态事实。",
+        "CPU F 在 exec/destroy 后、FINISH 和 onTaskDone 前；跳过执行函数的分支仍可到 F。",
+        "UV F 在 callback 后；QueueTask::Finish 有 F；IOTask ready 完成路径无 F；QueueTask cancel 不保证 F。",
+        "F 不等同析构、引用回收、依赖释放或业务成功。"
+      ],
+      "counterexamples": [
+        "CPU skipped task 可发 F，但注释和状态分支明确其不能标记 FINISH。",
+        "onTaskDone 在 F 之后释放 data dependencies 和 child reference。",
+        "IOTask 正常完成无 F；缺 F 不表示未完成。",
+        "队列取消不走统一 taskdone marker。"
+      ],
+      "required_tests": [
+        "F 在 FINISH/onTaskDone 前：只输出 marker observation",
+        "skip 后 CPU F：不推出成功执行或 FINISH",
+        "IOTask 完成无 F：不从缺点判未完成",
+        "依赖释放晚于 F：分开记录阶段与完成状态"
+      ],
+      "code_guidance": "实现位置：src/tm/cpu_task.cpp::CPUEUTask::Execute、src/tm/queue_task.cpp::QueueTask::Finish、src/tm/uv_task.cpp::UVTask::ExecuteImpl、src/dm/sdependence_manager.cpp::onTaskDone。它们是上游机制位置，不等于应用缺陷位置。证据不足时只展示机制说明，不建议改 marker、析构或依赖释放顺序；有实际业务错误证据时再检查具体应用调用方的 skip/cancel、destroy 和依赖声明。验证需比较同生命周期状态、回调结果、依赖释放事实；设备行号仅作上游参考。",
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/tm/cpu_task.cpp",
+          "blob": "bfa1f941b3e4a1d28a1f588cf9abbc25463f8f3f",
+          "line_range": "91-108",
+          "exact_excerpt": "    auto exp = ffrt::SkipStatus::SUBMITTED;\n    if (likely(__atomic_compare_exchange_n(&skipped, &exp, ffrt::SkipStatus::EXECUTED, 0,\n        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))) {\n        SetStatus(TaskStatus::EXECUTING);\n        f->exec(f);\n    }\n    if ((f->reserve[0] & MASK_FOR_HCS_TASK) != MASK_FOR_HCS_TASK) {\n        if (f->destroy) {\n            f->destroy(f);\n        }\n    }\n    FFRT_TASKDONE_MARKER(gid);\n    // skipped task can not be marked as finish\n    if (curStatus == TaskStatus::EXECUTING) {\n        SetStatus(TaskStatus::FINISH);\n    }\n    if (!USE_COROUTINE) {\n        FFRTFacade::GetDMInstance().onTaskDone(this);"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/dm/sdependence_manager.cpp",
+          "blob": "7e2d58258539233c1bcf0722e0880d3311c9ea30",
+          "line_range": "245-268",
+          "exact_excerpt": "void SDependenceManager::onTaskDone(CPUEUTask* task)\n{\n    auto sTask = static_cast<SCPUEUTask*>(task);\n    FFRTTraceRecord::TaskDone<ffrt_normal_task>(task->GetQos());\n    FFRTTraceRecord::TaskDone<ffrt_normal_task>(task->GetQos(),  task);\n    FFRT_TRACE_SCOPE(1, ontaskDone);\n    if (!(sTask->ins.empty() && sTask->outs.empty())) {\n        std::lock_guard<decltype(criticalMutex_)> lg(criticalMutex_);\n        FFRT_TRACE_SCOPE(1, taskDoneAfterLock);\n\n        // Production data\n        for (auto out : std::as_const(sTask->outs)) {\n            out->onProduced();\n        }\n        // Consumption data\n        for (auto in : std::as_const(sTask->ins)) {\n            in->onConsumed(sTask);\n        }\n        for (auto in : sTask->GetInHandles()) {\n            in->DecDeleteRef();\n        }\n        // VersionCtx recycling\n        Entity::Instance()->RecycleVersion();\n    }"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/tm/io_task.cpp",
+          "blob": "6016c7bab96a97a3a73f614ef8532ca9b07d18eb",
+          "line_range": "31-46",
+          "exact_excerpt": "    if (ret == ffrt_coroutine_ready) {\n        SetStatus(TaskStatus::FINISH);\n        work.destroy(work.data);\n        DecDeleteRef();\n        FFRT_TASK_END();\n        FFRTTraceRecord::TaskDone<ffrt_io_task>(qos_);\n        return;\n    }\n    FFRT_BLOCK_MARKER(gid);\n    SetStatus(TaskStatus::PENDING);\n#ifdef FFRT_BBOX_ENABLE\n    TaskPendingCounterInc();\n#endif\n    FFRT_TASK_END();\n    FFRTTraceRecord::TaskDone<ffrt_io_task>(qos_);\n}"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/tm/queue_task.cpp",
+          "blob": "4d1dded879983422fdebb7ff8fed341aaf53c3ec",
+          "line_range": "84-95",
+          "exact_excerpt": "void QueueTask::Finish()\n{\n    if (createTime != 0) {\n        FFRTTraceRecord::TaskDone<ffrt_queue_task>(qos_(), this);\n    }\n    auto f = reinterpret_cast<ffrt_function_header_t *>(func_storage);\n    if (f->destroy) {\n        f->destroy(f);\n    }\n    Notify();\n    FFRT_TASKDONE_MARKER(gid);\n}"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/tm/uv_task.cpp",
+          "blob": "a2d1259a8ca733b7441d11c39b4a9d486391b9c5",
+          "line_range": "68-76",
+          "exact_excerpt": "        task->SetStatus(TaskStatus::EXECUTING);\n        FFRTTraceRecord::TaskExecute<ffrt_uv_task>(taskQos);\n        FFRT_EXECUTOR_TASK_BEGIN(task->gid);\n        func(task->uvWork, taskQos);\n        FFRT_TASK_END();\n        FFRT_TASKDONE_MARKER(task->gid); // task finish marker for uv task\n        FFRTTraceRecord::TaskDone<ffrt_uv_task>(taskQos);\n        task->DecDeleteRef();\n        task = FFRTFacade::GetSchedInstance()->GetScheduler(taskQos).PickWaitingUVTask();"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "include/tm/queue_task.h",
+          "blob": "a191806d378d0cc0530c96a4dc6df9d9437634ab",
+          "line_range": "157-163",
+          "exact_excerpt": "    void Cancel() override\n    {\n        FFRT_LOGD(\"cancel task[%llu] %s succ\", gid, label.c_str());\n        SetStatus(TaskStatus::CANCELED);\n        Notify();\n        Destroy();\n    }"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/dm/dependence_manager.cpp",
+          "blob": "d67ca00955e753627f2febd915829c4c7bfbba4d",
+          "line_range": "50-65",
+          "exact_excerpt": "int DependenceManager::onSkip(ffrt_task_handle_t handle)\n{\n    ffrt::CPUEUTask *task = static_cast<ffrt::CPUEUTask*>(handle);\n    if (task->type == ffrt_queue_task) {\n        FFRT_LOGE(\"use ffrt::queue::cancel instead of ffrt::skip for canceling queue task\");\n        return ffrt_error;\n    }\n\n    auto exp = ffrt::SkipStatus::SUBMITTED;\n    if (__atomic_compare_exchange_n(&task->skipped, &exp, ffrt::SkipStatus::SKIPPED, 0, __ATOMIC_ACQUIRE,\n        __ATOMIC_RELAXED)) {\n        task->Cancel();\n        return ffrt_success;\n    }\n    FFRT_LOGD(\"skip task [%lu] faild\", task->gid);\n    return ffrt_error;"
+        }
+      ]
+    },
+    {
+      "mechanism_id": "public.ffrt.block_tag_is_not_wait_identity",
+      "decision_conditions": [
+        "FFBK<tag>|<gid> 只证明到达某一 block marker 调用位。",
+        "固定版本调用 tag 集合为 dep/chd/dat/fd/mtx/smx/slp/yld/cnd/cnt；marker 不携带 wait object、目标 gid、owner/waker 或 wait token。",
+        "只有同一任务生命周期另有 suspend/resume 状态、等待对象或目标身份和实际唤醒事实时，才能建立 wait edge。",
+        "CoWait 前的点位不证明 pending predicate 导致实际挂起；线程阻塞路径也可能未发相同 FFBK。"
+      ],
+      "counterexamples": [
+        "dep 表示 submit dependency 尚未解除，不含依赖目标 gid。",
+        "mtx/smx 不含锁地址或持有者。",
+        "yld 可为主动 yield，不是任务依赖。",
+        "FFWK 只带目标 gid，不证明 waker 身份或唤醒原因。"
+      ],
+      "required_tests": [
+        "tag-only FFBK：只输出 block-site observation",
+        "CoWait predicate 未挂起：不生成等待区间",
+        "多唤醒候选：全部保留或 ambiguous，不选最近候选",
+        "无对象/owner 字段：禁止生成锁依赖边",
+        "缺 FFBK 的线程阻塞：unknown，不判未阻塞"
+      ],
+      "code_guidance": "实现位置：include/dfx/trace/ffrt_trace.h::FFRT_BLOCK_TRACER；调查位置按 tag 对应 src/dm/sdependence_manager.cpp、src/sync/mutex.cpp、shared_mutex.cpp、sleep.cpp、wait_queue.cpp、src/eu/io_poller.cpp。这些是 FFRT 内部机制点，不自动构成应用缺陷。只有运行证据证明真实 suspend、对象身份、阻塞/唤醒双方和恢复路径时才指向相应调用方；否则显示上游点位及取证方向，不给换锁或拆任务等泛化建议。验证应覆盖竞争、超时、重复唤醒和线程阻塞路径。",
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "include/dfx/trace/ffrt_trace.h",
+          "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+          "line_range": "235-246",
+          "exact_excerpt": "#define FFRT_BLOCK_TRACER(gid, tag) \\\n    do { \\\n        if (__builtin_expect(!!(_IsTagEnabled(HITRACE_TAG_FFRT)), 0)) \\\n            _StartTrace(HITRACE_TAG_FFRT, (\"FFBK\" #tag \"|\" + std::to_string(gid)).c_str(), -1); \\\n        FFRT_TRACE_END(); \\\n    } while (false)\n#define FFRT_WAKE_TRACER(gid) \\\n    do { \\\n        if (__builtin_expect(!!(_IsTagEnabled(HITRACE_TAG_FFRT)), 0)) \\\n            _StartTrace(HITRACE_TAG_FFRT, (\"FFWK|\" + std::to_string(gid)).c_str(), -1); \\\n        FFRT_TRACE_END(); \\\n    } while (false)"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/dm/sdependence_manager.cpp",
+          "blob": "7e2d58258539233c1bcf0722e0880d3311c9ea30",
+          "line_range": "144-153",
+          "exact_excerpt": "        if (task->dataRefCnt.submitDep != 0) {\n            FFRT_BLOCK_TRACER(task->gid, dep);\n            FFRT_TRACE_END();\n            return;\n        }\n    }\n\n    task->Ready();\n    FFRT_TRACE_END();\n}"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/eu/co_routine.cpp",
+          "blob": "6eaa144537bb73f13116e1e4811c129a2fd7cc9a",
+          "line_range": "510-517",
+          "exact_excerpt": "    co->status.store(static_cast<int>(CoStatus::CO_NOT_FINISH));\n    coEnv->runningCo = nullptr;\n    CoSwitchOutTransaction(co->task);\n    FFRT_BLOCK_MARKER(co->task->gid);\n#ifdef FFRT_TASK_LOCAL_ENABLE\n    SwitchTsdToThread(co->task);\n#endif\n    CoStackCheck(co);"
+        }
+      ]
+    },
+    {
+      "mechanism_id": "public.ffrt.async_cookie_join_requires_lossless_scope",
+      "decision_conditions": [
+        "gid 是进程内 uint64；async API taskId 是 int32。不可代表的值转换结果不在 FFRT 此处定义，不能假定低 32 位回绕。",
+        "仅当设备原始 cookie 形成规则已验证、cookie 到完整 gid 精确且一对一、PID incarnation 已知时关联。",
+        "跨 PID、PID 重用、任务生命周期复用或多个候选时拒绝关联；线程迁移不改变任务身份，tid 只属于执行片段。",
+        "不能用时间最近、线程、进程名或低位 gid 修复身份丢失。"
+      ],
+      "counterexamples": [
+        "gid 大于 INT32_MAX，却以 cookie 低位拼接。",
+        "相同数值 gid 出现在不同进程或重启后的新生命周期。",
+        "缺少 PID incarnation 时仅靠 PID + cookie 关联。",
+        "按执行 tid 拆分跨线程迁移的同一个任务。"
+      ],
+      "required_tests": [
+        "验证过的精确 int32 表示和同 incarnation：允许唯一关联",
+        "大于 INT32_MAX：不推测截断或符号变换",
+        "不同 PID/incarnation 或缺失生命周期：拒绝关联",
+        "同 cookie 多候选：ambiguous",
+        "同任务跨线程执行：task identity 不变"
+      ],
+      "code_guidance": "机制位置：include/tm/task_base.h::TaskBase::gid 与 include/dfx/trace/ffrt_trace.h::StartAsyncTrace/FinishAsyncTrace。调查位置是目标设备 HiTrace event 的 cookie 生成和导入适配，不是应用源代码。未实测出设备构建的映射时仅建议保留原始 cookie、PID incarnation 与 full-gid 文本 marker；不建议改应用 ID 或按低位匹配。验证覆盖 int32 边界、跨 PID 同 gid、PID 重启和线程迁移。源码位置仅为上游参考。",
+      "source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "include/dfx/trace/ffrt_trace.h",
+          "blob": "00ab510f4874f680c6f63bd7634da9453f12e9aa",
+          "line_range": "67-73",
+          "exact_excerpt": "#ifdef FFRT_OH_TRACE_ENABLE\nconstexpr uint64_t HITRACE_TAG_FFRT = (1ULL << 13); // ffrt tasks.\nbool IsTagEnabled(uint64_t tag);\nvoid StartTrace(uint64_t label, const std::string& value, float limit = -1);\nvoid FinishTrace(uint64_t label);\nvoid StartAsyncTrace(uint64_t label, const std::string& value, int32_t taskId, float limit = -1);\nvoid FinishAsyncTrace(uint64_t label, const std::string& value, int32_t taskId);"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "src/tm/task_base.cpp",
+          "blob": "16d50f29cf01e3b116926bf849ba72b7ee32fcb0",
+          "line_range": "19-25",
+          "exact_excerpt": "namespace {\n    std::atomic_uint64_t g_taskId(0);\n} // namespace\n\nnamespace ffrt {\nTaskBase::TaskBase(ffrt_executor_task_type_t type, const task_attr_private *attr) : type(type), gid(++g_taskId)\n{"
+        },
+        {
+          "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+          "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+          "path": "include/tm/task_base.h",
+          "blob": "dec67a70381760de641e190855503c235733666b",
+          "line_range": "133-141",
+          "exact_excerpt": "    // properties\n    LinkedList node; // used on fifo fast que\n    ffrt_executor_task_type_t type;\n    const uint64_t gid; // global unique id in this process\n    QoS qos_ = qos_default;\n    std::atomic_uint32_t rc = 1; // reference count for delete\n    std::atomic<TaskStatus> preStatus = TaskStatus::PENDING;\n    std::atomic<TaskStatus> curStatus = TaskStatus::PENDING;\n    std::atomic<uint64_t> statusTime = TimeStampCntvct();"
+        }
+      ]
+    }
+  ],
+  "not_proposed": [
+    {
+      "claim": "FFWK proves a wake cause or dependency owner",
+      "reason": "既有 public.ffrt.wake_path_is_not_ready_transition 已限定为 observation；不重复提案。"
+    },
+    {
+      "claim": "ready timestamp, uniform terminal, or task/object wait relation",
+      "reason": "本轮公开源码和当前可见输入均未找到充分证据。"
+    }
+  ]
+}

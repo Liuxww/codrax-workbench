@@ -221,7 +221,7 @@ def build_reconciliation(run_dir, output=None, feedback=None):
     if not analysis_path.is_file():raise FileNotFoundError('run analysis result not found: '+str(analysis_path))
     from .result_store import ResultReader
     manifest=_read(manifest_path);reader=ResultReader(analysis_path)
-    analysis=reader.read_metadata();analysis['findings']=reader.iter_findings()
+    analysis=reader.read_metadata(exclude=('receipt_index',));analysis['findings']=reader.iter_findings()
     sources=_source_rows(manifest,analysis);metrics=_metric_rows(analysis,manifest)
     feedback_payload=_read(feedback) if feedback else None
     records=feedback_payload.get('records') if isinstance(feedback_payload,dict) else None

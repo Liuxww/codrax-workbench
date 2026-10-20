@@ -1,6 +1,7 @@
 #include "unit_content_paths.h"
 #include "transaction_identity.h"
 #include "unit_presentation.h"
+#include "unit_presentation_ledger.h"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -232,5 +233,122 @@ void submission_summaries() {
     try{summarize_content_submissions(Value(aliases),153,175,control);}catch(const std::runtime_error&){rejected=true;}
     require(rejected,"summary must honor cancellation");
 }
-int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();
-    std::cout<<"content paths: dual producer, Binder, identity, bounds, missing evidence and cancellation passed\n";}
+void presentation_interval_limits_and_cancellation() {
+    facts::Store timeline;timeline.first=0;timeline.last=100;
+    timeline.metadata["frame_timeline_clock"]="perfetto_trace_time";
+    timeline.metadata["fact_capabilities"]=Object{{"frame_timeline","imported_from_perfetto_sqlite"}};
+    timeline.metadata["frame_timeline"]=Array{};
+    const auto add=[&](I id,bool actual,I start,I end,I surface) {
+        timeline.append_event("frame_timeline",Object{{"id",id},{"actual",actual},{"start_ns",start},
+            {"end_ns",end},{"upid",1},{"pid",100},{"surface_token",surface},{"display_token",99},
+            {"layer_name","layer"},{"present_type","On-time Present"},
+            {"prediction_type","Valid Prediction"},{"jank_type","None"},
+            {"gpu_composition",Value()},{"is_buffer",Value()}});
+    };
+    add(1,true,10,20,42);add(2,true,10,30,43);add(3,false,5,-1,0);
+    add(4,true,40,50,44);add(5,true,30,40,45);add(6,true,25,35,46);add(7,true,25,35,47);
+    FramePresentationIndex display(timeline,{});
+    const auto wide=display.window_facts(0,100,"source",32,{});
+    const auto& wide_rows=wide.at("rows").items();
+    require(wide_rows.size()==7,"wide window must expose all actual/expected rows");
+    const auto selected=display.window_facts(20,40,"source",8,{});
+    const auto& rows=selected.at("rows").items();
+    require(rows.size()==5,"half-open window must keep long/open and drop end==start rows");
+    require(rows[0].at("start_ns").integer()==5&&!std::get<bool>(rows[0].at("actual").data),
+        "open-span expected row starting before the window must be kept first");
+    require(rows[1].at("start_ns").integer()==10&&rows[2].at("start_ns").integer()==25&&
+        rows[3].at("start_ns").integer()==25,"same-start rows must be ordered stably by id");
+    require(rows[2].at("frame_timeline_ref").text().find("/actual/6")!=std::string::npos&&
+        rows[3].at("frame_timeline_ref").text().find("/actual/7")!=std::string::npos,
+        "same-time order must follow id, not hash order");
+    require(rows[4].at("start_ns").integer()==30,"row starting at window start is included");
+    require(display.window_facts(20,40,"source",4,{}).at("rows").items().size()==4,
+        "limit below overlap size must truncate");
+    require(std::get<bool>(display.window_facts(20,40,"source",4,{}).at("truncated").data),
+        "limit truncation must be reported");
+    require(display.window_facts(20,40,"source",5,{}).at("rows").items().size()==5&&
+        !std::get<bool>(display.window_facts(20,40,"source",5,{}).at("truncated").data),
+        "limit equal to overlap must not claim truncation");
+    require(display.window_facts(20,40,"source",0,{}).at("rows").items().empty()&&
+        std::get<bool>(display.window_facts(20,40,"source",0,{}).at("truncated").data),
+        "limit 0 returns no rows but reports the cap");
+    require(display.window_facts(20,40,"source",1,{}).at("rows").items().size()==1&&
+        std::get<bool>(display.window_facts(20,40,"source",1,{}).at("truncated").data),
+        "limit 1 returns the first ordered row and reports the cap");
+    const auto empty=display.window_facts(30,30,"source",8,{});
+    require(empty.at("rows").items().empty(),"empty half-open window must not use the backward prefix");
+    require(empty.at("scan").at("rows_examined").integer()==0,"empty window must not examine rows");
+    // A cached query and a fresh build both honor cancellation and recover to the same rows.
+    std::uint32_t cancelled=1;ControlView control;control.cancelled=&cancelled;
+    bool rejected=false;
+    try{display.window_facts(0,100,"source",32,control);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected,"built FrameTimeline cache query must honor cancellation");
+    FramePresentationIndex fresh(timeline,{});
+    rejected=false;
+    try{fresh.window_facts(0,100,"source",32,control);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected,"cancelled FrameTimeline index build must not return a result");
+    cancelled=0;
+    require(fresh.window_facts(0,100,"source",32,{}).json()==wide.json(),
+        "recovery after cancelled build must equal an uncancelled index");
+}
+void commit_interval_limits_and_cancellation() {
+    auto s=fixture();
+    call(s,302,210,211,"H:CommitLayers rate:90,now:999,vsyncId:45,size:1,Names:A,zorder: 0,");
+    call(s,303,210,211,"H:CommitLayers rate:90,now:999,vsyncId:46,size:1,Names:B,zorder: 0,");
+    ContentPathIndex index(s,{});
+    const auto all=index.commit_facts(200,220,32,{});
+    const auto& commits=all.at("rows").items();
+    require(commits.size()==3,"commit window must expose only overlapping commits");
+    require(commits[0].at("vsync_id").integer()==44&&commits[1].at("vsync_id").integer()==45&&
+        commits[2].at("vsync_id").integer()==46,"same-start commits must be ordered by tid/line");
+    require(index.commit_facts(202,210,32,{}).at("rows").items().empty(),
+        "half-open commit window excludes end==start and start==end");
+    require(index.commit_facts(201,202,32,{}).at("rows").items().size()==1,
+        "half-open commit window includes its start and excludes its end");
+    require(index.commit_facts(200,220,0,{}).at("rows").items().empty()&&
+        std::get<bool>(index.commit_facts(200,220,0,{}).at("truncated").data),
+        "commit limit 0 returns no rows but reports the cap");
+    require(index.commit_facts(200,220,1,{}).at("rows").items().size()==1&&
+        std::get<bool>(index.commit_facts(200,220,1,{}).at("truncated").data),
+        "commit limit 1 returns one row and reports the cap");
+    require(index.commit_facts(200,220,2,{}).at("rows").items().size()==2&&
+        std::get<bool>(index.commit_facts(200,220,2,{}).at("truncated").data),
+        "commit limit 2 returns two rows and reports the cap");
+    require(index.commit_facts(200,220,3,{}).at("rows").items().size()==3&&
+        !std::get<bool>(index.commit_facts(200,220,3,{}).at("truncated").data),
+        "commit limit equal to overlap must not claim truncation");
+    std::uint32_t cancelled=1;ControlView control;control.cancelled=&cancelled;
+    bool rejected=false;
+    try{index.commit_facts(200,220,32,control);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected,"built commit cache query must honor cancellation");
+    ContentPathIndex fresh(s,{});
+    rejected=false;
+    try{fresh.commit_facts(200,220,32,control);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected,"cancelled commit index build must not return a result");
+    cancelled=0;
+    require(fresh.commit_facts(200,220,32,{}).json()==all.json(),
+        "recovery after cancelled commit build must equal an uncancelled index");
+}
+void present_signal_loader_cancellation_and_order() {
+    facts::Store signals;
+    signals.metadata["present_signals"]=Array{};
+    const auto add=[&](I time,const char* display,const char* name) {
+        signals.append_event("present_signals",Object{{"signal_ns",time},{"display_id",display},
+            {"event_name",name},{"layer_id","layer"},{"sequence_id","1"},{"slot_index",0},
+            {"virtual_display",false},{"active_range_known",true},
+            {"refresh_hz",60.0},{"evidence_ref",Object{{"source_line",time}}}});
+    };
+    add(30,"d2","b");add(10,"d1","a");
+    std::uint32_t cancelled=0;ControlView control;control.cancelled=&cancelled;
+    const auto facts=load_present_signals(signals,control);
+    require(facts->size()==2&&(*facts)[0].time_ns==10&&(*facts)[1].time_ns==30,
+        "present-signal locator must sort by Trace event time");
+    cancelled=1;bool rejected=false;
+    try{load_present_signals(signals,control);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected,"present-signal locator must honor cancellation");
+    cancelled=0;
+    const auto recovered=load_present_signals(signals,control);
+    require(recovered->size()==2&&(*recovered)[0].time_ns==10,"recovery must rebuild the sorted locator");
+}
+int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();
+    std::cout<<"content paths: dual producer, Binder, identity, bounds, missing evidence, interval limits and cancellation passed\n";}

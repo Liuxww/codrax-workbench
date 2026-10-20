@@ -1,0 +1,158 @@
+@startuml
+title 跨版本跨产品轻量分析与产物
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class HistoryAnalysisService <<service>> {
+  +query(spec, actor): HistoryComparisonRef
+  +compare(spec, actor): HistoryComparison
+  +investigate_regression(comparison): InvestigationTask?
+}
+interface HistoryQueryPort <<interface>> {
+  +query(spec, actor): HistoryComparisonRef
+}
+class HistoryQuerySpec <<value>> {
+  +products: ProductIds
+  +versions: VersionIds
+  +scope_filters: ScopeFilters
+  +measurement_version: Version
+  +sampling_policy: SamplingPolicy
+  +snapshot_ref: QuerySnapshotRef?
+  +revision_policy: RevisionSelectionPolicy
+}
+class ComparabilityPolicy <<service>> {
+  +partition(assets, spec): ComparableCohorts
+  +explain_incompatibility(a, b): ReasonSet
+}
+interface HistoryStorePort <<interface>> {
+  +open_snapshot(spec, actor): QuerySnapshotRef
+  +scan(spec, snapshot_ref, actor): AssetStream
+  +append_batch(batch): CommitRef
+}
+class ResultAsset <<value>> {
+  +identity: SampleIdentity
+  +measurement_ref: ObjectRef
+  +decision_ref: ObjectRef
+  +evidence_summary_ref: ObjectRef
+  +semantic_versions: VersionSet
+  +observation_id: ObservationId
+  +asset_id: AssetId
+  +run_attempt_ref: AttemptRef
+  +measurement_revision: uint64
+  +explanation_revision: uint64
+  +supersedes_ref: AssetRef?
+  +valid_from_commit: CommitId
+  +coverage: MeasurementCoverage
+}
+class AggregateProjector <<C++>> {
+  +aggregate(cohort, query): AggregateResult
+}
+class ImpactRangeEstimator <<C++>> {
+  +estimate(cohort, findings): ImpactRange
+}
+class RegressionInvestigator <<service>> {
+  +compare_summaries(cohorts): RegressionCandidates
+  +request_evidence(candidate): InvestigationTask?
+}
+interface ArchivePort <<interface>> {
+  +archive(asset, actor): ArchiveRef
+  +hydrate(ref, actor): ObjectRefs
+}
+class HistoryComparison <<value>> {
+  +cohorts: CohortRefs
+  +changes: ChangeSet
+  +scope_of_impact: ImpactRange
+  +causal_status: CausalStatus
+  +limitations: ReasonSet
+  +snapshot_ref: QuerySnapshotRef
+  +measurement_coverage: CoverageSummary
+  +history_comparison_detail?: history-comparison-detail/1; H01 actual global producer and saved readback independently accepted; H02 difference projection separate
+  +H02 staged differences: history-comparison-differences/1; numeric_basis additive, exact int64 endpoints/wide deltas retained; unknown status is not normal; native and report acceptance pending
+}
+class ReportProjector <<service>> {
+  +project application_checks into overview; native absence/ambiguity keeps default results
+  +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
+  +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
+  +render(view): ArtifactRef
+  +bind native calculations to frozen input rows; restore order including failed rows
+  +Python envelope / audit graph only; no root, coverage or impact recomputation
+  +startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason
+  +Fence one conclusion list: saved multi-frame verdicts, stable measured-impact display order; original limits and native accounting unchanged
+  +pipeline_selection: display native long-frame admission, separate original doFrame duration and linked stage effective duration
+  +pipeline_stages and resolution: read saved application/RS stage verdicts into one impact-ordered window list; no per-frame panels
+  +finalize_conclusions: merge unresolved display rows, cap at five, remap primary evidence rank; folded BufferQueue detail and saved nested IO objects
+  +window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query
+  +optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]
+  +Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged
+}
+class PreparedReportFrames <<resource>> {
+  +source_identity: ArtifactGeneration?
+  +add(position, frames): void
+  +bind(identity): void
+  +get(position, identity): FrameView?
+  +close(): void
+}
+interface HistoryComputePort <<interface>> {
+  +aggregate(cohort_refs, query): AggregateResult
+  +estimate(cohort_refs, findings): ImpactRange
+  +compare(cohort_refs): RegressionCandidates
+}
+class LocalHistoryComputeClient <<adapter>> {
+  +aggregate(cohort_refs, query): AggregateResult
+  +estimate(cohort_refs, findings): ImpactRange
+  +compare(cohort_refs): RegressionCandidates
+}
+class PublicationService <<service>> {
+  +commit(completion, lease, request_revision): ResultSetRef
+  +finalize_if_current(task, request_revision): ArtifactRefs
+  +export_review(result_ref, privacy_scope): ArtifactRef
+  +runtime commit(lease, request_revision, artifacts): verify IO before SQL
+  +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
+}
+class FrameExplanationPipeline <<module>> {
+  +frame_mechanism_results(findings, phase_work_references?): supplementary decisions
+}
+class PhaseWorkReferences <<entity>> {
+  +observe(normal_frame): void
+  +groups: scoped phase sums (calls / exclusive Running / frames)
+}
+class PhaseWorkExplanation <<module>> {
+  +phase_work_explanations(finding, references, policy): encode / project selected cause
+}
+class SparseBlockerExplanation <<module>> {
+  +sparse_blocker_explanations(finding, policy): encode / project supplementary causes
+}
+class SupplementaryDecision <<C++>> {
+  +sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead
+  +running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members
+  +file_descriptor_paths(process, fd, open/close lifetime): path source index
+  +running_fallback_states(state amounts, duration): core states, maximum three
+  +select_sparse_blocker_work(rows, scheduler facts): promote / point index
+  +select_phase_work(rows, reference frames, minimum): index
+}
+HistoryAnalysisService ..|> HistoryQueryPort : implements
+HistoryAnalysisService ..> HistoryQuerySpec : accept
+HistoryAnalysisService ..> ComparabilityPolicy : comparable cohorts
+HistoryAnalysisService ..> HistoryStorePort : scan projections
+HistoryAnalysisService ..> RegressionInvestigator : candidate causality
+HistoryAnalysisService ..> ArchivePort : hydrate only if needed
+HistoryAnalysisService ..> HistoryComparison : result
+HistoryStorePort --> ResultAsset : 0..* immutable assets
+ReportProjector ..> ResultAsset : read only projections
+ReportProjector ..> PreparedReportFrames : generation bound display handoff
+ReportProjector ..> HistoryComparison : read only projections
+HistoryAnalysisService ..> HistoryComputePort : bounded computation
+LocalHistoryComputeClient ..|> HistoryComputePort : implements
+LocalHistoryComputeClient ..> AggregateProjector : C ABI / columns
+LocalHistoryComputeClient ..> ImpactRangeEstimator : effective contribution
+RegressionInvestigator ..> HistoryComputePort : numeric differences
+PublicationService ..> FrameExplanationPipeline : prepare supplementary decisions
+FrameExplanationPipeline ..> PhaseWorkReferences : complete normal-frame cohort
+FrameExplanationPipeline ..> PhaseWorkExplanation : append measured child work
+PhaseWorkExplanation ..> PhaseWorkReferences : scoped measured averages
+FrameExplanationPipeline ..> SparseBlockerExplanation : shared blocker explanation
+SparseBlockerExplanation ..> SupplementaryDecision : native gates and point selection
+PhaseWorkExplanation ..> SupplementaryDecision : native weighted ranking
+@enduml

@@ -1,0 +1,70 @@
+PerfSage / Codrax R03 补充交接：HiTrace async endpoints
+状态：离线源码研究，待 Codex 核验。未修改生产代码；未运行测试或真实 Trace。
+
+固定源码
+- FFRT: https://github.com/openharmony/resourceschedule_ffrt @ 8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b (OpenHarmony-6.0-Release)，仅固定 API/marker 交叉引用。
+- HiTrace: https://github.com/openharmony/hiviewdfx_hitrace @ 0f54bbf905b0cb7323577d281f015d65e0a91487 (OpenHarmony-6.0-Release)。
+- SmartPerf: 请求的 GitHub remote 本轮 git ls-remote 未返回 refs；采用 OpenHarmony 官方 Gitee 镜像 https://gitee.com/openharmony/developtools_smartperf_host @ c21254d8454983973be49ccf67953899c41bd467 (OpenHarmony-6.0-Release)。
+- PerfSage: base e8db627dafcc40e81e80de01efc554faba401053；trace_streamer.py 工作树有本地改动，按当前 blob 引用。
+
+A. 可以直接适配的确定性机制
+
+A1. 已配对 callstack async span
+- 范围：只能作为 TraceStreamer 已配对的观察区间，包含 ts/dur/exact normalized name/signed cookie/起点线程关联；不证明 FFRT ready、任务完成、成功、依赖释放或等待因果。
+- C++ 落点：现有事实输入与身份裁决边界；保留 trace identity、来源协议、进程 scope 和 signed cookie，并拒绝非法时间区间。
+- Python IO：读取 DB 列并标为 materialized span；不能以 callstack row id 冒充 raw event ID 或文本行号。
+- IR/ABI：若 endpoint contract 缺来源协议、cookie 原值/类型、endpoint retention level，则增加窄字段；不要在 Python 重建配对规则。
+- 验收：TS-PAIR-OK 允许已配对 span；TS-DB-LOSS 必须输出 source endpoint unavailable；禁止只凭 cookie 链到 FFRT gid。
+- 版本：固定 SmartPerf Gitee commit；设备构建需版本映射。
+- 固定 FFRT 的 R/B/F/P 宏写出的 HiTrace phase 都是 F，marker name 分别是 R/B/F/P；这两个 F 概念不能混淆。无独立匹配 S 时 TraceStreamer 会丢弃这些端点。它们不能直接解释成 ready、挂起时长、成功提交或统一任务终态。
+
+A2. 原样保留 signed int32 cookie
+- C++ 落点：身份校验；保留协议、signed cookie、process scope。只有 producer/进程实例已证明且 gid∈[0,INT32_MAX] 才给数值相等候选。
+- Python IO：保留来源和原始十进制值/解析状态，不做 uint32/uint64 低位转换。
+- IR/ABI：区分 signed_int32_hitrace_cookie 与 uint64_htrace_ffrt_proto_cookie，并保留 raw_value、parsed_value、parse_status；协议未知则 opaque。
+- 验收：COOKIE-INT32-BOUNDARIES、COOKIE-GID-RANGE、COOKIE-NEGATIVE-NO-GID、COOKIE-PROTO-UINT64-SEPARATE。
+- 限制：数值相等只是字段事实，不表示任务因果或业务成功。
+
+B. 必须先扩展输入/事实契约的机制
+
+B1. 独立保留 S/F 原始 endpoint
+- C++ 落点：先扩展 Analysis IR endpoint input contract，再由 C++ 核心裁决完整性、身份作用域和匹配；接入已有事实输入组合点。
+- Python IO：上游提供原始事件出口后，仅解码 phase、payload TGID/PID、emitter TID、exact name、cookie raw type/value/status、时间/clock、source ref 与完整性信息；不实现第二套配对状态机。
+- 必需身份：trace identity、protocol/version、phase、payload PID/TGID、emitter TID、name、cookie 表示、timestamp/unit/clock、source-ref kind；可信 process incarnation 可选。缺生命周期字段时不能跨不确定复用强配。
+- 验收：HT-END-ONLY-EMIT 只保留 raw F；TS-ORPHAN-F 保留 orphan 状态；TS-DUPLICATE-BEGIN、TS-END-BEFORE-BEGIN、TS-PID-REUSE 输出 partial/ambiguous；同 TGID 跨线程只有在 name/cookie/lifecycle scope 完整时允许配对。
+- 版本：HiTrace 0f54bbf905b0cb7323577d281f015d65e0a91487、SmartPerf c21254d8454983973be49ccf67953899c41bd467；其它版本须新候选核验。
+- 条件调查：先核对宏、tag/level、trace_marker capture、原始出口和 Trace 完整性。证据若只显示孤立 F，不改业务同步逻辑。
+
+B2. sys/RawTrace 类型与 clock
+- C++ 落点：只接收显式 format/version discriminator 和统一时间事实；未知格式拒绝强转。
+- Python IO：读取官方解析/clock 映射字段与 source ref，不凭扩展名选择 parser。
+- IR/ABI：container_format、decoder_version、timestamp_clock_id、timestamp_unit、source_ref_kind。
+- 验收：TS-RAWTRACE-ROUTE 只证明 magic=57161 且 ENABLE_RAWTRACE 时共用 PrintEventParser；未知 magic 必须 format_unknown。HTrace OHOSPROF 与 RawTrace 分开。
+- 尚缺：RawTrace async 端到端 fixture/assertion 及 sys 后缀格式规范；缺失前不宣称 text/binary parity。
+
+B3. process lifecycle generation
+- C++ 落点：身份事实层；仅 capture 提供可信 process start/exec lifecycle 时使用 process-instance key。
+- Python IO：保留原始 lifecycle 记录/ref，不按时间邻近虚构 generation。
+- IR/ABI：可选 process_instance 与 provenance/completeness；缺失时保留歧义，不要求所有 Trace 都有 generation。
+- 验收：TS-PID-REUSE 禁止跨生命周期强配；普通完整且无复用的 Trace 可以保留 process-scoped 候选。
+- 未知：TraceStreamer 其他路径是否可为端点提供可信 generation，需额外公开源码核对。
+
+C. 官方工具已丢失或证据不足、当前无法恢复
+
+C1. callstack DB 中的孤立 F
+- SliceFilter 对无 pending Begin 的 F 返回 invalid；callstack schema 没有 F row/source ref。DB 只保留 materialized span。
+- 原始输入和其它 raw export 都不存在时，F 的时间/name/cookie/TID/ref 无法由 DB 恢复；输出 endpoint_unavailable，不用邻近 span 或 DB row id 推算。
+- Python 不能逆造，C++ 保留缺失事实状态。验收 TS-DB-LOSS。
+
+C2. FFRT uint64 gid 完整映射
+- 固定 gid 为 uint64，HiTrace taskId 为 int32；公开路径没有可逆 generation/side-table 证明。
+- 超安全直达范围时不可可靠关联；不用低位、符号变化、回绕、最近时间或相同线程。
+- 若上游存在显式映射，需提供固定版本源码、Trace 字段和生命周期保证；否则保持 opaque。
+- 验收 COOKIE-GID-RANGE 与 COOKIE-PROTO-UINT64-SEPARATE。
+
+C3. 设备实际端点及兼容层
+- 公开源码不能证明设备宏/tag/level/tracefs、捕获过滤、buffer 完整性、实际 TraceStreamer 版本，也不能证明商业鸿蒙或卓易通兼容层实现。
+- 所需资料是公开构建映射及非涉密最小 fixture；不需要真实业务 Trace、密钥或私人配置。
+- 未看到事件表示 unknown；F 是端点记录，不能升级为 ready、成功或统一终态。
+
+以上仅为源码机制与待验收输入规格。源码位置不是设备缺陷位置；synthetic vectors 尚未实现/运行，Codex 负责复核源码、转为 C++ 行为验收并决定实施范围。

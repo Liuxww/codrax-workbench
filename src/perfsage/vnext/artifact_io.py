@@ -3,32 +3,10 @@ import json
 import os
 from pathlib import Path
 from .external_rows import JsonRows
+from perfsage.json_stream import bounded_record as _bounded_record
 
 
 _ENCODER=json.JSONEncoder(ensure_ascii=False,separators=(',',':'))
-
-
-def _bounded_record(value):
-    """Probe a small block, never walk an entire evidence population twice."""
-    pending=[value];seen=set();nodes=256;characters=32768
-    while pending:
-        current=pending.pop();nodes-=1
-        if isinstance(current,JsonRows):return False
-        if nodes<0:return False
-        if isinstance(current,str):characters-=len(current)
-        elif isinstance(current,(dict,list,tuple)):
-            if len(current)>nodes:return False
-            identity=id(current)
-            if identity in seen:return False
-            seen.add(identity)
-            if isinstance(current,dict):
-                pending.extend(current.values())
-                for key in current:
-                    if isinstance(key,str):characters-=len(key)
-            else:pending.extend(current)
-        elif isinstance(current,int):characters-=max(1,current.bit_length()//3)
-        if characters<0:return False
-    return True
 
 
 def _json_key(key):

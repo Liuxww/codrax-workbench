@@ -1,0 +1,890 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP31",
+  "bundle": {
+    "revision": 1,
+    "author": "探生命周期",
+    "date": "2026-10-18",
+    "timezone": "Asia/Shanghai",
+    "status": "research_pending_independent_review"
+  },
+  "question": "通知、定时器、后台任务、订阅与页面生命周期中，哪些会改变当前操作的关键路径或绘制机会，哪些只是时间相邻；必要清理与消费者反例是什么；目标代次与取消在什么条件下才能被判定？",
+  "objectives": [
+    "jank",
+    "startup",
+    "interaction_latency"
+  ],
+  "analysis_objectives": [
+    "frame_jank",
+    "startup_delay",
+    "interaction_latency"
+  ],
+  "handoff": {
+    "reviewer": "RG8 核响应",
+    "implementation_owner": "A06 聚势 / A11 启研",
+    "knowledge_merge_after_review": "A17 K02",
+    "review_requested": true,
+    "review_completed": false,
+    "production_approval": false
+  },
+  "r00_refs": {
+    "package_id": "R00-RP31",
+    "revision": "research-pool/1",
+    "index": "src/perfsage/knowledge/research_pool_index.json#topics[id=RP31]",
+    "k01_topic": "src/perfsage/knowledge/knowledge_coverage_matrix.json#topics[id=RP31]",
+    "existing": [
+      "interrupt_pressure"
+    ],
+    "gaps": [
+      "GAP.RP31.timer-notification-identity",
+      "GAP.RP31.interrupt-pressure-no-recipe"
+    ],
+    "new_gaps": [
+      "GAP.RP31.page-lifecycle-boundary",
+      "GAP.RP31.target-generation-cancel"
+    ],
+    "contracts_read": [
+      "AGENTS.md",
+      "docs/agent-tasks/implementation-v2/README.md",
+      "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+      "docs/agent-tasks/implementation-v2/research-parallel-checklist.md#统一产物和研究/审查边界",
+      "docs/agent-tasks/implementation-v2/research-parallel-checklist.md#rp31",
+      "docs/agent-tasks/implementation-v2/design-addendum.md#D12-D16",
+      "docs/agent-tasks/implementation-v2/research-deliveries/README.md",
+      "docs/agent-tasks/implementation-v2/research-pool/README.md"
+    ],
+    "boundary_respected": {
+      "write": [
+        "docs/agent-tasks/implementation-v2/research-deliveries/RP31.md",
+        "docs/agent-tasks/implementation-v2/research-deliveries/RP31.json"
+      ],
+      "not_written": [
+        "native/**",
+        "src/**",
+        "src/perfsage/knowledge/**",
+        "docs/agent-tasks/sprint-20261018/ledger.json",
+        "其他 Agent 的 research-deliveries/research-reviews 文件",
+        "冻结基线/默认 DLL"
+      ],
+      "no_real_trace_or_private_source_used": true
+    }
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "AOSP-choreographer",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+      "path": "core/java/android/view/Choreographer.java",
+      "local_mirror": "outputs/public-code-baseline-20261015/aosp-base.git",
+      "reviewed_ranges": [
+        [842, 844],
+        [962, 966],
+        [1000, 1006],
+        [1085, 1085],
+        [1204, 1207],
+        [1548, 1553]
+      ],
+      "evidence_level": "source_verified",
+      "notes": "本地 partial clone 中该 blob 可用；用 git grep 于冻结 commit 取得行号与原文"
+    },
+    {
+      "id": "OH-arkui-scheduler",
+      "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+      "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "blob": "76cc96723cdbd48426bfa3a90250425868e9c47c",
+      "path": "frameworks/core/pipeline_ng/ui_task_scheduler.cpp",
+      "reviewed_ranges": [
+        [129, 155],
+        [229, 246]
+      ],
+      "evidence_level": "project_baseline_verified_not_reread",
+      "notes": "行号/符号取自项目冻结的 codrax-public-mechanism-baseline/1 登记（native/unit_supplementary_explanations.cpp:2441）；本轮镜像 blob 缺失，未重读正文"
+    },
+    {
+      "id": "OH-ffrt-identity",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "blob": "dec67a70381760de641e190855503c235733666b",
+      "path": "include/tm/task_base.h",
+      "reviewed_ranges": [
+        [136, 136]
+      ],
+      "evidence_level": "project_baseline_verified_not_reread",
+      "notes": "FFRT gid 身份字段；来自项目冻结登记，未在本轮重读"
+    },
+    {
+      "id": "OH-ffrt-wake",
+      "repository": "https://github.com/openharmony/resourceschedule_ffrt.git",
+      "commit": "8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b",
+      "blob": "6eaa144537bb73f13116e1e4811c129a2fd7cc9a",
+      "path": "src/eu/co_routine.cpp",
+      "reviewed_ranges": [
+        [500, 500],
+        [555, 555],
+        [565, 565]
+      ],
+      "evidence_level": "project_baseline_verified_not_reread",
+      "notes": "fast path 与 wake 发射点；项目冻结登记中 fast_path_line=500, wake_line=555, end_line=565"
+    },
+    {
+      "id": "hitrace-sf-format",
+      "repository": "https://github.com/openharmony/hiviewdfx_hitrace",
+      "commit": "0f54bbf905b0cb7323577d281f015d65e0a91487",
+      "blob": "00bd11bb3d2835820cf709daa035bfa72047a6a7",
+      "path": "interfaces/native/innerkits/src/hitrace_meter.cpp",
+      "reviewed_ranges": [
+        [605, 706],
+        [791, 845]
+      ],
+      "evidence_level": "project_baseline_verified_not_reread",
+      "notes": "S/F 与 B/E 原文格式；本项目 C++ 解码端 public_lifecycle.cpp:62-82 已按该格式校验"
+    },
+    {
+      "id": "AOSP-native-ipc",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "1c1b6f30a428d46fa26d541de4a361d9440dee30",
+      "path": "libs/binder/IPCThreadState.cpp",
+      "reviewed_ranges": [
+        [1162, 1162],
+        [1518, 1518]
+      ],
+      "evidence_level": "project_baseline_verified_not_reread",
+      "notes": "IPC 请求/回复端点语义；本专题只作边界引用，IPC 归 RP26"
+    },
+    {
+      "id": "device-kernel-irq",
+      "repository": "aosp-kernel (lock-baseline baseline_inventory)",
+      "commit": "unresolved",
+      "path": "include/trace/events/irq.h",
+      "reviewed_ranges": [],
+      "evidence_level": "unknown",
+      "notes": "本轮本地 kernel 镜像 blob 缺失且 promisor 拉取被拒，未能核验 irq_handler_entry 的 handler/name 字段；P05 因此只写所需输入，不写字段结论"
+    }
+  ],
+  "project_refs": [
+    {
+      "path": "docs/architecture-v1/external-optimization-loop.md",
+      "role": "两级研究、跨操作/跨应用关联约束、RepairProposal 最小契约、方案分层"
+    },
+    {
+      "path": "docs/architecture-v1/optimization-patterns.md",
+      "role": "G1-G8 共同门禁；P01.04/P01.05/P01.08/P03.04/P06.06/P09.06/P10.02/P10.03/P13.03/P14.01-P14.06 的 E/X/L5/L6"
+    },
+    {
+      "path": "docs/architecture-v1/optimization-conclusion-mapping.md",
+      "line_range": [41, 41],
+      "role": "interrupt_pressure 的冻结 E（实际中断来源/受影响CPU/责任区间）与 X（无来源不建议绑核关中断）"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+      "line_range": [220, 220],
+      "role": "D12 WorkEvidenceView 要求保留任务/队列/Buffer 身份、真实目标/消费者与半开区间"
+    },
+    {
+      "path": "docs/architecture-v1/contracts.md",
+      "role": "跨模块契约与既有对象身份（只读引用）"
+    }
+  ],
+  "implementation_snapshot": {
+    "scope": "本轮只读实际生产实现，未运行分析、未改动任何源码",
+    "files_inspected": [
+      {
+        "path": "native/public_lifecycle.h",
+        "sha256_unavailable": true
+      },
+      {
+        "path": "native/public_lifecycle.cpp",
+        "reviewed_ranges": [[62, 82], [232, 283], [297, 334], [336, 421], [436, 465], [493, 601]]
+      },
+      {
+        "path": "native/unit_lifecycle_facts.cpp",
+        "reviewed_ranges": [[21, 26], [52, 134], [136, 401]]
+      },
+      {
+        "path": "native/analysis_evidence.cpp",
+        "reviewed_ranges": [[238, 265], [679, 700]]
+      },
+      {
+        "path": "native/decision_projection.cpp",
+        "reviewed_ranges": [[342, 345]]
+      },
+      {
+        "path": "native/analysis_session.cpp",
+        "reviewed_ranges": [[242, 279]]
+      },
+      {
+        "path": "native/fact_store.cpp",
+        "reviewed_ranges": [[460, 461], [502, 518], [664, 677], [694, 698]]
+      },
+      {
+        "path": "native/unit_sources.cpp",
+        "reviewed_ranges": [[1115, 1129]]
+      },
+      {
+        "path": "native/unit_frame_matching.cpp",
+        "reviewed_ranges": [[106, 114], [255, 273]]
+      },
+      {
+        "path": "native/unit_continuation.cpp",
+        "reviewed_ranges": [[328, 328]]
+      },
+      {
+        "path": "native/unit_population.cpp",
+        "reviewed_ranges": [[118, 118], [937, 937]]
+      },
+      {
+        "path": "src/perfsage/analysis/public_lifecycle.py",
+        "reviewed_ranges": [[60, 160]]
+      }
+    ]
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP31.timer-notification-identity",
+      "disposition": "needs_context",
+      "meaning": "FFRT work id（gid）身份已存在并可观测；alarm/notification/job 业务 id 与订阅者身份在固定来源与现有采集口径中不可得，只给所需输入",
+      "proposals": ["RP31.P02", "RP31.P06"],
+      "required_inputs": [
+        "services/alarm 或 OH 后台任务管理仓的固定 commit 与发射点核验",
+        "业务 id（alarm/notification/job/work）在 Trace/日志上的稳定发射",
+        "订阅者/消费者身份事实"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP31.interrupt-pressure-no-recipe",
+      "disposition": "needs_context",
+      "meaning": "测量与阈值判定已实现且口径正确（CPU 本地+目标 Running 交集）；缺的是中断来源归属，故动作停在条件性方案",
+      "proposals": ["RP31.P05"],
+      "required_inputs": [
+        "设备内核 include/trace/events/irq.h 冻结与 irq_handler_entry 字段核验",
+        "interrupt_payload 从 not_exported_as_queryable_rows 变为可查询行",
+        "handler/设备归属到 vector 的映射"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP31.page-lifecycle-boundary",
+      "disposition": "needs_context",
+      "state": "new_gap",
+      "meaning": "AOSP Activity 生命周期已有锚点实现；OH ArkUI 页面生命周期发射点未核验，窗口/可见性事实缺失，故归属边界只到条件+反例",
+      "proposals": ["RP31.P04"]
+    },
+    {
+      "gap_id": "GAP.RP31.target-generation-cancel",
+      "disposition": "needs_context",
+      "state": "new_gap",
+      "meaning": "代次判据可写（同代次只调度一次、上游 vsync 代次、项目内 stale generation 拒绝），但消费者/所有权与清理义务事实不存在，自动动作止于条件性方案",
+      "proposals": ["RP31.P03"]
+    },
+    {
+      "subquestion": "existing-task-queue-lifecycle-evidence",
+      "disposition": "implemented",
+      "meaning": "任务/队列/生命周期共同证据已在原生实现并被 C++ 消费，本专题不再重复开发，只给使用边界",
+      "proposals": ["RP31.P01"]
+    },
+    {
+      "subquestion": "nearest-in-time-task-implies-impact",
+      "disposition": "rejected_claims",
+      "reason": "submission→execution 不含 ready/enqueue/consume 语义（public_lifecycle.cpp:275-277，unit_lifecycle_facts.cpp:219-225），时间邻近不能证明排队或过期"
+    },
+    {
+      "subquestion": "pause-means-operation-ended",
+      "disposition": "rejected_claims",
+      "reason": "Pause 可由对话框/浮层触发而内容仍可见；缺少可见性事实时不能据此排除整段操作窗口"
+    },
+    {
+      "subquestion": "interrupt-high-means-disable-interrupt",
+      "disposition": "rejected_claims",
+      "reason": "optimization-conclusion-mapping.md:41 的 X 明确：无驱动权限或来源时不建议绑核/关闭中断；必要中断只能走合并/错峰"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP31.P01",
+      "question_id": "GAP.RP31.timer-notification-identity",
+      "type": ["fact", "reuse_existing"],
+      "title": "复用既有任务/队列/生命周期共同证据，不新建第二套判定",
+      "status": "existing_sufficient_for_identity",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "hitrace-sf-format",
+          "line_range": [605, 706],
+          "exact_excerpt": "S/F 与 B/E 原文发射格式（经项目冻结登记引用，未在本轮重读正文）",
+          "semantics": "async 端点原文包含 pid、name、cookie 与可选级别/标签，是唯一可用的 async 身份载体",
+          "evidence_level": "project_baseline_verified_not_reread"
+        },
+        {
+          "source_ref": "OH-ffrt-identity",
+          "line_range": [136, 136],
+          "exact_excerpt": "task_base.h gid 身份字段（经项目冻结登记引用）",
+          "semantics": "FFRT 任务身份为进程内 gid，跨进程不可复用",
+          "evidence_level": "project_baseline_verified_not_reread"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/public_lifecycle.h",
+          "symbol": "PerfsageBinderEvent / PerfsageLifecycleFunction / PerfsageAsyncObservation / *_abi",
+          "line_range": [1, 72],
+          "behavior": "IPC、锁、FFRT 任务、async 端点、block site、task/lock context 独立 ABI，可增量扩展"
+        },
+        {
+          "path": "native/public_lifecycle.cpp",
+          "symbol": "decode_endpoint / resolve_binder / task_context / perfsage_public_lifecycle_query",
+          "line_range": [62, 82],
+          "behavior": "S/F 原文严格解码；无生命周期代次推断、无 cookie→gid 关联"
+        },
+        {
+          "path": "native/unit_lifecycle_facts.cpp",
+          "symbol": "LifecycleFactsSource::query / query_bounded",
+          "line_range": [52, 134],
+          "behavior": "把 ABI 装配为 scenario_evidence，含 max_explanation_queries(8/≤32) 与 max_depth(3/≤8)"
+        },
+        {
+          "path": "native/unit_frame_work_facts.cpp",
+          "symbol": "scenario_evidence pass-through",
+          "line_range": [165, 166],
+          "behavior": "场景证据随帧工作事实透出"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "symbol": "supplementary detail / baseline registry",
+          "line_range": [2441, 2441],
+          "behavior": "冻结的 codrax-public-mechanism-baseline/1，含 lifecycle 分节与上游 blob/commit/line 登记"
+        },
+        {
+          "path": "src/perfsage/analysis/public_lifecycle.py",
+          "symbol": "_Async/_Function 装配与 complete 判定",
+          "line_range": [60, 160],
+          "behavior": "Python 侧同一身份/complete 规则，retention 由 fact_capabilities.async_raw_endpoints 决定"
+        }
+      ],
+      "required_facts": [
+        "pid + process_incarnation + 线程 incarnation",
+        "FFRT gid 唯一 submission 与不重叠 run",
+        "marker complete 与 async 端点原文",
+        "fact_capabilities.async_raw_endpoints 状态"
+      ],
+      "observable_edges": [
+        "submission→execution 观测区间",
+        "async S/F 端点观测（phase、name、cookie）",
+        "IPC 请求/回复端点与锁 owner-wake 等待边"
+      ],
+      "causal_conditions": [
+        "任务身份三项齐备且唯一才建立 task context",
+        "run 不重叠且 submission 不晚于首段 run",
+        "截断必须带 audit reason 且 complete=false"
+      ],
+      "counterexamples": [
+        "multiple_incarnations 时不得复用同一任务身份",
+        "wake count≠1 时不建立 task lock context",
+        "async_raw_endpoints 不可得（callstack 采集）时无原始端点",
+        "同一 gid 多次 run 不合并成一次执行"
+      ],
+      "version_scope": "OH FFRT 8b65fe29；AOSP async S/F 语义；设备差异需另核",
+      "before_after_behavior": "无行为变化：本条只声明既有能力边界，实现不产生新输出",
+      "implementation_target": {
+        "native": "无（复用 native/unit_lifecycle_facts.cpp 既有输出）",
+        "python": "只做读取侧引用，不重新判定因果"
+      },
+      "budget_cost": "0 计算增量；受既有 256 记录与 8/32 查询、3/8 深度预算约束",
+      "test_cases": {
+        "positive": ["同一输入重复查询 scenario_evidence 一致", "截断时带 audit reason 且 complete=false"],
+        "negative": ["缺失 incarnation 时不输出任务身份", "把 cookie 当 gid 必须被拒绝"]
+      },
+      "missing": [],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP31.P02",
+      "question_id": "GAP.RP31.timer-notification-identity",
+      "type": ["mechanism", "exclusion"],
+      "title": "可证明的是任务观测；就绪、完成与积压不可由现有事实证明",
+      "status": "existing_measurement_plus_forbidden_claims",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "OH-ffrt-wake",
+          "line_range": [500, 565],
+          "exact_excerpt": "fast path 与 wake 发射点（经项目冻结登记引用：fast_path_line=500, wake_line=555, end_line=565）",
+          "semantics": "co-wake 在 Ready()/TransferTask() 之前发射；fast path 发射时完全不经过队列迁移",
+          "evidence_level": "project_baseline_verified_not_reread"
+        },
+        {
+          "source_ref": "OH-ffrt-identity",
+          "line_range": [136, 136],
+          "exact_excerpt": "task_base.h gid 身份字段",
+          "semantics": "gid 为进程内身份，需与 pid/incarnation 组合",
+          "evidence_level": "project_baseline_verified_not_reread"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/public_lifecycle.cpp",
+          "symbol": "task context 构建",
+          "line_range": [259, 283],
+          "behavior": "唯一 submission 且 run 不重叠才建 context；CoWake 早于 Ready，fast path 无队列迁移，只保留观测"
+        },
+        {
+          "path": "native/unit_lifecycle_facts.cpp",
+          "symbol": "任务记录与 async 记录",
+          "line_range": [219, 254],
+          "behavior": "readiness/completion 固定 unobserved；interval_semantics 明确不是排队延迟；causal_claim=false"
+        }
+      ],
+      "required_facts": [
+        "identity=(pid, epoch, gid)",
+        "唯一 submission 与 runs 单调不重叠",
+        "wake 计数与最近 wake 时间",
+        "marker complete 与端点 retention"
+      ],
+      "observable_edges": [
+        "submission_to_execution 区间",
+        "worker 线程在区间内的 Running/Runnable/Sleep/D/IO 分解",
+        "block site 调用点观测"
+      ],
+      "causal_conditions": [
+        "仅当存在队列迁移事实时才可声明排队/积压（当前不存在）",
+        "声明完成必须另有消费/终态事实（当前不存在）",
+        "声明过期必须另有目标代次与替代关系（见 RP31.P03）"
+      ],
+      "counterexamples": [
+        "fast path 任务从未入队却被判积压",
+        "co-wake 时间被当 ready 把唤醒噪声算成排队",
+        "同 gid 多次 run 被合并成一次执行",
+        "gid 跨进程复用",
+        "缺失 submission 时按 execution 推断就绪"
+      ],
+      "version_scope": "OH FFRT 8b65fe29 的 co_routine/task_base 语义；AOSP 侧不适用该 marker 族",
+      "before_after_behavior": "不建议行为变化；只要求输出层显式保留 readiness/completion=unobserved 与 audit reason",
+      "implementation_target": {
+        "native": "native/unit_lifecycle_facts.cpp:219-225（record 组装）；如需新增字段，只加可选列，不改 ABI 既有列宽与顺序",
+        "python": "读取侧不得把 submission_to_execution 当排队延迟"
+      },
+      "budget_cost": "复用既有索引；新增 1 个可选枚举字段，O(1)/任务",
+      "test_cases": {
+        "positive": ["单 submission 单 run 输出 unobserved+区间", "两次不重叠 run 各自保留区间"],
+        "negative": ["fast path 无 submission 时不得出现 ready/enqueue", "run 重叠时丢到 diagnostic 6", "wake count=2 时不任选唯一 wake"]
+      },
+      "missing": [
+        "queue transition / ready 事实",
+        "task completion / consumer 事实"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP31.P03",
+      "question_id": "GAP.RP31.target-generation-cancel",
+      "type": ["action_conditions", "mechanism"],
+      "title": "目标代次与取消的可证伪条件：队列移除、执行中安全点取消、提交前拒绝",
+      "status": "conditions_only_needs_consumer_facts",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "AOSP-choreographer",
+          "line_range": [842, 844],
+          "exact_excerpt": "if (!mFrameScheduled) {",
+          "semantics": "同一帧调度代次只允许一次挂起调度；重复请求被合并而不是各做一遍",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "AOSP-choreographer",
+          "line_range": [1002, 1006],
+          "exact_excerpt": "Trace.TRACE_TAG_VIEW, \"Choreographer#doFrame \" + timeline.mVsyncId",
+          "semantics": "帧回调执行带 vsync 代次标识，可作为代次变量而非名称匹配",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "AOSP-choreographer",
+          "line_range": [1085, 1085],
+          "exact_excerpt": "mFrameScheduled = false;",
+          "semantics": "代次在消费后复位；复位前的新请求不重复调度",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "AOSP-choreographer",
+          "line_range": [1204, 1207],
+          "exact_excerpt": "if (!mFrameScheduled) {",
+          "semantics": "遗留请求重新进入调度前仍受同一代次保护",
+          "evidence_level": "source_verified"
+        },
+        {
+          "source_ref": "OH-arkui-scheduler",
+          "line_range": [129, 155],
+          "exact_excerpt": "UITaskScheduler::FlushLayoutTask（符号级引用，本轮未重读正文）",
+          "semantics": "UI 任务按调度器批量 flush，任务归属与代次由调度器身份决定",
+          "evidence_level": "project_baseline_verified_not_reread"
+        },
+        {
+          "source_ref": "OH-arkui-scheduler",
+          "line_range": [229, 246],
+          "exact_excerpt": "UITaskScheduler::FlushRenderTask（符号级引用）",
+          "semantics": "渲染任务与布局任务分阶段 flush，不可用同一代次跨阶段强配",
+          "evidence_level": "project_baseline_verified_not_reread"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_continuation.cpp",
+          "symbol": "dependency continuation generation check",
+          "line_range": [328, 328],
+          "behavior": "stale/skipped generation 直接拒绝，不发布旧代次结果"
+        },
+        {
+          "path": "native/unit_lifecycle_facts.cpp",
+          "symbol": "task/record 层",
+          "line_range": [219, 233],
+          "behavior": "任务与 audit reason 的既有组装点；代次字段可在此追加"
+        },
+        {
+          "path": "native/unit_optimization_advisor.cpp",
+          "symbol": "add()/canonical 门禁",
+          "line_range": [217, 232],
+          "behavior": "observation_id/source_id 必填、scope 有效、minimum 阈值；perfsage_public_mechanism_role(id)==1 的机制不生成动作提案"
+        }
+      ],
+      "required_facts": [
+        "同执行的请求/目标身份",
+        "旧代次与替代代次（两者都要）",
+        "旧工作是否已执行",
+        "消费者集合是否为空",
+        "必要清理义务（回调注销/持久化）"
+      ],
+      "observable_edges": [
+        "同目标多次调度的合并/复位观测",
+        "任务 submission→execution 是否发生",
+        "提交前代次有效性校验点"
+      ],
+      "causal_conditions": [
+        "排队阶段：旧任务未执行且存在更新代次 → 允许替换为最新状态",
+        "执行中：仅在可见安全点取消，否则只报告区间",
+        "提交阶段：代次失效 → 拒绝提交，但不得跳过 Buffer/Fence 回收",
+        "消费者非空或清理义务未完成 → 停止并输出 needs_evidence"
+      ],
+      "counterexamples": [
+        "旧任务仍被共享消费者使用",
+        "取消破坏必要收尾（持久化/回调注销）",
+        "逐事件语义不可合并（P01.03 X）",
+        "把调度合并本身当过期工作（它是正确性要求）",
+        "由更新代次存在推断旧代次一定白做",
+        "代次仅来自名称而非观测值"
+      ],
+      "version_scope": "AOSP 16 (99b01a65) 帧回调代次；OH arkui 36e56486 UI 任务队列；不含应用私有任务框架",
+      "before_after_behavior": "动作是队列移除/替换最新状态/安全点取消/提交前拒绝，明确保留清理与回收；不改变首根因与统计口径",
+      "implementation_target": {
+        "native": "判定与字段在 native/unit_lifecycle_facts.cpp（generation/replacement_ref 可选字段）；动作在 native/unit_optimization_advisor.cpp 既有组合点",
+        "python": "只装配输入与投影，不重算代次"
+      },
+      "budget_cost": "每目标常数次比较；受既有记录/查询预算约束；不新增递归调查",
+      "test_cases": {
+        "positive": ["同 target 两代且旧未执行 → 替换动作附带被移除区间", "提交前代次失效 → 拒绝提交且回收仍执行"],
+        "negative": ["旧已执行且有消费者 → 拒绝动作", "无替代代次 → 只输出观测", "代次来自名称 → unknown"]
+      },
+      "missing": [
+        "消费者/所有权事实",
+        "清理义务事实",
+        "应用侧取消 API 语义"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP31.P04",
+      "question_id": "GAP.RP31.page-lifecycle-boundary",
+      "type": ["mechanism", "exclusion"],
+      "title": "页面生命周期切换与操作窗口归属：可用锚点、歧义与排除边界",
+      "status": "partial_implemented_boundary_needs_window_facts",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "AOSP-choreographer",
+          "line_range": [962, 966],
+          "exact_excerpt": "void doFrame(long frameTimeNanos, int frame,",
+          "semantics": "帧执行入口，生命周期切换后的首帧仍是普通帧执行，不能据此证明操作归属",
+          "evidence_level": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_frame_matching.cpp",
+          "symbol": "annotate_events",
+          "line_range": [255, 273],
+          "behavior": "事件源+函数名提取 Activity(Start|Resume|Pause|Pasue|Stop)、bindApplication、ACTION_* 与 publishMotionEvent；同时间戳重复即不建锚点；锚点取最近不晚于该帧的生命周期事件"
+        },
+        {
+          "path": "native/unit_frame_matching.cpp",
+          "symbol": "similarity/phase 权重与锚点相等判定",
+          "line_range": [25, 25],
+          "behavior": "权重表 lifecycle=0.05；106 行仅在锚点相等时置 c[\"lifecycle\"]=1.，均为匹配兼容而非归属判据"
+        },
+        {
+          "path": "native/unit_frame_work_facts.cpp",
+          "symbol": "scenario_evidence",
+          "line_range": [165, 166],
+          "behavior": "场景证据透出到帧工作事实"
+        }
+      ],
+      "required_facts": [
+        "生命周期事件名 + 时间戳 + 线程",
+        "事件在同一时间戳的唯一性",
+        "操作锚点（input/交互）",
+        "进程/线程 incarnation",
+        "窗口/可见性事实（当前缺失）"
+      ],
+      "observable_edges": [
+        "生命周期事件到帧的偏移",
+        "input 锚点到帧的偏移与 frame_gap",
+        "重复事件时间戳的歧义标记"
+      ],
+      "causal_conditions": [
+        "操作窗口起点取 input 锚点，不用 Resume/Start 替代",
+        "Stop 之后且操作锚点更早的帧不归因于该操作",
+        "Pause 不单独构成排除，需可见性/窗口事实",
+        "同时间戳重复生命周期事件 → ambiguous，不任选",
+        "实例重建跨 bind/start 时前后帧不做同操作配对"
+      ],
+      "counterexamples": [
+        "Resume→首帧被算作操作响应慢（应属启动）",
+        "Pause 后仍有可见内容却排除全部帧",
+        "同一毫秒多个 ActivityResume（多窗口/分屏）被强配",
+        "Pasue 拼写未归一导致锚点缺失"
+      ],
+      "version_scope": "AOSP Activity* 名称与 bindApplication；OH ArkUI 页面生命周期未核验",
+      "before_after_behavior": "新增的是归属/排除解释与歧义标注，不改首根因、不改配对基数与统计口径",
+      "implementation_target": {
+        "native": "native/unit_frame_matching.cpp:255-273（锚点与歧义）+ native/unit_supplementary_explanations.cpp 解释组合点",
+        "python": "只投影，不重算归属"
+      },
+      "budget_cost": "O(生命周期事件数)，事件稀少可忽略",
+      "test_cases": {
+        "positive": ["Stop 后的帧被排除并给出理由", "Resume 不被当操作锚点"],
+        "negative": ["Pause 无可见性事实时不得排除", "重复时间戳必须标 ambiguous", "跨实例重建不做同操作配对"]
+      },
+      "missing": [
+        "OH ArkUI 页面生命周期发射点核验",
+        "窗口/可见性事实接入"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP31.P05",
+      "question_id": "GAP.RP31.interrupt-pressure-no-recipe",
+      "type": ["fact", "optimization_conditions"],
+      "title": "中断压力：测量已成立，唯一缺口是中断来源归属",
+      "status": "measurement_sufficient_attribution_missing",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "device-kernel-irq",
+          "line_range": [],
+          "exact_excerpt": "",
+          "semantics": "上游 irq/softirq/ipi tracepoint 是现有 interrupt_intervals 行的来源；本轮未能核验字段，故不写字段级结论",
+          "evidence_level": "unknown"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/fact_store.cpp",
+          "symbol": "irq_handler_/softirq_/ipi_ entry-exit 配对",
+          "line_range": [664, 677],
+          "behavior": "按 (family,cpu,vector) 栈配对，生成 interrupt_intervals 行；EOF 未闭合报 unclosed_interrupt_endpoints_at_eof"
+        },
+        {
+          "path": "native/analysis_evidence.cpp",
+          "symbol": "interrupt summary / interrupt ordering",
+          "line_range": [238, 265],
+          "behavior": "只统计目标线程在该 CPU Running 且落在 scopes 内的交叠，按 family:vector 汇总"
+        },
+        {
+          "path": "native/analysis_evidence.cpp",
+          "symbol": "EvidencePacket interrupt_totals",
+          "line_range": [679, 700],
+          "behavior": "降序输出 interrupt_names/values，供结论命名"
+        },
+        {
+          "path": "native/decision_projection.cpp",
+          "symbol": "running_branch",
+          "line_range": [342, 345],
+          "behavior": "supply→1；interrupt_ns>max(duration/2,1ms) 且 (!paired || delta>0)→2；否则 3"
+        },
+        {
+          "path": "native/analysis_session.cpp",
+          "symbol": "primary_conclusion interrupt 命名",
+          "line_range": [262, 267],
+          "behavior": "code==8 时取 interrupt_names[0] 作为 interrupt 字段"
+        },
+        {
+          "path": "native/unit_sources.cpp",
+          "symbol": "export capability table",
+          "line_range": [1128, 1128],
+          "behavior": "interrupt_payload 明确 not_exported_as_queryable_rows"
+        },
+        {
+          "path": "docs/architecture-v1/optimization-conclusion-mapping.md",
+          "symbol": "interrupt_pressure 行",
+          "line_range": [41, 41],
+          "behavior": "冻结 E：实际中断来源、受影响 CPU 与责任区间；X：无来源不建议绑核/关中断"
+        }
+      ],
+      "required_facts": [
+        "interrupt_intervals 完整覆盖（family_complete）",
+        "目标线程 Running 与该 CPU 的交叠（已有）",
+        "责任区间/scope（已有）",
+        "vector 的语义来源（handler/设备归属）——缺失"
+      ],
+      "observable_edges": [
+        "CPU 本地中断与目标 Running 的交叠区间",
+        "按 family:vector 的降序汇总",
+        "配对窗口的 interrupt delta"
+      ],
+      "causal_conditions": [
+        "family_complete 为假 → unknown，不得进入动作判定",
+        "沿用既有阈值与配对 delta>0 才把退化归给中断",
+        "来源已归属且多次观测重复主导才进入动作候选",
+        "必要中断只允许合并唤醒/错峰/降频触发，不允许关中断或绑核"
+      ],
+      "counterexamples": [
+        "定时 tick/hrtimer 属必要中断",
+        "IPI 可能由自身唤醒造成，不是独立干扰",
+        "中断落在目标 Running 之外（现有代码已排除，勿重复实现）",
+        "同 CPU 其他线程的中断开销",
+        "仅见中断名即判设备问题",
+        "paired delta=0 时不算退化"
+      ],
+      "version_scope": "现有 interrupt_intervals 采集口径；设备内核差异需按 commit 冻结",
+      "before_after_behavior": "只增加来源归属可选字段与并列输出；既有 interrupt_ns 键（family:vector）、排序与 conclusion.interrupt 语义不变",
+      "implementation_target": {
+        "native": "字段：native/fact_store.cpp:664-677（新增 handler/source 可选字段）；归属输出：native/analysis_evidence.cpp:238-265 并列字段；消费者语义不变：native/analysis_session.cpp:266",
+        "python": "只投影，不改判定"
+      },
+      "budget_cost": "O(1)/行新增字段；不增加查询次数与常驻",
+      "test_cases": {
+        "positive": ["同一 vector 多次观测占主导且来源已知 → 条件性动作", "配对 delta>0 才允许退化归因"],
+        "negative": ["来源缺失 → needs_context", "配对 delta=0 → 不算退化", "仅一次峰值 → 不进入动作", "必要中断 → 仅合并/错峰"]
+      },
+      "missing": [
+        "interrupt_payload 可查询化",
+        "handler/设备与 vector 的映射",
+        "设备内核 tracepoint 字段核验"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP31.P06",
+      "question_id": "GAP.RP31.timer-notification-identity",
+      "type": ["fact_requirement", "needs_context"],
+      "title": "通知/告警/作业与订阅身份当前不可观测，只出待补证计划",
+      "status": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "hitrace-sf-format",
+          "line_range": [605, 706],
+          "exact_excerpt": "S/F 原文格式（经项目冻结登记引用）",
+          "semantics": "只有 name+cookie 的端点原文，没有业务 id 语义；cookie 只是观测到的有符号存储值",
+          "evidence_level": "project_baseline_verified_not_reread"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/public_lifecycle.cpp",
+          "symbol": "decode_endpoint",
+          "line_range": [62, 82],
+          "behavior": "只解析 pid/name/cookie；显式不推断代次、不关联 gid"
+        },
+        {
+          "path": "native/unit_lifecycle_facts.cpp",
+          "symbol": "async observation 记录",
+          "line_range": [240, 254],
+          "behavior": "ffrt_gid_association=not_proven、causal_claim=false、semantics=marker_observation_not_ready_terminal_or_wait"
+        },
+        {
+          "path": "src/perfsage/analysis/public_lifecycle.py",
+          "symbol": "async 输入装配",
+          "line_range": [82, 120],
+          "behavior": "原始端点与 official_callstack_materialized_span 两条路径，均不推断业务身份"
+        }
+      ],
+      "required_facts": [
+        "alarm/notification/job/work 业务 id 与触发时刻",
+        "目标页面/组件身份",
+        "订阅者/消费者身份",
+        "取消事件"
+      ],
+      "observable_edges": [
+        "async 端点观测（name/cookie/phase）",
+        "消息到期（RP01 的 message_delay_ms，不在本专题重做）"
+      ],
+      "causal_conditions": [
+        "业务 id 与触发时刻同时可得才允许建立触发→当前操作关系",
+        "订阅者身份可得才允许出现「无消费者」判断",
+        "取消事件可得才允许出现「过期工作」判断"
+      ],
+      "counterexamples": [
+        "把 async marker 名称当 alarm 身份",
+        "把 cookie 当业务 id",
+        "把「没有 F 端点」当任务被取消",
+        "用同名 marker 合并两个请求"
+      ],
+      "version_scope": "现有采集口径；services/alarm、jobscheduler、OH 后台任务管理未在固定来源内",
+      "before_after_behavior": "本轮不实现行为；只定义补证后允许的输出形态与停止条件",
+      "implementation_target": {
+        "native": "待来源就绪后：native/fact_store.cpp 新增身份行族，native/unit_lifecycle_facts.cpp 接入；在此之前不改代码",
+        "python": "无"
+      },
+      "budget_cost": "本轮 0",
+      "test_cases": {
+        "positive": ["业务 id+时刻+订阅者齐备时输出触发关系候选"],
+        "negative": ["任一缺失 → needs_context", "cookie 不当业务 id", "缺 F 端点不判取消"]
+      },
+      "missing": [
+        "业务 id 发射点",
+        "订阅者/消费者事实",
+        "固定来源（commit+path）"
+      ],
+      "duplicate_of": null
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "RP31.U1",
+      "kind": "source_access",
+      "detail": "本地 aosp-base/arkui/aosp-kernel 镜像为 partial clone，多数 blob 不在本地且 promisor 拉取被拒；本轮只核验 Choreographer.java 正文，其余点位取自项目冻结登记",
+      "needed": "允许按登记 blob 重新拉取，或提供完整镜像"
+    },
+    {
+      "id": "RP31.U2",
+      "kind": "device_fact",
+      "detail": "interrupt_payload 未导出为可查询行；irq handler/设备归属与设备内核 tracepoint 字段未核验",
+      "needed": "设备内核 commit + include/trace/events/irq.h，以及导出侧放开 interrupt_payload"
+    },
+    {
+      "id": "RP31.U3",
+      "kind": "source_gap",
+      "detail": "OH ArkUI 页面生命周期（OnPageShow/OnPageHide 一类）发射点未核验；窗口/可见性事实未接入",
+      "needed": "arkui_ace_engine 固定 commit + pipeline_ng/pages 路径核验；窗口可见性采集方案"
+    },
+    {
+      "id": "RP31.U4",
+      "kind": "missing_fact",
+      "detail": "消费者/所有权与清理义务事实缺失，导致过期替换/取消只能停在条件性方案",
+      "needed": "订阅/消费者计数或所有权事实，或应用侧取消 API 的可观测语义"
+    },
+    {
+      "id": "RP31.U5",
+      "kind": "no_observable_rule",
+      "detail": "若设备 Trace 无 alarm/notification/job 业务 id 发射，则 GAP.RP31.timer-notification-identity 的该部分永久记为不可观测，不写规则",
+      "needed": "用户/采集侧确认"
+    }
+  ],
+  "increment_vs_existing": [
+    "不重写既有任务/队列/生命周期证据（P01 只声明边界）",
+    "新增「就绪/完成/积压不可证」的禁止断言与停止条件（P02）",
+    "新增帧回调代次判据与过期替换/取消的可证伪条件（P03，缺消费者事实）",
+    "新增页面生命周期与操作窗口的归属/歧义规则（P04，缺可见性事实）",
+    "把 interrupt_pressure 的缺口收敛为唯一一条来源归属事实，并要求不改既有键与命名（P05）",
+    "明确通知/定时器/订阅身份为 needs_context，不硬写规则（P06）"
+  ],
+  "review_questions": [
+    "P01 是否可作为「已有能力充分、不必重复开发」结项",
+    "P02/P03/P04 的排除条件是否足以防住时间相邻当因果、名称当代次、Pause 当结束",
+    "P05 是否认同测量已成立、唯一缺口是来源归属，且新增字段不改变既有 interrupt_ns 语义与结论命名",
+    "P06 是否同意维持 needs_context，所需来源输入是否写全",
+    "每条实际 C++ 落点是否与 A06/A11 的现有边界一致"
+  ]
+}

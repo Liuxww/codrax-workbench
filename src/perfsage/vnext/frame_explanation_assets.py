@@ -57,10 +57,10 @@ def prepare(path,*,frame_rows=None):
             write_result(asset_path(path),dict(header,source_identity=list(reader.identity),
                 source_sha256=_digest(reader),findings=generated.iter_findings()))
         return asset_path(path)
-    metadata=reader.read_metadata();summaries=[];positions={};targets={}
+    metadata=reader.read_metadata(exclude=('receipt_index',));summaries=[];positions={};targets={}
     native_decisions=(metadata.get('analysis_execution_contract')=='native-complete-unit/1'
         or metadata.get('schema')=='native-analysis-unit-analysis/1'
-        or ('unit_count' in metadata and 'receipt_index' in metadata))
+        or ('unit_count' in metadata and reader.has_field('receipt_index')))
     def cohort():
         for position,row in enumerate(reader.iter_findings(result_fields=_DISPLAY_FIELDS)):
             row=separate_llm_candidates(row)

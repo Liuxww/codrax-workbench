@@ -377,7 +377,8 @@ public:
             throw std::invalid_argument("buffer dependency source is unavailable");
         std::lock_guard<std::mutex> lock(dependency_mutex_);
         auto& entry=buffer_dependencies_[index];
-        if(!entry)entry=std::make_unique<BufferDependencyIndex>(*sources_->entries[index].store,control_);
+        if(!entry)entry=std::make_unique<BufferDependencyIndex>(*sources_->entries[index].store,control_,
+            sources_->entries[index].descriptor.at("source_id").text());
         return *entry;
     }
     const perfsage::analysis::IoSourceIndex* io_index(std::size_t index)const {

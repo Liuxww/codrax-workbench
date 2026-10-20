@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "platform": "android16",
+  "source_packs": [
+    {"id": "binder_message_loop", "purpose": "同步 Binder、优先级传递边界、主线程消息循环", "files": [
+      {"repo": "platform/frameworks/native", "path": "libs/binder/IPCThreadState.cpp", "symbols": ["transact", "executeCommand", "joinThreadPool"]},
+      {"repo": "platform/frameworks/native", "path": "libs/binder/ProcessState.cpp", "symbols": ["startThreadPool", "spawnPooledThread"]},
+      {"repo": "platform/frameworks/native", "path": "libs/binder/Binder.cpp", "symbols": ["transact", "setMinSchedulerPolicy"]},
+      {"repo": "platform/frameworks/native", "path": "libs/binder/Parcel.cpp", "symbols": ["writeInterfaceToken", "readExceptionCode"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/os/Binder.java", "symbols": ["execTransact", "transact"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/os/Looper.java", "symbols": ["loopOnce", "loop"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/os/CombinedMessageQueue/MessageQueue.java", "symbols": ["next", "postSyncBarrier"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/os/Handler.java", "symbols": ["dispatchMessage", "sendMessageAtTime"]}
+    ]},
+    {"id": "input_window_surface", "purpose": "输入分发、窗口事务、SurfaceControl 与 BLAST", "files": [
+      {"repo": "platform/frameworks/native", "path": "services/inputflinger/dispatcher/InputDispatcher.cpp", "symbols": ["dispatchOnce", "dispatchMotionLocked"]},
+      {"repo": "platform/frameworks/native", "path": "services/inputflinger/reader/InputReader.cpp", "symbols": ["loopOnce", "processEventsForDeviceLocked"]},
+      {"repo": "platform/frameworks/base", "path": "services/core/java/com/android/server/input/InputManagerService.java", "symbols": ["start", "injectInputEvent"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/view/InputEventReceiver.java", "symbols": ["dispatchInputEvent", "finishInputEvent"]},
+      {"repo": "platform/frameworks/base", "path": "services/core/java/com/android/server/wm/WindowManagerService.java", "symbols": ["relayoutWindow", "performSurfacePlacement"]},
+      {"repo": "platform/frameworks/native", "path": "libs/gui/SurfaceControl.cpp", "symbols": ["Transaction", "apply"]},
+      {"repo": "platform/frameworks/native", "path": "libs/gui/BLASTBufferQueue.cpp", "symbols": ["onFrameAvailable", "transactionCallback"]},
+      {"repo": "platform/frameworks/native", "path": "libs/gui/SurfaceComposerClient.cpp", "symbols": ["Transaction", "apply"]}
+    ]},
+    {"id": "activity_lifecycle", "purpose": "启动、切换前后台、页面跳转与事务调度", "files": [
+      {"repo": "platform/frameworks/base", "path": "core/java/android/app/ActivityThread.java", "symbols": ["handleLaunchActivity", "handleResumeActivity"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/app/servertransaction/TransactionExecutor.java", "symbols": ["execute", "executeLifecycleState"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/app/servertransaction/ClientTransaction.java", "symbols": ["schedule", "preExecute"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/app/servertransaction/ActivityLifecycleItem.java", "symbols": ["execute", "getTargetState"]},
+      {"repo": "platform/frameworks/base", "path": "services/core/java/com/android/server/wm/ActivityTaskManagerService.java", "symbols": ["startActivity", "resumeTopActivity"]},
+      {"repo": "platform/frameworks/base", "path": "services/core/java/com/android/server/wm/ActivityRecord.java", "symbols": ["resume", "commitVisibility"]}
+    ]},
+    {"id": "synchronization", "purpose": "native 锁、条件变量与 fence 等待", "files": [
+      {"repo": "platform/bionic", "path": "libc/bionic/pthread_mutex.cpp", "symbols": ["pthread_mutex_lock", "__pthread_mutex_lock_with_timeout" ]},
+      {"repo": "platform/bionic", "path": "libc/bionic/pthread_cond.cpp", "symbols": ["pthread_cond_wait", "pthread_cond_timedwait"]},
+      {"repo": "platform/frameworks/native", "path": "libs/ui/Fence.cpp", "symbols": ["wait", "waitForever"]}
+    ]},
+    {"id": "art_memory_detail", "purpose": "并发 GC、回收任务与暂停来源", "files": [
+      {"repo": "platform/art", "path": "runtime/gc/collector/concurrent_copying.cc", "symbols": ["ConcurrentCopying", "RunPhases"]},
+      {"repo": "platform/art", "path": "runtime/gc/collector/garbage_collector.cc", "symbols": ["Run", "PausePhase"]},
+      {"repo": "platform/art", "path": "runtime/gc/task_processor.cc", "symbols": ["TaskProcessor", "AddTask"]},
+      {"repo": "platform/art", "path": "runtime/gc/collector/mark_sweep.cc", "symbols": ["MarkSweep", "RunPhases"]},
+      {"repo": "platform/art", "path": "runtime/gc/collector/semi_space.cc", "symbols": ["SemiSpace", "MarkReachableObjects"]},
+      {"repo": "platform/system/memory/lmkd", "path": "lmkd.cpp", "symbols": ["main", "kill_one_process"]}
+    ]},
+    {"id": "storage_assets", "purpose": "SQLite、资源加载与文件读取关键路径", "files": [
+      {"repo": "platform/frameworks/base", "path": "core/java/android/database/sqlite/SQLiteConnection.java", "symbols": ["executeForCursorWindow", "executeForChangedRowCount"]},
+      {"repo": "platform/frameworks/base", "path": "core/java/android/content/res/AssetManager.java", "symbols": ["open", "openNonAsset"]},
+      {"repo": "platform/frameworks/base", "path": "libs/androidfw/Asset.cpp", "symbols": ["Asset", "read"]},
+      {"repo": "platform/frameworks/base", "path": "libs/androidfw/AssetManager2.cpp", "symbols": ["Open", "FindEntry"]}
+    ]},
+    {"id": "scheduler_control", "purpose": "系统调度 profile 与 performance hint 服务侧控制面", "files": [
+      {"repo": "platform/system/core", "path": "libprocessgroup/task_profiles.cpp", "symbols": ["TaskProfiles", "SetTaskProfiles"]},
+      {"repo": "platform/system/core", "path": "libprocessgroup/sched_policy.cpp", "symbols": ["set_sched_policy", "set_cpuset_policy"]},
+      {"repo": "platform/frameworks/base", "path": "services/core/java/com/android/server/power/hint/HintManagerService.java", "symbols": ["createHintSession", "getHintSessionPreferredRate"]},
+      {"repo": "platform/frameworks/base", "path": "services/core/java/com/android/server/power/PowerManagerService.java", "symbols": ["systemReady", "setPowerModeInternal"]}
+    ]}
+  ]
+}

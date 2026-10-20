@@ -1,0 +1,148 @@
+"""Service metadata only; engine tables remain owned by the task facade."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import sqlite3
+import time
+import uuid
+
+SCHEMA_VERSION = 5
+TABLES = [
+'''CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 1,admin INTEGER NOT NULL DEFAULT 0,must_change INTEGER NOT NULL DEFAULT 0,
+ revision INTEGER NOT NULL DEFAULT 1)''',
+'''CREATE TABLE sessions(digest TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),
+ expires REAL NOT NULL,csrf TEXT NOT NULL,user_revision INTEGER NOT NULL)''',
+'''CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,created REAL NOT NULL)''',
+'''CREATE TABLE members(project_id TEXT REFERENCES projects(id),user_id TEXT REFERENCES users(id),
+ role TEXT NOT NULL CHECK(role IN ('admin','analyst','viewer')),raw_read INTEGER NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(project_id,user_id))''',
+'''CREATE TABLE import_roots(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),path TEXT NOT NULL,
+ label TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1)''',
+'''CREATE TABLE profiles(id TEXT PRIMARY KEY,project_id TEXT,name TEXT NOT NULL,config TEXT NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 1)''',
+'''CREATE TABLE datasets(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),creator TEXT REFERENCES users(id),
+ status TEXT NOT NULL,request TEXT NOT NULL,manifest TEXT,revision INTEGER NOT NULL DEFAULT 1,
+ error_code TEXT,created REAL NOT NULL)''',
+'''CREATE TABLE assets(id TEXT PRIMARY KEY,dataset_id TEXT REFERENCES datasets(id),project_id TEXT REFERENCES projects(id),
+ name TEXT NOT NULL,storage_path TEXT NOT NULL,sha256 TEXT,size INTEGER NOT NULL,side TEXT NOT NULL,
+ kind TEXT NOT NULL DEFAULT 'trace',root_id TEXT,relative_path TEXT,available INTEGER NOT NULL DEFAULT 1)''',
+'''CREATE TABLE jobs(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),creator TEXT REFERENCES users(id),
+ kind TEXT NOT NULL,request_key TEXT NOT NULL,request_digest TEXT NOT NULL,request TEXT NOT NULL,status TEXT NOT NULL,
+ dataset_id TEXT,engine_request_id TEXT UNIQUE,engine_run_id TEXT,cancel_requested INTEGER NOT NULL DEFAULT 0,
+ explicit_resume INTEGER NOT NULL DEFAULT 0,attempt INTEGER NOT NULL DEFAULT 0,error_code TEXT,projection TEXT,
+ pid INTEGER,start_identity TEXT,created REAL NOT NULL,updated REAL NOT NULL,
+ UNIQUE(project_id,creator,request_key))''',
+'''CREATE TABLE attempts(id TEXT PRIMARY KEY,job_id TEXT REFERENCES jobs(id),number INTEGER NOT NULL,
+ pid INTEGER,start_identity TEXT,phase TEXT,status TEXT NOT NULL,started REAL NOT NULL,finished REAL,reason TEXT,
+ UNIQUE(job_id,number))''',
+'''CREATE TABLE artifacts(id TEXT PRIMARY KEY,job_id TEXT REFERENCES jobs(id),project_id TEXT REFERENCES projects(id),
+ name TEXT NOT NULL,path TEXT NOT NULL,media_type TEXT NOT NULL,access TEXT NOT NULL,sha256 TEXT,
+ state TEXT NOT NULL DEFAULT 'published',UNIQUE(job_id,name))''',
+'''CREATE TABLE evidence(id TEXT PRIMARY KEY,job_id TEXT REFERENCES jobs(id),project_id TEXT REFERENCES projects(id),
+ asset_id TEXT REFERENCES assets(id),source_id TEXT,scope TEXT NOT NULL,label TEXT NOT NULL)''',
+'''CREATE TABLE audit(id INTEGER PRIMARY KEY AUTOINCREMENT,actor TEXT,project_id TEXT,action TEXT NOT NULL,
+ object_id TEXT,details TEXT NOT NULL,created REAL NOT NULL)''',
+'''CREATE TABLE login_attempts(key TEXT PRIMARY KEY,count INTEGER NOT NULL,window_begin REAL NOT NULL)''',
+'''CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)''',
+'CREATE INDEX jobs_queue ON jobs(status,created)',
+'CREATE INDEX jobs_project ON jobs(project_id,created)',
+'CREATE INDEX audit_project ON audit(project_id,id)',
+]
+
+# Performance-only, backwards-compatible indexes. Install before the service
+# admits concurrent work; never build them in upload or analysis transactions.
+WRITE_INDEXES = (
+    'CREATE INDEX IF NOT EXISTS attempts_finished ON attempts(finished,job_id)',
+    'CREATE INDEX IF NOT EXISTS evidence_job ON evidence(job_id)',
+    'CREATE INDEX IF NOT EXISTS evidence_asset ON evidence(asset_id)',
+    'CREATE INDEX IF NOT EXISTS assets_dataset ON assets(dataset_id)',
+    'CREATE INDEX IF NOT EXISTS assets_storage_available ON assets(storage_path,available)',
+    'CREATE INDEX IF NOT EXISTS assets_project_available_path ON assets(project_id,available,storage_path)',
+    'CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)',
+    'CREATE INDEX IF NOT EXISTS audit_object_action ON audit(object_id,action,id)',
+)
+
+
+def identity(prefix):
+    return prefix + '-' + uuid.uuid4().hex
+
+
+def encode(value):
+    return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+
+
+def audit(db,actor,action,object_id=None,project_id=None,details=None):
+    db.execute('INSERT INTO audit(actor,project_id,action,object_id,details,created) VALUES(?,?,?,?,?,?)',
+               (actor,project_id,action,object_id,encode(details or {}),time.time()))
+
+
+class Store:
+    def __init__(self,workspace):
+        self.root=Path(workspace).resolve()
+        self.path=self.root/'service.sqlite'
+
+    def initialize(self):
+        self.root.mkdir(parents=True,exist_ok=True)
+        with self.db(write=True) as db:
+            version=db.execute('PRAGMA user_version').fetchone()[0]
+            if version>SCHEMA_VERSION:raise ValueError('unsupported service schema')
+            if version==0:
+                for statement in TABLES:db.execute(statement)
+                db.execute('PRAGMA user_version=1')
+            if version<2:
+                db.execute('CREATE TABLE result_archives(job_id TEXT PRIMARY KEY REFERENCES jobs(id),state TEXT NOT NULL,object_key TEXT,manifest TEXT,finished_bytes INTEGER NOT NULL DEFAULT 0,total_bytes INTEGER NOT NULL DEFAULT 0,error_code TEXT,updated REAL NOT NULL)')
+                db.execute('PRAGMA user_version=2')
+            if version<3:
+                db.execute('CREATE TABLE IF NOT EXISTS assistant_conversations(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,snapshot TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,updated REAL NOT NULL)')
+                db.execute('CREATE INDEX IF NOT EXISTS assistant_conversations_owner ON assistant_conversations(owner,archived,pinned,updated)')
+                db.execute('PRAGMA user_version=3')
+            if version<4:
+                # Backups/legacy upgrades may already contain the column while
+                # their version marker still precedes this migration.
+                columns={row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
+                if 'scheduled_at' not in columns:
+                    db.execute('ALTER TABLE jobs ADD COLUMN scheduled_at REAL')
+                db.execute('PRAGMA user_version=4')
+            if version<5:
+                columns={row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
+                if 'control_revision' not in columns:
+                    db.execute('ALTER TABLE jobs ADD COLUMN control_revision INTEGER NOT NULL DEFAULT 1')
+                db.execute('CREATE TABLE IF NOT EXISTS job_intents(message_id TEXT PRIMARY KEY,job_id TEXT NOT NULL '
+                    'REFERENCES jobs(id) ON DELETE CASCADE,revision INTEGER NOT NULL,action TEXT NOT NULL,'
+                    'delivered INTEGER NOT NULL DEFAULT 0,last_attempt REAL NOT NULL DEFAULT 0,created REAL NOT NULL,UNIQUE(job_id,revision,action))')
+                db.execute('CREATE INDEX IF NOT EXISTS job_intents_pending ON job_intents(action,delivered,last_attempt,created,message_id)')
+                from .job_intents import enqueue
+                for row in db.execute("SELECT id,control_revision,status,cancel_requested FROM jobs WHERE "
+                        "status IN ('accepted','queued','ready') OR cancel_requested=1").fetchall():
+                    if row['cancel_requested']:enqueue(db,row['id'],row['control_revision'],'cancel')
+                    elif row['status'] in ('accepted','queued','ready'):enqueue(db,row['id'],row['control_revision'],'start')
+                db.execute('PRAGMA user_version=5')
+            for statement in WRITE_INDEXES:db.execute(statement)
+        return self
+
+    @contextmanager
+    def db(self,write=False):
+        db=(sqlite3.connect(str(self.path),timeout=10) if write else
+            sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=10))
+        db.row_factory=sqlite3.Row
+        try:
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('PRAGMA busy_timeout=10000')
+            if write:db.execute('PRAGMA journal_mode=WAL')
+            if write:db.execute('BEGIN IMMEDIATE')
+            yield db
+            if write:db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:db.close()
+
+    def project_dir(self,project_id):
+        # IDs are resolved through metadata before callers obtain a directory.
+        with self.db() as db:
+            if not db.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone():
+                raise ValueError('unknown project')
+        root=self.root/'projects'/project_id
+        root.mkdir(parents=True,exist_ok=True)
+        return root

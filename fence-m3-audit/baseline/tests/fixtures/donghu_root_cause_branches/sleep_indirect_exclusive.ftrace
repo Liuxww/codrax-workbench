@@ -1,0 +1,17 @@
+# PerfSage branch fixture derived from donghu.ftrace dialect; seed_sha256=e15d3dfc7963739c648a3f4f40095cabff19716575949bf38ea02ef732672b25
+idle                    -0     (17267) [003] .... 13768.791708: sched_switch: prev_comm=idle prev_pid=0 prev_prio=-2 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=80
+app-main                -17267 (17267) [003] .... 13768.791709: print: B|17267|Choreographer#doFrame 900001
+app-main                -17267 (17267) [003] .... 13768.791710: print: B|17267|waitForBinderReply
+app-main                -17267 (17267) [003] .... 13768.796708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=80 prev_state=S ==> next_comm=BinderWorker next_pid=45001 next_prio=50
+BinderWorker            -45001 (17267) [003] .... 13768.796709: print: B|45001|DispatchRequest
+BinderWorker            -45001 (17267) [003] .... 13768.806708: sched_switch: prev_comm=BinderWorker prev_pid=45001 prev_prio=50 prev_state=S ==> next_comm=StorageWorker next_pid=45002 next_prio=50
+StorageWorker           -45002 (17267) [003] .... 13768.806709: print: B|45002|ReadMetadata
+StorageWorker           -45002 (17267) [003] .... 13768.895708: print: E|45002
+StorageWorker           -45002 (17267) [003] .... 13768.896708: sched_wakeup: comm=thread pid=45001 prio=50 target_cpu=003 success=1
+StorageWorker           -45002 (17267) [003] .... 13768.897708: sched_switch: prev_comm=StorageWorker prev_pid=45002 prev_prio=50 prev_state=R ==> next_comm=BinderWorker next_pid=45001 next_prio=50
+BinderWorker            -45001 (17267) [003] .... 13768.905708: print: E|45001
+BinderWorker            -45001 (17267) [003] .... 13768.906708: sched_wakeup: comm=thread pid=17267 prio=50 target_cpu=003 success=1
+BinderWorker            -45001 (17267) [003] .... 13768.907708: sched_switch: prev_comm=BinderWorker prev_pid=45001 prev_prio=50 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=80
+app-main                -17267 (17267) [003] .... 13768.911708: print: E|17267
+app-main                -17267 (17267) [003] .... 13768.912707: print: E|17267
+app-main                -17267 (17267) [003] .... 13768.912708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=80 prev_state=R ==> next_comm=idle next_pid=0 next_prio=-2

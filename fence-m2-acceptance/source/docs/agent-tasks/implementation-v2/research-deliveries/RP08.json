@@ -1,0 +1,2022 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP08",
+  "title": "guest、直接 Surface 与多框架桥接",
+  "author": "探桥接",
+  "date": "2026-10-18",
+  "timezone": "Asia/Shanghai",
+  "status": "research_for_RG2_review",
+  "reviewer": {
+    "id": "RG2",
+    "name": "核鸿蒙"
+  },
+  "implementation_owner": "A10 绘研",
+  "business_objectives": [
+    "jank",
+    "startup"
+  ],
+  "source_snapshot_refs": [
+    {
+      "snapshot_id": "G-proxy",
+      "repo_id": "G",
+      "path": "rosen/modules/render_service_base/src/transaction/rs_transaction_proxy.cpp",
+      "lines": [
+        [
+          160,
+          205
+        ]
+      ],
+      "control_flow_and_emission": "先提交 common；UI skip 仅对应 remote 分支；HybridRender callback 是另一分支。",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "b3d5f258c344e9918f0dea81bd7269abd8322fbd",
+      "sha256": "bd83812d7d8967af0cf61db80ba2601731b4ebf6b04e80a408ab9cb9b483d774",
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/transaction/rs_transaction_proxy.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "G-consume",
+      "repo_id": "G",
+      "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+      "lines": [
+        [
+          980,
+          1055
+        ]
+      ],
+      "control_flow_and_emission": "成功 Acquire 点在检查返回值/Buffer 后；graphic tag 决定发射；之后可能 hold，更新不同于获取。",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "003b8dda9f161460ac6633c157b185e920151cf7",
+      "sha256": "4cee511747f2aba9ff0b5be6c45eac1140132d1bdb780bf8256e69a370363631",
+      "mirror": "outputs/public-code-baseline-20261015/graphic.git",
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "K-ui",
+      "repo_id": "K",
+      "path": "frameworks/core/pipeline_ng/pipeline_context.cpp",
+      "lines": [
+        [
+          738,
+          754
+        ]
+      ],
+      "control_flow_and_emission": "UIVsyncTask 发 timestamp/vsyncID/instanceID；参数身份与 slice 开始时间分别保留。",
+      "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+      "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "blob": "9f509c13204012353722bc790ce42d8bc0ca998a",
+      "sha256": "4f6daf383050c4d8269994511bc28558ab6f36a1adfc33b9b889647eed470921",
+      "mirror": "outputs/public-code-baseline-20261015/arkui.git",
+      "url": "https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/pipeline_ng/pipeline_context.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "S-native",
+      "repo_id": "S",
+      "path": "surface/src/native_window.cpp",
+      "lines": [
+        [
+          228,
+          265
+        ]
+      ],
+      "control_flow_and_emission": "NativeWindowFlushBuffer 装配时间、damage、acquireFence 后委托 Surface；失败返回；无完整队列身份。",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "blob": "4d139db3a9e8b89655e34b9336ad7a2704bf8c19",
+      "sha256": "b34e2fd86894c42b8c8db977f689966a9e0c504bc8c920caa12f5fe864531104",
+      "mirror": "outputs/oh-flutter-source-review-20261017/surface",
+      "url": "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/native_window.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "S-queue",
+      "repo_id": "S",
+      "path": "surface/src/buffer_queue.cpp",
+      "lines": [
+        [
+          662,
+          708
+        ],
+        [
+          903,
+          979
+        ]
+      ],
+      "control_flow_and_emission": "Flush 名称在验证/入队前；标准 Acquire 在成功 pop 后发 sequence；另有 PresentTimestamp/no-ready/drop 分支。",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+      "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+      "mirror": "outputs/oh-flutter-source-review-20261017/surface",
+      "url": "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/buffer_queue.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "F-animator",
+      "repo_id": "F",
+      "path": "shell/common/animator.cc",
+      "lines": [
+        [
+          82,
+          119
+        ],
+        [
+          129,
+          155
+        ],
+        [
+          195,
+          211
+        ],
+        [
+          223,
+          235
+        ]
+      ],
+      "control_flow_and_emission": "帧号发射、PipelineFull 重试、recorder 随 FrameItem 交接、多 view task、预热及旧图路线。",
+      "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+      "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+      "blob": "0555fcf4dfca86f1118a28d4a8e04ef86d985aec",
+      "sha256": "5be20d0f96dc0be074f8d862398f2a4fbca87b3242a94e0db590f300fe69af50",
+      "mirror": "outputs/oh-flutter-source-review-20261017/engine",
+      "url": "https://gitcode.com/openharmony-tpc/flutter_engine/blob/390e77283b80eb2708e0bb56d076fa9942727c29/shell/common/animator.cc",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "F-raster",
+      "repo_id": "F",
+      "path": "shell/common/rasterizer.cc",
+      "lines": [
+        [
+          244,
+          280
+        ],
+        [
+          444,
+          459
+        ]
+      ],
+      "control_flow_and_emission": "从 pipeline 消费 FrameItem 的 recorder，DoDraw 发同帧号；yield/重投/无 surface 不代表成功输出。",
+      "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+      "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+      "blob": "c4e32d732008ab37c8ed3aa2a1b272950962e79a",
+      "sha256": "7697ae86ab6ace0a15b8940055c66e38b517e9f68354c7a9b6ceac8a21398994",
+      "mirror": "outputs/oh-flutter-source-review-20261017/engine",
+      "url": "https://gitcode.com/openharmony-tpc/flutter_engine/blob/390e77283b80eb2708e0bb56d076fa9942727c29/shell/common/rasterizer.cc",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "F-recorder",
+      "repo_id": "F",
+      "path": "flow/frame_timings.cc",
+      "lines": [
+        [
+          41,
+          49
+        ],
+        [
+          237,
+          242
+        ]
+      ],
+      "control_flow_and_emission": "原子 uint64 帧号及 CloneUntil 保号，不是每次尝试新编号。",
+      "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+      "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+      "blob": "07a398a81c42e8c88a0b99eddeed149a157d56e5",
+      "sha256": "fab9a806e68d13b5437c099dd17844f9c565c2b92a27663b544adfb5b930852a",
+      "mirror": "outputs/oh-flutter-source-review-20261017/engine",
+      "url": "https://gitcode.com/openharmony-tpc/flutter_engine/blob/390e77283b80eb2708e0bb56d076fa9942727c29/flow/frame_timings.cc",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "F-emitter",
+      "repo_id": "F",
+      "path": "fml/platform/ohos/ohos_trace_event.cc",
+      "lines": [
+        [
+          27,
+          79
+        ],
+        [
+          82,
+          137
+        ]
+      ],
+      "control_flow_and_emission": "category::name 参数名:值；同步与异步分发；过滤类型/PointerEvent/部分参数；非无损 Timeline。",
+      "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+      "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+      "blob": "6132e964dbfe119ad62568a6db9a807e035d9fd8",
+      "sha256": "f4115e51a457aa5208eebd76d97d1889639307325a4d7bb54836c1ab0e0ab581",
+      "mirror": "outputs/oh-flutter-source-review-20261017/engine",
+      "url": "https://gitcode.com/openharmony-tpc/flutter_engine/blob/390e77283b80eb2708e0bb56d076fa9942727c29/fml/platform/ohos/ohos_trace_event.cc",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "R-scheduler",
+      "repo_id": "R",
+      "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/SchedulerDelegate.cpp",
+      "lines": [
+        [
+          515,
+          550
+        ],
+        [
+          684,
+          715
+        ]
+      ],
+      "control_flow_and_emission": "pullTransaction 后调度挂载；random taskId 与 transaction number 不同；next-frame 与一号多拆分存在。",
+      "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+      "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+      "blob": "7671079c56561e5cbaebce13b760fee7a6391b0c",
+      "sha256": "dd4210c1ac10153a76931cc46dc7975577c702120ab5c2fe99eb6251dba385d2",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/rnoh",
+      "url": "https://gitcode.com/openharmony-sig/ohos_react_native/blob/c30634fcb16be57ea2045065bac4078f1119cf60/tester/harmony/react_native_openharmony/src/main/cpp/RNOH/SchedulerDelegate.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "R-surface",
+      "repo_id": "R",
+      "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/arkui/ArkUISurface.cpp",
+      "lines": [
+        [
+          65,
+          85
+        ],
+        [
+          134,
+          145
+        ]
+      ],
+      "control_flow_and_emission": "RN surfaceId 注册 SurfaceHandler/RootView，通过 NodeContent 加 ArkUI 节点，并非 graphic BufferQueue。",
+      "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+      "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+      "blob": "ed2be68db76d125622b2421404e3e2c97427fc18",
+      "sha256": "3ba0ae23ab45150eecea13268f5e9939f8b4d710d431eebc32c8f11ccdbd6923",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/rnoh",
+      "url": "https://gitcode.com/openharmony-sig/ohos_react_native/blob/c30634fcb16be57ea2045065bac4078f1119cf60/tester/harmony/react_native_openharmony/src/main/cpp/RNOH/arkui/ArkUISurface.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "R-node",
+      "repo_id": "R",
+      "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/arkui/ArkUINode.cpp",
+      "lines": [
+        [
+          216,
+          250
+        ]
+      ],
+      "control_flow_and_emission": "NativeNodeApi markDirty/setAttribute；节点更新进入 ArkUI，数值不构成 RS 节点映射。",
+      "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+      "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+      "blob": "f5a58ee96341f58fa93b565431f78acb0341bfa3",
+      "sha256": "078239476ae036bc38127c0bbc01f3dd4f472084bd26bbfe5b4272bba5641a8f",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/rnoh",
+      "url": "https://gitcode.com/openharmony-sig/ohos_react_native/blob/c30634fcb16be57ea2045065bac4078f1119cf60/tester/harmony/react_native_openharmony/src/main/cpp/RNOH/arkui/ArkUINode.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "R-mount",
+      "repo_id": "R",
+      "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/MountingManagerCAPI.cpp",
+      "lines": [
+        [
+          50,
+          85
+        ]
+      ],
+      "control_flow_and_emission": "doMount 是工作范围；arkdidMount/didMount 的 size 是 mutation 数；不能转为帧数。",
+      "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+      "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+      "blob": "ffff4716b44769013af7f9fd3c916c848935fc1f",
+      "sha256": "61ea9fe4fe955f943e6276d9a38a86fff4fc49bcaa7e3fefa7486d2afa4c36fa",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/rnoh",
+      "url": "https://gitcode.com/openharmony-sig/ohos_react_native/blob/c30634fcb16be57ea2045065bac4078f1119cf60/tester/harmony/react_native_openharmony/src/main/cpp/RNOH/MountingManagerCAPI.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "R-emitter",
+      "repo_id": "R",
+      "path": "tester/harmony/react_native_openharmony/src/main/cpp/patches/react_native_core/extras/HiTraceSystraceSection.h",
+      "lines": [
+        [
+          13,
+          28
+        ]
+      ],
+      "control_flow_and_emission": "参数流直接连接 name，无统一自动分隔符，构造/析构发同步 Trace。",
+      "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+      "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+      "blob": "031d8e4e9c2f0045539d93660702ae14ca1c1571",
+      "sha256": "8dbe9966f4478ca30c1732f4d210a2fbde358987a7d154a99e3215f2e48f87fb",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/rnoh",
+      "url": "https://gitcode.com/openharmony-sig/ohos_react_native/blob/c30634fcb16be57ea2045065bac4078f1119cf60/tester/harmony/react_native_openharmony/src/main/cpp/patches/react_native_core/extras/HiTraceSystraceSection.h",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "K-web-mode",
+      "repo_id": "K",
+      "path": "frameworks/core/components_ng/pattern/web/web_pattern.cpp",
+      "lines": [
+        [
+          3769,
+          3818
+        ]
+      ],
+      "control_flow_and_emission": "enhance 独立分支；SYNC_RENDER 设置 Texture；异步用 Surface；popup 另实例。",
+      "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+      "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "blob": "cce115272e8a426dccd7f9d5d98632838590b1d4",
+      "sha256": "9788ebdde378f62f57405d438e13ac7dc1518b9689152b3b2a832dea3f59e20a",
+      "mirror": "outputs/public-code-baseline-20261015/arkui.git",
+      "url": "https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/pattern/web/web_pattern.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "K-web-consumer",
+      "repo_id": "K",
+      "path": "frameworks/core/components_ng/render/adapter/rosen_render_surface.cpp",
+      "lines": [
+        [
+          150,
+          174
+        ],
+        [
+          320,
+          352
+        ],
+        [
+          395,
+          446
+        ]
+      ],
+      "control_flow_and_emission": "Texture 创建应用 consumer；异步取得 RSSurface producer；Acquire/wait 在 ConsumeWebBuffer slice 前；DrawSurfaceBuffer 后续宿主记录。",
+      "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+      "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "blob": "177897d9b5bc9f8ddf268ccf0563816aac2566cb",
+      "sha256": "aac59ffc50acddca3f95161da445e8080490411ae7deae079fee33d66992846f",
+      "mirror": "outputs/public-code-baseline-20261015/arkui.git",
+      "url": "https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/render/adapter/rosen_render_surface.cpp",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "W-flow",
+      "repo_id": "W",
+      "path": "arkweb/chromium_ext/base/trace_event/common/trace_event_common_oh.h",
+      "lines": [
+        [
+          25,
+          114
+        ],
+        [
+          452,
+          522
+        ]
+      ],
+      "control_flow_and_emission": "普通/专用宏受各自采集门禁；HiTrace FLOW 丢 bind_id/flow_flags，普通参数可保留，Perfetto 分支不同。",
+      "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+      "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+      "blob": "2e90e1f69d18d85bf0141dccc79a7b3b8b3677ea",
+      "sha256": "86e97393d0c6e7108afc8931c40ea4c5ff6feb1fa151d3d5bbe824c2b144ed27",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/chromium",
+      "url": "https://gitcode.com/openharmony-tpc/chromium_src/blob/283607357123a4a8a9b83b6cd12f8b9d9238058a/arkweb/chromium_ext/base/trace_event/common/trace_event_common_oh.h",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "W-window",
+      "repo_id": "W",
+      "path": "arkweb/chromium_ext/ui/gl/gl_surface_egl_ohos.cc",
+      "lines": [
+        [
+          24,
+          60
+        ],
+        [
+          77,
+          108
+        ]
+      ],
+      "control_flow_and_emission": "tracker 获取 NativeWindow，enhance/普通分支，调用基类 SwapBuffers并保留失败结果；未发队列/Buffer身份。",
+      "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+      "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+      "blob": "72b5182d4bfcd94042c1e4df7677b1c21d80a820",
+      "sha256": "3bc55ec96527f0bddb16eafdba878758328de6a5b739fdaa8e5bc31a5899caff",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/chromium",
+      "url": "https://gitcode.com/openharmony-tpc/chromium_src/blob/283607357123a4a8a9b83b6cd12f8b9d9238058a/arkweb/chromium_ext/ui/gl/gl_surface_egl_ohos.cc",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "W-content",
+      "repo_id": "W",
+      "path": "cc/trees/layer_tree_host_impl.cc",
+      "lines": [
+        [
+          1656,
+          1660
+        ],
+        [
+          2848,
+          2852
+        ],
+        [
+          2933,
+          2936
+        ]
+      ],
+      "control_flow_and_emission": "Graphics.Pipeline 的内容 trace_id 和 step；MainFrame.SubmitCompositorFrame 不因此获得跨进程完整帧身份。",
+      "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+      "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+      "blob": "ab9b64c53ad7b264b71baad2545ca1a437e9c09f",
+      "sha256": "dbc74d83a78e2789d41cf1984b4b9e78c25dca5ddb99c62d7a6636516158d5d2",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/chromium",
+      "url": "https://gitcode.com/openharmony-tpc/chromium_src/blob/283607357123a4a8a9b83b6cd12f8b9d9238058a/cc/trees/layer_tree_host_impl.cc",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "git show explicit commit; Git blob bytes equal rev-parse commit:path; selected control-flow/emitter ranges reviewed",
+      "review_scope": "specified functions/branches only; not whole repository"
+    },
+    {
+      "snapshot_id": "W-display",
+      "repo_id": "W",
+      "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+      "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+      "blob": "921efeef666a06cc9d17b51e0e86a4f3d3b602bc",
+      "path": "components/viz/service/display/display.cc",
+      "lines": [
+        [
+          1206,
+          1235
+        ],
+        [
+          1300,
+          1326
+        ]
+      ],
+      "sha256": "36389e81892e902f4e8b958cfd5e1e5ead7da4cb90002c202a7db43487044ca0",
+      "mirror": "outputs/oh-rn-web-source-review-20261017/chromium",
+      "url": "https://gitcode.com/openharmony-tpc/chromium_src/blob/283607357123a4a8a9b83b6cd12f8b9d9238058a/components/viz/service/display/display.cc",
+      "control_flow_and_emission": "SendBufferSwap/SwapBufferAck 的 HiTrace trace_id 参数来自 swap_frame_data/params.swap_trace_id；Perfetto display_trace_id 同域；与 cc 内容 CurrentBeginFrameArgs().trace_id 不可裸号相等匹配。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "verification": "explicit git show; calculated blob equals commit:path; selected emitter/control-flow ranges reviewed",
+      "review_scope": "selected functions/branches only"
+    }
+  ],
+  "context_refs": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "6348e3d188e8aef4266d1943fb6e3c9fb70e2b83619b7cd09c8f94fab1040e52",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/README.md",
+      "sha256": "1b76ca23c1897b5adaaa849d1540e4aeb8f0edb493af80f97a14962df07b14ec",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+      "sha256": "9b05d3c0b674b15173ae88abf22ff20fc6772b6fa1daf8d280a7cf6b8e421461",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-parallel-checklist.md",
+      "sha256": "ec3e3c34d79cc8459c8fa10f3def4b3feec84849f6648c3f314b3ddfcde7c210",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+      "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/agent-tasks/sprint-20261018/A17-handoff.md",
+      "sha256": "36fc1b341aef48096581ac9cb3bbd38dd09772c0b19612e2f4aab9b80c61d59c",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "src/perfsage/knowledge/research_pool_index.json",
+      "sha256": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+      "sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/architecture-v1/oh-guest-native-frame-chain.md",
+      "sha256": "fab3d4bbe90ddee1224794fd35874f06cbd4f2eb5c8c782eaacb150005400ea2",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/architecture-v1/oh-flutter-frame-association.md",
+      "sha256": "fd89a87f62ee55f6ea2896098009b0aacebc3c836994909f282035324465b342",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/architecture-v1/oh-rnoh-frame-association.md",
+      "sha256": "3ee3930a83f4e73cbac2eb857d067d2ceb69e42316b3bffc83d9505fd5defcca",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    },
+    {
+      "path": "docs/architecture-v1/oh-webview-frame-association.md",
+      "sha256": "c38abce079e5d92e04c646ebb7ab44fe1712d7429a793aac62e51f2e51c7574f",
+      "read_scope": "full document except design-addendum requirements D12-D16; A17 K01/R00"
+    }
+  ],
+  "r00": {
+    "package_id": "R00-RP08",
+    "revision": "research-pool/1",
+    "validation_issues": [],
+    "gap_refs": [
+      "GAP.RP08.framework-revisions",
+      "GAP.RP08.guest-private-bridge"
+    ],
+    "reconciliation": "framework reference commits already exist in architecture studies; product support/build/capture list and consumers remain incomplete; no shared-state edits"
+  },
+  "coverage": [
+    {
+      "entry": "ordinary_oh_command",
+      "existing": "implemented selected transaction/common stages; use RP05/RP06 owner",
+      "proposal_refs": [
+        "RP08.P01"
+      ],
+      "unobserved": [
+        "individual content/output edges not universally proven"
+      ]
+    },
+    {
+      "entry": "guest_and_native_surface",
+      "existing": "ContentPathIndex wired",
+      "proposal_refs": [
+        "RP08.P01"
+      ],
+      "unobserved": [
+        "private object-copy mapping",
+        "per-buffer presentation"
+      ]
+    },
+    {
+      "entry": "flutter_oh",
+      "existing": "fixed source knowledge; no specific frame adapter found in audited production paths",
+      "proposal_refs": [
+        "RP08.P02"
+      ],
+      "unobserved": [
+        "multi-view output",
+        "driver queue mapping"
+      ]
+    },
+    {
+      "entry": "rnoh_fabric_capi",
+      "existing": "source node path known; dedicated adapter not found in audited paths",
+      "proposal_refs": [
+        "RP08.P03"
+      ],
+      "unobserved": [
+        "emitted revision/node/host consumed batch"
+      ]
+    },
+    {
+      "entry": "arkweb_surface",
+      "existing": "fixed source; general NativeWindow bridge is not Web identity",
+      "proposal_refs": [
+        "RP08.P04"
+      ],
+      "unobserved": [
+        "content aggregation/output/queue map"
+      ]
+    },
+    {
+      "entry": "arkweb_texture_enhanced",
+      "existing": "Texture source roles known; enhanced incomplete",
+      "proposal_refs": [
+        "RP08.P04"
+      ],
+      "unobserved": [
+        "Texture host recorded consumption map",
+        "enhanced identity"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP08.P01",
+      "question_id": "R00-RP08.P01",
+      "title": "复用 guest 与直接 Surface 局部桥接",
+      "type": "fact_existing_capability",
+      "problem": "旧设计和 R00 空机制列表易使已有内容桥接被当全部缺失",
+      "status": "existing_implementation_read_not_revalidated",
+      "disposition": "implemented",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "S-native",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "4d139db3a9e8b89655e34b9336ad7a2704bf8c19",
+          "path": "surface/src/native_window.cpp",
+          "lines": [
+            [
+              228,
+              265
+            ]
+          ],
+          "control_flow_and_emission": "NativeWindowFlushBuffer 装配时间、damage、acquireFence 后委托 Surface；失败返回；无完整队列身份。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "S-queue",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "lines": [
+            [
+              662,
+              708
+            ],
+            [
+              903,
+              979
+            ]
+          ],
+          "control_flow_and_emission": "Flush 名称在验证/入队前；标准 Acquire 在成功 pop 后发 sequence；另有 PresentTimestamp/no-ready/drop 分支。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "G-consume",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "003b8dda9f161460ac6633c157b185e920151cf7",
+          "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+          "lines": [
+            [
+              980,
+              1055
+            ]
+          ],
+          "control_flow_and_emission": "成功 Acquire 点在检查返回值/Buffer 后；graphic tag 决定发射；之后可能 hold，更新不同于获取。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "K-ui",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "9f509c13204012353722bc790ce42d8bc0ca998a",
+          "path": "frameworks/core/pipeline_ng/pipeline_context.cpp",
+          "lines": [
+            [
+              738,
+              754
+            ]
+          ],
+          "control_flow_and_emission": "UIVsyncTask 发 timestamp/vsyncID/instanceID；参数身份与 slice 开始时间分别保留。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "G-proxy",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d.git",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "b3d5f258c344e9918f0dea81bd7269abd8322fbd",
+          "path": "rosen/modules/render_service_base/src/transaction/rs_transaction_proxy.cpp",
+          "lines": [
+            [
+              160,
+              205
+            ]
+          ],
+          "control_flow_and_emission": "先提交 common；UI skip 仅对应 remote 分支；HybridRender callback 是另一分支。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_content_paths.h",
+          "lines": [
+            [
+              8,
+              29
+            ]
+          ],
+          "sha256": "ad2c0f9f7848db7d0e6f732ae93dd593ba87d95e635ca3bf119c7e02dd2fa344",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_content_paths.cpp",
+          "lines": [
+            [
+              117,
+              180
+            ],
+            [
+              185,
+              245
+            ],
+            [
+              259,
+              323
+            ],
+            [
+              327,
+              460
+            ],
+            [
+              463,
+              482
+            ]
+          ],
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [
+            [
+              1207,
+              1225
+            ],
+            [
+              1307,
+              1319
+            ],
+            [
+              3250,
+              3265
+            ]
+          ],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "tests/test_native_content_paths.py",
+          "lines": [
+            [
+              108,
+              166
+            ]
+          ],
+          "sha256": "f872e297cb9ec8738acbdac6c1558473752be8d02c87c9cce2933ca4aca53c5a",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "tests/test_guest_rs_link_diagnostics.py",
+          "lines": [
+            [
+              43,
+              89
+            ],
+            [
+              111,
+              138
+            ]
+          ],
+          "sha256": "8096403ec959d8e828f22a02e00bac3e386b4787e1a87dcf8912d7d5654ced0d",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "recorded producer/process identity",
+        "closed same-call or synchronous Binder service with replies",
+        "queue/sequence and submission generation",
+        "successful Acquire plus cycle/batch membership",
+        "same-process output/Fence key"
+      ],
+      "observable_edges": [
+        "producer -> typed service -> queue/seq Acquire",
+        "Acquire -> RS cycle -> batch; not per-buffer display"
+      ],
+      "causal_conditions": [
+        "only observed topology; do not invent SurfaceFlinger/ArkUI prerequisites",
+        "association selects common work and is not exclusive responsibility or presentation proof"
+      ],
+      "counterexamples": [
+        "missing reply",
+        "same seq different queue/generation",
+        "hold/drop or previous buffer release",
+        "multi-output same serial",
+        "guest print PID versus host sched TGID without mapping"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "G": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "K": "36e564869291f147d2675c1098dae483eca47ba5",
+          "S": "173b05e1bd01657f1743e97bf24427a3855e7e15"
+        },
+        "device_applicability": "unknown until component/build/backend/mode/capture mapping verified",
+        "not_claimed": [
+          "all versions",
+          "joint compatible build",
+          "real trace occurrence"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "旧设计和 R00 空机制列表易使已有内容桥接被当全部缺失",
+        "after": "复用已接线 C++ 能力，保留 presentation_claim=false、absence_proven=false 和两个 gaps；无需重复开发",
+        "legacy_invariants": [
+          "首条根因名称/顺序/统计保持；附加关系不制造新主诊断",
+          "同 source/physical execution/clock 与对象生命周期；半开区间",
+          "共享冻结预算、排序、取消/恢复；不扩大主调查范围",
+          "新字段在实施阶段同步 contracts/UML/行为测试；研究包不是已存在 API",
+          "正常/异常/缺事实人口均保留；unknown 不变零/成功",
+          "实际构建路径须由 owner 后续构建验证，不用 migration_validation_only 或 Python 回退代替"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_content_paths.cpp::ContentPathIndex::reverse_fence",
+          "native/unit_scopes.cpp::Fence content producer scopes"
+        ],
+        "python": "input orchestration/result projection only",
+        "change": "none for supported local topology; future explicit identity additions at same composition points",
+        "owner": "A10; queue generation overlaps RP07, RS ownership RP06"
+      },
+      "budget_cost": {
+        "time": "one source scan plus bounded typed identity indexes; reuse Store; O(N + E log E + relations)",
+        "memory": "O(selected identity and EvidenceRef rows), no Trace/function-tree serialization/copy",
+        "budget": "existing frozen scope/lookback/cancellation limits; any missing capacity dimension goes to U01/G00 before wiring; examined/eligible/unknown/omitted and complete=false on truncation",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P01-positive",
+          "kind": "positive",
+          "input": "synthetic guest dual producer or OH NativeWindow, 2/3/5 Binder hops and acquired queue/seq/batch",
+          "expected": "actual producer scopes use common root engine; independent producer has no fabricated doFrame; no physical presentation claim",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P01-negative",
+          "kind": "negative",
+          "input": "remove one reply, mismatch queue/cycle, neighboring generation/output",
+          "expected": "retain rejection/unknown and local work; no normal/no-output verdict",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P01-invariants",
+          "kind": "regression",
+          "input": "ordinary/Fence/startup source scope; source order/cancel/recovery variants",
+          "expected": "same original first root/statistics/half-open/lookback/order; typed links only",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        }
+      ],
+      "missing": [
+        "commercial guest object/copy/lifecycle mapping",
+        "per-buffer submitted snapshot and signal/result/visibility",
+        "no rerun of existing native tests in research"
+      ],
+      "duplicate_of": [
+        "native/unit_content_paths.cpp::ContentPathIndex",
+        "docs/architecture-v1/contracts.md NativeWindow and guest sections"
+      ],
+      "increment_over_existing": "Actual consumer and source/test references establish existing local scope; no new rule",
+      "optimization_action": null,
+      "optimization_readiness": "no actionable application transform justified by this evidence",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP08.P02",
+      "question_id": "R00-RP08.P02",
+      "title": "Flutter recorder 帧号到局部 UI/Raster 工作",
+      "type": "matching_fact",
+      "problem": "固定来源已有 frame_number 交接，但指定生产索引/帧入口未见该身份消费者",
+      "status": "proposed_not_implemented",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "F-animator",
+          "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+          "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+          "blob": "0555fcf4dfca86f1118a28d4a8e04ef86d985aec",
+          "path": "shell/common/animator.cc",
+          "lines": [
+            [
+              82,
+              119
+            ],
+            [
+              129,
+              155
+            ],
+            [
+              195,
+              211
+            ],
+            [
+              223,
+              235
+            ]
+          ],
+          "control_flow_and_emission": "帧号发射、PipelineFull 重试、recorder 随 FrameItem 交接、多 view task、预热及旧图路线。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "F-raster",
+          "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+          "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+          "blob": "c4e32d732008ab37c8ed3aa2a1b272950962e79a",
+          "path": "shell/common/rasterizer.cc",
+          "lines": [
+            [
+              244,
+              280
+            ],
+            [
+              444,
+              459
+            ]
+          ],
+          "control_flow_and_emission": "从 pipeline 消费 FrameItem 的 recorder，DoDraw 发同帧号；yield/重投/无 surface 不代表成功输出。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "F-recorder",
+          "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+          "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+          "blob": "07a398a81c42e8c88a0b99eddeed149a157d56e5",
+          "path": "flow/frame_timings.cc",
+          "lines": [
+            [
+              41,
+              49
+            ],
+            [
+              237,
+              242
+            ]
+          ],
+          "control_flow_and_emission": "原子 uint64 帧号及 CloneUntil 保号，不是每次尝试新编号。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "F-emitter",
+          "repository": "https://gitcode.com/openharmony-tpc/flutter_engine",
+          "commit": "390e77283b80eb2708e0bb56d076fa9942727c29",
+          "blob": "6132e964dbfe119ad62568a6db9a807e035d9fd8",
+          "path": "fml/platform/ohos/ohos_trace_event.cc",
+          "lines": [
+            [
+              27,
+              79
+            ],
+            [
+              82,
+              137
+            ]
+          ],
+          "control_flow_and_emission": "category::name 参数名:值；同步与异步分发；过滤类型/PointerEvent/部分参数；非无损 Timeline。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "S-queue",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "lines": [
+            [
+              662,
+              708
+            ],
+            [
+              903,
+              979
+            ]
+          ],
+          "control_flow_and_emission": "Flush 名称在验证/入队前；标准 Acquire 在成功 pop 后发 sequence；另有 PresentTimestamp/no-ready/drop 分支。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_content_paths.h",
+          "lines": [
+            [
+              8,
+              29
+            ]
+          ],
+          "sha256": "ad2c0f9f7848db7d0e6f732ae93dd593ba87d95e635ca3bf119c7e02dd2fa344",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_content_paths.cpp",
+          "lines": [
+            [
+              117,
+              180
+            ],
+            [
+              185,
+              245
+            ],
+            [
+              259,
+              323
+            ],
+            [
+              327,
+              460
+            ],
+            [
+              463,
+              482
+            ]
+          ],
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [
+            [
+              1207,
+              1225
+            ],
+            [
+              1307,
+              1319
+            ],
+            [
+              3250,
+              3265
+            ]
+          ],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "lines": [
+            [
+              727,
+              770
+            ]
+          ],
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "explicit component/capture applicability",
+        "source/process incarnation/runtime domain",
+        "full uint64 frame_number and closed synchronous event refs",
+        "attempt identity; view/window mapping only if actually observed"
+      ],
+      "observable_edges": [
+        "Animator Render recorder -> FrameItem -> DoDraw same frame_number",
+        "DoDraw -> queue only with actual call/service/task plus output mapping"
+      ],
+      "causal_conditions": [
+        "one recorder may have multiple attempts/views",
+        "prewarm may lack BeginFrame; BeginFrame can lack new scene",
+        "only confirmed local stages enter shared investigation; no RS ID equality"
+      ],
+      "counterexamples": [
+        "same number cross process/restart",
+        "thread prefix reused by engines",
+        "multiple views with no emitted view_id",
+        "resubmit/PipelineFull/warm-up/no-surface",
+        "Vulkan without GL markers"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "F": "390e77283b80eb2708e0bb56d076fa9942727c29",
+          "S": "173b05e1bd01657f1743e97bf24427a3855e7e15"
+        },
+        "device_applicability": "unknown until component/build/backend/mode/capture mapping verified",
+        "not_claimed": [
+          "all versions",
+          "joint compatible build",
+          "real trace occurrence"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "固定来源已有 frame_number 交接，但指定生产索引/帧入口未见该身份消费者",
+        "after": "原生局部帧号关联及 UI/Raster 共同调查；缺输出桥保留 unknown；不改目标首可见终点",
+        "legacy_invariants": [
+          "首条根因名称/顺序/统计保持；附加关系不制造新主诊断",
+          "同 source/physical execution/clock 与对象生命周期；半开区间",
+          "共享冻结预算、排序、取消/恢复；不扩大主调查范围",
+          "新字段在实施阶段同步 contracts/UML/行为测试；研究包不是已存在 API",
+          "正常/异常/缺事实人口均保留；unknown 不变零/成功",
+          "实际构建路径须由 owner 后续构建验证，不用 migration_validation_only 或 Python 回退代替"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_content_paths.h/.cpp::borrowed source typed frame index (proposed addition)",
+          "native/unit_scopes.cpp::frame/Fence/startup selection adapter",
+          "native/unit_investigation.cpp::shared selected work investigation"
+        ],
+        "python": "component metadata/input/result assembly only",
+        "owner": "A10",
+        "contract_change": "new frame/attempt EvidenceRefs require contracts/UML and behavioral alignment; no new top-level platform required"
+      },
+      "budget_cost": {
+        "time": "one source scan plus bounded typed identity indexes; reuse Store; O(N + E log E + relations)",
+        "memory": "O(selected identity and EvidenceRef rows), no Trace/function-tree serialization/copy",
+        "budget": "existing frozen scope/lookback/cancellation limits; any missing capacity dimension goes to U01/G00 before wiring; examined/eligible/unknown/omitted and complete=false on truncation",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P02-positive",
+          "kind": "positive",
+          "input": "raw B/E Render and DoDraw frame_number:9007199254740993; another closer frame; repeated DoDraw",
+          "expected": "match full integer same scoped frame, keep attempts, no float truncation/nearest match",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P02-negative",
+          "kind": "negative",
+          "input": "cross-process same number, restart, incomplete B/E, no view/window map",
+          "expected": "reject/ambiguous output mapping; retain local facts",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P02-branches",
+          "kind": "counterexample",
+          "input": "warm-up Render without BeginFrame; PipelineFull; resubmit; missing surface; Vulkan no EGL",
+          "expected": "branch-specific partial facts, no success/display inference",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P02-production",
+          "kind": "integration",
+          "input": "same synthetic source through ordinary/Fence/startup and app-only/RS-only selections",
+          "expected": "real C++ selected work; frozen roots/coverage and budget/cancel/recovery preserved",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P02-uint64-max",
+          "kind": "negative_and_boundary",
+          "input": "raw frame_number:18446744073709551615 and invalid 18446744073709551616, repeated parameter and decimal suffix variants",
+          "expected": "full uint64 max retained as exact identity; overflow/duplicate/malformed rejected; no signed-int or float truncation",
+          "status": "designed_not_run",
+          "required_path": "raw print -> Store -> proposed C++ identity adapter"
+        }
+      ],
+      "missing": [
+        "actual product component/build/capture applicability",
+        "runtime/view scope where absent from names",
+        "DoDraw output attempt -> window/queue/task mapping",
+        "native implementation and independent verification"
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/oh-flutter-frame-association.md sections 3-8 (source knowledge reused)"
+      ],
+      "increment_over_existing": "New work is deterministic C++ consumption and tests, not rediscovery of recorder mechanism",
+      "optimization_action": null,
+      "optimization_readiness": "no actionable application transform justified by this evidence",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP08.P03",
+      "question_id": "R00-RP08.P03",
+      "title": "RNOH 阶段事实与跨宿主批次缺证据门禁",
+      "type": "mechanism_fact",
+      "problem": "已有研究证明节点接 ArkUI；现有材料缺完整已发射的跨宿主批次身份",
+      "status": "proposed_local_facts_full_matching_needs_evidence",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "R-scheduler",
+          "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+          "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+          "blob": "7671079c56561e5cbaebce13b760fee7a6391b0c",
+          "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/SchedulerDelegate.cpp",
+          "lines": [
+            [
+              515,
+              550
+            ],
+            [
+              684,
+              715
+            ]
+          ],
+          "control_flow_and_emission": "pullTransaction 后调度挂载；random taskId 与 transaction number 不同；next-frame 与一号多拆分存在。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "R-surface",
+          "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+          "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+          "blob": "ed2be68db76d125622b2421404e3e2c97427fc18",
+          "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/arkui/ArkUISurface.cpp",
+          "lines": [
+            [
+              65,
+              85
+            ],
+            [
+              134,
+              145
+            ]
+          ],
+          "control_flow_and_emission": "RN surfaceId 注册 SurfaceHandler/RootView，通过 NodeContent 加 ArkUI 节点，并非 graphic BufferQueue。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "R-node",
+          "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+          "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+          "blob": "f5a58ee96341f58fa93b565431f78acb0341bfa3",
+          "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/arkui/ArkUINode.cpp",
+          "lines": [
+            [
+              216,
+              250
+            ]
+          ],
+          "control_flow_and_emission": "NativeNodeApi markDirty/setAttribute；节点更新进入 ArkUI，数值不构成 RS 节点映射。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "R-mount",
+          "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+          "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+          "blob": "ffff4716b44769013af7f9fd3c916c848935fc1f",
+          "path": "tester/harmony/react_native_openharmony/src/main/cpp/RNOH/MountingManagerCAPI.cpp",
+          "lines": [
+            [
+              50,
+              85
+            ]
+          ],
+          "control_flow_and_emission": "doMount 是工作范围；arkdidMount/didMount 的 size 是 mutation 数；不能转为帧数。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "R-emitter",
+          "repository": "https://gitcode.com/openharmony-sig/ohos_react_native",
+          "commit": "c30634fcb16be57ea2045065bac4078f1119cf60",
+          "blob": "031d8e4e9c2f0045539d93660702ae14ca1c1571",
+          "path": "tester/harmony/react_native_openharmony/src/main/cpp/patches/react_native_core/extras/HiTraceSystraceSection.h",
+          "lines": [
+            [
+              13,
+              28
+            ]
+          ],
+          "control_flow_and_emission": "参数流直接连接 name，无统一自动分隔符，构造/析构发同步 Trace。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "K-ui",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "9f509c13204012353722bc790ce42d8bc0ca998a",
+          "path": "frameworks/core/pipeline_ng/pipeline_context.cpp",
+          "lines": [
+            [
+              738,
+              754
+            ]
+          ],
+          "control_flow_and_emission": "UIVsyncTask 发 timestamp/vsyncID/instanceID；参数身份与 slice 开始时间分别保留。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_content_paths.cpp",
+          "lines": [
+            [
+              117,
+              180
+            ],
+            [
+              185,
+              245
+            ],
+            [
+              259,
+              323
+            ],
+            [
+              327,
+              460
+            ],
+            [
+              463,
+              482
+            ]
+          ],
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [
+            [
+              1207,
+              1225
+            ],
+            [
+              1307,
+              1319
+            ],
+            [
+              3250,
+              3265
+            ]
+          ],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "lines": [
+            [
+              727,
+              770
+            ]
+          ],
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "Fabric/CAPI commit/build macro and capture semantics",
+        "RN instance/process/operation lifecycle",
+        "real task endpoints and collision/split status",
+        "explicit RN surface/revision/tag -> ArkUI node consumption mapping for cross-host edge"
+      ],
+      "observable_edges": [
+        "mount mutation -> NativeNodeApi ArkUI node update is source control flow",
+        "random task endpoints are at most bounded candidates without transaction identity",
+        "no observed RN revision -> UIVsync consumption edge currently proven"
+      ],
+      "causal_conditions": [
+        "phase fact does not equal frame/Buffer count",
+        "full host match requires actual emitted revision/instance/node and consumption",
+        "embedded content attached as separate mapped instance; native animation may have no JS"
+      ],
+      "counterexamples": [
+        "random task collisions and one id multiple chunks",
+        "transaction number exists in C++ but absent in slice",
+        "next-frame/FFRT/retry/cancel",
+        "numeric RN surfaceId equals Buffer queueId",
+        "nearest UIVsync after mount",
+        "native animation no JS"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "K": "36e564869291f147d2675c1098dae483eca47ba5",
+          "R": "c30634fcb16be57ea2045065bac4078f1119cf60"
+        },
+        "device_applicability": "unknown until component/build/backend/mode/capture mapping verified",
+        "not_claimed": [
+          "all versions",
+          "joint compatible build",
+          "real trace occurrence"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "已有研究证明节点接 ArkUI；现有材料缺完整已发射的跨宿主批次身份",
+        "after": "接入局部挂载范围/mutation量/缺口，不伪造 RN->RS 链或 JS 慢；补证满足后才匹配",
+        "legacy_invariants": [
+          "首条根因名称/顺序/统计保持；附加关系不制造新主诊断",
+          "同 source/physical execution/clock 与对象生命周期；半开区间",
+          "共享冻结预算、排序、取消/恢复；不扩大主调查范围",
+          "新字段在实施阶段同步 contracts/UML/行为测试；研究包不是已存在 API",
+          "正常/异常/缺事实人口均保留；unknown 不变零/成功",
+          "实际构建路径须由 owner 后续构建验证，不用 migration_validation_only 或 Python 回退代替"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_content_paths.cpp::narrow RNOH stage/task evidence (proposed)",
+          "native/unit_scopes.cpp::only evidenced scopes",
+          "native/unit_investigation.cpp::common stage investigation"
+        ],
+        "python": "input/build metadata/persistence only",
+        "owner": "A10",
+        "capture_contract_proposed": [
+          "source/process/instance incarnation",
+          "RN surface/revision/transaction",
+          "mutation/tag -> actual ArkUI node",
+          "task attempt and consumed host batch",
+          "clock and capture loss"
+        ],
+        "capture_change": "not implemented or requested upstream in this research"
+      },
+      "budget_cost": {
+        "time": "one source scan plus bounded typed identity indexes; reuse Store; O(N + E log E + relations)",
+        "memory": "O(selected identity and EvidenceRef rows), no Trace/function-tree serialization/copy",
+        "budget": "existing frozen scope/lookback/cancellation limits; any missing capacity dimension goes to U01/G00 before wiring; examined/eligible/unknown/omitted and complete=false on truncation",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P03-positive",
+          "kind": "positive",
+          "input": "macro-enabled raw doMount/didMount size plus explicit test-only lifecycle/node/consumption mappings",
+          "expected": "local mutation counts only; cross-host edge only if explicit map proven",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P03-negative",
+          "kind": "negative",
+          "input": "same random tN concurrently or multiple runningTask chunks; missing revision and macro disabled",
+          "expected": "ambiguity/missing reasons, no nearest UI match",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P03-branches",
+          "kind": "counterexample",
+          "input": "native animation no JS, nested WebView independent Surface, next-frame/FFRT",
+          "expected": "no JS starvation inference or fabricated RN raster; actual mapped content branch only",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        }
+      ],
+      "missing": [
+        "production instance/revision/tag->ArkUI consumption identity not emitted in selected markers",
+        "complete runtime/macro/product support map",
+        "native fact adapter and raw-input positive/negative verification"
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/oh-rnoh-frame-association.md; same mechanism, new consumer proposal"
+      ],
+      "increment_over_existing": "C++ local fact consumption/rejection design; full bridge explicitly needs_evidence",
+      "optimization_action": null,
+      "optimization_readiness": "no actionable application transform justified by this evidence",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP08.P04",
+      "question_id": "R00-RP08.P04",
+      "title": "ArkWeb 消费模式与内容/输出 ID 分域",
+      "type": "fact_matching",
+      "problem": "已有模式/发射研究未接成原生事实，系统 Buffer 通用观察无法单独识别网页实例/模式",
+      "status": "proposed_local_facts_full_matching_needs_evidence",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "K-web-mode",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "cce115272e8a426dccd7f9d5d98632838590b1d4",
+          "path": "frameworks/core/components_ng/pattern/web/web_pattern.cpp",
+          "lines": [
+            [
+              3769,
+              3818
+            ]
+          ],
+          "control_flow_and_emission": "enhance 独立分支；SYNC_RENDER 设置 Texture；异步用 Surface；popup 另实例。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "K-web-consumer",
+          "repository": "https://github.com/openharmony/arkui_ace_engine.git",
+          "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+          "blob": "177897d9b5bc9f8ddf268ccf0563816aac2566cb",
+          "path": "frameworks/core/components_ng/render/adapter/rosen_render_surface.cpp",
+          "lines": [
+            [
+              150,
+              174
+            ],
+            [
+              320,
+              352
+            ],
+            [
+              395,
+              446
+            ]
+          ],
+          "control_flow_and_emission": "Texture 创建应用 consumer；异步取得 RSSurface producer；Acquire/wait 在 ConsumeWebBuffer slice 前；DrawSurfaceBuffer 后续宿主记录。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "W-flow",
+          "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+          "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+          "blob": "2e90e1f69d18d85bf0141dccc79a7b3b8b3677ea",
+          "path": "arkweb/chromium_ext/base/trace_event/common/trace_event_common_oh.h",
+          "lines": [
+            [
+              25,
+              114
+            ],
+            [
+              452,
+              522
+            ]
+          ],
+          "control_flow_and_emission": "普通/专用宏受各自采集门禁；HiTrace FLOW 丢 bind_id/flow_flags，普通参数可保留，Perfetto 分支不同。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "W-window",
+          "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+          "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+          "blob": "72b5182d4bfcd94042c1e4df7677b1c21d80a820",
+          "path": "arkweb/chromium_ext/ui/gl/gl_surface_egl_ohos.cc",
+          "lines": [
+            [
+              24,
+              60
+            ],
+            [
+              77,
+              108
+            ]
+          ],
+          "control_flow_and_emission": "tracker 获取 NativeWindow，enhance/普通分支，调用基类 SwapBuffers并保留失败结果；未发队列/Buffer身份。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "W-content",
+          "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+          "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+          "blob": "ab9b64c53ad7b264b71baad2545ca1a437e9c09f",
+          "path": "cc/trees/layer_tree_host_impl.cc",
+          "lines": [
+            [
+              1656,
+              1660
+            ],
+            [
+              2848,
+              2852
+            ],
+            [
+              2933,
+              2936
+            ]
+          ],
+          "control_flow_and_emission": "Graphics.Pipeline 的内容 trace_id 和 step；MainFrame.SubmitCompositorFrame 不因此获得跨进程完整帧身份。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "S-queue",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface.git",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "lines": [
+            [
+              662,
+              708
+            ],
+            [
+              903,
+              979
+            ]
+          ],
+          "control_flow_and_emission": "Flush 名称在验证/入队前；标准 Acquire 在成功 pop 后发 sequence；另有 PresentTimestamp/no-ready/drop 分支。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "W-display",
+          "repository": "https://gitcode.com/openharmony-tpc/chromium_src",
+          "commit": "283607357123a4a8a9b83b6cd12f8b9d9238058a",
+          "blob": "921efeef666a06cc9d17b51e0e86a4f3d3b602bc",
+          "path": "components/viz/service/display/display.cc",
+          "lines": [
+            [
+              1206,
+              1235
+            ],
+            [
+              1300,
+              1326
+            ]
+          ],
+          "control_flow_and_emission": "SendBufferSwap/SwapBufferAck 的 HiTrace trace_id 参数来自 swap_frame_data/params.swap_trace_id；Perfetto display_trace_id 同域；与 cc 内容 CurrentBeginFrameArgs().trace_id 不可裸号相等匹配。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_content_paths.cpp",
+          "lines": [
+            [
+              117,
+              180
+            ],
+            [
+              185,
+              245
+            ],
+            [
+              259,
+              323
+            ],
+            [
+              327,
+              460
+            ],
+            [
+              463,
+              482
+            ]
+          ],
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_scopes.cpp",
+          "lines": [
+            [
+              1207,
+              1225
+            ],
+            [
+              1307,
+              1319
+            ],
+            [
+              3250,
+              3265
+            ]
+          ],
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_investigation.cpp",
+          "lines": [
+            [
+              727,
+              770
+            ]
+          ],
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "snapshot_kind": "working_tree_bytes",
+          "baseline_commit": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+          "commit_is_not_working_tree_identity": true,
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "Web instance/render mode/popup lifecycle",
+        "independent Chromium and ArkUI commit/build/tag/capture map",
+        "observed typed content trace_id/step and process/FrameSink domain",
+        "explicit content aggregation -> output swap -> window/queue mapping for full bridge",
+        "actual consumer role and Texture recording/transaction handoff"
+      ],
+      "observable_edges": [
+        "content-id stages within proven instance",
+        "Surface queue -> RS (reuse P01)",
+        "Texture queue -> app Acquire/wait -> DrawSurfaceBuffer -> host record/transaction only when observed",
+        "FLOW bind_id not present in HiTrace is a missing edge"
+      ],
+      "causal_conditions": [
+        "content and swap IDs remain distinct even when numeric values equal",
+        "Texture Acquire belongs to application; ConsumeWebBuffer slice starts after wait",
+        "unknown/enhance mode has no default ordinary-Surface fallback",
+        "finish/swap callback not physical target visibility"
+      ],
+      "counterexamples": [
+        "FLOW macro drops bind_id in sys",
+        "same numeric content/swap ID",
+        "shared renderer multiple Web instances",
+        "same dimensions distinct queues",
+        "compositor scrolling no JS/layout",
+        "no damage/throttling/enhance/popup/video",
+        "Texture tail duration as wait duration"
+      ],
+      "version_scope": {
+        "reference_commits": {
+          "K": "36e564869291f147d2675c1098dae483eca47ba5",
+          "S": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "W": "283607357123a4a8a9b83b6cd12f8b9d9238058a"
+        },
+        "device_applicability": "unknown until component/build/backend/mode/capture mapping verified",
+        "not_claimed": [
+          "all versions",
+          "joint compatible build",
+          "real trace occurrence"
+        ]
+      },
+      "before_after_behavior": {
+        "before": "已有模式/发射研究未接成原生事实，系统 Buffer 通用观察无法单独识别网页实例/模式",
+        "after": "按模式接局部内容/输出/应用消费者事实，缺聚合映射不跨域强配，保留目标可见性未知",
+        "legacy_invariants": [
+          "首条根因名称/顺序/统计保持；附加关系不制造新主诊断",
+          "同 source/physical execution/clock 与对象生命周期；半开区间",
+          "共享冻结预算、排序、取消/恢复；不扩大主调查范围",
+          "新字段在实施阶段同步 contracts/UML/行为测试；研究包不是已存在 API",
+          "正常/异常/缺事实人口均保留；unknown 不变零/成功",
+          "实际构建路径须由 owner 后续构建验证，不用 migration_validation_only 或 Python 回退代替"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_content_paths.cpp::typed content/output/mode refs (proposed)",
+          "native/unit_scopes.cpp::mode-appropriate selection",
+          "native/unit_investigation.cpp::common selected consumer/root rules"
+        ],
+        "python": "input metadata/result projection only",
+        "owner": "A10",
+        "contract_change": "mode and typed identity/coverage references require contracts/UML/behavior tests"
+      },
+      "budget_cost": {
+        "time": "one source scan plus bounded typed identity indexes; reuse Store; O(N + E log E + relations)",
+        "memory": "O(selected identity and EvidenceRef rows), no Trace/function-tree serialization/copy",
+        "budget": "existing frozen scope/lookback/cancellation limits; any missing capacity dimension goes to U01/G00 before wiring; examined/eligible/unknown/omitted and complete=false on truncation",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P04-positive",
+          "kind": "positive",
+          "input": "raw explicit Graphics.Pipeline trace_id/step within scoped instance; explicit mode and consumer records",
+          "expected": "local content chain; Surface and Texture select distinct actual consumers",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P04-negative",
+          "kind": "negative",
+          "input": "same numeric content/swap ID; WITH_FLOW emits only name/ordinary args; two shared-renderer instances",
+          "expected": "no cross-domain/flow edge or nearest Swap; ambiguity retained",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P04-modes",
+          "kind": "counterexample",
+          "input": "Texture wait before ConsumeWebBuffer slice; enhanced unknown; compositor scroll without JS",
+          "expected": "wait not charged to tail; no default Surface path or JS starvation",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        },
+        {
+          "test_id": "P04-invariants",
+          "kind": "integration",
+          "input": "synthetic ordinary/Fence/startup app-only/RS-only scopes with missing tags, normal/no-damage and cancel/budget",
+          "expected": "shared native roots and original endpoints/population preserved; no per-buffer display claim",
+          "status": "designed_not_run",
+          "required_path": "synthetic raw print/sched/binder input -> native Store -> production ScopePlanner/common investigation; no Python business fallback"
+        }
+      ],
+      "missing": [
+        "explicit Viz aggregate/output/window/queue capture identity",
+        "Texture recorded content -> actual host transaction consumption mapping",
+        "enhanced/Vulkan/software/embed paths not fully audited",
+        "real build/capture applicability; native implementation/tests"
+      ],
+      "duplicate_of": [
+        "docs/architecture-v1/oh-webview-frame-association.md sections 2-6; existing public evidence reused"
+      ],
+      "increment_over_existing": "Typed C++ consumer/mode handling and rejection tests; not new webpage optimization claim",
+      "optimization_action": null,
+      "optimization_readiness": "no actionable application transform justified by this evidence",
+      "trace_observed": false
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "GAP.RP08.framework-revisions",
+      "disposition": "needs_context",
+      "missing": "component/product/backend/mode/macro/capture applicability matrix; references are not compatible supported build",
+      "required_input": "public component revision and capture semantic mapping",
+      "owner": "A17/A10 + build maintainer",
+      "not_closed": true
+    },
+    {
+      "id": "GAP.RP08.guest-private-bridge",
+      "disposition": "no_observable_rule",
+      "missing": "commercial copy/rebuild and object lifecycle mapping; public code cannot prove it",
+      "required_input": "authorized explicit emitted object/task mapping if available; otherwise preserve both local sides and unknown bridge",
+      "owner": "A10",
+      "not_closed": true
+    },
+    {
+      "id": "RP08.U-flush-generation",
+      "disposition": "needs_context",
+      "source_refs": [
+        "S-queue"
+      ],
+      "implementation_ref": "native/unit_content_paths.cpp:395-400",
+      "claim_status": "static review question, not reproduced defect",
+      "question": "Current nearest same queue/seq Flush marker can precede failed submission; prove unique valid generation under missing/failed re-entry before calling it consumer-acquired generation",
+      "counterexample_design": "successful prior Flush, then same seq failed Flush, then Acquire prior queued content; include separate producer/task; if possible, reject ambiguous generation rather than assigning latest attempted producer",
+      "missing": [
+        "full valid ownership/state sequence feasibility review",
+        "native raw-input regression reproduction"
+      ],
+      "owner": "RP07/A10; reuse one generation implementation"
+    },
+    {
+      "id": "RP08.U-web-extra",
+      "disposition": "needs_context",
+      "missing": "enhanced, full Vulkan/software/embed and target visibility coverage not completed",
+      "owner": "A10"
+    },
+    {
+      "id": "RP08.U-engineering",
+      "disposition": "needs_context",
+      "missing": "C++ implementation/build/production path plus independent raw-input behavior and resource checks for P02-P04; real business effect not tested",
+      "owner": "A10/A16"
+    },
+    {
+      "id": "RP08.U-doc-link",
+      "disposition": "needs_context",
+      "missing": "docs/native-content-entry-proposals.md linked by guest study absent at read time; use code/contracts evidence instead",
+      "owner": "A00/A17"
+    }
+  ],
+  "verification": {
+    "performed": [
+      "full requested instructions/contracts and four architecture studies read",
+      "selected fixed public source control-flow/emitter reads",
+      "source Git blob and commit-path cross-check",
+      "current implementation and existing test source review",
+      "R00 validate returned []",
+      "bundle field/reference/hash checks"
+    ],
+    "tests_executed": false,
+    "native_built": false,
+    "real_trace_read": false,
+    "private_material_read": false,
+    "internal_llm_called": false,
+    "published": false,
+    "new_agents_started": false,
+    "source_occurrence_is_not_trace_observation": true,
+    "worktree_mutations": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP08.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP08.json"
+    ],
+    "structural_validation": "passed: required fields, 20 source/commit/blob references, current implementation path/range/hash consistency, proposal/test identifiers, Markdown cross-references",
+    "markdown_sha256": "20b50ad174430ed96d7a3a6b867cbc73cfa559aa4c17f93ffaf8796473ed8128",
+    "synthetic_examples": "three authored raw-text examples; not executed, not real Trace"
+  },
+  "handoff": {
+    "to": "RG2 核鸿蒙",
+    "after_review": "accepted subset -> A10; shared fact/ABI/budget changes -> U01/G00; K02 updates coverage later",
+    "acceptance_is_not": "product correctness, business gain or production approval"
+  },
+  "analysis_objectives": [
+    "frame_jank",
+    "startup_delay"
+  ],
+  "synthetic_raw_examples": [
+    {
+      "id": "RP08.fixture.flutter-local",
+      "status": "designed_not_run",
+      "proposal_ref": "RP08.P02",
+      "scope": {
+        "source": "synthetic-A",
+        "process_incarnation": "100:1",
+        "runtime_domain": "known-single-runtime"
+      },
+      "raw_lines": [
+        "ui-101 (100) [000] .... 1.000000000: print: B|100|flutter::Animator::Render frame_number:9007199254740993",
+        "ui-101 (100) [000] .... 1.001000000: print: E",
+        "raster-102 (100) [001] .... 1.002000000: print: B|100|flutter::Rasterizer::DoDraw frame_number:9007199254740993",
+        "raster-102 (100) [001] .... 1.003000000: print: E"
+      ],
+      "expected": "one local FrameItem identity, no inferred view/queue/RS/display edge",
+      "negative_mutation": "replace Raster process lifecycle with 200:1; same number must not match"
+    },
+    {
+      "id": "RP08.fixture.rnoh-split",
+      "status": "designed_not_run",
+      "proposal_ref": "RP08.P03",
+      "raw_lines": [
+        "RN-101 (100) [000] .... 1.000000000: print: B|100|#RNOH::TaskExecutor::runTask t7",
+        "RN-101 (100) [000] .... 1.001000000: print: E",
+        "MAIN-100 (100) [001] .... 1.002000000: print: B|100|#RNOH::TaskExecutor::runningTask t7",
+        "MAIN-100 (100) [001] .... 1.003000000: print: E",
+        "MAIN-100 (100) [001] .... 1.004000000: print: B|100|#RNOH::TaskExecutor::runningTask t7",
+        "MAIN-100 (100) [001] .... 1.005000000: print: E"
+      ],
+      "expected": "multiple local task chunks/candidates; no single RN revision or nearest host frame inferred"
+    },
+    {
+      "id": "RP08.fixture.web-id-domain",
+      "status": "designed_not_run",
+      "proposal_ref": "RP08.P04",
+      "raw_lines": [
+        "cc-101 (100) [000] .... 1.000000000: print: B|100|Graphics.Pipeline | trace_id=7 | step=\"GenerateCompositorFrame\"",
+        "cc-101 (100) [000] .... 1.001000000: print: E",
+        "Viz-201 (200) [001] .... 1.002000000: print: B|200|Graphics.Pipeline | trace_id=\"7\" | step=\"SendBufferSwap\"",
+        "Viz-201 (200) [001] .... 1.003000000: print: E"
+      ],
+      "expected": "content and display domains remain separate; numeric equality and nearby time supply no mapping",
+      "note": "text-only parameter forms are illustrative fixed-emitter variants for adapter tests; device capture support not asserted"
+    }
+  ]
+}

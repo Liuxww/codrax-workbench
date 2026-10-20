@@ -1,5 +1,95 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-20 Fence M2 事实复核：区间索引、时间域与身份
+
+修正诊断账本的三处缺口，仍只登记事实候选，不进入 M3/M4/M5：
+
+- FT/commit 改为既有索引内部的按 Source 惰性区间定位（start 排序 + max-end 树），
+  窗前开始的长跨/开区间行不会漏，输出 cap 不再掩盖全扫描；present_signals 按 Source
+  一次排序、窗口 lower_bound 取片，cap 达到即停。`scan` 收据暴露实际检查行数。实测
+  FT 304→4、commit 203→1、信号 1→1/0。`off` 不建这些缓存。
+- present_signals 的 signal_ns 是 Trace 事件时间，改记 `clock_kind=trace`、
+  `time_domain=unknown`、`timestamp_semantics=trace_event_time`；
+  `role=presentation_tick` 仅作配置声明的候选（`role_basis`），没有 display 时钟映射时
+  不产生 observed opportunity，渲染/rate/wait-return 不造机会。
+- `frame_timeline_ref` 加 actual/expected 表域，两表同 id 不冲突；FT 覆盖没有真实收据时
+  只给 partial/coverage=null，不拿 store.first/last 冒充整段采集；导入失败/空表
+  unavailable。真实事实族 complete 收据保持。
+
+验收：账本 + Fence 端点 45 passed，官方 smoke 16/16 exit 0，产物 sha `a10d1114…`；
+图册生成/落盘仍为未完成项，见 handoff。
+
+## 2026-10-20 Fence M2 呈现与覆盖事实接线
+
+诊断账本接入既有 `FramePresentationIndex.window_facts`、`ContentPathIndex.commit_facts`、
+`fact_family_coverage` 与 `present_signals`，全部在 C++ 内部组合，不新增 7 列 C ABI、
+Python 重算或服务容器。`plan_scopes` 在 diagnose 下按 Source 缓存 FrameTimeline 索引，
+多窗口复用，不逐窗重建；commit/信号按窗口有界读取。`off` 不新增扫描、旧字段不变，
+`diagnose` 只追加，`on` 仍拒绝。
+
+FrameTimeline 只投影真实 token/时间/来源/域/层候选与 source 限定、跨窗稳定的
+`frame_timeline_ref`；重复 token+layer 标 ambiguous，不按最近时间强配；
+`presentation_claim=false`、`delivery_eligible=false`，不产出 M3 presented_associated。
+commit 读取已采集的 batch/vsync/now/size/Names/zorder；`names_complete` 只表示列表完整，
+`layer_identity_complete` 恒 false，截断/缺失不能证明某层未换代，重复同名只是 ambiguous
+候选。coverage 复用事实族实际收据（binder/present_signals/thread_lifecycle 及 FT 的
+capability），整族 complete 不冒充 marker-specific 完整。
+
+观测机会只来自同 display 的显式非虚拟 tick，保留 clock_kind/role/time_domain 且
+`delivery_eligible=false`；rate-only 仍 estimated 且 opportunities 为空，渲染 tick、
+wait-return 和 VRR/direct scanout 不造机会；requests 仍归 M4。验收为真实 analysis-unit
+API 38 passed、原生 smoke 16/16 exit 0；图册生成已验证但落盘仍受限，见 handoff。
+
+## 2026-10-20 Fence M2 提交关联与截断修正
+
+账本不再把窗口起点当作代次边界。`BufferDependencyIndex::buffer_lifecycle` 每行新增来源内
+`previous_release_ns` 与 `prior_generation_unresolved`（由全索引派生，不随窗口或行截断
+改变）；`ContentPathIndex::flush_candidates` 提供同一 queue+sequence 的来源内精确 flush
+计数和有界行。只有下界可信且来源内该区间恰有一条 flush 时才建立提交关联，
+`submit_evidence_ref` 指向该行；窗外候选、多条候选、前一代未归还/歧义或缺少下界一律
+`unresolved`，窗口内唯一不再当作来源内唯一。层仍只是候选观察组，不声明 PID/queue
+生命周期复用，M3 不得把 candidate 当稳定层。
+
+间隔 `fence_wait_pairs` 的截断现在并入账本 `truncated` 并写入 `truncated_scopes`
+（`limit=32`、`affected_rows=null`，未提供精确遗漏数）。生命周期截断保留精确
+`omitted_rows`；`queue_generations` 只报告 cap，`affected_rows=null` 并使用 `limit=128`，
+不再把 cap 填成遗漏数。真实 API 反例覆盖同代跨窗关联不变、窗外候选、未证前界、
+前代在窗外仍提供下界、生命周期/flush/interval 截断，M2 账本与 Fence 端点共 31 passed；
+原生 smoke 16/16 exit 0。图册在任务临时目录用现有生成器与
+`outputs/excel-window-template/node_modules/@viz-js/viz` 渲染通过；落盘 `docs/` 受限，
+见 handoff 未完成项。
+
+## 2026-10-20 Fence M2 Buffer 账本接线
+
+M2 诊断账本在既有 `plan_scopes` 组合点按 Source 惰性持有一次只读
+`BufferDependencyIndex`，消费 `buffer_lifecycle` 的观测 acquire/release 代次，删除
+`unit_presentation_ledger.cpp` 窗口内 `flush_by_sequence` 的提交身份判定。`off` 不构建
+也不查询生命周期事实，`diagnose` 只追加账本，`on` 仍拒绝；旧业务字段、预算与统计不变。
+
+资源、层候选与提交代次保持独立：层 `instance_id` 含 source/pid/queue/锚点，`(pid,queue)`
+锚点不证明稳定层，缺生命周期只能 candidate/unresolved；提交代次用访问器的 source 稳定
+身份，flush 只在同 queue+sequence 且有界区间内唯一时才作为提交观测绑定，acquire 之后的
+flush 不倒绑，submitted-only 保留为候选事实；未被消费的 release 只作资源归还事件，
+不产生呈现结论。访问器查询成本为 O(资源数 × log 代次 + 输出)，128 行截断有收据，
+不等同缺事件。FT/fact_family_coverage/commit 接入与 M3 判定留下一段。
+
+行为验收见 `tests/test_native_presentation_ledger_m2.py` 与既有
+`tests/native_analysis_dependencies_smoke.cpp`；产物与日志见 `tmp/fence-m2-handoff.md`。
+
+## 2026-10-20 Fence M2 共享 Buffer 代次窗口事实
+
+在已迁移的 `BufferDependencyIndex` 内新增只读窄访问器 `buffer_lifecycle`（不新增 C ABI、
+ReleaseBuffer 解析器或缓存版本），复用既有 Acquire/Release 标记与 `thread_lifecycles`，
+输出 source 稳定的代次与原始 release 事实，供 M2 账本后续消费。本轮**未接线账本**，
+模式链与既有等待根因、预算和统计不变。
+
+窗口严格半开，保留窗前 acquire／窗后或无 release 的持有代次；同刻且 SQLite row id
+无可信顺序时保留事实并标 ambiguous；未被代次消费的 release 以 release-only 原始事实
+输出；`eligible_rows`/`omitted_rows` 按唯一事实精确计数。代次索引按 Source 在首次
+diagnose 查询时惰性派生，取消或异常不发布部分索引，off 调查不承担新扫描或内存。
+行为测试扩展既有 `tests/native_analysis_dependencies_smoke.cpp`，实际结果与产物源码
+身份见 `tmp/fence-m2-handoff.md`。
+
 ## 2026-10-19 SYS 标记前缀
 
 额外 JSON 前缀定位放入已迁移的 sys_decoder，共用实际全事实与元数据补充调用链。
@@ -1244,3 +1334,51 @@ unit_verdict_projection 的缺失 count 投影及共用原生说明，不增加 
 新字段与缺证据策略见 contracts.md 同日 Fence 窗口契约；实际生产 ABI 合成行为测试
 覆盖无请求、有 IPC、中间时间近邻干扰、身份断链、OH 四阶段和末个 Fence 完整时段。
 不恢复其他暂停改造，不引入 Python 业务回退，不重生冻结基线。
+
+
+### 2026-10-20 Fence 窗口端点间隔修正（M1）
+
+直接修改已迁移的 C++：`ContentPathIndex.match_fence_window` 增加只读
+`endpoint_facts`（相邻、序号连续、两端序号），不改边界、匹配与选帧；
+`ScopePlanner.add_explicit_row` 的边界路径从 `start_fence.end_ns` 取间隔起点，
+仅在相邻且连续时产出 `present_fence_gap`，否则记
+`present_fence_gap_absent`；反向内核与 `fence_boundary` 不变。契约见
+contracts.md 同日条目，行为测试 `tests/test_native_fence_gap_endpoints.py`
+覆盖相邻、多周期、首尾同一 Fence、未闭合/缺失端点、覆盖率喂入与首因保留。
+真实 donghu 两个既有窗口回放：相邻窗口 36.355→33.284 ms，跨三 Fence 窗口
+不再产出单间隔；两窗口均为 `no_frame` 且无首因。未重新生成冻结基线，未提交
+真实 Trace 或私人配置。
+
+
+### 2026-10-20 指定应用启动回退修复
+
+直接修改已迁移的 C++ ScopePlanner：先发现默认启动，再应用公共应用选择；
+公共选择覆盖继承的旧硬过滤入口。窗口候选优先使用共用包名匹配，失败则保留默认
+启动；观测应用身份与用户窗口标签分离，工作候选沿已有原生索引、范围和排序。
+Python 不实现回退或补造启动结果。实际 ABI 与报告发布测试覆盖不存在应用、
+窗口自动识别标签、继承硬过滤、应用存在线索但无启动、中文别名及已有默认启动。
+
+
+### 2026-10-20 版本批次完成后的汇总内存修复
+
+直接修改已迁移的 C++ operation_analysis::reduce_receipts 及其业务投影组合点，
+消除完整业务分析副本常驻，延后完整回执输出构造至所有原始证据借用者完成之后，
+在最终发布阶段释放／转移本次调用独占结果；不恢复其他改造。Python 仅处理 JSON
+传输所有权和现有 PhaseProgress 日志，不重新实现版本统计，不增加静默回退。
+契约、KernelSession UML 与实际原生调用行为／内存对照同步。真实服务的 5000 秒
+故障输入尚未提供；合成验证不得冒充该生产任务或 4000 份 Trace 性能验收。
+
+
+### 2026-10-20 持久化／发布重复内存消除
+
+按职责保留 Python：原生 outcome／派生回执通过有界 JSON 传输、私有磁盘暂存和既有
+原子发布保存；结果索引保存／字段更新分段编码，报告仅读必需元数据，回执文件完整
+保留。共用小块探测从 artifact_io 提取到 json_stream；不移植业务规则、不改 C++ ABI、
+预算、缓存版本或分析范围。ResultReader 排除字段契约、权威 UML、行为与 USS 对照
+同步；旧格式转换仍保留全部元数据，原生结果识别不因投影裁剪而改变。
+
+2026-10-20 版本源完成下载后的服务写锁冲突：职责为 Python 输入发布和元数据准入，
+保留 Python。Store 对 WAL／BEGIN 的 BUSY、LOCKED 采用统一 30 秒有界重试，
+每次 SQLite 等待不超过 100 毫秒；版本传输将取消检查传入 UploadSink.finish，
+等待时保留已下载字节，不重放事务体或重新传输。补充长事务和超限诊断。
+不新增 C++ 职责、ABI、数据库 schema 或分析缓存修订；契约与 UploadSink UML 同步。

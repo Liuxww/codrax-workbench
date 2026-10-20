@@ -1,0 +1,14 @@
+{
+  "schema":"codrax-lock-baseline-plan/1",
+  "chunk_lines":64,
+  "scope":"AOSP16 and OpenHarmony6 selected userspace lock producers and Linux futex dependencies; upstream commits are not product build mappings",
+  "components":[
+    {"repository_id":"aosp-art","component":"aosp.art","paths":["runtime/monitor*.cc","runtime/monitor*.h","runtime/base/mutex*.cc","runtime/base/mutex*.h","runtime/base/locks.h","runtime/lock_word*.h"],"capture":{"tid_namespace":"linux_tid"}},
+    {"repository_id":"aosp-bionic","component":"aosp.bionic","paths":["libc/bionic/pthread_mutex.cpp","libc/bionic/pthread_cond.cpp","libc/bionic/bionic_futex.cpp","libc/private/bionic_futex.h","libc/private/bionic_systrace.h"],"capture":{"tid_namespace":"linux_tid"}},
+    {"repository_id":"oh-runtime","component":"oh.ark_runtime","paths":["ecmascript/runtime_lock.*","ecmascript/mutator_lock.*","ecmascript/platform/mutex.h","ecmascript/platform/common/mutex.cpp","common_components/platform/mutex.h","common_components/base/*lock.h"],"capture":{"tid_namespace":"linux_tid"}},
+    {"repository_id":"oh-musl","component":"oh.musl","paths":["src/thread/pthread_mutex*.c","src/thread/pthread_cond*.c","src/thread/__wait.c","src/internal/pthread_impl.h","src/internal/futex.h","porting/linux/user/src/thread/pthread_mutex*.c","porting/linux/user/src/thread/pthread_cond*.c"],"capture":{"tid_namespace":"linux_tid","kernel_family":"linux"}},
+    {"repository_id":"oh-ffrt","component":"oh.ffrt","paths":["src/sync/mutex*","src/sync/record_mutex*","src/sync/shared_mutex*","src/sync/condition_variable.cpp","src/sync/wait_queue.*","include/sync/sync.h","include/dfx/trace/ffrt_trace.h","src/eu/co_routine.cpp"],"capture":{"tid_namespace":"linux_tid","task_identity":"process_scoped_gid"}},
+    {"repository_id":"aosp-kernel","component":"aosp.kernel","paths":["kernel/futex/*.c","kernel/futex/*.h","include/uapi/linux/futex.h"],"capture":{"tid_namespace":"linux_tid","kernel_family":"linux"}},
+    {"repository_id":"oh-kernel","component":"oh.kernel","paths":["kernel/futex/*.c","kernel/futex/*.h","include/uapi/linux/futex.h"],"capture":{"tid_namespace":"linux_tid","kernel_family":"linux"}}
+  ]
+}

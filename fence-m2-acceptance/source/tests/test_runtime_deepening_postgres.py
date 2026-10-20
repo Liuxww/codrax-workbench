@@ -1,0 +1,15 @@
+from test_runtime_postgres import repository
+from test_runtime_deepening import test_registered_independent_dag_executes_and_reuses_without_touching_parent as registered
+from test_runtime_model_health import (
+    test_shared_timeout_breaker_deduplicates_outcomes_and_preserves_unstarted_reservation as breaker,
+    test_completed_outcome_cannot_be_reclassified as immutable,
+)
+
+
+def test_independent_deepening_postgres(repository,tmp_path):registered(repository,tmp_path)
+
+
+def test_shared_model_breaker_postgres(repository,tmp_path):breaker(repository,tmp_path)
+
+
+def test_immutable_model_outcome_postgres(repository,tmp_path):immutable(repository,tmp_path)

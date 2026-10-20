@@ -1,0 +1,105 @@
+import json
+import hashlib
+import io
+from zipfile import ZipFile
+from pathlib import Path
+from threading import Barrier,Event,Lock
+import pytest
+from test_workbench_version_paths import local_tool,download_server,configure_paths
+from test_workbench_version_flow import service,group,run_prepare,TRACE
+from perfsage.workbench import worker
+from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
+from perfsage.vnext.configuration import load_configuration
+
+
+@pytest.mark.parametrize('same_case,resume,paired',[(False,False,False),(True,False,False),(False,True,False),(True,False,True)])
+def test_real_pipeline_bounds_case_prefetch_parallel_download_and_releases_owned_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired):
+    import test_workbench_version_paths
+    payload=TRACE.replace(b'demo-10',b'com.example.app-10').replace(b'|doFrame',b'|Choreographer#doFrame 123').replace(b'1.020001',b'1.080001')
+    monkeypatch.setattr(test_workbench_version_paths,'TRACE',payload)
+    state,url=download_server;configure_paths(local_tool,url)
+    script=Path(local_tool['script'])
+    tools=[script.parent/(name+'.py') for name in ('scope_catalog','io_file_map')]
+    for tool in tools:
+        tool.write_text("from pathlib import Path\np=Path(__file__).with_suffix('.calls')\np.write_text(str(int(p.read_text())+1) if p.exists() else '1')\n"+tool.read_text())
+    second='music' if same_case else 'camera'
+    catalog=io.BytesIO()
+    with ZipFile(catalog,'w') as archive:
+        for case in sorted({'music',second}):
+            archive.writestr(case+'.json',json.dumps([dict(test_case_name=case,execution_id='01',
+                operation_name='scroll',start_us=1000000,end_us=1100000)]))
+    state['payload']=catalog.getvalue()
+    script.write_text(script.read_text().replace('capture/a.ftrace','capture/music_01/hitrace/a.ftrace')
+        .replace('capture/b.ftrace','capture/'+second+'_01/hitrace/b.ftrace')
+        .replace("path_prefix='capture/')","path_prefix='capture/',size="+str(len(payload))+",sha256="+repr(hashlib.sha256(payload).hexdigest())+")"))
+    app,client,headers,base=service(tmp_path.parent/('vp'+str(int(same_case))+str(int(resume))+str(int(paired))),local_tool)
+    ack=client.post(base+'/version-import',headers=headers,json=dict(groups=[group(client,headers,base)],request_key='pipeline')).json()
+    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    datasets=[ack['id']]
+    if paired:
+        baseline=client.post(base+'/version-import',headers=headers,json=dict(groups=[group(client,headers,base,'baseline')],request_key='baseline')).json()
+        assert run_prepare(app,baseline['job_id'])['status']=='completed'
+        datasets.append(baseline['id'])
+    calls={tool:int(tool.with_suffix('.calls').read_text()) for tool in tools}
+    assert not any(path.endswith('.ftrace') for path in state['calls'])
+    profile=load_configuration();profile.update(workers=2,backend='python')
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('pipeline-profile','test',json.dumps(profile)))
+    reply=client.post(base+'/jobs',headers=headers,json=dict(dataset_ids=datasets,profile_id='pipeline-profile',
+        kind='trace',mode='frame_duration',analysis_intensity='low',request_key='execute'))
+    assert reply.status_code==202,reply.text
+    identity=reply.json()['id']
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET attempt=1,status='running',projection=? WHERE id=?",(json.dumps({'allocated_workers':2}),identity))
+    barrier=Barrier(2);release=Event();lock=Lock();active=0;peak=0;released=[]
+    original_acquire=VersionSourceLifecycle._acquire
+    original_release=VersionSourceLifecycle.release
+    from perfsage.workbench.inputs import UploadSink
+    original_write=UploadSink.write
+    def download_write(sink,block):
+        assert sink.serialize_stream_writes is False
+        return original_write(sink,block)
+    monkeypatch.setattr(UploadSink,'write',download_write)
+    def acquire(self,row,provider,check):
+        nonlocal active,peak
+        with lock:active+=1;peak=max(active,peak)
+        try:
+            if self.job['attempt']==1:barrier.wait(timeout=20)
+            result=original_acquire(self,row,provider,check)
+            if not same_case and row['test_case_name']=='camera':
+                assert release.wait(30),'second case must not block first case publication/cleanup'
+                if resume and self.job['attempt']==1:raise RuntimeError('synthetic second case failure after first checkpoint')
+            return result
+        finally:
+            with lock:active-=1
+    def cleanup(self,sources):
+        paths=[Path(row['path']) for row in sources]
+        original_release(self,sources)
+        released.extend(Path(row['path']) for row in sources if row.get('acquired_asset_id'))
+        assert all(not path.exists() for path in paths)
+        release.set()
+    monkeypatch.setattr(VersionSourceLifecycle,'_acquire',acquire)
+    monkeypatch.setattr(VersionSourceLifecycle,'release',cleanup)
+    worker.execute_job(app.state.store,identity,1)
+    if resume:
+        with app.state.store.db(write=True) as db:
+            assert db.execute('SELECT status FROM jobs WHERE id=?',(identity,)).fetchone()[0]=='failed'
+            db.execute("UPDATE jobs SET attempt=2,status='running',explicit_resume=1 WHERE id=?",(identity,))
+        worker.execute_job(app.state.store,identity,2)
+    with app.state.store.db() as db:
+        job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(identity,)).fetchone())
+        assets=db.execute("SELECT available,storage_path FROM assets WHERE project_id=? AND kind='trace'",(job['project_id'],)).fetchall()
+        reports=db.execute("SELECT path FROM artifacts WHERE job_id=? AND name='report.html'",(identity,)).fetchall()
+    assert job['status']=='completed',job
+    count=4 if paired else 2
+    assert peak==2 and len(set(released))==count
+    assert len(assets)==count and all(not row['available'] and not Path(row['storage_path']).exists() for row in assets)
+    assert len(reports)==1 and Path(reports[0]['path']).is_file()
+    analysis=json.loads((Path(reports[0]['path']).parent/'analysis.json').read_text(encoding='utf-8'))
+    assert analysis['coverage']['analyzed']==count,analysis['coverage']
+    assert {source['side'] for source in analysis['sources']}==({'target','baseline'} if paired else {'target'})
+    assert all(source.get('io_map_prepared') for source in analysis['sources'])
+    assert analysis.get('operation_frame_observations')
+    assert {tool:int(tool.with_suffix('.calls').read_text()) for tool in tools}==calls
+    assert len(analysis['metrics'])>=2 and analysis['findings']
+    assert len([path for path in state['calls'] if path.endswith('.ftrace')])==count

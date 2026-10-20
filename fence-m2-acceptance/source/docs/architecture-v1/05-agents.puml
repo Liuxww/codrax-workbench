@@ -1,0 +1,79 @@
+@startuml
+title LLM 深化与独立审查
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class InvestigationCoordinator <<service>> {
+  +start(task): InvestigationRef
+  +advance(state, observation): NextAction
+  +finish(state): InvestigationOutcome
+}
+class InvestigationTask <<value>> {
+  +mode: DeepenOrReview
+  +scope_ref: ScopeRef
+  +allowed_tools: CapabilitySet
+  +knowledge_domain: AccessDomain
+  +budget: InvestigationBudget
+  +investigation_id: InvestigationId
+  +visibility: EvidenceVisibilityPolicy
+  +query_snapshot_ref: QuerySnapshotRef
+}
+class InvestigationState <<entity>> {
+  +task_ref: TaskRef
+  +hypotheses: HypothesisSet
+  +evidence_refs: EvidenceRefs
+  +remaining_budget: Budget
+  +revision: uint64
+  +investigation_id: InvestigationId
+  +mode: DeepenOrReview
+  +independent_commit_ref: CommitRef?
+}
+class DeepeningAgent <<service>> {
+  +propose(state, deterministic_result): ToolPlan
+}
+class IndependentReviewer <<service>> {
+  +propose(state, raw_summary): ToolPlan
+  +commit_independent(state): CommitRef
+  +compare(independent_commit, primary): DisagreementSet
+}
+interface ModelPort <<interface>> {
+  +infer(context, tools, budget): ModelTurn
+}
+class ToolGateway <<service>> {
+  +execute(call, actor, budget): ToolOutcome
+}
+interface FactQueryPort <<interface>> {
+  +query(scope, families, budget): EvidenceBundleRef
+}
+interface KnowledgeReadPort <<interface>> {
+  +retrieve(query, actor, code_version): KnowledgeBundleRef
+}
+interface HistoryQueryPort <<interface>> {
+  +query(spec, actor): HistoryComparisonRef
+}
+class VerdictValidator <<service>> {
+  +validate(claims, evidence, conditions): ValidatedClaims
+  +validate_optimization_conditions(causal_path, scope_population, source_version, counterexamples): ActionabilityOrGap (target)
+}
+class InvestigationOutcome <<value>> {
+  +confirmed: ClaimRefs
+  +candidates: ClaimRefs
+  +unexplained: GapSet
+  +provenance: InvestigationTraceRef
+  +validation_receipts: ClaimValidationReceipts
+}
+InvestigationCoordinator ..> InvestigationTask : accept
+InvestigationCoordinator --> InvestigationState : persisted state
+InvestigationCoordinator ..> DeepeningAgent : deepen path
+InvestigationCoordinator ..> IndependentReviewer : blind first pass
+DeepeningAgent ..> ModelPort : bounded inference
+IndependentReviewer ..> ModelPort : bounded inference
+InvestigationCoordinator ..> ToolGateway : approved calls only
+ToolGateway ..> FactQueryPort : evidence
+ToolGateway ..> KnowledgeReadPort : authorized knowledge
+ToolGateway ..> HistoryQueryPort : lightweight history
+InvestigationCoordinator ..> VerdictValidator : evidence checks
+VerdictValidator ..> InvestigationOutcome : validated output
+@enduml

@@ -1,0 +1,693 @@
+{
+  "schema_version": 1,
+  "platform": "android16",
+  "fetched_at": "2026-09-05T08:18:21.585233+00:00",
+  "license": "Upstream Android Open Source Project files retain their original Apache-2.0 headers.",
+  "selected_packs": [
+    "synchronization"
+  ],
+  "files": [
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/view/Choreographer.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/view/Choreographer.java?format=TEXT",
+      "sha256": "cce0388dee10e9c2ddb24ff50fc4c2c211d1f7d74d3085dcd4ca38518cbd6545",
+      "bytes": 67741,
+      "symbols": [
+        "doFrame",
+        "doCallbacks",
+        "CALLBACK_TRAVERSAL"
+      ],
+      "local_path": "frameworks/base/core/java/android/view/Choreographer.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/view/ViewRootImpl.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/view/ViewRootImpl.java?format=TEXT",
+      "sha256": "e85a8e51911fbec1f5cdbf80bfc7714e82e7e56b0257e65819e8b11bb82f4687",
+      "bytes": 590536,
+      "symbols": [
+        "scheduleTraversals",
+        "doTraversal",
+        "performTraversals"
+      ],
+      "local_path": "frameworks/base/core/java/android/view/ViewRootImpl.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/view/ThreadedRenderer.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/view/ThreadedRenderer.java?format=TEXT",
+      "sha256": "f953d79586bd49e06c1916e23a219637cf4d092f1b8b2cb231dab65034191a66",
+      "bytes": 32269,
+      "symbols": [
+        "syncAndDrawFrame",
+        "nSyncAndDrawFrame"
+      ],
+      "local_path": "frameworks/base/core/java/android/view/ThreadedRenderer.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/libs/hwui/renderthread/DrawFrameTask.cpp?format=TEXT",
+      "sha256": "9ff4872070fa5bd04bbabf3737bed5685a568df9134fdcb30f27a02a1cef8982",
+      "bytes": 7610,
+      "symbols": [
+        "DrawFrameTask",
+        "run",
+        "drawFrame"
+      ],
+      "local_path": "frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/hwui/renderthread/CanvasContext.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/libs/hwui/renderthread/CanvasContext.cpp?format=TEXT",
+      "sha256": "194cd8cce839d841888ac96e85b20cba9bf4cc141b94b702ce634b5feabdd10c",
+      "bytes": 44641,
+      "symbols": [
+        "CanvasContext",
+        "draw"
+      ],
+      "local_path": "frameworks/base/libs/hwui/renderthread/CanvasContext.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/gui/BufferQueueProducer.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/gui/BufferQueueProducer.cpp?format=TEXT",
+      "sha256": "5486f236decd9db98e89bb23c9f726f374f38bbc613979f4c3befea27671cd2b",
+      "bytes": 75762,
+      "symbols": [
+        "dequeueBuffer",
+        "queueBuffer"
+      ],
+      "local_path": "frameworks/native/libs/gui/BufferQueueProducer.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/gui/BufferQueueConsumer.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/gui/BufferQueueConsumer.cpp?format=TEXT",
+      "sha256": "a50ec8ce80934dfa10fdac95bb9fbb8921337a216fb26cb375894caf530d1fcd",
+      "bytes": 37465,
+      "symbols": [
+        "acquireBuffer",
+        "releaseBuffer"
+      ],
+      "local_path": "frameworks/native/libs/gui/BufferQueueConsumer.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "services/surfaceflinger/SurfaceFlinger.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/SurfaceFlinger.cpp?format=TEXT",
+      "sha256": "bce56c928dfe2fb858229959340c087ea40b93b3cc6791e853fdbedaaa9ba479",
+      "bytes": 430809,
+      "symbols": [
+        "onMessageReceived",
+        "commit",
+        "composite"
+      ],
+      "local_path": "frameworks/native/services/surfaceflinger/SurfaceFlinger.cpp"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/os/PerformanceHintManager.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/os/PerformanceHintManager.java?format=TEXT",
+      "sha256": "64c40e77a97144186d27b25db6b1b79a47928e33ab9421f2267a93a2f19e3c65",
+      "bytes": 15566,
+      "symbols": [
+        "createHintSession",
+        "Session.reportActualWorkDuration"
+      ],
+      "local_path": "frameworks/base/core/java/android/os/PerformanceHintManager.java"
+    },
+    {
+      "repo": "platform/system/core",
+      "branch": "refs/heads/android16-release",
+      "path": "libprocessgroup/profiles/task_profiles.json",
+      "url": "https://android.googlesource.com/platform/system/core/+/refs/heads/android16-release/libprocessgroup/profiles/task_profiles.json?format=TEXT",
+      "sha256": "bee4c6181381d3e41c115475abcc3962e809a6fc2a97276e14c23db85e3e2ec9",
+      "bytes": 14502,
+      "symbols": [
+        "task_profiles",
+        "attributes"
+      ],
+      "local_path": "system/core/libprocessgroup/profiles/task_profiles.json"
+    },
+    {
+      "repo": "platform/system/core",
+      "branch": "refs/heads/android16-release",
+      "path": "libprocessgroup/processgroup.cpp",
+      "url": "https://android.googlesource.com/platform/system/core/+/refs/heads/android16-release/libprocessgroup/processgroup.cpp?format=TEXT",
+      "sha256": "c10d0fb0f062e1536b2fc33b3120b44925498805916d549cdf43896ab7e6855a",
+      "bytes": 27975,
+      "symbols": [
+        "SetTaskProfiles",
+        "SetProcessProfiles"
+      ],
+      "local_path": "system/core/libprocessgroup/processgroup.cpp"
+    },
+    {
+      "repo": "platform/art",
+      "branch": "refs/heads/android16-release",
+      "path": "runtime/gc/heap.cc",
+      "url": "https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/gc/heap.cc?format=TEXT",
+      "sha256": "f1635ed14755bd32ad1b490ed4f1b07d12e12aa520bfb5dc565fb14be19eabe1",
+      "bytes": 215811,
+      "symbols": [
+        "CollectGarbage",
+        "WaitForGcToComplete"
+      ],
+      "local_path": "art/runtime/gc/heap.cc"
+    },
+    {
+      "repo": "platform/art",
+      "branch": "refs/heads/android16-release",
+      "path": "runtime/jit/jit.cc",
+      "url": "https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/jit/jit.cc?format=TEXT",
+      "sha256": "612ef8149e1a030e16bf4a2b95a95ecf31cba3b58f3b933bdc554bd6af33a4c6",
+      "bytes": 69893,
+      "symbols": [
+        "Jit",
+        "CompileMethod"
+      ],
+      "local_path": "art/runtime/jit/jit.cc"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/app/ActivityThread.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/app/ActivityThread.java?format=TEXT",
+      "sha256": "a096f6bd38a1e632a3226bee4673cd7c0f13384ad04e4e66ed49d402d17603f5",
+      "bytes": 411308,
+      "symbols": [
+        "handleLaunchActivity",
+        "handleResumeActivity"
+      ],
+      "local_path": "frameworks/base/core/java/android/app/ActivityThread.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/app/servertransaction/TransactionExecutor.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/app/servertransaction/TransactionExecutor.java?format=TEXT",
+      "sha256": "dc376140d47dc733199c85b4ac42380f207c5230a84b12319e4329bd8f8c7595",
+      "bytes": 11427,
+      "symbols": [
+        "execute",
+        "executeLifecycleState"
+      ],
+      "local_path": "frameworks/base/core/java/android/app/servertransaction/TransactionExecutor.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/app/servertransaction/ClientTransaction.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/app/servertransaction/ClientTransaction.java?format=TEXT",
+      "sha256": "0492dc245b4ca32e7a67bd7527405cc9caaae4d52aa59c263bcb4e34c759ecd2",
+      "bytes": 13243,
+      "symbols": [
+        "schedule",
+        "preExecute"
+      ],
+      "local_path": "frameworks/base/core/java/android/app/servertransaction/ClientTransaction.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/app/servertransaction/ActivityLifecycleItem.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/app/servertransaction/ActivityLifecycleItem.java?format=TEXT",
+      "sha256": "4ef937b5a566d789b2b6f9d019a1c3ffa62f44429e3216e5625e5000a81a9397",
+      "bytes": 2227,
+      "symbols": [
+        "execute",
+        "getTargetState"
+      ],
+      "local_path": "frameworks/base/core/java/android/app/servertransaction/ActivityLifecycleItem.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "services/core/java/com/android/server/wm/ActivityTaskManagerService.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/wm/ActivityTaskManagerService.java?format=TEXT",
+      "sha256": "e6a7aba9a938a77b7aae5ff0e289b1972975c2cb32e1972626bc8c69de3512d0",
+      "bytes": 333970,
+      "symbols": [
+        "startActivity",
+        "resumeTopActivity"
+      ],
+      "local_path": "frameworks/base/services/core/java/com/android/server/wm/ActivityTaskManagerService.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "services/core/java/com/android/server/wm/ActivityRecord.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/wm/ActivityRecord.java?format=TEXT",
+      "sha256": "95d8a97aecd769663852035869aa4b7566fb989148f55ca1a55a71c2226e12e8",
+      "bytes": 448363,
+      "symbols": [
+        "resume",
+        "commitVisibility"
+      ],
+      "local_path": "frameworks/base/services/core/java/com/android/server/wm/ActivityRecord.java"
+    },
+    {
+      "repo": "platform/art",
+      "branch": "refs/heads/android16-release",
+      "path": "runtime/gc/collector/concurrent_copying.cc",
+      "url": "https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/gc/collector/concurrent_copying.cc?format=TEXT",
+      "sha256": "d53719196c15dbe977837b6c8f74ef8d87f971e5e4a08fd64c87a71bdaa0033d",
+      "bytes": 166364,
+      "symbols": [
+        "ConcurrentCopying",
+        "RunPhases"
+      ],
+      "local_path": "art/runtime/gc/collector/concurrent_copying.cc"
+    },
+    {
+      "repo": "platform/art",
+      "branch": "refs/heads/android16-release",
+      "path": "runtime/gc/collector/garbage_collector.cc",
+      "url": "https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/gc/collector/garbage_collector.cc?format=TEXT",
+      "sha256": "73affdb3b370b978fcda60d1fa3ff13e90c3e859ba4b58aa22698b78f1cae314",
+      "bytes": 21704,
+      "symbols": [
+        "Run",
+        "PausePhase"
+      ],
+      "local_path": "art/runtime/gc/collector/garbage_collector.cc"
+    },
+    {
+      "repo": "platform/art",
+      "branch": "refs/heads/android16-release",
+      "path": "runtime/gc/task_processor.cc",
+      "url": "https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/gc/task_processor.cc?format=TEXT",
+      "sha256": "d40faa22da6869986caff6e0cb83ee5e3788fba2e0aea4ad0c1361823675bac1",
+      "bytes": 5121,
+      "symbols": [
+        "TaskProcessor",
+        "AddTask"
+      ],
+      "local_path": "art/runtime/gc/task_processor.cc"
+    },
+    {
+      "repo": "platform/art",
+      "branch": "refs/heads/android16-release",
+      "path": "runtime/gc/collector/mark_sweep.cc",
+      "url": "https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/gc/collector/mark_sweep.cc?format=TEXT",
+      "sha256": "dc04a8cf27b6ffdcc34eaa1465a9f04ce3b4d8fc0aea3ef2def70b739dfb7804",
+      "bytes": 57469,
+      "symbols": [
+        "MarkSweep",
+        "RunPhases"
+      ],
+      "local_path": "art/runtime/gc/collector/mark_sweep.cc"
+    },
+    {
+      "repo": "platform/art",
+      "branch": "refs/heads/android16-release",
+      "path": "runtime/gc/collector/semi_space.cc",
+      "url": "https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/gc/collector/semi_space.cc?format=TEXT",
+      "sha256": "c585dd599165fd074f7d049d7f15008cfe1393d1c4a73e1e1553ef3ef56d839f",
+      "bytes": 26040,
+      "symbols": [
+        "SemiSpace",
+        "MarkReachableObjects"
+      ],
+      "local_path": "art/runtime/gc/collector/semi_space.cc"
+    },
+    {
+      "repo": "platform/system/memory/lmkd",
+      "branch": "refs/heads/android16-release",
+      "path": "lmkd.cpp",
+      "url": "https://android.googlesource.com/platform/system/memory/lmkd/+/refs/heads/android16-release/lmkd.cpp?format=TEXT",
+      "sha256": "1af794b6694fcb271928cc49cb2acfb7a6cf061516e0f7c012117cfa45b301c8",
+      "bytes": 137415,
+      "symbols": [
+        "main",
+        "kill_one_process"
+      ],
+      "local_path": "system/memory/lmkd/lmkd.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/binder/IPCThreadState.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/binder/IPCThreadState.cpp?format=TEXT",
+      "sha256": "792267a8ac0e1476be7e737b864c555bac7de4a5d2c3a355db28010f8de50690",
+      "bytes": 58386,
+      "symbols": [
+        "transact",
+        "executeCommand",
+        "joinThreadPool"
+      ],
+      "local_path": "frameworks/native/libs/binder/IPCThreadState.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/binder/ProcessState.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/binder/ProcessState.cpp?format=TEXT",
+      "sha256": "49e6738bfd1dca5d6ee3b2d603f34622b1d5d27eb104d02f7e19fcaab74d4c21",
+      "bytes": 21755,
+      "symbols": [
+        "startThreadPool",
+        "spawnPooledThread"
+      ],
+      "local_path": "frameworks/native/libs/binder/ProcessState.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/binder/Binder.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/binder/Binder.cpp?format=TEXT",
+      "sha256": "6b27ab713e1d87c1a31cd517cdc7e8bebee648b938fc2e436cf6ba415ce0e7fc",
+      "bytes": 27638,
+      "symbols": [
+        "transact",
+        "setMinSchedulerPolicy"
+      ],
+      "local_path": "frameworks/native/libs/binder/Binder.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/binder/Parcel.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/binder/Parcel.cpp?format=TEXT",
+      "sha256": "7df8c4b6ab551c10e0384bdbd25c5960edac5051c21ee4ab1ffe1e932582e2fa",
+      "bytes": 116003,
+      "symbols": [
+        "writeInterfaceToken",
+        "readExceptionCode"
+      ],
+      "local_path": "frameworks/native/libs/binder/Parcel.cpp"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/os/Binder.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/os/Binder.java?format=TEXT",
+      "sha256": "6d14bc31568170ab09ad8ac1b69f001292b6965ff102ce1e45386fdf73348143",
+      "bytes": 56607,
+      "symbols": [
+        "execTransact",
+        "transact"
+      ],
+      "local_path": "frameworks/base/core/java/android/os/Binder.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/os/Looper.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/os/Looper.java?format=TEXT",
+      "sha256": "2c2aafca2d656766e2417cd449f6881155649b3cb56cdce69454d4b781e941b9",
+      "bytes": 22079,
+      "symbols": [
+        "loopOnce",
+        "loop"
+      ],
+      "local_path": "frameworks/base/core/java/android/os/Looper.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/os/CombinedMessageQueue/MessageQueue.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/os/CombinedMessageQueue/MessageQueue.java?format=TEXT",
+      "sha256": "ea2dd7cd6af6fafcb79ef93d73e3990b065cd3624b878bc7ceec6b65d9243a90",
+      "bytes": 108556,
+      "symbols": [
+        "next",
+        "postSyncBarrier"
+      ],
+      "local_path": "frameworks/base/core/java/android/os/CombinedMessageQueue/MessageQueue.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/os/Handler.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/os/Handler.java?format=TEXT",
+      "sha256": "1945369c50f0f61f15382de6b4cd54f5d5901d7064a854756df6757c773dfe6b",
+      "bytes": 43196,
+      "symbols": [
+        "dispatchMessage",
+        "sendMessageAtTime"
+      ],
+      "local_path": "frameworks/base/core/java/android/os/Handler.java"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "services/inputflinger/dispatcher/InputDispatcher.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/inputflinger/dispatcher/InputDispatcher.cpp?format=TEXT",
+      "sha256": "6c1d6d4c9d4a550d4fe6acc760cc103aa0c91bf1930b8adea499bb394c83e190",
+      "bytes": 359594,
+      "symbols": [
+        "dispatchOnce",
+        "dispatchMotionLocked"
+      ],
+      "local_path": "frameworks/native/services/inputflinger/dispatcher/InputDispatcher.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "services/inputflinger/reader/InputReader.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/inputflinger/reader/InputReader.cpp?format=TEXT",
+      "sha256": "e4ad1bd119b9a971c4dcc65ab99ad1e3c5e6cc94167e5f8a4d8a171d713b9072",
+      "bytes": 41847,
+      "symbols": [
+        "loopOnce",
+        "processEventsForDeviceLocked"
+      ],
+      "local_path": "frameworks/native/services/inputflinger/reader/InputReader.cpp"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "services/core/java/com/android/server/input/InputManagerService.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/input/InputManagerService.java?format=TEXT",
+      "sha256": "b77a35edbca085a834ab1427d3ea87725817b8969af78fdab1f6e5ba4cc250ab",
+      "bytes": 167754,
+      "symbols": [
+        "start",
+        "injectInputEvent"
+      ],
+      "local_path": "frameworks/base/services/core/java/com/android/server/input/InputManagerService.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/view/InputEventReceiver.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/view/InputEventReceiver.java?format=TEXT",
+      "sha256": "657e8326ead1bab7daa5872f44fc954e3521527d4afd90c6915d5b70d2f5b959",
+      "bytes": 11964,
+      "symbols": [
+        "dispatchInputEvent",
+        "finishInputEvent"
+      ],
+      "local_path": "frameworks/base/core/java/android/view/InputEventReceiver.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "services/core/java/com/android/server/wm/WindowManagerService.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/wm/WindowManagerService.java?format=TEXT",
+      "sha256": "3d1f843d3f5bff9bd3271747a8c7b26f5f3921db06d7aa8af87d856518b8edb3",
+      "bytes": 457129,
+      "symbols": [
+        "relayoutWindow",
+        "performSurfacePlacement"
+      ],
+      "local_path": "frameworks/base/services/core/java/com/android/server/wm/WindowManagerService.java"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/gui/SurfaceControl.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/gui/SurfaceControl.cpp?format=TEXT",
+      "sha256": "b6de50146ed8a97b8ffda63daad55b013603196d25ee23ac98a2a3f8c1a47dfa",
+      "bytes": 9854,
+      "symbols": [
+        "Transaction",
+        "apply"
+      ],
+      "local_path": "frameworks/native/libs/gui/SurfaceControl.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/gui/BLASTBufferQueue.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/gui/BLASTBufferQueue.cpp?format=TEXT",
+      "sha256": "47fa264627943dfba111b5e50b074adcfcb64a4257045b772e9f874617ea009b",
+      "bytes": 62431,
+      "symbols": [
+        "onFrameAvailable",
+        "transactionCallback"
+      ],
+      "local_path": "frameworks/native/libs/gui/BLASTBufferQueue.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/gui/SurfaceComposerClient.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/gui/SurfaceComposerClient.cpp?format=TEXT",
+      "sha256": "3d3ba68d45a8bd4d458de84595b7590de54defaa1217cbe3bacfec42e33c3aa1",
+      "bytes": 126917,
+      "symbols": [
+        "Transaction",
+        "apply"
+      ],
+      "local_path": "frameworks/native/libs/gui/SurfaceComposerClient.cpp"
+    },
+    {
+      "repo": "platform/system/core",
+      "branch": "refs/heads/android16-release",
+      "path": "libprocessgroup/task_profiles.cpp",
+      "url": "https://android.googlesource.com/platform/system/core/+/refs/heads/android16-release/libprocessgroup/task_profiles.cpp?format=TEXT",
+      "sha256": "305151928a4ef6e57f18cc166d61331357cb0d0fc1919c925ac557175ed244be",
+      "bytes": 42061,
+      "symbols": [
+        "TaskProfiles",
+        "SetTaskProfiles"
+      ],
+      "local_path": "system/core/libprocessgroup/task_profiles.cpp"
+    },
+    {
+      "repo": "platform/system/core",
+      "branch": "refs/heads/android16-release",
+      "path": "libprocessgroup/sched_policy.cpp",
+      "url": "https://android.googlesource.com/platform/system/core/+/refs/heads/android16-release/libprocessgroup/sched_policy.cpp?format=TEXT",
+      "sha256": "cc044531aeacd36b4992249011f02c92b960b495557f91be81d1d91e2bcda91d",
+      "bytes": 9050,
+      "symbols": [
+        "set_sched_policy",
+        "set_cpuset_policy"
+      ],
+      "local_path": "system/core/libprocessgroup/sched_policy.cpp"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "services/core/java/com/android/server/power/hint/HintManagerService.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/power/hint/HintManagerService.java?format=TEXT",
+      "sha256": "b375d6c95144fb558cdb312c2f59e342c6674dceeea6258f14cf101fbf4564d7",
+      "bytes": 111800,
+      "symbols": [
+        "createHintSession",
+        "getHintSessionPreferredRate"
+      ],
+      "local_path": "frameworks/base/services/core/java/com/android/server/power/hint/HintManagerService.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "services/core/java/com/android/server/power/PowerManagerService.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/power/PowerManagerService.java?format=TEXT",
+      "sha256": "cedfdd754629daa62e5a0a175c20703ed8420e1bcf0e2e4434490d9460de62b2",
+      "bytes": 326601,
+      "symbols": [
+        "systemReady",
+        "setPowerModeInternal"
+      ],
+      "local_path": "frameworks/base/services/core/java/com/android/server/power/PowerManagerService.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/database/sqlite/SQLiteConnection.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/database/sqlite/SQLiteConnection.java?format=TEXT",
+      "sha256": "70b4ebf7ac103796af5436672c066044442216e203668bb5867aafeb08a485ff",
+      "bytes": 88145,
+      "symbols": [
+        "executeForCursorWindow",
+        "executeForChangedRowCount"
+      ],
+      "local_path": "frameworks/base/core/java/android/database/sqlite/SQLiteConnection.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "core/java/android/content/res/AssetManager.java",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/content/res/AssetManager.java?format=TEXT",
+      "sha256": "0a4f3298a8b4e1c58d594a70e0be83b3bb283881de351e757bb3df932611b896",
+      "bytes": 71920,
+      "symbols": [
+        "open",
+        "openNonAsset"
+      ],
+      "local_path": "frameworks/base/core/java/android/content/res/AssetManager.java"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/androidfw/Asset.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/libs/androidfw/Asset.cpp?format=TEXT",
+      "sha256": "046df158a50a5fcc853d4cebdf193036368f88fd7613505e1169cea206fcddc7",
+      "bytes": 24198,
+      "symbols": [
+        "Asset",
+        "read"
+      ],
+      "local_path": "frameworks/base/libs/androidfw/Asset.cpp"
+    },
+    {
+      "repo": "platform/frameworks/base",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/androidfw/AssetManager2.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/libs/androidfw/AssetManager2.cpp?format=TEXT",
+      "sha256": "875d6850c8adcb067c578e65a81ff3736767edb71ebe1f7ebe6115a4834ef344",
+      "bytes": 78919,
+      "symbols": [
+        "Open",
+        "FindEntry"
+      ],
+      "local_path": "frameworks/base/libs/androidfw/AssetManager2.cpp"
+    },
+    {
+      "repo": "platform/bionic",
+      "branch": "refs/heads/android16-release",
+      "path": "libc/bionic/pthread_mutex.cpp",
+      "url": "https://android.googlesource.com/platform/bionic/+/refs/heads/android16-release/libc/bionic/pthread_mutex.cpp?format=TEXT",
+      "sha256": "606975c58c720f80e2615c00eec2508aab43ba3f1413b4f64e62abf41f5a7a59",
+      "bytes": 42009,
+      "symbols": [
+        "pthread_mutex_lock",
+        "__pthread_mutex_lock_with_timeout"
+      ],
+      "local_path": "bionic/libc/bionic/pthread_mutex.cpp"
+    },
+    {
+      "repo": "platform/bionic",
+      "branch": "refs/heads/android16-release",
+      "path": "libc/bionic/pthread_cond.cpp",
+      "url": "https://android.googlesource.com/platform/bionic/+/refs/heads/android16-release/libc/bionic/pthread_cond.cpp?format=TEXT",
+      "sha256": "300329f53d09cd57d2dbd2197b93659cce39eb8ea61b97b429e9e911c724a30d",
+      "bytes": 10668,
+      "symbols": [
+        "pthread_cond_wait",
+        "pthread_cond_timedwait"
+      ],
+      "local_path": "bionic/libc/bionic/pthread_cond.cpp"
+    },
+    {
+      "repo": "platform/frameworks/native",
+      "branch": "refs/heads/android16-release",
+      "path": "libs/ui/Fence.cpp",
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/libs/ui/Fence.cpp?format=TEXT",
+      "sha256": "9c5836602e560f850e8c216338c97674454d7b902a97812cc340b689ddac68df",
+      "bytes": 6163,
+      "symbols": [
+        "wait",
+        "waitForever"
+      ],
+      "local_path": "frameworks/native/libs/ui/Fence.cpp"
+    }
+  ],
+  "errors": []
+}

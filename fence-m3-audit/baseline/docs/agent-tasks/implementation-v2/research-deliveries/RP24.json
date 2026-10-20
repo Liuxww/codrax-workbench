@@ -1,0 +1,1139 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP24",
+  "bundle": {
+    "revision": 1,
+    "author": "探反例",
+    "reviewer": "RG6 核方案",
+    "owner": "A16 验真（E04/E05）/ A09 进化（E01）",
+    "date": "2026-10-18",
+    "state": "ready_for_independent_research_review_not_production_approval",
+    "write_boundary": "只写 research-deliveries/RP24.md|json；未改产品源码、共享知识、台账、冻结基线与他人产物"
+  },
+  "question": "如何在开发样本外固定实例上比较旧新能力？错误晋升、漏检与不可判定如何分别记录？",
+  "analysis_objectives": [
+    "jank",
+    "startup",
+    "interaction_latency"
+  ],
+  "r00": {
+    "package_id": "R00-RP24",
+    "revision": "research-pool/1",
+    "k01_refs": [],
+    "k01_conclusion": "stage/evaluate/approve 已存在；四类制品适配与独立样本仍缺。",
+    "fixed_gaps": [
+      "GAP.RP24.four-artifact-adapters",
+      "GAP.RP24.independent-samples"
+    ],
+    "sources": [],
+    "documents": [],
+    "source_gaps_relevant": [
+      "SRC-GAP.device-builds"
+    ],
+    "note": "R00 对本专题 sources=[]（项目内无上游）。本专题不做上游源码核对，固定输入为项目内契约、实际生产代码与 G02 冻结实例。"
+  },
+  "source_snapshot_refs": [],
+  "project_snapshot": {
+    "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "dirty_working_tree": true,
+    "warning": "HEAD 只标识仓库基线。下列逐文件 SHA256 固定本次实际读取内容；工作树存在其他 owner 的在途修改（本会话期间 contracts.md 由 2169 行增至 2626 行、unit_frame_matching.cpp 行号整体位移），因此行号只对这些摘要成立，章节标题为二次定位。",
+    "files": [
+      {
+        "path": "src/perfsage/evolution/pipeline.py",
+        "sha256": "566dffa316b84d5b6316b5a6aba3874150aecf9e46681277f12e6d00497fc9ca",
+        "working_tree_git_blob": "5fff0e33e6011edd4bd3cd1c8e7f5868c9c1fead"
+      },
+      {
+        "path": "src/perfsage/evolution/packages.py",
+        "sha256": "b71602060bf510051804115dcb92f1d7eb8ceabdf9be5460a891d7e33e1306a2",
+        "working_tree_git_blob": "06d5e6f6bc9df808262ced8e8d40a5638506a27c"
+      },
+      {
+        "path": "src/perfsage/evolution/gaps.py",
+        "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7",
+        "working_tree_git_blob": null,
+        "tracked": false
+      },
+      {
+        "path": "src/perfsage/evolution/runtime.py",
+        "sha256": "ae60b7682daf517bf00b3bc5e762703f0b0f107461b452000757c85cd33b7658",
+        "working_tree_git_blob": "18f57fe861ab3e3156f959d1a1550cd1d422531e"
+      },
+      {
+        "path": "src/perfsage/evolution/cli.py",
+        "sha256": "fd4e7623311f0f42e4027548e621db9d0816b3f5bcb6fea8175b97bf84962639",
+        "working_tree_git_blob": "3c6d88102cc6fcfa3db32993040d4a03da6460a6"
+      },
+      {
+        "path": "src/perfsage/analysis/public_lifecycle.py",
+        "sha256": "f8c72ebfb474be4a2755adc44db25d275d94ed6955c2ada151e5bceb97892bc0",
+        "working_tree_git_blob": "f0317121d683dfa423a48983b7866d2280cca4f8"
+      },
+      {
+        "path": "src/perfsage/native_unit.py",
+        "sha256": "16fc498203200dc04bc933ac9a890c54187c2b0ccb4e4ab6246da5836118ca78",
+        "working_tree_git_blob": "c05be72e08dbf9db1b5e81803516d0a7c8aed622"
+      },
+      {
+        "path": "src/perfsage/interval_ops.py",
+        "sha256": "59a4edf862c404ffd7d4310ffd452fdfe598e9d49cac6e268d6cdd9d7869e9e8",
+        "working_tree_git_blob": "5b78fa434aa219a6edf114cd1bafd5149d8e9fe0"
+      },
+      {
+        "path": "src/perfsage/vnext/window_tasks.py",
+        "sha256": "767bda1583dc30b9715b144202f56d1cb7398716a05ee3c6d088bf18f99fd1cf",
+        "working_tree_git_blob": "95a4c30f365d07eaeb16569ac90d7c392cccab71"
+      },
+      {
+        "path": "native/unit_frame_matching.cpp",
+        "sha256": "747372c3c924ac82622bb8157cf62dfeae8b2247010b0d2920afad4c87f739dd",
+        "working_tree_git_blob": "36369855c04281316fd564a63f560f8ffcd8fc83",
+        "note": "工作树内容已在会话期间被并行修改；行号以本 sha256 为准"
+      },
+      {
+        "path": "native/unit_comparison.cpp",
+        "sha256": "31b79d2f5f81a1f93ddcb887cf1c5142ebbaac54388549c26c34edaefadf5d56",
+        "working_tree_git_blob": "5462b4c54d6991ca5d4d739c588da2d9e0a98fc6"
+      },
+      {
+        "path": "native/unit_optimization_advisor.cpp",
+        "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7",
+        "working_tree_git_blob": "d00bd5e02eda42bf05cad286bd502f067ebcc7d3"
+      },
+      {
+        "path": "native/unit_optimization_knowledge.h",
+        "sha256": "581e2e968a68435bca6b0dbc069173b286e1758ca3733c7b4a56302d2eee2ca6",
+        "working_tree_git_blob": "6fe48392cb17f8c7f7d42de1f4d7aaa9bd094650"
+      },
+      {
+        "path": "native/unit_work_evidence.cpp",
+        "sha256": "a1272140564f910d8fc65aa66717ccdbc74f1acfdfc2e63ce9dfdffbc7d96586",
+        "working_tree_git_blob": null,
+        "tracked": false,
+        "note": "本次会话期间并行新建；用于证明『按真实交付状态登记』"
+      },
+      {
+        "path": "native/unit_population.cpp",
+        "sha256": "8a3dedae552b2def6f8ddebcbd09f129b97995e00b382f734e8f812c60322962",
+        "working_tree_git_blob": null,
+        "note": "cross_frame_patterns 既有聚类（:3468-3499），不是 cross-frame-opportunities/1"
+      },
+      {
+        "path": "tests/g02_acceptance/run_acceptance.py",
+        "sha256": "852bed2ad1f5b5bc2ce3ce60ea5341a40890bcb5c406ca6037dc29843377dfdc",
+        "working_tree_git_blob": null,
+        "tracked": false
+      },
+      {
+        "path": "tests/g02_acceptance/suite.json",
+        "sha256": "0c61b72a816b4a8f2e75a234463952fea0561735b2feb5d0ed8036586f0de1fc",
+        "working_tree_git_blob": null,
+        "tracked": false
+      },
+      {
+        "path": "tests/g02_acceptance/freeze.json",
+        "sha256": "3ae8f05118cb612476e7c63c71bd9f7d9257ea4ffb97caaa173a5d127395d112",
+        "working_tree_git_blob": null,
+        "tracked": false
+      },
+      {
+        "path": "tests/test_evolution_pipeline.py",
+        "sha256": "862c12f4b2392ecf009a633a66121b0c22b357d95897b00737d777009b4302cd",
+        "working_tree_git_blob": "50f65fa3cf38b3f82d3cf21cf0a3c73939c0380b"
+      },
+      {
+        "path": "docs/architecture-v1/contracts.md",
+        "sha256": "64c140c29a91a2a235bdf3d93840e6b547c9b0081038126f3cd406f98a83a2ab",
+        "working_tree_git_blob": "60c9cea922f50d5b65c2a10312875eeccf13d0b1",
+        "note": "本专题引用的行号针对工作树内容（sha256 列值），不是 HEAD blob；该文件在会话期间被并行扩写"
+      },
+      {
+        "path": "docs/architecture-v1/optimization-patterns.md",
+        "sha256": "981bd8409bb7f24bbeafff851a11ee39734de7862321fbcd11ed740b78e36898",
+        "working_tree_git_blob": "bbda7422ac37eab15f34da0a69dc3a1218122eb5"
+      },
+      {
+        "path": "docs/architecture-v1/README.md",
+        "sha256": "1fdff16c860ccef6e4882c0950c3d671b14086bfa936e1757218631451ffca0f",
+        "working_tree_git_blob": "ed59e0183bbbd504c51f251af0ed31ee7f248735"
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+        "sha256": "462a81a72c374be50d708df0b8c8cd4da6f4aa22e1b2380283c85494e9e3bbb8",
+        "working_tree_git_blob": null,
+        "tracked": false
+      }
+    ]
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP24.four-artifact-adapters",
+      "disposition": "needs_context",
+      "reason": "缺口成立且已定位：pipeline.HANDLER_COMPONENTS 只登记 3 个锁链 handler，未知 handler 走 implementation-request，检查报告 schema 硬编码为锁专用；跨帧/交互时延内核在 native/ 下无实现文件。研究侧给出类别登记与绑定设计（P01/P07），缺的是 E04 实现与内核交付，故不标 implemented。",
+      "proposal_refs": [
+        "RP24.P01.artifact-class-registry",
+        "RP24.P07.matching-population-bound-evaluation"
+      ],
+      "evidence_refs": [
+        "src/perfsage/evolution/pipeline.py:18-23",
+        "src/perfsage/evolution/pipeline.py:73-82",
+        "src/perfsage/evolution/pipeline.py:139-145",
+        "src/perfsage/evolution/pipeline.py:216",
+        "tests/g02_acceptance/suite.json:$.cases[track=2]",
+        "native/unit_work_evidence.cpp:519-552（analysis-depth-summary/1 与 work_evidence_summary 已并行交付，是『按真实交付状态登记』的活例）"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP24.independent-samples",
+      "disposition": "implemented",
+      "reason": "所需事实「fixed independent samples」已由 A16/G02 交付并可复算：suite.json 70 例、5 轨、每例 negative_control 与独立期望；freeze.json 固定 8 个实例文件、8 份既有 golden 摘要、开发 fixture 清单与 update_allowed=false；run_acceptance.py:16 把 freeze.json 自身 SHA256 钉死（本次核对相等）。因此本 gap 的样本事实成立；执行覆盖与评估绑定另开 gap，不在本项重复计数。",
+      "proposal_refs": [],
+      "evidence_refs": [
+        "tests/g02_acceptance/suite.json",
+        "tests/g02_acceptance/freeze.json",
+        "tests/g02_acceptance/run_acceptance.py:16",
+        "tests/g02_acceptance/run_acceptance.py:39-53",
+        "tests/g02_acceptance/run_acceptance.py:56-72"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP24.replay-execution-coverage",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "独立实例已冻结但未被评估消费：70 例中 pending_contract 50、python_boundary 16、native_trace 4；机会/方案轨 14 例全部不可执行，匹配轨 13 例仅 3 例可执行，且没有任何演进评估路径引用这套实例。执行覆盖计数与不可判定分母属实现缺口（P02）。",
+      "proposal_refs": [
+        "RP24.P02.evaluation-per-class-counts"
+      ],
+      "evidence_refs": [
+        "tests/g02_acceptance/suite.json:$.cases",
+        "tests/g02_acceptance/run_acceptance.py:197-213",
+        "tests/g02_acceptance/run_acceptance.py:244-277"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP24.holdout-corpus-binding",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "独立语料只被声明不被解析：record_quality 仅校验 4 个 64 位 hex 且 holdout != developer，不解析语料对象、不查样本数与相交集合；仓库现有测试用 '1'*64…'4'*64 通过，等于把伪造语料固化为受支持行为（P03）。",
+      "proposal_refs": [
+        "RP24.P03.holdout-corpus-manifest"
+      ],
+      "evidence_refs": [
+        "src/perfsage/evolution/packages.py:85-109",
+        "src/perfsage/evolution/packages.py:98-100",
+        "tests/test_evolution_pipeline.py:226-241"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP24.approval-evaluation-binding",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "activate 只查包+通道是否存在任何批准行，不解析该批准的 evaluation，也不比较当前最新评估；因此同一包先通过 E1 批准、再 --force 得到失败 E2，仍可激活。契约要求批准绑定评估记录（contracts.md:1806），实现缺该解析（P04）。",
+      "proposal_refs": [
+        "RP24.P04.activation-resolves-approval"
+      ],
+      "evidence_refs": [
+        "src/perfsage/evolution/packages.py:80-81",
+        "src/perfsage/evolution/packages.py:126-127",
+        "src/perfsage/evolution/packages.py:27-29",
+        "src/perfsage/evolution/cli.py:132",
+        "docs/architecture-v1/contracts.md:1806"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP24.feedback-closure",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "gaps.link 对 disposition=implemented 直接写 evaluation_passed=True 而不读评估记录（错误晋升口）；同时请求带任何反例引用即永不允许 implemented，而 observe 恰恰把失败评估写进反例引用，故反例驱动的修订无法闭环（P05）。",
+      "proposal_refs": [
+        "RP24.P05.gap-link-evaluation-evidence"
+      ],
+      "evidence_refs": [
+        "src/perfsage/evolution/gaps.py:114-122",
+        "src/perfsage/evolution/gaps.py:221-224",
+        "src/perfsage/evolution/gaps.py:279-285"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP24.compat-vs-correctness",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "reason": "兼容与正确性未分评：G02 只校验 8 份既有 golden 的字节未变，没有任何实例回放它们，回执也无 compatibility 维度；合同要求旧输出回放只证明兼容（contracts.md:1802），实际没有该证据（P06）。",
+      "proposal_refs": [
+        "RP24.P06.compat-vs-correctness-separated"
+      ],
+      "evidence_refs": [
+        "tests/g02_acceptance/run_acceptance.py:49-52",
+        "tests/g02_acceptance/run_acceptance.py:265-273",
+        "assert:suite.json 无 golden 回放实例（输入仅 inputs/*.ftrace|*.ndjson 与内联值）",
+        "docs/architecture-v1/contracts.md:1802"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP24.P01.artifact-class-registry",
+      "question_id": "GAP.RP24.four-artifact-adapters",
+      "proposal_type": "artifact_evaluation_contract",
+      "title": "四类制品的类别登记与按类验证适配（锁链保持第一类，不重建）",
+      "disposition": "needs_context",
+      "status": "research_ready_for_review_not_implemented",
+      "fixed_source_evidence": [
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/pipeline.py",
+          "line_range": "18-23",
+          "sha256": "566dffa316b84d5b6316b5a6aba3874150aecf9e46681277f12e6d00497fc9ca",
+          "exact_excerpt": "HANDLER='art_lock_owner_wait_chain_v1'"
+        },
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/pipeline.py",
+          "line_range": "139",
+          "sha256": "566dffa316b84d5b6316b5a6aba3874150aecf9e46681277f12e6d00497fc9ca",
+          "exact_excerpt": "if handler not in HANDLER_COMPONENTS:"
+        },
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/pipeline.py",
+          "line_range": "216",
+          "sha256": "566dffa316b84d5b6316b5a6aba3874150aecf9e46681277f12e6d00497fc9ca",
+          "exact_excerpt": "if observed.get('schema')!='codrax-lock-capability-check/1' or observed.get('role')!=row['role'] or observed.get('status')!='passed' or observed.get('kernel_digest')!=package['artifacts'][0]['sha256']:"
+        },
+        {
+          "kind": "project_file",
+          "path": "native/unit_optimization_knowledge.h",
+          "line_range": "27",
+          "sha256": "581e2e968a68435bca6b0dbc069173b286e1758ca3733c7b4a56302d2eee2ca6",
+          "exact_excerpt": "constexpr std::string_view knowledge_revision=\"optimization-knowledge/4-resource-solutions\";"
+        },
+        {
+          "kind": "project_file",
+          "path": "native/unit_work_evidence.cpp",
+          "line_range": "519-552",
+          "sha256": "a1272140564f910d8fc65aa66717ccdbc74f1acfdfc2e63ce9dfdffbc7d96586",
+          "exact_excerpt": "Value depth=Object{{\"schema\",\"analysis-depth-summary/1\"},{\"contract_revision\",\"u01-analysis-contract/1\"},"
+        }
+      ],
+      "current_implementation_refs": [
+        "src/perfsage/evolution/pipeline.py:18-23（HANDLER_COMPONENTS/HANDLER_REPOSITORIES/HANDLER_CAPTURES 三个锁链 handler）",
+        "src/perfsage/evolution/pipeline.py:73-82（_checks 固定 behavior/counterexample/performance 三角色与 argv/inputs 校验）",
+        "src/perfsage/evolution/pipeline.py:125-182（stage 对未知 handler 产出 implementation-request）",
+        "src/perfsage/evolution/pipeline.py:216（锁专用检查报告 schema 与 kernel_digest 绑定）",
+        "src/perfsage/evolution/packages.py:69-135（批准与激活只认包+评估身份，无类别维度）",
+        "src/perfsage/evolution/gaps.py:179-206（_code_references：消费者符号必须在冻结快照内可查且摘要一致——可复用为类别准入模式）",
+        "native/unit_work_evidence.cpp:519-552,614（analysis-depth-summary/1 + work_evidence_summary 已交付，可作分析证据类绑定对象）",
+        "native/unit_population.cpp:3468-3499（cross_frame_patterns 是既有聚类，不是 cross-frame-opportunities/1 候选对象）"
+      ],
+      "required_facts": [
+        "artifact binding：类别 → {制品身份字段、消费者引用、验证适配入口、检查报告 schema}",
+        "consumer：冻结候选快照内真实消费者路径+符号+文件摘要",
+        "frozen instances：该类别的正例/反例/缺条件例（G02 或 E05 语料）",
+        "class revision：可复算的修订标识（如匹配 algorithm.name、知识 knowledge_revision、内核制品 SHA256）"
+      ],
+      "observable_edges": [
+        "类别命中/未命中（stage 返回值 state）",
+        "消费者符号存在性与摘要一致性（可复算）",
+        "检查报告 schema/role/kernel_digest 绑定是否匹配类别"
+      ],
+      "causal_conditions": [
+        "类别只有在同时具备真实消费者、冻结实例、可复算修订标识时才可参与 package 与 evaluate；缺任一项保持 implementation-request",
+        "锁链三 handler 作为第一类原样迁移，其 applicability/capture/ABI/门禁不得改变",
+        "跨帧类必须等到 `cross-frame-opportunities/1` 真实交付后才可登记；`native/unit_work_evidence.cpp` 的 `analysis-depth-summary/1`/`work_evidence_summary` 属调查完整度与共同证据类，不等于跨帧候选能力，禁止借它冒充跨帧类登记",
+        "已经并行交付的相邻对象（如 analysis-depth-summary/1）必须按实际交付状态逐个登记，不得按设计文档批量预登记"
+      ],
+      "counterexamples": [
+        "只声明类别名而没有消费者引用：当前 capability_packages 无法区分，必须拒绝",
+        "把 codrax-lock-capability-check/1 直接套给匹配类：role 与 kernel_digest 对匹配无意义，检查会变成形式通过",
+        "为建议条件类硬塞 kernel 制品要求：知识类改动没有算子字节，硬要求会导致永远不能评估",
+        "拿 analysis-depth-summary/1 或既有 cross_frame_patterns 冒充跨帧候选类：两者都不是 cross-frame-opportunities/1 候选对象",
+        "用 '最新代码'或分支名充当类别修订：违反 contracts.md:1800（不回退到最新代码就是当前代码）"
+      ],
+      "version_scope": {
+        "project_scope": "HEAD 4ea9247 后的工作树，按 project_snapshot 摘要",
+        "matching_revision": "dual_route_frame_correspondence/2",
+        "knowledge_revision": "optimization-knowledge/4-resource-solutions",
+        "excluded": "器件/厂商构建映射未知（SRC-GAP.device-builds），不得据此声明兼容"
+      },
+      "before_after_behavior": {
+        "before": "只有 3 个锁链 handler 可进入 package/evaluate；其余三类能力只能停在 requires_reviewed_native_handler 实现请求，无法形成可审计的评估与批准。",
+        "after": "四类各有登记项与按类检查契约：分析规则沿用内核制品摘要，匹配绑定 algorithm.name+人口摘要，跨帧检测器需真实内核，建议条件绑定 knowledge_revision；未登记类仍保持实现请求。锁链门禁、ABI、冻结输出与根因统计不变。"
+      },
+      "implementation_target": {
+        "language_boundary": "评估装配/持久化/门禁属业务编排与发布，按 AGENTS 保留 Python；C++ 只作为既有事实生产者被读取，不在 Python 重算判定。",
+        "python": [
+          "新增 src/perfsage/evolution/artifact_classes.py（类别登记表 + 准入校验）",
+          "src/perfsage/evolution/pipeline.py:125-182（stage 查表）",
+          "src/perfsage/evolution/packages.py:69-135（批准/激活记录类别与修订）"
+        ],
+        "native_read_only": [
+          "native/unit_comparison.cpp:523-530（contract.frame_matching 已持久化 algorithm/population_model）",
+          "native/unit_optimization_advisor.cpp:282-307（portfolio 口径与 cross_scope_causal_claim=false）",
+          "native/unit_optimization_knowledge.h:27（knowledge_revision）",
+          "native/unit_work_evidence.cpp:519-552（analysis-depth-summary/1 + work_evidence_summary）"
+        ],
+        "not_implemented_upstream": [
+          "cross-frame-opportunities/1（schema 在 native/** 与 src/perfsage/** 均无出现；unit_cross_frame_opportunities.cpp 不存在）",
+          "unit_interaction_latency.cpp / interaction-latency/1（不存在）",
+          "optimization-action-plan/1、optimization-opportunity-view/1（不存在）"
+        ]
+      },
+      "budget_cost": {
+        "runtime": "每类一次全量冻结实例回放；检查超时沿用 public_pipeline.check_timeout_seconds（1..1200）",
+        "storage": "登记表与类别身份随包摘要持久化，字节级小对象",
+        "analysis_impact": "不改预算/取消/取证范围；不新增用户配置维度"
+      },
+      "test_cases": {
+        "positive": [
+          "登记匹配类：绑定 dual_route_frame_correspondence/2 + 人口摘要，冻结实例通过 → evaluation.status=passed 且回执含类别、消费者引用、修订标识",
+          "登记知识类：只绑定 knowledge_revision 与消费者，无 kernel 制品 → 允许评估且不伪造 kernel_digest"
+        ],
+        "negative": [
+          "类别无消费者符号 → stage 拒绝并给出缺失路径/符号",
+          "检查报告 schema 或 role 不符 → 保持 pipeline.py:216 的拒绝",
+          "跨帧类在 unit_cross_frame_opportunities.cpp 不存在时登记 → 拒绝（implementation-request）"
+        ],
+        "regression": [
+          "三个锁链 handler 的 stage/evaluate/approve/activate 结果与包摘要不变"
+        ]
+      },
+      "missing": [
+        "E04 适配器实现与四类的消费者确认（A05/A06/A10）",
+        "cross-frame-opportunities/1、interaction-latency/1、optimization-action-plan/1、optimization-opportunity-view/1 均未交付",
+        "各类冻结实例的执行入口（G02 对应实例当前为 pending_contract）"
+      ],
+      "duplicate_of": null,
+      "increment": "把 E04 的『四类制品/验证适配』从文档声明变成可拒绝的登记表 + 按类检查契约；不新增分析机制。",
+      "related_existing_refs": [
+        "docs/agent-tasks/implementation-v2/design-addendum.md:268-282（D16/E04/E05）",
+        "docs/architecture-v1/contracts.md:1777-1806（主张类型与能力晋级）",
+        "docs/architecture-v1/contracts.md:1832-1858（R7 受控演进：内容批准绑定、验收隔离、兼容不冒充提升）"
+      ]
+    },
+    {
+      "proposal_key": "RP24.P02.evaluation-per-class-counts",
+      "question_id": "GAP.RP24.replay-execution-coverage",
+      "proposal_type": "evaluation_receipt_contract",
+      "title": "评估回执的逐类计数、不可判定与未标注分母",
+      "disposition": "needs_context",
+      "status": "research_ready_for_review_not_implemented",
+      "fixed_source_evidence": [
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/pipeline.py",
+          "line_range": "226-232",
+          "sha256": "566dffa316b84d5b6316b5a6aba3874150aecf9e46681277f12e6d00497fc9ca",
+          "exact_excerpt": "evaluation=dict(schema='codrax-capability-evaluation/1',attempt_id=attempt,package_id=package_id,status='passed' if passed else 'failed',"
+        },
+        {
+          "kind": "project_file",
+          "path": "tests/g02_acceptance/suite.json",
+          "pointer": "$.thresholds.correctness",
+          "sha256": "0c61b72a816b4a8f2e75a234463952fea0561735b2feb5d0ed8036586f0de1fc",
+          "exact_excerpt": "\"false_promotion_allowed\": 0"
+        },
+        {
+          "kind": "project_file",
+          "path": "tests/g02_acceptance/run_acceptance.py",
+          "line_range": "71",
+          "sha256": "852bed2ad1f5b5bc2ce3ce60ea5341a40890bcb5c406ca6037dc29843377dfdc",
+          "exact_excerpt": "assert suite[\"thresholds\"][\"correctness\"][\"false_promotion_allowed\"] == 0"
+        },
+        {
+          "kind": "project_doc",
+          "path": "docs/architecture-v1/contracts.md",
+          "line_range": "1804",
+          "sha256": "64c140c29a91a2a235bdf3d93840e6b547c9b0081038126f3cd406f98a83a2ab",
+          "exact_excerpt": "EvaluationReport 分别记录误报、漏报、无法判断比例、因果正确性、覆盖和资源消耗，分母及未标注样本显式保存。"
+        }
+      ],
+      "current_implementation_refs": [
+        "src/perfsage/evolution/pipeline.py:208-232（三条 operator 检查 → 单一 status=passed/failed）",
+        "src/perfsage/evolution/pipeline.py:228-229（independent_quality_accepted=False 与 quality_limit 文案：已自陈『不是独立真值』）",
+        "tests/g02_acceptance/run_acceptance.py:244-277（逐例 passed/failed/not_run/invalidated_source_changed 与 counts，但无标签类别与不可判定）"
+      ],
+      "required_facts": [
+        "每实例的冻结标签类别：positive/negative/unlabeled",
+        "每实例判定：passed/failed/not_run/undetermined（not_run 与 undetermined 必须分开）",
+        "population_ref 与分母；complete 及未执行/未判定清单",
+        "误报、漏报、无法判定各自的计数"
+      ],
+      "observable_edges": [
+        "回执计数可从冻结实例复算",
+        "complete=false 能追到具体未执行/未判定实例",
+        "负例上出现任何错误晋升即 false_promotion>0"
+      ],
+      "causal_conditions": [
+        "status=passed 只在 complete=true 且 false_promotion=0 且 identity_mismatch=0 时成立",
+        "未标注样本不得计入任何分母的正确性结论；只能计入 undetermined 与覆盖",
+        "旧回执按旧 schema 读取，不重算、不改写"
+      ],
+      "counterexamples": [
+        "把 not_run 计为 passed（G02 已明确禁止，演进回执没有该维度）",
+        "用正例数量冒充分母，或把未标注样本算成『无误报』",
+        "断言常量 false_promotion_allowed=0 就宣称本轮零错误晋升——今天无法从任何回执算出来"
+      ],
+      "version_scope": {
+        "applies_to": "evolution capability evaluations 与 G02 工程回执",
+        "does_not_apply_to": "产品分析结果 schema 与冻结输出（不改根因/统计）"
+      },
+      "before_after_behavior": {
+        "before": "capability-evaluation/1 只有 status + 三条 outcomes + 自陈质量限制；G02 回执只有四态 counts。",
+        "after": "回执新增标签×判定交叉计数、population_ref、分母与 complete；旧字段保留可读。"
+      },
+      "implementation_target": {
+        "language_boundary": "对已存在结果/回执的计数与持久化属编排，Python；不新增 C++ 判定。",
+        "python": [
+          "src/perfsage/evolution/packages.py:22-30（新回执 schema 与内容寻址身份）",
+          "src/perfsage/evolution/pipeline.py:208-232（采集计数与 complete）",
+          "tests/g02_acceptance/run_acceptance.py:244-277（A16：同一计数口径）"
+        ]
+      },
+      "budget_cost": {
+        "runtime": "在既有回执上就地聚合，不增加分析次数",
+        "storage": "计数与引用，字节级小对象"
+      },
+      "test_cases": {
+        "positive": [
+          "1 正例通过 + 1 负例未触发 + 1 未标注 → undetermined=1, complete=false, 不产出 passed",
+          "全正负例齐备且负例零误判 → passed 且分项计数可见"
+        ],
+        "negative": [
+          "把 not_run 记为 passed → 断言失败",
+          "负例上出现错误晋升 → false_promotion>0 且拒绝 passed",
+          "没有 population_ref → 拒绝产出 correctness 结论（只能给覆盖）"
+        ]
+      },
+      "missing": [
+        "实例标签来源必须是独立实例集；研究阶段不得自造真值",
+        "G02 的 50 个 pending_contract 实例尚未可执行，故本回执目前只能记录 not_run"
+      ],
+      "duplicate_of": null,
+      "increment": "把 contracts.md:1804 的 EvaluationReport 语义落到现有回执结构，使『零错误晋升』可算而非断言。",
+      "related_existing_refs": [
+        "docs/architecture-v1/optimization-patterns.md:320-334（验证与反例契约：正确性/可比性/回退）",
+        "tests/g02_acceptance/suite.json:$.thresholds"
+      ]
+    },
+    {
+      "proposal_key": "RP24.P03.holdout-corpus-manifest",
+      "question_id": "GAP.RP24.holdout-corpus-binding",
+      "proposal_type": "approval_evidence_contract",
+      "title": "独立语料必须可解析：样本清单、标签计数与差集，而不是四个 hex",
+      "disposition": "needs_context",
+      "status": "research_ready_for_review_not_implemented",
+      "fixed_source_evidence": [
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/packages.py",
+          "line_range": "98-100",
+          "sha256": "b71602060bf510051804115dcb92f1d7eb8ceabdf9be5460a891d7e33e1306a2",
+          "exact_excerpt": "if report['holdout_manifest_sha256']==report['developer_corpus_sha256']:raise ValueError('development corpus is not independent acceptance')"
+        },
+        {
+          "kind": "project_file",
+          "path": "tests/test_evolution_pipeline.py",
+          "line_range": "230-241",
+          "sha256": "862c12f4b2392ecf009a633a66121b0c22b357d95897b00737d777009b4302cd",
+          "exact_excerpt": "holdout_manifest_sha256='1'*64,ground_truth_sha256='2'*64,developer_corpus_sha256='3'*64,"
+        },
+        {
+          "kind": "project_file",
+          "path": "tests/g02_acceptance/freeze.json",
+          "pointer": "$",
+          "sha256": "3ae8f05118cb612476e7c63c71bd9f7d9257ea4ffb97caaa173a5d127395d112",
+          "exact_excerpt": "\"update_allowed\": false"
+        }
+      ],
+      "current_implementation_refs": [
+        "src/perfsage/evolution/packages.py:85-109（record_quality：只校验集合字段、hex 格式、holdout != developer，human_attested）",
+        "tests/test_evolution_pipeline.py:226-241（伪造四个 hex 即被接受，并允许 production 批准与激活）",
+        "tests/g02_acceptance/freeze.json（已有同类先例：files/existing_baselines/development_fixture_inventory 三张清单 + update_allowed=false）"
+      ],
+      "required_facts": [
+        "holdout 语料对象：样本 ID 列表、逐类标签计数、样本总数、内容摘要",
+        "developer 语料对象与两者样本 ID 差集（按 ID 集合，不按整包摘要）",
+        "报告计数与语料对象计数一致",
+        "语料对象只读、由维护者提供，研究产物不含真实 Trace"
+      ],
+      "observable_edges": [
+        "语料对象存在性与摘要校验",
+        "holdout ∩ developer = ∅（按样本 ID）",
+        "报告中 holdout_manifest_sha256 == 语料对象 ID"
+      ],
+      "causal_conditions": [
+        "没有可解析语料对象时不得形成 production 批准的独立质量证据（只能保留 operator 回归）",
+        "automatic_truth_validation 必须保持 false：程序只校验一致性与不相交，不判定外部报告真实性"
+      ],
+      "counterexamples": [
+        "同内容换包装（整包摘要不同、样本 ID 相同）→ 今天通过，应拒绝",
+        "空语料或只有 1 个正例没有负例 → 今天通过，应拒绝",
+        "把开发集复制一份改路径/改清单 → 今天通过，应按样本 ID 相交拒绝",
+        "四个 '1'*64 式伪造（仓库现有测试固化的行为）"
+      ],
+      "version_scope": {
+        "applies_to": "capability_quality 收据与 production 批准前置",
+        "excluded": "真实业务数据与设备真值（SRC-GAP.device-builds）"
+      },
+      "before_after_behavior": {
+        "before": "任意 4 个 hex 即可通过；语料内容不可核。",
+        "after": "收据必须引用存储内可解析的语料对象并与其计数一致；伪造/空/相交语料被拒绝；trust 边界仍是 human_attested。"
+      },
+      "implementation_target": {
+        "language_boundary": "语料登记与收据校验属离线编排/持久化，Python。",
+        "python": [
+          "src/perfsage/evolution/packages.py:85-109（校验与失败原因）",
+          "新增语料登记对象（演进库内只读、内容寻址）",
+          "tests/test_evolution_pipeline.py:226-241（把伪造语料的『通过』改为期望拒绝）"
+        ]
+      },
+      "budget_cost": {
+        "runtime": "一次登记 + 每次收据一次摘要与集合比较",
+        "storage": "样本 ID 清单与计数；不含 Trace 正文"
+      },
+      "test_cases": {
+        "positive": [
+          "登记 70 例语料对象（含逐类标签与负例），收据计数一致 → accepted 且 automatic_truth_validation=false"
+        ],
+        "negative": [
+          "四个 '1'*64 式报告 → 拒绝（现测试需改）",
+          "holdout 与 developer 样本 ID 相交 → 拒绝",
+          "报告计数与语料对象不符 → 拒绝",
+          "空语料或零负例 → 拒绝"
+        ]
+      },
+      "missing": [
+        "真实独立语料由用户/维护者提供；本次不使用真实 Trace",
+        "证据来源缺口 SRC-GAP.device-builds：器件映射无法由公开源码得出"
+      ],
+      "duplicate_of": null,
+      "increment": "把『独立样本』从声明变成可复核对象；不改信任模型，不新增自动判真。",
+      "related_existing_refs": [
+        "docs/architecture-v1/contracts.md:1798-1806（候选开发集与独立验收集隔离、批准绑定）",
+        "docs/agent-tasks/implementation-v2/design-addendum.md:278-282（E05/E-G/E-H）"
+      ]
+    },
+    {
+      "proposal_key": "RP24.P04.activation-resolves-approval",
+      "question_id": "GAP.RP24.approval-evaluation-binding",
+      "proposal_type": "promotion_gate_defect",
+      "title": "激活必须解析到具体评估，并被最新失败评估阻断",
+      "disposition": "needs_context",
+      "status": "research_ready_for_review_not_implemented",
+      "fixed_source_evidence": [
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/packages.py",
+          "line_range": "126-127",
+          "sha256": "b71602060bf510051804115dcb92f1d7eb8ceabdf9be5460a891d7e33e1306a2",
+          "exact_excerpt": "if package_id and not db.execute('SELECT 1 FROM capability_approvals WHERE package=? AND channel=?',(package_id,channel)).fetchone():"
+        },
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/packages.py",
+          "line_range": "80-81",
+          "sha256": "b71602060bf510051804115dcb92f1d7eb8ceabdf9be5460a891d7e33e1306a2",
+          "exact_excerpt": "with store.db(write=True) as db:db.execute('INSERT INTO capability_approvals VALUES(?,?,?,?) ON CONFLICT DO NOTHING',"
+        },
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/packages.py",
+          "line_range": "27-29",
+          "sha256": "b71602060bf510051804115dcb92f1d7eb8ceabdf9be5460a891d7e33e1306a2",
+          "exact_excerpt": "if table=='capability_evaluations':"
+        },
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/cli.py",
+          "line_range": "132",
+          "sha256": "fd4e7623311f0f42e4027548e621db9d0816b3f5bcb6fea8175b97bf84962639",
+          "exact_excerpt": "parser.add_argument('--build-file');parser.add_argument('--force',action='store_true')"
+        }
+      ],
+      "current_implementation_refs": [
+        "src/perfsage/evolution/packages.py:69-82（approve 以 (package,evaluation,channel) 存储）",
+        "src/perfsage/evolution/packages.py:112-135（activate：只查存在性、CAS 代次；事件只记 channel/generation/previous/current/actor/created）",
+        "src/perfsage/evolution/cli.py:178（pipeline-evaluate --force 可对同一包产生新评估）"
+      ],
+      "required_facts": [
+        "该包当前最新评估（capability_latest_evaluation 已存在）",
+        "批准行对应的 evaluation 身份",
+        "通道事件中的评估身份（新增字段）"
+      ],
+      "observable_edges": [
+        "激活结果与通道事件",
+        "最新评估状态"
+      ],
+      "causal_conditions": [
+        "激活必须选定所用批准行，并要求其 evaluation 等于该包当前最新评估且仍为 passed；否则拒绝",
+        "若确需沿用旧评估，必须写入显式再确认事件（actor + 理由 + 原评估 id），不得静默沿用",
+        "回退与停用（package_id=None / deactivate）语义保持不变"
+      ],
+      "counterexamples": [
+        "E1 passed → approve → --force 重评 E2 failed → activate 仍成功（应拒绝）",
+        "只有 E2 存在且从未被批准时，不得因『历史上曾有 E1』通过",
+        "把『包内容摘要相同』当作『评估仍有效』：内容相同但验收环境/输入已变时不能推出通过"
+      ],
+      "version_scope": {
+        "applies_to": "src/perfsage/evolution 包/通道门禁",
+        "excluded": "不改 ABI、不改分析结果、不改缓存身份、不改冻结输出"
+      },
+      "before_after_behavior": {
+        "before": "任何历史批准（同包同通道）都可激活；通道事件无评估身份，分歧不可发现。",
+        "after": "激活绑定当前有效评估；最新失败评估阻断激活并给出可执行下一步（新评估或再确认）；正常单评估路径行为不变。"
+      },
+      "implementation_target": {
+        "language_boundary": "批准/激活门禁属离线编排与持久化，Python。",
+        "python": [
+          "src/perfsage/evolution/packages.py:112-135（解析批准→评估、事件加 evaluation_id）",
+          "src/perfsage/evolution/cli.py:185-188（输出被解析的评估与拒绝原因）"
+        ]
+      },
+      "budget_cost": {
+        "runtime": "一次索引查询；不触发分析",
+        "storage": "通道事件增加一列"
+      },
+      "test_cases": {
+        "positive": [
+          "E1 为最新且 passed → 激活成功，事件含 E1",
+          "显式再确认旧评估 → 允许，事件记 actor+理由+原评估"
+        ],
+        "negative": [
+          "E2（failed）为最新 → 拒绝并提示需新评估/新批准",
+          "批准引用的评估与包不匹配 → 拒绝",
+          "expected_generation 不符 → 保持现状拒绝"
+        ],
+        "regression": [
+          "deactivate 与回退到旧已批准包行为不变；只读存储仍拒绝写"
+        ]
+      },
+      "missing": [
+        "本次未能运行 approve→--force 失败重评→activate 的时序探针（受限 shell 无法建临时目录），故为源码可发生、未实测"
+      ],
+      "duplicate_of": null,
+      "increment": "关闭『重评失败不撤销批准』的错误晋升口；不新增批准类型、不放宽 production 质量门。",
+      "related_existing_refs": [
+        "docs/architecture-v1/contracts.md:1806（批准绑定评估记录/门槛）",
+        "docs/architecture-v1/contracts.md:1844（R7 受控演进：内容批准绑定）",
+        "docs/architecture-v1/contracts.md:1068-1114（P5/P6 演进流水线：通道 CAS 与回退）"
+      ]
+    },
+    {
+      "proposal_key": "RP24.P05.gap-link-evaluation-evidence",
+      "question_id": "GAP.RP24.feedback-closure",
+      "proposal_type": "feedback_loop_defect",
+      "title": "gap 回填的 evaluation_passed 必须来自评估记录，反例修订要能闭环",
+      "disposition": "needs_context",
+      "status": "research_ready_for_review_not_implemented",
+      "fixed_source_evidence": [
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/gaps.py",
+          "line_range": "285",
+          "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7",
+          "exact_excerpt": "evaluation_passed=True if disposition == 'implemented' else None)"
+        },
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/gaps.py",
+          "line_range": "221-224",
+          "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7",
+          "exact_excerpt": "raise ValueError('counterexample revision needs an E04 evaluation binding; old baseline review is insufficient')"
+        },
+        {
+          "kind": "project_file",
+          "path": "src/perfsage/evolution/gaps.py",
+          "line_range": "114-122",
+          "sha256": "5d9aff4b76e72af5747d5b9a051b65b09906a97ab9a8af2972186e701ecefeb7",
+          "exact_excerpt": "counterexamples = sorted(set(counterexamples + ['evaluation:' + evaluation_id]))"
+        }
+      ],
+      "current_implementation_refs": [
+        "src/perfsage/evolution/gaps.py:114-122（失败评估进入 counterexample_refs）",
+        "src/perfsage/evolution/gaps.py:267-273（implemented 只取包用于代码引用检查）",
+        "src/perfsage/evolution/gaps.py:279-285（把 review 的 evaluation_id 写进结果，但 evaluation_passed 由 disposition 推断）"
+      ],
+      "required_facts": [
+        "review 指向的评估记录状态（passed/failed）",
+        "评估与包的绑定（package_id/core_snapshot）",
+        "反例覆盖证据：新评估的实例集合包含该 gap 的反例引用"
+      ],
+      "observable_edges": [
+        "gap-delivery-link.evaluation_passed 与评估记录一致",
+        "反例驱动 gap 能否到达 implemented"
+      ],
+      "causal_conditions": [
+        "evaluation_passed 只能取评估记录 status=='passed'，且评估与包绑定一致",
+        "反例修订只有在存在包含该反例的新评估时才可 implemented；否则保持 needs_context",
+        "link 不写批准与通道（现状保持）"
+      ],
+      "counterexamples": [
+        "复核声明 implemented 但指向 failed 评估 → 今天会写 evaluation_passed=True（错误晋升）",
+        "反例驱动 gap 永远无法 implemented（现状：只要 request 有 counterexample_refs 即拒绝）",
+        "用旧评估冒充覆盖（评估实例集合不含该反例）"
+      ],
+      "version_scope": {
+        "applies_to": "src/perfsage/evolution/gaps.py 的 E01 反馈链",
+        "excluded": "不改 gap 去重键、不改研究包生成、不改知识库"
+      },
+      "before_after_behavior": {
+        "before": "回填结论由处置推断；反例修订不可闭合，反馈死路。",
+        "after": "回填结论由评估记录决定；反例可凭含该反例的新评估闭合，并双链 gap↔评估。"
+      },
+      "implementation_target": {
+        "language_boundary": "反馈关联与回执属离线编排/持久化，Python。",
+        "python": [
+          "src/perfsage/evolution/gaps.py:209-291（读取评估、覆盖判定、结果字段）",
+          "src/perfsage/evolution/gaps.py:286-290（内容寻址持久化沿用）"
+        ]
+      },
+      "budget_cost": {
+        "runtime": "常数次本地查询",
+        "storage": "链接对象新增评估身份与覆盖证据引用"
+      },
+      "test_cases": {
+        "positive": [
+          "review 指向 passed 评估 → 链接 evaluation_passed=true 且可 implemented",
+          "新评估实例集合含该 gap 的反例 → 反例修订可 implemented 并记录证据"
+        ],
+        "negative": [
+          "review 指向 failed 评估 → evaluation_passed=false 且拒绝 implemented",
+          "旧评估不含该反例 → 拒绝覆盖",
+          "评估与包不匹配 → 拒绝"
+        ]
+      },
+      "missing": [
+        "评估侧还没有『实例集合/反例引用摘要』字段（与 P02/P03 同批交付）",
+        "本次未运行端到端 gap 闭环探针（受限 shell 无法建临时目录）"
+      ],
+      "duplicate_of": null,
+      "increment": "让 E01 反馈链的『已实现』结论有评估证据，并给反例修订一条可走通的闭环出口。",
+      "related_existing_refs": [
+        "docs/agent-tasks/implementation-v2/design-addendum.md:274（E01 稳定 gap）",
+        "docs/architecture-v1/contracts.md:1777-1788（主张类型与验证条件）"
+      ]
+    },
+    {
+      "proposal_key": "RP24.P06.compat-vs-correctness-separated",
+      "question_id": "GAP.RP24.compat-vs-correctness",
+      "proposal_type": "verification_dimension_contract",
+      "title": "兼容回放与正确性提升分列，基线字节未变不等于兼容已验证",
+      "disposition": "needs_context",
+      "status": "research_ready_for_review_not_implemented",
+      "fixed_source_evidence": [
+        {
+          "kind": "project_file",
+          "path": "tests/g02_acceptance/run_acceptance.py",
+          "line_range": "49-52",
+          "sha256": "852bed2ad1f5b5bc2ce3ce60ea5341a40890bcb5c406ca6037dc29843377dfdc",
+          "exact_excerpt": "for name, expected in freeze[\"existing_baselines\"].items():"
+        },
+        {
+          "kind": "project_file",
+          "path": "tests/g02_acceptance/run_acceptance.py",
+          "line_range": "265-273",
+          "sha256": "852bed2ad1f5b5bc2ce3ce60ea5341a40890bcb5c406ca6037dc29843377dfdc",
+          "exact_excerpt": "correctness=\"partial_existing_boundaries_only\" if not candidate else \"per_case_results\","
+        },
+        {
+          "kind": "project_doc",
+          "path": "docs/architecture-v1/contracts.md",
+          "line_range": "1802",
+          "sha256": "64c140c29a91a2a235bdf3d93840e6b547c9b0081038126f3cd406f98a83a2ab",
+          "exact_excerpt": "旧输出回放验证兼容，不单独证明正确性提高；影子差异也不直接构成晋级证据。"
+        }
+      ],
+      "current_implementation_refs": [
+        "tests/g02_acceptance/run_acceptance.py:39-53（只对 existing_baselines 做 SHA256 比对）",
+        "tests/g02_acceptance/suite.json（70 例中无任何回放既有 golden 的实例；输入仅 inputs/*.ftrace|*.ndjson 与内联值）",
+        "tests/g02_acceptance/run_acceptance.py:265-273（回执维度：correctness/performance/source_verification/real_business_gain/production_approval，无 compatibility）"
+      ],
+      "required_facts": [
+        "比较投影声明（字段子集/规范化规则）必须先固定",
+        "回放实例与 golden 身份（路径+摘要）",
+        "正确性与兼容性各自的判据与结果"
+      ],
+      "observable_edges": [
+        "回放后投影是否一致（兼容）",
+        "独立标注实例的逐类结果（正确性）"
+      ],
+      "causal_conditions": [
+        "兼容通过不得推出正确性提升；正确性提升不得掩盖兼容回退",
+        "回放失败只能形成新验收版本，禁止重生成 golden",
+        "任一维度失败都不得把评估 status 升为 passed"
+      ],
+      "counterexamples": [
+        "只看 golden 字节未变就宣称兼容（当前风险）",
+        "字段顺序/格式变化被误判为不兼容（未先固定投影）",
+        "正确性提升但兼容失败却报成『准确率提升』"
+      ],
+      "version_scope": {
+        "applies_to": "G02 工程回执与 evolution 评估回执",
+        "excluded": "不改产品输出、不重生成任何冻结基线"
+      },
+      "before_after_behavior": {
+        "before": "兼容 = 基线文件未被修改（无回放证据）。",
+        "after": "兼容 = 回放后投影一致，并与正确性分列；两者都拒绝时不改写 golden。"
+      },
+      "implementation_target": {
+        "language_boundary": "回放与投影比较属测试/编排，Python；不新增 C++ 决策。",
+        "python": [
+          "tests/g02_acceptance/run_acceptance.py:39-53,244-277（A16：新增回放适配与 compatibility 维度）",
+          "src/perfsage/evolution/packages.py（E04：评估回执增加 compatibility 块）"
+        ]
+      },
+      "budget_cost": {
+        "runtime": "8 份 golden 的投影比较，毫秒级；不重跑分析",
+        "storage": "投影摘要与结果"
+      },
+      "test_cases": {
+        "positive": [
+          "8 份 golden 回放投影一致 → compatibility=passed，correctness 仍按独立实例单独给"
+        ],
+        "negative": [
+          "改一份 golden 字节 → FreezeViolation（现状保持）",
+          "新投影漂移 → compatibility=failed；若正确性 improved 也不得汇总为『通过』",
+          "重生成 golden 后宣称通过 → 必须被拒绝"
+        ]
+      },
+      "missing": [
+        "8 份 golden 的来源与覆盖范围需 A16 说明（本次只核对未被回放）",
+        "40 项（50 例 pending）执行覆盖不足，兼容回放无法覆盖未交付能力"
+      ],
+      "duplicate_of": null,
+      "increment": "把『兼容』从冻结不变量变成可执行证据，并与正确性分评；不重复 E05 的新旧制品比较。",
+      "related_existing_refs": [
+        "docs/architecture-v1/optimization-patterns.md:320-334（正确性与可比性分列）",
+        "tests/g02_acceptance/README.md（正确性要求：零错误晋升、零身份串联、零冻结基线修改）"
+      ]
+    },
+    {
+      "proposal_key": "RP24.P07.matching-population-bound-evaluation",
+      "question_id": "GAP.RP24.four-artifact-adapters",
+      "proposal_type": "matching_evaluation_binding",
+      "title": "匹配评估必须绑定冻结人口与校准诊断，分数不得称准确率",
+      "disposition": "needs_context",
+      "status": "research_ready_for_review_not_implemented",
+      "fixed_source_evidence": [
+        {
+          "kind": "project_file",
+          "path": "native/unit_frame_matching.cpp",
+          "line_range": "146-150",
+          "sha256": "747372c3c924ac82622bb8157cf62dfeae8b2247010b0d2920afad4c87f739dd",
+          "exact_excerpt": "if(background.size()>=64&&separable)result.minimum=std::max(.45,quantile(bs,.95));"
+        },
+        {
+          "kind": "project_file",
+          "path": "native/unit_frame_matching.cpp",
+          "line_range": "411",
+          "sha256": "747372c3c924ac82622bb8157cf62dfeae8b2247010b0d2920afad4c87f739dd",
+          "exact_excerpt": "{\"algorithm\",O{{\"name\",\"dual_route_frame_correspondence/2\"},{\"time_sigma_us\",sigma},{\"time_decay_us\",tau},{\"minimum_similarity\",model.minimum},{\"population_model\",model.diagnostics}}"
+        },
+        {
+          "kind": "project_file",
+          "path": "native/unit_comparison.cpp",
+          "line_range": "523-530",
+          "sha256": "31b79d2f5f81a1f93ddcb887cf1c5142ebbaac54388549c26c34edaefadf5d56",
+          "exact_excerpt": "result.contract[\"frame_matching\"]=frames.document;"
+        },
+        {
+          "kind": "project_file",
+          "path": "tests/g02_acceptance/suite.json",
+          "pointer": "$.thresholds.matching",
+          "sha256": "0c61b72a816b4a8f2e75a234463952fea0561735b2feb5d0ed8036586f0de1fc",
+          "exact_excerpt": "\"score_is_accuracy\": false"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_frame_matching.cpp:146-150（fit：同 Trace 掩码正例 + 未标注背景；只在 background>=64 且可分时抬升 minimum，否则 threshold_basis=uncalibrated_prior）",
+        "native/unit_frame_matching.cpp:411（结果携带 algorithm.name/minimum_similarity/population_model）",
+        "native/unit_comparison.cpp:523-530（匹配结果进入 contract.frame_matching）",
+        "tests/g02_acceptance/suite.json（G02-T3-AMBIGUOUS-N 期望 ambiguity_retained/arbitrary_pair=false/score_not_accuracy=true；G02-T3 共 10 例 pending_contract）"
+      ],
+      "required_facts": [
+        "population_ref：冻结人口摘要",
+        "algorithm.name、minimum_similarity、population_model.threshold_basis/background_count/separable",
+        "匹配/拒绝/歧义计数与未标注分母"
+      ],
+      "observable_edges": [
+        "同一人口重复回放得到同一配对集与同一 minimum_similarity",
+        "人口不同 → not_comparable",
+        "score 不作为准确率字段出现"
+      ],
+      "causal_conditions": [
+        "跨人口比较必须标 not_comparable，不得复用旧『通过』",
+        "阈值行为变化必须体现为诊断字段变化；只改 minimum_similarity 不算方法改进",
+        "匹配数增加不得表述为准确率提升"
+      ],
+      "counterexamples": [
+        "换基线人口后沿用旧评估结论",
+        "把 minimum_similarity 调低以增加匹配数并称改善",
+        "把 uncalibrated_prior 与 separated_proxy_background_p95 的通过率直接相加"
+      ],
+      "version_scope": {
+        "matching_revision": "dual_route_frame_correspondence/2",
+        "project_scope": "native/unit_frame_matching.cpp@747372c3 与 unit_comparison.cpp@31b79d2f",
+        "excluded": "不改 C++ 判定；不改匹配阈值常量"
+      },
+      "before_after_behavior": {
+        "before": "匹配只有内核事实，没有评估绑定；不同人口的通过率可被误当同口径比较。",
+        "after": "匹配评估回执携带人口与校准诊断，跨人口自动不可比；匹配结果本身不变。"
+      },
+      "implementation_target": {
+        "language_boundary": "生产者已在 C++ 输出；本提案只要求 Python 读取已保存结果并写入评估回执，不新增 C++ 判定或重算。",
+        "python": [
+          "src/perfsage/evolution/packages.py（匹配类评估的绑定字段）",
+          "评估装配读取已保存 contract.frame_matching（不重跑分析）"
+        ],
+        "native_read_only": [
+          "native/unit_frame_matching.cpp:146-150,411",
+          "native/unit_comparison.cpp:523-530"
+        ]
+      },
+      "budget_cost": {
+        "runtime": "读已保存结果，无新增查询或分析",
+        "storage": "人口摘要与诊断字段"
+      },
+      "test_cases": {
+        "positive": [
+          "同人口回放两次 → 配对集与 minimum_similarity 一致，回执可复算"
+        ],
+        "negative": [
+          "人口变化 → not_comparable，拒绝沿用旧通过",
+          "回执把 score 写成准确率 → 断言失败",
+          "调低 minimum_similarity 后匹配数上升 → 必须显示为阈值变化而非准确率提升"
+        ]
+      },
+      "missing": [
+        "G02-T3 的 10 例需要 G01 候选库与 M02/M03/H02 交付才能执行（本次不具备）",
+        "人口摘要的持久化位置需 A03 确认（不得新增第二套匹配规则）"
+      ],
+      "duplicate_of": null,
+      "increment": "给匹配策略类一个可复核的评估绑定；不重做匹配语义（RP13/RP14 范围）。",
+      "related_existing_refs": [
+        "docs/agent-tasks/implementation-v2/design-addendum.md:228-234（D13：score 不是准确率、分列次数/成本/等待）",
+        "docs/architecture-v1/optimization-patterns.md:260-284（跨版本/跨操作范围的证据要求）"
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "gap_id": "GAP.RP24.four-artifact-adapters",
+      "state": "open",
+      "owner": "A16（E04）",
+      "required": "按 P01 落地类别登记与按类检查契约；跨帧/交互时延内核未交付前不得登记空壳"
+    },
+    {
+      "gap_id": "GAP.RP24.replay-execution-coverage",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A16/G01",
+      "required": "让 G02 的 50 例 pending_contract 具备执行入口（尤其 T2 全 14 例、T3 的 10 例）；在此之前只能记 not_run"
+    },
+    {
+      "gap_id": "GAP.RP24.holdout-corpus-binding",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A16",
+      "required": "语料对象登记格式与只读投放方式；真实语料由用户提供，不得使用真实 Trace"
+    },
+    {
+      "gap_id": "GAP.RP24.approval-evaluation-binding",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A16",
+      "required": "运行时序探针（approve→--force 失败重评→activate）需可写临时目录；本次被沙箱阻断"
+    },
+    {
+      "gap_id": "GAP.RP24.feedback-closure",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A09（E01）",
+      "required": "评估侧的实例集合/反例摘要字段（与 P02/P03 同批）"
+    },
+    {
+      "gap_id": "GAP.RP24.compat-vs-correctness",
+      "new_gap": true,
+      "state": "needs_context",
+      "owner": "A16",
+      "required": "8 份 golden 的来源与投影声明；回放实例设计"
+    },
+    {
+      "gap_id": "SRC-GAP.device-builds",
+      "state": "source_gap",
+      "owner": "A17/A00",
+      "required": "授权后的器件/构建映射；在此之前独立真值只能来自合成实例或用户提供语料，公开研究产物不写设备事实"
+    },
+    {
+      "gap_id": "RP24.execution-not-run",
+      "state": "not_executed",
+      "owner": "A16",
+      "required": "受限 shell 无法建临时目录、无法写 docs 子树（权限诊断脚本在同一次运行内 REPAIR_REFUSED，报告 acl-repair-20261018/acl-report-dac1ee0d149a43d6a7365ce3f64bb957.jsonl）；运行时序探针与 pytest 的 tmp_path 用例需在可写环境重跑"
+    }
+  ],
+  "verification": {
+    "scope": "research only; no product source/build/baseline changes",
+    "source_read": "本专题无上游来源（R00 sources=[]）。只读项目内契约、实际生产代码与 G02 冻结实例；未读任何 RP/RG 结论文件来生成答案。",
+    "commands": [
+      {
+        "command": "runtime/venv/Scripts/python.exe -B -m pytest tests/test_evolution_pipeline.py -q -p no:cacheprovider",
+        "result": "7 passed, 14 errors in 22.68s",
+        "exit_code": 1,
+        "classification": "14 个 error 全部在 setup 阶段 PermissionError: [WinError 5] 于 pytest 临时目录；环境限制，非产品失败。7 个不依赖 tmp_path 的用例通过。"
+      },
+      {
+        "command": "同上加 --basetemp=tmp/rp24-pytest",
+        "result": "7 passed, 14 errors；PermissionError 于 F:\\Pythonproject\\PerfSage\\tmp\\rp24-pytest",
+        "exit_code": 1,
+        "classification": "工作区 tmp 亦不可写；仍未执行 tmp_path 用例"
+      },
+      {
+        "command": "Set-Content 探测 docs/…/research-deliveries、docs、outputs、tmp",
+        "result": "均 Access denied；仅 acl-repair-20261018 可写",
+        "exit_code": null,
+        "classification": "受限 shell 的文件权限限制；未取得运行时序探针所需的临时目录"
+      },
+      {
+        "command": "读 tests/g02_acceptance/suite.json 静态统计 adapter 与轨分布",
+        "result": "70 例：pending_contract 50 / python_boundary 16 / native_trace 4；T1 11（4 native+7 pending）、T2 14（全 pending）、T3 13（3 python+10 pending）、T4 7（全 pending）、T5 25（13 python+12 pending）",
+        "exit_code": 0,
+        "classification": "静态计数，非执行结果"
+      },
+      {
+        "command": "比对 sha256(freeze.json) 与 run_acceptance.py:16 EXPECTED_FREEZE_SHA256",
+        "result": "相等（3ae8f05118cb612476e7c63c71bd9f7d9257ea4ffb97caaa173a5d127395d112）",
+        "exit_code": 0,
+        "classification": "冻结权威生效（静态核对）"
+      },
+      {
+        "command": "git rev-parse HEAD; git rev-parse HEAD:<path>",
+        "result": "HEAD=4ea9247fa2f53d41d765e544e5a250fb4a2f47dc；逐文件 blob 记录于 project_snapshot",
+        "exit_code": 0,
+        "classification": "版本基线"
+      }
+    ],
+    "not_executed": [
+      "approve → --force 失败重评 → activate 的时序探针（源码可发生，本次未实测）",
+      "伪造四 hex 质量收据的独立探针（仓库现有测试已隐含该行为，本次未重跑）",
+      "G02 4 个 native_trace 实例（缺 G01 源码绑定候选库与 .build.json）",
+      "G02 50 个 pending_contract 实例（契约未交付）"
+    ],
+    "environment_note": "本次 Windows 受限 shell 下 docs 子树无写权限；权限诊断脚本以 REPAIR_REFUSED 停止（docs 缺 WRITE_DAC），未做任何 ACL 修改。交付文件通过文件工具写入。",
+    "no_private_data": "未使用真实 Trace、私有源码、配置或密钥；未调用内网 LLM；未执行发布。"
+  },
+  "handoff": {
+    "to": "RG6 核方案",
+    "review_request": [
+      "逐条核对 coverage/unresolved 中的缺口是否成立，尤其 P04（activate 不解析评估）与 P05（evaluation_passed 由处置推断）是否为当前代码真实行为",
+      "判断 P01/P07 是否越过『评估适配』范围而变成跨帧/匹配机制重复开发",
+      "判断 P02/P03 是否把真值判定从人转移给程序（必须保持 human_attested 与 automatic_truth_validation=false）",
+      "核对 P06 是否会被误读为『兼容通过即正确』，以及是否触碰冻结基线重生成"
+    ],
+    "after_acceptance": "P01/P02/P04/P06 交 A16（E04/E05）；P05 交 A09（E01）；P03 语料由 A16 与用户提供只读输入；P07 的人口摘要由 A03 确认后交 A16 绑定。知库按 gap_id 登记/关闭；本次不改台账、不改共享知识、不自动派发其他专题。",
+    "gap_registry_actions": [
+      "GAP.RP24.independent-samples → 建议关闭（G02 已交付固定独立实例集，证据见 coverage）",
+      "GAP.RP24.four-artifact-adapters → 保持 open，next=E04",
+      "新增 GAP.RP24.replay-execution-coverage、GAP.RP24.holdout-corpus-binding、GAP.RP24.approval-evaluation-binding、GAP.RP24.feedback-closure、GAP.RP24.compat-vs-correctness"
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": "fence-m2-default-off-parity/1",
+  "m1_candidate2_dll_sha256": "972793795b173e40fbd4233bd730fef1479f9694ac44b02867c91a6c059e9268",
+  "fence_snapshot_dll_sha256": "a03bc4e740b8ca82a618076ebfe8237190d6de437d9ae4b3aecaa1648b8d2ce8",
+  "cases": {
+    "fence": {
+      "normalized_equal": true,
+      "m2_sha256": "a0a446a95b737e889d12a0427ca9ab826dd928510967c4a35eedc4e56fa07ff9",
+      "m1_sha256": "3493f1b12983ea28ace22a60166434f14c17cc723e8b16d1cafba38711e1f4e9",
+      "normalized_m2_sha256": "618438af75ed6e54cc2ba246600ae05cb1ac0027ce8a7d6a8bd58758fbb15f8e"
+    },
+    "frame": {
+      "normalized_equal": true,
+      "m2_sha256": "621b72ff98dcfffbae8696d449e6c0eb6bd6f4373f2dfb4bf50a4717f6e55646",
+      "m1_sha256": "890fd15daa4b051d8b5509c097ab275df0a7c0c6a02485b4f4dd2dfe1d751a67",
+      "normalized_m2_sha256": "d340a34e3fcaf0758ad3b1e4020daa49b883ea6893430be9855c7f6092ebb988"
+    }
+  },
+  "note": "Business fields frame_decision/explanation_coverage/details/findings/decisions/window_calculations; only per-run temp directory strings normalized to <tmp>."
+}

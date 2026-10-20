@@ -1,0 +1,10 @@
+# PerfSage branch fixture derived from donghu.ftrace dialect; seed_sha256=e15d3dfc7963739c648a3f4f40095cabff19716575949bf38ea02ef732672b25
+idle                    -0     (17267) [003] .... 13774.791708: sched_switch: prev_comm=idle prev_pid=0 prev_prio=-2 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=80
+app-main                -17267 (17267) [003] .... 13774.791709: print: B|17267|Choreographer#doFrame 900001
+app-main                -17267 (17267) [003] .... 13774.791710: print: B|17267|shortWait
+app-main                -17267 (17267) [003] .... 13774.796708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=50 prev_state=S ==> next_comm=worker next_pid=45001 next_prio=50
+worker                  -45001 (17267) [003] .... 13774.796758: sched_wakeup: comm=thread pid=17267 prio=50 target_cpu=003 success=1
+worker                  -45001 (17267) [003] .... 13774.796768: sched_switch: prev_comm=worker prev_pid=45001 prev_prio=50 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=50
+app-main                -17267 (17267) [003] .... 13774.796858: print: E|17267
+app-main                -17267 (17267) [003] .... 13774.796957: print: E|17267
+app-main                -17267 (17267) [003] .... 13774.796958: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=80 prev_state=R ==> next_comm=idle next_pid=0 next_prio=-2

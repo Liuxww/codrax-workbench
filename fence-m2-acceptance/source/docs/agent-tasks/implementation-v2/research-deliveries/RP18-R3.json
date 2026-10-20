@@ -1,0 +1,387 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP18",
+  "author_revision": 3,
+  "bundle": {
+    "revision": 3,
+    "scope": [
+      "RP18.P02.oh_ordinary_nonbatch_applicability"
+    ],
+    "state": "revision3_submitted_for_independent_review_not_accepted",
+    "author": "RP18-R2 独立研究者，窄返工",
+    "reviewer": "RG5",
+    "research_only": true,
+    "product_implementation_changed": false,
+    "native_path_executed": false,
+    "production_approval": false,
+    "benefit_verified": false
+  },
+  "lineage": {
+    "readonly_parents": [
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP18.md",
+        "sha256": "ea7fbc88b5ebb8065e3e0e71f3945b5aa2dbc086b8a6779a392d51047677c9ea",
+        "bytes": 34894
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP18.json",
+        "sha256": "fa61119a8f6c3167d367e05e727a1370fb8ebad7a2849986995841bd7e030f4d",
+        "bytes": 57146
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP18-R2.md",
+        "sha256": "262cdba885f0eff6ba60e690ff4977f97d3781f9a238e27de926a55bf45768a1",
+        "bytes": 12997
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP18-R2.json",
+        "sha256": "d054b42a4facc0ddae7818ab51e66f4168ec50de7b69aebc7d1583070bd0cede",
+        "bytes": 27668
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-reviews/RG5.md",
+        "sha256": "dcf90adbb47c1f53b258a9ed47354c154e61072682a398a6dd6755a4b1223a7a",
+        "bytes": 48143
+      },
+      {
+        "path": "docs/agent-tasks/implementation-v2/research-reviews/RG5.json",
+        "sha256": "955e1e8addcdd686553edf4bcf256a3ad83c3dc7b1dd489741b97d3069356f21",
+        "bytes": 237161
+      },
+      {
+        "path": "outputs/sprint-20261018-rp18-r2/predicate_checks.py",
+        "sha256": "b013598640cd69c8e3f7e59a06c70581507b231c64bc49bd0b3182b5b35fa37b",
+        "bytes": 9920
+      },
+      {
+        "path": "outputs/sprint-20261018-rp18-r2/predicate-checks.json",
+        "sha256": "fc1acf51b37ecdfbd70682c41cf6dfd3033289d2f25168392bdb8c9123b6a158",
+        "bytes": 3711
+      },
+      {
+        "path": "outputs/sprint-20261018-rg5/rp18-r2-review/independent_checks.py",
+        "sha256": "3f197c1e547d4044d70598e2b79ce6f3323ea770681aa7b029a428f496d10603",
+        "bytes": 5374
+      },
+      {
+        "path": "outputs/sprint-20261018-rg5/rp18-r2-review/independent-checks.json",
+        "sha256": "e6725803dc9cb9f2d41b1dd30d7b69c14ff2d0731d97373b1b74c8ebb62408f5",
+        "bytes": 4447
+      },
+      {
+        "path": "outputs/sprint-20261018-rg5/rp18-r2-review/source-receipt.json",
+        "sha256": "4897c9be0cd573ef740e199e2703b6e686c351f7148810ec461f7bde9d3cc5b9",
+        "bytes": 12528
+      },
+      {
+        "path": "outputs/sprint-20261018-rg5/auto-review/RP18-P02-rolling.md",
+        "sha256": "2f382df7bdd0ad5afd197c5b742df7d3d35a5bd2004d0f2849601ba88856439b",
+        "bytes": 6314
+      }
+    ],
+    "binding_receipt": "outputs/sprint-20261018-rp18-r2/revision3/input-binding.json",
+    "base_proposal": "RP18.P02 author_revision2",
+    "decision": "RG5 revision2_reviews revise: only ordinary/nonbatch domain remains",
+    "mature_axes": "R2 state history, objective assessment, action conditions/implementation/benefit remain as reviewed; this delta supersedes only OH applicability assumptions"
+  },
+  "question": "What actual mode provenance and scope coverage are required before using the OH ordinary-nonbatch state assertion?",
+  "objectives": [
+    "jank"
+  ],
+  "analysis_objectives": [
+    "frame_jank"
+  ],
+  "source_snapshot_refs": [
+    {
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "path": "surface/src/buffer_queue.cpp",
+      "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+      "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+      "line_ranges": [
+        [
+          137,
+          152
+        ],
+        [
+          269,
+          296
+        ],
+        [
+          341,
+          357
+        ]
+      ],
+      "exact_excerpts": [
+        "if (isBatch_) {",
+        "if (!GetStatusLocked() && !isBatch_) {",
+        "if (mapIter != bufferQueueCache_.end() && mapIter->second.config == config) {"
+      ],
+      "capture_semantics": "upstream control-flow evidence only; no Trace or typed isBatch emitter observed in this run"
+    }
+  ],
+  "coverage": {
+    "gap_id": "GAP.RP18.short-burst-counterexample",
+    "scope": "OH ordinary/nonbatch admission only",
+    "disposition": "needs_context",
+    "implementation": "not_implemented",
+    "native_validation": "not_run"
+  },
+  "proposals": [
+    {
+      "proposal_key": "RP18.P02",
+      "author_revision": 3,
+      "question_id": "R00-RP18.short-burst-vs-backlog",
+      "proposal_type": "mechanism_rule_applicability_delta",
+      "status": "research_revision_pending_independent_review",
+      "question": "What actual mode provenance and scope coverage are required before using the OH ordinary-nonbatch state assertion?",
+      "mechanism": "Source-bound ordinary-nonbatch applicability must precede OH status/queue-state assertions; batch and unknown mode do not inherit ordinary false-status semantics.",
+      "optimization_action": "No new action: reuse the R2 reviewed independent readiness, implementation and benefit gates; applicability evidence cannot bypass existing buffer-release contracts.",
+      "fixed_source_evidence": [
+        {
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "path": "surface/src/buffer_queue.cpp",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+          "line_ranges": [
+            [
+              137,
+              152
+            ],
+            [
+              269,
+              296
+            ],
+            [
+              341,
+              357
+            ]
+          ],
+          "exact_excerpts": [
+            "if (isBatch_) {",
+            "if (!GetStatusLocked() && !isBatch_) {",
+            "if (mapIter != bufferQueueCache_.end() && mapIter->second.config == config) {"
+          ],
+          "capture_semantics": "upstream control-flow evidence only; no Trace or typed isBatch emitter observed in this run"
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "functions": [
+            "BufferDependencyIndex::investigate",
+            "buffer_dependency_explanations"
+          ],
+          "role": "existing local wait/release facts stay intact; no R3 implementation added"
+        },
+        {
+          "project_path": "native/unit_investigation.cpp",
+          "functions": [
+            "append_buffer_dependencies",
+            "UnitQueryPort::buffer_dependencies"
+          ],
+          "role": "unchanged actual composition; mode evidence not newly provided by this research"
+        }
+      ],
+      "required_facts": [
+        {
+          "name": "fixed_component_binding",
+          "requirement": "same reviewed source revision or independently verified equivalent guards, mapped to the actual captured component and namespace",
+          "missing": "unknown"
+        },
+        {
+          "name": "is_batch",
+          "requirement": "explicit boolean true/false from bound mode evidence; missing, null, name-based guess, Python truthiness of zero, or ordinary-looking RequestBuffer name is not false",
+          "missing": "unknown"
+        },
+        {
+          "name": "mode_binding",
+          "requirement": "source/boot/namespace + process/queue lifetime, request/segment ref and config epoch match the original OH local evidence",
+          "missing": "unknown; no crossqueue/crosscapture reuse"
+        },
+        {
+          "name": "mode_coverage",
+          "requirement": "mode proven at the particular guarded read and for every segment using a state assertion; known initial mode and complete relevant SetBatchHandle transitions or equivalent trusted complete state coverage",
+          "missing": "unknown even if initial sample says false"
+        },
+        {
+          "name": "status_locked",
+          "requirement": "actual GetStatusLocked value for the checked source branch, not a claim the consumer process is alive/dead",
+          "missing": "unknown; retain raw local wait evidence"
+        },
+        {
+          "name": "remaining_state",
+          "requirement": "all R2 state/identity/config/initial occupancy/metric validity/capture coverage checks still required after the nonbatch gate",
+          "missing": "unknown; not inferred from nonbatch evidence"
+        }
+      ],
+      "mode_provenance_admission": {
+        "accepted_forms_in_principle_not_currently_implemented": [
+          "Trusted source-bound state/transition evidence for this exact queue instance: explicit initial isBatch value and all SetBatchHandle updates over each checked segment, including original ordering.",
+          "An explicit branch-specific runtime witness whose emitting guard proves !isBatch_ at that read, with identity/build binding; this proves only that point/branch unless additional interval mode coverage exists."
+        ],
+        "actual_source_availability": "SetBatchHandle at 272-275 writes isBatch_ under mutex but has no trace emitter in its function body. The ordinary RequestBuffer marker at 395-396 does not carry isBatch. Therefore ordinary standard marker collection does not establish full mode coverage by itself.",
+        "negative_status_branch_witness": "RequestBufferCheckStatus status wrong marker at283-285 is below the isBatch early return; it can witness the ordinary false-status guarded branch at that point, not an entire long interval and not consumer death.",
+        "forbidden_shortcuts": [
+          "API/function name => nonbatch",
+          "upstream code pin alone => runtime mode",
+          "no SetBatch marker seen => no SetBatch call occurred",
+          "zero/missing value => false",
+          "known mode at request entry => mode unchanged across a wait",
+          "generic approved boolean => mode proof"
+        ],
+        "mode_change": "SetBatchHandle may change mode under the same mutex while a condition-variable wait releases it. Split at proven updates; if updates/initial state are not completely captured, mode coverage fails for the unproven range."
+      },
+      "predicate_delta": {
+        "applies_only_to": "R2 OH ordinary/nonbatch state assertion; no AOSP, deadline, action or threshold rule changed",
+        "ordered_domain_gate": [
+          "unbound version/instance or incomplete mode coverage or isBatch not explicit boolean => applicability=unknown, state=unknown",
+          "bound complete mode evidence with isBatch=true => applicability=not_applicable_to_ordinary_assertion, no ordinary queue-state assertion",
+          "bound complete mode evidence with isBatch=false => applicability=ordinary_nonbatch; only then evaluate R2 OH state predicates with existing full state validation"
+        ],
+        "oh_false_status": "Only under ordinary_nonbatch and complete state proof: !GetStatusLocked => unavailable for this guarded request branch. This is not proof of process death or general failure of every OH API.",
+        "oh_known_batch": "Do not assert unavailable, ready, blocked, normal or success using this ordinary rule. Fixed source may reuse a matching free buffer despite false status; whole batch semantics deliberately unmodeled.",
+        "state_success_boundary": "request_condition_ready remains a local request-condition predicate only; not ReuseBuffer success, queue submission success, Fence signal, or presentation",
+        "aggregation_guard": "The inherited R2 interval summary requires a fully applicable, covered ordinary-nonbatch range. Any unknown/batch segment makes the whole requested-range ordinary state assertion unknown; preserve valid ordinary local segments and explicitly excluded batch scope. Never turn not_applicable into a no-block/normal observation or zero contribution.",
+        "mixed_mode_example": "ordinary blocked [0,10), known batch [10,20) => preserve first segment and mark second out of this rule; whole [0,20) ordinary assertion unknown, not no-block or continuously blocked"
+      },
+      "causal_conditions": [
+        "Both ordinary false-status guards depend on !isBatch_: RequestBufferCheckStatus has an early batch success return; ReuseBufferForBlockMode rejects only !status&&!isBatch.",
+        "Batch=false/true must come from actual bound mode proof, not upstream possibility or an untrusted model field.",
+        "No existing local release/wakeup proof, original conclusion, counts, populations, diagnosis budget or range is removed due to mode unknown/out of scope."
+      ],
+      "counterexamples": [
+        {
+          "id": "R3.C1",
+          "input": {
+            "isBatch": false,
+            "mode_coverage": "complete",
+            "GetStatusLocked": false,
+            "free_count": 1
+          },
+          "expected": "ordinary guard unavailable; source rejects before using free buffer"
+        },
+        {
+          "id": "R3.C2",
+          "input": {
+            "isBatch": true,
+            "mode_coverage": "complete",
+            "GetStatusLocked": false,
+            "matching_free": true
+          },
+          "expected": "ordinary assertion not_applicable; fixed source may reuse matching free buffer, so never unconditional unavailable"
+        },
+        {
+          "id": "R3.C3",
+          "input": {
+            "isBatch": null,
+            "GetStatusLocked": false,
+            "matching_free": true
+          },
+          "expected": "unknown; identical remaining fields do not select ordinary or batch guard"
+        },
+        {
+          "id": "R3.C4",
+          "input": {
+            "isBatch": false,
+            "mode_coverage": "entry_sample_only",
+            "GetStatusLocked": false
+          },
+          "expected": "unknown across wait; setter may run while mutex released"
+        },
+        {
+          "id": "R3.C5",
+          "input": {
+            "isBatch": false,
+            "mode_coverage": "complete",
+            "GetStatusLocked": null
+          },
+          "expected": "unknown state, not no-consumer"
+        },
+        {
+          "id": "R3.C6",
+          "input": "only status-wrong branch marker with correct queue/build",
+          "expected": "point-specific nonbatch false-status evidence; no unproven whole-interval mode reconstruction"
+        },
+        {
+          "id": "R3.C7",
+          "input": "known ordinary blocked segment followed by known batch segment",
+          "expected": "keep ordinary local fact, batch out of scope, whole-range ordinary summary unknown; no normal/control promotion"
+        }
+      ],
+      "version_scope": {
+        "oh_commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+        "device_mapping": "unknown until actual component/capture binding",
+        "batch": "explicitly outside this rule, not a failure or a claimed normal population",
+        "unknown_mode": "unknown not not_applicable",
+        "aosp": "no revision3 change"
+      },
+      "before_after_behavior": {
+        "before": "R2 !alive implied unavailable without mode field",
+        "after": "nonbatch source/coverage gate before the OH assertion; known batch out of scope and unknown mode unknown",
+        "unchanged": [
+          "R2 three independent axes and their mature reviewed subset",
+          "expansion preserves prior blocked segment",
+          "timeout/short wait do not prove normal",
+          "NO_BUFFER differs from TIMED_OUT",
+          "ready != success != implemented != verified benefit",
+          "existing first root/order/counts/budgets/ranges/ABI/cache",
+          "existing action gates"
+        ]
+      },
+      "implementation_target": {
+        "owner": "A06",
+        "public_interface_owner": "A01 with A00 alignment",
+        "cpp": "future approved additive OH state classifier beside BufferDependencyIndex::investigate must enforce mode gate; no migrated logic moved to Python",
+        "python": "no state decisions; existing authorized input/persistence projection only",
+        "new_field_design_only": "R2 proposed queue_state_evidence.oh_mode_evidence={is_batch:null|bool,mode_proof_ref,queue_instance_ref,checked_range_ref,mode_coverage_ref}; missing remains unknown",
+        "actual_adapter_this_revision": "none; no assumed producer or complete state stream",
+        "default": "existing observed wait/release facts unchanged + OH ordinary state unknown"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_trace_scans": 0,
+        "cost": "bounded mode proof lookup/small guard over already admitted scopes; no independent quota or broad batch exploration",
+        "coverage_gap": "unknown within original budget, not a reason to request full trace or expand query range"
+      },
+      "test_cases": [
+        {
+          "id": "R3.LOGIC",
+          "state": "executed_research_only",
+          "command": "runtime/venv/Scripts/python.exe outputs/sprint-20261018-rp18-r2/revision3/predicate_checks.py",
+          "enumerated": 216,
+          "named": 15,
+          "native_executed": false
+        },
+        {
+          "id": "R3.NATIVE",
+          "state": "planned_not_run",
+          "input": "approved real typed mode adapter + synthetic ordinary/batch/unknown/transition/status branch records through actual new native library",
+          "expected": "mode guard and frozen restore enforce unknown; old local wait/release, original conclusions/counts/budgets unchanged"
+        }
+      ],
+      "stop_conditions": [
+        "missing mode/coverage/source binding => no ordinary state assertion",
+        "explicit batch => stop this rule only, retain original facts",
+        "cancel/budget/coverage gap => original partial semantics, no normal/completed promotion"
+      ],
+      "missing": [
+        "independent RG5 revision3 review",
+        "actual trusted mode/transition capture adapter and source-build mapping",
+        "approved native implementation/build and engineering verification",
+        "real device/business acceptance"
+      ],
+      "duplicate_of": [
+        "RP18.P02 author_revision2 (only explicit applicability correction)",
+        "K01:bufferqueue_wait / buffer_release (unchanged reuse)"
+      ]
+    }
+  ],
+  "unresolved": [
+    "independent RG5 revision3 review",
+    "actual trusted mode/transition capture adapter and source-build mapping",
+    "approved native implementation/build and engineering verification",
+    "real device/business acceptance"
+  ]
+}

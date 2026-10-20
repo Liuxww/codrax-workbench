@@ -28,7 +28,7 @@ def project_report(path,*,frame_rows=None):
                 source_sha256=_digest(ResultReader(converted)),findings=asset.iter_findings()))
             with project_report(converted) as projected:yield projected
         return
-    result=reader.read_metadata();summaries=[];display=asset.read_metadata()
+    result=reader.read_metadata(exclude=('receipt_index',));summaries=[];display=asset.read_metadata()
     grouped_members={identity for group in result.get('groups',[]) for identity in group.get('members',[])}
     # Keep cohort identity, scope, hypotheses and accounting; charts and raw
     # functions are loaded only for the active pair, never all report frames.

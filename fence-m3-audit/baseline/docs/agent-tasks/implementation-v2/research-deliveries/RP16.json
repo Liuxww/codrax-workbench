@@ -1,0 +1,1564 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP16",
+  "title": "工作次数、成本与等待的差异解释",
+  "author": "探差异",
+  "date": "2026-10-18",
+  "timezone": "Asia/Shanghai",
+  "status": "research_for_RG4_review",
+  "reviewer": {
+    "id": "RG4",
+    "name": "核对比"
+  },
+  "implementation_owner": "A04 溯史 / A03 对帧",
+  "business_objectives": [
+    "jank",
+    "startup",
+    "interaction_latency"
+  ],
+  "evidence_baseline": {
+    "repository": "F:\\Pythonproject\\PerfSage",
+    "git_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "snapshot_kind": "working_tree_bytes",
+    "commit_is_not_working_tree_identity": true,
+    "upstream_sources": "none; R00 dispatch_view for RP16 returns sources: [] and documents: []; all fixed evidence is project-internal",
+    "real_trace_used": false,
+    "private_material_used": false,
+    "internal_llm_called": false,
+    "runtime_tests_executed": false,
+    "runtime_tests_not_executed_reason": "synthetic unit execution needs a writable temp directory; workspace-write sandbox denies writes outside the session workspace, and build/perfsage_vnext.dll (2026-10-16) is not proven to match the working tree; no run claim is made"
+  },
+  "source_snapshot_refs": [
+    {
+      "snapshot_id": "P-unit-comparison",
+      "path": "native/unit_comparison.cpp",
+      "lines": [
+        [15, 120],
+        [196, 344],
+        [377, 450],
+        [496, 512],
+        [615, 658],
+        [660, 739],
+        [807, 855]
+      ],
+      "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+      "control_flow_and_emission": "历史人口 cohort 维度与 missing 不合并；resource_delta 逐字段完整门；function_differences 产出 calls/wall/running/exclusive 的 target 与基线中位差；plan_comparisons 只为满足身份的 target 生成 paired/cohort/unpaired 并记录 basis 与 measurement_status；complete_frame_comparisons 用实际匹配帧取代 cohort。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "read selected functions and branches with line ranges; no symbol/string inference",
+      "review_scope": "cited functions and branches only"
+    },
+    {
+      "snapshot_id": "P-analysis-core",
+      "path": "native/analysis_core.cpp",
+      "lines": [
+        [319, 344],
+        [349, 378],
+        [430, 488]
+      ],
+      "sha256": "e0c2e4b8b67a05b49e4c69b0dbae1d3f307d2dee357370e1670fedf63d56ef0c",
+      "control_flow_and_emission": "perfsage_analyze_function_scope 以 paired 标志与 deltas 进入 perfsage_select_function；measure_function_scopes 把 groups 累加为 calls/inclusive wall/inclusive running/exclusive running/exclusive wall；perfsage_decide_pairs 计算候选量、explained/unexplained 残差与 final 6/7。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-decision-projection",
+      "path": "native/decision_projection.cpp",
+      "lines": [
+        [349, 383],
+        [571, 594]
+      ],
+      "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b",
+      "control_flow_and_emission": "perfsage_select_function：paired 下候选要求 running 增量或 call 增量 > 0，但 explanatory 只取 running 增量，注释明确不把墙钟或仅计数增加升级；perfsage_choose_state：paired 且无正增量时 delta_basis=1 且 no_positive=1。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-frame-engine",
+      "path": "native/frame_engine.cpp",
+      "lines": [
+        [195, 215],
+        [384, 455]
+      ],
+      "sha256": "6fc2142dd85a8afe0aaeb2ccc25f93f4f8fc0e0eebc60d8dca79c703d2de0798",
+      "control_flow_and_emission": "analyze_frame 生成 pair_functions 的 skip/incomplete/work 三态与阈值；perfsage_analyze_paired_frames(ABI 6) 调用 perfsage_decide_pairs 生成候选与残差，但该入口在 native/ 与 src/ 中无外部调用者。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read plus repository-wide symbol search for callers",
+      "review_scope": "cited functions and caller search"
+    },
+    {
+      "snapshot_id": "P-pair-admission",
+      "path": "native/pair_admission.cpp",
+      "lines": [
+        [41, 71],
+        [77, 131]
+      ],
+      "sha256": "fcc52109fc0e6cf2c7ba019630c19424457683f5b8ea2d4046b6fea607530cc4",
+      "control_flow_and_emission": "阈值=max(1,minimum_ms,max(0,delta)*ratio)；covered 需要 known>=extent*0.95 且 unknown<=extent*0.05；状态 1/2/3/4/5/0 分别表示排除、身份歧义、无劣化、无实质劣化、覆盖不足、准入。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited function only"
+    },
+    {
+      "snapshot_id": "P-unit-business",
+      "path": "native/unit_business.cpp",
+      "lines": [
+        [81, 87],
+        [105, 112],
+        [191, 217],
+        [286, 387],
+        [389, 452]
+      ],
+      "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+      "control_flow_and_emission": "exposure_basis 只在双侧 coverage complete 且存在 execution_count/observation_duration_ns/opportunity_count 时成立；distribution 只到 min/max/q1/中位/q3；physical_execution/1 只编码 source/group/name/execution；metric_comparison_contract 产出 method/reasons/limitations；metric_ledgers 产出和或中位、分布、按 exposure 的 normalized（eligible 仅 stratified_normalized）与 W/I/P/N 转移。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-unit-investigation",
+      "path": "native/unit_investigation.cpp",
+      "lines": [
+        [530, 562],
+        [1005, 1024],
+        [1650, 1732],
+        [1835, 1840],
+        [1901, 1926]
+      ],
+      "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+      "control_flow_and_emission": "values[4] 按精确区间累加 groups；函数行标签为 calls/wall(incl)/running(incl)/exclusive_running/exclusive_wall；配对仅在 status 与 measurement 与 state_delta 全可信时成立；局部函数选择接收 deltas 与 paired；state_columns 写 5 状态与 5 增量；pair_functions 第三列固定写 0。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-verdict",
+      "path": "native/unit_verdict_projection.cpp",
+      "lines": [
+        [202, 229],
+        [263, 335]
+      ],
+      "sha256": "2d5d9bd553e0ed72de00daf52525e65e00aee0b0777a1af655105bc372187fc1",
+      "control_flow_and_emission": "selected_function_detail 把 values[1]/values[3] 读作 exclusive/inclusive running（与 function_loads 的列序相反）；running_mechanism 在 paired 时以 running_delta 作 impact 并写 impact_kind=running_delta，members 同时带 calls 与 call_delta；no_positive_pair 时给出不能解释的原因文本。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-population",
+      "path": "native/unit_population.cpp",
+      "lines": [
+        [1051, 1061],
+        [1085, 1087],
+        [1113, 1149]
+      ],
+      "sha256": "cbef83f07a683a35d7d900c55cf2fb59cdf16d070ec04d77b2511ad890ba2e1c",
+      "control_flow_and_emission": "startup_business_identity 含 startup_type；只接受 cold/warm/hot，其余归 unknown 并计数；report_metrics 与阶段差只用中位数，阶段 delta 仅在双侧每个 startup_id 都有该阶段时给出。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-frame-matching",
+      "path": "native/unit_frame_matching.cpp",
+      "lines": [
+        [164, 166],
+        [200, 205],
+        [219, 219]
+      ],
+      "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+      "control_flow_and_emission": "enrich 为帧内起点落在帧内的子调用生成 _behavior_profile{count,duration_ms}（duration 为帧内截断的区间并集）；渲染线程版本复制为 _render_behavior_profile；difference 输出每标记 presence/count/duration 差，截断 32 行并声明 inclusive_union_per_marker_not_additive。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-paired-report",
+      "path": "src/perfsage/vnext/paired_frame_report.py",
+      "lines": [
+        [21, 25],
+        [65, 116]
+      ],
+      "sha256": "bfb8f3a93e64ea2043e5baeea2a6627bf5739a7860a012f024bb6fd174003a79",
+      "control_flow_and_emission": "首行为帧墙钟差；附加大于 1ms 的状态差文本；候选按 wall_delta 降序取 wall_delta>=1e6 的前 3；全部行 causal_claim=False；conclusion_mode 要求 causal_claim is True 才返回 difference。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-history-snapshot",
+      "path": "src/perfsage/vnext/history_snapshots.py",
+      "lines": [
+        [82, 107]
+      ],
+      "sha256": "ace992c1738f0fa3834ec0f06b636074ff7ebd32f92c23f759bf5d082f8775f2",
+      "control_flow_and_emission": "freeze_marker_history 从标记统计库快照导入；record_marker_profiles 只消费 comparison_contract.frame_matching.marker_profiles 并重建 _behavior_profile 写入统计库。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read of the cited ranges",
+      "review_scope": "cited functions only"
+    },
+    {
+      "snapshot_id": "P-dead-metrics",
+      "path": "src/perfsage/vnext/metrics.py",
+      "lines": [
+        [381, 391]
+      ],
+      "sha256": "42c5363497181fa17b5e3048ea48496a6f309e9e112ea5527dd7a90e619b4de6",
+      "control_flow_and_emission": "_distribution 复刻同一分布口径但无任何导入方；只有 run_identity.py 使用 METRICS_VERSION 进入分析身份，属历史/退役镜像。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read plus repository-wide import search",
+      "review_scope": "cited function and import search"
+    },
+    {
+      "snapshot_id": "P-h01-tests",
+      "path": "tests/test_history_h01.py",
+      "lines": [
+        [258, 265],
+        [268, 278],
+        [281, 289]
+      ],
+      "sha256": "794a60c7afb937aa3dfce02452be2bf78895e8acc1fb7408459103baf20e03d2",
+      "control_flow_and_emission": "维度不同即拆 cohort；缺元数据为 partial 且值为 None；definition_revision 改变单独成 cohort 且只有 coverage 缺项的是 partial。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read; test not executed in this research",
+      "review_scope": "cited tests"
+    },
+    {
+      "snapshot_id": "P-production-harness",
+      "path": "tests/test_native_unit_sources_production.py",
+      "lines": [
+        [9, 16],
+        [42, 60]
+      ],
+      "sha256": "2cdf9e95a440a2ae01e4dcc0c8a5472355cff13a6d9381d2fcf7739b62dacc31",
+      "control_flow_and_emission": "以文本 ftrace 合成调用与 sched 事件，经 _request -> native_unit.execute 走生产单元并断言 primary_conclusion 与 function_detail；可作为本专题正反测试骨架。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "line-level read; test not executed in this research",
+      "review_scope": "cited fixture and helper"
+    },
+    {
+      "snapshot_id": "P-patterns",
+      "path": "docs/architecture-v1/optimization-patterns.md",
+      "lines": [
+        [260, 284],
+        [306, 319]
+      ],
+      "sha256": "981bd8409bb7f24bbeafff851a11ee39734de7862321fbcd11ed740b78e36898",
+      "control_flow_and_emission": "跨版本路由七行（次数变多、单位成本变高、首次更慢、P95 变差、CPU 接近但完成慢、吞吐改善但响应慢、当前改善但下次恶化）与收益/计量契约：同责任区间并集、CPU 与延迟分别报告、不把独立收益相加。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "document read; design text is not implementation evidence",
+      "review_scope": "cited sections"
+    },
+    {
+      "snapshot_id": "P-conclusion-mapping",
+      "path": "docs/architecture-v1/optimization-conclusion-mapping.md",
+      "lines": [
+        [188, 188]
+      ],
+      "sha256": "28e890834ab181927a7f2661dc49933bd94b842bff80cc85c381a416b08f3447",
+      "control_flow_and_emission": "聚合比较行明确：聚合与比较不是新底层机制，要求同质人口中分解次数、规模、单位成本、概率与资源条件，并保留全量基础测量、分母与未测。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "document read; design text is not implementation evidence",
+      "review_scope": "cited row"
+    },
+    {
+      "snapshot_id": "P-addendum-d13",
+      "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+      "lines": [
+        [230, 234]
+      ],
+      "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9",
+      "control_flow_and_emission": "D13 要求工作分解分别呈现次数、实测工作量、单位成本、Running/Runnable/等待组成；单位成本只在同工作种类、有效计数、负载可比时提供；性能测量差/机制解释差/代码版本差为三层；验收 M-B..M-E。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "document read",
+      "review_scope": "cited sections"
+    },
+    {
+      "snapshot_id": "P-work-items-m03-h02",
+      "path": "docs/agent-tasks/implementation-v2/work-items.md",
+      "lines": [
+        [143, 152],
+        [165, 174]
+      ],
+      "sha256": "9873f70fa7973edb9fd4a660f6fc478c153289c12691130593409c149fa3f263",
+      "control_flow_and_emission": "M03 要求分开次数、单位成本、Running/Runnable/等待结构与未知，不平均 P95、不以父墙钟代 CPU；H02 要求在冻结人口上输出可比性、绝对/相对差和解释变化，测量不变但知识/组件解释改变单列。",
+      "evidence_status": "source_verified",
+      "trace_observed": false,
+      "repository": "F:\\Pythonproject\\PerfSage",
+      "verification": "document read",
+      "review_scope": "cited sections"
+    }
+  ],
+  "context_refs": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "6348e3d188e8aef4266d1943fb6e3c9fb70e2b83619b7cd09c8f94fab1040e52",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/README.md",
+      "sha256": "1b76ca23c1897b5adaaa849d1540e4aeb8f0edb493af80f97a14962df07b14ec",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+      "sha256": "9b05d3c0b674b15173ae88abf22ff20fc6772b6fa1daf8d280a7cf6b8e421461",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-parallel-checklist.md",
+      "sha256": "ec3e3c34d79cc8459c8fa10f3def4b3feec84849f6648c3f314b3ddfcde7c210",
+      "read_scope": "full"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-pool/README.md",
+      "sha256": null,
+      "read_scope": "full; R00 package and source gap catalogue"
+    },
+    {
+      "path": "docs/agent-tasks/implementation-v2/research-deliveries/README.md",
+      "sha256": null,
+      "read_scope": "full; delivery boundary"
+    },
+    {
+      "path": "src/perfsage/knowledge/research_pool_index.json",
+      "sha256": null,
+      "read_scope": "loaded through perfsage.knowledge.research_pool.dispatch_view('RP16')"
+    }
+  ],
+  "r00": {
+    "package_id": "R00-RP16",
+    "revision": "research-pool/1",
+    "question": "工作次数、单位成本、等待结构、冷热状态与长尾如何分别计量？测量变化、知识变化、源码变化如何区分？",
+    "sources": [],
+    "documents": [],
+    "project_refs": [
+      "native/unit_comparison.cpp",
+      "docs/architecture-v1/optimization-conclusion-mapping.md",
+      "docs/architecture-v1/optimization-patterns.md"
+    ],
+    "existing_k01_refs": [],
+    "existing_conclusion": "计划内比较已实现；次数/成本/等待未分离，缺反证口径。",
+    "gap_refs": [
+      "GAP.RP16.work-count-vs-cost"
+    ],
+    "validation_issues": [],
+    "reconciliation": "K01 只有一条 no_rule 缺口，本专题以项目内生产实现为固定证据补齐；无上游来源可用，故不产生 repository/commit/blob 证据；未改共享知识或索引"
+  },
+  "coverage": [
+    {
+      "entry": "work_count",
+      "existing": "calls 列在 evidence.function_loads 与 function_deltas 中均存在；跨帧标记级 count 差另有一套（pair_difference.markers）",
+      "proposal_refs": ["RP16.P01", "RP16.P02", "RP16.P03"],
+      "unobserved": [
+        "calls 是否按 source-call 身份去重（跨精确区间是否重复计）",
+        "采集层重复行导致的计数膨胀"
+      ]
+    },
+    {
+      "entry": "unit_cost",
+      "existing": "无任何按 calls 的成本派生；只有人口级 exposure 归一化（eligible 仅 stratified_normalized）",
+      "proposal_refs": ["RP16.P02", "RP16.P05"],
+      "unobserved": [
+        "真实语料下 calls=1 退化比例",
+        "canonical 名字合并不同重载的频率"
+      ]
+    },
+    {
+      "entry": "wait_structure",
+      "existing": "5 状态值与 state_delta_ns 已接通；正增量状态选择与阈值已实现；比较模式不产生 wait_detail/sleep_detail",
+      "proposal_refs": ["RP16.P01", "RP16.P04"],
+      "unobserved": [
+        "状态和与已知/请求/时长三者何时相等",
+        "runnable 增大是否由同 CPU 竞争引起（需 competing_running 佐证）"
+      ]
+    },
+    {
+      "entry": "cold_hot_and_load",
+      "existing": "startup_type(cold/warm/hot) 进入启动人口身份；8 个资源差可测但从不参与成本判定",
+      "proposal_refs": ["RP16.P05", "RP16.P07"],
+      "unobserved": [
+        "真实设备频率/限频/中断字段完整率",
+        "jank 帧的首次使用/热状态标记"
+      ]
+    },
+    {
+      "entry": "long_tail",
+      "existing": "distribution 到 min/max/q1/中位/q3；无 P95/P99；死镜像 metrics.py 同口径",
+      "proposal_refs": ["RP16.P06"],
+      "unobserved": [
+        "各 cohort 真实样本量分布"
+      ]
+    },
+    {
+      "entry": "three_evidence_layers",
+      "existing": "测量层与知识层已分离（definition revision、matching_rule_version、coverage、sampling）；源码/构建层无字段",
+      "proposal_refs": ["RP16.P07"],
+      "unobserved": [
+        "组件构建身份是否可从输入描述合法取得",
+        "H02 落地前后的版本级可比性语义"
+      ]
+    },
+    {
+      "entry": "difference_conclusion",
+      "existing": "配对模式内 running_delta 可成 supported；次数型差异落 insufficient；残差内核存在但无调用者；报告差异模式不可达",
+      "proposal_refs": ["RP16.P03", "RP16.P08"],
+      "unobserved": [
+        "真实样本上 no_positive_pair 的占比"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP16.P01",
+      "question_id": "R00-RP16.P01",
+      "title": "现有次数/成本/等待/冷热/长尾计量面清单（复用，不重做）",
+      "type": "fact_existing_capability",
+      "problem": "K01 结论为“次数/成本/等待未分离”，容易被读成“三类事实都缺”，从而重复开发已有计量",
+      "status": "existing_implementation_read_not_revalidated",
+      "disposition": "implemented",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-analysis-core",
+          "path": "native/analysis_core.cpp",
+          "lines": [[349, 378]],
+          "sha256": "e0c2e4b8b67a05b49e4c69b0dbae1d3f307d2dee357370e1670fedf63d56ef0c",
+          "control_flow_and_emission": "groups 累加 calls/inclusive wall/inclusive running/exclusive running/exclusive wall；同一次测量同时供选择内核与比较使用。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-unit-investigation",
+          "path": "native/unit_investigation.cpp",
+          "lines": [[1005, 1024]],
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "control_flow_and_emission": "函数行标签固定为 calls/wall_ns/running_ns/exclusive_running_ns/exclusive_wall_ns，并另给 inclusive 别名。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-unit-comparison",
+          "path": "native/unit_comparison.cpp",
+          "lines": [[188, 194], [377, 450], [706, 731]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "control_flow_and_emission": "5 状态量、函数 14 列差、state_delta_ns 与完整性门均已实现。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_comparison.cpp",
+          "lines": [[15, 120]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_business.cpp",
+          "lines": [[389, 452]],
+          "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_population.cpp",
+          "lines": [[1051, 1149]],
+          "sha256": "cbef83f07a683a35d7d900c55cf2fb59cdf16d070ec04d77b2511ad890ba2e1c",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": ["calls", "running", "exclusive_running", "wall", "5-state totals", "coverage completeness", "cohort dimensions"],
+      "observable_edges": [
+        "query -> function_loads columns -> comparison rows -> report text",
+        "query -> states_ns -> state_delta_ns -> verdict state selection"
+      ],
+      "causal_conditions": [
+        "复用前提是双侧 coverage complete 且 status 为 paired/cohort；partial 不得当 measured",
+        "已有数值不等于已有单位成本轴：本提案只声明采集与差值存在"
+      ],
+      "counterexamples": [
+        "主张“需要新增按线程状态采集”时，state 与 delta 已在 unit_comparison.cpp:706-731",
+        "主张“需要新增函数调用计数”时，calls 已在 analysis_core.cpp:349-378"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "unknown; 只核对了工作树实现，未核设备构建",
+        "not_claimed": ["all versions", "real trace occurrence", "runtime pass"]
+      },
+      "before_after_behavior": {
+        "before": "把三类事实当缺失，可能重复开发查询或派生",
+        "after": "明确哪些已存在可直接消费，哪些缺派生与条件",
+        "legacy_invariants": [
+          "首条根因/名称/顺序/统计不变",
+          "半开区间、预算、取消、缓存版本不变",
+          "unknown 不变零或成功"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [],
+        "python": "none",
+        "change": "no code change; reuse only",
+        "owner": "A04/A03"
+      },
+      "budget_cost": {
+        "time": "no new computation",
+        "memory": "no new storage",
+        "budget": "existing frozen scope/comparison budget",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P01-existing-columns",
+          "kind": "regression",
+          "input": "既有合成 ftrace 单元",
+          "expected": "函数行仍带 calls/wall/running/exclusive 五轴；state_delta_ns 仍在 complete 时出现",
+          "status": "designed_not_run",
+          "required_path": "text ftrace -> native_unit.execute -> findings"
+        }
+      ],
+      "missing": ["calls 口径文档", "runtime rerun of existing tests"],
+      "duplicate_of": [
+        "native/analysis_core.cpp::measure_function_scopes",
+        "native/unit_comparison.cpp::function_differences"
+      ],
+      "increment_over_existing": "整理为可复用的对照清单，并标出两套六列列序不一致这一实施陷阱",
+      "optimization_action": null,
+      "optimization_readiness": "no application transform; research inventory only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP16.P02",
+      "question_id": "R00-RP16.P02",
+      "title": "单位成本派生与 count/cost 轴分类",
+      "type": "measurement_axis",
+      "problem": "D13/M03 要求把“次数变化”与“单次成本变化”分开，但现实现只有 calls 与 running 两列并排，无 per-call 派生、无分类、无负载/口径拒绝条件",
+      "status": "proposed_not_implemented",
+      "disposition": "proposed",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-unit-comparison",
+          "path": "native/unit_comparison.cpp",
+          "lines": [[377, 450], [660, 739]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "control_flow_and_emission": "function_differences 以 target 与基线中位构造 call_delta/running_delta 等 14 列，排序键为 max(running_delta,wall_delta)；仅在双侧 complete 时进入（:704-733）。没有 running/calls。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-analysis-core",
+          "path": "native/analysis_core.cpp",
+          "lines": [[349, 378]],
+          "sha256": "e0c2e4b8b67a05b49e4c69b0dbae1d3f307d2dee357370e1670fedf63d56ef0c",
+          "control_flow_and_emission": "同一函数同时有 inclusive 与 exclusive 两套分子，列序与另一生产者相反（见 P-unit-verdict 陷阱）。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-verdict",
+          "path": "native/unit_verdict_projection.cpp",
+          "lines": [[202, 229]],
+          "sha256": "2d5d9bd553e0ed72de00daf52525e65e00aee0b0777a1af655105bc372187fc1",
+          "control_flow_and_emission": "selected_function_detail 按 values[1]=exclusive_running、values[3]=inclusive_running 读取，与 function_loads 的列序相反。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_comparison.cpp",
+          "lines": [[412, 450]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/function_load.cpp",
+          "lines": [[34, 51]],
+          "sha256": "8705e90b045a84d687cddb44dcfddc0689c39a9901f977e9b6a034b611e347ce",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "calls per side",
+        "inclusive or exclusive running per side (declared)",
+        "coverage complete both sides",
+        "canonical work-kind identity without wrapper prefix",
+        "role (main/render)"
+      ],
+      "observable_edges": [
+        "function_loads columns -> work_axes(cost axis) -> report projection"
+      ],
+      "causal_conditions": [
+        "双侧 calls>0；任一侧为 0 时只能报新增/消失工作，不能派生单位成本",
+        "同工作种类与同角色；包装/帧根前缀不得给单位成本",
+        "单位成本用每个基线各自的 running/calls 再取中位，不用中位相除",
+        "负载可比（见 RP16.P05）；不可比时分类降为 inconclusive_under_load",
+        "派生只写附加测量，不写 impact、不写 causal_claim、不改 supported"
+      ],
+      "counterexamples": [
+        "基线独有符号 running=0 但与目标同名 → 不能报“更快”",
+        "calls=1 时 u==total，比值退化 → 必须标 degenerate_single_call",
+        "递归或一次调用拆多行导致 calls 膨胀 → 单位成本虚降",
+        "canonical 名字合并不同重载 → 工作种类不可比",
+        "用 wall 作分子 → 含等待，D13 明确禁止",
+        "exclusive/inclusive 列序读反 → 静默得出相反结论"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "unknown",
+        "not_claimed": ["real corpus unit-cost values", "runtime pass", "device behaviour"]
+      },
+      "before_after_behavior": {
+        "before": "calls 与 running 并排；读者自行相除；无口径与负载拒绝",
+        "after": "附加 work_axes 行给出 count_only/cost_only/both/opposite/inconclusive 与原因；impact 与 supported 不变",
+        "legacy_invariants": [
+          "首条根因/名称/顺序/统计不变",
+          "work_axes 为附加字段；不新增根因 ID",
+          "半开区间、预算、取消、缓存版本不变",
+          "Python 只投影，不在报告层相除"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_comparison.cpp::function_differences (attach per-function unit cost and axes)",
+          "native/decision_projection.cpp::perfsage_classify_work_axes (new pure kernel)",
+          "native/analysis_core.h (declare the kernel, keep ABI additive)"
+        ],
+        "python": "src/perfsage/vnext/paired_frame_report.py projection only",
+        "change": "additive measurement + pure classification; no verdict change",
+        "owner": "A04 (C++ comparison) / A03 (report consumption)"
+      },
+      "budget_cost": {
+        "time": "O(functions) arithmetic per admitted comparison; no new query",
+        "memory": "O(functions) additive result rows bounded by existing comparison candidate budget",
+        "budget": "existing max_comparison_candidates and unit budget; no new dimension",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P02-count-only",
+          "kind": "positive",
+          "input": "两侧同函数 measure：target 2 次、baseline 1 次，单次 running 相同",
+          "expected": "work_axes=count_only；impact 仍为空；conclusion 仍 insufficient",
+          "status": "designed_not_run",
+          "required_path": "text ftrace -> native_unit.execute -> findings[target].comparison.work_axes"
+        },
+        {
+          "test_id": "P02-cost-only",
+          "kind": "positive",
+          "input": "调用次数相同，单次 running 翻倍",
+          "expected": "work_axes=cost_only；若 running_delta>=阈值则既有 function_load 结论不变",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P02-both",
+          "kind": "positive",
+          "input": "次数与单次 running 同时上升",
+          "expected": "work_axes=both；running_delta 与既有数值一致，不重复计量",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P02-opposite",
+          "kind": "negative",
+          "input": "次数升、单次降、总 running 近似不变",
+          "expected": "work_axes=opposite；不得输出“更贵”",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P02-degenerate",
+          "kind": "negative",
+          "input": "双侧 calls==1",
+          "expected": "work_axes=inconclusive，reason=degenerate_single_call，无数值",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P02-layout",
+          "kind": "negative",
+          "input": "人为交换 exclusive/inclusive 列",
+          "expected": "layout_mismatch 拒绝整行",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P02-regression",
+          "kind": "regression",
+          "input": "tests/test_native_complete_comparison.py 与 tests/test_paired_frame_report.py 原用例",
+          "expected": "原输出不变（附加字段不改变既有断言）",
+          "status": "designed_not_run",
+          "required_path": "pytest"
+        }
+      ],
+      "missing": [
+        "calls 跨精确区间是否去重的确认",
+        "真实语料中 calls=1 与重载合并的频率",
+        "run verification blocked by sandbox temp write"
+      ],
+      "duplicate_of": [
+        "M03 (work-items.md:143-152)",
+        "docs/architecture-v1/optimization-patterns.md cross-version rows"
+      ],
+      "increment_over_existing": "把 D13 的“单位成本”落成具体派生式、列布局断言、比值中位数口径与拒绝条件，并给出可执行正反测试",
+      "optimization_action": null,
+      "optimization_readiness": "measurement only; not an application transform",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP16.P03",
+      "question_id": "R00-RP16.P03",
+      "title": "次数增加成为可见轴，但不提升为 CPU 归因",
+      "type": "mechanism_gap",
+      "problem": "配对模式下只有 running 增量为正才可支持；仅有 calls 增加时整帧结论落到“不能解释”，M-D 要求的“次数增加可见”未达成",
+      "status": "proposed_not_implemented",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-decision-projection",
+          "path": "native/decision_projection.cpp",
+          "lines": [[349, 383]],
+          "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b",
+          "control_flow_and_emission": "候选条件含 call 增量>0，但 explanatory 只取 running 增量；注释明确“Never promote ... a count-only increase”。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-verdict",
+          "path": "native/unit_verdict_projection.cpp",
+          "lines": [[347, 348], [381, 385]],
+          "sha256": "2d5d9bd553e0ed72de00daf52525e65e00aee0b0777a1af655105bc372187fc1",
+          "control_flow_and_emission": "no_positive_pair 时 primary_code=-1、status=insufficient、reason 为“配对 Trace 中未观察到正向调度状态增量，现有事实不能解释业务劣化”。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/decision_projection.cpp",
+          "lines": [[571, 594]],
+          "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": ["call_delta", "running_delta<=0", "both sides complete", "canonical identity", "state running delta not positive"],
+      "observable_edges": [
+        "call_delta -> difference_axis(work_count_increase) -> reason text only"
+      ],
+      "causal_conditions": [
+        "状态仍为 insufficient；impact 与 causal_claim 不写",
+        "必须与同输入重复区分（RP17 判据）；此处只报次数轴，不报“重复工作”",
+        "包装/帧根前缀不得进入次数轴"
+      ],
+      "counterexamples": [
+        "采集重复导致 calls 翻倍 → 只能候选",
+        "命名相同但输入不同 → 不得称重复",
+        "业务必要的循环/批量次数 → 不得判浪费"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "unknown",
+        "not_claimed": ["count increase is a root cause", "impact value", "runtime pass"]
+      },
+      "before_after_behavior": {
+        "before": "次数型差异落到“现有事实不能解释”，用户看不到差异方向",
+        "after": "reason 明确“未观测到正向 CPU/状态增量；已观测工作量次数增加（非 CPU 归因）”；状态仍 insufficient",
+        "legacy_invariants": [
+          "supported 语义不变",
+          "不新增根因 ID",
+          "impact 不因次数增加而改变"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/decision_projection.cpp::perfsage_select_function (extra axis bit, supported unchanged)",
+          "native/unit_verdict_projection.cpp::project_frame reason projection"
+        ],
+        "python": "report text only",
+        "change": "reason taxonomy refinement; no verdict change",
+        "owner": "A04/A03"
+      },
+      "budget_cost": {
+        "time": "no extra pass",
+        "memory": "no extra storage",
+        "budget": "unchanged",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P03-count-only-visible",
+          "kind": "positive",
+          "input": "同 P02-count-only",
+          "expected": "status=insufficient 且 reason 含次数轴；impact_duration_ns==0",
+          "status": "designed_not_run",
+          "required_path": "same as P02"
+        },
+        {
+          "test_id": "P03-count-plus-running",
+          "kind": "negative",
+          "input": "次数与 running 同时上升",
+          "expected": "走 function_load/cost 路径；不同时给次数轴",
+          "status": "designed_not_run",
+          "required_path": "same as P02"
+        }
+      ],
+      "missing": ["采集重复语义证据", "A04/A03 对 reason 文案与状态归属的确认"],
+      "duplicate_of": ["RP16.P02 (same input, different axis)"],
+      "increment_over_existing": "把“次数可见”从原始列升级为 reason 轴，同时保持不归因",
+      "optimization_action": null,
+      "optimization_readiness": "no action; explanatory wording only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP16.P04",
+      "question_id": "R00-RP16.P04",
+      "title": "等待结构差异输出与状态一致性不变量",
+      "type": "measurement_axis",
+      "problem": "只有 5 状态增量与阈值，没有“等待结构”显式输出，也没有校验状态和与已知/请求/时长是否自洽，覆盖不足可能被当成等待变化",
+      "status": "proposed_not_implemented",
+      "disposition": "proposed",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-unit-comparison",
+          "path": "native/unit_comparison.cpp",
+          "lines": [[11, 11], [188, 194], [706, 731]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "control_flow_and_emission": "kStates 固定 running/runnable/sleep/d/io；state_delta_ns 为双侧 complete 时对基线中位的差；partial 只写状态名。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-pair-admission",
+          "path": "native/pair_admission.cpp",
+          "lines": [[77, 131]],
+          "sha256": "fcc52109fc0e6cf2c7ba019630c19424457683f5b8ea2d4046b6fea607530cc4",
+          "control_flow_and_emission": "覆盖门用 known>=extent*0.95 与 unknown<=extent*0.05；extent 可小于帧时长，故状态和与帧时长差不必相等。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_comparison.cpp",
+          "lines": [[660, 739]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": ["5 state totals both sides", "unknown_ns", "requested extent", "scope duration", "coverage.complete"],
+      "observable_edges": [
+        "states_ns -> wait_structure + partition checks -> comparison block"
+      ],
+      "causal_conditions": [
+        "双侧 coverage.complete 且 unknown_ns==0",
+        "wait=runnable+sleep+d+io，按半开区间并集，不与 running 相加",
+        "known/extent/duration 三者不等时标 partition_mismatch 或 extent_mismatch 并拒绝单一归因"
+      ],
+      "counterexamples": [
+        "请求覆盖小于帧时长 → 状态差天然小于墙钟差，不能反推等待减少",
+        "正常 idle（sleep）增加不是问题",
+        "runnable 增加可能只是同 CPU 竞争，需要 competing_running 佐证",
+        "d/io 依赖 sched_blocked_reason，缺则只能 unknown"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "unknown",
+        "not_claimed": ["wakeup/lock attribution in comparison mode", "runtime pass"]
+      },
+      "before_after_behavior": {
+        "before": "只有 5 个数与阈值；无自洽检查",
+        "after": "附加 wait_structure + 三项一致性状态；不改变主结论",
+        "legacy_invariants": [
+          "状态轴与半开区间不变",
+          "不新增根因 ID",
+          "不改 choose_state 的状态选择与阈值"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_comparison.cpp state_delta branch (attach wait_structure)",
+          "native/pair_admission.cpp (extend header check with consistency status)"
+        ],
+        "python": "projection only",
+        "change": "additive measurement + refusal reason",
+        "owner": "A04"
+      },
+      "budget_cost": {
+        "time": "O(5) per comparison",
+        "memory": "constant",
+        "budget": "unchanged",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P04-invariant-ok",
+          "kind": "positive",
+          "input": "known==requested==duration 双侧",
+          "expected": "wait_structure 有值且三项一致",
+          "status": "designed_not_run",
+          "required_path": "synthetic ftrace -> native unit -> comparison"
+        },
+        {
+          "test_id": "P04-extent-short",
+          "kind": "negative",
+          "input": "目标请求覆盖不足",
+          "expected": "保留数值同时标 extent_mismatch，拒绝单一归因",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P04-normal-idle",
+          "kind": "negative",
+          "input": "基线 sleep 更多、目标 running 更多",
+          "expected": "只报结构变化，不给“等待更差”判断",
+          "status": "designed_not_run",
+          "required_path": "same"
+        }
+      ],
+      "missing": ["真实覆盖比例分布", "A04 对 wait 定义与报告呈现的确认"],
+      "duplicate_of": ["native/unit_comparison.cpp state_delta_ns (existing)"],
+      "increment_over_existing": "把 5 状态差组织成可拒绝的等待结构，并加入自洽不变量",
+      "optimization_action": null,
+      "optimization_readiness": "measurement only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP16.P05",
+      "question_id": "R00-RP16.P05",
+      "title": "负载可比门：冷热与资源条件决定能否称 CPU 成本变化",
+      "type": "matching_rule",
+      "problem": "8 个资源差与冷热维度已存在，但没有一处用它们决定“Running 上升能否称 CPU 成本上升”，温控/竞争可被误读为同工作更贵",
+      "status": "proposed_not_implemented",
+      "disposition": "proposed",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-unit-comparison",
+          "path": "native/unit_comparison.cpp",
+          "lines": [[196, 224], [243, 344]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "control_flow_and_emission": "8 字段逐项要求 coverage complete 且 known==requested；差值对基线中位；结果只写 resource_delta_status 与 delta，不参与结论。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-unit-business",
+          "path": "native/unit_business.cpp",
+          "lines": [[81, 87]],
+          "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+          "control_flow_and_emission": "exposure_basis 要求双侧 coverage_status=complete，否则返回空。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-addendum-d13",
+          "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+          "lines": [[230, 234]],
+          "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9",
+          "control_flow_and_emission": "D13：单位成本只在同工作种类、有效计数和负载可比时提供；验收 M-E 要求不可比负载不判原因。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/unit_population.cpp",
+          "lines": [[1051, 1061], [1085, 1087]],
+          "sha256": "cbef83f07a683a35d7d900c55cf2fb59cdf16d070ec04d77b2511ad890ba2e1c",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "resource_delta_status",
+        "median_cpu_frequency",
+        "median_cpu_max_limit",
+        "competing_running_ns",
+        "cpu_idle_ns",
+        "cohort identity equality"
+      ],
+      "observable_edges": [
+        "resource_delta -> load_comparability -> cost axis gating"
+      ],
+      "causal_conditions": [
+        "resource_delta_status==measured 才可判 not_comparable 或 comparable，否则 unknown",
+        "限频不同（cpu_max_limit 差非 0）时不得称单位成本上升",
+        "启动必须同 startup_type；jank 必须同 cohort（hardware/refresh/sampling/definition/coverage）",
+        "不引入新阈值：只用既有 complete/partial 与差值符号"
+      ],
+      "counterexamples": [
+        "温控降频使 Running 上升而工作未变 → not_comparable",
+        "后台竞争使 runnable 上升而 Running 不变 → 属等待侧",
+        "缺频率或限频字段 → unknown，不得默认 comparable",
+        "不同刷新率的两侧 → 已由 cohort 拆开，不得强行合并"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "unknown; 阈值需设备分布，本提案只用结构判定",
+        "not_claimed": ["numeric thresholds", "device thermal ground truth"]
+      },
+      "before_after_behavior": {
+        "before": "资源差只是并列信息；成本上升可被误读",
+        "after": "附加 load_comparability；not_comparable 时单位成本轴降级并给原因",
+        "legacy_invariants": [
+          "主结论与统计不变",
+          "资源差数值仍全部保留",
+          "不新增配置项"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_comparison.cpp::resource_delta caller (attach load_comparability)",
+          "native/decision_projection.cpp (pure comparability kernel if shared)"
+        ],
+        "python": "projection only",
+        "change": "additive condition; no threshold configuration",
+        "owner": "A04 / A03"
+      },
+      "budget_cost": {
+        "time": "constant per comparison",
+        "memory": "constant",
+        "budget": "unchanged",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P05-thermal",
+          "kind": "negative",
+          "input": "基线 2.4GHz、目标 1.8GHz 且 Δrunning>0",
+          "expected": "load_comparability=not_comparable；cost axis 降级",
+          "status": "designed_not_run",
+          "required_path": "synthetic facts with resource measurements -> native unit"
+        },
+        {
+          "test_id": "P05-missing",
+          "kind": "negative",
+          "input": "删一个资源字段",
+          "expected": "unknown；不给 comparable",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P05-comparable",
+          "kind": "positive",
+          "input": "同频、同限频、idle 与竞争同向",
+          "expected": "comparable；cost axis 正常",
+          "status": "designed_not_run",
+          "required_path": "same"
+        }
+      ],
+      "missing": ["真实设备资源字段完整率", "是否需要数值带（本提案刻意不引入）"],
+      "duplicate_of": ["D13 M-E", "RP15 population comparability"],
+      "increment_over_existing": "把资源差从“展示信息”变成“成本轴的必要条件”",
+      "optimization_action": null,
+      "optimization_readiness": "measurement gating only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP16.P06",
+      "question_id": "R00-RP16.P06",
+      "title": "长尾分位数与最少样本、禁止分批再平均",
+      "type": "measurement_axis",
+      "problem": "分布只到 q1/中位/q3/min/max；“分布存在才算长尾分位”无法落地，也就无法阻止未来“分批 P95 再平均”",
+      "status": "proposed_not_implemented",
+      "disposition": "proposed",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-unit-business",
+          "path": "native/unit_business.cpp",
+          "lines": [[105, 112], [389, 404]],
+          "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+          "control_flow_and_emission": "distribution 返回 samples/median/q1/q3/minimum/maximum；metric_ledgers 每 kind 用它填充 target/baseline_distribution。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-dead-metrics",
+          "path": "src/perfsage/vnext/metrics.py",
+          "lines": [[381, 391]],
+          "sha256": "42c5363497181fa17b5e3048ea48496a6f309e9e112ea5527dd7a90e619b4de6",
+          "control_flow_and_emission": "同名口径的 Python 复刻无导入方，仅 METRICS_VERSION 被 run_identity 使用；不得当作实现落点。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/vnext/legacy_report_adapter.py",
+          "lines": [[60, 91]],
+          "sha256": "30c08da4ef72e6817c72a2755070b06816d8a91d38fbc9fd3c4df2d499feb545",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": ["pooled samples within one cohort", "samples count", "cohort_id", "samples_basis", "definition revision"],
+      "observable_edges": [
+        "cohort samples -> distribution(+p95/p99) -> report projection"
+      ],
+      "causal_conditions": [
+        "p95 仅在 samples>=20 时给；p99 仅在 samples>=100 时给（20/100 为本提案建议的样本门，不是设备阈值）；否则 null+reason",
+        "样本必须同 cohort：不得跨 hardware/refresh/definition/sampling 合并",
+        "不得对批次分位再平均；不得把 trace 级计数分布称作帧级延迟分布（必须写 samples_basis）"
+      ],
+      "counterexamples": [
+        "n=3 时 p95≈max，无信息",
+        "两个 cohort 合并后 p95 混合两种刷新率",
+        "把每批 P95 平均成总 P95",
+        "把 jank 计数分布当帧延迟分布"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "unknown",
+        "not_claimed": ["real tail values", "statistical significance"]
+      },
+      "before_after_behavior": {
+        "before": "无分位数；口径空转",
+        "after": "同一 cohort 内有样本门的分位数与 samples_basis；不足以 null+reason",
+        "legacy_invariants": [
+          "既有 median/q1/q3/min/max 不变",
+          "不新增样本来源",
+          "不改变 cohort 分组"
+        ]
+      },
+      "implementation_target": {
+        "cpp": ["native/unit_business.cpp::distribution", "native/unit_business.cpp::metric_ledgers"],
+        "python": "src/perfsage/vnext/legacy_report_adapter.py side() projection",
+        "change": "additive fields with sample gates",
+        "owner": "A04"
+      },
+      "budget_cost": {
+        "time": "O(n log n) same sort already performed",
+        "memory": "no new sample storage",
+        "budget": "unchanged",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P06-n19",
+          "kind": "negative",
+          "input": "19 个样本",
+          "expected": "p95 null + insufficient_samples",
+          "status": "designed_not_run",
+          "required_path": "ledger unit tests"
+        },
+        {
+          "test_id": "P06-n20",
+          "kind": "positive",
+          "input": "20 个样本",
+          "expected": "p95 线性插值有值",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P06-n100",
+          "kind": "positive",
+          "input": "100 个样本",
+          "expected": "p99 有值",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P06-two-cohort",
+          "kind": "negative",
+          "input": "两 cohort 样本",
+          "expected": "拒绝合并，各自给分位",
+          "status": "designed_not_run",
+          "required_path": "same"
+        }
+      ],
+      "missing": ["真实 cohort 样本量", "A04 对样本门数值的确认（20/100 为本提案建议，非设备阈值）"],
+      "duplicate_of": ["M03 (explicitly requires no per-batch P95 averaging)"],
+      "increment_over_existing": "给分位数落点、样本门与 samples_basis 语义",
+      "optimization_action": null,
+      "optimization_readiness": "measurement only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP16.P07",
+      "question_id": "R00-RP16.P07",
+      "title": "三层证据（测量/知识/源码）显式分离",
+      "type": "mechanism",
+      "problem": "测量层与知识层已能分开，但源码/构建层没有任何字段，无法回答“源码变化还是测量变化”",
+      "status": "proposed_not_implemented",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-unit-business",
+          "path": "native/unit_business.cpp",
+          "lines": [[191, 217], [286, 387]],
+          "sha256": "e9e48c823a966160290ea37085b72a48cf82ee1aa72379c5e58267cea7c42f9b",
+          "control_flow_and_emission": "physical_execution/1 只含 source/group(dataset,selection)/name/execution，无组件构建字段；metric_comparison_contract 已用 definition 与 reasons 拒绝不可比。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-unit-comparison",
+          "path": "native/unit_comparison.cpp",
+          "lines": [[71, 91], [118, 119]],
+          "sha256": "96af3e81428b0b021f8c70eb09710861c5dcf5417fea35134ab0f9b6360bf34c",
+          "control_flow_and_emission": "cohort 维度含 metric(id+revision) 与 sampling；limitations 固定写 summary_only_no_new_causal_evidence 与 performance_differences_require_H02。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-addendum-d13",
+          "path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+          "lines": [[232, 232]],
+          "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9",
+          "control_flow_and_emission": "“性能测量差、机制解释差、代码版本差是三个证据层。代码 diff 或新知识解释更多不能单独证明性能退化原因。”",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "src/perfsage/vnext/run_identity.py",
+          "lines": [[42, 42]],
+          "sha256": "d31cadd6c915ace3e4b8e03d8b0a234fba56f758b3c956fe9c9de33786750007",
+          "status": "implementation_read_not_executed"
+        },
+        {
+          "path": "native/unit_source_projection.cpp",
+          "lines": [[48, 48]],
+          "sha256": "c876d2311336e5a589666e4735b6c600a4a5f25887b7eb7f6ec0bbeb7f71456e",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": [
+        "metric_definition_id + definition_revision + unit",
+        "matching_rule_version",
+        "METRICS_VERSION / ANOMALY_VERSION",
+        "native artifact digest",
+        "explicit component build identity if provided"
+      ],
+      "observable_edges": [
+        "run identity + metric definitions -> knowledge_layer",
+        "coverage/sampling/definitions -> measurement_layer",
+        "explicit descriptor fields only -> source_layer"
+      ],
+      "causal_conditions": [
+        "measurement_changed 优先于 interpretation_changed；两者同时存在时只列两层，不合并成单因",
+        "interpretation_changed 不称性能退化",
+        "source_layer 缺失即 unknown；不得从名字/路径/时间推断构建",
+        "不给综合分或统一置信度"
+      ],
+      "counterexamples": [
+        "definition 与 sampling 同时变化 → 不能只归一层",
+        "matching_rule_version 变更导致匹配数上升 → 不是准确率也不是性能",
+        "无构建身份却断言版本变慢",
+        "把 knowledge 变更当性能回归写进报告"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "unknown; source layer requires explicit build mapping",
+        "not_claimed": ["source change detection", "cross-build causality"]
+      },
+      "before_after_behavior": {
+        "before": "只有两层半；源码变化不可表达",
+        "after": "三层各自状态与 missing；跨层不推断",
+        "legacy_invariants": [
+          "不改 cohort 分组与拒绝语义",
+          "不新增根因",
+          "跨模块字段须先同步 contracts/UML（本提案只给要求）"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_comparison.cpp historical_population / metric contract (add layer block)",
+          "native/unit_source_projection.cpp (explicit descriptor whitelist for build identity)"
+        ],
+        "python": "projection only; no inference",
+        "change": "additive fields + explicit missing; cross-module alignment required",
+        "owner": "A04 with H02; contracts/UML by A00"
+      },
+      "budget_cost": {
+        "time": "constant",
+        "memory": "small bounded strings",
+        "budget": "unchanged",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P07-measurement-only",
+          "kind": "positive",
+          "input": "仅 coverage 变化",
+          "expected": "measurement_changed；cost axis 不进结论",
+          "status": "designed_not_run",
+          "required_path": "history envelope -> native unit"
+        },
+        {
+          "test_id": "P07-knowledge-only",
+          "kind": "positive",
+          "input": "同测量、definition_revision 不同",
+          "expected": "interpretation_changed；不给退化",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P07-source-missing",
+          "kind": "negative",
+          "input": "不提供构建身份",
+          "expected": "source_layer.status=unknown；其余照常",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P07-two-layers",
+          "kind": "negative",
+          "input": "measurement 与 knowledge 同时变化",
+          "expected": "只列两层，不合并单因",
+          "status": "designed_not_run",
+          "required_path": "same"
+        }
+      ],
+      "missing": ["构建身份是否可由输入描述合法提供", "H02 落地时间与字段所有权", "真实设备构建映射"],
+      "duplicate_of": ["H02 (work-items.md:165-174)", "D13 three evidence layers"],
+      "increment_over_existing": "把三层从文档要求落成 comparison 输出的字段与拒绝规则，并明确源码层当前不存在而不是伪造",
+      "optimization_action": null,
+      "optimization_readiness": "explanation layer only",
+      "trace_observed": false
+    },
+    {
+      "proposal_key": "RP16.P08",
+      "question_id": "R00-RP16.P08",
+      "title": "残差内核：接线或明确弃用（决策项）",
+      "type": "mechanism_gap",
+      "problem": "perfsage_decide_pairs 的 explained/unexplained 与 ABI 6 无调用者；incomplete 列恒 0，既有“标记不完整只候选不归因”的断言在生产路径不成立",
+      "status": "decision_required",
+      "disposition": "needs_context",
+      "fixed_source_evidence": [
+        {
+          "snapshot_id": "P-analysis-core",
+          "path": "native/analysis_core.cpp",
+          "lines": [[430, 488]],
+          "sha256": "e0c2e4b8b67a05b49e4c69b0dbae1d3f307d2dee357370e1670fedf63d56ef0c",
+          "control_flow_and_emission": "candidate_amounts=measured-bound；逐状态 best；out[1]=min(amounts,increases,remaining)；explained 累加，final[2]=delta-explained；impacts 非空时 final[0]=6/7（未解释>=1ms 为 6）。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-frame-engine",
+          "path": "native/frame_engine.cpp",
+          "lines": [[384, 455]],
+          "sha256": "6fc2142dd85a8afe0aaeb2ccc25f93f4f8fc0e0eebc60d8dca79c703d2de0798",
+          "control_flow_and_emission": "ABI 6 只在自身内部调用 decide_pairs；repository 检索无外部调用者。",
+          "trace_observed": false
+        },
+        {
+          "snapshot_id": "P-unit-investigation",
+          "path": "native/unit_investigation.cpp",
+          "lines": [[1908, 1913]],
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "control_flow_and_emission": "生产填充 pair_functions 时第三列固定 0，status=1(incomplete) 分支不可达。",
+          "trace_observed": false
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "path": "native/frame_engine.cpp",
+          "lines": [[195, 215]],
+          "sha256": "6fc2142dd85a8afe0aaeb2ccc25f93f4f8fc0e0eebc60d8dca79c703d2de0798",
+          "status": "implementation_read_not_executed"
+        }
+      ],
+      "required_facts": ["marker completeness per name", "exact ranges coverage", "gate delta", "state increases", "candidate amounts"],
+      "observable_edges": [
+        "pair_functions(incomplete) -> skip/incomplete/work",
+        "decide_pairs -> explained/unexplained residual"
+      ],
+      "causal_conditions": [
+        "选 A（接线）时必须由生产路径提供真实 incomplete 判据，且不改 choose_state 的主结论与 impact",
+        "选 B（弃用）时须在 contracts 与代码标注未接线，禁止新消费方引用",
+        "两条路都必须禁止在文档/报告声称“部分解释/残余差异”已具备"
+      ],
+      "counterexamples": [
+        "把未接线残差写进验收",
+        "在无 incomplete 证据时断言“已全部解释”",
+        "为接线而改变已有阈值或状态选择"
+      ],
+      "version_scope": {
+        "reference_commits": {},
+        "project_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+        "device_applicability": "n/a",
+        "not_claimed": ["partial explanation capability", "residual accuracy"]
+      },
+      "before_after_behavior": {
+        "before": "残差语义存在但不可达；文档可能误以为已具备",
+        "after": "明确接线或弃用，二者皆有可验证判据",
+        "legacy_invariants": [
+          "不改原阈值、状态选择与主结论",
+          "不新增根因",
+          "不改 ABI，除非 owner 走跨模块对齐"
+        ]
+      },
+      "implementation_target": {
+        "cpp": [
+          "native/unit_investigation.cpp (A: supply incomplete proof)",
+          "native/frame_engine.cpp ABI 6 (A: wire) or contracts/comment (B: retire)"
+        ],
+        "python": "none",
+        "change": "decision + minimal wiring or explicit retirement",
+        "owner": "A04 with A06 (O04/O05 adjacent)"
+      },
+      "budget_cost": {
+        "time": "A: reuse existing coverage/exact ranges; no new query",
+        "memory": "constant",
+        "budget": "unchanged",
+        "measured": false,
+        "performance_benefit": "unknown"
+      },
+      "test_cases": [
+        {
+          "test_id": "P08-incomplete-A",
+          "kind": "negative",
+          "input": "标记不完整的一侧",
+          "expected": "只候选不归因",
+          "status": "designed_not_run",
+          "required_path": "synthetic marker gap -> native unit"
+        },
+        {
+          "test_id": "P08-residual-A",
+          "kind": "positive",
+          "input": "已知证据只解释部分 delta",
+          "expected": "final=6 且 unexplained>0",
+          "status": "designed_not_run",
+          "required_path": "same"
+        },
+        {
+          "test_id": "P08-retire-B",
+          "kind": "regression",
+          "input": "任何引用该符号的新代码",
+          "expected": "静态检查/契约标注失败",
+          "status": "designed_not_run",
+          "required_path": "repo check"
+        }
+      ],
+      "missing": ["A04/A06 的接线意愿与范围", "incomplete 判据的事实来源确认"],
+      "duplicate_of": ["native/frame_engine.cpp ABI 6", "native/analysis_core.cpp::perfsage_decide_pairs"],
+      "increment_over_existing": "指出该语义当前不可达，并把“接线/弃用”变成显式决策而不是默认假设",
+      "optimization_action": null,
+      "optimization_readiness": "blocked on owner decision",
+      "trace_observed": false
+    }
+  ],
+  "unresolved": [
+    {
+      "gap_id": "GAP.RP16.work-count-vs-cost",
+      "state": "open",
+      "covered_by": ["RP16.P01", "RP16.P02", "RP16.P03", "RP16.P04", "RP16.P05", "RP16.P06", "RP16.P07", "RP16.P08"],
+      "note": "研究给出可证伪口径与落点；实现、构建验证与真实效果仍属 owner；未运行原生用例"
+    },
+    {
+      "gap_id": "NEW.RP16.calls-identity",
+      "kind": "new_gap",
+      "state": "open",
+      "question": "calls 是否按 source-call 身份去重？跨精确区间是否重复计？采集层是否会因重复记录放大计数？",
+      "required_facts": ["source_call identity dedup rule", "acquisition duplicate semantics"],
+      "owner": "A04 with fact-query owner",
+      "blocks": ["RP16.P02", "RP16.P03"]
+    },
+    {
+      "gap_id": "NEW.RP16.column-layout",
+      "kind": "new_gap",
+      "state": "open",
+      "question": "同一个六列概念在 evidence.function_loads 与 function_result.groups 上列序相反（inclusive-first vs exclusive-first），是否需要统一或至少在类型/注释层强制声明？",
+      "required_facts": ["owner decision on layout unification", "invariant test placement"],
+      "owner": "A04 / A01",
+      "blocks": ["RP16.P02"]
+    },
+    {
+      "gap_id": "NEW.RP16.abi6-wiring",
+      "kind": "new_gap",
+      "state": "open",
+      "question": "perfsage_analyze_paired_frames / perfsage_decide_pairs 接线还是弃用？",
+      "required_facts": ["owner decision", "incomplete proof source"],
+      "owner": "A04 / A06",
+      "blocks": ["RP16.P08"]
+    },
+    {
+      "gap_id": "NEW.RP16.source-layer",
+      "kind": "new_gap",
+      "state": "open",
+      "question": "组件构建身份可由哪些显式输入字段提供，且不违反 G1 的“点位发射/上游参考/已验证修改位置”区分？",
+      "required_facts": ["explicit build identity schema", "contracts/UML alignment"],
+      "owner": "A00 / A04",
+      "blocks": ["RP16.P07"]
+    },
+    {
+      "gap_id": "SRC-GAP.device-builds",
+      "kind": "inherited_source_gap",
+      "state": "blocked",
+      "question": "设备/厂商组件映射不可从公开源码得到；本专题无上游来源，故不产生任何 upstream commit/blob 证据",
+      "required_facts": ["authorised real build mapping"],
+      "owner": "A17/A04",
+      "blocks": ["RP16.P07 source_layer real values", "RP16.P05 device thresholds"]
+    }
+  ],
+  "rejected_claims": [
+    {
+      "claim": "本次可以断言差异模式（conclusion_mode=difference）已在生产可用",
+      "reason": "conclusion_mode 要求 causal_claim is True，而 native/ 与 src/ 无任何生产者写 True；paired_frame_report.py:21-25 是唯一读取处",
+      "evidence": "src/perfsage/vnext/paired_frame_report.py:21-25; repository-wide causal_claim search all false"
+    },
+    {
+      "claim": "P95 已经存在或可以被每批 P95 再平均",
+      "reason": "distribution 只到 q1/q3/min/max，全库无 P95/P99；无分位实现也就无法做再平均，该用法必须禁止",
+      "evidence": "native/unit_business.cpp:105-112; src/perfsage/vnext/metrics.py:381-391"
+    },
+    {
+      "claim": "次数增加可以被换算成影响时长",
+      "reason": "D13 明确不构造无法观测的乘法归因；内核注释明确不把仅计数增加升级为 explanatory",
+      "evidence": "docs/agent-tasks/implementation-v2/design-addendum.md:230-234; native/decision_projection.cpp:369-371"
+    },
+    {
+      "claim": "墙钟/调用 可以代表 CPU 单位成本",
+      "reason": "wall 含等待；D13 与 G5 要求区分执行与等待；既有报告已声明区间可嵌套不累加",
+      "evidence": "src/perfsage/vnext/paired_frame_report.py:105-109; native/unit_investigation.cpp:1019-1024"
+    },
+    {
+      "claim": "physical_execution/1 能区分源码/构建变化",
+      "reason": "其字段只有 source/group/name/execution，没有构建身份",
+      "evidence": "native/unit_business.cpp:191-217"
+    },
+    {
+      "claim": "DifferenceInvestigator.plan_function_candidates（ABI 9）是当前实现",
+      "reason": "native/ 与 src/ 无该符号；contracts.md 该段属历史/退役文本",
+      "evidence": "docs/architecture-v1/contracts.md:1301; repository-wide symbol search empty"
+    }
+  ],
+  "not_modified": [
+    "product source (native/**, src/**)",
+    "shared knowledge (src/perfsage/knowledge/**)",
+    "ledger (docs/agent-tasks/sprint-20261018/ledger.json)",
+    "frozen baselines and expected outputs",
+    "other agents' handoff/deliveries/reviews"
+  ]
+}

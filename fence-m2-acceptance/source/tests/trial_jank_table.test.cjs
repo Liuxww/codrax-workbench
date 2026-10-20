@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const s=fs.readFileSync('static/report.js','utf8'),c={esc:String};vm.createContext(c);
+vm.runInContext(s.slice(s.indexOf('  function trialJankTable('),s.indexOf('  function renderDrilldownWorkspaces(')),c);
+const rows=[{target:{trial_id:'trial-A',jank_count:4},baseline:{jank_count:2}},{target:{trial_id:'trial-A',jank_count:3},baseline:{jank_count:1}}];
+const html=c.trialJankTable(rows);
+assert(html.includes('<td>3 帧</td><td>7 帧</td>'));
+assert(html.includes('+4 帧'));
+assert.equal((html.match(/<th>/g)||[]).length,4);
+assert(!html.includes('第1步'));
+console.log('trial table: four columns and per-trial totals verified');

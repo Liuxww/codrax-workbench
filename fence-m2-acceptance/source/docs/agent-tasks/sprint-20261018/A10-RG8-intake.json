@@ -1,0 +1,771 @@
+{
+  "schema": "a10-rg8-owner-intake/1",
+  "date": "2026-10-18",
+  "owner": "A10",
+  "review_input": {
+    "path": "docs/agent-tasks/implementation-v2/research-reviews/RG8.json",
+    "sha256": "83e3c1c9f5f1994ea1a2ce824e19dd8895d921c1cdab61a6353f43296a275257",
+    "md_sha256": "e1eb39da0d1330375dba4e09faf57f374a5ef76e2703c29c3c04a3a800e58913",
+    "top_level_revision": 1,
+    "last_append_round": 5,
+    "read_contract": "last explicit decision per key, including append-only rounds"
+  },
+  "registered_view": {
+    "snapshot_id": "d28a561aeba4506c47d07d5702919e34701d2acdd6b1b0eaba4d95fc08d77a42",
+    "revision": 12,
+    "count_for_A10": 40,
+    "path": "outputs/sprint-20261018-a10/rg8-intake/registered-view.json"
+  },
+  "counts": {
+    "accepted": 5,
+    "revise": 4,
+    "needs_evidence": 2
+  },
+  "items": [
+    {
+      "proposal_key": "RP29.E01.existing-image-capability.v1",
+      "owner": "A10",
+      "co_owners": [
+        "A05"
+      ],
+      "registry_owner": "A17",
+      "review_decision": "accepted",
+      "review_decision_round": 3,
+      "accepted_scope": "仅准入当前工作树已有 ImageDecoder 目标尺寸/相邻复用和 BitmapFactory 采样的复用证据；A17 可据此纠正 K01 陈旧 note。",
+      "not_admitted": "不证明目标设备已部署、这次发生或历史测试当前仍通过；不关闭整个 decoder-identity/texture/readback 缺口；不准入 F01/F02/F03。",
+      "required_revision": [],
+      "missing_evidence": [
+        "设备构建映射与当前原生验证另行核对。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md",
+          "expected_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+          "actual_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json",
+          "expected_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+          "actual_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "reuse_limited_existing_boundary",
+      "actual_source_refs": [
+        {
+          "path": "native/unit_image_solution.cpp",
+          "token": "bind_decode(",
+          "line_at_intake": 86,
+          "present": true,
+          "sha256": "6e5efc4c4505953d1bfab7f2f1f4d094e409389f727b03dc71763dff373d88a0"
+        },
+        {
+          "path": "native/unit_image_solution.cpp",
+          "token": "decoder_target(",
+          "line_at_intake": 141,
+          "present": true,
+          "sha256": "6e5efc4c4505953d1bfab7f2f1f4d094e409389f727b03dc71763dff373d88a0"
+        },
+        {
+          "path": "native/unit_image_solution.cpp",
+          "token": "decoder_reuse(",
+          "line_at_intake": 217,
+          "present": true,
+          "sha256": "6e5efc4c4505953d1bfab7f2f1f4d094e409389f727b03dc71763dff373d88a0"
+        },
+        {
+          "path": "native/unit_image_solution.cpp",
+          "token": "prepare_image_change(",
+          "line_at_intake": 296,
+          "present": true,
+          "sha256": "6e5efc4c4505953d1bfab7f2f1f4d094e409389f727b03dc71763dff373d88a0"
+        },
+        {
+          "path": "native/unit_resource_solution.cpp",
+          "token": "recipe==\"image_target_size\"",
+          "line_at_intake": 11,
+          "present": true,
+          "sha256": "8fbc99604fe50e912fe86d727a82195678852f2532fc5f3a2f4885ebbfe04b6b"
+        },
+        {
+          "path": "native/unit_optimization_evidence.cpp",
+          "token": "verify_block(",
+          "line_at_intake": 149,
+          "present": true,
+          "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP29.M01.media-codec-coverage-declaration.v1",
+      "owner": "A10",
+      "co_owners": [
+        "A05"
+      ],
+      "registry_owner": "A17",
+      "review_decision": "accepted",
+      "review_decision_round": 3,
+      "accepted_scope": "仅准入当前媒体 codec 内部覆盖缺口及拒绝从 Java 提交推 codec 成本/呈现的边界；继续补固定 frameworks/av/OH media 来源。",
+      "not_admitted": "不把缺来源解释为设备不能观测；不认定全媒体已研究；不把排队提交和 codec 服务/硬件执行视为同段。",
+      "required_revision": [],
+      "missing_evidence": [
+        "frameworks/av/OH media 精确版本、点位、实际 codec 与目标 Surface 代次映射。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md",
+          "expected_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+          "actual_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json",
+          "expected_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+          "actual_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "reuse_limited_existing_boundary",
+      "actual_source_refs": [
+        {
+          "path": "native/unit_content_paths.cpp",
+          "token": "ContentProducer describe(",
+          "line_at_intake": 145,
+          "present": true,
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f"
+        },
+        {
+          "path": "native/unit_content_paths.cpp",
+          "token": "\"presentation_claim\",false",
+          "line_at_intake": 178,
+          "present": true,
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP29.W01.web-content-producer-only.v1",
+      "owner": "A10",
+      "co_owners": [
+        "A05"
+      ],
+      "registry_owner": "A17",
+      "review_decision": "accepted",
+      "review_decision_round": 3,
+      "accepted_scope": "仅准入框架内部未知时复用内容生产者事实和定向目标范围；与 RP08.P03 交知库按具体机制/缺条件合并。",
+      "not_admitted": "不准入“只能 Surface 输出”的全框架结论，不关闭内部网页研究；不使用纯 queue/EGL/通知串联无实际依赖的目标。",
+      "required_revision": [],
+      "missing_evidence": [
+        "Chromium/ArkWeb 固定版本、桥接/进程/目标 Surface 映射。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md",
+          "expected_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+          "actual_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json",
+          "expected_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+          "actual_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "reuse_limited_existing_boundary",
+      "actual_source_refs": [
+        {
+          "path": "native/unit_content_paths.cpp",
+          "token": "ContentProducer describe(",
+          "line_at_intake": 145,
+          "present": true,
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f"
+        },
+        {
+          "path": "native/unit_content_paths.cpp",
+          "token": "ContentPathIndex::observe",
+          "line_at_intake": 463,
+          "present": true,
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP29.X01.rejected-claims.v1",
+      "owner": "A10",
+      "co_owners": [
+        "A05"
+      ],
+      "registry_owner": "A17",
+      "review_decision": "accepted",
+      "review_decision_round": 3,
+      "accepted_scope": "仅准入八条禁止从名称推出主因/缓存未命中/纯 codec 像素/GPU 成本/编译/媒体执行的反例清单。",
+      "not_admitted": "不准入“本 pin 无任何框架编译点位，故只能应用/厂商自埋”的全仓/依赖结论；未核 Skia 等依赖时只能限制本次所审文件。名称仍须真实来源/同步完整性与实例核验。",
+      "required_revision": [],
+      "missing_evidence": [
+        "image_encode 发射器及未审依赖仍需固定原文。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md",
+          "expected_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+          "actual_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json",
+          "expected_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+          "actual_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "reuse_limited_existing_boundary",
+      "actual_source_refs": [
+        {
+          "path": "native/aosp_markers.h",
+          "token": "enum class Work",
+          "line_at_intake": 41,
+          "present": true,
+          "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "token": "aosp_work_candidates",
+          "line_at_intake": 434,
+          "present": true,
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP30.R04",
+      "owner": "A10",
+      "co_owners": [
+        "A05"
+      ],
+      "registry_owner": "A17",
+      "review_decision": "accepted",
+      "review_decision_round": 2,
+      "accepted_scope": "仅准入三组可观测性补证清单及 unknown/已核/不适用分支；复用 R00 设备/来源缺口，不登记新检测规则或关闭机制覆盖。",
+      "not_admitted": "长期缺证不支持全版本 no_observable_rule；comparator 可见不证明排序全成本；缺函数名不证明未执行。",
+      "required_revision": [],
+      "missing_evidence": [
+        "数据源/采集开关、构建映射、稳定发射点/符号；公开源码和设备差异分别补证。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.md",
+          "expected_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+          "actual_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.json",
+          "expected_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+          "actual_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "reuse_limited_existing_boundary",
+      "actual_source_refs": [
+        {
+          "path": "native/analysis_evidence.cpp",
+          "token": "supplementary_mask(",
+          "line_at_intake": 70,
+          "present": true,
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "token": "function_work_causes(",
+          "line_at_intake": 2905,
+          "present": true,
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP29.F01.image-decoder-trace-identity.v1",
+      "owner": "A10",
+      "co_owners": [],
+      "registry_owner": "A17",
+      "review_decision": "revise",
+      "review_decision_round": 4,
+      "accepted_scope": null,
+      "not_admitted": null,
+      "required_revision": [
+        "纠正包含方向和“未设尺寸”表述，标明 pre_density 阶段。",
+        "补 setter=原尺寸、密度变化、截断同名/嵌套重入反例；共享严格 C++ 解析器并保留旧度量/统计。"
+      ],
+      "missing_evidence": [
+        "字段完整/来源完整/有效输入身份必须分开；没有资源代次仍 unknown。",
+        "≤192 字节必须计容器/字符串/多候选；取消与截断按现有预算。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md",
+          "expected_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+          "actual_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json",
+          "expected_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+          "actual_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "correction_or_evidence_required_not_online",
+      "actual_source_refs": [
+        {
+          "path": "native/unit_image_solution.cpp",
+          "token": "bind_decode(",
+          "line_at_intake": 86,
+          "present": true,
+          "sha256": "6e5efc4c4505953d1bfab7f2f1f4d094e409389f727b03dc71763dff373d88a0"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP29.F03.texture-upload-caller-witness.v1",
+      "owner": "A10",
+      "co_owners": [],
+      "registry_owner": "A17",
+      "review_decision": "revise",
+      "review_decision_round": 4,
+      "accepted_scope": null,
+      "not_admitted": null,
+      "required_revision": [
+        "拆清准备事实与实际上传机制，不能用更宽外层段覆盖旧类型。",
+        "补格式/分配失败、同调用嵌套去重、错线程、Vulkan/GL、预算/取消；成本与等待分轴，不估 GPU 收益。"
+      ],
+      "missing_evidence": [
+        "真实跨线程请求/等待关系；pipeline 与业务实例；宏展开的实际发射名。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.md",
+          "expected_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2",
+          "actual_sha256": "327d7549492a09e3093564e0728271b635434c5ced75a66a07a824ff650f4de2"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP29.json",
+          "expected_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6",
+          "actual_sha256": "3b444573f187cca35d0f4d9a4e77b6b5c3dcf16773b81c84c9edfccfc23acdc6"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "correction_or_evidence_required_not_online",
+      "actual_source_refs": [
+        {
+          "path": "native/aosp_markers.h",
+          "token": "bitmap_transfer",
+          "line_at_intake": 41,
+          "present": true,
+          "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "token": "aosp_work_candidates",
+          "line_at_intake": 434,
+          "present": true,
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP30.R02",
+      "owner": "A10",
+      "co_owners": [],
+      "registry_owner": "A17",
+      "review_decision": "revise",
+      "review_decision_round": 4,
+      "accepted_scope": null,
+      "not_admitted": null,
+      "required_revision": [
+        "可保留原 calls 和 union impact 附加投影；只有独立执行计数与同口径成本成立才输出单位成本。",
+        "补嵌套/递归/裁剪/异负载/缺覆盖测试；未知值 null，不新增归因。"
+      ],
+      "missing_evidence": [
+        "同质完整业务次数、inclusive/exclusive口径、规模/字节/元素、观测覆盖、来源与执行代次。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.md",
+          "expected_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+          "actual_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.json",
+          "expected_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+          "actual_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "correction_or_evidence_required_not_online",
+      "actual_source_refs": [
+        {
+          "path": "native/supplementary_work.cpp",
+          "token": "markers[rule].push_back(row[0])",
+          "line_at_intake": 88,
+          "present": true,
+          "sha256": "e0a15b526351ea7f30d5c4ca58e99fcd28a220d13c885ab8d329a0642dc72d5a"
+        },
+        {
+          "path": "native/supplementary_work.cpp",
+          "token": "std::move(combined[rule])",
+          "line_at_intake": 111,
+          "present": true,
+          "sha256": "e0a15b526351ea7f30d5c4ca58e99fcd28a220d13c885ab8d329a0642dc72d5a"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP30.R03",
+      "owner": "A10",
+      "co_owners": [],
+      "registry_owner": "A17",
+      "review_decision": "revise",
+      "review_decision_round": 4,
+      "accepted_scope": null,
+      "not_admitted": null,
+      "required_revision": [
+        "先仅共享原样元数据，保持各路准入/排序/预算；有意收紧另列业务提案和前后差异。",
+        "不重录冻结基线；用真实两入口及不完整/async/错线程反例验证替换性。"
+      ],
+      "missing_evidence": [
+        "逐路准入/计量/输出等价契约，低门槛计数单列结构需求，真实构造/驻留成本。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.md",
+          "expected_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+          "actual_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.json",
+          "expected_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+          "actual_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "correction_or_evidence_required_not_online",
+      "actual_source_refs": [
+        {
+          "path": "native/analysis_evidence.cpp",
+          "token": "stack&&original.closed",
+          "line_at_intake": 758,
+          "present": true,
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "token": "patterns.emplace_back(rule.pattern)",
+          "line_at_intake": 2917,
+          "present": true,
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "token": "flag(f(function, \"marker_complete\"), true)",
+          "line_at_intake": 1657,
+          "present": true,
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP30.R05",
+      "owner": "A10",
+      "co_owners": [],
+      "registry_owner": "A17",
+      "review_decision": "needs_evidence",
+      "review_decision_round": 4,
+      "accepted_scope": null,
+      "not_admitted": null,
+      "required_revision": [
+        "先随 R04 补可观测契约，再按证实的符号子集提业务变更。",
+        "准确列旧ID数值可能变化的范围，不能要求“只新增ID”；完整旧路径无新增命中时才要求逐值等价。"
+      ],
+      "missing_evidence": [
+        "逐符号原始源码/发射/构建/方法语义、边界及负例；摘要/AEAD对应库固定版本；MD/JSON统一。"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.md",
+          "expected_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77",
+          "actual_sha256": "a86782d20e0fc1a3f117912f971a56e3d8a2efadbbe20f3489408522773c2f77"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP30.json",
+          "expected_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244",
+          "actual_sha256": "8b99242c267ad51e0e17e908f7de54a51822704e9b9816053acd4efa8a818244"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "correction_or_evidence_required_not_online",
+      "actual_source_refs": [
+        {
+          "path": "native/analysis_evidence.cpp",
+          "token": "supplementary_mask(",
+          "line_at_intake": 70,
+          "present": true,
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3"
+        },
+        {
+          "path": "native/unit_supplementary_explanations.cpp",
+          "token": "const std::vector<WorkRule> work_rules",
+          "line_at_intake": 2854,
+          "present": true,
+          "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+        }
+      ],
+      "registered_in_bound_view": false,
+      "registered_decision": null,
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    },
+    {
+      "proposal_key": "RP31.P05",
+      "owner": "A10",
+      "co_owners": [],
+      "registry_owner": "A17",
+      "review_decision": "needs_evidence",
+      "review_decision_round": 4,
+      "accepted_scope": null,
+      "not_admitted": "不准自动关中断/绑核；不按vector名称推设备责任或只以delta>0证明可优化；不宣称新增字段无驻留成本。",
+      "required_revision": [],
+      "missing_evidence": [
+        "固定kernel commit:path/tracepoint字段",
+        "handler/device映射与捕获完整性",
+        "必要触发约束、真实动作位置/验证和按行字节成本"
+      ],
+      "author_bindings": [
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP31.md",
+          "expected_sha256": "fdf87910072245c49dd0cd84128a669842fb0059134527c840b10dfba0c7ea54",
+          "actual_sha256": "fdf87910072245c49dd0cd84128a669842fb0059134527c840b10dfba0c7ea54"
+        },
+        {
+          "path": "docs/agent-tasks/implementation-v2/research-deliveries/RP31.json",
+          "expected_sha256": "af962ee11f0a9e820b8196a5969faf359ad4714f6209b57f0fd6f6ba4d91727b",
+          "actual_sha256": "af962ee11f0a9e820b8196a5969faf359ad4714f6209b57f0fd6f6ba4d91727b"
+        }
+      ],
+      "author_binding_match": true,
+      "owner_acknowledged": true,
+      "local_disposition": "correction_or_evidence_required_not_online",
+      "actual_source_refs": [
+        {
+          "path": "native/analysis_evidence.cpp",
+          "token": "store.event_rows(\"interrupt_intervals\")",
+          "line_at_intake": 240,
+          "present": true,
+          "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3"
+        },
+        {
+          "path": "native/decision_projection.cpp",
+          "token": "perfsage_running_branch",
+          "line_at_intake": 341,
+          "present": true,
+          "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b"
+        }
+      ],
+      "registered_in_bound_view": true,
+      "registered_decision": "needs_evidence",
+      "online_rule_admitted": false,
+      "native_validation": "not_run_this_intake",
+      "device_deployment": "unknown",
+      "benefit": null
+    }
+  ],
+  "registration_correction": {
+    "owner": "A17",
+    "co_owner": "A05",
+    "write_applied": false,
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "observed_note": "仅 BitmapFactory 目标像素采样是 L2；ImageDecoder、纹理复用、读回延后只有 L1。",
+    "proposed_note": "BitmapFactory sampling and existing ImageDecoder target-size/adjacent-reuse implementations exist; device deployment/current native acceptance separate; texture/readback/media gaps remain open",
+    "proof_keys": [
+      "RP29.E01.existing-image-capability.v1"
+    ],
+    "status": "correction_evidence_delivered_not_registry_write"
+  },
+  "cross_reference_conflict": {
+    "review_reference": "RP08.P03",
+    "actual_author_P03": "RNOH 阶段事实与跨宿主批次缺证据门禁",
+    "actual_author_P04": "ArkWeb 消费模式与内容/输出 ID 分域",
+    "owner_to_confirm": [
+      "A17",
+      "RG8"
+    ],
+    "silently_rebound": false,
+    "same_mechanism_merge_allowed": false
+  },
+  "cooperation": {
+    "A05": {
+      "status": "shared_handoff_request_pending_ack",
+      "owned_elsewhere_not_claimed": [
+        "RP29.A01.readback-consumer-gate.v1",
+        "RP29.F02.decoder-target-trace-crosscheck.v1",
+        "RP30.R01"
+      ],
+      "needs_alignment": [
+        "observed_desired_before vs measured_output_before vs proposed_target_after",
+        "R02 no business unit cost from marker count",
+        "R03 structural and behavior changes separate"
+      ]
+    },
+    "A17": {
+      "status": "shared_handoff_evidence_pending_ack",
+      "needs_alignment": [
+        "E01 stale K01 note",
+        "W01 P03/P04 reference",
+        "bind appended RG8 revisions and author hashes"
+      ]
+    },
+    "cross_thread_transport": "list_threads/send_message_to_thread unavailable; no message sent"
+  },
+  "source_snapshots": [
+    {
+      "path": "native/analysis_evidence.cpp",
+      "sha256": "a5c4dec3412130a8807f7a64b540e6a052736bf1d2811033bb01f2bd446f1bd3"
+    },
+    {
+      "path": "native/aosp_markers.h",
+      "sha256": "69d62e5ddfcc5f61be67ad90f1635f666ddbb6ab614c1c654eb8e4d7ea6444d8"
+    },
+    {
+      "path": "native/decision_projection.cpp",
+      "sha256": "d29ad93da7fac3737700dd7dc81e09350d79b5474e52f1df595208aa7b0d8c8b"
+    },
+    {
+      "path": "native/supplementary_work.cpp",
+      "sha256": "e0a15b526351ea7f30d5c4ca58e99fcd28a220d13c885ab8d329a0642dc72d5a"
+    },
+    {
+      "path": "native/unit_content_paths.cpp",
+      "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f"
+    },
+    {
+      "path": "native/unit_image_solution.cpp",
+      "sha256": "6e5efc4c4505953d1bfab7f2f1f4d094e409389f727b03dc71763dff373d88a0"
+    },
+    {
+      "path": "native/unit_optimization_evidence.cpp",
+      "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85"
+    },
+    {
+      "path": "native/unit_resource_solution.cpp",
+      "sha256": "8fbc99604fe50e912fe86d727a82195678852f2532fc5f3a2f4885ebbfe04b6b"
+    },
+    {
+      "path": "native/unit_supplementary_explanations.cpp",
+      "sha256": "75e44446cf300013567fcb74c74ab4cafde804b1693477cf50f06603981425fe"
+    }
+  ],
+  "source_access_this_intake": {
+    "git_no_lazy_fetch": true,
+    "fixed_ImageDecoder_body_read": "timed_out_at_15_seconds",
+    "raw_body_reverified": false,
+    "lambda_macro_actual_name": "unknown_not_preprocessed",
+    "new_source_pins_invented": false
+  },
+  "r14_resumed": false,
+  "product_code_changed": false,
+  "native_built_or_loaded": false,
+  "frozen_baseline_changed": false,
+  "published": false,
+  "real_trace_used": false,
+  "checks": {
+    "errors": [],
+    "negative_fixtures": [
+      {
+        "case": "topic-wide owner takeover",
+        "rejected": true
+      },
+      {
+        "case": "research accepted promoted online",
+        "rejected": true
+      },
+      {
+        "case": "author digest mismatch",
+        "rejected": true
+      },
+      {
+        "case": "fake native validation",
+        "rejected": true
+      },
+      {
+        "case": "silently rebind P03 to P04",
+        "rejected": true
+      },
+      {
+        "case": "resume R14",
+        "rejected": true
+      }
+    ],
+    "logic_examples": "offline_not_native_acceptance"
+  }
+}

@@ -1,0 +1,3230 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "bundle": {
+    "revision": 2,
+    "author": "探合成",
+    "date": "2026-10-18",
+    "reviewer": "RG1 核绘制",
+    "state": "revision2_submitted_for_independent_review_not_accepted",
+    "product_implementation_changed": false,
+    "production_approval": false,
+    "revision_scope": [
+      "RP04.P02"
+    ]
+  },
+  "topic_id": "RP04",
+  "topic_name": "BufferQueue、SurfaceFlinger 与实际呈现",
+  "question": "生产/消费/归还/Fence/呈现各自的身份与终点是什么？前帧积压与背压的可核关系如何建立？",
+  "objectives": [
+    "jank"
+  ],
+  "analysis_objectives": [
+    "frame_jank"
+  ],
+  "r00": {
+    "topic_id": "RP04",
+    "owner": "A10",
+    "secondary_owner": "A06 cross-frame",
+    "reviewer": "RG1",
+    "existing": {
+      "k01_refs": [
+        "bufferqueue_wait",
+        "buffer_release"
+      ],
+      "conclusion": "同队列 release 的局部复用已接二级（原样传递 release Fence，不要求提前等 GPU）；多输出与队列/图层/Fence 运行时身份仍缺。"
+    },
+    "gap_ids": [
+      "GAP.RP04.multi-output-association",
+      "GAP.RP04.queue-layer-fence-identity"
+    ],
+    "index_path": "src/perfsage/knowledge/research_pool_index.json",
+    "index_sha256": "c09453d88cf7bc27858c2171a1b57c4d87f1e4978eb4ab1e877f57664cf35b21",
+    "k01_path": "src/perfsage/knowledge/knowledge_coverage_matrix.json",
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "r00_frozen_k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "frozen_digest_matches_current": true
+  },
+  "project_snapshot": {
+    "head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "working_tree_has_other_inflight_changes": true,
+    "identity_basis": "current per-file SHA256; HEAD alone cannot reproduce working tree",
+    "read_contract_refs": [
+      {
+        "project_path": "AGENTS.md",
+        "sha256": "6348e3d188e8aef4266d1943fb6e3c9fb70e2b83619b7cd09c8f94fab1040e52"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/README.md",
+        "sha256": "1b76ca23c1897b5adaaa849d1540e4aeb8f0edb493af80f97a14962df07b14ec"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/priority-and-depth.md",
+        "sha256": "9b05d3c0b674b15173ae88abf22ff20fc6772b6fa1daf8d280a7cf6b8e421461"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/research-parallel-checklist.md",
+        "sha256": "ec3e3c34d79cc8459c8fa10f3def4b3feec84849f6648c3f314b3ddfcde7c210"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/design-addendum.md",
+        "sha256": "0ae25335624212a80809f88da544053091b06781acf8796a245cb0211e885dd9"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/research-deliveries/README.md",
+        "sha256": "9def876aa155d4192d0b6efb6d16e6f8a1514054f2a5f2f6183aa9c92e729e4e"
+      },
+      {
+        "project_path": "docs/agent-tasks/implementation-v2/research-pool/README.md",
+        "sha256": "8063cd45b5bacc902eea3257ff39149913c279f07dd197d86e2a860152daf1ec"
+      },
+      {
+        "project_path": "docs/agent-tasks/sprint-20261018/A17-handoff.md",
+        "sha256": "36fc1b341aef48096581ac9cb3bbd38dd09772c0b19612e2f4aab9b80c61d59c"
+      },
+      {
+        "project_path": "docs/native-buffer-backpressure.md",
+        "sha256": "fb05756c37eb6da6ab552137ae0933c4cbbcb1327456259c5058a76f1d513712"
+      },
+      {
+        "project_path": "docs/native-buffer-release-solution.md",
+        "sha256": "e2e030428c8d9a477aa2275400b5727e0be7838f86e0732c0db3d9a6afa4653f"
+      },
+      {
+        "project_path": "docs/native-layer-presentation.md",
+        "sha256": "4a7b05a7eed5f36a4701716736989599f618952f9b72d45b805bc3ed1097265d"
+      },
+      {
+        "project_path": "docs/architecture-v1/README.md",
+        "sha256": "1fdff16c860ccef6e4882c0950c3d671b14086bfa936e1757218631451ffca0f"
+      },
+      {
+        "project_path": "docs/architecture-v1/contracts.md",
+        "sha256": "0c3ad4bb01d88904e654285967119916f2f3aee758d37161193ca015a7b75fb8"
+      },
+      {
+        "project_path": "docs/architecture-v1/migration.md",
+        "sha256": "51dcb95cbcde1e297bcb2bfe273dfa0fa7cc99c1f7924e8ec368f96fdf363cc6"
+      }
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "S01",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+      "path": "surface/src/buffer_queue.cpp",
+      "line_ranges": [
+        [
+          49,
+          49
+        ],
+        [
+          73,
+          78
+        ],
+        [
+          298,
+          301
+        ],
+        [
+          341,
+          415
+        ],
+        [
+          662,
+          689
+        ],
+        [
+          836,
+          875
+        ],
+        [
+          903,
+          927
+        ],
+        [
+          1118,
+          1150
+        ]
+      ],
+      "exact_excerpt": "return id | counter.fetch_add(1, std::memory_order_relaxed);\nwaitReqCon_.notify_all();",
+      "sha256": "326700c6e6cfabf3b9a2bcb94cd88c91bee832b7d3d92acd69347abaedcf4361",
+      "local_public_source_ref": "outputs/buffer-solution-20261017/sources/oh/surface/src/buffer_queue.cpp",
+      "receipt_ref": "outputs/buffer-solution-20261017/research-receipt.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/buffer_queue.cpp",
+      "emission_and_control_flow": "Request marker follows allocation-condition wait but precedes free/allocate/capacity branch. Flush marker precedes status/config validation. Acquire sequence emitted only on successful dirty pop. Release identity after acquired/attached validation, then save/merge Fence and notify. Factory PID<<32 plus uint32 counter.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S02",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "blob": "4d139db3a9e8b89655e34b9336ad7a2704bf8c19",
+      "path": "surface/src/native_window.cpp",
+      "line_ranges": [
+        [
+          197,
+          225
+        ]
+      ],
+      "exact_excerpt": "*fenceFd = releaseFence->Dup();",
+      "sha256": "b34e2fd86894c42b8c8db977f689966a9e0c504bc8c920caa12f5fe864531104",
+      "local_public_source_ref": "outputs/buffer-solution-20261017/sources/oh/surface/src/native_window.cpp",
+      "receipt_ref": "outputs/buffer-solution-20261017/research-receipt.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/native_window.cpp",
+      "emission_and_control_flow": "Successful native request returns duplicated release Fence; returned Buffer is not permission to overwrite before Fence.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S03",
+      "repository": "https://github.com/openharmony/graphic_graphic_surface",
+      "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+      "blob": "5e14ee8d20bf43cd1ada623902c7e066845e40c6",
+      "path": "sync_fence/src/sync_fence.cpp",
+      "line_ranges": [
+        [
+          65,
+          90
+        ]
+      ],
+      "exact_excerpt": "retCode = poll(&pollfds, 1, timeout);",
+      "sha256": "4258e7c1909989a9eeab1499c3cec967d4c8d9e48356f3d6de1a132ca5385374",
+      "local_public_source_ref": "outputs/buffer-solution-20261017/sources/oh/sync_fence/src/sync_fence.cpp",
+      "receipt_ref": "outputs/buffer-solution-20261017/research-receipt.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/sync_fence/src/sync_fence.cpp",
+      "emission_and_control_flow": "Wait uses poll with timeout/error handling, no independent same-name Trace emitter in reviewed function.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S04",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+      "path": "libs/gui/BufferQueueProducer.cpp",
+      "line_ranges": [
+        [
+          342,
+          469
+        ],
+        [
+          515,
+          549
+        ],
+        [
+          599,
+          650
+        ]
+      ],
+      "exact_excerpt": "mCore->mDequeueCondition.wait(lock);",
+      "sha256": "5486f236decd9db98e89bb23c9f726f374f38bbc613979f4c3befea27671cd2b",
+      "local_public_source_ref": "outputs/aosp16-drawing-audit-20261017/sources/aosp-native/libs/gui/BufferQueueProducer.cpp",
+      "receipt_ref": "outputs/aosp16-drawing-audit-20261017/expanded-sources.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueProducer.cpp",
+      "emission_and_control_flow": "dequeue may wait for allocation; free-slot loop branches across abandon, counts, shared/nonblocking/timeout/build flags; wait helper has no separate same-name Trace.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S05",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "4681c9ecbe9a57ec4e270742ff2e6b5e014acc7f",
+      "path": "libs/gui/BufferQueueConsumer.cpp",
+      "line_ranges": [
+        [
+          482,
+          568
+        ]
+      ],
+      "exact_excerpt": "ATRACE_BUFFER_INDEX(slot);\nmSlots[slot].mFence = releaseFence;",
+      "sha256": "a50ec8ce80934dfa10fdac95bb9fbb8921337a216fb26cb375894caf530d1fcd",
+      "local_public_source_ref": "outputs/aosp16-drawing-audit-20261017/sources/aosp-native/libs/gui/BufferQueueConsumer.cpp",
+      "receipt_ref": "outputs/aosp16-drawing-audit-20261017/expanded-sources.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueConsumer.cpp",
+      "emission_and_control_flow": "ATRACE_CALL/slot before parameter, stale frameNumber and acquired-state checks. Valid path saves releaseFence, frees state, notifies; shared exceptions remain.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S06",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "5b0f21de917d38ca2429ec132080e4ecd15a6542",
+      "path": "libs/gui/BLASTBufferQueue.cpp",
+      "line_ranges": [
+        [
+          476,
+          546
+        ],
+        [
+          553,
+          614
+        ],
+        [
+          639,
+          711
+        ],
+        [
+          1003,
+          1008
+        ]
+      ],
+      "exact_excerpt": "t->setBuffer(mSurfaceControl, buffer, fence, bufferItem.mFrameNumber, mProducerId,\nmPendingFrameTimelines.front().first == bufferItem.mFrameNumber) {",
+      "sha256": "47fa264627943dfba111b5e50b074adcfcb64a4257045b772e9f874617ea009b",
+      "local_public_source_ref": "outputs/aosp16-drawing-audit-20261017/sources/aosp-native/libs/gui/BLASTBufferQueue.cpp",
+      "receipt_ref": "outputs/aosp16-drawing-audit-20261017/expanded-sources.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BLASTBufferQueue.cpp",
+      "emission_and_control_flow": "Successful acquire frame trace precedes empty/reject checks. Post-reject setBuffer carries SurfaceControl, buffer, Fence, frameNumber, producerId; timeline info only for exact frameNumber. Pending hold/fake callbacks do not equal BQ release or presentation.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S07",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "00a61a5ab61909aba100f2c5d96d09dd2d6ee75f",
+      "path": "services/surfaceflinger/CompositionEngine/src/Output.cpp",
+      "line_ranges": [
+        [
+          1636,
+          1693
+        ]
+      ],
+      "exact_excerpt": "layer->getLayerFE().setReleaseFence(releaseFence);\nlayer->setReleaseFence(frame.presentFence);",
+      "sha256": "751851c43a9b9a76245d4ef5186102b1ebcf55d09326f8064a95af81fbdf30ea",
+      "local_public_source_ref": "outputs/aosp16-drawing-audit-20261017/sources/aosp-native/services/surfaceflinger/CompositionEngine/src/Output.cpp",
+      "receipt_ref": "outputs/aosp16-drawing-audit-20261017/expanded-sources.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/CompositionEngine/src/Output.cpp",
+      "emission_and_control_flow": "Per-output release uses current frame layer Fence for previous Buffer, may merge client-target acquire Fence; removed layers can receive present Fence.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S08",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "42a77fd84492d8f5ab221c0d20773a0b051f497e",
+      "path": "services/surfaceflinger/SurfaceFlinger.cpp",
+      "line_ranges": [
+        [
+          3263,
+          3311
+        ]
+      ],
+      "exact_excerpt": "auto presentFence = getHwComposer().getPresentFence(id);\nmFrameTimeline->setSfPresent(presentTime.ns(), pacesetterPresentFenceTime,",
+      "sha256": "bce56c928dfe2fb858229959340c087ea40b93b3cc6791e853fdbedaaa9ba479",
+      "local_public_source_ref": "outputs/aosp16-drawing-audit-20261017/sources/aosp-native/services/surfaceflinger/SurfaceFlinger.cpp",
+      "receipt_ref": "outputs/aosp16-drawing-audit-20261017/expanded-sources.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/SurfaceFlinger.cpp",
+      "emission_and_control_flow": "Physical-display loop gathers present/GPU fences; FrameTimeline receives pacesetter-selected fences.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S09",
+      "repository": "https://android.googlesource.com/platform/frameworks/native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "blob": "51d4078987328907d10aba8c63cf08f5c09ada1b",
+      "path": "services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+      "line_ranges": [
+        [
+          795,
+          871
+        ],
+        [
+          1053,
+          1082
+        ],
+        [
+          1142,
+          1166
+        ],
+        [
+          1324,
+          1371
+        ]
+      ],
+      "exact_excerpt": "actualSurfaceFrameStartEvent->set_display_frame_token(displayFrameToken);\nstatic_cast<uint64_t>(mSurfaceFlingerActuals.presentTime + monoBootOffset));",
+      "sha256": "8878dbf1e95b9023a56026a3f319c0b763bd1ef878c4fe511a45bc084147be2a",
+      "local_public_source_ref": "outputs/aosp16-drawing-audit-20261017/sources/aosp-native/services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+      "receipt_ref": "outputs/aosp16-drawing-audit-20261017/expanded-sources.json",
+      "verification": "fixed_bytes_manifest_SHA256_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+      "emission_and_control_flow": "Surface actual start encodes PID/token/display token/layer; non-dropped end uses app endTime. Display actual end uses presentTime. BOOTTIME + offset, cookie pairing. Invalid presentation times/expired prediction constrain classification; not target visibility.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S10",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "003b8dda9f161460ac6633c157b185e920151cf7",
+      "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+      "line_ranges": [
+        [
+          996,
+          1024
+        ]
+      ],
+      "exact_excerpt": "if (IsTagEnabled(HITRACE_TAG_GRAPHIC_AGP)) {",
+      "sha256": "4cee511747f2aba9ff0b5be6c45eac1140132d1bdb780bf8256e69a370363631",
+      "local_public_source_ref": "outputs/public-code-baseline-20261015/graphic.git",
+      "receipt_ref": "R00 oh-graphic fixed commit git show",
+      "verification": "fixed_commit_git_show_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+      "emission_and_control_flow": "Acquire failure/null Buffer returns before node-success Trace; GRAPHIC_AGP tag gates node/parent/sequence emission.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    },
+    {
+      "id": "S11",
+      "repository": "https://github.com/openharmony/graphic_graphic_2d",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+      "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+      "line_ranges": [
+        [
+          265,
+          333
+        ]
+      ],
+      "exact_excerpt": "bool doRepaint = output->IsDeviceValid() && !shouldDropFrame;\noutput->ReleaseLayers(releaseFence_);",
+      "sha256": "ea1d6899a0e0daa3f206000ec0dc18dc55aa3f82f523b8f93f1658363a045a85",
+      "local_public_source_ref": "outputs/public-code-baseline-20261015/graphic.git",
+      "receipt_ref": "R00 oh-graphic fixed commit git show",
+      "verification": "fixed_commit_git_show_Git_blob_and_excerpt_verified",
+      "source_claim": "source_verified",
+      "trace_observed_this_run": false,
+      "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+      "emission_and_control_flow": "CommitLayers wraps conditional Repaint; ReleaseLayers and notifications can still execute when repaint skipped. No per-buffer display-success assertion.",
+      "capture_semantics": "source-verified and conditional on exact build/category/complete collection; not a Trace observation this run"
+    }
+  ],
+  "context_source_refs": [
+    {
+      "id": "R00-aosp-base-context",
+      "repository": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "use": "R00 context pin only; no new base/HWUI conclusion or full re-audit claimed"
+    }
+  ],
+  "current_implementation_refs": [
+    {
+      "ref_id": "C01",
+      "project_path": "native/unit_buffer_dependencies.cpp",
+      "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+      "line_ranges": [
+        [
+          42,
+          51
+        ],
+        [
+          121,
+          160
+        ],
+        [
+          162,
+          288
+        ],
+        [
+          290,
+          366
+        ],
+        [
+          371,
+          425
+        ]
+      ],
+      "meaning": "wait/raw wake/queue/generation; bounded work; false ownership/presentation",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C02",
+      "project_path": "native/unit_investigation.cpp",
+      "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+      "line_ranges": [
+        [
+          358,
+          365
+        ],
+        [
+          414,
+          424
+        ],
+        [
+          2198,
+          2203
+        ],
+        [
+          2467,
+          2470
+        ]
+      ],
+      "meaning": "UnitQueryPort common/recursive call chain",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C03",
+      "project_path": "native/unit_buffer_solution.cpp",
+      "sha256": "d6c5d4149a8cd0dd3570533cdb70bebca9ea00836febc50a68413a414e5c1fb0",
+      "line_ranges": [
+        [
+          24,
+          79
+        ]
+      ],
+      "meaning": "same Fence resource/effect contract",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C04",
+      "project_path": "native/unit_optimization_evidence.cpp",
+      "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85",
+      "line_ranges": [
+        [
+          111,
+          141
+        ]
+      ],
+      "meaning": "build/component/source gate and prepare_buffer_release_change call",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C05",
+      "project_path": "native/unit_optimization_advisor.cpp",
+      "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+      "line_ranges": [
+        [
+          75,
+          130
+        ],
+        [
+          230,
+          250
+        ]
+      ],
+      "meaning": "same_queue_release gate and recipe composer",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C06",
+      "project_path": "native/unit_content_paths.cpp",
+      "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+      "line_ranges": [
+        [
+          25,
+          45
+        ],
+        [
+          67,
+          94
+        ],
+        [
+          188,
+          243
+        ],
+        [
+          327,
+          458
+        ],
+        [
+          487,
+          516
+        ]
+      ],
+      "meaning": "signed queue keys; Binder/cycle/batch/node; count is not causal detector",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C07",
+      "project_path": "native/analysis_unit_contract.h",
+      "sha256": "7487f57d64a4ba90d5a90b868d2061481debf4e54a10a1e35a5ec06d6c3a4553",
+      "line_ranges": [
+        [
+          18,
+          18
+        ]
+      ],
+      "meaning": "I=int64_t",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C08",
+      "project_path": "native/unit_sources.cpp",
+      "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+      "line_ranges": [
+        [
+          844,
+          899
+        ],
+        [
+          1083,
+          1084
+        ]
+      ],
+      "meaning": "native standard SQLite FrameTimeline import",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C09",
+      "project_path": "native/unit_scopes.cpp",
+      "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+      "line_ranges": [
+        [
+          3265,
+          3279
+        ]
+      ],
+      "meaning": "existing frame_links invoke presentation index",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C10",
+      "project_path": "native/unit_presentation.cpp",
+      "sha256": "95cd83ba73cc9de077be53f4ec5b3f55b5c1b580e3959c00d231e86a17df2785",
+      "line_ranges": [
+        [
+          9,
+          26
+        ],
+        [
+          28,
+          100
+        ]
+      ],
+      "meaning": "unique record; separate app/display endpoints; physical output unavailable",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C11",
+      "project_path": "native/fact_store.h",
+      "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+      "line_ranges": [
+        [
+          12,
+          43
+        ]
+      ],
+      "meaning": "boundary-only exact IdentityInteger alternative requires consumer audit",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C12",
+      "project_path": "native/fact_store.cpp",
+      "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+      "line_ranges": [
+        [
+          1032,
+          1038
+        ],
+        [
+          1065,
+          1071
+        ]
+      ],
+      "meaning": "IdentityInteger is not durable fact scalar",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C13",
+      "project_path": "native/unit_finding_projection.h",
+      "sha256": "8edd082b0f141a6385dea64f02691879b3fe0f5935a9d39859abce9d80c4b7e5",
+      "line_ranges": [
+        [
+          73,
+          78
+        ]
+      ],
+      "meaning": "projection only",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C14",
+      "project_path": "src/perfsage/vnext/legacy_report_adapter.py",
+      "sha256": "30c08da4ef72e6817c72a2755070b06816d8a91d38fbc9fd3c4df2d499feb545",
+      "line_ranges": [
+        [
+          1043,
+          1045
+        ]
+      ],
+      "meaning": "saved result projection",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "C15",
+      "project_path": "static/report.js",
+      "sha256": "30c7b565a5bd276286d2da9cad343c0104a428ee05b25655c4356bc339e5f756",
+      "line_ranges": [
+        [
+          542,
+          542
+        ]
+      ],
+      "meaning": "display record with unresolved target visibility",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "T01",
+      "project_path": "tests/test_native_buffer_backpressure.py",
+      "sha256": "7816049e3a60f984c11e0198736bc6da900d553631f0e1526c61717767d9b0ea",
+      "line_ranges": [
+        [
+          105,
+          145
+        ],
+        [
+          151,
+          180
+        ],
+        [
+          191,
+          235
+        ]
+      ],
+      "meaning": "existing synthetic production ABI tests; read not run",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "T02",
+      "project_path": "tests/test_native_buffer_release_solution.py",
+      "sha256": "d4f8d249172bcd18b5e42c9c8c2dff103fc74a5600305d02e2979806c2536a5c",
+      "line_ranges": [
+        [
+          89,
+          150
+        ]
+      ],
+      "meaning": "existing generation/Fence/source tests; read not run",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "T03",
+      "project_path": "tests/test_native_presentation.py",
+      "sha256": "66814d7b5c513e7adaa0b52018c18e8e48d0aba428e3242ecf9d235506f5fa86",
+      "line_ranges": [
+        [
+          9,
+          40
+        ],
+        [
+          53,
+          140
+        ]
+      ],
+      "meaning": "synthetic standard SQLite/native import; read not run",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    },
+    {
+      "ref_id": "T04",
+      "project_path": "tests/native_content_paths.cpp",
+      "sha256": "fd47e9e88b10a86d4ac1e3ce5bcef06bec1a36c4587410541395fc56f6690900",
+      "line_ranges": [
+        [
+          19,
+          96
+        ],
+        [
+          179,
+          211
+        ]
+      ],
+      "meaning": "native low queue fixture; UINT64_MAX node, no high queue fixture",
+      "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+    }
+  ],
+  "coverage": [
+    {
+      "gap_id": "GAP.RP04.multi-output-association",
+      "disposition": "needs_context",
+      "existing": "standard unique DisplayFrame record validation implemented",
+      "standard_only_disposition": "no_observable_rule",
+      "proposals": [
+        "RP04.P03"
+      ],
+      "required_facts": [
+        "physical output/layer incarnation",
+        "per-output Fence role, signal and result",
+        "complete intended output set"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP04.queue-layer-fence-identity",
+      "disposition": "needs_context",
+      "subquestions": [
+        {
+          "edge": "OH queue sequence to acquired node to same-cycle work",
+          "disposition": "implemented",
+          "refs": [
+            "C06",
+            "T04"
+          ],
+          "limit": "capture conditional; no per-buffer presentation"
+        },
+        {
+          "edge": "AOSP bare release/slot to successful same queue generation",
+          "disposition": "no_observable_rule",
+          "refs": [
+            "S04",
+            "S05",
+            "T01"
+          ]
+        },
+        {
+          "edge": "ordinary OH command transaction to node set",
+          "disposition": "needs_context",
+          "existing_requirement": "docs/native-layer-presentation.md; RP06/RP07/RP08 retain ownership"
+        },
+        {
+          "edge": "successful queue/layer generation to output Fence to target visible",
+          "disposition": "needs_context",
+          "refs": [
+            "S06",
+            "S07",
+            "S08",
+            "S09"
+          ]
+        }
+      ],
+      "proposals": [
+        "RP04.P01",
+        "RP04.P03"
+      ]
+    },
+    {
+      "gap_id": "RP04.new.uint64-content-path-domain",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "verified": "static signed queue domain divergence",
+      "unknown": "high-bit runtime incidence under fixed positive PID allocator",
+      "proposals": [
+        "RP04.P02"
+      ]
+    },
+    {
+      "gap_id": "RP04.new.backlog-witness",
+      "new_gap": true,
+      "disposition": "needs_context",
+      "verified": "local handoff evidence exists; no current cross-frame detector claimed",
+      "proposals": [
+        "RP04.P04"
+      ],
+      "overlap_owner": "RP18/A06 O04"
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP04.P01",
+      "question_id": "R00-RP04.release-responsibility",
+      "proposal_type": "mechanism_and_optimization_reuse",
+      "status": "existing_reuse_no_new_implementation",
+      "question": "Can release explain progress without assigning the whole wait or presentation to its releaser?",
+      "mechanism": "Observed API wait union -> existing admitted raw wake path -> same host queue release -> existing worker conclusions. BR1 independently binds an observed generation, last CPU use and unchanged covering release Fence.",
+      "optimization_action": "Reuse existing reviewed swap of independent work and ReleaseBuffer; no duplicate BR1 implementation or default buffer increase.",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S01",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "line_ranges": [
+            [
+              49,
+              49
+            ],
+            [
+              73,
+              78
+            ],
+            [
+              298,
+              301
+            ],
+            [
+              341,
+              415
+            ],
+            [
+              662,
+              689
+            ],
+            [
+              836,
+              875
+            ],
+            [
+              903,
+              927
+            ],
+            [
+              1118,
+              1150
+            ]
+          ],
+          "exact_excerpt": "return id | counter.fetch_add(1, std::memory_order_relaxed);\nwaitReqCon_.notify_all();",
+          "emission_and_control_flow": "Request marker follows allocation-condition wait but precedes free/allocate/capacity branch. Flush marker precedes status/config validation. Acquire sequence emitted only on successful dirty pop. Release identity after acquired/attached validation, then save/merge Fence and notify. Factory PID<<32 plus uint32 counter."
+        },
+        {
+          "source_ref": "S02",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "4d139db3a9e8b89655e34b9336ad7a2704bf8c19",
+          "path": "surface/src/native_window.cpp",
+          "line_ranges": [
+            [
+              197,
+              225
+            ]
+          ],
+          "exact_excerpt": "*fenceFd = releaseFence->Dup();",
+          "emission_and_control_flow": "Successful native request returns duplicated release Fence; returned Buffer is not permission to overwrite before Fence."
+        },
+        {
+          "source_ref": "S03",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "5e14ee8d20bf43cd1ada623902c7e066845e40c6",
+          "path": "sync_fence/src/sync_fence.cpp",
+          "line_ranges": [
+            [
+              65,
+              90
+            ]
+          ],
+          "exact_excerpt": "retCode = poll(&pollfds, 1, timeout);",
+          "emission_and_control_flow": "Wait uses poll with timeout/error handling, no independent same-name Trace emitter in reviewed function."
+        },
+        {
+          "source_ref": "S04",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "line_ranges": [
+            [
+              342,
+              469
+            ],
+            [
+              515,
+              549
+            ],
+            [
+              599,
+              650
+            ]
+          ],
+          "exact_excerpt": "mCore->mDequeueCondition.wait(lock);",
+          "emission_and_control_flow": "dequeue may wait for allocation; free-slot loop branches across abandon, counts, shared/nonblocking/timeout/build flags; wait helper has no separate same-name Trace."
+        },
+        {
+          "source_ref": "S05",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "4681c9ecbe9a57ec4e270742ff2e6b5e014acc7f",
+          "path": "libs/gui/BufferQueueConsumer.cpp",
+          "line_ranges": [
+            [
+              482,
+              568
+            ]
+          ],
+          "exact_excerpt": "ATRACE_BUFFER_INDEX(slot);\nmSlots[slot].mFence = releaseFence;",
+          "emission_and_control_flow": "ATRACE_CALL/slot before parameter, stale frameNumber and acquired-state checks. Valid path saves releaseFence, frees state, notifies; shared exceptions remain."
+        },
+        {
+          "source_ref": "S07",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "00a61a5ab61909aba100f2c5d96d09dd2d6ee75f",
+          "path": "services/surfaceflinger/CompositionEngine/src/Output.cpp",
+          "line_ranges": [
+            [
+              1636,
+              1693
+            ]
+          ],
+          "exact_excerpt": "layer->getLayerFE().setReleaseFence(releaseFence);\nlayer->setReleaseFence(frame.presentFence);",
+          "emission_and_control_flow": "Per-output release uses current frame layer Fence for previous Buffer, may merge client-target acquire Fence; removed layers can receive present Fence."
+        },
+        {
+          "source_ref": "S11",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "line_ranges": [
+            [
+              265,
+              333
+            ]
+          ],
+          "exact_excerpt": "bool doRepaint = output->IsDeviceValid() && !shouldDropFrame;\noutput->ReleaseLayers(releaseFence_);",
+          "emission_and_control_flow": "CommitLayers wraps conditional Repaint; ReleaseLayers and notifications can still execute when repaint skipped. No per-buffer display-success assertion."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C01",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+          "line_ranges": [
+            [
+              42,
+              51
+            ],
+            [
+              121,
+              160
+            ],
+            [
+              162,
+              288
+            ],
+            [
+              290,
+              366
+            ],
+            [
+              371,
+              425
+            ]
+          ],
+          "meaning": "wait/raw wake/queue/generation; bounded work; false ownership/presentation",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C02",
+          "project_path": "native/unit_investigation.cpp",
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "line_ranges": [
+            [
+              358,
+              365
+            ],
+            [
+              414,
+              424
+            ],
+            [
+              2198,
+              2203
+            ],
+            [
+              2467,
+              2470
+            ]
+          ],
+          "meaning": "UnitQueryPort common/recursive call chain",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C03",
+          "project_path": "native/unit_buffer_solution.cpp",
+          "sha256": "d6c5d4149a8cd0dd3570533cdb70bebca9ea00836febc50a68413a414e5c1fb0",
+          "line_ranges": [
+            [
+              24,
+              79
+            ]
+          ],
+          "meaning": "same Fence resource/effect contract",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C04",
+          "project_path": "native/unit_optimization_evidence.cpp",
+          "sha256": "547677d2355976ee9be6bb62b93d11bc02307cfba3e3717e640c2086884afc85",
+          "line_ranges": [
+            [
+              111,
+              141
+            ]
+          ],
+          "meaning": "build/component/source gate and prepare_buffer_release_change call",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C05",
+          "project_path": "native/unit_optimization_advisor.cpp",
+          "sha256": "7f5545a5200549044b18a89621e23453f3b1ae900d8517cabaabbaf61b78f497",
+          "line_ranges": [
+            [
+              75,
+              130
+            ],
+            [
+              230,
+              250
+            ]
+          ],
+          "meaning": "same_queue_release gate and recipe composer",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T01",
+          "project_path": "tests/test_native_buffer_backpressure.py",
+          "sha256": "7816049e3a60f984c11e0198736bc6da900d553631f0e1526c61717767d9b0ea",
+          "line_ranges": [
+            [
+              105,
+              145
+            ],
+            [
+              151,
+              180
+            ],
+            [
+              191,
+              235
+            ]
+          ],
+          "meaning": "existing synthetic production ABI tests; read not run",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T02",
+          "project_path": "tests/test_native_buffer_release_solution.py",
+          "sha256": "d4f8d249172bcd18b5e42c9c8c2dff103fc74a5600305d02e2979806c2536a5c",
+          "line_ranges": [
+            [
+              89,
+              150
+            ]
+          ],
+          "meaning": "existing generation/Fence/source tests; read not run",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        }
+      ],
+      "required_facts": [
+        "closed synchronous producer calls and measured Sleep/D/IO",
+        "raw wake references in admitted dependency graph",
+        "unique host process and full queue identity",
+        "Acquire parent/sequence and first Release generation",
+        "L2 actual source preimage/build mapping and uniquely bound last CPU use/independent positive Running work intersecting wait",
+        "reviewed all-path one-release and same covering Fence resource-effect contract"
+      ],
+      "observable_edges": [
+        {
+          "edge": "release call -> raw wake -> RequestBuffer progress",
+          "status": "implemented_conditional_on_capture"
+        },
+        {
+          "edge": "generation -> last use/Fence coverage",
+          "status": "external_source_contract_required_not_Trace_self_proven"
+        },
+        {
+          "edge": "release -> displayed current Buffer",
+          "status": "not_proven"
+        }
+      ],
+      "causal_conditions": [
+        "measure only producer wait union; do not add worker elapsed time",
+        "same queue explains a handoff, not full occupancy or delay ownership",
+        "unsignaled Fence may be forwarded if it covers every asynchronous use and no later CPU access remains",
+        "independent work and all error/cancel paths must preserve ordering and single release"
+      ],
+      "counterexamples": [
+        "bare AOSP release is traced before stale-slot/state validation",
+        "missing wake, wrong queue, async/incomplete Acquire, intervening Release or reacquire",
+        "hidden alias, work still touches Buffer/Fence, error double release or replaced Fence",
+        "earlier handoff only moves bottleneck to same pending Fence"
+      ],
+      "version_scope": {
+        "upstream": [
+          "S01",
+          "S04",
+          "S05",
+          "S07",
+          "S11"
+        ],
+        "device_applicability": "requires exact build/capture mapping; public source is reference only",
+        "trace_observed_this_run": false
+      },
+      "before_after_behavior": {
+        "before": "Existing BR1 already performs this bounded evidence and source-contract admission.",
+        "after": "No new product behavior requested; keep delay_owner_claim=false, presentation_claim=false and estimated_gain_ns=null.",
+        "transform": "submit(buffer,fence); work(); ReleaseBuffer(buffer,fence); -> submit(buffer,fence); ReleaseBuffer(buffer,fence); work(); only within existing reviewed domain",
+        "overlap_is_gain": false
+      },
+      "implementation_target": {
+        "owners": [
+          "A10",
+          "BR1 original owner"
+        ],
+        "cpp": [
+          "BufferDependencyIndex::investigate/release_facts",
+          "prepare_buffer_release_change",
+          "existing advisor/source verification composition"
+        ],
+        "python": "assembly/publication only",
+        "work_needed": "none for verified existing subset"
+      },
+      "budget_cost": {
+        "additional_queries": 0,
+        "additional_traversals": 0,
+        "pre_release_call_cap": 128,
+        "cost": "existing borrowed Source index and admitted contribution ranges; no benchmark this run"
+      },
+      "test_cases": [
+        {
+          "test_id": "P01.T1",
+          "kind": "existing_positive",
+          "input": "synthetic multi-hop raw wake and same host queue",
+          "expected": "wait union130ms, one same-queue link, presentation/delay-owner false",
+          "existing_test_ref": "tests/test_native_buffer_backpressure.py:105",
+          "execution_status": "read_not_run"
+        },
+        {
+          "test_id": "P01.T2",
+          "kind": "existing_negative",
+          "input": "AOSP bare release/slot or missing raw wake",
+          "expected": "observation only, no same-queue promotion",
+          "existing_test_ref": "tests/test_native_buffer_backpressure.py:125",
+          "execution_status": "read_not_run"
+        },
+        {
+          "test_id": "P01.T3",
+          "kind": "existing_positive",
+          "input": "complete generation/source contract and same pending Fence",
+          "expected": "L2 allowed; Fence unchanged; overlap not gain",
+          "existing_test_ref": "tests/test_native_buffer_release_solution.py:89",
+          "execution_status": "read_not_run"
+        },
+        {
+          "test_id": "P01.T4",
+          "kind": "existing_negative",
+          "input": "wrong sequence/intervening Release/invalid Fence/source hash/effect semantics",
+          "expected": "keep L1 or unknown; original primary and statistics unchanged",
+          "existing_test_ref": "tests/test_native_buffer_release_solution.py:108",
+          "execution_status": "read_not_run"
+        }
+      ],
+      "missing": [
+        "no real device sample or benefit inspected",
+        "resource effects cannot be proven from Trace alone",
+        "ordinary AOSP slot data lacks successful same-queue frame generation"
+      ],
+      "duplicate_of": [
+        "K01:bufferqueue_wait",
+        "K01:buffer_release",
+        "BR1:docs/native-buffer-release-solution.md"
+      ],
+      "knowledge_status": "existing_code_reuse_no_new_activation"
+    },
+    {
+      "proposal_key": "RP04.P02",
+      "question_id": "R00-RP04.queue-identity-domain",
+      "proposal_type": "matching",
+      "status": "revised_research_candidate_pending_independent_review",
+      "new_gap": "RP04.new.uint64-content-path-domain",
+      "question": "Does content association use the same unsigned queue identity domain as its emitter and dependency index?",
+      "mechanism": "Current content association accepts queue decimal identities in [0,INT64_MAX] and emits an exact JSON integer token; BufferDependencyIndex accepts [0,UINT64_MAX] and emits canonical decimal strings. This domain difference is source-verified, not a proven defect on a supported real build. Standard JS numeric consumption can lose identity already inside the signed domain.",
+      "optimization_action": null,
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S01",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "line_ranges": [
+            [
+              49,
+              49
+            ],
+            [
+              73,
+              78
+            ],
+            [
+              298,
+              301
+            ],
+            [
+              341,
+              415
+            ],
+            [
+              662,
+              689
+            ],
+            [
+              836,
+              875
+            ],
+            [
+              903,
+              927
+            ],
+            [
+              1118,
+              1150
+            ]
+          ],
+          "exact_excerpt": "return id | counter.fetch_add(1, std::memory_order_relaxed);\nwaitReqCon_.notify_all();",
+          "emission_and_control_flow": "Request marker follows allocation-condition wait but precedes free/allocate/capacity branch. Flush marker precedes status/config validation. Acquire sequence emitted only on successful dirty pop. Release identity after acquired/attached validation, then save/merge Fence and notify. Factory PID<<32 plus uint32 counter."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C01",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+          "line_ranges": [
+            [
+              42,
+              51
+            ],
+            [
+              121,
+              160
+            ],
+            [
+              162,
+              288
+            ],
+            [
+              290,
+              366
+            ],
+            [
+              371,
+              425
+            ]
+          ],
+          "meaning": "wait/raw wake/queue/generation; bounded work; false ownership/presentation",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C06",
+          "project_path": "native/unit_content_paths.cpp",
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+          "line_ranges": [
+            [
+              25,
+              45
+            ],
+            [
+              67,
+              94
+            ],
+            [
+              188,
+              243
+            ],
+            [
+              327,
+              458
+            ],
+            [
+              487,
+              516
+            ]
+          ],
+          "meaning": "signed queue keys; Binder/cycle/batch/node; count is not causal detector",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C07",
+          "project_path": "native/analysis_unit_contract.h",
+          "sha256": "7487f57d64a4ba90d5a90b868d2061481debf4e54a10a1e35a5ec06d6c3a4553",
+          "line_ranges": [
+            [
+              18,
+              18
+            ]
+          ],
+          "meaning": "I=int64_t",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C11",
+          "project_path": "native/fact_store.h",
+          "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+          "line_ranges": [
+            [
+              12,
+              43
+            ]
+          ],
+          "meaning": "boundary-only exact IdentityInteger alternative requires consumer audit",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C12",
+          "project_path": "native/fact_store.cpp",
+          "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+          "line_ranges": [
+            [
+              1032,
+              1038
+            ],
+            [
+              1065,
+              1071
+            ]
+          ],
+          "meaning": "IdentityInteger is not durable fact scalar",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T04",
+          "project_path": "tests/native_content_paths.cpp",
+          "sha256": "fd47e9e88b10a86d4ac1e3ce5bcef06bec1a36c4587410541395fc56f6690900",
+          "line_ranges": [
+            [
+              19,
+              96
+            ],
+            [
+              179,
+              211
+            ]
+          ],
+          "meaning": "native low queue fixture; UINT64_MAX node, no high queue fixture",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        }
+      ],
+      "required_facts": [
+        "supported queue allocator domain and source grammar",
+        "host process/connection lifetime and queue/sequence generation",
+        "existing Binder/cycle/batch/application filter evidence",
+        "agreed output compatibility for exact queue_id without double conversion"
+      ],
+      "observable_edges": [
+        {
+          "edge": "fixed uint64 emitter spelling -> raw decimal name",
+          "status": "source_verified_not_trace_observed"
+        },
+        {
+          "edge": "raw names -> fact cache -> signed content index",
+          "status": "static_consumer_and_cache_audit_only_native_pipeline_not_run"
+        },
+        {
+          "edge": "signed domain -> exact Python JSON checkpoint",
+          "status": "source_audit_and_independent_language_fixture_passed"
+        },
+        {
+          "edge": "unsafe integer token -> JavaScript Number rounding",
+          "status": "independent_Node_fixture_reproduced_not_product_runtime"
+        },
+        {
+          "edge": "actual device high-bit allocator or report error",
+          "status": "unknown_no_real_trace_or_build_contract"
+        }
+      ],
+      "causal_conditions": [
+        "No support-domain expansion without concrete A10/A01 contract",
+        "Numeric identity precision is independent of causal gate proof",
+        "High-bit signed rejection is not a supported-device defect without domain evidence",
+        "New consumers use canonical decimal identity and source/process/lifecycle namespace",
+        "Preserve every existing causal gate and result/receipt invariants"
+      ],
+      "counterexamples": [
+        "only standard positive PID allocator: no demonstrated high-bit business case",
+        "UINT64_MAX+1/negative/fraction/repeated field must reject",
+        "same number in another process, wrong sequence/cycle or missing Binder must not link",
+        "silently converting queue_id JSON number to string violates compatibility",
+        "2^53 is exactly representable but not a safe integer domain guarantee",
+        "2^53+1 already loses JSON-to-JS exactness below INT64_MAX",
+        "IdentityInteger can emit a token yet queue receipt parser rejects it",
+        "old browser-rounded number cannot be repaired by String(number)",
+        "GetRealPid positive int32 bound remains a conditional premise, not verified device proof"
+      ],
+      "version_scope": {
+        "fixed_source": "S01 commit 173b05e1bd01657f1743e97bf24427a3855e7e15 blob 53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+        "current_runtime_domain": "content [0,INT64_MAX]; dependency strings [0,UINT64_MAX]; exact device allocator domain unknown",
+        "proposal": "phase1 additive exact string within current domain; phase2 full unsigned requires separate admission",
+        "business_incident": "not proven"
+      },
+      "before_after_behavior": {
+        "before": "content has exact I64 keys and integer queue_id; dependency has string queue_id; JS unsafe numeric tokens may round; high-bit content rejects",
+        "after_phase1": "same current signed associations and old queue_id plus explicit exact queue_id_decimal for new consumers",
+        "after_phase2": "only upon contract admission; typed uint64 keys and exact decimal boundary; high-bit legacy-field behavior frozen first",
+        "compatibility": "never silently change queue_id type or rely on IdentityInteger as a general persistence/JS solution; result capability/restore identity explicitly revised"
+      },
+      "implementation_target": {
+        "owners": [
+          "A10",
+          "A01 public contract/build",
+          "A02 saved receipt consumer",
+          "A07 report consumer"
+        ],
+        "cpp": [
+          "native/unit_content_paths.cpp::capture/Flush/Acquired/Data::flush_ids/reverse_fence dedup and projection",
+          "narrow shared unsigned parser only if useful; no second business rule"
+        ],
+        "python": "projection only for explicitly agreed schema increment",
+        "contracts": [
+          "contracts.md",
+          "uml-model.json",
+          "native ABI behavior tests"
+        ],
+        "work_needed": "Research only. Add exact identity boundary without support expansion first; independent review then owner implementation; no runtime defect/benefit claim."
+      },
+      "budget_cost": {
+        "complexity": "O(1) per <=20-digit identity; no extra scan/traversal",
+        "memory": "typed uint64+validity preferred; bounded decimal alternative",
+        "validation_required": "native build, raw synthetic ABI, lower-domain equivalence and parser/index timings; not performed"
+      },
+      "test_cases": [
+        {
+          "test_id": "P02.T1",
+          "kind": "positive",
+          "input": "replace queue123 in existing native fixture by9223372036854775808 and UINT64_MAX across Flush/Acquire",
+          "expected": "same producer/node/cycle/edges, exact queue; presentation unresolved",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P02.T2",
+          "kind": "negative",
+          "input": "UINT64_MAX+1,-1,1.0,repeated queueId, malformed envelope",
+          "expected": "unknown identity, no partial links",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P02.T3",
+          "kind": "negative",
+          "input": "same ID in other process/connection, wrong seq/cycle, missing Binder",
+          "expected": "no cross-association",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P02.T4",
+          "kind": "invariant",
+          "input": "all existing lower-ID cases via raw synthetic ABI; cache reopen/cancel/half-open bounds",
+          "expected": "old primary/statistics/budget/order and lookback unchanged",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P02.R2.language-boundaries",
+          "kind": "independent_fixture",
+          "input_decimals": [
+            "9007199254740991",
+            "9007199254740992",
+            "9007199254740993",
+            "9223372036854775807",
+            "9223372036854775808",
+            "18446744073709551615"
+          ],
+          "execution_status": "executed_Python_and_Node_in_memory_no_product_native_validation",
+          "expected": "Python JSON exact for six; Node numeric mismatches at 2^53+1,INT64_MAX,UINT64_MAX; strings exact for six",
+          "actual": "matched expected"
+        },
+        {
+          "test_id": "P02.R2.native-pipeline",
+          "kind": "planned_native",
+          "execution_status": "not_run",
+          "input": "raw B/E identity fixtures -> current-source native unit -> save -> C++ read_verified_receipt/reduce -> Python saved result -> browser",
+          "expected": "legacy low-domain outputs invariant; decimal exact; no fake full uint64 or JS success claim"
+        },
+        {
+          "test_id": "P02.R2.identityinteger-negative",
+          "kind": "planned_native",
+          "execution_status": "static_audit_only",
+          "input": "queue_id=2^63 numeric token outside file_identity subtree; IdentityInteger in fact metadata",
+          "expected": "existing parser/metadata reject, so do not choose this as generic solution"
+        },
+        {
+          "test_id": "P02.R2.malformed-grammar",
+          "kind": "planned_native",
+          "execution_status": "not_run_static_gap_recorded",
+          "input": "1.0,1e3,-1,UINT64_MAX+1,duplicate queueId",
+          "expected": "full-token rejection; current content capture alnum/_ suffix check alone does not prove decimal-fraction rejection"
+        },
+        {
+          "test_id": "P02.R2.cost",
+          "kind": "planned_performance",
+          "execution_status": "not_run",
+          "input": "same current-source build/input/count, before/after repeated parser,index,lookup,checkpoint phases",
+          "expected": "no new scans/queries/regex compiles/depth; measure distribution and peak memory, no theoretical substitute"
+        }
+      ],
+      "missing": [
+        "supported build GetRealPid/vendor allocator domain for any high-bit expansion",
+        "A10/A01 acceptance of proposed additive representation and fingerprint policy",
+        "raw native execute->save->C++reduce->report positive/negative/lower-domain tests",
+        "same-build parser/index/checkpoint cost and peak-memory comparison",
+        "actual device incidence and business effects remain unknown"
+      ],
+      "duplicate_of": [],
+      "knowledge_status": "research_only_not_activated",
+      "supported_domain_audit": {
+        "fixed_factory": {
+          "source_ref": "S01",
+          "symbol": "GetUniqueIdImpl",
+          "lines": [
+            49,
+            73,
+            78
+          ],
+          "expression": "(uint64_t(GetRealPid()) << 32) | uint32_counter",
+          "field_format": "PRIu64",
+          "same_source_bytes_verified": true
+        },
+        "current_content_domain": "nonnegative decimal <= INT64_MAX plus unchanged causal gates",
+        "current_dependency_domain": "nonnegative decimal <= UINT64_MAX as canonical string plus unchanged causal gates",
+        "conditional_signed_pid_bound": "IF GetRealPid in [0,2^31-1], maximum factory value is INT64_MAX; the GetRealPid body/device bound was not supplied and is not claimed verified",
+        "factory_precision_witness": {
+          "pid": 2097152,
+          "counter": 1,
+          "queue_decimal": "9007199254740993",
+          "status": "algebraic_source_expression_witness_not_observed_device_value"
+        },
+        "missing_allocator_inputs": [
+          "GetRealPid implementation and exact build/PID bounds",
+          "vendor allocator support contract",
+          "actual occurrence and capture evidence"
+        ],
+        "classification": "supported-input high-bit defect unproven; exact JSON-to-JS loss independently demonstrated; current product queue-specific JS misuse not found"
+      },
+      "representation_contract": {
+        "status": "proposed_not_existing_API_not_implemented",
+        "revision": "content-queue-identity/1",
+        "phase1": {
+          "support_domain": "unchanged signed nonnegative content domain",
+          "legacy_field": "content_paths[].queue_id remains number with unchanged values",
+          "additive_field": "content_paths[].queue_id_decimal is canonical ASCII decimal string; sole identity for new consumers",
+          "dependency_paths": "existing string queue_id unchanged; do not infer types from common field name",
+          "validity": "internally separate valid/absent from numeric value; zero is not missing",
+          "legacy_result": "derive string only in exact Python int/C++ I64; browser may derive only Number.isSafeInteger; otherwise identity_precision_unavailable and obtain exact saved source data"
+        },
+        "phase2": {
+          "admission": "only after A10/A01 supported-build contract requires full uint64",
+          "internal": "uint64_t plus explicit validity for queue only, no widened time/sequence gates",
+          "boundary": "canonical decimal remains authoritative; freeze high-bit legacy-field null/omission or explicit new result capability before implementation; never number->string silently",
+          "identity_integer": "not sufficient: queue is outside parser identity subtrees and durable metadata rejects IdentityInteger"
+        },
+        "fingerprint_policy": "A01 explicitly revises result/capability and recovery identity using existing mechanism; raw Function name cache format unchanged if no fact schema changes; no stale-result capability claim",
+        "unchanged": [
+          "queue/process/lifetime/sequence/Binder/cycle/batch/application/presentation gates",
+          "original root/order/statistics/budget/cancellation/half-open semantics"
+        ],
+        "owners": {
+          "native": "A10",
+          "public_contract_and_build": "A01",
+          "save_restore_consumer": "A02",
+          "report_consumer": "A07"
+        }
+      },
+      "consumer_audit": [
+        {
+          "project_path": "native/unit_json.cpp",
+          "sha256": "4e655d7cd094d3d5f07b6480e3883a9fd2e3f79672a62937317ca871dde5c1f2",
+          "line_ranges": [
+            [
+              137,
+              178
+            ],
+            [
+              268,
+              282
+            ]
+          ],
+          "meaning": "Parser::number/value only permit out-of-I64 identity numbers under file_identity/local_copy_identity; read_verified_receipt calls parse_json",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "native/fact_store.h",
+          "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+          "line_ranges": [
+            [
+              12,
+              43
+            ]
+          ],
+          "meaning": "IdentityInteger text() is empty; integer() rejects; not a general uint64 field",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "native/fact_store.cpp",
+          "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+          "line_ranges": [
+            [
+              89,
+              103
+            ],
+            [
+              1035,
+              1045
+            ],
+            [
+              1067,
+              1072
+            ],
+            [
+              1197,
+              1198
+            ],
+            [
+              1247,
+              1249
+            ]
+          ],
+          "meaning": "exact JSON token output, explicit durable IdentityInteger rejection, Function.name string cache write/read",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "src/perfsage/native_unit.py",
+          "sha256": "16fc498203200dc04bc933ac9a890c54187c2b0ccb4e4ab6246da5836118ca78",
+          "line_ranges": [
+            [
+              45,
+              48
+            ],
+            [
+              88,
+              95
+            ]
+          ],
+          "meaning": "Python native request/result JSON integers",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "src/perfsage/vnext/native_checkpoints.py",
+          "sha256": "ac3a4bbed9f63d8f9ec1884d95eff32aab024ba7895151ced053fa06af548200",
+          "line_ranges": [
+            [
+              9,
+              13
+            ],
+            [
+              29,
+              78
+            ],
+            [
+              95,
+              102
+            ]
+          ],
+          "meaning": "exact Python JSON checkpoint then C++ receipt consumption",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "src/perfsage/vnext/result_store.py",
+          "sha256": "57269f5b250b065adc659958ff623979cb1f4299fe2d9fd91e4f1887cfe048fd",
+          "line_ranges": [
+            [
+              126,
+              149
+            ]
+          ],
+          "meaning": "JSON integer reading of result storage",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "src/perfsage/vnext/legacy_report_adapter.py",
+          "sha256": "30c08da4ef72e6817c72a2755070b06816d8a91d38fbc9fd3c4df2d499feb545",
+          "line_ranges": [
+            [
+              1043,
+              1044
+            ]
+          ],
+          "meaning": "preserves content paths",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "src/perfsage/reporting.py",
+          "sha256": "cbac88055380db5094a407bdd71603d91eee997230eccc0e360148f0b2a0b5b4",
+          "line_ranges": [
+            [
+              115,
+              135
+            ]
+          ],
+          "meaning": "JSONEncoder report payload",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "static/report.js",
+          "sha256": "30c7b565a5bd276286d2da9cad343c0104a428ee05b25655c4356bc339e5f756",
+          "line_ranges": [
+            [
+              34,
+              39
+            ]
+          ],
+          "meaning": "REPORT_DATA browser consumer; rg found no queue_id-specific numeric operation",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "native/unit_buffer_solution.cpp",
+          "sha256": "d6c5d4149a8cd0dd3570533cdb70bebca9ea00836febc50a68413a414e5c1fb0",
+          "line_ranges": [
+            [
+              34,
+              40
+            ],
+            [
+              64,
+              68
+            ]
+          ],
+          "meaning": "existing exact string contract matching/output",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        },
+        {
+          "project_path": "native/unit_optimization_advisor.cpp",
+          "sha256": "6dcec9d9fd570d25be32e1d347388fef32ec43da03f29e064ba05f4c24eddaf7",
+          "line_ranges": [
+            [
+              74,
+              84
+            ]
+          ],
+          "meaning": "same-queue release references preserve string field",
+          "snapshot_kind": "revision2_working_tree_bytes"
+        }
+      ],
+      "identity_integer_rejection_reasons": [
+        "C++ Parser::value enables identity only in file_identity/local_copy_identity descendants, not queue_id",
+        "read_verified_receipt calls general parse_json; out-of-int64 queue token would fail reduction/recovery",
+        "durable Value validation and encoding reject IdentityInteger",
+        "Value.text does not extract IdentityInteger",
+        "JSON decimal token does not make JS Number lossless"
+      ],
+      "revision2_runtime_status": "not implemented; no native build/runtime/real Trace; independent review required"
+    },
+    {
+      "proposal_key": "RP04.P03",
+      "question_id": "R00-RP04.per-output-endpoint",
+      "proposal_type": "fact_and_matching",
+      "status": "needs_context",
+      "gap_ids": [
+        "GAP.RP04.multi-output-association",
+        "GAP.RP04.queue-layer-fence-identity"
+      ],
+      "question": "How can one layer generation reach every output and its own present result without treating pacesetter as all displays?",
+      "mechanism": "SF obtains per-physical-display present fences but passes pacesetter fences to FrameTimeline. Standard packets/current import lack a complete queue/layer/output/Fence bridge. Output release can refer to previous Buffer and merge client-target Fence.",
+      "optimization_action": "Capture/normalize missing typed identities under an explicit versioned capability; keep existing standard FrameTimeline record evidence. Upstream sites are references, not verified device edit sites.",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S04",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "line_ranges": [
+            [
+              342,
+              469
+            ],
+            [
+              515,
+              549
+            ],
+            [
+              599,
+              650
+            ]
+          ],
+          "exact_excerpt": "mCore->mDequeueCondition.wait(lock);",
+          "emission_and_control_flow": "dequeue may wait for allocation; free-slot loop branches across abandon, counts, shared/nonblocking/timeout/build flags; wait helper has no separate same-name Trace."
+        },
+        {
+          "source_ref": "S05",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "4681c9ecbe9a57ec4e270742ff2e6b5e014acc7f",
+          "path": "libs/gui/BufferQueueConsumer.cpp",
+          "line_ranges": [
+            [
+              482,
+              568
+            ]
+          ],
+          "exact_excerpt": "ATRACE_BUFFER_INDEX(slot);\nmSlots[slot].mFence = releaseFence;",
+          "emission_and_control_flow": "ATRACE_CALL/slot before parameter, stale frameNumber and acquired-state checks. Valid path saves releaseFence, frees state, notifies; shared exceptions remain."
+        },
+        {
+          "source_ref": "S06",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "5b0f21de917d38ca2429ec132080e4ecd15a6542",
+          "path": "libs/gui/BLASTBufferQueue.cpp",
+          "line_ranges": [
+            [
+              476,
+              546
+            ],
+            [
+              553,
+              614
+            ],
+            [
+              639,
+              711
+            ],
+            [
+              1003,
+              1008
+            ]
+          ],
+          "exact_excerpt": "t->setBuffer(mSurfaceControl, buffer, fence, bufferItem.mFrameNumber, mProducerId,\nmPendingFrameTimelines.front().first == bufferItem.mFrameNumber) {",
+          "emission_and_control_flow": "Successful acquire frame trace precedes empty/reject checks. Post-reject setBuffer carries SurfaceControl, buffer, Fence, frameNumber, producerId; timeline info only for exact frameNumber. Pending hold/fake callbacks do not equal BQ release or presentation."
+        },
+        {
+          "source_ref": "S07",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "00a61a5ab61909aba100f2c5d96d09dd2d6ee75f",
+          "path": "services/surfaceflinger/CompositionEngine/src/Output.cpp",
+          "line_ranges": [
+            [
+              1636,
+              1693
+            ]
+          ],
+          "exact_excerpt": "layer->getLayerFE().setReleaseFence(releaseFence);\nlayer->setReleaseFence(frame.presentFence);",
+          "emission_and_control_flow": "Per-output release uses current frame layer Fence for previous Buffer, may merge client-target acquire Fence; removed layers can receive present Fence."
+        },
+        {
+          "source_ref": "S08",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "42a77fd84492d8f5ab221c0d20773a0b051f497e",
+          "path": "services/surfaceflinger/SurfaceFlinger.cpp",
+          "line_ranges": [
+            [
+              3263,
+              3311
+            ]
+          ],
+          "exact_excerpt": "auto presentFence = getHwComposer().getPresentFence(id);\nmFrameTimeline->setSfPresent(presentTime.ns(), pacesetterPresentFenceTime,",
+          "emission_and_control_flow": "Physical-display loop gathers present/GPU fences; FrameTimeline receives pacesetter-selected fences."
+        },
+        {
+          "source_ref": "S09",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "51d4078987328907d10aba8c63cf08f5c09ada1b",
+          "path": "services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "line_ranges": [
+            [
+              795,
+              871
+            ],
+            [
+              1053,
+              1082
+            ],
+            [
+              1142,
+              1166
+            ],
+            [
+              1324,
+              1371
+            ]
+          ],
+          "exact_excerpt": "actualSurfaceFrameStartEvent->set_display_frame_token(displayFrameToken);\nstatic_cast<uint64_t>(mSurfaceFlingerActuals.presentTime + monoBootOffset));",
+          "emission_and_control_flow": "Surface actual start encodes PID/token/display token/layer; non-dropped end uses app endTime. Display actual end uses presentTime. BOOTTIME + offset, cookie pairing. Invalid presentation times/expired prediction constrain classification; not target visibility."
+        },
+        {
+          "source_ref": "S10",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "003b8dda9f161460ac6633c157b185e920151cf7",
+          "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_base_render_util.cpp",
+          "line_ranges": [
+            [
+              996,
+              1024
+            ]
+          ],
+          "exact_excerpt": "if (IsTagEnabled(HITRACE_TAG_GRAPHIC_AGP)) {",
+          "emission_and_control_flow": "Acquire failure/null Buffer returns before node-success Trace; GRAPHIC_AGP tag gates node/parent/sequence emission."
+        },
+        {
+          "source_ref": "S11",
+          "repository": "https://github.com/openharmony/graphic_graphic_2d",
+          "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "line_ranges": [
+            [
+              265,
+              333
+            ]
+          ],
+          "exact_excerpt": "bool doRepaint = output->IsDeviceValid() && !shouldDropFrame;\noutput->ReleaseLayers(releaseFence_);",
+          "emission_and_control_flow": "CommitLayers wraps conditional Repaint; ReleaseLayers and notifications can still execute when repaint skipped. No per-buffer display-success assertion."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C06",
+          "project_path": "native/unit_content_paths.cpp",
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+          "line_ranges": [
+            [
+              25,
+              45
+            ],
+            [
+              67,
+              94
+            ],
+            [
+              188,
+              243
+            ],
+            [
+              327,
+              458
+            ],
+            [
+              487,
+              516
+            ]
+          ],
+          "meaning": "signed queue keys; Binder/cycle/batch/node; count is not causal detector",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C08",
+          "project_path": "native/unit_sources.cpp",
+          "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+          "line_ranges": [
+            [
+              844,
+              899
+            ],
+            [
+              1083,
+              1084
+            ]
+          ],
+          "meaning": "native standard SQLite FrameTimeline import",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C09",
+          "project_path": "native/unit_scopes.cpp",
+          "sha256": "d75e14b3954b0cba6c2376df621ef193802fd3123e04bf8e553c7eb6d25ca902",
+          "line_ranges": [
+            [
+              3265,
+              3279
+            ]
+          ],
+          "meaning": "existing frame_links invoke presentation index",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C10",
+          "project_path": "native/unit_presentation.cpp",
+          "sha256": "95cd83ba73cc9de077be53f4ec5b3f55b5c1b580e3959c00d231e86a17df2785",
+          "line_ranges": [
+            [
+              9,
+              26
+            ],
+            [
+              28,
+              100
+            ]
+          ],
+          "meaning": "unique record; separate app/display endpoints; physical output unavailable",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C13",
+          "project_path": "native/unit_finding_projection.h",
+          "sha256": "8edd082b0f141a6385dea64f02691879b3fe0f5935a9d39859abce9d80c4b7e5",
+          "line_ranges": [
+            [
+              73,
+              78
+            ]
+          ],
+          "meaning": "projection only",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C14",
+          "project_path": "src/perfsage/vnext/legacy_report_adapter.py",
+          "sha256": "30c08da4ef72e6817c72a2755070b06816d8a91d38fbc9fd3c4df2d499feb545",
+          "line_ranges": [
+            [
+              1043,
+              1045
+            ]
+          ],
+          "meaning": "saved result projection",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C15",
+          "project_path": "static/report.js",
+          "sha256": "30c7b565a5bd276286d2da9cad343c0104a428ee05b25655c4356bc339e5f756",
+          "line_ranges": [
+            [
+              542,
+              542
+            ]
+          ],
+          "meaning": "display record with unresolved target visibility",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T03",
+          "project_path": "tests/test_native_presentation.py",
+          "sha256": "66814d7b5c513e7adaa0b52018c18e8e48d0aba428e3242ecf9d235506f5fa86",
+          "line_ranges": [
+            [
+              9,
+              40
+            ],
+            [
+              53,
+              140
+            ]
+          ],
+          "meaning": "synthetic standard SQLite/native import; read not run",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T04",
+          "project_path": "tests/native_content_paths.cpp",
+          "sha256": "fd47e9e88b10a86d4ac1e3ce5bcef06bec1a36c4587410541395fc56f6690900",
+          "line_ranges": [
+            [
+              19,
+              96
+            ],
+            [
+              179,
+              211
+            ]
+          ],
+          "meaning": "native low queue fixture; UINT64_MAX node, no high queue fixture",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        }
+      ],
+      "required_facts": [
+        "source/physical_execution/clock and capture sequence/loss completeness",
+        "queue connection incarnation and successful Buffer generation: slot/allocation/frameNumber or OH sequence plus Acquire/Flush references",
+        "SurfaceControl/layer incarnation and transaction apply/consume result",
+        "output type/incarnation/physical display and composition cycle",
+        "Fence stable identity, role, dup/merge lineage and signal/result; fd alone insufficient",
+        "target-visible/all-output requires complete target demand/output set and visibility facts"
+      ],
+      "observable_edges": [
+        {
+          "edge": "SurfaceFrame -> DisplayFrame token/Actual endpoint",
+          "status": "existing_standard_SQLite"
+        },
+        {
+          "edge": "OH queue/sequence -> successful node/same-cycle work",
+          "status": "existing_conditional_GRAPHIC_AGP_capture"
+        },
+        {
+          "edge": "AOSP queue generation -> applied SurfaceControl layer",
+          "status": "internal_flow_verified_default_trace_bridge_incomplete"
+        },
+        {
+          "edge": "layer generation -> each output -> Fence signal -> target visible",
+          "status": "missing_from_standard_fields"
+        }
+      ],
+      "causal_conditions": [
+        "do not remove duplicate-token uniqueness guards to fake output identity",
+        "legal one-to-many requires explicit layer/output lifetimes, never nearest timestamp",
+        "each output keeps presented/pending/error/dropped from same-identity results",
+        "display record is not target visibility or absence of jank",
+        "release coverage needs complete actual consumers and merge relation; full LayerFE/HWC audit not claimed"
+      ],
+      "counterexamples": [
+        "pacesetter A presented, B pending/offline",
+        "same token duplicated without output identity",
+        "physical/virtual output or layer ID reused",
+        "fd reused across process/lifetime",
+        "Acquire hold/drop, CommitLayers skipping Repaint, fakeRelease/pending hold callback",
+        "expired prediction cannot prove timeliness; app end cannot replace display end",
+        "occluded/cropped/wrong operation content despite valid display record"
+      ],
+      "version_scope": {
+        "upstream": [
+          "S04",
+          "S05",
+          "S06",
+          "S07",
+          "S08",
+          "S09",
+          "S10",
+          "S11"
+        ],
+        "device_applicability": "exact build and emitter/capture capability required",
+        "unverified": "full LayerFE/backend/virtual-output protocol and private bridges"
+      },
+      "before_after_behavior": {
+        "before": "Unique Display Actual record is supported; physical output and target visibility remain unavailable.",
+        "after": "Only for newly declared complete capability, append per-output records without copying pacesetter time or upgrading old standard-table interpretation/target visibility. No capability keeps existing unresolved reasons.",
+        "upstream_capture_sites": [
+          {
+            "source_ref": "S05",
+            "line_range": [
+              534,
+              558
+            ],
+            "purpose": "successful release transition, queue/slot/frame generation and result; failure separately"
+          },
+          {
+            "source_ref": "S04",
+            "line_range": [
+              419,
+              450
+            ],
+            "purpose": "actual wait predicate/recheck/status branch; no fictional existing waitForFreeSlot trace"
+          },
+          {
+            "source_ref": "S06",
+            "line_range": [
+              653,
+              711
+            ],
+            "purpose": "post-reject setBuffer/frameTimeline match and actual apply/merge mapping; release callback additionally needs fake/hold/final release facts"
+          },
+          {
+            "source_ref": "S08",
+            "line_range": [
+              3271,
+              3287
+            ],
+            "purpose": "per-output present/GPU Fence identity and role"
+          },
+          {
+            "source_ref": "S07",
+            "line_range": [
+              1652,
+              1687
+            ],
+            "purpose": "previous layer Buffer release and merge inputs per output"
+          }
+        ],
+        "capture_contract": "Design only: bounded structured event schema with build/category/sequence/loss. No default parser pattern for invented event names."
+      },
+      "implementation_target": {
+        "owners": [
+          "A10",
+          "G00",
+          "RP12 target endpoint owner"
+        ],
+        "cpp": [
+          "native/unit_sources.cpp adapters/capabilities",
+          "facts::Store compact rows",
+          "native/unit_content_paths.cpp exact bridges",
+          "native/unit_presentation.cpp per-output validator",
+          "native/unit_scopes.cpp additive refs"
+        ],
+        "python": "input assembly/publication only",
+        "contracts": "fact fields/lifetimes/roles/completeness + architecture contracts/UML/real native behavior checks",
+        "upstream_sites_are_verified_device_change_sites": false
+      },
+      "budget_cost": {
+        "complexity": "O(E log E) indexing; O(E) compact refs within frozen limits",
+        "capture": "measure events/bytes and device perturbation, category disabled/enabled separately",
+        "overflow": "partial examined/omitted, no all-output promotion",
+        "configuration": "no new user knobs; U01/G00 align missing budget dimension first"
+      },
+      "test_cases": [
+        {
+          "test_id": "P03.T1",
+          "kind": "positive",
+          "input": "one layer incarnation, outputsA/B successful signals30/50",
+          "expected": "separate output endpoints30/50; no time copy",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P03.T2",
+          "kind": "positive",
+          "input": "two distinct layers share DisplayFrame",
+          "expected": "both layer relations preserved; no forced one-to-one",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P03.T3",
+          "kind": "negative",
+          "input": "same token duplicates without output IDs; A success/B pending; ID reuse; Fence error/timeout",
+          "expected": "unresolved/partial, no all-output/target-visible claim",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P03.T4",
+          "kind": "negative",
+          "input": "Acquire/Commit only, bufferless update, occlusion, missing clock/merge/loss info",
+          "expected": "no manufactured Buffer/presentation edge",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P03.T5",
+          "kind": "invariant",
+          "input": "existing standard SQLite native ABI including optional corrupt family, cancel and row budget",
+          "expected": "old roots/stats/standard records unchanged; explicit invalid optional family; cancel/budget propagate",
+          "execution_status": "planned_not_executed"
+        }
+      ],
+      "missing": [
+        "actual intended build mapping and extended capture",
+        "queue/layer/output incarnations and stable Fence signal/role facts",
+        "full LayerFE/HWC merge and virtual output audit",
+        "raw protobuf adapter still unsupported",
+        "new native implementation/device/benefit validation"
+      ],
+      "duplicate_of": [
+        "docs/native-layer-presentation.md standard record path: reuse",
+        "U01 hardware submission to successful Fence to target visibility gap: extend"
+      ],
+      "knowledge_status": "research_only_not_activated"
+    },
+    {
+      "proposal_key": "RP04.P04",
+      "question_id": "R00-RP04.previous-work-backlog",
+      "proposal_type": "mechanism_and_cross_frame_matching",
+      "status": "research_candidate_needs_facts",
+      "new_gap": "RP04.new.backlog-witness",
+      "question": "When does earlier work impede later frame progress instead of merely preceding it?",
+      "mechanism": "Join existing same-queue handoff to explicitly identified predecessor generation/work. Upgrade to backlog transmission only with actual blocking predicate/occupancy and continuity. Release notification alone stays a local dependency.",
+      "optimization_action": "After supported opportunity, reuse BR1 for valid hold reduction or optimize proved predecessor work; never default to buffer count/priority changes.",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "S01",
+          "repository": "https://github.com/openharmony/graphic_graphic_surface",
+          "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+          "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+          "path": "surface/src/buffer_queue.cpp",
+          "line_ranges": [
+            [
+              49,
+              49
+            ],
+            [
+              73,
+              78
+            ],
+            [
+              298,
+              301
+            ],
+            [
+              341,
+              415
+            ],
+            [
+              662,
+              689
+            ],
+            [
+              836,
+              875
+            ],
+            [
+              903,
+              927
+            ],
+            [
+              1118,
+              1150
+            ]
+          ],
+          "exact_excerpt": "return id | counter.fetch_add(1, std::memory_order_relaxed);\nwaitReqCon_.notify_all();",
+          "emission_and_control_flow": "Request marker follows allocation-condition wait but precedes free/allocate/capacity branch. Flush marker precedes status/config validation. Acquire sequence emitted only on successful dirty pop. Release identity after acquired/attached validation, then save/merge Fence and notify. Factory PID<<32 plus uint32 counter."
+        },
+        {
+          "source_ref": "S04",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "line_ranges": [
+            [
+              342,
+              469
+            ],
+            [
+              515,
+              549
+            ],
+            [
+              599,
+              650
+            ]
+          ],
+          "exact_excerpt": "mCore->mDequeueCondition.wait(lock);",
+          "emission_and_control_flow": "dequeue may wait for allocation; free-slot loop branches across abandon, counts, shared/nonblocking/timeout/build flags; wait helper has no separate same-name Trace."
+        },
+        {
+          "source_ref": "S05",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "4681c9ecbe9a57ec4e270742ff2e6b5e014acc7f",
+          "path": "libs/gui/BufferQueueConsumer.cpp",
+          "line_ranges": [
+            [
+              482,
+              568
+            ]
+          ],
+          "exact_excerpt": "ATRACE_BUFFER_INDEX(slot);\nmSlots[slot].mFence = releaseFence;",
+          "emission_and_control_flow": "ATRACE_CALL/slot before parameter, stale frameNumber and acquired-state checks. Valid path saves releaseFence, frees state, notifies; shared exceptions remain."
+        },
+        {
+          "source_ref": "S06",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "5b0f21de917d38ca2429ec132080e4ecd15a6542",
+          "path": "libs/gui/BLASTBufferQueue.cpp",
+          "line_ranges": [
+            [
+              476,
+              546
+            ],
+            [
+              553,
+              614
+            ],
+            [
+              639,
+              711
+            ],
+            [
+              1003,
+              1008
+            ]
+          ],
+          "exact_excerpt": "t->setBuffer(mSurfaceControl, buffer, fence, bufferItem.mFrameNumber, mProducerId,\nmPendingFrameTimelines.front().first == bufferItem.mFrameNumber) {",
+          "emission_and_control_flow": "Successful acquire frame trace precedes empty/reject checks. Post-reject setBuffer carries SurfaceControl, buffer, Fence, frameNumber, producerId; timeline info only for exact frameNumber. Pending hold/fake callbacks do not equal BQ release or presentation."
+        },
+        {
+          "source_ref": "S09",
+          "repository": "https://android.googlesource.com/platform/frameworks/native",
+          "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+          "blob": "51d4078987328907d10aba8c63cf08f5c09ada1b",
+          "path": "services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+          "line_ranges": [
+            [
+              795,
+              871
+            ],
+            [
+              1053,
+              1082
+            ],
+            [
+              1142,
+              1166
+            ],
+            [
+              1324,
+              1371
+            ]
+          ],
+          "exact_excerpt": "actualSurfaceFrameStartEvent->set_display_frame_token(displayFrameToken);\nstatic_cast<uint64_t>(mSurfaceFlingerActuals.presentTime + monoBootOffset));",
+          "emission_and_control_flow": "Surface actual start encodes PID/token/display token/layer; non-dropped end uses app endTime. Display actual end uses presentTime. BOOTTIME + offset, cookie pairing. Invalid presentation times/expired prediction constrain classification; not target visibility."
+        }
+      ],
+      "current_implementation_refs": [
+        {
+          "ref_id": "C01",
+          "project_path": "native/unit_buffer_dependencies.cpp",
+          "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+          "line_ranges": [
+            [
+              42,
+              51
+            ],
+            [
+              121,
+              160
+            ],
+            [
+              162,
+              288
+            ],
+            [
+              290,
+              366
+            ],
+            [
+              371,
+              425
+            ]
+          ],
+          "meaning": "wait/raw wake/queue/generation; bounded work; false ownership/presentation",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C02",
+          "project_path": "native/unit_investigation.cpp",
+          "sha256": "9661ec08d3a133d95abe993848a3265d53122e1f33e1e5b0f886308e4a6ce0a0",
+          "line_ranges": [
+            [
+              358,
+              365
+            ],
+            [
+              414,
+              424
+            ],
+            [
+              2198,
+              2203
+            ],
+            [
+              2467,
+              2470
+            ]
+          ],
+          "meaning": "UnitQueryPort common/recursive call chain",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C03",
+          "project_path": "native/unit_buffer_solution.cpp",
+          "sha256": "d6c5d4149a8cd0dd3570533cdb70bebca9ea00836febc50a68413a414e5c1fb0",
+          "line_ranges": [
+            [
+              24,
+              79
+            ]
+          ],
+          "meaning": "same Fence resource/effect contract",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "C06",
+          "project_path": "native/unit_content_paths.cpp",
+          "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+          "line_ranges": [
+            [
+              25,
+              45
+            ],
+            [
+              67,
+              94
+            ],
+            [
+              188,
+              243
+            ],
+            [
+              327,
+              458
+            ],
+            [
+              487,
+              516
+            ]
+          ],
+          "meaning": "signed queue keys; Binder/cycle/batch/node; count is not causal detector",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T01",
+          "project_path": "tests/test_native_buffer_backpressure.py",
+          "sha256": "7816049e3a60f984c11e0198736bc6da900d553631f0e1526c61717767d9b0ea",
+          "line_ranges": [
+            [
+              105,
+              145
+            ],
+            [
+              151,
+              180
+            ],
+            [
+              191,
+              235
+            ]
+          ],
+          "meaning": "existing synthetic production ABI tests; read not run",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T02",
+          "project_path": "tests/test_native_buffer_release_solution.py",
+          "sha256": "d4f8d249172bcd18b5e42c9c8c2dff103fc74a5600305d02e2979806c2536a5c",
+          "line_ranges": [
+            [
+              89,
+              150
+            ]
+          ],
+          "meaning": "existing generation/Fence/source tests; read not run",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        },
+        {
+          "ref_id": "T04",
+          "project_path": "tests/native_content_paths.cpp",
+          "sha256": "fd47e9e88b10a86d4ac1e3ce5bcef06bec1a36c4587410541395fc56f6690900",
+          "line_ranges": [
+            [
+              19,
+              96
+            ],
+            [
+              179,
+              211
+            ]
+          ],
+          "meaning": "native low queue fixture; UINT64_MAX node, no high queue fixture",
+          "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+        }
+      ],
+      "required_facts": [
+        "same physical execution/source clock/operation and queue incarnation",
+        "raw wake chain and observed Acquire/Release generation",
+        "explicit generation to predecessor work/frame source reference, not seq treated as frame ID",
+        "for backlog actual blocking reason/occupancy/capacity/readiness and successful recheck",
+        "continuous capture and frozen normal+abnormal population with unknown/omitted",
+        "for action target consumers/necessity/last-use and source effects"
+      ],
+      "observable_edges": [
+        {
+          "edge": "release -> waiting producer progress",
+          "status": "existing_conditional_resource_witness"
+        },
+        {
+          "edge": "released generation -> predecessor app work/frame",
+          "status": "must_be_explicit_not_automatically_available"
+        },
+        {
+          "edge": "predecessor capacity-critical for later frame",
+          "status": "requires_branch_state_and_continuity"
+        },
+        {
+          "edge": "wait/work overlap -> saved latency",
+          "status": "invalid_inference"
+        }
+      ],
+      "causal_conditions": [
+        "resource_handoff_dependency needs predecessor generation link; absent link keeps only existing buffer dependency",
+        "backlog additionally proves unsatisfied progress predicate due to predecessor; exclude allocation/status/timeout/intentional hold",
+        "O04 consumes U02 compact refs and frozen normal+abnormal population, not existing proposals",
+        "one predecessor may affect multiple victims: dedup predecessor responsibility union, preserve individual victim waits, do not add as savings",
+        "normal short burst can refute avoidable/anomaly-specific claim; missing baseline limits comparison but not direct dependency"
+      ],
+      "counterexamples": [
+        "same queue wrong generation/reconnection",
+        "same slot other queue, no wake or allocation wait",
+        "intentional BLAST low-refresh hold/shared buffer",
+        "only Stuffing label/nearby prior long frame",
+        "normal equivalent short burst, necessary consumer/animation",
+        "window or budget frontier lacks predecessor/predicate facts"
+      ],
+      "version_scope": {
+        "upstream": [
+          "S01",
+          "S04",
+          "S05",
+          "S06",
+          "S09"
+        ],
+        "applicability": "exact source/capture capability and physical identity; no cross-Trace physical causal chain"
+      },
+      "before_after_behavior": {
+        "before": "Current packets describe local waits/releases/generations; summarize_content_submissions only counts and causal_claim=false.",
+        "after": "Append bounded cross-frame candidate only with explicit joins. Separate local handoff, proved backlog and implementable action. No fake per-frame finding or changed roots/stats.",
+        "candidate_contract": "D14 cross-frame-opportunities/1 population/member/work/relation/conditions/counterevidence/missing/coverage/impact_basis"
+      },
+      "implementation_target": {
+        "owners": [
+          "A06 O04",
+          "A10 U02 producer",
+          "RP18 overlap dedup"
+        ],
+        "cpp": [
+          "existing BufferDependencyIndex::investigate/release_facts witnesses",
+          "ContentPathIndex already-admitted source/generation refs",
+          "U02 WorkEvidenceView to O04 native discovery/merge: planned, no existing new detector symbol claimed",
+          "S03 reuses BR1 source/resource admission"
+        ],
+        "python": "orchestration/persistence only",
+        "contract_gate": "U01/G00 freeze candidate capacity/byte limits before new scanning; do not restart unrelated migration"
+      },
+      "budget_cost": {
+        "complexity": "O(E log E) over admitted compact refs; O(E) bounded relations",
+        "query_policy": "no extra traversal, implicit lookback, Trace copy or event JSON",
+        "limits": "existing frozen scope/budget; new dimension first agreed by U01/G00; complete=false and examined/omitted retained",
+        "performance": "no detector build or benchmark this run"
+      },
+      "test_cases": [
+        {
+          "test_id": "P04.T1",
+          "kind": "positive",
+          "input": "generationG mapped to predecessor, block predicate proved, raw release wake unblocks2 later frames",
+          "expected": "one candidate,2 victim refs, predecessor interval union once",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P04.T2",
+          "kind": "negative",
+          "input": "wrong generation/allocation/no wake/intentional hold",
+          "expected": "no backlog promotion; only justified local witness",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P04.T3",
+          "kind": "missing",
+          "input": "local handoff without predecessor mapping or capacity state",
+          "expected": "no frame edge without identity; no backlog without predicate",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P04.T4",
+          "kind": "normal_counterevidence",
+          "input": "equivalent normal load/refresh short burst with same pattern",
+          "expected": "refute anomaly-specific/avoidable claim; keep measured edge",
+          "execution_status": "planned_not_executed"
+        },
+        {
+          "test_id": "P04.T5",
+          "kind": "invariant",
+          "input": "raw synthetic import through native ABI, shuffled completion/input order, cancel/budget/cache reopen",
+          "expected": "stable IDs/order/normal population, explicit partial, original primary/statistics unchanged",
+          "execution_status": "planned_not_executed"
+        }
+      ],
+      "missing": [
+        "predecessor-generation/work bridge and occupancy facts",
+        "complete normal population availability beyond selected windows",
+        "candidate budget/consumer contract alignment",
+        "native detector/build/end-to-end/performance/real effect validation"
+      ],
+      "duplicate_of": [
+        "RP18 same queue/task/Buffer backlog research: coordinate on review",
+        "D14/O04 predecessor backlog detector design",
+        "BR1 action reused only after full conditions"
+      ],
+      "knowledge_status": "research_only_not_activated"
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "RP04.U1",
+      "status": "unknown",
+      "missing": "intended actual build/capture mapping; public upstream is not device proof"
+    },
+    {
+      "id": "RP04.U2",
+      "status": "no_observable_rule",
+      "missing": "standard fields lack complete successful AOSP queue/layer/output/Fence bridge"
+    },
+    {
+      "id": "RP04.U3",
+      "status": "needs_context",
+      "missing": "per-output signal/consumer coverage, virtual output, full LayerFE/HWC protocol audit"
+    },
+    {
+      "id": "RP04.U4",
+      "status": "needs_context",
+      "missing": "supported high-bit allocator domain and queue_id compatibility; no occurrence rate"
+    },
+    {
+      "id": "RP04.U5",
+      "status": "needs_context",
+      "missing": "predecessor-work generation, wait predicate, continuity and normal population"
+    },
+    {
+      "id": "RP04.U6",
+      "status": "not_implemented_by_this_research",
+      "missing": "proposal native builds, raw synthetic ABI tests, performance and real effect checks"
+    }
+  ],
+  "rejected_claims": [
+    "releaser owns entire wait",
+    "Release/Acquire/Commit callback proves presentation",
+    "display token=physical display or cookie=content identity",
+    "Stuffing proves one prior app/GPU cause",
+    "wall time=GPU/CPU cost or observed overlap=savings",
+    "missing event=normal/zero",
+    "duplicate display token implies legal output fanout"
+  ],
+  "verification": {
+    "trace_observed_this_run": [],
+    "existing_test_source_review": "read assertions only, not executed this run",
+    "native_build_run": false,
+    "product_tests_run": false,
+    "real_trace_read": false,
+    "private_data_read": false,
+    "internal_llm_called": false,
+    "deployment_or_publication": false,
+    "claims": "source/consumer/control-flow verification only; historical test counts are not this run results",
+    "web_attempts": [
+      {
+        "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueProducer.cpp",
+        "result": "tool inaccessible"
+      },
+      {
+        "url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/FrameTimeline/FrameTimeline.cpp",
+        "result": "tool inaccessible"
+      },
+      {
+        "url": "https://github.com/openharmony/graphic_graphic_surface/blob/173b05e1bd01657f1743e97bf24427a3855e7e15/surface/src/buffer_queue.cpp",
+        "result": "cache miss"
+      }
+    ],
+    "public_sources": {
+      "snapshots_checked": 11,
+      "SHA256_Git_blob_excerpt_checks": "passed",
+      "N_O_manifest_match": "passed",
+      "OH_RS_method": "fixed commit git show + expected Git blob",
+      "web_failure_fallback": "existing pinned public local sources; no floating branch/third-party substitution"
+    },
+    "working_tree_drift_since_source_read": [],
+    "bundle_checks": {
+      "required_fields": "passed",
+      "unique_proposal_keys": "passed",
+      "source_ref_resolution": "passed",
+      "fixed_commit_and_blob_width": "passed",
+      "current_paths_and_line_ranges": "passed",
+      "R00_K01_digest": "passed",
+      "current_working_tree_drift_count": 0,
+      "scope": "read-only assertions and two artifact files only; not native runtime acceptance",
+      "markdown_json_alignment": "passed",
+      "UTF8_final_newline_and_no_trailing_whitespace": "passed",
+      "proposal_test_status_honesty": "passed"
+    }
+  },
+  "handoff": {
+    "reviewer": "核绘制",
+    "review_id": "RG1",
+    "review_focus": [
+      "P01 retain/reuse BR1",
+      "P02 static domain mismatch versus unproven runtime relevance/output compatibility",
+      "P03 pacesetter evidence and exact output identity",
+      "P04 local handoff versus predecessor backlog versus actionable opportunity"
+    ],
+    "implementation_owners": [
+      "A10",
+      "A06",
+      "BR1 original owner as applicable"
+    ],
+    "review_acceptance_is_production_approval": false,
+    "deliverables": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP04.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP04.json"
+    ]
+  },
+  "reliable_conclusions": [
+    {
+      "id": "RP04.F1",
+      "evidence_level": "source_verified_and_current_code",
+      "claim": "AOSP releaseBuffer Trace begins before validation, so bare slot call is no same-queue successful generation proof.",
+      "refs": [
+        "S05",
+        "C01",
+        "T01"
+      ]
+    },
+    {
+      "id": "RP04.F2",
+      "evidence_level": "source_verified_and_current_code",
+      "claim": "Release may forward an unsignaled covering Fence; release timing is not signal or presentation.",
+      "refs": [
+        "S01",
+        "S02",
+        "S03",
+        "C03",
+        "T02"
+      ]
+    },
+    {
+      "id": "RP04.F3",
+      "evidence_level": "source_verified_and_current_code",
+      "claim": "DisplayFrame record endpoint does not identify every physical output or operation-visible content.",
+      "refs": [
+        "S08",
+        "S09",
+        "C10",
+        "T03"
+      ]
+    },
+    {
+      "id": "RP04.F4",
+      "evidence_level": "static_inference_from_verified_types",
+      "claim": "High uint64 queue literals are rejected by signed ContentPathIndex; real high-bit incidence under standard allocator is unknown.",
+      "refs": [
+        "S01",
+        "C01",
+        "C06",
+        "C07"
+      ]
+    },
+    {
+      "id": "RP04.F5",
+      "evidence_level": "proposal_not_implemented",
+      "claim": "Predecessor backlog requires generation-to-work identity and actual blocking predicate beyond an existing local release wake.",
+      "refs": [
+        "C01",
+        "C06",
+        "S04",
+        "S06"
+      ]
+    }
+  ],
+  "revision_history": [
+    {
+      "revision": 1,
+      "status": "preserved_author_submission",
+      "artifact_sha256": {
+        "md": "c8f9553cd5aa5f95194e632e44864799639b751ce85debb8c5ab1a7818d9d98b",
+        "json": "476125bfde8a2740b92f5b012aad296b9b090ad7d6ff837e577c650de9681df8"
+      },
+      "proposal_key": "RP04.P02",
+      "proposal_snapshot": {
+        "proposal_key": "RP04.P02",
+        "question_id": "R00-RP04.queue-identity-domain",
+        "proposal_type": "matching",
+        "status": "research_candidate_domain_alignment",
+        "new_gap": "RP04.new.uint64-content-path-domain",
+        "question": "Does content association use the same unsigned queue identity domain as its emitter and dependency index?",
+        "mechanism": "ContentPathIndex capture and Flush/Acquired/tuple keys use I=int64_t. Values above INT64_MAX fail from_chars and queue>=0 gates; BufferDependencyIndex already uses uint64 canonical decimal identities.",
+        "optimization_action": null,
+        "fixed_source_evidence": [
+          {
+            "source_ref": "S01",
+            "repository": "https://github.com/openharmony/graphic_graphic_surface",
+            "commit": "173b05e1bd01657f1743e97bf24427a3855e7e15",
+            "blob": "53a1f1cfa74068d5a55a71aa45595c73c1e5aa20",
+            "path": "surface/src/buffer_queue.cpp",
+            "line_ranges": [
+              [
+                49,
+                49
+              ],
+              [
+                73,
+                78
+              ],
+              [
+                298,
+                301
+              ],
+              [
+                341,
+                415
+              ],
+              [
+                662,
+                689
+              ],
+              [
+                836,
+                875
+              ],
+              [
+                903,
+                927
+              ],
+              [
+                1118,
+                1150
+              ]
+            ],
+            "exact_excerpt": "return id | counter.fetch_add(1, std::memory_order_relaxed);\nwaitReqCon_.notify_all();",
+            "emission_and_control_flow": "Request marker follows allocation-condition wait but precedes free/allocate/capacity branch. Flush marker precedes status/config validation. Acquire sequence emitted only on successful dirty pop. Release identity after acquired/attached validation, then save/merge Fence and notify. Factory PID<<32 plus uint32 counter."
+          }
+        ],
+        "current_implementation_refs": [
+          {
+            "ref_id": "C01",
+            "project_path": "native/unit_buffer_dependencies.cpp",
+            "sha256": "4b0fc0aa253151da704dea317db52aa6c6a1c365b71e3d365821007b75488c61",
+            "line_ranges": [
+              [
+                42,
+                51
+              ],
+              [
+                121,
+                160
+              ],
+              [
+                162,
+                288
+              ],
+              [
+                290,
+                366
+              ],
+              [
+                371,
+                425
+              ]
+            ],
+            "meaning": "wait/raw wake/queue/generation; bounded work; false ownership/presentation",
+            "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+          },
+          {
+            "ref_id": "C06",
+            "project_path": "native/unit_content_paths.cpp",
+            "sha256": "a08afa63adcf08001769df2f8d4e7c2229f4a8cea92e918de1901d5fecc32d7f",
+            "line_ranges": [
+              [
+                25,
+                45
+              ],
+              [
+                67,
+                94
+              ],
+              [
+                188,
+                243
+              ],
+              [
+                327,
+                458
+              ],
+              [
+                487,
+                516
+              ]
+            ],
+            "meaning": "signed queue keys; Binder/cycle/batch/node; count is not causal detector",
+            "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+          },
+          {
+            "ref_id": "C07",
+            "project_path": "native/analysis_unit_contract.h",
+            "sha256": "7487f57d64a4ba90d5a90b868d2061481debf4e54a10a1e35a5ec06d6c3a4553",
+            "line_ranges": [
+              [
+                18,
+                18
+              ]
+            ],
+            "meaning": "I=int64_t",
+            "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+          },
+          {
+            "ref_id": "C11",
+            "project_path": "native/fact_store.h",
+            "sha256": "8b56734e6ba8a33f4563c47cd5c300d1bcac6ac1f0b81a6b02cad92350a71125",
+            "line_ranges": [
+              [
+                12,
+                43
+              ]
+            ],
+            "meaning": "boundary-only exact IdentityInteger alternative requires consumer audit",
+            "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+          },
+          {
+            "ref_id": "C12",
+            "project_path": "native/fact_store.cpp",
+            "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+            "line_ranges": [
+              [
+                1032,
+                1038
+              ],
+              [
+                1065,
+                1071
+              ]
+            ],
+            "meaning": "IdentityInteger is not durable fact scalar",
+            "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+          },
+          {
+            "ref_id": "T04",
+            "project_path": "tests/native_content_paths.cpp",
+            "sha256": "fd47e9e88b10a86d4ac1e3ce5bcef06bec1a36c4587410541395fc56f6690900",
+            "line_ranges": [
+              [
+                19,
+                96
+              ],
+              [
+                179,
+                211
+              ]
+            ],
+            "meaning": "native low queue fixture; UINT64_MAX node, no high queue fixture",
+            "snapshot_kind": "working_tree_bytes_not_HEAD_only"
+          }
+        ],
+        "required_facts": [
+          "supported queue allocator domain and source grammar",
+          "host process/connection lifetime and queue/sequence generation",
+          "existing Binder/cycle/batch/application filter evidence",
+          "agreed output compatibility for exact queue_id without double conversion"
+        ],
+        "observable_edges": [
+          {
+            "edge": "high-bit uint64 literal -> signed parser rejection",
+            "status": "static_control_flow_verified"
+          },
+          {
+            "edge": "high-bit queue from fixed positive PID factory",
+            "status": "not_established"
+          },
+          {
+            "edge": "actual device lost association",
+            "status": "unknown_no_real_trace_read"
+          }
+        ],
+        "causal_conditions": [
+          "repair representation only, retain every causal gate",
+          "if full uint64 domain is supported, separate identity from signed measurement with explicit validity",
+          "S01 uses PID<<32 and uint32 counter; standard positive PID does not establish high-bit incidence",
+          "explicitly signed-range standard allocator policy may defer this change but cannot claim full uint64 support"
+        ],
+        "counterexamples": [
+          "only standard positive PID allocator: no demonstrated high-bit business case",
+          "UINT64_MAX+1/negative/fraction/repeated field must reject",
+          "same number in another process, wrong sequence/cycle or missing Binder must not link",
+          "silently converting queue_id JSON number to string violates compatibility"
+        ],
+        "version_scope": {
+          "source": "S01 fixed emitter uint64 type and factory",
+          "runtime_scope": "high-bit runtime generation under conventional allocator unproven",
+          "claim": "contract consistency candidate, not measured production incident"
+        },
+        "before_after_behavior": {
+          "before": "High-bit literals cannot enter content flush/acquisition indexes; lower IDs work under current gates.",
+          "after": "If unsigned domain agreed, keep opaque exact unsigned keys and all gates; lower-domain output/order/invariants identical.",
+          "compatibility": "Audit boundary-only IdentityInteger for integer JSON shape; never persist it as durable fact. A string field requires explicit contract/consumer revision."
+        },
+        "implementation_target": {
+          "owners": [
+            "A10",
+            "G00 contract alignment"
+          ],
+          "cpp": [
+            "native/unit_content_paths.cpp::capture/Flush/Acquired/Data::flush_ids/reverse_fence dedup and projection",
+            "narrow shared unsigned parser only if useful; no second business rule"
+          ],
+          "python": "projection only for explicitly agreed schema increment",
+          "contracts": [
+            "contracts.md",
+            "uml-model.json",
+            "native ABI behavior tests"
+          ],
+          "work_needed": "candidate only; no silent output type change"
+        },
+        "budget_cost": {
+          "complexity": "O(1) per <=20-digit identity; no extra scan/traversal",
+          "memory": "typed uint64+validity preferred; bounded decimal alternative",
+          "validation_required": "native build, raw synthetic ABI, lower-domain equivalence and parser/index timings; not performed"
+        },
+        "test_cases": [
+          {
+            "test_id": "P02.T1",
+            "kind": "positive",
+            "input": "replace queue123 in existing native fixture by9223372036854775808 and UINT64_MAX across Flush/Acquire",
+            "expected": "same producer/node/cycle/edges, exact queue; presentation unresolved",
+            "execution_status": "planned_not_executed"
+          },
+          {
+            "test_id": "P02.T2",
+            "kind": "negative",
+            "input": "UINT64_MAX+1,-1,1.0,repeated queueId, malformed envelope",
+            "expected": "unknown identity, no partial links",
+            "execution_status": "planned_not_executed"
+          },
+          {
+            "test_id": "P02.T3",
+            "kind": "negative",
+            "input": "same ID in other process/connection, wrong seq/cycle, missing Binder",
+            "expected": "no cross-association",
+            "execution_status": "planned_not_executed"
+          },
+          {
+            "test_id": "P02.T4",
+            "kind": "invariant",
+            "input": "all existing lower-ID cases via raw synthetic ABI; cache reopen/cancel/half-open bounds",
+            "expected": "old primary/statistics/budget/order and lookback unchanged",
+            "execution_status": "planned_not_executed"
+          }
+        ],
+        "missing": [
+          "supported full uint64 allocator domain",
+          "real high-bit incidence",
+          "queue_id consumer audit and contract alignment",
+          "native implementation/build/behavior/performance validation"
+        ],
+        "duplicate_of": [],
+        "knowledge_status": "research_only_not_activated"
+      },
+      "independent_review_decision": {
+        "proposal_key": "RP04.P02",
+        "decision": "revise",
+        "basis_refs": [
+          "surface/src/buffer_queue.cpp:73-78",
+          "native/unit_content_paths.cpp:25-45,67-91,188,222-243,396,424-428",
+          "native/analysis_unit_contract.h:I"
+        ],
+        "duplicate_or_overlap": [
+          "BufferDependencyIndex unsigned parsing behavior"
+        ],
+        "required_fields_or_evidence": [
+          "Resolve supported queue allocator domain and contract requirement before calling this a supported-input defect",
+          "Audit exact queue_id JSON and JS/Python/persistence consumers, including >2^53 but <=INT64_MAX",
+          "Choose validity/identity representation and explicit compatibility plan; no silent numeric/string change",
+          "Raw upper-bound fixtures, lower-domain equivalence, real native build and parser/index cost"
+        ],
+        "conflicts_or_rejected_inferences": [
+          "Signed mismatch proves high-bit device occurrence",
+          "Upstream uint64 spelling proves conventional PID allocator reaches full domain",
+          "JSON integer shape alone guarantees consumer exactness"
+        ],
+        "owners": [
+          "A17",
+          "A10"
+        ],
+        "product_approved": false,
+        "business_benefit_validated": false
+      }
+    },
+    {
+      "revision": 2,
+      "date": "2026-10-18",
+      "scope": [
+        "RP04.P02"
+      ],
+      "state": "resubmitted_for_independent_review",
+      "checks": [
+        "S01 SHA256 and factory/emitter excerpts rechecked",
+        "native/src/static explicit queue_id consumers searched",
+        "Python 6 boundary JSON roundtrips passed",
+        "Node 6 decimal string roundtrips passed; 3 numeric identities demonstrably differ",
+        "no product/native runtime or cost validation; no private data read"
+      ],
+      "executed_commands": [
+        "Python: json.loads(json.dumps({queue_id:v}))[queue_id] == v for v in [2**53-1,2**53,2**53+1,2**63-1,2**63,2**64-1]",
+        "Node: BigInt(JSON.parse(numeric_token).queue_id) === BigInt(decimal); Number.isSafeInteger; string JSON roundtrip"
+      ],
+      "remaining": "independent RG1 review; A10/A01 support and representation contract; raw native and cost checks"
+    }
+  ]
+}

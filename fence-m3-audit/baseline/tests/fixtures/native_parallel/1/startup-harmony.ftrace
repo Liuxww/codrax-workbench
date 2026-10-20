@@ -1,0 +1,10 @@
+com.ohos.sceneboard-1 (   1) [000] .... 3.000000000: tracing_mark_write: B|1|H:DispatchTouchEvent type=1
+com.ohos.sceneboard-1 (   1) [000] .... 3.001000000: tracing_mark_write: B|1|H:startSceneFromIcon bundleName:com.example.harmony
+com.ohos.sceneboard-1 (   1) [000] .... 3.002000000: tracing_mark_write: E
+com.ohos.sceneboard-1 (   1) [000] .... 3.003000000: tracing_mark_write: E
+com.example.harmony-200 ( 200) [000] .... 3.050000000: tracing_mark_write: B|200|H:HandleLaunchAbility##com.example.harmony
+com.example.harmony-200 ( 200) [000] .... 3.051000000: tracing_mark_write: E
+com.example.harmony-200 ( 200) [000] .... 3.100000000: tracing_mark_write: B|200|H:JsUIAbility::OnStart
+com.example.harmony-200 ( 200) [000] .... 3.110000000: tracing_mark_write: E
+com.example.harmony-200 ( 200) [000] .... 3.200000000: tracing_mark_write: B|200|H:MarshRSTransactionData cmdCount: 1, transactionFlag:[200,1]
+com.example.harmony-200 ( 200) [000] .... 3.210000000: tracing_mark_write: E

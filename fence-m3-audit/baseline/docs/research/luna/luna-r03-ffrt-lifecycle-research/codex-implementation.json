@@ -1,0 +1,47 @@
+{
+  "schema": "codrax-research-implementation-review/1",
+  "reviewed_on": "2026-10-15",
+  "research_scope": "Pinned OpenHarmony 6 FFRT, not a device/vendor version mapping",
+  "source_review": {
+    "proposals": 4,
+    "proposal_excerpts_verified": 16,
+    "matrix_excerpts_verified": 25,
+    "source_gate_workspace": "outputs/evolution-luna-r03-review",
+    "source_gate_status": "source_verified_pending_behavior_review",
+    "independent_fixed_tree_check": "FFRT_TRACE_ASYNC_BEGIN has only active/no-op macro definitions at the pinned commit, no invocations",
+    "corrections": [
+      "The matrix wake-fast purpose says the path returns after emitting FFWK. Actual control flow returns before the marker if pending(task) is true; otherwise it emits and continues the coroutine loop. The no-enqueue inference remains valid, but the return wording is not accepted."
+    ]
+  },
+  "implemented": {
+    "baseline": "public-mechanisms/6-ffrt-block-sites",
+    "native_library": "build/perfsage-public-ffrt-block-sites-20261015.dll",
+    "capability": "block_sites ABI 1; original lifecycle ABI 1 and task_context ABI 1 remain unchanged",
+    "tags": ["dep", "chd", "dat", "fd", "mtx", "smx", "slp", "yld", "cnd", "cnt"],
+    "actual_path": "source registration -> C++ process-lifetime/uint64 identity and bounded block-site range index -> shared scenario_evidence -> FFRT measured-CPU explanation context",
+    "semantics": "Observed producer callsite only; no wait interval, actual suspend, owner, waker, dependency, ready, terminal or additional impact duration",
+    "python_responsibility": "Input transport, ABI binding, query orchestration and evidence projection; no tag classification or causal rule duplication"
+  },
+  "verification": {
+    "native_tests_passed": 277,
+    "new_native_and_query_tests": 27,
+    "seconds": 17.18,
+    "test_evidence": "outputs/public-ffrt-block-sites-validation.xml",
+    "real_trace_probe": "outputs/public-ffrt-block-sites-source-probe-v2.json",
+    "real_trace_existing_mechanism_scopes_unchanged": 32,
+    "real_trace_ipc_wait_observations": [44, 10],
+    "real_trace_ffrt_execution_segments": [0, 0],
+    "real_trace_ffrt_block_sites": [0, 0],
+    "limits": "Bounded public-kernel comparison, not whole-report equivalence or whole-task/4000-Trace performance. FFRT positive-path tests are synthetic facts through actual native/common-query APIs, not a real FFRT capture.",
+    "uml_validation": "114 classes, 04-kernel rendered"
+  },
+  "not_implemented": [
+    "Raw unmatched Async End endpoint retention from text or official DB",
+    "Cookie/full-gid mapping without verified serializer and source identity",
+    "R as ready/enqueue success or F as uniform successful terminal",
+    "Block-site tag as a wait interval, target task, lock owner or wake edge"
+  ],
+  "luna_vector_scope": "Existing lifecycle/wake tests and new block observation tests cover relevant synchronous specifications; the 19 research vectors are not all executable or accepted. Async endpoint/status/dependency-release/aggregate inputs require independently verified producers and new input contracts before behavioral acceptance.",
+  "next_research": "docs/architecture-v1/luna-r03-trace-sink-followup.json",
+  "publication": "No automatic release, default library switch, service restart, online model call or background researcher start"
+}

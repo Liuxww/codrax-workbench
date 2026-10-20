@@ -1,0 +1,110 @@
+# Codrax 控制台：systemd + Nginx 唯一部署方式
+
+Linux、Python3.10+，由 root 安装和更新，服务本身由专用 perfsage 系统账号运行。
+已删除 console.py、独立前后台运行器、普通账号 start_user.py、对应部署测试；不要再运行这些入口。
+不改变分析功能、原账号、任务数据或私人工具配置。
+
+## 当前架构
+
+浏览器 → Nginx外部HTTP端口（默认80） → 127.0.0.1:8765 → Python控制台及分析调度。
+systemd负责后台进程、异常重启、开机启动；关闭终端和SSH不影响服务。
+项目内 runtime 保留环境、账号、数据、配置、日志、备份；/etc 只登记指向项目配置的服务/代理链接。
+系统服务登记不能省略，但不在 /etc 创建应用runtime。项目根目录不要移动。
+
+## 首次新部署
+
+在完整源码项目根目录，由root执行（替换实际IP）：
+
+```bash
+python3 start.py --server-ip 192.168.1.100
+```
+
+非私网公司IPv4加 `--allow-company-ip`。默认外部端口80，也可 `--public-port 8080`。
+外部端口不能用8765，它是内部后端端口；浏览器访问 `http://服务器IP` 或 `http://服务器IP:8080`。
+需要系统已有 nginx、systemctl、sudo、python3/venv、支持 C++17 的 g++ 或 clang++ 及安装脚本提示的基础工具；脚本不自动开放防火墙。
+Ubuntu/Debian 可先安装：`sudo apt install python3 python3-venv nginx sudo build-essential`。
+首次自动安装第三方依赖，以增量构建编译 C++ 内核、运行原生 smoke 测试，并分别以构建用户和
+perfsage 服务账号检查动态库加载，通过后才启动服务、核验 Nginx 配置与后端 HTTP 健康。
+无需运行 init，也不再提示输入账号或密码；打开网页直接使用默认账号 `guest`、密码 `guest123`，
+或在页面自行注册。默认身份在首次正确登录时创建；已有同名账号的密码和停用状态不被覆盖。
+构建记录保留在 `runtime/build/deployments/<本次部署>/build.log`，对象缓存复用
+`runtime/build/native-cache`，通过验证后发布至 `build/libperfsage_vnext.so`。
+编译、smoke 或加载失败不启动服务；保留数据、旧库和日志，修复原因后可重新执行同一命令。
+已有完整部署重复 start 不重新安装或编译；若首次部署未完成或原生库缺失，会继续构建验证。
+启动或健康检查失败会停止后端，不将失败部署报告为成功。源码升级仍使用 update.py。
+本命令完成控制台和原生内核部署；外部 Codrax、版本数据工具及凭据仍按既有配置接入，
+不会下载工具、复制私人配置或承诺仅凭 HTTP 健康检查即可完成实际 Trace 分析。
+离线环境加 `--wheelhouse /path/to/wheels`。不构建/安装PerfSage wheel，直接运行项目src源码。
+
+## 已有 systemd 部署更新
+
+等待任务结束，保留整个runtime、内部脚本及私人配置，覆盖替换源码，然后：
+
+```bash
+python3 update.py
+
+# 不生成工作区数据备份 ZIP，仍编译并检查 C++ 后重启
+python3 update.py --no-backup
+systemctl status perfsage --no-pager
+systemctl status nginx --no-pager
+```
+
+update核验项目归属，检查活动任务，正常停服、备份结果与恢复数据，依赖变化才安装，然后编译 C++、检查新库加载，再启动并检查后端健康。
+`--no-backup` 跳过工作区扫描、数据库快照和数据 ZIP 打包，不创建新的 `runtime/backups` 或备份临时目录；不会删除已有备份。配置、服务文件和旧原生库的小型回退副本仍保存在更新目录，日志明确记录本次跳过数据备份。默认不加该选项仍执行原备份流程；活动任务检查、编译失败停服和健康检查不变。
+更新备份保留数据库、报告、分析结果、证据和未完成任务的恢复数据，使用不压缩 ZIP；
+原始 Trace（含登记为 Trace 的上传 ZIP/HTML）不打包，原文件不修改、不删除，更新后仍在原处使用。
+来源信息保存在数据库及清单 raw_trace_references 中；结论证据和辅助文件按登记用途保留，
+未登记文件按常见 Trace 后缀识别。恢复到新工作区时，未包含的原始 Trace 标为不可用，需重新接入后续跑；
+不会把缺失输入当作可用，也不自动打开工作区之外的旧路径。普通完整备份仍包含原始 Trace。
+明确已完成且结果已落盘的任务独享缓存按既有完成清理规则排除，扫描前剪枝目录，不读取其内容；
+部分完成、失败、取消、身份不明、旧共享缓存及登记的非原始 Trace 数据/报告内容继续保留。
+清单中的 policy/excluded 记录选择范围，不删除原始文件。已保留文件仍完整读写并做 SHA-256 校验。
+部署配置另外复制到本次更新目录的 config.before（目录权限限制访问）；restore 只恢复数据工作区，
+恢复部署配置需与该目录的配置副本配套。终端和 update.log 每秒显示
+当前阶段进度：扫描文件数、数据库快照页数，或已写入字节/总字节、百分比、文件数及 MiB/s。
+扫描尚未完成时不显示预计总量；完成后显示最终统计。普通 backup 默认压缩不变，恢复兼容两种 ZIP。
+固定 8 GiB 字节限制已移除：备份按目标磁盘可用空间检查，计入 ZIP/清单开销，恢复按解压后大小检查。
+容量阶段输出预计所需 GiB、可用 GiB、文件数；不足时错误包含目标目录及所需/可用空间。
+文件数超出 10 万单独报 backup_file_count_exceeded，不再与字节空间错误混为一项。
+清单仍受 32 MiB 格式保护，重复成员、越界路径、校验不符和无效数据库仍拒绝恢复。
+服务器需安装支持 C++17 的 g++ 或 clang++。只需执行上述 update 命令，无需单独编译或重启。
+新库在 runtime/build/updates 的本次更新目录编译，加载检查通过后替换项目 build/libperfsage_vnext.so；
+编译或加载失败保持服务停止、保留旧库。该目录保存 update.log 和已有旧库的 libperfsage_vnext.so.before 副本。
+失败保留数据、日志与备份，不宣称恢复旧源码，不误停其他项目服务。
+同一项目相同内容的unit副本可备份后修复登记；不自动覆盖不同的服务配置。
+只有独立模式runtime但没有systemd登记时，不会清空runtime强行重装，需先确认恢复原服务配置及权限。
+之前独立模式若已改写地址为8765，应核对原Nginx外部地址与备份配置；不要把8765配置误用于Nginx。
+
+## 日常管理
+
+```bash
+systemctl start perfsage
+systemctl stop perfsage
+systemctl restart perfsage
+journalctl -u perfsage -n 100 --no-pager
+tail -n 100 runtime/logs/service.log
+tail -n 100 runtime/logs/nginx-error.log
+```
+
+stop/restart前自行等待任务结束；systemctl本身没有应用活动任务保护，安全更新用update.py。
+后端自检可执行（Host替换为deployment.json中的allowed_hosts值，需包含外部非80端口）：
+
+```bash
+curl --noproxy '*' -H 'Host: 192.168.1.100' http://127.0.0.1:8765/health
+```
+
+不要在客户端浏览器直接访问后端8765。部署只有通过健康检查才视为后端就绪，端口被防火墙/网络拦截仍需现场验证。
+
+## 运行文件
+
+- runtime/config：deployment.json、model.env、perfsage.service、perfsage.nginx.conf。
+- runtime/data：账号库、任务、输入Trace、报告、缓存及临时数据。
+- runtime/venv：Python环境与第三方依赖。
+- runtime/tools：明确登记的外部工具；私人配置不擅自迁移。
+- runtime/logs：服务和代理日志；runtime/backups：更新的数据备份。
+- runtime/build：更新记录、依赖缓存与临时目录。
+
+root只负责运维，分析/Codrax以perfsage账号运行，需要该账号可读的明确配置。不要使用root的私人HOME替代服务配置。
+旧 /opt /var 部署仅通过 deploy/workbench-linux/migrate.py 明确迁移至项目内runtime，不属于另一套启动方式。
+迁移保留旧文件，恢复后需重新登录、核对授权目录及历史检查点。已有数据不得重新初始化替代迁移。
+当前回归为本地模拟和渲染检查，真实Linux服务、账号权限及防火墙仍需现场验收。

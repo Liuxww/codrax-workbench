@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "description": "Public metadata and abstracts only. Never download PDFs; collection is external/offline and review-only.",
+  "venue_allowlist": [
+    "ACM Symposium on Operating Systems Principles", "USENIX Symposium on Operating Systems Design and Implementation",
+    "USENIX Symposium on Networked Systems Design and Implementation", "USENIX Annual Technical Conference",
+    "ACM European Conference on Computer Systems", "ACM International Conference on Architectural Support for Programming Languages and Operating Systems",
+    "USENIX Conference on File and Storage Technologies", "ACM SIGPLAN Conference on Programming Language Design and Implementation",
+    "IEEE/ACM International Symposium on Microarchitecture", "International Symposium on Computer Architecture",
+    "IEEE International Symposium on High-Performance Computer Architecture", "ACM International Conference on Mobile Systems, Applications, and Services",
+    "ACM International Conference on Mobile Computing and Networking", "ACM SIGGRAPH Conference", "ACM Transactions on Computer Systems",
+    "ACM Transactions on Storage", "IEEE Transactions on Parallel and Distributed Systems", "ACM Transactions on Architecture and Code Optimization"
+  ],
+  "feeds": [
+    {"id": "arxiv-systems", "kind": "arxiv_atom", "url": "https://export.arxiv.org/api/query?search_query=cat:cs.OS+OR+cat:cs.PL+OR+cat:cs.DC+OR+cat:cs.GR&sortBy=submittedDate&sortOrder=descending&max_results=200"},
+    {"id": "openalex-systems", "kind": "openalex_search", "queries": ["operating systems performance", "scheduler latency systems", "mobile systems performance", "graphics rendering GPU shader", "runtime compiler optimization", "memory management performance", "storage IO performance"], "per_query": 100, "allow_preprints": false},
+    {"id": "openalex-top-venues", "kind": "openalex_venues", "per_venue": 200}
+  ]
+}

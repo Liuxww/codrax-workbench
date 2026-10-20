@@ -1,0 +1,70 @@
+{
+  "schema": "codrax-r01-source-manifest/1",
+  "packet_id": "R01",
+  "research_status": "offline_source_review_candidate_not_validated",
+  "scope": "Only the source files listed below were reviewed for the first Codrax P5/P6 drawing-to-presentation batch. A moving branch snapshot is not used as the version identity.",
+  "repositories": [
+    {
+      "id": "aosp-base",
+      "url": "https://android.googlesource.com/platform/frameworks/base",
+      "requested_ref": "android-16.0.0_r1",
+      "resolved_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "version_scope": "frameworks/base only",
+      "files": [
+        {"path":"core/java/android/view/Choreographer.java","blob":"3a2ec91b3b2074319673d10fc34047c893f4757d","symbols":["doFrame","getVsyncId"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java"},
+        {"path":"core/java/android/view/ViewRootImpl.java","blob":"2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872","symbols":["scheduleTraversals","doTraversal","performTraversals"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java"},
+        {"path":"core/java/android/view/ThreadedRenderer.java","blob":"ad46f2b6df843749f02f0e9e6f9df1facb582b48","symbols":["draw","syncAndDrawFrame"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ThreadedRenderer.java"},
+        {"path":"libs/hwui/renderthread/DrawFrameTask.cpp","blob":"826d00e1f32f5fdc13b827ecfdd31a1c625e6d26","symbols":["drawFrame","postAndWait","run","syncFrameState","unblockUiThread"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp"},
+        {"path":"libs/hwui/renderthread/CanvasContext.cpp","blob":"d5ac99389d877f4b6742e6cbfbcdcdf68dbbeebc","symbols":["draw","waitOnFences","swapBuffers"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/CanvasContext.cpp"}
+      ]
+    },
+    {
+      "id": "aosp-native",
+      "url": "https://android.googlesource.com/platform/frameworks/native",
+      "requested_ref": "android-16.0.0_r1",
+      "resolved_commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "version_scope": "frameworks/native only",
+      "files": [
+        {"path":"libs/gui/Surface.cpp","blob":"83c6b5728930b1b013ea3e9d6739ac4298282693","symbols":["dispatchSetFrameTimelineInfo","setFrameTimelineInfo"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/Surface.cpp"},
+        {"path":"libs/gui/BufferQueueProducer.cpp","blob":"bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9","symbols":["queueBuffer"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueProducer.cpp"},
+        {"path":"libs/gui/BufferQueueConsumer.cpp","blob":"4681c9ecbe9a57ec4e270742ff2e6b5e014acc7f","symbols":["acquireBuffer"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueConsumer.cpp"},
+        {"path":"services/surfaceflinger/SurfaceFlinger.cpp","blob":"42a77fd84492d8f5ab221c0d20773a0b051f497e","symbols":["commit","composite"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/SurfaceFlinger.cpp"},
+        {"path":"libs/ui/Fence.cpp","blob":"4be0a3a9d9752a7b0e48583821c06926909ecf2f","symbols":["wait","waitForever","getSignalTime"],"review":"verified_at_pinned_commit","official_url":"https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/ui/Fence.cpp"}
+      ]
+    },
+    {
+      "id": "oh-arkui",
+      "url": "https://github.com/openharmony/arkui_ace_engine",
+      "requested_ref": "OpenHarmony-6.0-Release",
+      "resolved_commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "version_scope": "arkui_ace_engine only",
+      "files": [
+        {"path":"frameworks/core/pipeline_ng/ui_task_scheduler.cpp","blob":"76cc96723cdbd48426bfa3a90250425868e9c47c","symbols":["FlushLayoutTask","FlushRenderTask","FlushTask"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/pipeline_ng/ui_task_scheduler.cpp"}
+      ]
+    },
+    {
+      "id": "oh-graphic",
+      "url": "https://github.com/openharmony/graphic_graphic_2d",
+      "requested_ref": "OpenHarmony-6.0-Release",
+      "resolved_commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "version_scope": "graphic_graphic_2d only",
+      "files": [
+        {"path":"rosen/modules/render_service_client/core/ui/rs_ui_director.cpp","blob":"99106279ea9961998701c0d497a4ae1a88e85283","symbols":["RSUIDirector::SendMessages"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_client/core/ui/rs_ui_director.cpp"},
+        {"path":"rosen/modules/render_service/core/transaction/rs_unmarshal_thread.cpp","blob":"fa2acc23992fd10f65d611455cc03f85d5ea53c6","symbols":["RSUnmarshalThread::RecvParcel"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/transaction/rs_unmarshal_thread.cpp"},
+        {"path":"rosen/modules/render_service_base/src/transaction/rs_transaction_data.cpp","blob":"edb6645bc9744a94529f85c3f76ad9c5bb693ae0","symbols":["RSTransactionData::UnmarshallingCommand"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/transaction/rs_transaction_data.cpp"},
+        {"path":"rosen/modules/render_service_base/include/transaction/rs_transaction_data.h","blob":"1a721452d502a85299a40a7e0d213d4cd632ddb5","symbols":["RSTransactionData","TransactionDataMap"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/include/transaction/rs_transaction_data.h"},
+        {"path":"rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp","blob":"b309501b3aa5739b8b7e5c3e940bec135faa032d","symbols":["CheckAndUpdateTransactionIndex","ProcessCommandForUniRender","OnVsync","Render","SetFrameInfo"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp"},
+        {"path":"rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_thread.cpp","blob":"ec33288ac947f1b5a3cd1050740442b6ab940074","symbols":["Render","GetVsyncId"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_thread.cpp"},
+        {"path":"rosen/modules/render_service/core/feature/hyper_graphic_manager/hgm_hardware_utils.cpp","blob":"19bdcd677a7f3b2f607bf212b6b7ffc65a129bfb","symbols":["UpdateRefreshRateParam"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/feature/hyper_graphic_manager/hgm_hardware_utils.cpp"},
+        {"path":"rosen/modules/render_service/core/feature/hyper_graphic_manager/hgm_hardware_utils.h","blob":"dfdc71b67ff8983a10ad416d8845488b2478a0d5","symbols":["RefreshRateParam"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/feature/hyper_graphic_manager/hgm_hardware_utils.h"},
+        {"path":"rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_composer_adapter.cpp","blob":"509de2fb89d4cdd70525453ee6059de2bd9d72cd","symbols":["RSUniRenderComposerAdapter::CommitLayers"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_composer_adapter.cpp"},
+        {"path":"rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp","blob":"8041e3a5d23e656e15c1d7d96cf6ee04428b62e1","symbols":["RSHardwareThread::CommitAndReleaseLayers"],"review":"verified_at_pinned_commit","official_url":"https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp"}
+      ]
+    }
+  ],
+  "scoped_marker_searches": [
+    {"terms":["ReceiveVsync","MarshRSTransactionData"],"repositories":["oh-arkui","oh-graphic"],"paths":["specific reviewed ArkUI/RS source files listed in files[]"],"result":"No literal hit in the specific files reviewed. This is not a subtree-wide or repository-wide absence claim; exact producer remains unverified."},
+    {"terms":["PresentFence_"],"repositories":["oh-graphic"],"paths":["specific reviewed RS source files listed in files[]"],"result":"No literal hit in the specific files reviewed. No OH Fence completion edge is asserted from that marker name."}
+  ],
+  "version_resolution_note": "The workspace AOSP snapshot manifest names refs/heads/android16-release, a moving branch. It was not treated as the requested version. Relevant local source blobs were compared with files at the pinned android-16.0.0_r1 commits above. AOSP framework components and the two OpenHarmony repositories have separate commits."
+}

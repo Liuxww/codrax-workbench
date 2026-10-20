@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "description": "Android常见文件语义的离线提示库。命中结果用于缩小建议范围，不替代源码证据。",
+  "patterns": [
+    {
+      "id": "android-settings-provider-state",
+      "globs": ["*/settings_system.xml", "*/settings_secure.xml", "*/settings_global.xml"],
+      "semantic_type": "system_settings_persistent_state",
+      "confidence": 0.95,
+      "recommendation_tendency": ["优先复用SettingsProvider已有内存状态或减少重复解析", "写入时评估合并并移出帧关键路径", "不得建议删除设置文件"],
+      "source_refs": [{"title": "AOSP SettingsProvider", "url": "https://android.googlesource.com/platform/frameworks/base/+/master/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java"}]
+    },
+    {
+      "id": "android-battery-stats-state",
+      "globs": ["*/batterystats.bin", "*/batterystats-checkin.bin", "*/batterystats-daily.xml"],
+      "semantic_type": "battery_statistics_persistent_state",
+      "confidence": 0.95,
+      "recommendation_tendency": ["检索BatteryStats持久化调用并减少关键窗口同步落盘", "评估有界缓冲、批量写或错峰持久化", "不得将统计状态文件当作普通临时缓存删除"],
+      "source_refs": [{"title": "AOSP BatteryStatsImpl", "url": "https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/power/stats/BatteryStatsImpl.java"}]
+    },
+    {
+      "id": "android-art-compiled-artifacts",
+      "globs": ["*/dalvik-cache/*", "*/oat/*/*.art", "*/oat/*/*.odex", "*/oat/*/*.vdex", "*/profiles/*/*.prof"],
+      "semantic_type": "art_compiled_or_profile_artifact",
+      "confidence": 0.9,
+      "recommendation_tendency": ["转入Profile、dexopt、AOT或制品有效性分析", "检查版本和ISA匹配以及是否发生运行时重建", "不得按普通缓存文件直接删除"],
+      "source_refs": [{"title": "AOSP ART Service storage", "url": "https://android.googlesource.com/platform/art/+/android17-release/libartservice/service/README.md"}]
+    },
+    {
+      "id": "linux-proc-sys-dynamic",
+      "globs": ["/proc/*", "/sys/*"],
+      "semantic_type": "kernel_pseudo_file_dynamic_state",
+      "confidence": 0.85,
+      "recommendation_tendency": ["减少关键窗口轮询和重复open/read", "优先事件通知；只有稳定值才允许短期缓存", "不能把动态内核状态长期缓存"],
+      "source_refs": [{"title": "Perfetto process stats", "url": "https://perfetto.dev/docs/data-sources/process-stats"}]
+    },
+    {
+      "id": "database-file",
+      "globs": ["*.db", "*.db-*", "*.sqlite", "*.sqlite-*"],
+      "semantic_type": "database_state",
+      "confidence": 0.72,
+      "recommendation_tendency": ["检索具体查询、事务和同步提交点", "条件式检查索引、批量事务和结果缓存", "不得笼统建议缓存或删除数据库"],
+      "source_refs": []
+    },
+    {
+      "id": "log-or-trace-file",
+      "globs": ["*.log", "*.trace", "*/log/*", "*/logs/*"],
+      "semantic_type": "diagnostic_log",
+      "confidence": 0.68,
+      "recommendation_tendency": ["优先内存缓冲、批量异步写和关键阶段降采样", "剔除只能作为候选并确认诊断与合规要求"],
+      "source_refs": []
+    },
+    {
+      "id": "cache-or-temporary-file",
+      "globs": ["*/cache/*", "*/tmp/*", "*.tmp", "*.temp"],
+      "semantic_type": "reconstructable_or_temporary_candidate",
+      "confidence": 0.6,
+      "recommendation_tendency": ["检索创建方确认是否可重建", "条件式评估取消当前阶段落盘或延后清理", "未经源码确认不得删除"],
+      "source_refs": []
+    },
+    {
+      "id": "generic-structured-file",
+      "globs": ["*.xml", "*.json", "*.pb", "*.conf", "*.cfg"],
+      "semantic_type": "structured_state_unknown_access",
+      "confidence": 0.45,
+      "recommendation_tendency": ["源码确认是重复读取还是持久化写入", "读取时条件式考虑缓存解析结果，写入时条件式考虑合并提交"],
+      "source_refs": []
+    }
+  ]
+}

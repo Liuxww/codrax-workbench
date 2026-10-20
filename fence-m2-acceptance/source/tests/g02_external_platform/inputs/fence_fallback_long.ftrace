@@ -1,0 +1,4 @@
+com.example.aosp-100 ( 100) [000] .... 0.020000000: tracing_mark_write: B|100|Choreographer#doFrame 6001
+com.example.aosp-100 ( 100) [000] .... 0.070000000: tracing_mark_write: E
+com.example.aosp-100 ( 100) [000] .... 0.080000000: tracing_mark_write: B|100|Choreographer#doFrame 6002
+com.example.aosp-100 ( 100) [000] .... 0.090000000: tracing_mark_write: E

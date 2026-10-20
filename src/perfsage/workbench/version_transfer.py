@@ -64,7 +64,8 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
             observed=frozen.get('version_observed_content',{}).get(key)
             if observed and observed!=[sink.size,sink.digest.hexdigest()]:raise WorkbenchError('version_content_changed',409)
             verification='expected_content_verified' if item['size'] and item['sha256'] else 'download_observed_only'
-            accepted=sink.finish(version_context=(dataset['id'],job['id'],job['attempt'],key,context,verification))
+            accepted=sink.finish(version_context=(dataset['id'],job['id'],job['attempt'],key,context,verification),
+                                 cancelled=cancelled)
         except BaseException as error:
             sink.abort()
             if isinstance(error,WorkbenchError):error.acquisition_attempts=attempt

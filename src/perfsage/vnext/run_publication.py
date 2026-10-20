@@ -55,7 +55,7 @@ def render_run(run_dir):
     run=Path(run_dir).resolve();started=perf_counter()
     from .result_store import ResultReader
     reader=ResultReader(run/'analysis.json')
-    result=reader.read_metadata()
+    result=reader.read(('run_id','task_graph','coverage','status'))
     changed=False
     for node in result.get('task_graph',{}).get('nodes',[]):
         if node.get('kind')=='render' and node.get('status')!='succeeded':

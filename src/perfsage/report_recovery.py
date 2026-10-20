@@ -18,12 +18,18 @@ def atomic_json(path, value, **options):
     return _atomic_write(path,lambda stream:json.dump(value,stream,**options))
 
 
-def _atomic_write(path, write):
+def atomic_binary(path, write):
+    """Publish bytes supplied to a private stream under the same atomic gate."""
+    return _atomic_write(path, write, binary=True)
+
+
+def _atomic_write(path, write, *, binary=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        options={} if binary else {'encoding':'utf-8'}
+        with os.fdopen(fd, 'wb' if binary else 'w', **options) as stream:
             write(stream)
             stream.flush()
             os.fsync(stream.fileno())

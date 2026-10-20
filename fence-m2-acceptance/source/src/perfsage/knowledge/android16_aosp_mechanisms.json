@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "platform": "android16",
+  "source_policy": "Each entry is pinned to the public android16-release branch. A local mirror, when present, is an auditable cache only; conclusions must not assume vendor behaviour beyond these upstream symbols.",
+  "mechanisms": [
+    {
+      "id": "ui_frame_traversal",
+      "trace_aliases": ["doFrame", "scheduleTraversals", "performTraversals", "measure", "layout", "draw"],
+      "source_files": [
+        {"repo": "platform/frameworks/base", "path": "core/java/android/view/Choreographer.java", "symbols": ["doFrame", "doCallbacks", "CALLBACK_TRAVERSAL"]},
+        {"repo": "platform/frameworks/base", "path": "core/java/android/view/ViewRootImpl.java", "symbols": ["scheduleTraversals", "doTraversal", "performTraversals"]}
+      ],
+      "call_edges": ["Choreographer.doFrame -> traversal callback", "ViewRootImpl.scheduleTraversals -> ViewRootImpl.doTraversal -> ViewRootImpl.performTraversals"],
+      "control_points": ["减少本帧参与测量/布局/绘制的脏节点", "将非本帧必需状态变更移出 traversal", "以叶子函数定位重复测量、层级或无效失效"],
+      "evidence_boundary": "叶子 phase 只能证明该阶段耗时；不能仅据 measure/layout 断言具体 View、业务数据源或层级深度。"
+    },
+    {
+      "id": "hwui_render_submission",
+      "trace_aliases": ["syncAndDrawFrame", "RenderThread", "DrawFrameTask", "CanvasContext", "draw"],
+      "source_files": [
+        {"repo": "platform/frameworks/base", "path": "core/java/android/view/ThreadedRenderer.java", "symbols": ["syncAndDrawFrame", "nSyncAndDrawFrame"]},
+        {"repo": "platform/frameworks/base", "path": "libs/hwui/renderthread/DrawFrameTask.cpp", "symbols": ["DrawFrameTask", "run", "drawFrame"]},
+        {"repo": "platform/frameworks/base", "path": "libs/hwui/renderthread/CanvasContext.cpp", "symbols": ["CanvasContext", "draw"]}
+      ],
+      "call_edges": ["ThreadedRenderer.syncAndDrawFrame -> native nSyncAndDrawFrame", "RenderThread.DrawFrameTask -> CanvasContext.draw"],
+      "control_points": ["把 display-list 录制之外的同步工作移离关键帧", "根据具体 upload/blur/saveLayer 证据减小资源上传或中间层", "保留 EGL surface 与 buffer 生命周期"],
+      "evidence_boundary": "syncAndDrawFrame 长不能自动归因 GPU；它还可能等待 buffer、fence 或 RenderThread 调度。"
+    },
+    {
+      "id": "bufferqueue_and_fence",
+      "trace_aliases": ["dequeueBuffer", "queueBuffer", "acquireBuffer", "release fence", "SurfaceFlinger"],
+      "source_files": [
+        {"repo": "platform/frameworks/native", "path": "libs/gui/BufferQueueProducer.cpp", "symbols": ["dequeueBuffer", "queueBuffer"]},
+        {"repo": "platform/frameworks/native", "path": "libs/gui/BufferQueueConsumer.cpp", "symbols": ["acquireBuffer", "releaseBuffer"]},
+        {"repo": "platform/frameworks/native", "path": "services/surfaceflinger/SurfaceFlinger.cpp", "symbols": ["onMessageReceived", "commit", "composite"]}
+      ],
+      "call_edges": ["producer.dequeueBuffer -> producer.queueBuffer -> consumer.acquireBuffer", "SurfaceFlinger commit -> composite"],
+      "control_points": ["消除 producer 对未释放 buffer/fence 的同步等待", "降低造成客户端合成或 GPU 资源上传的内容变更", "核实 surface 生命周期和 buffer 数量约束后再改变队列策略"],
+      "evidence_boundary": "dequeueBuffer/queueBuffer 只能证明队列边界耗时；需 fence、buffer 状态或 SurfaceFlinger 证据区分 producer、consumer 与 GPU 完成等待。"
+    },
+    {
+      "id": "performance_hint_and_task_profile",
+      "trace_aliases": ["PerformanceHintManager", "reportActualWorkDuration", "task_profiles", "Runnable", "mean_supply"],
+      "source_files": [
+        {"repo": "platform/frameworks/base", "path": "core/java/android/os/PerformanceHintManager.java", "symbols": ["createHintSession", "Session.reportActualWorkDuration"]},
+        {"repo": "platform/system/core", "path": "libprocessgroup/profiles/task_profiles.json", "symbols": ["task_profiles", "attributes"]},
+        {"repo": "platform/system/core", "path": "libprocessgroup/processgroup.cpp", "symbols": ["SetTaskProfiles", "SetProcessProfiles"]}
+      ],
+      "call_edges": ["PerformanceHintManager.createHintSession -> Session.reportActualWorkDuration", "SetTaskProfiles/SetProcessProfiles -> configured cgroup/uclamp actions"],
+      "control_points": ["仅对可识别、生命周期有界的关键工作使用已有 profile 或 hint session", "以运行期实际工作时长反馈 hint session", "先治理竞争线程和同步依赖，再评估供给"],
+      "evidence_boundary": "Runnable 表示等待 CPU，不能用只由 Running 计算的 mean_supply 解释；AOSP profile 名称和具体参数不等价于任何厂商配置。"
+    },
+    {
+      "id": "art_gc_and_jit",
+      "trace_aliases": ["GC", "HeapTaskDaemon", "JIT", "JitThread", "code cache"],
+      "source_files": [
+        {"repo": "platform/art", "path": "runtime/gc/heap.cc", "symbols": ["CollectGarbage", "WaitForGcToComplete"]},
+        {"repo": "platform/art", "path": "runtime/jit/jit.cc", "symbols": ["Jit", "CompileMethod"]}
+      ],
+      "call_edges": ["allocation/runtime pressure -> Heap.CollectGarbage", "hot method/profile state -> Jit.CompileMethod"],
+      "control_points": ["减少关键交互路径的分配和显式 GC", "将编译/预热由关键帧前移到可控场景", "以 profile 与启动路径控制编译收益"],
+      "evidence_boundary": "仅凭线程名或归因耗时不能确认具体 collector、allocation site 或 hot method；需要 GC/JIT 名称或代码锚点。"
+    }
+  ]
+}

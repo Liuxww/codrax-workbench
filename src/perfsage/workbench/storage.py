@@ -1,10 +1,42 @@
 """Service metadata only; engine tables remain owned by the task facade."""
 from contextlib import contextmanager
 import json
+import logging
 from pathlib import Path
 import sqlite3
 import time
 import uuid
+
+WRITE_LOCK_WAIT_SECONDS = 30
+LOG = logging.getLogger(__name__)
+
+
+def _acquire_write(db, cancelled):
+    """Bound admission waits; the transaction body is never replayed."""
+    deadline = time.monotonic() + WRITE_LOCK_WAIT_SECONDS
+    for statement in ('PRAGMA journal_mode=WAL', 'BEGIN IMMEDIATE'):
+        while True:
+            if cancelled is not None and cancelled():
+                from .contracts import WorkbenchError
+                raise WorkbenchError('cancelled', 409)
+            remaining = max(0, deadline - time.monotonic())
+            db.execute('PRAGMA busy_timeout=' + str(int(min(.1, remaining) * 1000)))
+            try:
+                db.execute(statement)
+                break
+            except sqlite3.OperationalError as error:
+                code = getattr(error, 'sqlite_errorcode', None)
+                contention = isinstance(code, int) and (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                if not contention:
+                    raise
+                if time.monotonic() >= deadline:
+                    LOG.warning('stage=service_write status=lock_timeout', exc_info=True)
+                    raise
+                time.sleep(min(.02, max(0, deadline - time.monotonic())))
+    db.execute('PRAGMA busy_timeout=10000')
+    if cancelled is not None and cancelled():
+        from .contracts import WorkbenchError
+        raise WorkbenchError('cancelled', 409)
 
 SCHEMA_VERSION = 5
 TABLES = [
@@ -122,21 +154,27 @@ class Store:
         return self
 
     @contextmanager
-    def db(self,write=False):
+    def db(self,write=False,*,cancelled=None):
         db=(sqlite3.connect(str(self.path),timeout=10) if write else
             sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=10))
         db.row_factory=sqlite3.Row
+        started=None
         try:
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA busy_timeout=10000')
-            if write:db.execute('PRAGMA journal_mode=WAL')
-            if write:db.execute('BEGIN IMMEDIATE')
+            if write:_acquire_write(db,cancelled)
+            started=time.monotonic()
             yield db
             if write:db.commit()
         except BaseException:
             db.rollback()
             raise
-        finally:db.close()
+        finally:
+            if write and started is not None and time.monotonic()-started>=1:
+                import traceback
+                LOG.warning('stage=service_write status=long_transaction elapsed_seconds=%.3f caller=%s',
+                            time.monotonic()-started,traceback.extract_stack(limit=4)[:-1])
+            db.close()
 
     def project_dir(self,project_id):
         # IDs are resolved through metadata before callers obtain a directory.

@@ -1,0 +1,1104 @@
+{
+  "schema": "research-proposal-bundle/1",
+  "topic_id": "RP13",
+  "bundle": {
+    "revision": 1,
+    "author": "探锚点",
+    "date": "2026-10-18",
+    "status": "research_pending_independent_review",
+    "reviewer": "RG4 核对比",
+    "owner": "A03 对帧",
+    "collaborating_owner": "A11"
+  },
+  "question": "点击/操作/事件锚点可靠性、时钟不确定度、同名不同执行如何判定？跨操作如何排除？",
+  "analysis_objectives": [
+    "interaction_latency"
+  ],
+  "r00_refs": {
+    "index": "src/perfsage/knowledge/research_pool_index.json#RP13",
+    "index_sha256": "420fb2bef9c1372417459398c43fb3cfec6453b8f3ad567208c9dde124e18885",
+    "handoff": "docs/agent-tasks/sprint-20261018/A17-handoff.md#R00",
+    "k01_sha256": "d95bbbd5aedc5c8eb5509f9896e55e7c4752a98d05bd998ece4bf71b7bdde24e",
+    "k01_refs": [],
+    "package_id": "R00-RP13",
+    "pool_revision": "research-pool/1",
+    "boundary_read": [
+      "native/unit_operations.cpp",
+      "native/unit_clock.cpp",
+      "docs/architecture-v1/contracts.md",
+      "doc-perfetto-frametimeline"
+    ],
+    "boundary_write": [
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP13.md",
+      "docs/agent-tasks/implementation-v2/research-deliveries/RP13.json"
+    ]
+  },
+  "source_snapshot_refs": [
+    {
+      "id": "D1",
+      "kind": "official_doc",
+      "url": "https://perfetto.dev/docs/data-sources/frametimeline",
+      "retrieved": "2026-10-18",
+      "http_status": 200,
+      "use": "semantics_only",
+      "supports": [
+        "FrameTimeline ts is a trace-clock magnitude (SQL sample ts=60230453475 ns), so cross-capture absolute comparison needs explicit alignment",
+        "app frame to SurfaceFlinger frame association uses surface_frame_token/display_frame_token identity, not time proximity",
+        "BufferStuffing / Late Present means work may be inside deadline while presentation is delayed; interaction latency and frame duration are distinct quantities"
+      ],
+      "not_version_evidence": true
+    },
+    {
+      "id": "P1",
+      "kind": "project_file",
+      "path": "native/unit_clock.cpp",
+      "sha256": "7d8ad481b4ccc42fabcecbd91a9940a1001cfa813b467522f4503522c8566b8a",
+      "lines": 86,
+      "role": "only clock anchor producer/consumer"
+    },
+    {
+      "id": "P2",
+      "kind": "project_file",
+      "path": "native/unit_operations.cpp",
+      "sha256": "8e6f07c70ff5b689f0a146e83302fdd3273a1fb6c6b9d6ae2d0ece73f2479870",
+      "git_blob_filtered": "ade9c1e85f755f4f7d2d532a7fdb5cc5c39d4033",
+      "git_blob_note": "git hash-object applies a line-ending filter; sha256 identifies the worktree bytes actually read",
+      "lines": 547,
+      "role": "operation identity, Unix to trace mapping, frame to operation binding"
+    },
+    {
+      "id": "P3",
+      "kind": "project_file",
+      "path": "native/unit_operations.h",
+      "sha256": "d8e64c9d1db315e5538f96bb3e3ff26c348e431b491a905b114192240be10bc3",
+      "lines": 211,
+      "role": "identity_fields, scalar helpers"
+    },
+    {
+      "id": "P4",
+      "kind": "project_file",
+      "path": "native/unit_operations_detail.h",
+      "sha256": "3d97cca86c4c278704daf9c1e30163d0c783e05d70b83a5604fa529b46abec59",
+      "lines": 41,
+      "role": "OperationRecord shape; no instance field"
+    },
+    {
+      "id": "P5",
+      "kind": "project_file",
+      "path": "native/unit_frame_matching.cpp",
+      "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+      "lines": 362,
+      "role": "per-source origin, click/event anchors, similarity features"
+    },
+    {
+      "id": "P6",
+      "kind": "project_file",
+      "path": "native/sequence_matching.cpp",
+      "sha256": "3d1c1ada068820400c84661b7926295e3953343e26de5768d789c8118d6bf515",
+      "lines": 107,
+      "role": "before/after anchor admission kernel"
+    },
+    {
+      "id": "P7",
+      "kind": "project_file",
+      "path": "native/fact_store.cpp",
+      "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+      "lines": 1375,
+      "role": "clock_sync_points production from trace_event_clock_sync"
+    },
+    {
+      "id": "P8",
+      "kind": "project_file",
+      "path": "native/unit_sources.cpp",
+      "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+      "lines": 1967,
+      "role": "alignment assembly and frozen override"
+    },
+    {
+      "id": "P9",
+      "kind": "project_file",
+      "path": "src/perfsage/trace_clock.py",
+      "sha256": "4c65b719361a0fe2a61630f2a6fe94443712d2e8b497973dad3f6088804d09f9",
+      "lines": 92,
+      "role": "python clock oracle and contract version constant"
+    },
+    {
+      "id": "P10",
+      "kind": "project_file",
+      "path": "src/perfsage/vnext/frame_comparison_scope.py",
+      "sha256": "847585c09ac56c58a29334aa799136aad4c2df284e83c1a9366b0bf309f95251",
+      "lines": 156,
+      "role": "python origin and operation population oracle"
+    },
+    {
+      "id": "P11",
+      "kind": "project_file",
+      "path": "src/perfsage/vnext/local_tools.py",
+      "sha256": "fa0b385950cb2be57ab2547b1e2876fe5bfb4df94075b4e98845054e7bfece80",
+      "lines": 322,
+      "role": "catalog input, operation_index derivation, time_domain inference"
+    },
+    {
+      "id": "P12",
+      "kind": "project_file",
+      "path": "src/perfsage/vnext/target_admission.py",
+      "sha256": "3d0c99b0aef38250019507979a2d6ccb8179a2c9018005e77cd48d9f5eb42103",
+      "lines": 10,
+      "role": "operation_key oracle"
+    },
+    {
+      "id": "P13",
+      "kind": "project_file",
+      "path": "src/perfsage/vnext/run_identity.py",
+      "sha256": "d31cadd6c915ace3e4b8e03d8b0a234fba56f758b3c956fe9c9de33786750007",
+      "lines": 44,
+      "role": "clock and matching versions inside analysis fingerprint"
+    },
+    {
+      "id": "P14",
+      "kind": "project_file",
+      "path": "src/perfsage/vnext/operation_report.py",
+      "sha256": "1b982c6db4c64135e9bca0f11f6fba25da93fccb09b82adcccbc2f83346f20e0",
+      "lines": 133,
+      "role": "report-side per-execution origins"
+    },
+    {
+      "id": "P15",
+      "kind": "project_file",
+      "path": "tests/native_main_source_adaptation.cpp",
+      "sha256": "42536792d1c4a8f74c86b61515de4cab1748686634644332ff7dbf360e5ac1d2",
+      "lines": 176,
+      "role": "native clock positive and negative cases"
+    },
+    {
+      "id": "P16",
+      "kind": "project_file",
+      "path": "tests/test_trace_clock_scopes.py",
+      "sha256": "ba87eb8ab0067e977e95db93767978fef47187fbb8f7c7961b89c39429904afb",
+      "lines": 73,
+      "role": "python clock positive and negative cases"
+    },
+    {
+      "id": "P17",
+      "kind": "project_file",
+      "path": "tests/test_target_admission.py",
+      "sha256": "0b89281d6420ca4eb9989049787b98ca0b40414eed98ed2c0b3eb2e096339603",
+      "lines": 51,
+      "role": "exact clock required for normal baseline operation pair"
+    },
+    {
+      "id": "P18",
+      "kind": "project_file",
+      "path": "tests/test_operation_frame_matching.py",
+      "sha256": "135ab8677073bd868ab6451befa9c846069eb2ca4dac1d66d019dcc75cd477b2",
+      "lines": 114,
+      "role": "origin alignment and missing uncertainty expectation"
+    },
+    {
+      "id": "P19",
+      "kind": "project_doc",
+      "path": "docs/trace-clock-scope-alignment.md",
+      "sha256": "8e66ba5b6b597cc07f3e017fb3b00f71487371f8f5cf416a70f529ff9dc82789",
+      "lines": 30,
+      "role": "authoritative clock design note"
+    },
+    {
+      "id": "P20",
+      "kind": "project_doc",
+      "path": "docs/local-tools-contract.md",
+      "sha256": "c52266cef867e64018cd34a6bf1439b3be7552ee69da8782bcca86c06053d206",
+      "lines": 35,
+      "role": "tool contract incl. first_ns same-clock-domain requirement"
+    }
+  ],
+  "source_limitations": [
+    "R00 declares sources=[] for RP13: no upstream repository/commit is assigned, so no upstream claim is made and no device build equivalence is implied",
+    "D1 is an official document used for semantics only; documents are not version evidence and cannot prove device behaviour",
+    "The filename-second acquisition convention is documented by the project but the capture tool implementation that produces the name was not available for verification",
+    "No authorized real capture was read, so every frequency/impact statement is unknown rather than measured",
+    "git hash-object and worktree sha1 disagree for native/unit_operations.cpp because of a line-ending filter; sha256 is the content identity used here"
+  ],
+  "project_snapshot": {
+    "base_head": "4ea9247fa2f53d41d765e544e5a250fb4a2f47dc",
+    "dirty_worktree": true,
+    "dirty_entries": 110,
+    "commit_is_not_claim_of_current_files": true,
+    "files": [
+      {
+        "path": "native/unit_clock.cpp",
+        "sha256": "7d8ad481b4ccc42fabcecbd91a9940a1001cfa813b467522f4503522c8566b8a",
+        "blob": "cb8fb74ce8433c1d5cd8b07e7c144c7f7c2bddfe"
+      },
+      {
+        "path": "native/unit_operations.cpp",
+        "sha256": "8e6f07c70ff5b689f0a146e83302fdd3273a1fb6c6b9d6ae2d0ece73f2479870",
+        "blob": "ade9c1e85f755f4f7d2d532a7fdb5cc5c39d4033",
+        "blob_note": "filter-applied; sha1 of worktree bytes is 2ba100a2c77f4aa7fede8935fbaa447eae2ead12"
+      },
+      {
+        "path": "native/unit_frame_matching.cpp",
+        "sha256": "bd4121d7de15eda06d6274aba21cc9ea5ce04a307be3d5a7199116949a3f3b3d",
+        "blob": "36369855c04281316fd564a63f560f8ffcd8fc83"
+      },
+      {
+        "path": "native/sequence_matching.cpp",
+        "sha256": "3d1c1ada068820400c84661b7926295e3953343e26de5768d789c8118d6bf515",
+        "blob": "bc0cb482113731205f78054e4588ed87a9b049ce"
+      },
+      {
+        "path": "native/fact_store.cpp",
+        "sha256": "8e3245a139a8c3d8848d8e41c461960ac8c172f1e9e5c82480b77412a00cb6ed",
+        "blob": "098f447ee746ca19f8a4d5e6b0911858f86e5656"
+      },
+      {
+        "path": "native/unit_sources.cpp",
+        "sha256": "9e10a50942ddd289eb11b84932dcf7a64f18c7579c072a0ff286a165f7cd3a26",
+        "blob": "48b452527b3a51f8767311db308c2cde3d67ccb8"
+      },
+      {
+        "path": "src/perfsage/vnext/frame_comparison_scope.py",
+        "sha256": "847585c09ac56c58a29334aa799136aad4c2df284e83c1a9366b0bf309f95251",
+        "blob": "8a0f9d847515ea520a41a92f98aa8c1dd547087f"
+      },
+      {
+        "path": "src/perfsage/vnext/local_tools.py",
+        "sha256": "fa0b385950cb2be57ab2547b1e2876fe5bfb4df94075b4e98845054e7bfece80",
+        "blob": "35f74c15005ec6e662221b4eb389dcdc7145c94a"
+      },
+      {
+        "path": "src/perfsage/trace_clock.py",
+        "sha256": "4c65b719361a0fe2a61630f2a6fe94443712d2e8b497973dad3f6088804d09f9",
+        "blob": "59eecbbdcf459759bf6aa8f752852579ea667468"
+      },
+      {
+        "path": "src/perfsage/vnext/run_identity.py",
+        "sha256": "d31cadd6c915ace3e4b8e03d8b0a234fba56f758b3c956fe9c9de33786750007",
+        "blob": "afccf5748711f0942a702b95e64151b19381cf26"
+      },
+      {
+        "path": "docs/architecture-v1/contracts.md",
+        "sha256": "6d6a7228b91bc0f4f00ebcdecd8c07c37d9cc828d5271fe76aae5929b9e93c5a",
+        "blob": "d9f4465a5453555ae2de48ac99e92db6c8424426"
+      },
+      {
+        "path": "docs/architecture-v1/migration.md",
+        "sha256": "b93cf55b84ef74e1047c184730c4fd94d1169638266cdcdc03f1ff261bf5beec",
+        "blob": "f50ce10455181ec45be0b39f07e0216f6d62cd61"
+      }
+    ],
+    "research_time_drift": []
+  },
+  "coverage": [
+    {
+      "gap_id": "GAP.RP13.clock-uncertainty",
+      "disposition": "implemented",
+      "implemented_subset": "three anchor evidence classes with conflict refusal; conservative inner-interval Unix to trace mapping; exactness gate (status aligned and uncertainty_ns == 0) for the per-source operation origin; no cross-capture absolute-time pairing outside clock_alignment; all matching features are per-side relative quantities",
+      "evidence": [
+        "RP13.F01"
+      ],
+      "remaining": [
+        "uncertainty_ns absence means not-exact in C++ but exact in Python (RP13.F02)",
+        "no alignment evidence class and no mapped-window versus trace-range receipt (RP13.F03)",
+        "zero uncertainty manufactured from a filename second is not a sufficient condition for an absolute axis when one side has several source fragments (RP13.F04)",
+        "time_domain inferred from magnitude is not visible in receipts (RP13.F06)",
+        "device/capture-tool truncation and ring-buffer behaviour unknown (U1)"
+      ],
+      "proposal_refs": [
+        "RP13.F01",
+        "RP13.F02",
+        "RP13.F03",
+        "RP13.F04",
+        "RP13.F06"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP13.same-name-different-execution",
+      "disposition": "implemented",
+      "implemented_subset": "operation identity requires case, execution and (name or index); operation_index is generated as a per-capture time-order ordinal so repeated actions with distinct intervals get distinct identities; duplicate catalog rows for the same interval keep the same index and are deduplicated; frame binding is per source half-open interval",
+      "evidence": [
+        "RP13.F01"
+      ],
+      "remaining": [
+        "name-only identities collapse several same-named operations into one identity; operation_id is erased only when both name and index exist (RP13.F05)",
+        "no operation instance key is carried to frames or consumers; if one identity ever owns two intervals in one source the last record wins as the only origin (RP13.F05)",
+        "input click anchors use a per-capture ordinal and the already computed frame_gap is unused (RP13.F07)"
+      ],
+      "proposal_refs": [
+        "RP13.F05",
+        "RP13.F07"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP13.uncertainty-absent-semantics",
+      "disposition": "needs_context",
+      "kind": "new_gap",
+      "missing": [
+        "decision on the canonical meaning of an absent uncertainty_ns field",
+        "confirmation whether any producer outside native unit_clock can emit an aligned descriptor without the field"
+      ],
+      "proposal_refs": [
+        "RP13.F02"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP13.clock-evidence-class",
+      "disposition": "needs_context",
+      "kind": "new_gap",
+      "missing": [
+        "business decision on exporting evidence_class and consumable_as_absolute",
+        "agreement that additive alignment fields do not change cache identity"
+      ],
+      "proposal_refs": [
+        "RP13.F03"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP13.multi-source-placement",
+      "disposition": "needs_context",
+      "kind": "new_gap",
+      "missing": [
+        "authorized captures showing whether one side commonly has several fragments and whether they share a boot",
+        "G00 decision because the rule changes matching results"
+      ],
+      "proposal_refs": [
+        "RP13.F04"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP13.operation-instance-key",
+      "disposition": "needs_context",
+      "kind": "new_gap",
+      "missing": [
+        "decision whether an added instance key is additive only or may change operation status",
+        "real frequency of one identity owning two intervals in one source"
+      ],
+      "proposal_refs": [
+        "RP13.F05"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP13.input-anchor-instance",
+      "disposition": "needs_context",
+      "kind": "new_gap",
+      "missing": [
+        "authorized data on input event counts versus frame counts",
+        "decision whether frame_gap consistency is report-only or an admission condition"
+      ],
+      "proposal_refs": [
+        "RP13.F07"
+      ]
+    },
+    {
+      "gap_id": "GAP.RP13.time-domain-provenance",
+      "disposition": "needs_context",
+      "kind": "new_gap",
+      "missing": [
+        "decision to export declared-versus-inferred time_domain provenance",
+        "tool contract commitment to declare the domain explicitly"
+      ],
+      "proposal_refs": [
+        "RP13.F06"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_key": "RP13.F01",
+      "question_id": "GAP.RP13.clock-uncertainty",
+      "type": "fact_existing_capability",
+      "title": "操作锚点与时钟拒绝规则已成立，不需要新增跨采集绝对时间匹配",
+      "status": "existing_capability_confirmed",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "P2",
+          "lines": [
+            314,
+            380
+          ],
+          "exact_excerpt": "if(frame.end_ns>*operation.end_ns) {reason=\"frame_crosses_operation_boundary\";continue;}",
+          "semantics": "frame to operation binding is half-open containment inside one source, with an explicit cross-boundary refusal reason",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P2",
+          "lines": [
+            365,
+            375
+          ],
+          "exact_excerpt": "if(duration<best_duration||(duration==best_duration&&*operation.start_ns>best_start)) {",
+          "semantics": "overlap arbitration is shortest operation first, later start on equal duration, and only equal duration plus equal start becomes ambiguous",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P5",
+          "lines": [
+            339,
+            341
+          ],
+          "exact_excerpt": "aligned_clocks=aligned_clocks&&str(clock,\"status\")==\"aligned\"&&int_at(clock,\"uncertainty_ns\").value_or(-1)==0;",
+          "semantics": "the unified operation origin is used only when every contributing source is aligned with exactly zero uncertainty; otherwise per-source raw trace origins without offsets are used",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P2",
+          "lines": [
+            44,
+            63
+          ],
+          "exact_excerpt": "exact-=*uncertainty;",
+          "semantics": "for unix end bounds the mapped trace end is moved earlier by the full uncertainty while the start is not moved, giving the certain inner interval",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P1",
+          "lines": [
+            57,
+            84
+          ],
+          "exact_excerpt": "lower=std::max(lower,offset);upper=std::min(upper,end);",
+          "semantics": "multiple sync points are intersected; an empty intersection becomes conflicting_sync_points instead of one chosen offset",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P6",
+          "lines": [
+            34,
+            48
+          ],
+          "exact_excerpt": "const bool admitted=r[3]>0&&same_interval&&",
+          "semantics": "before/after anchor admission requires semantic compatibility, same side of every observed anchor, and anchor similarity; without anchors the kernel falls back to the prior score weights",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_operations.cpp:314-380,502-543",
+        "native/unit_frame_matching.cpp:93-115,173,200-206,339-341",
+        "native/sequence_matching.cpp:19-53",
+        "native/unit_clock.cpp:51-85",
+        "docs/architecture-v1/contracts.md:489-490,498-501,916,918-922",
+        "docs/trace-clock-scope-alignment.md:9-12",
+        "tests/native_main_source_adaptation.cpp:87-106",
+        "tests/test_trace_clock_scopes.py:45-73",
+        "tests/test_target_admission.py:38-51"
+      ],
+      "required_facts": [
+        "per source clock_alignment status, offset_ns and uncertainty_ns",
+        "operation identity coordinates (case, execution, index, name) and half-open interval",
+        "frame start/end on the same source trace clock"
+      ],
+      "observable_edges": [
+        "operation bound to its source and business identity",
+        "frame start inside [start,end) and frame end not past operation end",
+        "per-source alignment receipt with clock_status, clock_origin, offset_ns, uncertainty_ns, reasons"
+      ],
+      "causal_conditions": [
+        "absolute cross-capture time is used only through clock_alignment offsets",
+        "every matching feature is expressed within one side: behavior point distance, click relative time, frame-to-anchor distance, operation-relative offset, token sequences",
+        "the invariance holds when the frame and the anchors or segment boundaries used in one comparison come from the same source; when one side has several fragments the relative placement between fragments is decided by the origin rule described in RP13.F04",
+        "the only cross-capture time-like comparison (capture coverage) compares each side's own duration after its own resume marker, so it needs no shared boot clock"
+      ],
+      "counterexamples": [
+        "a claim that the project matches operations across captures by absolute timestamp is refuted by unit_frame_matching.cpp:339-341 and by the per-side construction of every feature",
+        "a claim that conflicting sync points are averaged is refuted by unit_clock.cpp:66-68 which refuses instead",
+        "a claim that frames crossing an operation boundary are absorbed is refuted by the explicit frame_crosses_operation_boundary reason"
+      ],
+      "version_scope": "current worktree snapshot in section project_snapshot; contracts.md 2026-10-16 operation catalog and 2026-10-15 operation-frame sections; clock contract filename-first-event/2 and parser clock anchor version trace-parser/20-clock-sync-anchors",
+      "before_after_behavior": "no code change; this proposal only records that no new absolute-time matching rule is required and that F02-F07 are narrow repairs",
+      "implementation_target": "none (reuse); consumers are native unit_operations and unit_frame_matching plus the Python report and oracle paths",
+      "budget_cost": "zero new cost",
+      "test_cases": [
+        "constant per-source offset invariance: shift every frame and every event of one source by a constant and confirm similarity components and admission are unchanged (synthetic, no real trace)",
+        "negative: conflicting sync points must stay unmatched rather than picking an offset",
+        "negative: a frame ending past the operation end must report frame_crosses_operation_boundary"
+      ],
+      "missing": [
+        "real distribution of evidence classes per capture (unknown)",
+        "confirmation that device capture tooling never re-bases trace timestamps between fragments"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP13.F02",
+      "question_id": "GAP.RP13.uncertainty-absent-semantics",
+      "type": "match_rule_defect",
+      "title": "缺失 uncertainty_ns 必须按未知处理，不能当作精确",
+      "status": "defect_confirmed_latent",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "P5",
+          "lines": [
+            339,
+            339
+          ],
+          "exact_excerpt": "int_at(clock,\"uncertainty_ns\").value_or(-1)==0",
+          "semantics": "C++: an absent field defaults to -1 so the clock is not exact and offsets are not applied",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P10",
+          "lines": [
+            13,
+            13
+          ],
+          "exact_excerpt": "aligned=all(a.get('status')=='aligned' and not a.get('uncertainty_ns',0) for a in alignments.values())",
+          "semantics": "Python: an absent field defaults to 0 so the clock is treated as exact and offsets are applied",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P10",
+          "lines": [
+            91,
+            93
+          ],
+          "exact_excerpt": "if alignment.get('status')!='aligned' or alignment.get('uncertainty_ns',0):continue",
+          "semantics": "Python oracle accepts unix-domain operation records when the field is absent",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P18",
+          "lines": [
+            74,
+            76
+          ],
+          "exact_excerpt": "assert operation_origins(records,sources)=={'a':1000.,'b':1500.}",
+          "semantics": "the Python behaviour is pinned by an existing test, so the divergence is currently enforced rather than accidental",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "src/perfsage/vnext/frame_comparison_scope.py:9-16,75-102",
+        "native/unit_frame_matching.cpp:339",
+        "src/perfsage/vnext/operation_report.py:98-108",
+        "tests/test_operation_frame_matching.py:70-76"
+      ],
+      "required_facts": [
+        "clock_alignment presence and status",
+        "explicit integer uncertainty_ns when the clock is claimed exact"
+      ],
+      "observable_edges": [
+        "operation origin per source used for display and for matching",
+        "whether unix-domain operation records are admitted"
+      ],
+      "causal_conditions": [
+        "an aligned descriptor exists without uncertainty_ns, for example a Python-built or legacy descriptor, a frozen override that skipped validation, or a test fixture"
+      ],
+      "counterexamples": [
+        "production native path: every aligned branch of unit_clock.cpp writes uncertainty_ns, so live native output does not hit the divergence today",
+        "an explicit uncertainty_ns of 0 must keep applying offsets, otherwise the verified sync path would regress"
+      ],
+      "version_scope": "current worktree; no version string change needed because the report/oracle path is not part of run_identity",
+      "before_after_behavior": "before: aligned without uncertainty means exact in Python; after: exact requires an explicit 0 in both C++ and Python, so display origin and matching origin agree",
+      "implementation_target": "src/perfsage/vnext/frame_comparison_scope.py (operation_origins and operation_populations) with the test expectation update in tests/test_operation_frame_matching.py",
+      "budget_cost": "negligible; dictionary lookups only",
+      "test_cases": [
+        "positive: two sources aligned with different offsets and no uncertainty_ns yield identical origins for both sources",
+        "negative: aligned with uncertainty_ns 0 still applies offsets and reproduces the existing exact-clock expectation",
+        "negative: not-aligned or conflicting status must still refuse"
+      ],
+      "missing": [
+        "inventory of non-native producers that can emit aligned descriptors",
+        "decision whether the C++ default should also be documented as unknown rather than -1"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP13.F03",
+      "question_id": "GAP.RP13.clock-evidence-class",
+      "type": "observability_evidence_class",
+      "title": "导出时钟证据类与映射覆盖收据，区分锚点错误和帧不在操作内",
+      "status": "proposal_ready_additive",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "P1",
+          "lines": [
+            71,
+            84
+          ],
+          "exact_excerpt": "{\"uncertainty_ns\",0},{\"contract\",\"filename-first-event/2\"}",
+          "semantics": "the filename plus first observed event branch claims zero uncertainty and is the only reachable filename anchor because nothing produces capture_start_ns",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P2",
+          "lines": [
+            35,
+            36
+          ],
+          "exact_excerpt": "if(domain.empty())domain=*value>=946684800000000.0?\"unix\":\"trace\";",
+          "semantics": "unit domain is inferred from magnitude when the tool does not declare it",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P2",
+          "lines": [
+            352,
+            354
+          ],
+          "exact_excerpt": "\"frame_outside_operation_intervals\"",
+          "semantics": "a clock mapping error currently presents as frames outside operation intervals",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P19",
+          "lines": [
+            10,
+            11
+          ],
+          "exact_excerpt": "不额外扩大操作窗口",
+          "semantics": "the zero uncertainty choice is a documented acquisition convention, so this proposal adds evidence and receipts instead of redefining it",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P20",
+          "lines": [
+            35,
+            35
+          ],
+          "exact_excerpt": "必须与帧 ts 处于同一内核时钟域",
+          "semantics": "the tool contract already requires first_ns to share the frame clock domain but no runtime check exists",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_clock.cpp:51-85",
+        "native/unit_operations.cpp:352-354,502-522",
+        "native/unit_sources.cpp:1758,1909-1918",
+        "docs/architecture-v1/contracts.md:498-501"
+      ],
+      "required_facts": [
+        "which branch produced the alignment",
+        "source observed trace range first/last on the frame clock",
+        "mapped operation window on the same clock"
+      ],
+      "observable_edges": [
+        "alignment receipt per source",
+        "per (source, operation record) overlap between mapped window and observed trace range"
+      ],
+      "causal_conditions": [
+        "a mapped unix-domain operation window has no intersection with the source observed range while the source itself has frames",
+        "an alignment was produced by a filename branch rather than by verified sync points"
+      ],
+      "counterexamples": [
+        "directory-level catalog bound to several traces: a window legitimately lies outside one trace, so the condition must be counted per source and must never fail the record or remove it from other sources",
+        "a source with unknown first/last must not be judged and must report unknown instead of a gap"
+      ],
+      "version_scope": "additive fields only; by the precedent in contracts.md:500-501 alignment receipt additions do not change the cache version and do not change matching results",
+      "before_after_behavior": "before: an alignment says aligned plus an offset, and a mapping error is indistinguishable from genuinely absent frames; after: the receipt states the evidence class, whether it may be consumed as an absolute axis, and how many mapped windows fall outside the trace range, while every matched value stays identical",
+      "implementation_target": "native/unit_clock.cpp (emit evidence_class and consumable_as_absolute), native/unit_operations.cpp alignment receipt and reason dispatch",
+      "budget_cost": "O(1) per source plus one range comparison per (source, record); no extra scan or allocation of trace data",
+      "test_cases": [
+        "positive: filename anchor with a window inside the observed range yields evidence_class filename_first_event, consumable_as_absolute false, and no new reason",
+        "negative: first event 3.9 s after the filename second with the window outside the real frames yields mapped_window_outside_trace_range and byte-identical matched values versus before",
+        "negative: verified sync points yield evidence_class sync_points and do not raise the outside-range counter"
+      ],
+      "missing": [
+        "G00 confirmation that additive alignment fields are not a business change",
+        "real captures to calibrate whether the outside-range counter ever fires on legitimate catalog reuse"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP13.F04",
+      "question_id": "GAP.RP13.multi-source-placement",
+      "type": "match_rule_business_change",
+      "title": "多来源片段是否可使用绝对轴必须由证据类决定，而不是由 uncertainty 恰为 0 决定",
+      "status": "business_change_pending_decision",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "P5",
+          "lines": [
+            339,
+            341
+          ],
+          "exact_excerpt": "wall_origin=std::min(wall_origin,origins[frame.source_index]+value(clock,\"offset_ns\")/1000.);",
+          "semantics": "with exact clocks the common origin is a unix-based minimum, so each fragment is shifted by its own offset",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P10",
+          "lines": [
+            9,
+            16
+          ],
+          "exact_excerpt": "origin=min((left+offsets[sid] for sid,left in bounds.items()),default=0.)",
+          "semantics": "the Python consumer implements the same rule for display, so both sides would move together",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P5",
+          "lines": [
+            339,
+            340
+          ],
+          "exact_excerpt": "if(members.operation&&!aligned_clocks){wall_origin=std::numeric_limits<double>::infinity();for(const auto& o:origins)wall_origin=std::min(wall_origin,o.second);}",
+          "semantics": "the non-exact fallback places fragments by raw trace origin, which is exact when fragments share a boot",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_frame_matching.cpp:303,308,339-341",
+        "src/perfsage/vnext/frame_comparison_scope.py:9-16,75-102",
+        "src/perfsage/vnext/operation_report.py:98-108",
+        "src/perfsage/vnext/run_identity.py:21-44",
+        "docs/architecture-v1/contracts.md:481,916"
+      ],
+      "required_facts": [
+        "number of sources contributing frames to one (application, identity) group on one side",
+        "alignment evidence class per contributing source",
+        "evidence about whether fragments share one boot"
+      ],
+      "observable_edges": [
+        "per-source origin used for the operation population",
+        "relative displacement between fragments of the same side"
+      ],
+      "causal_conditions": [
+        "one side has at least two sources in the same operation group",
+        "all contributing sources report aligned with uncertainty zero from filename anchors",
+        "the anchor error differs between fragments, which happens whenever their first events sit at different sub-second offsets from their own filename second"
+      ],
+      "counterexamples": [
+        "single source: the two modes differ by one constant and every feature is invariant, so there is no behavioral difference",
+        "fragments from different boots: the raw-trace-origin fallback is wrong and only a verified absolute axis can place them, so a blanket fallback would be a regression",
+        "mixed evidence within one side (one fragment with sync points, one with a filename anchor): applying offsets to only one fragment tears the side timeline apart, so the whole population must be downgraded and labelled instead"
+      ],
+      "version_scope": "changes origin choice and therefore matching results; requires a G00 business decision and an increment of the frame_comparison_scope and clock_alignment versions that feed run_identity, so old receipts cannot be reused",
+      "before_after_behavior": "before: filename-derived zero uncertainty silently selects the unix axis for every fragment; after: the unix axis requires verified sync evidence, otherwise fragments are placed by raw trace origin with an explicit unverified-basis receipt, and provably different boots produce a conflict receipt instead of a silent choice",
+      "implementation_target": "native/unit_frame_matching.cpp origin selection and batch receipt; mirror in src/perfsage/vnext/frame_comparison_scope.py so display matches the decision",
+      "budget_cost": "no additional trace IO; origin computation already exists, only the predicate and one receipt field change",
+      "test_cases": [
+        "positive synthetic: two target fragments from one boot with different filename seconds and different sub-second first-event offsets plus one baseline fragment; before the change representative pairs displace by the anchored error and become unmatched, after the change they match again and the receipt says unverified basis",
+        "negative: fragments that each carry real trace_event_clock_sync intersections keep the unix axis and reproduce unchanged results",
+        "negative: fragmented input from different boots reports a basis conflict and never silently picks one mode"
+      ],
+      "missing": [
+        "authorized captures to establish how often one side has multiple fragments and whether they share a boot",
+        "accepted definition of the different-boot evidence that the runtime can actually observe"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP13.F05",
+      "question_id": "GAP.RP13.operation-instance-key",
+      "type": "identity_rule",
+      "title": "操作实例键与同身份多区间拒绝：先把区间作为实例身份暴露出来",
+      "status": "proposal_ready_additive_then_gated",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "P2",
+          "lines": [
+            120,
+            130
+          ],
+          "exact_excerpt": "if(!name.empty()&&!index.empty())identity.erase(\"operation_id\");",
+          "semantics": "provider record ids are deliberately dropped when full business coordinates exist; a name-only identity keeps operation_id and, without it, collapses all same-named operations",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P4",
+          "lines": [
+            6,
+            12
+          ],
+          "exact_excerpt": "struct OperationRecord",
+          "semantics": "the record carries source, identity, scope, interval and status but no instance ordinal",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P5",
+          "lines": [
+            303,
+            303
+          ],
+          "exact_excerpt": "records[{record.source_index,record.identity}]=&record;",
+          "semantics": "one record per (source, identity); a second record with the same identity overwrites the first, so its start becomes the only origin",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P11",
+          "lines": [
+            100,
+            108
+          ],
+          "exact_excerpt": "row['operation_index']=occurrences.setdefault(identity,len(occurrences)+1)",
+          "semantics": "the catalog path gives distinct intervals distinct ordinals, so the same-identity-different-interval case does not originate there",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P2",
+          "lines": [
+            269,
+            296
+          ],
+          "exact_excerpt": "const auto name=scope_value(*nested,{\"operation_name\",\"atom_scene_operation\",\"operation\"});",
+          "semantics": "the observation-scope annotation path only requires a name, so it can create identities without an index",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_operations.cpp:111-131,237-296,446-459",
+        "native/unit_operations_detail.h:6-17",
+        "native/unit_frame_matching.cpp:303,308,339-340",
+        "src/perfsage/vnext/local_tools.py:98-108,285-322",
+        "src/perfsage/vnext/target_admission.py:6-10",
+        "tests/test_vnext_local_tools.py:8-15",
+        "tests/test_native_result_contract_parity.py:97"
+      ],
+      "required_facts": [
+        "operation identity coordinates",
+        "the observed half-open interval of each catalog or observation record",
+        "source id and side"
+      ],
+      "observable_edges": [
+        "operation row to interval",
+        "frame binding to operation identity",
+        "count of identities owning more than one interval in one source"
+      ],
+      "causal_conditions": [
+        "one identity maps to several intervals in one source, which requires an external caller to supply local_scopes directly or a recatalogued observation scope with a repeated ordinal",
+        "a name-only identity without operation_id aggregates several same-named operations"
+      ],
+      "counterexamples": [
+        "duplicate catalog rows for the same interval keep the same ordinal and must remain one instance; deduplication must not be removed",
+        "the same identity in different sources is one business operation bound to several traces, which must not be reported as ambiguous",
+        "a name-only scope that does carry operation_id is already distinguishable and must keep its current identity"
+      ],
+      "version_scope": "F05a is additive and changes no result; F05b changes operation status and origin and therefore needs a G00 business decision plus a fingerprint increment",
+      "before_after_behavior": "before: an operation instance is only implicit in its interval and never reaches frames or reports, and a duplicated identity silently inherits the last record origin; after F05a the instance key and the multi-interval counter are visible; after F05b such an operation is marked ambiguous_operation_instance or each interval is normalized separately",
+      "implementation_target": "native/unit_operations_detail.h (field), native/unit_operations.cpp (rows, status, counter), native/unit_frame_matching.cpp (origin lookup)",
+      "budget_cost": "O(1) per operation; one extra string per operation row and optional per frame binding",
+      "test_cases": [
+        "positive: two intervals with one identity yield multi_interval_identities 1 and unchanged operation_id under F05a, and ambiguous_operation_instance with per-interval origins under F05b",
+        "negative: duplicate rows for the same interval remain a single deduplicated instance",
+        "negative: the same identity across two sources is not ambiguous and keeps one operation per source"
+      ],
+      "missing": [
+        "real frequency of one identity owning two intervals in one source",
+        "decision whether an instance key may appear in public output or only in internal receipts"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP13.F06",
+      "question_id": "GAP.RP13.time-domain-provenance",
+      "type": "observability",
+      "title": "time_domain 的声明与量级推断必须在收据中可区分",
+      "status": "proposal_ready_additive",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "P2",
+          "lines": [
+            35,
+            36
+          ],
+          "exact_excerpt": "if(domain.empty())domain=*value>=946684800000000.0?\"unix\":\"trace\";",
+          "semantics": "an undeclared domain is guessed from magnitude",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P11",
+          "lines": [
+            91,
+            94
+          ],
+          "exact_excerpt": "domain=row.get('time_domain', 'unix' if start>=UNIX_MIN_US else 'trace')",
+          "semantics": "the same guess exists on the input side, so a unit error can pass both layers",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P19",
+          "lines": [
+            12,
+            12
+          ],
+          "exact_excerpt": "未声明的现代 Unix 微秒自动识别，建议工具明确声明",
+          "semantics": "the design note already asks tools to declare the domain but the product does not report which route was taken",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_operations.cpp:35-36,502-522",
+        "src/perfsage/vnext/local_tools.py:91-94,210-217"
+      ],
+      "required_facts": [
+        "raw time_domain or clock_domain field presence",
+        "the magnitude used for the fallback decision"
+      ],
+      "observable_edges": [
+        "per record domain provenance",
+        "per source count of magnitude-inferred records"
+      ],
+      "causal_conditions": [
+        "a tool writes a value in the wrong unit while the domain stays undeclared"
+      ],
+      "counterexamples": [
+        "an explicit trace declaration with a large value is legal and must be recorded as declared, never rewritten",
+        "an explicit unix declaration with an unusable clock must still be refused as clock_or_bounds_unavailable"
+      ],
+      "version_scope": "additive receipt only; no change to any binding result",
+      "before_after_behavior": "before: a magnitude guess is invisible and a wrong unit yields silently zero matched frames; after: the receipt shows declared versus magnitude-derived provenance and the source-level counter makes a unit error diagnosable",
+      "implementation_target": "native/unit_operations.cpp domain selection plus the alignment receipt",
+      "budget_cost": "O(1) per bound and one counter per source",
+      "test_cases": [
+        "positive: undeclared 1.7e15 microseconds records magnitude-derived unix and increments the counter",
+        "negative: an explicit trace declaration at the same magnitude records declared and never increments the counter",
+        "negative: an explicit unix declaration without a usable clock is still refused"
+      ],
+      "missing": [
+        "tool contract commitment to always declare the domain",
+        "agreement that the added receipt does not change cache identity"
+      ],
+      "duplicate_of": null
+    },
+    {
+      "proposal_key": "RP13.F07",
+      "question_id": "GAP.RP13.input-anchor-instance",
+      "type": "match_rule_observability",
+      "title": "点击锚点只有采集内序号，frame_gap 已算但未用：先报告序号错位，再决定是否纳入准入",
+      "status": "proposal_ready_report_then_gated",
+      "fixed_source_evidence": [
+        {
+          "source_ref": "P5",
+          "lines": [
+            268,
+            273
+          ],
+          "exact_excerpt": "{\"frame_gap\",std::int64_t(frame_gap)}",
+          "semantics": "the click anchor identity is kind plus a per-capture ordinal, the frame records how many frames elapsed since that input, and frame_gap has no consumer anywhere in the project",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P5",
+          "lines": [
+            74,
+            74
+          ],
+          "exact_excerpt": "return aa->at(\"anchor\").json()==bb->at(\"anchor\").json()||string(&ai->front())==\"gesture\"||string(&bi->front())==\"gesture\";",
+          "semantics": "anchor equality is a hard compatibility condition except for gestures, so two captures that shifted ordinals keep calling the same ordinal the same anchor",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P5",
+          "lines": [
+            107,
+            107
+          ],
+          "exact_excerpt": "c[\"interaction\"]=std::exp(-gap*gap/(2*sigma*sigma));",
+          "semantics": "the only consequence of an anchor offset mismatch is a soft weight reduction, not a refusal",
+          "evidence_state": "source_verified"
+        },
+        {
+          "source_ref": "P5",
+          "lines": [
+            269,
+            271
+          ],
+          "exact_excerpt": "const bool ambiguous_input=std::any_of(input_duplicates.begin(),input_duplicates.end(),[](const auto& p){return p.second>1;});",
+          "semantics": "one duplicated interaction timestamp disables interaction anchors for the whole capture, which is conservative but coarse",
+          "evidence_state": "source_verified"
+        }
+      ],
+      "current_implementation_refs": [
+        "native/unit_frame_matching.cpp:70-75,93-115,176,178,180,255-274",
+        "native/sequence_matching.cpp:19-53",
+        "docs/architecture-v1/contracts.md:918-922"
+      ],
+      "required_facts": [
+        "interaction kind and per-capture ordinal per frame",
+        "frames elapsed between the anchor and the frame on both sides",
+        "whether either capture had duplicate interaction timestamps"
+      ],
+      "observable_edges": [
+        "frame to click anchor binding",
+        "anchor compatibility and anchor-relative timing between target and baseline"
+      ],
+      "causal_conditions": [
+        "one extra or one missing interaction event before the operation shifts all later ordinals in that capture",
+        "the operation has two identical user actions in sequence, so ordinal k in the target and ordinal k in the baseline are different physical taps"
+      ],
+      "counterexamples": [
+        "a dropped frame legitimately changes frame_gap by one, so the rule must be a tolerance or report-only and must not be a hard refusal",
+        "gesture anchors are excluded from the hard condition by design and must not start producing conflicts",
+        "when ambiguous_input already disabled anchors there is nothing to compare and no new report is needed"
+      ],
+      "version_scope": "F07a is additive reporting; F07b changes admission and therefore needs a business decision plus fingerprint increment",
+      "before_after_behavior": "before: a shifted ordinal silently yields an anchor-compatible but different physical tap, visible only as a lower score; after F07a the match row and the alignment receipt say ordinal shift suspected, and under F07b the candidate is no longer admitted",
+      "implementation_target": "native/unit_frame_matching.cpp match row reasons and alignment receipt; native/sequence_matching.cpp for the gated admission column",
+      "budget_cost": "O(1) per candidate pair; no extra query, no extra memory beyond the existing row",
+      "test_cases": [
+        "positive: insert one extra click before the operation in the target capture and expect input_anchor_ordinal_shift_suspected and, under F07b, no admission",
+        "negative: remove one frame from the target capture and expect no report because only frame_gap changes by one",
+        "negative: two captures with identical interaction sequences reproduce unchanged results"
+      ],
+      "missing": [
+        "authorized data on interaction counts versus frame counts per operation",
+        "decision between an absolute frame_gap tolerance and a proportional one"
+      ],
+      "duplicate_of": null
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "U1",
+      "state": "needs_context",
+      "proposal_refs": [
+        "RP13.F01",
+        "RP13.F03",
+        "RP13.F04"
+      ],
+      "detail": "Whether the capture tool truncates the filename timestamp to a whole second and whether a ring buffer or drop can delay the first recorded event are device and tool facts. The acquisition convention is documented by the project but its implementation was not verifiable here, so no numeric bound can be claimed.",
+      "owner": "capture build provider + A03"
+    },
+    {
+      "id": "U2",
+      "state": "needs_context",
+      "proposal_refs": [
+        "RP13.F04",
+        "RP13.F05",
+        "RP13.F07"
+      ],
+      "detail": "All frequencies are unknown: share of captures where one side has several fragments, whether fragments share a boot, filename anchor error distribution, occurrence of name-only identities, occurrence of one identity with two intervals in one source, and the relation between interaction event counts and frame counts. Authorized captures are required; synthetic cases only prove the mechanism.",
+      "owner": "A16/G02 with user-provided data"
+    },
+    {
+      "id": "U3",
+      "state": "needs_context",
+      "proposal_refs": [
+        "RP13.F03"
+      ],
+      "detail": "No producer of store metadata capture_start_ns exists in native code and none exists in src, tests, tools or scripts, so the filename_and_capture_start branch with the honest one-second uncertainty appears unreachable while the zero-uncertainty branch is the live one. Whether an external adapter is intended to supply it is a contract question, not a research conclusion.",
+      "owner": "A17/A03"
+    },
+    {
+      "id": "U4",
+      "state": "no_observable_rule",
+      "proposal_refs": [
+        "RP13.F02"
+      ],
+      "detail": "Whether first_observed_event_ns from the Trace Streamer path shares the frame clock domain is required by docs/local-tools-contract.md:35 but has no runtime check, so it cannot be turned into a deterministic rule without new facts.",
+      "owner": "A03/A11"
+    }
+  ],
+  "validation": {
+    "scope": "research artifact and source/digest checks only",
+    "native_build_run": false,
+    "product_tests_run": false,
+    "real_trace_read": false,
+    "private_material_read": false,
+    "internal_llm_called": false,
+    "published": false,
+    "other_topics_started": false,
+    "historical_tests": "all referenced tests are prior evidence read as source, not results produced in this session",
+    "pool_validate": "research_pool.validate() returned an empty error list",
+    "effect_validated": false
+  },
+  "handoff": {
+    "review": "RG4 核对比",
+    "implementation_if_accepted": [
+      "A03 对帧: F01 reuse, F02, F03, F05a, F06, F07a",
+      "G00/A00 gate required before F04, F05b, F07b (they change matching results or operation status)"
+    ],
+    "dedup": "A17 K02 registers GAP.RP13.uncertainty-absent-semantics, GAP.RP13.clock-evidence-class, GAP.RP13.multi-source-placement, GAP.RP13.operation-instance-key, GAP.RP13.input-anchor-instance, GAP.RP13.time-domain-provenance",
+    "independent_verification": "A16/G02 with authorized captures; synthetic cases are engineering proof only",
+    "approval_scope": "research acceptance only; no production activation, no cache re-freeze, no business benefit approval"
+  }
+}

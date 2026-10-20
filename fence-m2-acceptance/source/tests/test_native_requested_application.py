@@ -1,0 +1,166 @@
+import hashlib
+import sqlite3
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext.native_execution import _request
+from perfsage.vnext.application_checks import application_checks
+from test_native_parallel_1_sources_scopes import _source,_config,STARTUP_TRACE
+from test_native_fence_application_load import trace
+
+
+def execute(tmp_path,path,app=None,kind='trace',rows=()):
+    config=_config()
+    if app is not None:config['application_name']=app
+    source=_source('s',path,platform='aosp',
+        format='openharmony_sys_export' if path.suffix=='.db' else 'text_ftrace',
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    manifest=dict(run_id='requested-app',config=config,sources=[source],metrics=[],local_scopes=[],comparison_context={})
+    request=_request(manifest,'requested-app','test',native_unit.implementation_identity(),kind=kind,rows=rows)
+    request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'))]
+    return native_unit.execute(request)['analysis']
+
+
+def check(result):
+    return result['frame_inventory']['source_counts'][0]['application_check']
+
+
+@pytest.mark.parametrize('app',['微信','WeChat','com.tencent.mm'])
+def test_existing_requested_jank_only_investigates_that_application(tmp_path,app):
+    result=execute(tmp_path,trace(tmp_path/'apps.db'),app)
+    assert check(result)['status']=='observed'
+    assert check(result)['selection']=='requested_application'
+    assert result['frame_inventory']['frame_count']==1
+    assert result['findings']
+    assert {row['thread_id'] for row in result['findings']}=={1000}
+    assert '仅分析该应用' in application_checks(result)[0]['message']
+
+
+def test_no_requested_application_keeps_default_findings(tmp_path):
+    path=trace(tmp_path/'missing.db')
+    before=execute(tmp_path,path)
+    after=execute(tmp_path,path,'com.not.recorded')
+    assert check(after)['status']=='application_not_observed'
+    assert check(after)['selection']=='default_analysis'
+    assert after['metrics']==before['metrics']
+    assert after['findings']==before['findings']
+
+
+def test_requested_app_without_jank_keeps_default_analysis_and_records_negative_check(tmp_path):
+    path=trace(tmp_path/'normal.db')
+    with sqlite3.connect(path) as db:db.execute('UPDATE callstack SET dur=20000000 WHERE id=11')
+    before=execute(tmp_path,path)
+    after=execute(tmp_path,path,'微信')
+    assert check(after)['status']=='no_jank_observed'
+    assert check(after)['requested_problem_count']==0
+    assert after['metrics']==before['metrics']
+    assert after['findings']==before['findings']
+
+
+def test_no_detectable_frames_is_insufficient_not_no_jank(tmp_path):
+    path=trace(tmp_path/'no-frame.db')
+    with sqlite3.connect(path) as db:db.execute('DELETE FROM callstack WHERE callid=1')
+    result=execute(tmp_path,path,'微信')
+    assert check(result)['status']=='insufficient_evidence'
+    assert check(result)['selection']=='default_analysis'
+
+
+def test_package_tail_fifteen_matches_without_arbitrary_substring_matching(tmp_path):
+    path=trace(tmp_path/'suffix.db');package='com.example.verylongapplication'
+    with sqlite3.connect(path) as db:
+        db.execute('UPDATE thread SET name=? WHERE tid=1000',(package[-15:],))
+        db.execute('UPDATE process SET name=? WHERE pid=1000',(package[-15:],))
+    result=execute(tmp_path,path,package)
+    assert check(result)['status']=='observed'
+    assert {r['thread_id'] for r in result['findings']}=={1000}
+    wrong=execute(tmp_path,path,'longapplication.extra')
+    assert check(wrong)['selection']=='default_analysis'
+
+
+def test_colliding_suffixes_keep_default_and_report_ambiguity(tmp_path):
+    path=trace(tmp_path/'ambiguous.db');package='com.example.verylongapplication'
+    with sqlite3.connect(path) as db:
+        db.execute('UPDATE thread SET name=? WHERE tid IN (1000,2000)',(package[-15:],))
+        db.execute('UPDATE process SET name=? WHERE pid IN (1000,2000)',(package[-15:],))
+    result=execute(tmp_path,path,package)
+    assert check(result)['status']=='application_identity_ambiguous'
+    assert check(result)['selection']=='default_analysis'
+
+
+def startup_trace(path):
+    original=STARTUP_TRACE.read_text('utf8')
+    other=''.join(line.replace('100','200').replace('101','201') for line in original.splitlines(True)
+        if line.startswith(('com.example.app-','RenderThread-'))).replace('com.example.app','com.other.app')
+    import re
+    lines=(original.replace('com.example.app','com.tencent.mm')+other).splitlines(True)
+    path.write_text(''.join(sorted(lines,key=lambda line:float(re.search(r'(\d+\.\d+):',line)[1]))),encoding='utf8')
+    return path
+
+
+def test_requested_startup_only_keeps_that_application(tmp_path):
+    result=execute(tmp_path,startup_trace(tmp_path/'startup.ftrace'),'微信','startup')
+    assert check(result)['status']=='observed'
+    assert {r['application_name'] for r in result['startup_calculations']['startups']}=={'com.tencent.mm'}
+
+
+def test_missing_requested_startup_preserves_other_app_startup_result(tmp_path):
+    path=startup_trace(tmp_path/'startup.ftrace')
+    before=execute(tmp_path,path,kind='startup')
+    after=execute(tmp_path,path,'com.missing.app','startup')
+    assert check(after)['selection']=='default_analysis'
+    assert after['startup_calculations']==before['startup_calculations']
+
+
+def test_app_in_trace_without_startup_is_explicitly_recorded(tmp_path):
+    result=execute(tmp_path,trace(tmp_path/'no-startup.db'),'微信','startup')
+    assert check(result)['status']=='no_startup_observed'
+    assert result['startup_calculations']['status']=='PASS'
+
+
+def test_partial_startup_is_not_misreported_as_absent(tmp_path):
+    path=startup_trace(tmp_path/'partial.ftrace')
+    path.write_text(''.join(line for line in path.read_text('utf8').splitlines(True)
+        if 'QueuedBuffer - com.tencent.mm' not in line),encoding='utf8')
+    result=execute(tmp_path,path,'微信','startup')
+    assert check(result)['status'] in ('startup_evidence_incomplete','insufficient_evidence')
+    assert '无法确认' in application_checks(result)[0]['message']
+
+
+def test_selecting_later_application_remaps_metric_associations(tmp_path):
+    result=execute(tmp_path,trace(tmp_path/'second.db'),'com.example.other')
+    assert check(result)['status']=='observed'
+    assert {r['thread_id'] for r in result['findings']}=={2000}
+    assert all(0<=r['metric_index']<len(result['metrics']) for r in result['metric_associations'] if 'metric_index' in r)
+    assert all(0<=r['frame_index']<result['frame_inventory']['frame_count'] for r in result['metric_associations'] if 'frame_index' in r)
+
+
+def window_row(start=1095,end=1110):
+    return dict(row=2,source_id='s',start_ms=start,end_ms=end,application_name='自动识别',platform='guest',refresh_hz=60)
+
+
+def test_fence_window_requested_app_overrides_busiest_other_app(tmp_path):
+    result=execute(tmp_path,trace(tmp_path/'window.db',wechat_load=20_000_000),'微信','fence-gap',[window_row()])
+    decision=result['window_calculations'][0]['frame_decision']
+    assert {r['thread_id'] for r in decision['candidate_frames']}=={1000}
+    assert check(result)['status']=='observed'
+
+
+@pytest.mark.parametrize('package',['com.tencent.mm','com.example.verylongapplication'])
+def test_fence_window_without_requested_frames_restores_default_result(tmp_path,package):
+    path=trace(tmp_path/'fallback-window.db',wechat_load=20_000_000)
+    with sqlite3.connect(path) as db:
+        db.execute('UPDATE thread SET name=? WHERE tid=1000',(package[-15:],))
+        db.execute('UPDATE process SET name=? WHERE pid=1000',(package[-15:],))
+        db.execute('UPDATE callstack SET dur=20000000 WHERE id=11')
+    result=execute(tmp_path,path,package,'fence-gap',[window_row(1110,1120)])
+    decision=result['window_calculations'][0]['frame_decision']
+    assert {r['thread_id'] for r in decision['candidate_frames']}=={2000}
+    assert check(result)['selection']=='default_analysis'
+    assert check(result)['status']=='no_application_frame_in_window'
+
+
+def test_system_thread_name_is_not_admitted_as_requested_application(tmp_path):
+    result=execute(tmp_path,trace(tmp_path/'system-name.db'),'Android.Anim')
+    assert check(result)['status']=='application_not_observed'
+    assert check(result)['selection']=='default_analysis'
