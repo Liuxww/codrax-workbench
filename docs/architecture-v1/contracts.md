@@ -2478,6 +2478,8 @@ RetentionService 通过 read-only completed_run_plans/shared_cache_plan 形成�
 
 清理后的结构化结果仍独立可读，报告/历史/统计不得依赖已释放缓存；后续显式调查从原始输入重建派生事实，输入缺失仍报告不可用。结论内容、名称/顺序、统计口径、预算与既有缓存版本常量不变；升级前既有冻结引擎版本校验不绕过。自动清理没有恢复暂停的分析或 C++ 改造的权限。
 
+后台维护先只检查明确的工作名称与父目录共享候选是否存在；两者均无时不递归遍历保留结果或读取 import/native-unit-order。此为无副作用的候选筛选，不是删除授权，也不持久缓存所有权；后续重新出现的工作仍在下一轮发现。有候选时沿用完整链接/祖先/结果/消费者/输入证明及提交前新鲜核验。单次维护完成（包括失败）后冷却 60 秒，不从开始时计时；关闭后不再接纳新维护，在清理项之间停止，既有进行中的单项安全核验不被中途绕过。
+
 ## 当前实现补充：对话控制台命令（2026-10-14）
 
 assistant.plan 返回经 schema 与资源元数据校验的 plan，以及服务端计算的 execution（auto / review）和 confidence（high / review）。模型不得返回或设置执行授权字段。ConsoleIntentRouter 对应 assistant_intents 的纯路由与执行策略；ConsoleCommand 是该响应的逻辑值；ConsoleActionExecutor 对应浏览器的现有控制台适配，不增加业务服务容器或独立任务执行器。

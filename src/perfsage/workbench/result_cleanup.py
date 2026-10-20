@@ -74,10 +74,12 @@ def _detach_verified_shared(store,plan):
     _remove_detached(store)
 
 
-def cleanup_completed(store):
+def cleanup_completed(store,*,stopped=None):
+    if stopped and stopped():return
     _remove_detached(store)
     plans=completed_run_plans(store)
     for plan in plans:
+        if stopped and stopped():break
         try:
             gate=PublicationGate(execution_workspace(store,plan),plan['run_id'])
             with gate.hold():
@@ -86,7 +88,7 @@ def cleanup_completed(store):
                 current=next((item for item in completed_run_plans(store,plan['job_id']) if item['run']==plan['run']),None)
                 if not current:continue
                 clean_completed_run(current['run'],'completed',protected_paths=current['protected'])
-            _detach_verified_shared(store,current)
+            if not stopped or not stopped():_detach_verified_shared(store,current)
         except Exception:
             # A filesystem/ownership problem is retryable maintenance, never a
             # failed or downgraded analysis result.
@@ -97,10 +99,10 @@ class ResultCleanup:
     def __init__(self,store):self.store=store;self.thread=None;self.next_check=0;self.stopped=False
     def tick(self):
         if self.stopped or self.thread and self.thread.is_alive() or time.monotonic()<self.next_check:return
-        self.next_check=time.monotonic()+60
         def sweep():
-            try:cleanup_completed(self.store)
+            try:cleanup_completed(self.store,stopped=lambda:self.stopped)
             except Exception:LOG.exception('stage=result_retention status=sweep_pending')
+            finally:self.next_check=time.monotonic()+60
         self.thread=Thread(target=sweep,name='result-retention',daemon=True);self.thread.start()
     def close(self):
         self.stopped=True

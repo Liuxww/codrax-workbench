@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from ..output_branding import report_path
-from ..result_retention import working_targets,_confirmed_completed
+from ..result_retention import WORK_FILES,working_targets,_confirmed_completed
 from .deletion_safety import safe_target
 from .processes import process_alive
 from .worker import execution_workspace
@@ -15,6 +15,14 @@ from .contracts import WorkbenchError
 
 def _live(job):
     return job['pid'] and (not job['start_identity'] or process_alive(job['pid'],job['start_identity']))
+
+
+def _shared_targets(parent,protected):
+    targets=[parent/name for name in ('stage-cache','trace_cache','trace-parse-cache','compact-indices','official-traces')+WORK_FILES]
+    targets.extend(parent/(name+suffix) for name in WORK_FILES if name.endswith('.sqlite')
+                   for suffix in ('-wal','-shm','-journal','.artifacts','.leases'))
+    return [path for path in targets if (path.exists() or path.is_symlink()) and
+            not any(path==item or path in item.parents for item in protected)]
 
 
 def completed_run_plans(store,job_id=None):
@@ -29,18 +37,23 @@ def completed_run_plans(store,job_id=None):
             artifacts=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE media_type='text/html' AND state='published' AND job_id=?",(job_id,))]
         protected=[Path(row[0]).absolute() for row in db.execute('SELECT storage_path FROM assets')]
         protected.extend(Path(row[0]).absolute() for row in db.execute('SELECT path FROM artifacts') if row[0])
-    indexed={job['id']:job for job in jobs};plans={}
+    indexed={job['id']:job for job in jobs};plans={};roots={}
     for artifact in artifacts:
         job=indexed.get(artifact['job_id'])
         if not job or job['status']!='completed' or not job['engine_run_id'] or _live(job):continue
         if any(other['project_id']==job['project_id'] and other['engine_run_id']==job['engine_run_id'] and
                (other['status']!='completed' or _live(other)) for other in jobs):continue
-        root=execution_workspace(store,job);run=Path(artifact['path']).parent.absolute()
+        if job['project_id'] not in roots:roots[job['project_id']]=execution_workspace(store,job)
+        root=roots[job['project_id']];run=Path(artifact['path']).parent.absolute()
         if run not in (root/job['engine_run_id'],root/'e'/job['engine_run_id']):continue
         try:
+            # No side effects are planned until the original full proof below.
+            # Clean runs need no recursive traversal of retained checkpoints.
+            present=[path for path in working_targets(run) if path.exists() or path.is_symlink()]
+            if not present and not _shared_targets(run.parent,protected):continue
             safe_target(run,store.root)
             if not _confirmed_completed(run) or not report_path(run).is_file() or not any((run/name).is_file() for name in ('analysis.json','result.json')):continue
-            targets=[path for path in working_targets(run) if (path.exists() or path.is_symlink()) and
+            targets=[path for path in present if
                      not any(path==item or path in item.parents for item in protected)]
         except (OSError,ValueError,sqlite3.Error,WorkbenchError):
             logging.getLogger(__name__).warning('stage=result_retention status=ownership_unconfirmed job=%s',job['id'])
@@ -53,17 +66,12 @@ def completed_run_plans(store,job_id=None):
 def shared_cache_plan(store,plan):
     """Legacy shared bytes are eligible only after all consumers are complete."""
     parent=plan['run'].parent
+    targets=_shared_targets(parent,plan['protected'])
+    if not targets:return None
     manifest=plan['run']/'import.json'
     if not manifest.is_file():return None
     value=json.loads(manifest.read_text(encoding='utf-8'))
     if value.get('schema')!='perfsage-vnext-import/1' or value.get('cache_scope')=='run':return None
-    from ..result_retention import WORK_FILES
-    targets=[parent/name for name in ('stage-cache','trace_cache','trace-parse-cache','compact-indices','official-traces')+WORK_FILES]
-    targets.extend(parent/(name+suffix) for name in WORK_FILES if name.endswith('.sqlite')
-                   for suffix in ('-wal','-shm','-journal','.artifacts','.leases'))
-    targets=[path for path in targets if (path.exists() or path.is_symlink()) and
-             not any(path==item or path in item.parents for item in plan['protected'])]
-    if not targets:return None
     with store.db() as db:jobs=db.execute("SELECT * FROM jobs WHERE kind='analysis' AND project_id=?",(plan['project_id'],)).fetchall()
     if any(job['status']!='completed' or _live(job) for job in jobs):return None
     protected=list(plan['protected']);catalogued=set()

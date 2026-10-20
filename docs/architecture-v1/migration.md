@@ -1136,6 +1136,8 @@ workbench/link_inputs.py 对应类图 LinkInputAcquisition，app.download-links 
 
 result_retention.working_targets/clean_completed_run 是各入口共用的独占文件规则；workbench/result_cleanup_plan.py 只提供所有权与完成证明，result_cleanup.py 负责重新验证、共享派生数据脱离和后台回收，Scheduler 只触发独立维护线程。类图 RetentionService 同步计划/执行边界。任务执行 facade 的可选 defer_retention 用于宿主最终状态，未引入配置系统或不同分析规则。迁移旧共享缓存采用证明后回收，未知/未完成消费者继续保留，不能直接把整个工作区当作可删除缓存。
 
+2026-10-20 清理空工作路径优化：已完成运行没有独占/共享候选时提前跳过整树证明；共享候选不存在时不先读取运行清单。同一轮仅复用项目工作区定位，不复用删除证明；实际副作用前的完整防链接、输入/活跃状态与数据库快照复核保持原样。后台冷却从维护结束计时，停止检查位于清理项边界。没有新表、持久清理状态、C++ 接口或类图依赖变化；受控 103 个空闲结果目录验证不遍历保留检查点，新增工作仍能回收。
+
 对话控制台实现映射：ConsoleIntentRouter = workbench/assistant_intents.py，资源绑定与字段契约保持在 assistant_actions.py，assistant.py 组合 builtin / model 回答；ConsoleActionExecutor = web/app.js 的 applyAssistantPlan / assistantRunMutation / runAssistantAnalysis。自动执行只移除已明确指令的二次 UI 确认，继续委托原分析、输入、任务与账号 API。01-application 类图同步逻辑值与模块，未为图中的名称增加包装类。模型声明不得授权执行，根因规则、取证、预算与缓存版本无迁移；任务操作、来源解析、取消/会话与 API 权限行为测试是上线门禁。
 
 ### 服务写事务边界审计（2026-10-14）

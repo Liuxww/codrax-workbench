@@ -179,7 +179,7 @@ def test_maintenance_runs_off_dispatch_thread(store,monkeypatch):
     from threading import Event
     from perfsage.workbench import result_cleanup
     entered=Event();release=Event();calls=[]
-    def blocked(store):calls.append(store);entered.set();release.wait(5)
+    def blocked(store,**kwargs):calls.append(store);entered.set();release.wait(5)
     monkeypatch.setattr(result_cleanup,'cleanup_completed',blocked)
     cleanup=result_cleanup.ResultCleanup(store);cleanup.tick()
     assert entered.wait(2)
