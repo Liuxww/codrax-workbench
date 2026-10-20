@@ -1,5 +1,46 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-20 Fence M2 事实复核：区间索引、时间域与身份
+
+修正诊断账本的三处缺口，仍只登记事实候选，不进入 M3/M4/M5：
+
+- FT/commit 改为既有索引内部的按 Source 惰性区间定位（start 排序 + max-end 树），
+  窗前开始的长跨/开区间行不会漏，输出 cap 不再掩盖全扫描；present_signals 按 Source
+  一次排序、窗口 lower_bound 取片，cap 达到即停。`scan` 收据暴露实际检查行数。实测
+  FT 304→4、commit 203→1、信号 1→1/0。`off` 不建这些缓存。
+- present_signals 的 signal_ns 是 Trace 事件时间，改记 `clock_kind=trace`、
+  `time_domain=unknown`、`timestamp_semantics=trace_event_time`；
+  `role=presentation_tick` 仅作配置声明的候选（`role_basis`），没有 display 时钟映射时
+  不产生 observed opportunity，渲染/rate/wait-return 不造机会。
+- `frame_timeline_ref` 加 actual/expected 表域，两表同 id 不冲突；FT 覆盖没有真实收据时
+  只给 partial/coverage=null，不拿 store.first/last 冒充整段采集；导入失败/空表
+  unavailable。真实事实族 complete 收据保持。
+
+验收：账本 + Fence 端点 45 passed，官方 smoke 16/16 exit 0，产物 sha `a10d1114…`；
+图册生成/落盘仍为未完成项，见 handoff。
+
+## 2026-10-20 Fence M2 呈现与覆盖事实接线
+
+诊断账本接入既有 `FramePresentationIndex.window_facts`、`ContentPathIndex.commit_facts`、
+`fact_family_coverage` 与 `present_signals`，全部在 C++ 内部组合，不新增 7 列 C ABI、
+Python 重算或服务容器。`plan_scopes` 在 diagnose 下按 Source 缓存 FrameTimeline 索引，
+多窗口复用，不逐窗重建；commit/信号按窗口有界读取。`off` 不新增扫描、旧字段不变，
+`diagnose` 只追加，`on` 仍拒绝。
+
+FrameTimeline 只投影真实 token/时间/来源/域/层候选与 source 限定、跨窗稳定的
+`frame_timeline_ref`；重复 token+layer 标 ambiguous，不按最近时间强配；
+`presentation_claim=false`、`delivery_eligible=false`，不产出 M3 presented_associated。
+commit 读取已采集的 batch/vsync/now/size/Names/zorder；`names_complete` 只表示列表完整，
+`layer_identity_complete` 恒 false，截断/缺失不能证明某层未换代，重复同名只是 ambiguous
+候选。coverage 复用事实族实际收据（binder/present_signals/thread_lifecycle 及 FT 的
+capability），整族 complete 不冒充 marker-specific 完整。
+
+观测机会只来自同 display 的显式非虚拟 tick，保留 clock_kind/role/time_domain 且
+`delivery_eligible=false`；rate-only 仍 estimated 且 opportunities 为空，渲染 tick、
+wait-return 和 VRR/direct scanout 不造机会；requests 仍归 M4。验收为真实 analysis-unit
+API 38 passed、原生 smoke 16/16 exit 0；图册生成已验证但落盘仍受限，见 handoff。
+
+
 ## 2026-10-19 SYS 标记前缀
 
 额外 JSON 前缀定位放入已迁移的 sys_decoder，共用实际全事实与元数据补充调用链。

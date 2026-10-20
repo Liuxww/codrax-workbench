@@ -1,5 +1,81 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-20 M2 事实接线复核修正（成本/时间域/身份）
+
+本段修正上一节的三处过度声明，不进入 M3/M4/M5：
+
+- **查询成本**：`FramePresentationIndex::window_facts` 不再逐窗遍历全部 FT 行，改为按
+  Source 惰性建立 start 排序 + max-end 树；构建 O(R log R)，窗口查询最坏
+  O(log R + 命中行·log R) 的树节点访问，窗前开始的长跨/开区间行不会漏；
+  `ContentPathIndex::commit_facts` 同样惰性建立 start 排序 + max-end 树，不再收集全部命中
+  后排序；`present_signals` 按 Source 一次按 Trace 时间排序（O(S log S)），每窗口
+  `lower_bound` 取片，cap 达到即停止。`scan.frame_timeline|commit|present_signals`
+  暴露 `rows_examined` 与 `index_rows|family_rows`，但 `rows_examined` 只统计实际检查的
+  叶子行，**不包含树节点访问、排序/建树工作和输出投影成本**；输出 cap 不掩盖扫描成本。实测：FT
+  304 行窗内 4 行检查 4 行；commit 203 行窗内 1 条检查 1 行；信号宽窗检查 1/1、无信号窗
+  0/1。`off` 不建立这些惰性索引/缓存。
+- **时间域**：`present_signals.signal_ns` 是 Trace 事件时间；display_id/slot 和任意
+  adapter `event_names` 都不证明独立 display 时钟。账本改为 `clock_kind=trace`、
+  `time_domain=unknown`、`timestamp_semantics=trace_event_time`，
+  `role=presentation_tick` 仅作 `role_basis=configured_present_signal` 的候选；没有声明的
+  时钟/角色映射时机会轴不产生 observed。渲染/RS tick、rate-only、wait-return 都不造机会，
+  VRR/direct scanout 保持 unknown，`delivery_eligible` 恒 false。
+- **FT 身份与覆盖**：`frame_timeline_ref` 加入 `actual|expected` 表域与行 id，两表同 id
+  不冲突；actual/expected 同 id 用例已覆盖。覆盖不再凭 `imported_from_perfetto_sqlite`
+  断言 complete 或使用 store.first/last：有真实事实族收据时用收据；只有导入成功时给
+  `partial`、`coverage=null`，reason
+  `frame_timeline_import_succeeded_family_coverage_not_recorded`；导入失败/空表给
+  `unavailable`。binder/present_signals/thread_lifecycle 的真实 complete 收据不降级。
+
+本段修正上一节“FT complete”和“显式 present signal 产生 observed tick”的表述；事实仍只
+是候选，提交关联仍为观测 candidate，层身份保持显式未知。验收：账本 + Fence 端点
+**45 passed**（含大量窗外 FT/长跨、200 个窗外 commit、多窗口、actual/expected 同 id、
+覆盖不明/失败/空表、渲染反例、信号扫描计数），官方 smoke **16/16 exit 0**，产物
+`a10d1114a0951ccc1943aa253f24ebb59eab3472a5e0018a2f1ad780e2d025b4`。图册落盘仍受限。
+
+## 2026-10-20 M2 呈现与覆盖事实接线（diagnose-only）
+
+M2 诊断账本现在消费既有 `FramePresentationIndex`、`ContentPathIndex` 的 commit 事实、
+`fact_family_coverage` 和 `present_signals`，全部是 C++ 内部只读组合：无新 7 列 C ABI、
+无 Python 重算、无服务容器。`plan_scopes` 在 `diagnose` 下按 Source 惰性缓存
+`FramePresentationIndex`（整个规划调用复用，不逐窗重建）；commit/信号按窗口有界读取；
+`off` 不新增扫描，旧输出不变，`on` 仍拒绝。新增成本：每个有诊断账本的 Source 一次 FT
+行索引、每窗口一次有界 commit/信号读取和 coverage 元数据读取。
+
+FrameTimeline：`frame_timeline[]` 投影真实 actual/expected 行（token/upid/pid/layer/
+start/end/present_type/prediction/jank），`frame_timeline_ref` 含 Source 且跨窗口稳定；
+`clock_kind=trace`、`time_domain=unknown`、`presentation_claim=false`、
+`delivery_eligible=false`。同一 token+layer 多行标 `layer_association_status=ambiguous`，
+不按最近时间或单 token 强配；`presentation_status` 只是 FT 行声明的类型，不是
+`presented_associated`。`frame_timeline_clock` 不可用或能力未导入时准确标
+`unavailable` 并给 reason，已导入但窗口无行不是 unavailable。
+
+Commit：从已采集 `CommitLayers` 标记读取 batch/vsync/now/declared `size`、`Names` 与
+`zorder`；`names_complete` 只在解析数与声明 size 一致且无 malformed/空名时为真；
+`layer_identity_complete` 恒为 false，名称列表不是稳定层身份，`names_count==size`、
+截断或缺失都不能证明某层未换代；重复同名层 `identity_status=ambiguous`，唯一名称只是
+`candidate`。
+
+覆盖：binder/present_signals/thread_lifecycle 复用 `fact_family_coverage` 收据的
+status/complete/coverage/row_count/reason；FrameTimeline 使用
+`fact_capabilities.frame_timeline` 与 `frame_timeline_clock`（`source_api` 为
+`fact_capabilities_frame_timeline`）。整族 complete 不等于 marker-specific complete，
+acquire/commit/flush 三个标记族保持 `partial`；不再把已采集的 binder/FT/lifecycle 硬写成
+`unavailable`。
+
+显示 tick（**已被上节复核修正**：Trace 时间不能当 display 时钟）：仅 collection 明确声明
+display 时钟/角色时机会轴才可为 `observed`；本段 present_signals 只有 Trace 事件时间，机会轴
+不产生 observed。rate-only 为 `estimated` 且 opportunities 为空，wait-return 与渲染 tick
+不造机会，VRR/direct scanout 保持 unknown。`requests`/需求仍归 M4，不用历史周期证明当前需求。
+
+有界与截断：FT 128、commit 32、signal 256 行/个上限，`truncated_scopes` kind 含
+`frame_timeline|commit|coverage`，`affected_rows` 仅在精确可知时填写，否则 null 并记录
+`limit`。验收：M2 账本 + Fence 端点经真实 analysis-unit API 共 38 passed，覆盖 FT 存在/
+缺失、同 token 跨 source/多窗口稳定命名域、歧义不强配、FT 覆盖透出、commit 完整/缺字段/
+截断/重复同名、rate-only 与 observed tick 的 deadline 语义、off/diagnose/on；原生 smoke
+16/16 exit 0。图册落盘仍受限（见 handoff）。
+
+
 ## 2026-10-19 SYS JSON 标记前缀兼容
 
 容器头定位由 C++ sys_decoder 负责，新增窄 C ABI

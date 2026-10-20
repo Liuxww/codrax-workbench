@@ -3,8 +3,13 @@
 #include "unit_business.h"
 
 #include <cstdlib>
+#include <cstdint>
 #include <iostream>
 #include <memory>
+#include <vector>
+
+extern "C" int perfsage_fence_explanation_coverage(const std::int64_t*,std::size_t,
+        std::int64_t,std::int64_t*);
 
 using namespace perfsage;
 using namespace perfsage::unit;
@@ -241,6 +246,57 @@ int main() {
         REQUIRE(projected_gap[0].at("contributions").items().size()==1);
         REQUIRE(std::get<bool>(projected_gap[0].at("contributions").items()[0].at("supported").data)==
             (promoted_finding.at("primary_conclusion").at("status").text()=="supported"));
+        // M1: the proven adjacent wait-return range must reach the contribution
+        // receipt unchanged, and the production clipping kernel must account
+        // for that range (denominator, union and clipping) with real receipt
+        // rows. The receipt is built by the production function; only the
+        // scope/finding/receipt inputs are synthetic.
+        auto complete_scope=fence_scope;
+        complete_scope.observation["frame_decision"]=O{{"present_fence_gap",O{
+            {"start_ns",I(1053000000)},{"end_ns",I(1078000000)},{"duration_ns",I(25000000)},
+            {"basis","wait_return_endpoint_delta"},{"adjacency","proven"},
+            {"timestamp_semantics","wait_return_upper_bound"}}}};
+        ScopePlan complete_plan;complete_plan.scopes.push_back(complete_scope);
+        auto complete_projection=final_projection;
+        complete_projection.findings.items()[0]["unknown_ns"]=I(0);
+        complete_projection.findings.items()[0]["primary_conclusion"]=O{
+            {"mechanism","synchronous_wait"},{"status","supported"},
+            {"candidate_impact_ns",I(20000000)}};
+        Value complete_identity=original_identity;
+        complete_identity["observation"]=complete_scope.observation;
+        complete_projection.findings.items()[0]["scope_identity"]=complete_identity;
+        complete_projection.explanation_receipts=A{O{{"scope",complete_identity},
+            {"status","supported"},{"coverage",O{{"complete",true}}},
+            {"budget",O{{"status","complete"}}}}};
+        complete_projection.display_evidence["fence_window_contributions"]=A{};
+        refresh_fence_window_contributions(complete_projection,complete_plan);
+        const auto& complete_rows=
+            complete_projection.display_evidence.at("fence_window_contributions").items();
+        REQUIRE(complete_rows.size()==1);
+        REQUIRE(complete_rows[0].at("coverage_status").text()=="complete");
+        REQUIRE(complete_rows[0].at("gap_duration_ns").integer()==25000000);
+        const auto& receipt_contributions=complete_rows[0].at("contributions").items();
+        REQUIRE(receipt_contributions.size()==1);
+        REQUIRE(receipt_contributions[0].at("gap_start_ns").integer()==1053000000);
+        REQUIRE(receipt_contributions[0].at("gap_end_ns").integer()==1078000000);
+        REQUIRE(receipt_contributions[0].at("unclipped_impact_ns").integer()==20000000);
+        REQUIRE(receipt_contributions[0].at("participant_count").integer()==1);
+        // Production row encoding: frame_start, frame_end, gap_start, gap_end,
+        // impact, supported, participants, endpoint.
+        auto coverage=[](std::vector<std::int64_t> rows,std::int64_t budget) {
+            std::int64_t out[2]{};
+            REQUIRE(perfsage_fence_explanation_coverage(rows.data(),rows.size()/8,budget,out)==0);
+            return std::make_pair(out[0],out[1]);
+        };
+        const auto single=coverage({1053000000,1075000000,1053000000,1078000000,
+            20000000,1,1,0},25000000);
+        REQUIRE(single.first==20000000);REQUIRE(single.second==5000000);
+        const auto overlap=coverage({1053000000,1065000000,1053000000,1078000000,12000000,1,1,0,
+            1063000000,1078000000,1053000000,1078000000,15000000,1,1,0},25000000);
+        REQUIRE(overlap.first==25000000);REQUIRE(overlap.second==0);
+        const auto clipped=coverage({1000000000,1078000000,1053000000,1078000000,
+            78000000,1,1,0},25000000);
+        REQUIRE(clipped.first==25000000);REQUIRE(clipped.second==0);
         std::cout<<"requested profile scope smoke passed\n";
     } catch(const std::exception& error) {
         std::cerr<<error.what()<<std::endl;return 1;

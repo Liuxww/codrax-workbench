@@ -517,18 +517,26 @@
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",
         "classification identity: target_content_presented; submission is not presentation",
         "request_vsync_paths(start, end, control): exact main/render frame + complete IPC services or continuous observed wakes; scheduling witness, never presentation",
-        "match_fence_window(frames, start, end, harmony, control): strict predecessor Fence bracket through final Fence.end; exact identities and typed frame bounds; explicit gaps"
+        "match_fence_window(frames, start, end, harmony, control): strict predecessor Fence bracket through final Fence.end; exact identities and typed frame bounds; read-only endpoint_facts (adjacent, serial-continuous, both serials) admits a single wait-return gap only for a proven adjacent pair; explicit gaps",
+        "flush_candidates(queue, sequence, start, end, limit, control): exact source-wide flush count plus bounded earliest rows; a submit candidate proof, never a window-local uniqueness or display verdict",
+        "commit_facts(start, end, limit, control): lazy start+max-end interval index over collected CommitLayers; batch/vsync/now/size/Names/zorder, scan receipt rows_examined/index_rows; names are candidates, layer_identity_complete stays false; truncation or missing fields never prove a layer unchanged"
       ]
     },
     "BufferDependencyIndex": {
       "kind": "cpp",
-      "implementation": "native/unit_buffer_dependencies.h/.cpp; source-local borrowed resource markers owned by UnitQueryPort, reuses existing budgeted dependency graphs",
+      "implementation": "native/unit_buffer_dependencies.h/.cpp; source-local borrowed resource markers owned by UnitQueryPort, reuses existing budgeted dependency graphs; M2 diagnose ledger consumes the generation window accessor",
       "members": [
         "buffer_dependency_candidate(ScopeEvidence): typed wait admission",
         "investigate(scope, evidence, sleep_graphs, constraints, control): buffer-backpressure/1",
         "queue identity + exact wake + release scope: resource relief witness, not entire-delay ownership",
         "buffer_dependency_explanations(finding): existing bufferqueue_wait ID; measured producer wait union",
-        "release_facts(packet, scope, control): observed generation + bounded pre-release work; old wait verdict unchanged"
+        "release_facts(packet, scope, control): observed generation + bounded pre-release work; old wait verdict unchanged",
+        "buffer_lifecycle(start, end, limit, control): source-stable acquire/release generation window facts; strict half-open bounds; release is resource return, never display end",
+        "lifecycle index derived lazily on the first diagnose query only; cancellable with no partial publication; exact unique eligible/omitted rows; per-resource bounded lookup instead of a flat release rescan",
+        "resource/submission identities carry the analysis source namespace; layer anchor and identity stay candidate/unavailable without thread lifecycle proof",
+        "previous_release_ns / prior_generation_unresolved: source-wide submit lower-bound evidence derived from the whole index; unchanged by window slices or row truncation",
+        "M2 ledger composition: plan_scopes caches one read-only index per source for the whole planning call (owned and destroyed by that call, off never constructs it); investigation may separately keep its own lazy per-source index",
+        "actual window cost O(resources * log(generations per resource) + emitted rows); 128-row truncation is reported in truncated_scopes, never treated as absent events"
       ]
     },
     "OptimizationAdvisor": {
@@ -552,10 +560,12 @@
     },
     "FramePresentationIndex": {
       "kind": "cpp",
-      "implementation": "native/unit_presentation.h/.cpp; borrowed compact Perfetto SQLite FrameTimeline facts; instance presentation validation, operation visibility unresolved",
+      "implementation": "native/unit_presentation.h/.cpp; borrowed compact Perfetto SQLite FrameTimeline facts; instance presentation validation, operation visibility unresolved; M2 diagnose ledger projects rows, never an association verdict; one lazy start+max-end interval index per source; diagnose ledger also borrows one time-sorted Trace present-signal scan per source (no display clock inferred)",
       "members": [
         "FramePresentationIndex(Store, ControlView): source-local token indices",
         "validate(pid, surface_token, start, end, control): FramePresentationValidation",
+        "window_index(control): lazy start-sorted rows + max-end tree; interval query keeps long/open spans that start before the window; never rescans out-of-window rows per window",
+        "window_facts(start, end, source, limit, control): actual/expected rows with ref containing source + actual|expected + row id, raw tokens/time/domain/layer candidates, duplicate token+layer stays ambiguous, scan receipt rows_examined/index_rows; presentation_claim and delivery_eligible false",
         "preserve application ready / display actual end / expected work boundaries",
         "observe optional per-layer client composition / bufferless flags; never split shared display cost",
         "ambiguous, dropped, incomplete, unknown predictions: no normal classification"

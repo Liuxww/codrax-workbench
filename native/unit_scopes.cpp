@@ -6,8 +6,10 @@
 #include "unit_window_submission.h"
 #include "unit_content_paths.h"
 #include "unit_source_probe.h"
+#include "unit_buffer_dependencies.h"
 #include "transaction_identity.h"
 #include "unit_presentation.h"
+#include "unit_presentation_ledger.h"
 
 #include <algorithm>
 #include <array>
@@ -1190,9 +1192,37 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
                 add_scope(plan,*source,frame.at("thread_id").integer(),a,b,observation,"fence_application_frame",frames);++count;
             }
             const auto& boundary=fence_match.at("boundary");
+            const auto& facts=fence_match.at("endpoint_facts");
+            // Contract: frame_decision carries present_fence_gap only for a
+            // proven adjacent wait-return endpoint pair in the same display
+            // stream. fence_boundary keeps [first.start, last.end) and is not
+            // changed here; a multi-period or unproven pair keeps the boundary
+            // and the frame investigation but emits no single gap.
+            const auto* adjacent_flag=std::get_if<bool>(&facts.at("adjacent").data);
+            const auto* continuous_flag=std::get_if<bool>(&facts.at("continuous").data);
+            const bool adjacent=adjacent_flag&&*adjacent_flag,continuous=continuous_flag&&*continuous_flag;
+            const I first_serial=facts.at("first_serial").integer(-1),last_serial=facts.at("last_serial").integer(-1);
+            const bool same_endpoint=first_serial>=0&&first_serial==last_serial;
+            const bool match_usable=object(boundary)&&object(boundary.at("start_fence"))&&object(facts);
+            const I raw_start=match_usable?boundary.at("start_fence").at("end_ns").integer(-1):-1;
+            const I raw_end=object(boundary)?boundary.at("end_ns").integer(-1):-1;
+            const bool endpoints_proven=match_usable&&adjacent&&continuous&&
+                raw_start>=0&&raw_end>raw_start;
+            const I gap_start=endpoints_proven?raw_start:-1;
+            const I gap_end=endpoints_proven?raw_end:-1;
+            const std::string gap_absent=!match_usable?std::string():
+                endpoints_proven?std::string():
+                same_endpoint?std::string("single_endpoint"):
+                !adjacent?std::string("endpoints_not_adjacent"):
+                !continuous?std::string("serial_not_continuous"):
+                std::string("endpoint_range_invalid");
             plan.fence_quality.push(Object{{"source_index",I(*source)},{"observed_start_ns",start},{"observed_end_ns",end},
                 {"status",count?0:3},{"threshold_ns",threshold},{"range_start_ns",left},{"range_end_ns",right},
-                {"gap_start_ns",boundary.at("start_ns")},{"gap_end_ns",boundary.at("end_ns")},
+                {"gap_start_ns",gap_start},{"gap_end_ns",gap_end},
+                {"gap_basis",endpoints_proven?Value("wait_return_endpoint_delta"):Value()},
+                {"gap_adjacency",endpoints_proven?Value("proven"):Value()},
+                {"gap_timestamp_semantics",endpoints_proven?Value("wait_return_upper_bound"):Value()},
+                {"gap_absent_reason",gap_absent.empty()?Value():Value(gap_absent)},
                 {"application_frame_count",I(count)},{"selection_method","fence_frame_pipeline"},{"application_match_proof",fence_match}});
             plan.external_frame_resolution.push(Object{{"status",count?"fence_frame_pipeline_resolved":"fence_frame_not_found"},
                 {"source_index",I(*source)},{"reason",fence_match.at("reason")}});return;
@@ -1350,6 +1380,17 @@ struct WindowStartupSourceIndex;
 using WindowStartupIndexCache=std::map<std::size_t,std::shared_ptr<const WindowStartupSourceIndex>>;
 using WindowSubmissionIndexCache=std::map<std::size_t,std::shared_ptr<const perfsage::unit::WindowSubmissionIndex>>;
 using ContentPathIndexCache=std::map<std::size_t,std::shared_ptr<const perfsage::unit::ContentPathIndex>>;
+// One shared read-only Buffer lifecycle index per source for this planning
+// call. It is owned by plan_scopes and destroyed with the local cache; ledgers
+// keep copies of facts, never pointers. off never constructs or queries it.
+using BufferDependencyIndexCache=std::map<std::size_t,std::shared_ptr<const perfsage::unit::BufferDependencyIndex>>;
+// One FrameTimeline index per source for this planning call; it reads the
+// compact imported rows once and is never rebuilt per window.
+using FramePresentationIndexCache=std::map<std::size_t,std::shared_ptr<const perfsage::unit::FramePresentationIndex>>;
+// One time-sorted present-signal scan per source for this planning call; later
+// windows use lower_bound instead of rescanning the family.
+using PresentSignalCache=std::map<std::size_t,
+    std::shared_ptr<const perfsage::unit::PresentSignalFacts>>;
 using HarmonyFrameDetailCache=std::map<std::size_t,std::map<std::pair<I,std::size_t>,HarmonyFrameDetails>>;
 void window_startup_candidates(perfsage::unit::ScopePlan&,const SourceSet&,std::size_t,
     const Value&,const std::vector<FrameRef>&,const Value&,
@@ -1360,9 +1401,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const perfsage::unit::ControlView& control,const perfsage::unit::ScopePlan* discovered_startups=nullptr,
     WindowStartupIndexCache* window_indices=nullptr,WindowSubmissionIndexCache* submission_indices=nullptr,
     ContentPathIndexCache* content_indices=nullptr,HarmonyFrameDetailCache* harmony_indices=nullptr,
-    FenceApplicationCache* application_selections=nullptr) {
+    FenceApplicationCache* application_selections=nullptr,BufferDependencyIndexCache* buffer_indices=nullptr,
+    FramePresentationIndexCache* ledger_frames=nullptr,PresentSignalCache* signal_facts=nullptr) {
     const auto resolutions=plan.external_frame_resolution.items().size(),qualities=plan.fence_quality.items().size(),begin=plan.scopes.size();
     check_cancelled(control);
+    // M2 mode gate: off builds nothing, diagnose appends facts, on is rejected
+    // until M5. Invalid values fail loudly instead of falling back.
+    const std::string ledger_mode=plan.presentation_ledger_mode;
     // A user window is an observation, including when it cannot be analysed.
     // Validate its physical event bounds before explicit-thread or startup
     // dispatch, so an out-of-Trace window cannot manufacture unknown facts.
@@ -1441,6 +1486,22 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 frames.emplace_back(Object{{"thread_id",frame.tid},{"start_ns",frame.start},{"end_ns",frame.end},
                     {"frame_identity",frame.identity},{"name",frame.name},{"frame_index",I(frame.row)}});
             fence_match=index->match_fence_window(Value(frames),start,end,platform=="harmony"||platform=="openharmony",control);
+            // M2 diagnose: append read-only facts for this window. off is a true
+            // no-op; the ledger borrows the cached content and buffer indexes and
+            // never rescans. One ledger per source+window: later windows must
+            // not overwrite it.
+            if(ledger_mode=="diagnose"&&!fence_match.null()&&buffer_indices&&ledger_frames&&signal_facts) {
+                const auto& entry=sources.entries[*source];
+                auto& buffer=(*buffer_indices)[*source];
+                if(!buffer)buffer=std::make_shared<perfsage::unit::BufferDependencyIndex>(*entry.store,
+                    control,entry.descriptor.at("source_id").text());
+                auto& frames=(*ledger_frames)[*source];
+                if(!frames)frames=std::make_shared<perfsage::unit::FramePresentationIndex>(*entry.store,control);
+                auto& signals=(*signal_facts)[*source];
+                if(!signals)signals=perfsage::unit::load_present_signals(*entry.store,control);
+                plan.presentation_ledgers.push(perfsage::unit::build_presentation_ledger(fence_match,*index,
+                    *buffer,*frames,*entry.store,*signals,row,*source,entry.descriptor,start,end,policy,control));
+            }
         }
     }
     const bool bounded_fence=!fence_match.null()&&text(fence_match.at("status"))!="unavailable";
@@ -1792,9 +1853,22 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         const auto& quality=plan.fence_quality.items()[qualities];
         const auto& proof=quality.at("application_match_proof");
         const I gap_start=quality.at("gap_start_ns").integer(-1),gap_end=quality.at("gap_end_ns").integer(-1);
-        if(gap_start>=0&&gap_end>gap_start)
-            decision["present_fence_gap"]=Object{{"start_ns",gap_start},{"end_ns",gap_end},
-                {"duration_ns",gap_end-gap_start},{"basis","observed_consecutive_fence_endpoints"}};
+        const auto gap_basis=text(quality.at("gap_basis"));
+        // The shared projection never upgrades an unproven source: a gap is
+        // emitted only with an explicit basis, and adjacency/timestamp
+        // semantics are copied only when the producing path declared them.
+        if(gap_start>=0&&gap_end>gap_start&&!gap_basis.empty()) {
+            Object gap{{"start_ns",gap_start},{"end_ns",gap_end},{"duration_ns",gap_end-gap_start},
+                {"basis",gap_basis}};
+            const auto adjacency=text(quality.at("gap_adjacency"));
+            const auto semantics=text(quality.at("gap_timestamp_semantics"));
+            if(!adjacency.empty())gap["adjacency"]=adjacency;
+            if(!semantics.empty())gap["timestamp_semantics"]=semantics;
+            decision["present_fence_gap"]=Value(std::move(gap));
+        } else {
+            const auto reason=text(quality.at("gap_absent_reason"));
+            if(!reason.empty())decision["present_fence_gap_absent"]=Object{{"reason",reason}};
+        }
         if(object(proof))for(const auto* key:{"anchor_present_fence","selected_present_fence","anchor_composition","selected_composition"})
             if(!proof.at(key).null())markers.push_back(proof.at(key));
     }
@@ -1872,7 +1946,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         plan.external_frame_resolution.items().resize(resolutions);
         Value fallback=policy;std::get<Object>(fallback.data).erase("application_name");
         add_explicit_row(plan,sources,row,frame_refs,fallback,kind,control,discovered_startups,
-            window_indices,submission_indices,content_indices,harmony_indices,application_selections);
+            window_indices,submission_indices,content_indices,harmony_indices,application_selections,
+            buffer_indices,ledger_frames,signal_facts);
     }
 }
 
@@ -3866,7 +3941,23 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     if(!object(range_policy))throw std::runtime_error("range_policy must be an object");
     const auto& jank=range_policy.at("jank_detection");
     if(!object(jank))throw std::runtime_error("range_policy.jank_detection must be an object");
-    ScopePlan plan;auto directory=std::make_shared<FrameDirectory>();plan.frames=directory;
+    // M2 mode gate at the single native planning entry: it runs for every
+    // request, including empty/invalid windows, so an unsupported mode is
+    // rejected before any ledger or business work happens.
+    std::string ledger_mode;
+    if(const auto* analysis=object(range_policy.at("analysis_policy"))) {
+        const auto ledger=analysis->find("presentation_ledger");
+        if(ledger!=analysis->end())if(const auto* config=object(ledger->second)) {
+            const auto mode=config->find("mode");
+            if(mode!=config->end())ledger_mode=text(mode->second);
+        }
+    }
+    if(ledger_mode.empty())ledger_mode="off";
+    if(ledger_mode=="on")
+        throw std::runtime_error("presentation_ledger mode=on is not supported before M5");
+    if(ledger_mode!="off"&&ledger_mode!="diagnose")
+        throw std::runtime_error("invalid presentation_ledger mode");
+    ScopePlan plan;plan.presentation_ledger_mode=ledger_mode;auto directory=std::make_shared<FrameDirectory>();plan.frames=directory;
     plan.metrics=Value::array();plan.frame_inventory=Object{};plan.metric_associations=Value::array();
     plan.fence_quality=Value::array();plan.external_frame_resolution=Value::array();
     plan.fragment_inventory=Object{{"sources",Value::array()}};
@@ -3960,8 +4051,11 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     ContentPathIndexCache content_indices;
     HarmonyFrameDetailCache harmony_indices;
     FenceApplicationCache application_selections;
+    BufferDependencyIndexCache buffer_indices;
+    FramePresentationIndexCache ledger_frames;
+    PresentSignalCache signal_facts;
     if(rows)for(const auto& row:*rows)add_explicit_row(plan,sources,row,frame_refs,range_policy,kind,control,
-        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices,&application_selections);
+        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices,&application_selections,&buffer_indices,&ledger_frames,&signal_facts);
     I catalogue_rows=0;
     if(local_scopes)for(const auto& row:*local_scopes) {
         // scope_catalog rows label observed frames; their business intervals
