@@ -183,9 +183,9 @@ def test_shared_preparation_freezes_scoped_auxiliary_inventory(environment,monke
     from test_prepared_metadata import install_tools
     install_tools(store,root.parent/'tools')
     for case in ('music_1','music_2'):
-        for folder in ('hitrace','stepinfo','inode'):(root/case/folder).mkdir(parents=True)
+        for folder in ('hitrace','casesteptime','inode'):(root/case/folder).mkdir(parents=True)
         (root/case/'hitrace'/'one.sys').write_bytes(TRACE)
-        (root/case/'stepinfo'/'actions.json').write_text('[]')
+        (root/case/'casesteptime'/'case_stepinfo.txt').write_text('[]')
         (root/case/'inode'/'map.json').write_text('{}')
         (root/case/'debug.log').write_text('irrelevant')
     for index in range(20):(root/('irrelevant-%d'%index)).mkdir()
@@ -196,20 +196,21 @@ def test_shared_preparation_freezes_scoped_auxiliary_inventory(environment,monke
     for entry in traces:
         context=entry['prepared_context'];case=Path(entry['path']).parent.parent
         assert context['data_directory']==str(case)
-        assert context['operation_files']==[str(case/'stepinfo'/'actions.json')]
+        assert context['operation_files']==[str(case/'casesteptime'/'case_stepinfo.txt')]
         assert context['io_map_files']==[str(case/'inode'/'map.json')]
     monkeypatch.setattr('perfsage.workbench.inputs.os.scandir',lambda *_:pytest.fail('retry rescanned'))
     assert prepare_dataset(store,dataset)==manifest
 
 
-def test_shared_root_auxiliary_catalog_is_available_without_losing_case_scope(environment):
+def test_explicit_legacy_root_auxiliary_catalog_is_available_without_losing_case_scope(environment):
     store,root=environment
     from test_prepared_metadata import install_tools
     install_tools(store,root.parent/'tools')
     capture=root/'music_1'/'hitrace';capture.mkdir(parents=True)
     (capture/'one.sys').write_bytes(TRACE)
     catalog=root/'stepinfo.json';catalog.write_text('[]')
-    dataset=admit(store,[dict(root_id='root',relative_path='.')])
+    dataset=admit(store,[dict(root_id='root',relative_path='.'),
+                       dict(root_id='root',relative_path='stepinfo.json',kind='operations')])
     entries=prepare_dataset(store,dataset)['entries']
     context=next(row['prepared_context'] for row in entries if row['kind']=='trace')
     assert context['data_directory']==str(capture.parent)

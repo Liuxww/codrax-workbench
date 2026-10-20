@@ -44,7 +44,7 @@ def test_real_worker_log_contains_preparation_stages_counts_and_outcome(environm
     from perfsage.workbench.processes import ProcessTree,worker_command
     store,root=environment;tools=install_tools(store,root.parent/'tools')
     case=root/'music_1'
-    for name,data in [('hitrace/one.sys',TRACE),('stepinfo/actions.data',b'[]'),('inode/map.data',b'{}'),('notes.txt',b'ignored')]:
+    for name,data in [('hitrace/one.sys',TRACE),('casesteptime/case_stepinfo.txt',b'[]'),('inode/map.data',b'{}'),('notes.txt',b'ignored')]:
         path=case/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
     dataset=admit(store,[dict(root_id='root',relative_path='.')],dict(max_files=1) if mode=='file_limit_exceeded' else None)
     if mode=='cancelled':

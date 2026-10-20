@@ -4,8 +4,15 @@ from pathlib import Path, PurePosixPath
 from ..vnext.importer import TRACE_EXTENSIONS
 
 
+def _raw_operation_file(path):
+    return path.parent.name.lower()=='casesteptime' and path.name.lower().endswith('_stepinfo.txt')
+
+
 def auxiliary_kind(path):
-    parts=PurePosixPath(str(path).replace('\\','/')).parts
+    path=PurePosixPath(str(path).replace('\\','/'))
+    if _raw_operation_file(path):
+        return 'operations'
+    parts=path.parts
     for part in reversed(parts):
         name=part.lower()
         if name=='stepinfo' or name.startswith(('stepinfo.','stepinfo_','stepinfo-')):
@@ -20,15 +27,19 @@ def input_kind(path):
 
 
 def shared_directory_kind(path):
-    """Shared directory intake: exact hitrace/.sys plus existing auxiliaries."""
-    auxiliary=auxiliary_kind(path)
-    if auxiliary:return auxiliary
+    """Raw shared intake: hitrace/.sys, casesteptime/*_stepinfo.txt, inode."""
     path=PurePosixPath(str(path).replace('\\','/'))
+    if _raw_operation_file(path):
+        return 'operations'
+    # StepInfo is a legacy explicit/derived input, not a raw directory source.
+    if auxiliary_kind(path)=='io_map':return 'io_map'
     return 'trace' if path.parent.name.lower()=='hitrace' and path.suffix.lower()=='.sys' else None
 
 
 def auxiliary_directory(path):
     path=Path(path)
+    if _raw_operation_file(path):
+        return path.parent.parent
     for parent in path.parents:
         if auxiliary_kind(parent.name):return parent.parent
     return path.parent

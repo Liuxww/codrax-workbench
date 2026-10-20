@@ -1,5 +1,6 @@
 """Shared directory intake is narrow; all data here is synthetic."""
 from pathlib import Path
+import json
 from types import SimpleNamespace
 import threading
 
@@ -8,15 +9,18 @@ import pytest
 from test_workbench_inputs import environment,admit,TRACE
 from perfsage.workbench import input_scan,inputs
 from perfsage.workbench.contracts import LIMITS,WorkbenchError
-from perfsage.workbench.input_inventory import shared_directory_kind
+from perfsage.workbench.input_inventory import shared_directory_kind,input_kind,auxiliary_directory
 
 
 @pytest.mark.parametrize('path,kind',[
     ('a/hitrace/one.sys','trace'),('prefix/HiTrace/one.SYS','trace'),
     ('hitrace/nested/one.sys',None),('foo_hitrace/one.sys',None),
     ('hitrace/one.ftrace',None),('hitrace/one.sys.gz',None),('one.sys',None),
-    ('case/stepinfo/raw.data','operations'),('case/inode/nested/raw.data','io_map'),
-    ('case/stepinfo_extra.json','operations'),('case/inode-map.csv','io_map'),
+    ('case/casesteptime/raw_stepinfo.txt','operations'),('case/CaseStepTime/case_stepinfo.TXT','operations'),
+    ('case/casesteptime/nested/x_stepinfo.txt',None),('case/foo_casesteptime/x_stepinfo.txt',None),
+    ('case/casesteptime/a.json',None),('case/casesteptime/notes.txt',None),
+    ('case/casesteptime/stepinfo.txt',None),('case/casesteptime/x_stepinfo.txt.gz',None),('case/stepinfo/raw.data',None),
+    ('case/stepinfo_extra.json',None),('case/inode/nested/raw.data','io_map'),('case/inode-map.csv','io_map'),
     ('case/operations.xlsx',None),('case/notes.json',None)])
 def test_shared_names(path,kind):
     assert shared_directory_kind(path)==kind
@@ -30,9 +34,11 @@ def discover(store,sources,events=None,**kwargs):
 
 def test_shared_filters_before_leaf_stat_and_keeps_directory_auxiliaries(environment,monkeypatch):
     store,root=environment
-    accepted=['a/hitrace/one.sys','b/HiTrace/two.SYS','a/stepinfo/raw.data','a/inode/nested/map.bin']
+    accepted=['a/hitrace/one.sys','b/HiTrace/two.SYS','a/casesteptime/raw_stepinfo.TXT','a/inode/nested/map.bin']
     rejected=['one.sys','foo_hitrace/one.sys','hitrace/nested/one.sys','a/hitrace/one.ftrace',
-              'a/report.html','a/note.json','a/operations.xlsx','outputs/hitrace/hidden.sys']
+              'a/report.html','a/note.json','a/operations.xlsx','outputs/hitrace/hidden.sys',
+              'a/stepinfo/derived.txt','a/foo_casesteptime/raw_stepinfo.txt','a/casesteptime/nested/x_stepinfo.txt','a/casesteptime/not.json',
+              'a/casesteptime/notes.txt','a/casesteptime/stepinfo.txt','a/casesteptime/x_stepinfo.txt.gz']
     for name in accepted+rejected:
         path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'synthetic')
     original=input_scan.os.stat;rejected_paths={str(root/name) for name in rejected}
@@ -119,21 +125,59 @@ def test_shared_selection_retains_change_cancellation_and_quota_guards(environme
 
 def test_real_preparation_counts_and_scoped_inventory_survive_frozen_retry(environment,monkeypatch,caplog):
     from test_prepared_metadata import install_tools
-    store,root=environment;install_tools(store,root.parent/'tools')
+    store,root=environment;tools=install_tools(store,root.parent/'tools')
+    script=tools/'scope_catalog.py'
+    script.write_text(script.read_text().replace('rows=[]',
+        "with Path(__file__).with_suffix('.requests.jsonl').open('a') as handle:handle.write(json.dumps(r)+'\\n')\nrows=[]"))
+    expected=[]
     for side in ('target','baseline'):
         case=root/side/'music_1'
-        for name,data in [('hitrace/one.sys',TRACE),('stepinfo/actions.data',b'[]'),('inode/map.data',b'{}')]:
+        operation=case/'casesteptime/case_stepinfo.TXT';expected.append(str(operation))
+        raw=json.dumps([dict(test_case_name='music',execution_id='1',operation_name='scroll',
+                            start_us=1000000,end_us=1020000)]).encode()
+        for name,data in [('hitrace/one.sys',TRACE),('casesteptime/case_stepinfo.TXT',raw),('inode/map.data',b'{}'),
+                          ('stepinfo/derived.txt',b'not an original operation list')]:
             path=case/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
     dataset=admit(store,[dict(root_id='root',relative_path=side,side=side) for side in ('target','baseline')])
     events=[];manifest=inputs.prepare_dataset(store,dataset,workers=2,progress=lambda stage,**kw:events.append(kw))
     assert len(manifest['entries'])==6
     discovery=[row['execution_progress'] for row in events if row.get('execution_progress',{}).get('stage')=='input_discovery']
     assert tuple(discovery[-1][key] for key in ('found_operations','found_inode','found_sys'))==(2,2,2)
+    requests=[json.loads(line) for line in (tools/'scope_catalog.requests.jsonl').read_text().splitlines()]
+    assert sorted(path for row in requests for path in row['operation_files'])==sorted(expected)
+    scopes=manifest['prepared_metadata']['scopes']
+    assert len(scopes)==2 and {row['side'] for row in scopes}=={'target','baseline'}
+    assert {row['operation_name'] for row in scopes}=={'scroll'}
     for entry in manifest['entries']:
         if entry['kind']!='trace':continue
         context=entry['prepared_context']
+        assert Path(context['data_directory'])==Path(entry['path']).parent.parent
+        assert context['operation_files']==[str(Path(context['data_directory'])/'casesteptime/case_stepinfo.TXT')]
         assert all('/'+entry['side']+'/' in path.replace('\\','/') for path in context['operation_files']+context['io_map_files'])
     monkeypatch.setattr(input_scan.os,'scandir',lambda *args:pytest.fail('frozen retry must not rescan'))
     retry=[];assert inputs.prepare_dataset(store,dataset,progress=lambda stage,**kw:retry.append(kw))==manifest
     assert not any(row.get('execution_progress',{}).get('stage')=='input_discovery' for row in retry)
     assert any('stage=auxiliary_preparation' in record.message and 'cache=hit' in record.message for record in caplog.records)
+
+
+@pytest.mark.parametrize('name',['stepinfo/actions.json','StepInfo.data','STEPINFO_extra.txt'])
+def test_legacy_stepinfo_classification_remains_explicit_local_compatible(name):
+    assert input_kind(name)=='operations'
+    assert shared_directory_kind(name) is None
+
+
+def test_raw_inventory_attaches_to_case_parent_without_crossing_case_or_side(tmp_path):
+    from perfsage.workbench.input_inventory import attach_inventory
+    entries=[]
+    for side,case in [('target','music_1'),('target','music_2'),('baseline','music_1')]:
+        root=tmp_path/side/case
+        operation=root/'CaseStepTime'/'case_stepinfo.TXT'
+        assert auxiliary_directory(operation)==root
+        entries.extend([dict(path=str(operation),side=side,kind='operations'),
+                        dict(path=str(root/'hitrace/one.sys'),side=side,kind='trace',selection_root=str(tmp_path))])
+    attach_inventory(entries)
+    for entry in entries:
+        if entry['kind']=='trace':
+            case=Path(entry['path']).parent.parent
+            assert entry['prepared_context']['data_directory']==str(case)
+            assert entry['prepared_context']['operation_files']==[str(case/'CaseStepTime/case_stepinfo.TXT')]
