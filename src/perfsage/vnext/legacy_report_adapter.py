@@ -834,6 +834,15 @@ def _stamp_base_evidence_rank(window,rank):
 
 def _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank=1):
     """Project existing conclusions onto frame and interval charts."""
+    saved_interval=interval.get('trace_evidence') if interval else None
+    raw=(saved_interval or {}).get('target') or {}
+    if raw.get('context_kind')=='requested_window_raw_facts':
+        from .native_preview_projection import mark_raw_preview
+        trace_evidence=dict(saved_interval,target=mark_raw_preview(
+            raw,finding,hypothesis,target['analysis_results']))
+        if baseline and (baseline.get('result') or {}).get('frame_trace_window'):
+            trace_evidence['baseline']=deepcopy(baseline['result']['frame_trace_window'])
+        return trace_evidence
     from ..analysis.explanations import mark_explanations
     target_window = _marked_frame_trace_window(finding, hypothesis)
     results=target['analysis_results']

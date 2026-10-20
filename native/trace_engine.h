@@ -118,3 +118,10 @@ PERFSAGE_KERNEL int perfsage_sleep_source_continue(const PerfsageSleepExecution*
 PERFSAGE_KERNEL int perfsage_sleep_source_take_fact(void*,size_t,void**);
 // Caller rows: code,start,end,fallback,has_endpoints,state_rejected,is_io.
 PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t*,size_t,const int64_t*,size_t,void**);
+
+// Internal display-only selection over the already registered immutable interval
+// index. Stops at limit, without measuring functions or creating query packets.
+#include <vector>
+namespace perfsage {
+std::vector<int64_t> trace_preview_calls(const void*,int64_t,int64_t,size_t,const uint32_t*);
+}

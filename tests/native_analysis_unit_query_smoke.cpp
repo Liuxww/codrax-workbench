@@ -1,6 +1,7 @@
 #include "analysis_unit_contract.h"
 #include "analysis_evidence.h"
 #include "unit_investigation.h"
+#include "trace_engine.h"
 
 #include <cassert>
 #include <cstdint>
@@ -395,6 +396,22 @@ int main() {
     assert(joint_finding.at("frame_components").items().size()==1);
     assert(joint_finding.at("frame_components").items()[0].at("thread_id").integer()==11);
     assert(joint_finding.at("frame_components").items()[0].at("frame_identities").items().size()==2);
+
+    // Display-only interval selection is bounded before allocating query facts.
+    std::vector<I> preview_calls;
+    for(I index=0;index<1000;++index)
+        preview_calls.insert(preview_calls.end(),{index*10,index*10+5,index,I(0),index,I(0),I(1),I(1)});
+    void* preview_handle=nullptr;
+    assert(perfsage_trace_thread_register(preview_calls.data(),1000,nullptr,0,&preview_handle)==0);
+    const auto selected_preview=trace_preview_calls(preview_handle,10,5000,81,nullptr);
+    assert(selected_preview.size()==81&&selected_preview.front()==1&&selected_preview.back()==81);
+    std::uint32_t preview_cancelled=1;bool preview_stopped=false;
+    try { (void)trace_preview_calls(preview_handle,10,5000,81,&preview_cancelled); }
+    catch(const std::runtime_error&) {preview_stopped=true;}
+    assert(preview_stopped);preview_cancelled=0;
+    assert(trace_preview_calls(preview_handle,10,20,81,&preview_cancelled)==std::vector<I>{1});
+    assert(trace_preview_calls(preview_handle,5,10,81,nullptr).empty());
+    perfsage_trace_thread_free(preview_handle);
 
     std::cout<<"native analysis unit query smoke tests passed\n";
     return 0;

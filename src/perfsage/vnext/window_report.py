@@ -159,7 +159,8 @@ def _window_finding(row):
     if end<=start:end=start+1
     identifier='window-%s' % number
     if row.get('_chain_index') is not None:identifier+='-chain-%s'%row['_chain_index']
-    return dict(observation_id=identifier,source_id=str(window.get('local_trace') or ''),
+    raw=row.get('raw_trace_window') or {}
+    return dict(observation_id=identifier,source_id=str(raw.get('source_id') or window.get('local_trace') or ''),
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
         thread_id=(int(selected_frame['thread_id']) if selected_frame else
                    int(representative['thread_id']) if representative else 0),
@@ -177,6 +178,7 @@ def _window_finding(row):
         # replacing that frame's scheduler evidence.  Short-frame cohorts have
         # no selected long frame and therefore no per-frame scheduler card.
         result=((selected_detail or {}).get('result') or {}),
+        native_frame_work_facts=(selected_detail or {}).get('native_frame_work_facts') or {},
         hypotheses=[hypothesis]+[item for item in (selected_detail or {}).get('hypotheses') or []
                                  if item!=native_primary and item!=hypothesis],
         native_frame_explanation_evidence=(selected_detail or {}).get('native_frame_explanation_evidence') or [],
@@ -357,9 +359,10 @@ def _report_windows(windows):
     from .window_chain_projection import window_chart
     from .native_preview_projection import preview_window
     for row in _raw_report_windows(windows):
-        current=(row.get('interval_trace_evidence') or {}).get('target')
+        raw=row.get('raw_trace_window')
+        current=preview_window(raw) if raw else (row.get('interval_trace_evidence') or {}).get('target')
         supplement=((row.get('pre_frame_analysis') or {}).get('trace_evidence') or {}).get('frame_trace_window')
-        if supplement:
+        if supplement and not raw:
             supplement=preview_window(supplement)
             views=[]
             for saved in (current,supplement):

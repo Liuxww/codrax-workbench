@@ -90,6 +90,14 @@ def _windows(calculations, input_rows, *, startup=False):
             raise NativeUnitRejected('native window calculation has an invalid status')
         view=dict(row, window=inputs[key])
         view.pop('row',None)
+        if 'raw_trace_window' in view:
+            raw=view['raw_trace_window']
+            _required(raw,('schema','context_kind','start_ns','end_ns','tracks','relations'),
+                'native raw Trace window')
+            if raw['schema']!='native-frame-preview-facts/1' or raw['context_kind']!='requested_window_raw_facts':
+                raise NativeUnitRejected('unsupported native raw Trace window contract')
+            _array(raw['tracks'],'native raw Trace tracks')
+            _array(raw['relations'],'native raw Trace relations')
         # Unknown/failed inputs must carry their native diagnosis. Defaults are
         # only optional display arrays, never causes, counts or coverage.
         for field in ('findings','details','observations','fence_markers'):

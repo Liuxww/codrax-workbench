@@ -14,6 +14,8 @@
 #include <limits>
 #include <cstring>
 #include <iterator>
+#include <functional>
+#include <stdexcept>
 #include <map>
 
 namespace {
@@ -931,3 +933,27 @@ PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t* rows,size_t count,const
     }
     *output=result.release();return 0;
 } catch (...) {return 4;}
+
+namespace perfsage {
+std::vector<int64_t> trace_preview_calls(const void* handle,int64_t start,int64_t end,
+        size_t cap,const uint32_t* cancelled) {
+    const auto poll=[&] {if(cancelled&&*cancelled)throw std::runtime_error("native analysis cancelled");};
+    poll();if(!handle||start<0||end<=start||!cap)return {};
+    const auto& thread=*static_cast<const ThreadHandle*>(handle)->thread;
+    const auto stop=size_t(std::lower_bound(thread.starts.begin(),thread.starts.end(),end)-thread.starts.begin());
+    std::vector<int64_t> selected;selected.reserve(cap);size_t visits=0;
+    std::function<void(size_t,size_t,size_t)> visit=[&](size_t node,size_t lo,size_t hi) {
+        if((visits++&255u)==0u)poll();
+        if(selected.size()>=cap||lo>=stop||thread.maxima[node]<=start)return;
+        if(node>=thread.tree_size) {
+            for(size_t i=lo;i<std::min(stop,hi)&&selected.size()<cap;++i) {
+                const auto index=thread.order[i];const auto& call=thread.calls[index];
+                if(call[6]&&call[1]>start&&call[1]>call[0])selected.push_back(int64_t(index));
+            }
+            return;
+        }
+        const auto mid=(lo+hi)/2;visit(node*2,lo,mid);visit(node*2+1,mid,hi);
+    };
+    visit(1,0,thread.tree_size*32);poll();return selected;
+}
+}

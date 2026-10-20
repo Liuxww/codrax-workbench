@@ -39,7 +39,10 @@ def project_window_preview(row,current):
     if current:starts.append(current['start_ns']);ends.append(current['end_ns'])
     starts.extend(proof['start_ns'] for _,_,proof in proofs);ends.extend(proof['end_ns'] for _,_,proof in proofs)
     if analysis:starts.append(analysis['start_ns']);ends.append(analysis['end_ns'])
-    start=min(starts);end=max(ends);old_start=view.get('start_ns',start);offset=(old_start-start)/1e6
+    raw=view.get('context_kind')=='requested_window_raw_facts'
+    start=view['start_ns'] if raw else min(starts)
+    end=view['end_ns'] if raw else max(ends)
+    old_start=view.get('start_ns',start);offset=(old_start-start)/1e6
     for track in view['tracks']:
         for event in track.get('events') or []:
             event['start_ms']+=offset;event['end_ms']+=offset
@@ -59,7 +62,21 @@ def project_window_preview(row,current):
     milestones=view.setdefault('milestones',[])
     for path,role,proof in proofs:
         label=proof.get('name') or role
+        if raw and view.get('source_id') and row['window'].get('source_id')==view['source_id']:
+            # Native ftrace source_line is a recorded call's begin-line identity,
+            # independent of its clipped display bounds or role label.
+            matches=[event for track in view['tracks'] if track.get('kind')=='slice'
+                and str(track.get('thread_id'))==str(proof['thread_id'])
+                for event in track.get('events') or []
+                if event.get('source_id')==view['source_id'] and event.get('refkind')=='thread_function_index'
+                and proof.get('source_line') is not None and event.get('source_line')==proof['source_line']]
+            if len(matches)==1:
+                event=matches[0]
+                marker=dict(id=event['id'],source_id=view['source_id'],thread_id=proof['thread_id'],
+                    refkind=event['refkind'],purpose='pipeline_context',role=role,label=label)
+                if marker not in view.setdefault('selection_events',[]):view['selection_events'].append(marker)
         for boundary in ('start_ns','end_ns'):
+            if raw and not start<=proof[boundary]<=end:continue
             marker=dict(time_ms=(proof[boundary]-start)/1e6,
                 label='%s · TID %s · %s'%(label,proof['thread_id'],
                     '观测起点' if boundary=='start_ns' else '观测终点'))
@@ -97,6 +114,7 @@ def project_window_preview(row,current):
                     'render_thread','rs_main','rs_render','rs_composition','present'}
     for track in view['tracks']:
         if track['kind']!='slice':continue
+        if raw:continue  # raw context is the base, not a selected-frame claim
         for event in track.get('events') or []:
             role=event.get('content_role') or track.get('thread_role')
             contextual=bool(event.get('content_role')) or (role in pipeline_roles and
@@ -109,7 +127,9 @@ def project_window_preview(row,current):
     composition=any(stage.get('role')=='composition' for stage in decision.get('pipeline_stages') or []) or any(
                     role in ('composition','commit') for _,role,_ in proofs) or any((detail.get('result') or {}).get('frame_composition_scopes') or
                     detail.get('frame_composition_scopes') for detail in row.get('details') or [])
-    gaps=[]
+    gaps=list(view.get('pipeline_gaps') or [])
+    if raw and view.get('source_gap')=='unclosed_source_markers_not_localized_in_fact_store':
+        gaps.append('来源有未闭合标记；仅展示原生已保存事件，不补造缺失函数。')
     if not composition:gaps.append('CompThread：未保存可关联的线程片段，不据此认定未执行。')
     if not present and (decision.get('content_link_diagnostics') or {}).get('reason')=='present_fence_wait_not_observed_in_window':
         gaps.append('Present Fence：观测区间未记录等待点，不补画推测区间。')
@@ -120,9 +140,11 @@ def project_window_preview(row,current):
     if fence_boundary.get('start_ns') is not None and fence_boundary.get('end_ns') is not None:
         regions.append(dict(label='Fence 对齐范围',start_ms=(fence_boundary['start_ns']-start)/1e6,
             end_ms=(fence_boundary['end_ns']-start)/1e6))
-        view['selection_note']='边界 Fence / CompThread 仅供对照；调查范围限于阈值选中应用帧及其匹配线程帧。阈值 %.3f ms。'%((decision.get('threshold_ns') or 0)/1e6)
-    if analysis:regions.append(dict(label='实际分析帧范围',start_ms=(analysis['start_ns']-start)/1e6,
-        end_ms=(analysis['end_ns']-start)/1e6))
+        if not raw:
+            view['selection_note']='边界 Fence / CompThread 仅供对照；调查范围限于阈值选中应用帧及其匹配线程帧。阈值 %.3f ms。'%((decision.get('threshold_ns') or 0)/1e6)
+    if analysis and (not raw or analysis['end_ns']>start and analysis['start_ns']<end):
+        regions.append(dict(label='实际分析帧范围',start_ms=(max(start,analysis['start_ns'])-start)/1e6,
+            end_ms=(min(end,analysis['end_ns'])-start)/1e6))
     # Reuse the original renderer's boundary markers; interval_regions alone
     # is descriptive metadata and must not be mistaken for a rendered range.
     milestones=view.setdefault('milestones',[])

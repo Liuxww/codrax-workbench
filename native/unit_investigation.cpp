@@ -1071,7 +1071,8 @@ Array exact_state_timeline(const facts::Store& store,const ScopeDescriptor& scop
 // report's relative time units, labels and track/event display envelope.
 Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const Array& native_tracks,
         const std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>>& participants,
-        const Value& dependency_graph,const ControlView& control) {
+        const Value& dependency_graph,const ControlView& control,
+        std::size_t visible_thread_limit=std::numeric_limits<std::size_t>::max()) {
     Array tracks,relations;I observed=0,emitted=0,relation_count=0,unavailable_relations=0;
     bool truncated=false,coverage_complete=true;std::set<I> visible,base_threads;
     std::set<std::string> seen_relations;
@@ -1082,7 +1083,9 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             std::to_string(wake.stamp)+":"+std::to_string(wake.line);
         if(!seen_relations.insert(id).second)return;
         ++relation_count;if(relations.size()>=64)return;
-        visible.insert(tid);visible.insert(wake.waker);
+        visible.insert(tid);
+        if(visible.count(wake.waker)||visible.size()<visible_thread_limit)visible.insert(wake.waker);
+        else {truncated=true;++unavailable_relations;}
         relations.emplace_back(Object{{"id",id},{"evidence_id",id},{"kind","wakeup"},
             {"source_thread",std::to_string(wake.waker)},{"target_thread",std::to_string(tid)},
             {"source_ns",wake.stamp},{"target_ns",wake.stamp},{"wait_start_ns",wake.wait_start},
@@ -1173,9 +1176,22 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         for(const auto index:selected) {
             const auto& state=all_states[index];
             const I start=value_int(state.at("start_ns"),scope.start_ns),end=value_int(state.at("end_ns"),scope.end_ns);
-            states.emplace_back(Object{{"id",event_id(index)},{"name",state.at("state")},
+            Value projected=Object{{"id",event_id(index)},{"name",state.at("state")},
                 {"start_ns",start},{"end_ns",end},{"duration_ns",end-start},{"depth",0},
-                {"parent_event_id",Value()},{"clipped",false},{"open_end",false}});
+                {"parent_event_id",Value()},{"clipped",false},{"open_end",false}};
+            if(visible_thread_limit!=std::numeric_limits<std::size_t>::max()) {
+                const I position=value_int(state.at("source_state_index"),-1);
+                const auto& saved=store.state_rows(tid);
+                if(position>=0&&std::size_t(position)<saved.size()) {
+                    const auto& original=saved[std::size_t(position)];
+                    projected["refkind"]="state_index";projected["source_state_index"]=position;
+                    projected["source_lines"]=Array{Value(original.line),Value(original.end_line)};
+                    projected["original_start_ns"]=original.start;projected["original_end_ns"]=original.end;
+                    projected["closed"]=original.end_line>0;projected["open_end"]=original.end_line<=0;
+                    projected["clipped"]=original.start<scope.start_ns||original.end>scope.end_ns;
+                }
+            }
+            states.push_back(std::move(projected));
         }
         observed+=observed_count;emitted+=I(states.size());truncated|=observed_count>I(states.size());
         coverage_complete&=value_bool(raw.at("coverage").at("complete"),false);
@@ -1289,9 +1305,13 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         visit([&](I start,I end,I kind,std::size_t index) {
             const I position=ordinal++;
             if(!sample.count(position)&&!pinned.count(index))return;
+            if(visible_thread_limit!=std::numeric_limits<std::size_t>::max()&&
+                    index==std::numeric_limits<std::size_t>::max())return;
             static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
-            states.emplace_back(Object{{"id","state:"+std::to_string(tid)+":source:"+std::to_string(position)},
-                {"state",labels[kind]},{"start_ns",start},{"end_ns",end}});
+            Value state=Object{{"id","state:"+std::to_string(tid)+":source:"+std::to_string(position)},
+                {"state",labels[kind]},{"start_ns",start},{"end_ns",end}};
+            if(visible_thread_limit!=std::numeric_limits<std::size_t>::max())state["source_state_index"]=I(index);
+            states.push_back(std::move(state));
         });
         const I requested=scope.end_ns-scope.start_ns;
         Value raw=Object{{"thread_id",tid},{"thread_role","dependency"},{"states",std::move(states)},
@@ -3595,6 +3615,171 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
         {"items",std::move(diagnostics)}};
     result.model_candidates=build_candidate_facts(result.findings.items(),resolved_policy);
     return result;
+}
+
+
+void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQueryPort& query,
+        const ControlView& control) {
+    auto* native=dynamic_cast<UnitQueryPort*>(&query);if(!native)return;
+    std::set<std::pair<I,I>> windows;
+    std::map<std::size_t,std::map<I,std::vector<I>>> render_threads;
+    for(auto& resolution:plan.external_frame_resolution.items()) {
+        check_cancel(control);
+        const auto& row=resolution.at("observation");const auto& decision=resolution.at("frame_decision");
+        const I source_index=value_int(resolution.at("source_index"),-1),number=value_int(member(row,"row"),-1);
+        if(source_index<0||std::size_t(source_index)>=sources.entries.size()||number<0||decision.null())continue;
+        if(!windows.emplace(source_index,number).second)continue;
+        const auto& source=sources.entries[std::size_t(source_index)];if(!source.store)continue;
+        const auto& store=*source.store;
+        const auto convert=[&](const char* nanos,const char* millis) {
+            const auto& ns=row.at(nanos);if(!ns.null())return value_int(ns,-1);
+            const double ms=value_number(row.at(millis),-1);return ms>=0&&ms<=double(kMaxExact)/1e6?I(std::llround(ms*1e6)):I(-1);
+        };
+        const I start=convert("start_ns","start_ms"),end=convert("end_ns","end_ms");
+        if(!valid_span(start,end))continue;
+        I main=value_int(member(member(decision,"application_selection"),"selected_thread_id"),-1);
+        if(main<=0)main=value_int(row.at("thread_id"),-1);
+        const auto source_id=value_text(source.descriptor.at("source_id"));
+        const std::string refkind=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id"?"sqlite_row_id":"thread_function_index";
+        std::vector<std::pair<I,std::string>> tids;std::set<I> seen;bool threads_truncated=false;
+        const auto admit=[&](I tid,const char* role) {
+            if(tid<=0||seen.count(tid))return;
+            seen.insert(tid);if(tids.size()>=8){threads_truncated=true;return;}
+            tids.emplace_back(tid,role);
+        };
+        admit(main,"main");
+        // RenderThread is an observed scheduler identity in the same process,
+        // not a guessed frame match. No unrelated named thread is admitted.
+        auto renders=render_threads.find(std::size_t(source_index));
+        if(renders==render_threads.end()) {
+            std::map<I,std::vector<I>> rows;
+            for(const auto& entry:store.thread_names()) {
+                check_cancel(control);if(entry.second!="RenderThread")continue;
+                if(const auto* pid=store.process_id(entry.first))rows[*pid].push_back(entry.first);
+            }
+            renders=render_threads.emplace(std::size_t(source_index),std::move(rows)).first;
+        }
+        if(main>0)if(const auto* pid=store.process_id(main)) {
+            const auto found=renders->second.find(*pid);
+            if(found!=renders->second.end())for(const I tid:found->second)admit(tid,"render");
+        }
+        for(const auto* field:{"pipeline_stages","fence_markers"})
+            for(const auto& part:value_array(decision.at(field)))admit(value_int(part.at("thread_id"),-1),"context");
+        Array edges;I observed_relations=0;
+        // Only directly recorded wake rows of admitted threads. No recursive
+        // wake search, new causal inference or additional investigation budget.
+        for(const auto& thread:tids) {
+            const auto& wakes=store.wake_rows(thread.first);
+            auto it=std::lower_bound(wakes.begin(),wakes.end(),start,
+                [](const facts::Wake& wake,I stamp){return wake.stamp<stamp;});
+            for(;it!=wakes.end()&&it->stamp<end;++it) {
+                check_cancel(control);++observed_relations;
+                if(edges.size()>=64)break;
+                edges.emplace_back(Object{{"wakee_tid",thread.first},{"waker_tid",it->waker},
+                    {"source_lines",Array{Value(it->wait_line),Value(it->line)}},{"stamp_ns",it->stamp},{"depth",I(0)}});
+            }
+        }
+        ScopeDescriptor window;window.source_index=std::size_t(source_index);window.tid=main;
+        window.start_ns=start;window.end_ns=end;
+        Array tracks;std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>> participants;
+        std::vector<std::vector<I>> source_calls;source_calls.reserve(tids.size());
+        bool calls_truncated=false,states_truncated=false;
+        std::map<std::pair<I,std::string>,const facts::State*> original_states;
+        for(const auto& thread:tids) {
+            check_cancel(control);const I tid=thread.first;ScopeDescriptor local=window;local.tid=tid;
+            // Reuse the source generation's immutable interval index. Selection
+            // is capped before numeric query packets or measured groups exist.
+            const auto calls=perfsage::trace_preview_calls(native->thread_handle(window.source_index,tid),start,end,81,control.cancelled);
+            calls_truncated|=calls.size()>80;
+            source_calls.emplace_back();auto& keys=source_calls.back();keys.reserve(calls.size()*2);
+            for(const I index:calls)keys.insert(keys.end(),{I(0),index});
+            auto evidence=std::make_shared<ScopeEvidence>();evidence->scope=local;
+            evidence->source_calls={keys.data(),keys.size()};
+            const auto& states=store.state_rows(tid);
+            const auto first=std::lower_bound(states.begin(),states.end(),start,
+                [](const facts::State& state,I stamp){return state.end<=stamp;});
+            const auto last=std::lower_bound(first,states.end(),end,
+                [](const facts::State& state,I stamp){return state.start<stamp;});
+            std::set<std::size_t> selected;Array state_rows;I known=0;
+            // Pin observed wait endpoints before filling the same 180-state cap.
+            for(const auto& edge:edges)if(value_int(edge.at("wakee_tid"),-1)==tid) {
+                const I stamp=value_int(edge.at("stamp_ns"),-1);
+                auto found=std::lower_bound(first,last,stamp,[](const facts::State& state,I value){return state.end<value;});
+                if(found!=last&&found->start<stamp&&found->end==stamp)selected.insert(std::size_t(found-states.begin()));
+            }
+            for(auto it=first;it!=last&&selected.size()<180;++it)selected.insert(std::size_t(it-states.begin()));
+            states_truncated|=std::size_t(last-first)>selected.size();
+            for(const auto index:selected) {
+                const auto& state=states[index];if(state.kind<1||state.kind>5)continue;
+                static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
+                const auto id="state:"+std::to_string(tid)+":"+std::to_string(index);
+                const I a=std::max(start,state.start),b=std::min(end,state.end);if(b<=a)continue;known+=b-a;
+                original_states.emplace(std::make_pair(tid,id),&state);
+                state_rows.emplace_back(Object{{"id",id},{"state",labels[state.kind]},
+                    {"start_ns",a},{"end_ns",b},{"source_state_index",I(index)}});
+            }
+            tracks.emplace_back(Object{{"thread_id",tid},{"thread_role",thread.second},
+                {"states",std::move(state_rows)},{"coverage",Object{{"complete",known==end-start}}}});
+            participants.emplace_back(std::move(local),std::move(evidence));
+        }
+        Value graph=Object{{"edges",std::move(edges)},{"truncated",observed_relations>64}};
+        Value preview=frame_preview(store,window,tracks,participants,graph,control,8);
+        preview["source_id"]=source_id;preview["refkind"]=refkind;
+        preview["context_kind"]="requested_window_raw_facts";preview["presentation_claim"]=false;
+        preview["threads_truncated"]=threads_truncated;
+        preview["relations_truncated"]=observed_relations>64||value_bool(preview.at("relations_truncated"));
+        preview["truncated"]=threads_truncated||calls_truncated||states_truncated||value_bool(preview.at("truncated"));
+        preview["observed_event_count_exact"]=!value_bool(preview.at("truncated"));
+        preview["source_open_marker_count"]=I(store.open_markers);
+        if(store.open_markers)preview["source_gap"]="unclosed_source_markers_not_localized_in_fact_store";
+        preview["status"]=value_bool(preview.at("truncated"))||value_bool(preview.at("relations_truncated"))||
+            store.open_markers||!value_bool(preview.at("coverage_complete"))?"partial":"complete";
+        if(main<=0)preview["identity_gap"]="application_thread_identity_unavailable";
+        for(auto& track:preview["tracks"].items()) {
+            const I tid=value_int(track.at("thread_id"),-1);track["source_id"]=source_id;track["refkind"]=refkind;
+            const auto& functions=store.function_rows(tid);
+            for(auto& event:track["events"].items()) {
+                event["source_id"]=source_id;event["thread_id"]=tid;
+                const auto state=original_states.find({tid,value_text(event.at("id"))});
+                if(state!=original_states.end()) {
+                    const auto& row=*state->second;event["refkind"]="state_index";
+                    event["original_start_ns"]=row.start;event["original_end_ns"]=row.end;
+                    event["closed"]=row.end_line>0;event["open_end"]=row.end_line<=0;
+                    event["source_state_index"]=I(&row-store.state_rows(tid).data());
+                    event["source_lines"]=Array{Value(row.line),Value(row.end_line)};
+                    event["clipped"]=row.start<start||row.end>end;continue;
+                }
+                if(value_text(track.at("kind"))!="slice")continue;
+                const auto id=value_text(event.at("id"));const auto position=id.rfind(':');
+                if(position==std::string::npos)continue;const I identity=std::stoll(id.substr(position+1));
+                // Selected call positions are bounded; avoid a per-event full thread scan.
+                const auto participant=std::find_if(tids.begin(),tids.end(),[&](const auto& item){return item.first==tid;});
+                if(participant==tids.end())continue;const auto local=std::size_t(participant-tids.begin());
+                for(std::size_t n=0;n<source_calls[local].size();n+=2) {
+                    const I index=source_calls[local][n+1];const auto& fn=functions[std::size_t(index)];
+                    if((refkind=="sqlite_row_id"?fn.line:index)!=identity)continue;
+                    event["refkind"]=refkind;event["source_call_index"]=index;
+                    event["source_row_id"]=refkind=="sqlite_row_id"?Value(fn.line):Value();
+                    event["source_line"]=fn.line;event["original_start_ns"]=fn.start;event["original_end_ns"]=fn.end;
+                    event["closed"]=fn.closed;event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
+                    if(fn.parent>=0&&std::size_t(fn.parent)<functions.size()) {
+                        const I parent_id=refkind=="sqlite_row_id"?functions[std::size_t(fn.parent)].line:fn.parent;
+                        event["original_parent_event_id"]="function:"+(tid==main?std::string():std::to_string(tid)+":")+std::to_string(parent_id);
+                    } else event["original_parent_event_id"]=Value();
+                    I depth=0,parent=fn.parent;std::set<I> ancestry;
+                    while(parent>=0&&std::size_t(parent)<functions.size()&&ancestry.insert(parent).second&&depth<128) {
+                        ++depth;parent=functions[std::size_t(parent)].parent;
+                    }
+                    event["original_depth"]=depth;break;
+                }
+            }
+        }
+        for(auto& relation:preview["relations"].items()) {
+            relation["source_id"]=source_id;relation["association"]="recorded_sched_wakeup";
+            relation["causal_claim"]=false;
+        }
+        resolution["raw_trace_window"]=std::move(preview);
+    }
 }
 
 } // namespace perfsage::unit

@@ -1510,3 +1510,17 @@ supplementary_policy 中 _native_execution.continuation 为固定空对象。真
 仍由 unit outcome 的 continuation、source assets 和预算收据承载，续查请求及其身份
 继续验证。原生结果投影在组合快照时排除正文，不能先完整复制上一轮分析后再删除。
 这是已复现递归结果膨胀的修复，不改变事实、首因、查询预算、缓存版本或恢复令牌。
+
+事实完整性边界：当前 ftrace Store 会丢弃未闭合函数而只记录源级 open_markers，
+因此不能从结束窗口补造这些调用或声称可定位它们。raw_trace_window 给出
+source_open_marker_count 与 source_gap=unclosed_source_markers_not_localized_in_fact_store，
+显示 partial；已有存储函数才携带真实 closed/open 与原始边界。函数/状态显示截断时
+observed_event_count_exact=false，observed_event_count 是已选候选的下界，不冒充全量。
+
+消费者仅接受已声明 native-frame-preview-facts/1 与
+context_kind=requested_window_raw_facts；未知 raw schema/context_kind 明确拒绝。
+旧收据没有 raw 字段时沿既有显式兼容路径保留已有事实，不从解释摘要补造函数。
+
+发布仅在 window_calculations 中序列化 raw_trace_window 一次；内部 plan resolution
+仍供组合使用，外部 external_frame_resolution 投影精确排除此大字段，直接复制其余
+字段，既不先深拷贝整个 raw 再删除，也不改变非 Fence 分析发布逻辑。

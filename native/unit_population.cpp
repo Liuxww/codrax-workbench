@@ -1760,7 +1760,7 @@ void project_window_execution(V& result) {
 V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
         const ComparisonPlan& comparisons,const InvestigationResults& investigation) {
     struct WindowRow {V window;std::set<std::size_t> scopes;std::vector<std::string> resolutions;
-        V trace_bounds_ms,frame_decision,submission,experience;bool skipped_invalid=false;};
+        V trace_bounds_ms,frame_decision,submission,experience,raw_trace_window;bool skipped_invalid=false;};
     std::map<std::int64_t,WindowRow> windows;
     std::map<std::size_t,std::string> source_by_scope;
     if(const auto* bindings=array(&comparisons.operation_bindings))for(const auto& binding:*bindings) {
@@ -1784,6 +1784,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 if(const auto* decision=get(resolution,"frame_decision"))entry.frame_decision=*decision;
                 if(const auto* submission=get(resolution,"window_submission"))entry.submission=*submission;
                 if(const auto* experience=get(resolution,"experience_impact"))entry.experience=*experience;
+                if(const auto* preview=get(resolution,"raw_trace_window"))entry.raw_trace_window=*preview;
                 entry.skipped_invalid|=truthy(get(resolution,"skipped_invalid"));
             }
         }
@@ -1994,6 +1995,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             {"_native_explanation_coverage_inputs",coverage_inputs}});
         if(!content_primary.null())calculations.back()["native_window_conclusion"]=std::move(content_primary);
         if(!window.experience.null())calculations.back()["experience_impact"]=window.experience;
+        if(!window.raw_trace_window.null())calculations.back()["raw_trace_window"]=window.raw_trace_window;
         if(const auto* supplements=array(get(investigation.analysis_fields,"window_pre_frame_analyses")))
             for(const auto& supplement:*supplements)if(int_at(supplement,"row")==row_number) {
                 if(expected_scopes.empty()||str(expected_scopes.front(),"source_id")!=str(supplement,"source_id"))

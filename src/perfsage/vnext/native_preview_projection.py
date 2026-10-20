@@ -2,6 +2,55 @@
 from copy import deepcopy
 
 
+def mark_raw_preview(chart,finding,hypothesis,causes):
+    """Highlight saved native call identities; the raw timeline stays intact.
+
+    source_call_ids are Store indices, including SQLite. Native raw function
+    rows use their declared refkind (SQLite row IDs or thread-local indices).
+    Never match names/times to choose an individual call or copy scoped events.
+    """
+    view=deepcopy(chart)
+    source=str(finding.get('source_id') or '')
+    if not source:return view
+    by_index={};by_call={}
+    for track in view.get('tracks') or []:
+        if track.get('kind')!='slice':continue
+        for event in track.get('events') or []:
+            namespace=event.get('refkind') or track.get('refkind')
+            sid=str(event.get('source_id') or track.get('source_id') or '')
+            tid=event.get('thread_id',track.get('thread_id'))
+            if sid!=source or tid is None or namespace not in ('thread_function_index','sqlite_row_id'):continue
+            if event.get('source_call_index') is not None:
+                by_index.setdefault((sid,str(tid),str(event['source_call_index'])),[]).append(event)
+            call=event.get('source_row_id') if namespace=='sqlite_row_id' else event.get('source_call_index')
+            if call is not None:by_call.setdefault((sid,str(tid),namespace,str(call)),[]).append(event)
+    groups=(finding.get('result') or {}).get('functions') or []
+    raw=(finding.get('native_frame_work_facts') or {}).get('functions') or []
+    for cause in causes:
+        name=cause.get('primary_function') or (hypothesis.get('function') if cause.get('rank',1)==1 else None)
+        if not name:continue
+        # A name selects the native aggregate named by the verdict; only its
+        # recorded IDs locate calls in this source and thread.
+        matches=[]
+        for group in groups:
+            if group.get('name')!=name:continue
+            tid=group.get('thread_id',finding.get('thread_id'))
+            for index in group.get('source_call_ids') or []:
+                saved=by_index.get((source,str(tid),str(index)),[])
+                if len(saved)==1:matches.extend(saved)
+        for call in raw:
+            if call.get('name')!=name or call.get('id') is None:continue
+            tid=call.get('thread_id',finding.get('thread_id'))
+            for namespace in ('thread_function_index','sqlite_row_id'):
+                saved=by_call.get((source,str(tid),namespace,str(call['id'])),[])
+                if len(saved)==1:matches.extend(saved)
+        for event in matches:
+            marker=dict(id=event['id'],source_id=source,thread_id=event.get('thread_id'),
+                refkind=event.get('refkind'),rank=cause.get('rank',1),label=cause['root_cause'])
+            if marker not in view.setdefault('evidence_events',[]):view['evidence_events'].append(marker)
+    return view
+
+
 def merge_preview_marks(target, source):
     """Carry recorded evidence into a combined window using its own origin."""
     if not source:return
@@ -61,8 +110,10 @@ def preview_window(facts):
         relation.update(label='sched_wakeup：观测到的唤醒',
                         source_ms=(row['source_ns']-start)/1e6,target_ms=(row['target_ns']-start)/1e6)
         relations.append(relation)
+    raw=facts.get('context_kind')=='requested_window_raw_facts'
     return dict(facts,schema='native-frame-trace-window/1',schema_version='1.0',
-        title='完整一帧',source_kind='vnext_frame_facts',duration_ms=(end-start)/1e6,
+        title='所选原始 Trace 区间' if raw else '完整一帧',
+        source_kind='fence_window_cohort' if raw else 'vnext_frame_facts',duration_ms=(end-start)/1e6,
         tracks=tracks,relations=relations,
         missing_tracks=[kind for kind in ('slice','state') if not any(t['kind']==kind for t in tracks)])
 
@@ -74,6 +125,8 @@ def project_previews(value):
     result=dict(value)
     if 'frame_trace_window' in result:
         result['frame_trace_window']=preview_window(result['frame_trace_window'])
+    if 'raw_trace_window' in result:
+        result['raw_trace_window']=preview_window(result['raw_trace_window'])
     for field in ('result','findings','validation_findings','windows','window_calculations',
                   'details','frame_components','finding'):
         if field in result:result[field]=project_previews(result[field])

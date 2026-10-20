@@ -38,6 +38,8 @@ ComparisonFrameWork query_comparison_frame_work(const SourceEntry&,const ScopeDe
     const ComparisonFrameWorkIndex&);
 // Refresh only the projection of current findings/receipts after an authorized
 // root promotion. Does not select frames, query facts or evaluate a mechanism.
+// Independent display facts of the requested window, never an analysis scope.
+void append_window_raw_previews(const SourceSet&,ScopePlan&,ScopeQueryPort&,const ControlView&);
 void refresh_fence_window_contributions(InvestigationResults&,const ScopePlan&);
 // Mature window supplement: query only an uncovered same-source/thread gap
 // before the selected long frame. Keep original roots, counts and impact intact.

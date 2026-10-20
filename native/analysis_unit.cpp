@@ -541,6 +541,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         stage="window_pre_frame_analysis";
         append_window_pre_frame_analyses(sources,plan,*queries,root_policy,budget,control,investigation);
         check(control);
+        stage="window_raw_preview";
+        append_window_raw_previews(sources,plan,*queries,control);
+        check(control);
     }
     stage="finding_projection";
     project_finding_envelopes(investigation,plan,sources,comparisons);
@@ -656,10 +659,26 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     for(const auto& optimization:array(investigation.optimizations,"investigation optimizations"))
         if(original_observations.count(optimization.at("observation_id").text()))business_optimizations.push_back(optimization);
     {
+        // Window calculations own the public raw display facts. Keep the
+        // planner's internal copy for composition, without copying/serializing
+        // that payload again in its diagnostic resolution envelope.
+        Value public_resolutions;
+        if(independent_windows) {
+            Array rows;rows.reserve(plan.external_frame_resolution.items().size());
+            for(const auto& resolution:plan.external_frame_resolution.items()) {
+                const auto* fields=std::get_if<Object>(&resolution.data);
+                if(!fields){rows.push_back(resolution);continue;}
+                Object projected;
+                for(const auto& field:*fields)if(field.first!="raw_trace_window")
+                    projected.emplace(field.first,field.second);
+                rows.emplace_back(std::move(projected));
+            }
+            public_resolutions=std::move(rows);
+        } else public_resolutions=plan.external_frame_resolution;
         Value fixed=Object{{"sources",Array{}},{"metrics",plan.metrics},
             {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
             {"decisions",investigation.decisions},
-            {"external_frame_resolution",plan.external_frame_resolution},{"fragment_inventory",plan.fragment_inventory},
+            {"external_frame_resolution",std::move(public_resolutions)},{"fragment_inventory",plan.fragment_inventory},
             {"frame_inventory",plan.frame_inventory},
             {"comparison_contract",comparisons.contract}};
         fixed[trace_mode?"findings":"scope_findings"]=std::move(business_findings);
