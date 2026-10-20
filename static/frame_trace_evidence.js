@@ -135,13 +135,19 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     }
     return {lanes,height:Math.max(1,ends.length)*22};
   }
+  function rawRootRelation(w,relation){
+    if(w.context_kind!=='requested_window_raw_facts')return true;
+    return !!w.source_id&&String(relation.source_id||'')===String(w.source_id)&&
+      ['wakeup','lock_owner'].includes(relation.kind)&&
+      (w.evidence_relations||[]).map(String).includes(String(relation.id));
+  }
   function majorRelations(w,tracks){
     const explicit=new Set((w.evidence_relations||[]).map(String));
     const context=new Set((w.selection_relations||[]).map(String));
     // Markers highlight saved facts; they do not limit the bounded frame
     // context. Startup's explicit cause picker keeps its existing focus mode.
     const constrained=w.source_kind==='startup_trace_facts'&&Object.prototype.hasOwnProperty.call(w,'evidence_events');
-    const available=(w.relations||[]).filter(r=>tracks.has(r.source_thread)&&tracks.has(r.target_thread)&&
+    const available=(w.relations||[]).filter(r=>rawRootRelation(w,r)&&tracks.has(r.source_thread)&&tracks.has(r.target_thread)&&
       (!constrained||explicit.has(String(r.id))||(r.kind==='flow'&&context.has(String(r.id||r.evidence_id)))));
     if(w.context_kind==='requested_window_raw_facts')return available.map(r=>({...r,count:1,
       marked:explicit.has(String(r.id)),members:[r],source_start_ms:r.source_ms,source_end_ms:r.source_ms,
@@ -335,10 +341,15 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       anchors.set(key,y+10);
       const fullName=threadName(key);
       const nameLines=fullName.match(/.{1,23}/gu)||[''];
-      pieces.push(`<text x="5" y="${y+13}" font-size="13" font-weight="600"><title>${esc(fullName)}</title>${nameLines.map((line,i)=>`<tspan x="5" dy="${i?16:0}">${esc(line)}</tspan>`).join('')}</text>`);
+      pieces.push(`<text data-frame-trace-thread="${esc(key)}" x="5" y="${y+13}" font-size="13" font-weight="600"><title>${esc(fullName)}</title>${nameLines.map((line,i)=>`<tspan x="5" dy="${i?16:0}">${esc(line)}</tspan>`).join('')}</text>`);
       const notes=[...(relationNotes.get(key)||[])];
-      const role=[key===mainKey?'应用主线程':roles.get(key)||(!notes.length?'同期上下文':''),...notes].filter(Boolean).join('；');
+      const rawLimited=w.context_kind==='requested_window_raw_facts'&&tracks.some(track=>track.kind==='slice'&&track.calls_truncated);
+      const rawAncestorGap=w.context_kind==='requested_window_raw_facts'&&tracks.some(track=>track.kind==='slice'&&track.ancestor_gap);
+      const role=[key===mainKey?'应用主线程':roles.get(key)||(!notes.length?'同期上下文':''),...notes,
+        rawLimited?'调用已限量；未展示不代表不存在':'',rawAncestorGap?'部分真实祖先超出预算，层级有缺口':''].filter(Boolean).join('；');
       const roleLines=((key===mainKey?'应用主线程':roles.get(key)||(notes.length?'主要唤醒链':'同期上下文')).match(/.{1,17}/gu)||[]).slice(0,2);
+      if(rawLimited)roleLines.push('调用已限量');
+      if(rawAncestorGap)roleLines.push('祖先有缺口');
       if(role)pieces.push(`<text x="5" y="${y+13+nameLines.length*16}" font-size="10" fill="#64748b" data-frame-trace-detail="${esc(role)}" tabindex="0" role="button"><title>${esc(role)}</title>${roleLines.map((line,i)=>`<tspan x="5" dy="${i?14:0}">${esc(line)}</tspan>`).join('')}</text>`);
       tracks.sort((a,b)=>a.kind==='state'?-1:b.kind==='state'?1:0).forEach(track=>{
         const layout=track.kind==='slice'?sliceLanes(track.events||[]):null;
@@ -386,10 +397,11 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const rawContext=w.context_kind==='requested_window_raw_facts';
       if(rawContext&&relation[source?'source_anchor_status':'target_anchor_status']!=='observed')return null;
       const own=(byThread.get(tid)||[]).flatMap(track=>track.events.filter(event=>
-        relation.kind!=='wakeup'||(source?
+        (!rawContext||String(event.source_id||track.source_id||w.source_id||'')===String(relation.source_id||''))&&
+        (relation.kind!=='wakeup'||(source?
           (track.kind==='state'&&!/^unknown$/i.test(event.name))||track.kind==='wakeup':
           (track.kind==='state'&&/^(sleep|s|d|io|uninterruptible)$/i.test(event.name))||
-          (track.kind==='dependency'&&event.annotation_only===true))));
+          (track.kind==='dependency'&&event.annotation_only===true)))));
       const bound=identity==null?null:own.find(event=>String(event.id)===String(identity)&&
         (relation.kind==='wakeup'&&!source?Math.abs(event.end_ms-stamp)<=1e-6:
           event.start_ms<=stamp+1e-6&&stamp<=event.end_ms+1e-6));
@@ -405,7 +417,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       return relation.kind==='wakeup'?null:anchors.get(tid);
     };
     let unlocatedRelations=w.context_kind==='requested_window_raw_facts'?
-      (w.relations||[]).filter(r=>!byThread.has(r.source_thread)||!byThread.has(r.target_thread)).length:0;
+      (w.unlocated_root_relations||0)+(w.relations||[]).filter(r=>rawRootRelation(w,r)&&(!byThread.has(r.source_thread)||!byThread.has(r.target_thread))).length:0;
     let renderedRelations=0;
     displayedRelations.forEach((r,j)=>{
       if(!anchors.has(r.source_thread)||!anchors.has(r.target_thread))return;
@@ -421,14 +433,16 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     });
     let axis='';for(let i=0;i<=6;i++)axis+=`<text x="${x(duration*i/6)}" y="18" text-anchor="middle" font-size="10">${fmt(duration*i/6+(w.axis_origin_ms||0))} ms</text><line x1="${x(duration*i/6)}" x2="${x(duration*i/6)}" y1="27" y2="${y}" stroke="#e8edf2"/>`;
     for(const mark of w.milestones||[])axis+=`<line x1="${x(mark.time_ms)}" x2="${x(mark.time_ms)}" y1="27" y2="${y}" stroke="#7a8797" stroke-dasharray="5 4"><title>${esc(mark.label)} · ${fmt(mark.time_ms+(w.axis_origin_ms||0))} ms</title></line>${frameContext?'':`<text x="${x(mark.time_ms)}" y="30" font-size="10" text-anchor="${mark.time_ms>duration*.85?'end':'start'}">${esc(mark.label)}</text>`}`;
-    const focus=w.focus&&!wakeupChain?`<rect x="${x(w.focus.start_ms)}" y="28" width="${(w.focus.end_ms-w.focus.start_ms)/duration*920}" height="${y-28}" fill="#fff1d6" opacity=".6"/>`:'';
+    const actualRange=w.analysis_range&&Number.isFinite(w.start_ns)?{
+      start_ms:(w.analysis_range.start_ns-w.start_ns)/1e6,end_ms:(w.analysis_range.end_ns-w.start_ns)/1e6}:w.focus;
+    const focus=actualRange&&!wakeupChain?`<rect data-frame-trace-analysis-range="true" x="${x(actualRange.start_ms)}" y="28" width="${(actualRange.end_ms-actualRange.start_ms)/duration*920}" height="${y-28}" fill="#fff1d6" opacity=".6"/>`:'';
     const intervalBoundary=w.source_kind==='fence_window_cohort'&&w.focus?
       `<line x1="${x(w.focus.start_ms)}" x2="${x(w.focus.start_ms)}" y1="27" y2="${y}" stroke="#bd7a22" stroke-width="2" stroke-dasharray="5 4"/>`:'';
     const unavailable=Object.values(w.relation_extraction||{}).includes('unavailable');
     const causes=w.evidence_causes||[];
     const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}</strong></span>`).join('')
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
-    const footer=frameContext?`${displayTracks.reduce((n,t)=>n+t.events.length,0)} 个原始事件 · ${w.relations?.length?`展示 ${renderedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'无已观测关联，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点。`:''}${w.truncated||w.relations_truncated?' 已达到提取上限。':''}`:`${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length-unlocatedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:w.focus_omitted_relations?'当前结论未引用被省略的线程关系，不绘制关联箭头。':'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点，未绘制箭头。`:''}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}${w.focus_omitted_tracks||w.focus_omitted_relations?` 展示结论支撑、已观测流水线片段与相关唤醒，省略 ${w.focus_omitted_tracks} 条上下文轨道、${w.focus_omitted_relations} 条其他关系；未展示不代表已排除。`:''}${w.focus_unavailable?' 旧记录缺少结论标记，无法按结论过滤；上下文不作为根因证明。':''}${(w.pipeline_gaps||[]).map(gap=>' '+esc(gap)).join('')}`;
+    const footer=w.context_kind==='requested_window_raw_facts'?`${displayTracks.reduce((n,t)=>n+t.events.length,0)} 个原始事件 · ${renderedRelations?'展示 '+renderedRelations+' 条根因引用关系。':'根因未引用唤醒关系。'}${unlocatedRelations?' '+unlocatedRelations+' 条关系缺少可定位的事件端点。':''}${w.truncated||w.relations_truncated?' 已达到提取上限。':''}`:frameContext?`${displayTracks.reduce((n,t)=>n+t.events.length,0)} 个原始事件 · ${w.relations?.length?`展示 ${renderedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'无已观测关联，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点。`:''}${w.truncated||w.relations_truncated?' 已达到提取上限。':''}`:`${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length-unlocatedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:w.focus_omitted_relations?'当前结论未引用被省略的线程关系，不绘制关联箭头。':'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点，未绘制箭头。`:''}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}${w.focus_omitted_tracks||w.focus_omitted_relations?` 展示结论支撑、已观测流水线片段与相关唤醒，省略 ${w.focus_omitted_tracks} 条上下文轨道、${w.focus_omitted_relations} 条其他关系；未展示不代表已排除。`:''}${w.focus_unavailable?' 旧记录缺少结论标记，无法按结论过滤；上下文不作为根因证明。':''}${(w.pipeline_gaps||[]).map(gap=>' '+esc(gap)).join('')}`;
     return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(w.context_kind==='requested_window_raw_facts'?'原始线程时序':wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.selection_note?'<div class="frame-trace-key-label">'+esc(w.selection_note)+'</div>':''}${w.source_kind==='fence_window_cohort'&&w.context_kind!=='requested_window_raw_facts'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${selections.size?'<div class="frame-trace-key-label">青色边框：已观测帧；编号彩色边框：结论证据。</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色边框标记已定位的状态或函数证据':w.source_kind==='fence_window_cohort'?'编号彩色实线仅标记结论证据':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}${phaseBoxes.join('')}</svg></div><p title="${esc((w.pipeline_gaps||[]).join(' '))}">${footer}</p></details>`;
   }
   function render(frame){const evidence=resolveEvidence(frame);if(!evidence)return '';

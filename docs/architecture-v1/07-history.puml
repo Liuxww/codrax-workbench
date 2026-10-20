@@ -86,6 +86,7 @@ class ReportProjector <<service>> {
   +window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query
   +optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]
   +Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged
+  +raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range
 }
 class PreparedReportFrames <<resource>> {
   +source_identity: ArtifactGeneration?

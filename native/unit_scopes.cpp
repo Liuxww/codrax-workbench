@@ -1556,9 +1556,20 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
            get_time(row,"end_ns","end_us","end_ms",end)&&end>start) {
             auto& index=(*content_indices)[*source];if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*sources.entries[*source].store,control);
             const auto platform=normalize_platform(sources.entries[*source].descriptor,row);Array frames;
-            for(const auto& frame:frame_refs[*source])if(frame.tid==application_tid&&frame.start<end&&frame.end>std::max<I>(0,start-1000000000LL))
+            const I preview_row=row.at("row").integer(-1);
+            auto& preview_seeds=plan.window_preview_seeds[{*source,preview_row}];preview_seeds={};
+            for(const auto& frame:frame_refs[*source])if(frame.tid==application_tid&&frame.start<end&&frame.end>std::max<I>(0,start-1000000000LL)) {
                 frames.emplace_back(Object{{"thread_id",frame.tid},{"start_ns",frame.start},{"end_ns",frame.end},
                     {"frame_identity",frame.identity},{"name",frame.name},{"frame_index",I(frame.row)}});
+                if(frame.end>start&&frame.source_call>=0&&preview_row>=0) {
+                    if(preview_seeds.application_frames.size()<80) {
+                        preview_seeds.application_frames.push_back({*source,frame.tid,frame.identity,frame.source_call,
+                            frame.start,frame.end,-1,-1,std::uint8_t(frame.platform=="aosp"?1:2)});
+                        preview_seeds.calls_by_thread[frame.tid].push_back(frame.source_call);
+                        preview_seeds.roles_by_thread[frame.tid]="main";
+                    } else preview_seeds.frames_truncated=true;
+                }
+            }
             fence_match=index->match_fence_window(Value(frames),start,end,platform=="harmony"||platform=="openharmony",control);
             // M2 diagnose: append read-only facts for this window. off is a true
             // no-op; the ledger borrows the cached content and buffer indexes and
@@ -2005,6 +2016,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             }),plan.scopes.end());
         for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].ordinal=i;
         decision["conclusion_scope"]="selected_frame_and_linked_pipeline";
+    }
+    if((kind=="fence-gap"||kind=="fence-window")&&content_indices) {
+        const auto key=std::make_pair(*source,row.at("row").integer(-1));
+        const auto seeds=plan.window_preview_seeds.find(key);
+        const auto index=content_indices->find(*source);
+        if(seeds!=plan.window_preview_seeds.end()&&index!=content_indices->end()&&index->second)
+            index->second->window_preview_seeds(application_tid,decision,start,end,80,seeds->second,control);
     }
     for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].observation["frame_decision"]=decision;
     if(!submission.null())for(std::size_t i=begin;i<plan.scopes.size();++i)

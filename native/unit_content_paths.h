@@ -33,6 +33,11 @@ public:
     // Proven request -> next RS cycle wins over first composition after draw.
     Value match_fence_window(const Value& application_frames,I start_ns,I end_ns,
         bool harmony,const ControlView&) const;
+    // Independent observed work for a raw window, never a Fence association.
+    // Reuses semantic start/prefix-end indexes, bounded before copying rows.
+    void window_preview_seeds(I application_tid,const Value& frame_decision,
+        I start_ns,I end_ns,std::size_t per_thread_limit,WindowPreviewSeeds&,
+        const ControlView&) const;
     // Read-only BufferQueue generations (flush/acquire) inside [start,end).
     // Borrows the already parsed rows: no second parser, no presentation claim.
     Value queue_generations(I start_ns,I end_ns,std::size_t limit,const ControlView&) const;

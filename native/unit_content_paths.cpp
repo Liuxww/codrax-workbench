@@ -828,6 +828,47 @@ Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const
     return finish();
 }
 
+void ContentPathIndex::window_preview_seeds(I application_tid,const Value& decision,
+        I start,I end,std::size_t limit,WindowPreviewSeeds& out,const ControlView& control) const {
+    check(control);if(start<0||end<=start||!limit)return;
+    const auto& d=*data_;const I application_pid=d.pid(application_tid);
+    std::set<I> context;
+    for(const auto* family:{"pipeline_stages","fence_markers"})
+        if(const auto* rows=std::get_if<Array>(&field(decision,family).data))for(const auto& row:*rows) {
+            const I tid=field(row,"thread_id").integer(-1);
+            if(tid>0)context.insert(tid);
+        }
+    const auto collect=[&](const FunctionIndex& index,I tid,const char* role) {
+        check(control);
+        const auto it=std::upper_bound(index.prefix_end.begin(),index.prefix_end.end(),start);
+        std::size_t position=std::size_t(it-index.prefix_end.begin());
+        if(position>=index.rows.size()||index.rows[position]->start>=end)return;
+        if(!out.calls_by_thread.count(tid)&&out.calls_by_thread.size()>=8) {out.threads_truncated=true;return;}
+        auto& calls=out.calls_by_thread[tid];
+        const auto& functions=d.store->function_rows(tid);
+        for(;position<index.rows.size()&&index.rows[position]->start<end;++position) {
+            if((position&255u)==0)check(control);
+            const auto* fn=index.rows[position];if(fn->end<=start)continue;
+            const I call=I(fn-functions.data());
+            if(std::find(calls.begin(),calls.end(),call)!=calls.end())continue;
+            if(calls.size()>=limit){out.calls_truncated[tid]=true;break;}
+            calls.push_back(call);out.roles_by_thread[tid]=role;
+        }
+    };
+    for(const auto tid:context) {
+        for(const auto* groups:{&d.compositions,&d.commits,&d.rs_mains,&d.rs_renders}) {
+            const auto found=groups->find(tid);
+            if(found!=groups->end())collect(found->second,tid,"context");
+        }
+    }
+    // A same-process recorded DrawFrames is a renderer observation even if
+    // its comm is not literally RenderThread. It is never token-bound here.
+    if(application_pid>0)for(const auto& group:d.draws) {
+        check(control);if(d.pid(group.first)==application_pid)collect(group.second,group.first,"render");
+    }
+    check(control);
+}
+
 Value ContentPathIndex::queue_generations(I start,I end,std::size_t limit,const ControlView& control) const {
     check(control);
     const auto& d=*data_;

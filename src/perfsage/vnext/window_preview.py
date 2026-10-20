@@ -2,6 +2,31 @@
 from copy import deepcopy
 
 
+def _thread_display_order(view,row):
+    order=list(dict.fromkeys(str(track['thread_key']) for track in view['tracks']))
+    source=str(view.get('source_id') or '')
+    roles={str(track['thread_key']):track.get('thread_role') for track in view['tracks']
+           if str(track.get('source_id') or source)==source}
+    if source and str(row['window'].get('source_id') or '')==source:
+        decision=row.get('frame_decision') or {}
+        for marker in decision.get('fence_markers') or []:
+            key=str(marker.get('thread_id'))
+            if key not in order:continue
+            if marker.get('thread_role')=='present':roles[key]='present'
+            elif marker.get('boundary_role') in ('start_composition','end_composition'):
+                roles[key]='composition'
+        for stage in decision.get('pipeline_stages') or []:
+            if str(stage.get('thread_id')) in order:
+                roles[str(stage['thread_id'])]=stage.get('role')
+    composition=[key for key in order if roles.get(key) in ('composition','aosp_composition','rs_composition')]
+    present=[key for key in order if roles.get(key) in ('present','present_fence','present_fence_wait')]
+    if composition and present:
+        order=[key for key in order if key not in present]
+        index=max(order.index(key) for key in composition if key in order)+1
+        order[index:index]=present
+    return order
+
+
 def project_window_preview(row,current):
     decision=row.get('frame_decision') or {}
     paths=list(decision.get('observed_content_paths') or decision.get('content_paths') or [])
@@ -154,8 +179,17 @@ def project_window_preview(row,current):
             marker=dict(time_ms=region[boundary],label='%s%s %.3f ms'%(
                 region['label'],'起点' if boundary=='start_ms' else '终点',absolute))
             if marker not in milestones:milestones.append(marker)
+    analysis_range=(deepcopy(view['analysis_range']) if raw and isinstance(view.get('analysis_range'),dict)
+                    else dict(start_ns=int(round(window['start_ms']*1e6)),
+                              end_ns=int(round(window['end_ms']*1e6)),interval='half_open'))
+    display_range=dict(view.get('display_range') or {},start_ns=start,end_ns=end)
     view.update(start_ns=start,end_ns=end,duration_ms=(end-start)/1e6,interval_regions=regions,
-        focus=dict(start_ms=regions[0]['start_ms'],end_ms=regions[0]['end_ms']),
-        thread_order=list(dict.fromkeys(str(t['thread_key']) for t in view['tracks'])),
+        focus=dict(start_ms=(analysis_range['start_ns']-start)/1e6,
+                   end_ms=(analysis_range['end_ns']-start)/1e6),
+        analysis_range=analysis_range,display_range=display_range,
+        thread_order=_thread_display_order(view,row),
         event_count=sum(len(t['events']) for t in view['tracks']))
+    if raw:
+        from .native_preview_projection import select_root_relations
+        select_root_relations(view,row.get('details') or [])
     return view

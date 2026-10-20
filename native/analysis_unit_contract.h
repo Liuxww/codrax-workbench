@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -79,9 +80,20 @@ struct FrameDirectory {
     std::vector<std::string> applications;
     Value diagnostics=Value::object();
 };
+// Display-only seeds borrow proven Store call positions. They are not frame
+// matches, investigation scopes or durable copies of source facts.
+struct WindowPreviewSeeds {
+    std::vector<FrameDirectoryRow> application_frames;
+    std::map<I,std::vector<I>> calls_by_thread;
+    std::map<I,std::string> roles_by_thread;
+    std::map<I,bool> calls_truncated;
+    bool frames_truncated=false;
+    bool threads_truncated=false;
+};
 struct ScopePlan {
     std::vector<ScopeDescriptor> scopes;
     std::shared_ptr<const FrameDirectory> frames; // Compact full inventory for operations.
+    std::map<std::pair<std::size_t,I>,WindowPreviewSeeds> window_preview_seeds;
     Value metrics=Value::array();
     Value frame_inventory=Value::object(); // Inventory summary/coverage, not raw frame JSON.
     Value metric_associations=Value::array();

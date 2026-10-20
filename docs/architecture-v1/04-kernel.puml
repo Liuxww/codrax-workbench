@@ -117,6 +117,7 @@ class ScopePlanner <<C++>> {
   +project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces
   +physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity
   +resolve_window_time_basis(requested row, loaded source Store.first/last): exact int64 requested/resolved half-open row; relative/local/auto ambiguity rejection; shared frame/raw coordinates; legacy unlabelled local unchanged
+  +window_preview_seeds(existing FrameDirectory loop): bounded real overlapping call indices; independent of Fence match; no new root scope
 }
 class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
@@ -130,6 +131,7 @@ class ContentPathIndex <<C++>> {
   +match_fence_window(frames, start, end, harmony, control): strict predecessor Fence bracket through final Fence.end; exact identities and typed frame bounds; read-only endpoint_facts (adjacent, serial-continuous, both serials) admits a single wait-return gap only for a proven adjacent pair; explicit gaps
   +flush_candidates(queue, sequence, start, end, limit, control): exact source-wide flush count plus bounded earliest rows; a submit candidate proof, never a window-local uniqueness or display verdict
   +commit_facts(start, end, limit, control): lazy start+max-end interval index over collected CommitLayers; batch/vsync/now/size/Names/zorder, scan receipt rows_examined/index_rows; names are candidates, layer_identity_complete stays false; truncation or missing fields never prove a layer unchanged
+  +window_preview_seeds(app, decision, half-open range, limit, control): reuse semantic start/prefix-end rows; same-process renderer and proven boundary identities; temporal observation only
 }
 class BufferDependencyIndex <<C++>> {
   +buffer_dependency_candidate(ScopeEvidence): typed wait admission
@@ -429,6 +431,8 @@ class SourceQueryGeneration <<C++>> {
   +source-local lazy IoAccessIndex under existing mutex; query limit 256 + explicit overflow flag
   +same existing D-IO scopes; append kernel_wait_context; old io_requests / root / statistics unchanged
   +borrow immutable NativeFactStore; release index with source generation
+  +raw preview: pin observed key calls and real ancestors within existing 80/8/180/64 budget, then bounded context; explicit per-thread omissions
+  +raw display_range: one real bounded prefix query from saved closed key starts, max 3 refresh periods / 100ms; immutable analysis_range; original analysis wake endpoints first
 }
 class ComparisonMeasurementBatch <<value>> {
   +analysis_unit.cpp -> measure_comparison_population; comparison-measurements/1 binding

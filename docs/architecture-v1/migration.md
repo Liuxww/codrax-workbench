@@ -1561,3 +1561,22 @@ BatchSourceLifecycle.acquire 批量接口，恢复其冻结工作池的实际下
 职责仍是 Python 输入接入编排；不新增 C++ 业务或重复下载器，不改事实/统计，
 不提高 worker、原始字节驻留或解析预算。行为核验覆盖真实 HTTP 重叠、顺序、
 单源失败/恢复、取消与真实原生结果对照。
+
+2026-10-21：原始窗口底图在同一80函数预算内先保真实应用frame原call、已观察renderer/
+composition关键call与祖先，再填有界上下文。复用既有FrameDirectory和ContentPathIndex，
+不按低depth无界扫描函数。WindowPreviewSeeds只为当前ScopePlan内部紧凑索引，不持久化
+索引对象；raw独立投影window_application_observations，明确temporal-overlap、非Fence呈现。
+
+同一预览查询增加有界前窗：已保存闭合key-call/边界original_start作seed，最多既有
+3刷新周期且硬限100ms并夹Store.first；无seed不扩。analysis_range保原分析窗，display_range
+与旧raw.start/end是实际查询/clip范围，单位ns、源原生绝对时间；origin单独保存。
+analysis窗口既有wake端点先占预算，再填prefix；不增加查询、线程/函数/状态/wake上限、
+根因调查或缓存版本，不改候选帧/no_frame/统计。未知原始调用或未闭合缺口不可补造。
+每thread截断/祖先缺口可见，不以不展示判断无绘制；原Fence关联/首因/统计保持。
+
+2026-10-21 窗口消费者展示修正：原生有界原始底图保持；Comp→Present 显示顺序
+来自保存角色/marker 身份，箭头仅选择已支持根因引用的真实同源关系。
+原生 analysis_range/display_range 分别消费，不让黄色分析范围随显示前窗扩大。
+Python/JS 只投影排序、精确引用和坐标，不重新查询 Trace、恢复栈或判定根因。
+旧无前窗收据保持原显示范围，新增前窗查询由原生独立交付；当前更改不改变分析
+首因、统计、Fence 起止选择或采集预算。普通帧/启动既有关系策略保持。

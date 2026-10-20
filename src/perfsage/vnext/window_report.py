@@ -357,12 +357,14 @@ def _raw_report_windows(windows):
 def _report_windows(windows):
     from .window_preview import project_window_preview
     from .window_chain_projection import window_chart
-    from .native_preview_projection import preview_window
+    from .native_preview_projection import preview_window,combine_saved_context
     for row in _raw_report_windows(windows):
         raw=row.get('raw_trace_window')
         current=preview_window(raw) if raw else (row.get('interval_trace_evidence') or {}).get('target')
         supplement=((row.get('pre_frame_analysis') or {}).get('trace_evidence') or {}).get('frame_trace_window')
-        if supplement and not raw:
+        if supplement and raw:
+            current=combine_saved_context(current,preview_window(supplement))
+        elif supplement:
             supplement=preview_window(supplement)
             views=[]
             for saved in (current,supplement):

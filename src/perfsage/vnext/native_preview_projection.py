@@ -2,6 +2,103 @@
 from copy import deepcopy
 
 
+def select_root_relations(view,details):
+    """Select recorded edges referenced by supported native root evidence.
+
+    Keep contextual relations as saved facts. Only their display selection is
+    restricted; scheduler co-occurrence never grants a conclusion arrow.
+    """
+    from .legacy_report_adapter import _marked_sleep_wakeup_chain
+    source=str(view.get('source_id') or '')
+    selected=set();unlocated=0
+    for finding in details:
+        if not source or str(finding.get('source_id') or '')!=source:continue
+        hypotheses=list(finding.get('hypotheses') or [])
+        primary=finding.get('primary_conclusion')
+        if isinstance(primary,dict) and primary not in hypotheses:hypotheses.insert(0,primary)
+        saved=(finding.get('trace_evidence') or {}).get('target') or finding.get('frame_trace_window') or {}
+        if str(saved.get('source_id') or source)!=source:saved={}
+        for hypothesis in hypotheses:
+            if hypothesis.get('status')!='supported':continue
+            references=[]
+            ids={str(value) for field in ('evidence_relations','selection_relations')
+                 for value in saved.get(field) or []}
+            for edge in saved.get('relations') or []:
+                if str(edge.get('id')) in ids:references.append(edge)
+            if hypothesis.get('mechanism')=='sleep_dependency':
+                # Reuse the established root→recorded wake path projection;
+                # its annotations/tracks are never copied into the raw base.
+                marked=_marked_sleep_wakeup_chain(deepcopy(view),finding,hypothesis)
+                references.extend((marked or {}).get('relations') or [])
+            for reference in references:
+                if str(reference.get('source_id') or source)!=source:continue
+                lines=reference.get('source_lines')
+                if not lines:
+                    text=str(reference.get('evidence_id') or '')
+                    lines=[int(item) for item in text.split(',')] if text and all(
+                        item.isdigit() for item in text.split(',')) else []
+                matches=[edge for edge in view.get('relations') or [] if
+                    str(edge.get('source_id') or '')==source and edge.get('kind') in ('wakeup','lock_owner') and
+                    edge.get('kind')==reference.get('kind') and
+                    str(edge.get('source_thread'))==str(reference.get('source_thread')) and
+                    str(edge.get('target_thread'))==str(reference.get('target_thread')) and
+                    (str(edge.get('id'))==str(reference.get('id')) or
+                     bool(lines) and tuple(edge.get('source_lines') or [])==tuple(lines))]
+                if len(matches)==1:selected.add(str(matches[0]['id']))
+                elif references:unlocated+=1
+    view['relation_display']='root_evidence_only'
+    view['evidence_relations']=sorted(selected)
+    view['unlocated_root_relations']=unlocated
+
+
+def combine_saved_context(base,supplement):
+    """Compose only two already saved same-source intervals; never extend a call."""
+    if not supplement:return base
+    source=str(base.get('source_id') or '')
+    if not source or str(supplement.get('source_id') or '')!=source:return base
+    view=deepcopy(base)
+    start=min(base['start_ns'],supplement['start_ns']);end=max(base['end_ns'],supplement['end_ns'])
+    tracks={};relations=[];marks={'evidence_events':[],'selection_events':[]};milestones=[]
+    for saved in (supplement,base):
+        offset=(saved['start_ns']-start)/1e6
+        for original in saved.get('tracks') or []:
+            sid=str(original.get('source_id') or saved.get('source_id') or '')
+            if sid!=source:continue
+            tid=original.get('thread_id',original.get('thread_key'))
+            key=(sid,str(tid),original['kind'])
+            track=tracks.setdefault(key,dict(original,events=[]))
+            for original_event in original.get('events') or []:
+                event=deepcopy(original_event)
+                event['start_ms']+=offset;event['end_ms']+=offset
+                for span in event.get('clip_windows') or []:
+                    span['start_ms']+=offset;span['end_ms']+=offset
+                # Deduplicate exact saved clips only. Disjoint observations
+                # must not acquire an unobserved continuous duration.
+                if event not in track['events']:track['events'].append(event)
+        for original in saved.get('relations') or []:
+            if str(original.get('source_id') or saved.get('source_id') or '')!=source:continue
+            edge=dict(original,source_ms=original['source_ms']+offset,target_ms=original['target_ms']+offset)
+            if edge not in relations:relations.append(edge)
+        for field in marks:
+            for original in saved.get(field) or []:
+                mark=deepcopy(original)
+                for span in mark.get('ranges') or []:
+                    span['start_ms']+=offset;span['end_ms']+=offset
+                if mark not in marks[field]:marks[field].append(mark)
+        for original in saved.get('milestones') or []:
+            mark=dict(original,time_ms=original['time_ms']+offset)
+            if mark not in milestones:milestones.append(mark)
+    view.update(marks);view['milestones']=milestones
+    if 'axis_origin_ms' in view:view['axis_origin_ms']=start/1e6
+    view.update(start_ns=start,end_ns=end,duration_ms=(end-start)/1e6,
+        tracks=list(tracks.values()),relations=relations,
+        event_count=sum(len(track['events']) for track in tracks.values()),
+        truncated=bool(base.get('truncated') or supplement.get('truncated')))
+    if (start,end)!=(base['start_ns'],base['end_ns']):
+        view['display_range']=dict(start_ns=start,end_ns=end,basis='composed_saved_context')
+    return view
+
+
 def mark_raw_preview(chart,finding,hypothesis,causes):
     """Highlight saved native call identities; the raw timeline stays intact.
 

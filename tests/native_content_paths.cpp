@@ -350,5 +350,21 @@ void present_signal_loader_cancellation_and_order() {
     const auto recovered=load_present_signals(signals,control);
     require(recovered->size()==2&&(*recovered)[0].time_ns==10,"recovery must rebuild the sorted locator");
 }
-int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();
+void bounded_preview_seed_identity_and_cancellation() {
+    auto s=fixture();ContentPathIndex index(s,{});
+    const Value decision=Object{{"fence_markers",Array{Object{{"thread_id",302}}}}};
+    WindowPreviewSeeds seeds;index.window_preview_seeds(100,decision,95,241,80,seeds,{});
+    require(seeds.calls_by_thread.count(101)==1,"same-process DrawFrames must be observed independent of Fence matching");
+    require(seeds.calls_by_thread.count(302)==1,"proven boundary composition thread must retain original call positions");
+    for(const auto& group:seeds.calls_by_thread)for(const I call:group.second)
+        require(call>=0&&std::size_t(call)<s.function_rows(group.first).size(),"preview seed must be a real thread-local Store position");
+    WindowPreviewSeeds capped;index.window_preview_seeds(100,decision,95,241,1,capped,{});
+    require(capped.calls_by_thread.at(302).size()==1&&capped.calls_truncated.at(302),"key-call cap must be explicit");
+    std::uint32_t cancelled=1;ControlView control;control.cancelled=&cancelled;WindowPreviewSeeds stopped;
+    bool rejected=false;try{index.window_preview_seeds(100,decision,95,241,80,stopped,control);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected&&stopped.calls_by_thread.empty(),"pre-cancelled preview must not publish seed rows");
+    cancelled=0;index.window_preview_seeds(100,decision,95,241,80,stopped,control);
+    require(stopped.calls_by_thread==seeds.calls_by_thread,"cancel recovery must retain exact seed identity");
+}
+int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();bounded_preview_seed_identity_and_cancellation();
     std::cout<<"content paths: dual producer, Binder, identity, bounds, missing evidence, interval limits and cancellation passed\n";}

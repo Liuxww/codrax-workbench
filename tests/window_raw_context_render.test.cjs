@@ -11,14 +11,27 @@ const chart={context_kind:'requested_window_raw_facts',source_kind:'fence_window
     source_ms:6,target_ms:6,source_event_id:'state:3:9',target_event_id:'state:2:8',
     source_anchor_status:'observed',target_anchor_status:'observed',source_lines:[12]}]};
 const before=JSON.stringify(chart);
-const html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:chart}});
+const unrelatedHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:chart}});
+assert.equal((unrelatedHtml.match(/data-frame-trace-event=/g)||[]).length,4);
+assert.equal((unrelatedHtml.match(/marker-end=/g)||[]).length,0);
+const selected={...chart,evidence_relations:['wake']};
+const html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:selected}});
 assert.equal((html.match(/data-frame-trace-event=/g)||[]).length,4);
 assert.equal((html.match(/marker-end=/g)||[]).length,1);
 assert(html.includes('sched_wakeup:3:2:6'));
 assert(!html.includes('explanation-function:')&&!html.includes('content:'));
 assert.equal(JSON.stringify(chart),before);
-const missing={...chart,relations:[{...chart.relations[0],source_anchor_status:'unavailable',source_event_id:null}]};
+const missing={...selected,relations:[{...chart.relations[0],source_anchor_status:'unavailable',source_event_id:null}]};
 const missingHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:missing}});
 assert.equal((missingHtml.match(/marker-end=/g)||[]).length,0);
 assert(missingHtml.includes('缺少可定位的事件端点'));
 console.log('raw recorded context keeps nested calls and a wake independent of conclusion markers: passed');
+const limited={...chart,tracks:chart.tracks.map(track=>track.kind==='slice'?{...track,calls_truncated:true,ancestor_gap:true}:track)};
+const limitedHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:limited}});
+assert(limitedHtml.includes('调用已限量')&&limitedHtml.includes('祖先有缺口'));
+assert(limitedHtml.includes('未展示不代表不存在'));
+assert.equal((limitedHtml.match(/data-frame-trace-event=/g)||[]).length,4);
+const ordinary=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...limited,context_kind:null,source_kind:'vnext_frame_facts'}}});
+assert(!ordinary.includes('调用已限量')&&!ordinary.includes('祖先有缺口'));
+
+console.log('raw context keeps every saved call/state; only root-referenced wake arrows are rendered: passed');

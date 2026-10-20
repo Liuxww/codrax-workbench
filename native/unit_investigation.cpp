@@ -3728,13 +3728,39 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         if(main<=0)main=value_int(row.at("thread_id"),-1);
         const auto source_id=value_text(source.descriptor.at("source_id"));
         const std::string refkind=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id"?"sqlite_row_id":"thread_function_index";
-        std::vector<std::pair<I,std::string>> tids;std::set<I> seen;bool threads_truncated=false;
-        const auto admit=[&](I tid,const char* role) {
-            if(tid<=0||seen.count(tid))return;
-            seen.insert(tid);if(tids.size()>=8){threads_truncated=true;return;}
-            tids.emplace_back(tid,role);
+        const auto seed_entry=plan.window_preview_seeds.find({std::size_t(source_index),number});
+        const WindowPreviewSeeds* seeds=seed_entry==plan.window_preview_seeds.end()?nullptr:&seed_entry->second;
+        // A display-only prefix is justified by saved key calls/boundaries,
+        // never by an arbitrary open envelope or a second frame selection.
+        const I period=value_int(decision.at("refresh_period_ns"),0);
+        const I prefix_limit=period>0?(period>100000000/3?I(100000000):period*3):I(0);
+        const I lower=std::max(store.first,start-std::min(start,prefix_limit));
+        I display_start=start;
+        const auto earlier=[&](I a,I b) {
+            if(a>=0&&b>a&&a<start&&b>lower)display_start=std::min(display_start,std::max(lower,a));
         };
-        admit(main,"main");
+        if(seeds)for(const auto& thread:seeds->calls_by_thread) {
+            const auto& functions=store.function_rows(thread.first);
+            for(const I index:thread.second)if(index>=0&&std::size_t(index)<functions.size()) {
+                check_cancel(control);const auto& fn=functions[std::size_t(index)];
+                if(fn.closed)earlier(fn.start,fn.end);
+            }
+        }
+        for(const auto& marker:value_array(decision.at("fence_markers")))
+            earlier(value_int(marker.at("start_ns"),-1),value_int(marker.at("end_ns"),-1));
+        std::vector<std::pair<I,std::string>> tids;std::set<I> seen,core;bool threads_truncated=false;
+        const auto admit=[&](I tid,const char* role,bool essential=false) {
+            if(tid<=0)return;
+            if(seen.count(tid)){if(essential)core.insert(tid);return;}
+            if(tids.size()>=8) {
+                threads_truncated=true;if(!essential)return;
+                const auto optional=std::find_if(tids.rbegin(),tids.rend(),[&](const auto& item){return !core.count(item.first);});
+                if(optional==tids.rend())return;
+                seen.erase(optional->first);tids.erase(std::next(optional).base());
+            }
+            seen.insert(tid);if(essential)core.insert(tid);tids.emplace_back(tid,role);
+        };
+        admit(main,"main",true);
         // RenderThread is an observed scheduler identity in the same process,
         // not a guessed frame match. No unrelated named thread is admitted.
         auto renders=render_threads.find(std::size_t(source_index));
@@ -3748,42 +3774,90 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         }
         if(main>0)if(const auto* pid=store.process_id(main)) {
             const auto found=renders->second.find(*pid);
-            if(found!=renders->second.end())for(const I tid:found->second)admit(tid,"render");
+            if(found!=renders->second.end())for(const I tid:found->second)admit(tid,"render",tid==found->second.front());
         }
+        // Preserve the mature participant order. Core preservation only
+        // changes admission when more than eight actual threads compete.
         for(const auto* field:{"pipeline_stages","fence_markers"})
-            for(const auto& part:value_array(decision.at(field)))admit(value_int(part.at("thread_id"),-1),"context");
+            for(const auto& part:value_array(decision.at(field))) {
+                const auto role=value_text(part.at("thread_role"));
+                const auto boundary=value_text(part.at("boundary_role"));
+                const bool essential=role=="present"||role=="composition"||
+                    boundary=="start_composition"||boundary=="end_composition";
+                admit(value_int(part.at("thread_id"),-1),"context",essential);
+            }
+        if(seeds)for(const auto& role:seeds->roles_by_thread)admit(role.first,role.second.c_str());
         Array edges;I observed_relations=0;
         // Only directly recorded wake rows of admitted threads. No recursive
         // wake search, new causal inference or additional investigation budget.
+        // Partition the same indexed display range once: original analysis
+        // endpoints retain admission priority over newly requested prefix.
+        struct WakeRange {I tid;const std::vector<facts::Wake>* rows;std::size_t first,middle,last;};
+        std::vector<WakeRange> wake_ranges;
         for(const auto& thread:tids) {
             const auto& wakes=store.wake_rows(thread.first);
-            auto it=std::lower_bound(wakes.begin(),wakes.end(),start,
-                [](const facts::Wake& wake,I stamp){return wake.stamp<stamp;});
-            for(;it!=wakes.end()&&it->stamp<end;++it) {
-                check_cancel(control);++observed_relations;
-                if(edges.size()>=64)break;
-                edges.emplace_back(Object{{"wakee_tid",thread.first},{"waker_tid",it->waker},
-                    {"source_lines",Array{Value(it->wait_line),Value(it->line)}},{"stamp_ns",it->stamp},{"depth",I(0)}});
+            const auto at=[&](I stamp){return std::lower_bound(wakes.begin(),wakes.end(),stamp,
+                [](const facts::Wake& wake,I time){return wake.stamp<time;});};
+            wake_ranges.push_back({thread.first,&wakes,std::size_t(at(display_start)-wakes.begin()),
+                std::size_t(at(start)-wakes.begin()),std::size_t(at(end)-wakes.begin())});
+        }
+        for(const bool prefix:{false,true})for(const auto& range:wake_ranges) {
+            const auto first=prefix?range.first:range.middle,last=prefix?range.middle:range.last;
+            for(auto index=first;index<last;++index) {
+                check_cancel(control);++observed_relations;if(edges.size()>=64)break;
+                const auto& wake=(*range.rows)[index];
+                edges.emplace_back(Object{{"wakee_tid",range.tid},{"waker_tid",wake.waker},
+                    {"source_lines",Array{Value(wake.wait_line),Value(wake.line)}},{"stamp_ns",wake.stamp},{"depth",I(0)}});
             }
         }
         ScopeDescriptor window;window.source_index=std::size_t(source_index);window.tid=main;
-        window.start_ns=start;window.end_ns=end;
+        window.start_ns=display_start;window.end_ns=end;
         Array tracks;std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>> participants;
         std::vector<std::vector<I>> source_calls;source_calls.reserve(tids.size());
         bool calls_truncated=false,states_truncated=false;
+        std::map<I,bool> thread_calls_truncated,thread_parent_gaps;
+        std::map<I,std::size_t> pinned_calls;
         std::map<std::pair<I,std::string>,const facts::State*> original_states;
         for(const auto& thread:tids) {
             check_cancel(control);const I tid=thread.first;ScopeDescriptor local=window;local.tid=tid;
             // Reuse the source generation's immutable interval index. Selection
             // is capped before numeric query packets or measured groups exist.
-            const auto calls=perfsage::trace_preview_calls(native->thread_handle(window.source_index,tid),start,end,81,control.cancelled);
-            calls_truncated|=calls.size()>80;
-            source_calls.emplace_back();auto& keys=source_calls.back();keys.reserve(calls.size()*2);
-            for(const I index:calls)keys.insert(keys.end(),{I(0),index});
+            const auto context=perfsage::trace_preview_calls(native->thread_handle(window.source_index,tid),display_start,end,81,control.cancelled);
+            const auto& functions=store.function_rows(tid);std::set<I> selected_calls;
+            const auto pin=[&](I index,bool required) {
+                std::set<I> chain,ancestry;I current=index;
+                while(current>=0&&std::size_t(current)<functions.size()&&ancestry.insert(current).second) {
+                    check_cancel(control);const auto& fn=functions[std::size_t(current)];
+                    if(fn.closed&&fn.start<end&&fn.end>display_start&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
+                    current=fn.parent;if(ancestry.size()>=128&&current>=0){thread_parent_gaps[tid]=true;break;}
+                }
+                std::set<I> combined=selected_calls;combined.insert(chain.begin(),chain.end());
+                if(combined.size()>80){if(required)thread_parent_gaps[tid]=true;thread_calls_truncated[tid]=true;return;}
+                selected_calls=std::move(combined);
+            };
+            if(seeds) {
+                const auto found=seeds->calls_by_thread.find(tid);
+                if(found!=seeds->calls_by_thread.end())for(const I index:found->second)pin(index,true);
+                const auto limited=seeds->calls_truncated.find(tid);
+                thread_calls_truncated[tid]|=limited!=seeds->calls_truncated.end()&&limited->second;
+                if(tid==main)thread_calls_truncated[tid]|=seeds->frames_truncated;
+            }
+            pinned_calls[tid]=selected_calls.size();
+            // Context is optional after the observed frame/marker seeds and
+            // intact ancestor chains have consumed their real call positions.
+            for(const I index:context) {
+                if(selected_calls.count(index))continue;
+                const auto before=selected_calls.size();pin(index,false);
+                if(selected_calls.size()==before&&!selected_calls.count(index))thread_calls_truncated[tid]=true;
+            }
+            thread_calls_truncated[tid]|=context.size()>80||thread_parent_gaps[tid];
+            calls_truncated|=thread_calls_truncated[tid];
+            source_calls.emplace_back();auto& keys=source_calls.back();keys.reserve(selected_calls.size()*2);
+            for(const I index:selected_calls)keys.insert(keys.end(),{I(0),index});
             auto evidence=std::make_shared<ScopeEvidence>();evidence->scope=local;
             evidence->source_calls={keys.data(),keys.size()};
             const auto& states=store.state_rows(tid);
-            const auto first=std::lower_bound(states.begin(),states.end(),start,
+            const auto first=std::lower_bound(states.begin(),states.end(),display_start,
                 [](const facts::State& state,I stamp){return state.end<=stamp;});
             const auto last=std::lower_bound(first,states.end(),end,
                 [](const facts::State& state,I stamp){return state.start<stamp;});
@@ -3800,19 +3874,26 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 const auto& state=states[index];if(state.kind<1||state.kind>5)continue;
                 static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
                 const auto id="state:"+std::to_string(tid)+":"+std::to_string(index);
-                const I a=std::max(start,state.start),b=std::min(end,state.end);if(b<=a)continue;known+=b-a;
+                const I a=std::max(display_start,state.start),b=std::min(end,state.end);if(b<=a)continue;known+=b-a;
                 original_states.emplace(std::make_pair(tid,id),&state);
                 state_rows.emplace_back(Object{{"id",id},{"state",labels[state.kind]},
                     {"start_ns",a},{"end_ns",b},{"source_state_index",I(index)}});
             }
             tracks.emplace_back(Object{{"thread_id",tid},{"thread_role",thread.second},
-                {"states",std::move(state_rows)},{"coverage",Object{{"complete",known==end-start}}}});
+                {"states",std::move(state_rows)},{"coverage",Object{{"complete",known==end-display_start}}}});
             participants.emplace_back(std::move(local),std::move(evidence));
         }
         Value graph=Object{{"edges",std::move(edges)},{"truncated",observed_relations>64}};
         Value preview=frame_preview(store,window,tracks,participants,graph,control,8);
         preview["source_id"]=source_id;preview["refkind"]=refkind;
         preview["context_kind"]="requested_window_raw_facts";preview["presentation_claim"]=false;
+        preview["analysis_range"]=Object{{"start_ns",start},{"end_ns",end},{"interval","half_open"},
+            {"unit","ns"},{"coordinate_system","source_native_trace_time"},{"source_id",source_id}};
+        preview["display_range"]=Object{{"start_ns",display_start},{"end_ns",end},{"interval","half_open"},
+            {"unit","ns"},{"coordinate_system","source_native_trace_time"},{"source_id",source_id},
+            {"basis","bounded_saved_key_context"},{"pre_context_limit_ns",prefix_limit},
+            {"trace_origin_ns",store.first}};
+        if(seeds)threads_truncated|=seeds->threads_truncated;
         preview["threads_truncated"]=threads_truncated;
         preview["relations_truncated"]=observed_relations>64||value_bool(preview.at("relations_truncated"));
         preview["truncated"]=threads_truncated||calls_truncated||states_truncated||value_bool(preview.at("truncated"));
@@ -3822,8 +3903,33 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         preview["status"]=value_bool(preview.at("truncated"))||value_bool(preview.at("relations_truncated"))||
             store.open_markers||!value_bool(preview.at("coverage_complete"))?"partial":"complete";
         if(main<=0)preview["identity_gap"]="application_thread_identity_unavailable";
+        Array application_observations;
+        if(seeds)for(const auto& frame:seeds->application_frames) {
+            if(frame.source_call<0||frame.tid!=main)continue;
+            const auto& rows=store.function_rows(frame.tid);
+            if(std::size_t(frame.source_call)>=rows.size())continue;
+            const auto& fn=rows[std::size_t(frame.source_call)];
+            const I identity=refkind=="sqlite_row_id"?fn.line:frame.source_call;
+            application_observations.emplace_back(Object{{"source_id",source_id},{"thread_id",frame.tid},
+                {"refkind",refkind},{"source_call_index",frame.source_call},{"source_line",fn.line},
+                {"frame_identity",frame.frame_identity},{"name",fn.name},
+                {"event_id","function:"+std::to_string(identity)},
+                {"original_start_ns",fn.start},{"original_end_ns",fn.end},
+                {"start_ns",std::max(start,fn.start)},{"end_ns",std::min(end,fn.end)},
+                {"association","temporal_overlap_only"},{"presentation_claim",false},{"fence_causal_claim",false}});
+        }
+        preview["window_application_observations"]=Object{{"items",std::move(application_observations)},
+            {"domain","requested_window"},{"truncated",seeds&&seeds->frames_truncated},
+            {"fence_frame_match_status",decision.at("kind")},{"presentation_claim",false}};
         for(auto& track:preview["tracks"].items()) {
             const I tid=value_int(track.at("thread_id"),-1);track["source_id"]=source_id;track["refkind"]=refkind;
+            if(value_text(track.at("kind"))=="slice") {
+                track["selection_policy"]="observed_key_calls_and_ancestors_then_bounded_context";
+                track["call_budget"]=80;track["pinned_call_count"]=I(pinned_calls[tid]);
+                track["calls_truncated"]=thread_calls_truncated[tid];
+                track["ancestor_gap"]=thread_parent_gaps[tid];
+                track["context_coverage"]=thread_calls_truncated[tid]?"partial_not_evidence_of_absence":"complete";
+            }
             const auto& functions=store.function_rows(tid);
             for(auto& event:track["events"].items()) {
                 event["source_id"]=source_id;event["thread_id"]=tid;
@@ -3834,7 +3940,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                     event["closed"]=row.end_line>0;event["open_end"]=row.end_line<=0;
                     event["source_state_index"]=I(&row-store.state_rows(tid).data());
                     event["source_lines"]=Array{Value(row.line),Value(row.end_line)};
-                    event["clipped"]=row.start<start||row.end>end;continue;
+                    event["clipped"]=row.start<display_start||row.end>end;continue;
                 }
                 if(value_text(track.at("kind"))!="slice")continue;
                 const auto id=value_text(event.at("id"));const auto position=id.rfind(':');

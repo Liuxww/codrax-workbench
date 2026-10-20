@@ -3733,6 +3733,40 @@ resource_context 保持仅有界元数据：最近 30 份数据、每份前 5 �
 
 ### 2026-10-21 帧内绝对执行观测（有意业务展示变化）
 
+#### 原始窗口关键调用的独立展示预算
+
+`raw_trace_window` 仍是 `native-frame-preview-facts/1` 的所选半开窗事实底图。
+原生在现有帧目录遍历中保留窗口重叠应用帧的真实 Store call index；复用
+ContentPathIndex 的 start/prefix-end 语义索引为同进程 renderer 和已证明边界
+线程取有界 key calls。此操作不依赖 Fence 是否关联到应用帧，不重新解析 Trace，
+不把同名/相近时间调用绑定成同一帧或送显关系。
+
+每线程函数80、状态180、线程8、wake64的上限不变。原始关键调用及真实祖先先占
+同一80预算，其后才填有限上下文；深度/祖先/关键调用超预算明确 partial，不得
+通过全线程函数扫描或增加预算补齐。已选 seed 不能再被最长调用排序挤掉。
+每 slice track追加 call_budget、pinned_call_count、calls_truncated、ancestor_gap、
+context_coverage；partial_not_evidence_of_absence 明示省略不能当作实际无调用。
+报告仅投影该状态,在线程标签提示限量/祖先缺口，不改变普通帧或启动聚焦。
+
+raw 可追加 `window_application_observations`：domain=requested_window，items 最多80，
+绑定source/thread/refkind/source_call_index及原始bounds，association=temporal_overlap_only，
+presentation_claim=false、fence_causal_claim=false。此为独立原始观测，不是候选Fence关联帧；
+candidate_frames/no_frame、representative、首因、帧统计、查询profile均保持原结果。
+33ms wait-return gap或rate标签不自动形成30Hz适配结论。缺身份/超限保显式缺口。
+
+raw 的 analysis_range 保留原输入半开分析窗；display_range 是实际单次原生预览查询窗。
+两者 start_ns/end_ns 均为 ns、source_native_trace_time（绝对源时域，非偏移），附 source_id。
+旧 raw.start_ns/end_ns、事件 clip 和 coverage 均遵循 display_range；黄色分析范围按
+analysis_range 相对 display 起点投影。display_end 不超过 analysis_end。
+仅已保存且闭合的 key-call 或 Fence boundary original_start 可支持前窗；下界硬夹
+max(Store.first,analysis_start-min(3*既有refresh_period_ns,100ms))，无合法seed不扩。
+display_range 附 basis=bounded_saved_key_context、pre_context_limit_ns、trace_origin_ns；
+函数/祖先/子调用/状态/wake 均来自真正 display 查询，不只延长旧 clip。
+原分析窗口 endpoints 先占现有 wake/thread 预算，其后是 prefix；单次索引范围分段遍历，
+不新增查询或根因调查。普通 main→RT→pipeline 采集顺序保留，仅真超8线程时保核心身份。
+前窗同占80/8/180/64预算，超限明确partial；不把被省略子树或open源缺口画成真实空白。
+window_application_observations 仍只描述原 analysis_range，与前窗展示独立。
+
 原生 finding 可追加 `frame_local_conclusion`，schema 为
 `native-frame-local-conclusion/1`，domain 固定 `frame_local_absolute`。
 它与 relative hypotheses、primary_conclusion、validation_hypotheses 分离；
@@ -3770,3 +3804,19 @@ VersionSourceLifecycle 继续使用同一冻结 download_workers 池、全局容
 来源校验，不新增池、扩大 case 范围或同时驻留更多 case Store。返回保持输入顺序；
 单源下载失败作为该位置的显式失败保留，成功兄弟不回滚，恢复只补未完成来源。
 非托管输入仍复制元数据、按原顺序 staging；解析/原生决策/释放所有权不变。
+
+### 2026-10-21 原始窗口展示与结论关系选择
+
+原始函数/调度状态是完整有界底图，根因关系选择不得删除该底图。只绘制已支持
+根因保存的 evidence_relations/selection_relations 所引用的真实 wakeup/lock_owner，
+或同源根因唤醒图中通过既有路径投影引用的边；按 source_id、relation kind、两端
+thread 身份及 event ID/source_lines 精确匹配。无根因引用时箭头为零；原始其他
+sched_wakeup 数据仍保存。流水线顺序关联不冒充唤醒因果。缺原始端点仅短缺口。
+
+CompThread/PresentFence 的显示先后依已保存角色和 Fence marker thread 身份；
+PresentFence 位于对应 composition 后，不按线程编号/显示名称猜测。
+analysis_range 为原始半开分析区间，display_range 为实际查询保存的显示事实区间；
+黄色仅覆盖前者。新原生前窗事实保持原绝对 ns 坐标和范围元数据；旧记录缺
+analysis_range 时使用原输入范围。已有同源前窗 supplement 可组合，事件、clip_windows、
+标记 ranges、milestones 和关系端点均随显示原点平移，绝对 original bounds 不变。
+不同源不合图，不拼接未观测时段；没有前窗事实不能拉长裁片冒充原始内容。
