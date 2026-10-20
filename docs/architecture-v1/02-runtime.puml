@@ -108,6 +108,7 @@ interface BatchSourceLifecycle <<interface>> {
   +validate(sources): void
   +acquire(sources, check): SourceList
   +release(sources): void
+  +acquire receives one admitted case source list; ordered results, bounded frozen download pool
 }
 class VersionSourceLifecycle <<service>> {
   +residency_limit: int
@@ -116,6 +117,7 @@ class VersionSourceLifecycle <<service>> {
   +release(sources): void
   +close(): void
   +download_workers: allocated Trace workers (no fixed cap)
+  +acquire receives one admitted case source list; ordered results, bounded frozen download pool
 }
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef

@@ -111,7 +111,8 @@ def test_version_analysis_defaults_and_literal_selection_boundary():
     assert result['action']=='import_version'
     assert result['parameters']['product_name']=='QQ音乐'
     assert result['parameters']['analysis_kind']=='startup'
-    assert result['parameters']['time_range']==dict(start_ms=1000,end_ms=2000)
+    assert result['parameters']['time_range']==dict(start_ms=1000,end_ms=2000,
+        start_ns='1000000000',end_ns='2000000000',time_basis='trace-auto')
     assert plan({},'如何分析 1.2.3版本')['plan']['action']!='import_version'
     with pytest.raises(ValueError):validate_plan({'action':'import_version','parameters':{'version_name':'invented'}},'分析1.2.3版本')
 
@@ -294,7 +295,8 @@ def test_frame_alias_does_not_reinterpret_startup_or_ambiguous_platforms():
 @pytest.mark.parametrize('text',['分析从1.2s到3.4s的东湖丢帧','分析1.2秒至3.4秒','分析 1.2s ~ 3.4s'])
 def test_explicit_seconds_select_window_analysis(text):
     result=validate_plan({'action':'analysis'},text)['parameters']
-    assert result['time_range']=={'start_ms':1200.0,'end_ms':3400.0}
+    assert result['time_range']==dict(start_ms=1200.0,end_ms=3400.0,
+        start_ns='1200000000',end_ns='3400000000',time_basis='trace-auto')
     assert result['analysis_kind']=='fence-gap'
 
 

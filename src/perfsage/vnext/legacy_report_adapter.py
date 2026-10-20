@@ -959,6 +959,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
         target['frame_display_name']=_frame_display_name(finding)
+        from .frame_local_projection import frame_local_observation
+        local_observation=frame_local_observation(finding)
+        if local_observation:target['frame_local_observation']=local_observation
         # Presentation only: causal admission and measurement belong to C++.
         for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission'):
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]

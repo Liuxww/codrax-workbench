@@ -733,6 +733,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cpu_load))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
+  function targetFrameAnalysis(target, title, evidence){
+    const local=target?.frame_local_observation;
+    return local?.domain==='frame_local_absolute'
+      ? analysisResultList([local],"帧内执行观测（不表示版本劣化）",[],false)
+      : analysisResultList(target?.analysis_results||[],title,evidence||[],false);
+  }
   function frameCard(i,idx){
     const singleDataset=Boolean(i?.baseline_match?.not_applicable);
     const matched=Boolean(i?.baseline_match?.matched);
@@ -778,9 +784,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                     ? '两帧已配对，但目标或基线尚未完成深度取证，本次未完成双帧差异调查；以下展示目标帧分析。'
                     : (i.difference_investigation?.diagnostics||[]).some(d=>d.reason==='incomplete_scheduler_coverage')
                       ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下展示目标帧分析。'
-                      : '已比较两帧原始事实，但现有证据尚不能解释差异，以下按目标丢帧分析输出结论。')+'</p>'+analysisResultList(i.target?.analysis_results||[],"目标帧根因",i.key_evidence||[],false))
+                      : '已比较两帧原始事实，但现有证据尚不能解释差异，以下按目标丢帧分析输出结论。')+'</p>'+targetFrameAnalysis(i.target,"目标帧根因",i.key_evidence))
             +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
-          : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
+          : targetFrameAnalysis(i.target,i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}

@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, request_digest, runtime_limits
-from .storage import Store, audit, encode, identity
+from .storage import Store, audit, encode, identity, is_write_admission_timeout
 from .job_names import display_name, catalog_version_name
 
 
@@ -81,6 +81,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.exception_handler(WorkbenchError)
     async def error(request,exc):
         return JSONResponse({'error_code':exc.code,'message':exc.message,'retryable':exc.retryable,'request_id':request.state.request_id},status_code=exc.status)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def sqlite_error(request,exc):
+        if not is_write_admission_timeout(exc):
+            raise exc
+        return await error(request,WorkbenchError(
+            'timeout',503,'服务元数据写入繁忙，请稍后重试。',retryable=True))
 
     async def body(request,allowed,required=()):
         data=bytearray()
@@ -877,7 +884,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             except NativeUnitRejected:raise WorkbenchError('invalid_history_comparison_pairs') from None
         if not isinstance(value.get('windows',[]),list) or len(value.get('windows',[]))>quota['max_files']:raise WorkbenchError('invalid_windows')
         for window in value.get('windows',[]):
-            fields(window,('asset_id','start_ms','end_ms','application_name','test_case_name','operation_name','row','unit','clock_domain'),('asset_id','start_ms','end_ms','application_name'))
+            fields(window,('asset_id','start_ms','end_ms','start_ns','end_ns','time_basis','application_name','test_case_name','operation_name','row','unit','clock_domain'),('asset_id','start_ms','end_ms','application_name'))
             if not isinstance(window['asset_id'],str):raise WorkbenchError('invalid_windows')
         if value.get('windows'):
             from ..vnext.window_inputs import validate_window_rows

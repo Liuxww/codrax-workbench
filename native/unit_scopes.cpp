@@ -1408,13 +1408,75 @@ void window_startup_candidates(perfsage::unit::ScopePlan&,const SourceSet&,std::
     const Value&,const std::vector<FrameRef>&,const Value&,
     const perfsage::unit::ControlView&,WindowStartupIndexCache&);
 
-void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,const Value& row,
+// Input time coordinates are resolved once, after SourceSet has loaded its
+// Store. No decoder/probe or frame query is needed to obtain the Trace origin.
+Value resolve_window_time_basis(const SourceSet& sources,const Value& requested) {
+    const auto basis=text(requested.at("time_basis"));
+    if(basis!="trace-relative"&&basis!="trace-local"&&basis!="trace-auto")
+        throw std::invalid_argument("window_time_basis_invalid");
+    const auto source=source_by_identity(sources,requested);
+    if(!source||!sources.entries[*source].store)
+        throw std::invalid_argument("window_time_source_identity_unavailable");
+    const auto& store=*sources.entries[*source].store;
+    if(store.first<0||store.last<store.first)
+        throw std::invalid_argument("window_time_trace_bounds_unavailable");
+    const auto exact_ns=[](const Value& value,I& output) {
+        if(const auto* digits=string(value)) {
+            if(digits->empty()||digits->size()>19)return false;
+            I result=0;
+            for(const char c:*digits) {
+                if(c<'0'||c>'9'||result>((std::numeric_limits<I>::max)()-(c-'0'))/10)return false;
+                result=result*10+(c-'0');
+            }
+            output=result;return true;
+        }
+        return numeric_ns(value,output,"ns");
+    };
+    I start=0,end=0;
+    const auto bound=[&](const char* ns,const char* us,const char* ms,I& value) {
+        return requested.at(ns).null()?get_time(requested,ns,us,ms,value):exact_ns(requested.at(ns),value);
+    };
+    if(!bound("start_ns","start_us","start_ms",start)||
+       !bound("end_ns","end_us","end_ms",end)||start<0||end<=start)
+        throw std::invalid_argument("window_time_invalid_half_open_range");
+    const I duration=store.last-store.first;
+    const bool local=start>=store.first&&end<=store.last;
+    const bool relative=end<=duration&&end<=(std::numeric_limits<I>::max)()-store.first;
+    std::string resolved=basis;
+    if(basis=="trace-auto") {
+        if(local&&relative&&store.first!=0)
+            throw std::invalid_argument("window_time_basis_ambiguous: both Trace-local and Trace-relative ranges are valid; specify time_basis");
+        if(!local&&!relative)throw std::invalid_argument("window_time_outside_trace");
+        resolved=local?"trace-local":"trace-relative";
+    }
+    if((resolved=="trace-local"&&!local)||(resolved=="trace-relative"&&!relative))
+        throw std::invalid_argument("window_time_outside_trace");
+    Value result=requested;
+    result["requested_time_range"]=Object{{"time_basis",basis},
+        {"start_ns",std::to_string(start)},{"end_ns",std::to_string(end)},
+        {"start_ms",requested.at("start_ms")},{"end_ms",requested.at("end_ms")}};
+    const I first=resolved=="trace-relative"?store.first+start:start;
+    const I last=resolved=="trace-relative"?store.first+end:end;
+    result["start_ns"]=first;result["end_ns"]=last;
+    result["start_ms"]=static_cast<double>(first)/1000000.0;
+    result["end_ms"]=static_cast<double>(last)/1000000.0;
+    result["time_range_resolution"]=Object{{"requested_time_basis",basis},{"resolved_time_basis",resolved},
+        {"trace_origin_ns",std::to_string(store.first)},
+        {"trace_last_ns",std::to_string(store.last)},
+        {"start_ns",std::to_string(first)},{"end_ns",std::to_string(last)}};
+    return result;
+}
+
+void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,const Value& requested_row,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& policy,const std::string& kind,
     const perfsage::unit::ControlView& control,const perfsage::unit::ScopePlan* discovered_startups=nullptr,
     WindowStartupIndexCache* window_indices=nullptr,WindowSubmissionIndexCache* submission_indices=nullptr,
     ContentPathIndexCache* content_indices=nullptr,HarmonyFrameDetailCache* harmony_indices=nullptr,
     FenceApplicationCache* application_selections=nullptr,BufferDependencyIndexCache* buffer_indices=nullptr,
     FramePresentationIndexCache* ledger_frames=nullptr,PresentSignalCache* signal_facts=nullptr) {
+    Value resolved_row;
+    if(!requested_row.at("time_basis").null())resolved_row=resolve_window_time_basis(sources,requested_row);
+    const Value& row=resolved_row.null()?requested_row:resolved_row;
     const auto resolutions=plan.external_frame_resolution.items().size(),qualities=plan.fence_quality.items().size(),begin=plan.scopes.size();
     check_cancelled(control);
     // M2 mode gate: off builds nothing, diagnose appends facts, on is rejected

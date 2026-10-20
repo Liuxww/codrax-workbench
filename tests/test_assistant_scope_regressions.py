@@ -124,15 +124,15 @@ def test_stream_exact_wechat_dataset_request_no_generic_error_and_job_keeps_scop
     assert request['dataset_ids']==[data['id']]
 
 
-def test_explicit_relative_window_cannot_silently_submit_kernel_coordinates(service):
+def test_explicit_relative_window_returns_grounded_relative_request(service):
     app,client,headers,project,_=service
     data,profile,_=_published_job(service)
     message=data['id'][-8:]+'帮我分析这份Trace第5-6秒间的丢帧问题'
     with app.state.store.db() as db:before=db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]
     response=client.post('/api/workbench/v1/assistant/stream',json=dict(message=message,profile_id=profile),headers=headers)
     events=[json.loads(line) for line in response.text.splitlines()]
-    error=next(row for row in events if row['type']=='error')
-    assert error['error_code']=='relative_window_origin_required'
-    assert '相对 Trace 开始' in error['message']
-    assert not [row for row in events if row['type']=='result']
+    assert not [row for row in events if row['type']=='error']
+    result=next(row['result'] for row in events if row['type']=='result')
+    assert result['plan']['parameters']['time_range']==dict(start_ms=5000,end_ms=6000,
+        start_ns='5000000000',end_ns='6000000000',time_basis='trace-relative')
     with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]==before

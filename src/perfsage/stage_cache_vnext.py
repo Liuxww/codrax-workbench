@@ -101,11 +101,13 @@ class StageCache:
                 finally:os.close(descriptor)
                 return path,token
             except FileExistsError:
+                # Reclaim/replacement races share the same deadline as a live
+                # holder; otherwise their continue branch could spin forever.
+                if time()>=deadline:raise TimeoutError('stage cache lease wait timed out for '+key)
                 if self._reclaimable(path):
                     try:path.unlink()
                     except FileNotFoundError:pass
                     continue
-                if time()>=deadline:raise TimeoutError('stage cache lease wait timed out for '+key)
                 now=perf_counter()
                 if now-last_log>=10:
                     try:owner=json.loads(path.read_text(encoding='utf-8')).get('pid')

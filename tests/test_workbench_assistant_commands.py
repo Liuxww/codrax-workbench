@@ -68,7 +68,7 @@ def test_named_data_defaults_and_explicit_roles_are_preserved():
     assert params['dataset_ids']==['dataset-a','dataset-b']
     assert params['analysis_intensity']=='low' and params['test_case_name']=='launch'
     assert params['dataset_roles']=={'dataset-a':'target','dataset-b':'baseline'}
-    assert plan({},'分析 target.ftrace 的10到12秒',context=CONTEXT)['plan']['parameters']['time_range']=={'start_ms':10000,'end_ms':12000}
+    assert plan({},'分析 target.ftrace 的10到12秒',context=CONTEXT)['plan']['parameters']['time_range']==dict(start_ms=10000,end_ms=12000,start_ns='10000000000',end_ns='12000000000',time_basis='trace-auto')
 
 
 def test_multiple_named_cases_are_preserved():
@@ -171,7 +171,7 @@ def test_explicit_baseline_and_two_product_names_override_comparison_defaults():
 
 def test_millisecond_range_uses_trace_axis_without_changing_bounds():
     result=plan({},'分析target.ftrace 的时间窗 1000到1200毫秒',context=CONTEXT)
-    assert result['plan']['parameters']['time_range']==dict(start_ms=1000,end_ms=1200)
+    assert result['plan']['parameters']['time_range']==dict(start_ms=1000,end_ms=1200,start_ns='1000000000',end_ns='1200000000',time_basis='trace-auto')
 
 
 def test_physical_prefix_and_host_label_do_not_create_two_paths():

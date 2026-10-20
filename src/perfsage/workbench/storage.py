@@ -11,6 +11,12 @@ WRITE_LOCK_WAIT_SECONDS = 30
 LOG = logging.getLogger(__name__)
 
 
+def is_write_admission_timeout(error):
+    """Distinguish bounded admission failure from an error in owned SQL work."""
+    return (isinstance(error, sqlite3.OperationalError) and
+            getattr(error, '_perfsage_write_admission_timeout', False) is True)
+
+
 def _acquire_write(db, cancelled):
     """Bound admission waits; the transaction body is never replayed."""
     deadline = time.monotonic() + WRITE_LOCK_WAIT_SECONDS
@@ -37,6 +43,9 @@ def _acquire_write(db, cancelled):
                 if not contention:
                     raise
                 if time.monotonic() >= deadline:
+                    # Preserve the original SQLite exception/code for storage
+                    # and worker callers. Only HTTP composition translates it.
+                    error._perfsage_write_admission_timeout = True
                     LOG.warning('stage=service_write status=lock_timeout', exc_info=True)
                     raise
                 time.sleep(min(.02, max(0, deadline - time.monotonic())))

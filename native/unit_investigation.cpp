@@ -1364,6 +1364,91 @@ ProjectedFrame project_absolute_frame(const ScopeDescriptor& scope,const ScopeEv
         query_metadata,policy,nullptr);
 }
 
+// A separate publication domain, not a replacement of the relative verdict or
+// its validation audit. Reuses the absolute kernel result already computed for
+// this scope; no query, baseline copy, or second cause-selection engine.
+Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& scope,
+        const ScopeEvidence& evidence,const ProjectedFrame& absolute,
+        const Value& finding,const Value& policy,bool guarded) {
+    const auto observation_id=value_text(finding.at("observation_id"));
+    const auto source_id=value_text(source.descriptor.at("source_id"));
+    const auto duration=scope.end_ns-scope.start_ns;
+    const auto required=perfsage::unit::scoped_impact_threshold(scope);
+    Value result=Object{{"schema","native-frame-local-conclusion/1"},
+        {"domain","frame_local_absolute"},{"eligible",false},{"status","insufficient"},
+        {"source_id",source_id},{"observation_id",observation_id},{"thread_id",scope.tid},
+        {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
+        {"causal_claim",false},{"regression_impact_ns",Value()},
+        {"observed_running_ns",evidence.states_ns[0]},{"impact_threshold_ns",required},
+        {"closed_scope",false},{"constraints_applied",false},
+        {"reason","not_eligible"},{"conclusion",Value()}};
+    auto reject=[&](const char* reason){result["reason"]=reason;return result;};
+    if(scope.purpose!="jank"||value_text(finding.at("metric_kind"))!="jank")
+        return reject("not_frame_scope");
+    const auto source_status=value_text(source.descriptor.at("status"));
+    const bool observed_source=source.store&&(source_status=="observed"||source_status=="available");
+    if(guarded||source_id.empty()||observation_id.empty()||scope.tid<=0||!valid_span(scope.start_ns,scope.end_ns)||
+            !thread_allowed(policy,scope.tid)||!observed_source)
+        return reject("scope_identity_or_constraint_incomplete");
+    const auto& coverage=evidence.metadata.at("coverage");
+    const auto known=std::accumulate(evidence.states_ns.begin(),evidence.states_ns.end(),I(0));
+    if(!value_bool(coverage.at("complete"),false)||evidence.unknown_ns!=0||known!=duration||
+            value_int(coverage.at("requested_ns"),duration)!=duration||
+            value_text(evidence.metadata.at("fact_family_status").at("function_calls"))!="queried")
+        return reject("scope_coverage_incomplete");
+    for(const auto& row:value_array(finding.at("hypotheses")))
+        if(value_text(row.at("status"))=="supported")return reject("published_cause_has_priority");
+    const auto excluded=excluded_mechanisms(policy);
+    if(excluded[0])return reject("work_mechanism_excluded");
+    for(const auto& name:value_array(constraint_policy(policy).at("exclude_mechanisms")))
+        if(value_text(name)=="thread_high_load")return reject("work_mechanism_excluded");
+    const auto& primary=absolute.finding.at("primary_conclusion");
+    if(value_text(primary.at("state"))!="running"||evidence.states_ns[0]<required)
+        return reject("running_not_selected_or_below_threshold");
+    Value conclusion;
+    if(value_text(primary.at("mechanism"))=="function_load"&&value_text(primary.at("status"))=="supported") {
+        const auto name=value_text(primary.at("function"));
+        const auto& detail=primary.at("function_detail");
+        if(name.empty()||value_int(detail.at("exclusive_running_ns"),0)<required)
+            return reject("absolute_function_not_supported");
+        conclusion=Object{{"mechanism","function_load"},{"root_cause_id","function_load"},
+            {"status","supported"},{"title",name+"高负载"},{"function",name},
+            {"function_detail",Object{{"name",name},{"calls",detail.at("calls")},
+                {"exclusive_running_ns",detail.at("exclusive_running_ns")}}},
+            {"observed_work_ns",detail.at("exclusive_running_ns")},
+            {"evidence_kind","measured_function_running"}};
+    } else {
+        // A sparse function clue is not absence of function evidence. Only
+        // truly uninstrumented work (markers/envelopes excluded by the shared
+        // work-kind encoder) may receive this scheduler-only observation.
+        for(const auto& row:value_array(absolute.decisions))
+            if(value_text(row.at("status"))=="supported")return reject("absolute_specific_cause_has_priority");
+        if(excluded[1]||excluded[8])return reject("specific_work_mechanism_excluded");
+        for(std::size_t i=0;i<evidence.calls.size/9;++i)
+            if(evidence.calls.data[i*9+7]==1)return reject("work_call_evidence_present");
+        if(evidence.running.size==0)return reject("running_intervals_unavailable");
+        // Unknown frequency is not evidence of insufficient supply; a measured
+        // supply/interrupt primary above already prevents this fallback.
+        const auto thread_name=source.store?source.store->thread_name(scope.tid):nullptr;
+        const auto label=thread_name&&!thread_name->empty()?*thread_name:"线程 "+std::to_string(scope.tid);
+        conclusion=Object{{"mechanism","thread_high_load"},{"root_cause_id","thread_high_load"},
+            {"status","supported"},{"title",label+"高负载"},{"function",Value()},
+            {"function_detail",Value()},{"observed_work_ns",evidence.states_ns[0]},
+            {"evidence_kind","observed_thread_running_without_work_calls"}};
+    }
+    // Refer to the existing same-finding facts, without another interval/call
+    // array in every checkpoint. A reference does not manufacture a call.
+    conclusion["scheduler_evidence_field"]="native_frame_work_facts.resource_context.target_running_intervals";
+    conclusion["causal_claim"]=false;conclusion["impact_duration_ns"]=Value();
+    result["eligible"]=true;result["status"]="supported";
+    result["closed_scope"]=true;result["constraints_applied"]=true;
+    result["coverage"]=Object{{"requested_ns",duration},{"known_ns",known},
+        {"unknown_ns",I(0)},{"complete",true}};
+    result["reason"]="native_absolute_scope_work_observation";
+    result["conclusion"]=std::move(conclusion);
+    return result;
+}
+
 std::string normalize_candidate_name(const std::string& input) {
     return grouping::canonical_name(input);
 }
@@ -2201,7 +2286,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         std::array<I,24> plans{};std::array<I,2> wait_plan{};PerfsageFrameOutput frame_output{};
         frame_output.plans=plans.data();frame_output.wait_plan=wait_plan.data();
-        ProjectedFrame projected;
+        ProjectedFrame projected,absolute_projection;
         if(measured->states_ns[2]>0&&!node.guard&&!query_budget.complete)
             diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
                 {"status","insufficient"},{"reason","resolved_dependency_query_budget_unavailable"},
@@ -2261,9 +2346,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     const PerfsageFrameOutput& output) {
                 root_projection=project_frame(scope,*measured,*packet,output,node,&running_result,
                     measured->metadata,analysis_policy,paired?&scope_deltas:nullptr);
-                const auto absolute=project_absolute_frame(scope,*measured,*packet,node,
+                absolute_projection=project_absolute_frame(scope,*measured,*packet,node,
                     measured->metadata,analysis_policy);
-                root_projection.finding["validation_hypotheses"]=absolute.decisions;
+                root_projection.finding["validation_hypotheses"]=absolute_projection.decisions;
                 return root_projection.finding;
             };
             const auto build_blocker=[&](const perfsage::analysis::DependencyNodeFacts& facts) {
@@ -2561,9 +2646,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             OwnedHandle release_frame(perfsage_frames_result_free);release_frame.value=frame_owner;
             projected=project_frame(scope,*measured,*packet,frame_output,node,&running_result,
                 measured->metadata,analysis_policy,paired?&scope_deltas:nullptr);
-            const auto absolute=project_absolute_frame(scope,*measured,*packet,node,
+            absolute_projection=project_absolute_frame(scope,*measured,*packet,node,
                 measured->metadata,analysis_policy);
-            projected.finding["validation_hypotheses"]=absolute.decisions;
+            projected.finding["validation_hypotheses"]=absolute_projection.decisions;
             if(root_thread_allowed&&measured->states_ns[2]>0&&!query_budget.complete) {
                 projected.finding["dependency_diagnostic"]="resolved_dependency_query_budget_unavailable";
                 const auto dependency_mechanism=[](const Value& row) {
@@ -2883,6 +2968,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         const auto causal_function=value_text(projected.finding.at("primary_conclusion").at("function"));
         projected.finding["causal_function"]=causal_function.empty()?Value():Value(normalize_candidate_name(causal_function));
         projected.finding["continuation"]=candidate_continuation(projected.finding);
+        projected.finding["frame_local_conclusion"]=frame_local_conclusion(source,scope,*measured,
+            absolute_projection,projected.finding,analysis_policy,node.guard!=0||lifecycle_ambiguous);
         for(const auto* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"})
             if(!member(scope.observation,key).null())projected.finding[key]=member(scope.observation,key);
         findings.push_back(std::move(projected.finding));

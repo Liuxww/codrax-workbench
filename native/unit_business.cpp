@@ -275,6 +275,19 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         causes=std::move(admitted);
         finding["native_frame_explanation_evidence"]=std::move(rejected);
         finding["native_frame_explanations"]=std::move(causes);
+        // Final admitted explanations/updated primary verdicts take priority
+        // over a provisional frame-local work observation. This changes only
+        // its display authorization, never existing roots or statistics.
+        if(truth(f(f(finding,"frame_local_conclusion"),"eligible"))) {
+            const auto& primary=rows(f(finding,"hypotheses"));
+            const bool confirmed=std::any_of(primary.begin(),primary.end(),[](const V& row){
+                return f(row,"status").text()=="supported";});
+            if(confirmed||!rows(f(finding,"native_frame_explanations")).empty()) {
+                finding["frame_local_conclusion"]["eligible"]=false;
+                finding["frame_local_conclusion"]["status"]="insufficient";
+                finding["frame_local_conclusion"]["reason"]="published_specific_explanation_has_priority";
+            }
+        }
         finding["native_frame_explanation_audit"]=f(audits,id).null()?V(A{}):V(A{f(audits,id)});
     }
     project_optimization_advice(analysis["findings"],control,f(manifest,"sources"));

@@ -2,28 +2,52 @@
 import re
 
 
-def requested_application(message):
+def explicit_filenames(message):
+    """Literal metadata handles, including quoted/displayed names with spaces."""
+    extensions=r'(?:sys|ftrace|systrace|zip|xlsx)'
+    names=re.findall(r'[^\s`“”"，,]+\.'+extensions,message,re.I)
+    names+=re.findall(r'[`“"]([^`”"]+\.'+extensions+r')[`”"]',message,re.I)
+    names+=re.findall(r'(?:分析|检查|排查|对比|比较)\s+([^`“”"，,。]+?\.'+extensions+r')(?=[\s，,。]|$)',message,re.I)
+    return list(dict.fromkeys(names))
+
+
+def without_filenames(message,context=None):
+    names=explicit_filenames(message) if context is None else {
+        name for row in context.get('datasets',[])+context.get('attachments',[])
+        for name in row.get('files',[]) if name}
+    for filename in sorted(names,key=len,reverse=True):
+        message=re.sub(r'(?<![A-Za-z0-9_.@+\-])'+re.escape(filename)+r'(?![A-Za-z0-9_.@+\-])',' ',message)
+    return message
+
+
+def requested_application(message,context=None):
     """Extract a literal application selector, without guessing from a dataset."""
     literal=message.strip().strip('`“”"')
     package=bool(re.fullmatch(r'(?:com|org|net|io|cn|tv|edu|gov|app|dev)(?:\.[A-Za-z0-9_]+)+',literal,re.I))
     source_file=bool(re.search(r'\.(?:ftrace|systrace|sys|trace|db|zip|xlsx|html|json|txt)$',literal,re.I))
     if literal.lower() in ('微信','wechat') or package and not source_file:return literal
+    # A source filename may contain an app or the word 启动. It locates data,
+    # never supplies the user's application selector.
+    message=without_filenames(message,context)
     if not re.search(r'启动|丢帧|掉帧|卡顿|指定应用|应用名|应用包名|包名|应用是|应用为|\bjank\b',message,re.I):return None
     patterns=(
         r'(?:指定应用|应用名|应用包名|包名|应用是|应用为)\s*[:：=为是]?\s*[`“"]?([^\s`”"，,。]+)',
-        r'(?:分析|检查|排查)\s*(?:一下|下)?\s*(?:应用\s*)?[`“"]?([^\s`”"，,。]+?)[`”"]?\s*(?:的)?(?:启动|丢帧|掉帧|卡顿)',
+        r'(?:分析|检查|排查)\s*(?:一下|下)?\s*(?:应用\s*)?(?:的\s*)?[`“"]?([^\s`”"，,。]+?)[`”"]?\s*(?:的)?(?:启动|丢帧|掉帧|卡顿)',
         r'(?:微信|WeChat|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?=\s*的?(?:启动|丢帧|掉帧|卡顿))',
+        r'的\s*[`“"]?([^\s`”"，,。]+?)[`”"]?\s*的?(?:启动|丢帧|掉帧|卡顿)',
+        r'(?:用户反馈|用户反映)\s*(微信|WeChat)(?=在|中|的|\s)',
         r'^\s*[`“"]?([^\s`”"，,。]+?)[`”"]?\s*的?(?:启动|丢帧|掉帧|卡顿)')
     for pattern in patterns:
         match=re.search(pattern,message,re.I)
         if not match:continue
         name=match.group(1) if match.lastindex else match.group()
         if name.endswith('的'):name=name[:-1]
+        if name.lower() in ('安卓','android','aosp','东湖','双框架','鸿蒙','harmony','harmonyos','卓易通','guest','ios','linux','windows'):continue
         # A displayed dataset handle identifies the input, never the app.
         name=re.sub(r'^(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})的','',name,flags=re.I)
         if re.fullmatch(r'(?:(?:请|帮我|请帮我|麻烦)?(?:分析|检查|排查))?(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})',name,re.I):continue
         name=re.split(r'的?(?:启动|丢帧|掉帧|卡顿)',name,maxsplit=1)[0]
-        if name and len(name)<=128 and name not in ('这份','这个','当前','附件','应用','一下','全部','所有') and not re.search(r'trace|ftrace|数据|附件|[/\\]',name,re.I):return name
+        if name and len(name)<=128 and name not in ('这份','这个','当前','附件','应用','一下','全部','所有','分析','检查','排查') and not re.search(r'trace|ftrace|数据|附件|用户反馈|用户反映|过程中|[/\\]',name,re.I):return name
     return None
 
 
@@ -129,6 +153,14 @@ def command_plan(message,context):
     from .assistant_actions import resolve_job
     if not explicit_request(message):return None
     text=message.lower(); context=context or {}
+    description=without_filenames(message,context)
+    analysis=r'(?:分析|对比|比较|检查|排查)'
+    destructive=r'(?:删除|释放|清理)'
+    sequence=r'(?:并|然后|同时|接着|以及|且|\band\b|\bthen\b)'
+    if re.search(analysis,description,re.I) and re.search(destructive,description,re.I) and re.search(sequence,description,re.I):
+        return dict(action='chat',reply='请分开发送分析与删除／释放请求，并分别明确目标。本次没有执行任何操作。')
+    if re.search(r'(?:只分析|仅分析|只跑|仅跑|只检查|仅检查|分析原子|指定)\s*(?:原子)?操作\s*[:：]?\s*\S',description):
+        return dict(action='chat',reply='当前自然语言入口不支持按操作名称限定分析。本次未提交任务；请使用已包含所需范围的时间窗或选择完整测试用例。')
     if re.search(r'浏览|列出.*目录|打开.*(?:目录|文件夹)',message):
         from .assistant import directory_analysis_draft
         draft=directory_analysis_draft(message,context)
@@ -226,8 +258,9 @@ def command_plan(message,context):
                 return dict(action='chat',reply='文件名对应多份数据，请提供目标数据和基线数据的 ID。')
         parameters=dict(dataset_ids=ids)
         # Never invent the analysis type: an unstated one falls back to the form.
-        if '启动' in message:parameters['analysis_kind']='startup'
-        elif re.search(r'丢帧|掉帧|卡顿|\bjank\b',message,re.I):parameters['analysis_kind']='trace'
+        description=without_filenames(message,context)
+        if '启动' in description:parameters['analysis_kind']='startup'
+        elif re.search(r'丢帧|掉帧|卡顿|\bjank\b',description,re.I):parameters['analysis_kind']='trace'
         if '批量' in message:parameters['dataset_roles']={identity:'target' for identity in ids}
         else:
             roles={}

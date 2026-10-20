@@ -8,14 +8,17 @@ from .source_snapshot import _source_snapshot_error
 
 def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle=None):
     from .case_working_set import stage_sources
-    acquired=[]
-    for source in sources:
-        _check(cancelled)
-        if source.get('acquisition_ref') and lifecycle is None:
+    _check(cancelled)
+    planned=[source if source.get('acquisition_ref') else dict(source) for source in sources]
+    if any(source.get('acquisition_ref') for source in planned):
+        if lifecycle is None:
             raise ValueError('source acquisition owner is required to restore this native unit')
-        row=(lifecycle.acquire([source], lambda: _check(cancelled))[0]
-             if source.get('acquisition_ref') else dict(source))
-        acquired.append(row)
+        # The existing owner admits downloads within its frozen worker lease.
+        # Passing singletons here defeated its bounded pool inside one case.
+        acquired=lifecycle.acquire(planned, lambda: _check(cancelled))
+    else:
+        acquired=planned
+    _check(cancelled)
     staged=stage_sources(run, unit_id, acquired, _source_snapshot_error, lambda: _check(cancelled))
     assets=[]
     for row in staged:

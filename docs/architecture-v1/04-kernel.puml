@@ -116,6 +116,7 @@ class ScopePlanner <<C++>> {
   +window_startup(input boundary, activation, endpoint): SeparateBounds
   +project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces
   +physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity
+  +resolve_window_time_basis(requested row, loaded source Store.first/last): exact int64 requested/resolved half-open row; relative/local/auto ambiguity rejection; shared frame/raw coordinates; legacy unlabelled local unchanged
 }
 class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
@@ -316,6 +317,12 @@ class NativeUnitOutcome <<value>> {
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts
 }
+class NativeFrameLocalConclusion <<C++>> {
+  +authorize(existing absolute kernel result, exact scope, policy): frame-local observation
+  +explicit domain / source / observation / tid / half-open scope; complete scheduler; unknown=0
+  +specific function first; uninstrumented Running only -> thread work; no synthetic call
+  +causal_claim=false; relative hypotheses / primary / statistics unchanged
+}
 class NativeFrameSupplementary <<C++>> {
   +supplementary_frame_explanations(cohort, policy): ordered additions
   +participant_verdict_causes(linked frame components): saved supported verdicts; original primary and budgets unchanged
@@ -478,6 +485,8 @@ KernelSession ..> NativeUnitOutcome : complete decisions and derived receipt; de
 NativeUnitOutcome *-- ResultBatch : preserve existing measurements and decision semantics
 KernelSession ..> NativeFrameWorkFacts : bounded measured calls
 NativeExplanationProjection ..> NativeFrameSupplementary : ordered shared mechanisms
+KernelSession ..> NativeFrameLocalConclusion : reuse computed absolute frame result; explicit publication domain
+NativeFrameLocalConclusion ..> NativeFrameWorkFacts : same source/thread/scope; existing scheduler evidence reference
 NativeExplanationProjection ..> NativeFrameWorkExplanation : global normal references and frozen history
 NativeFrameSupplementary ..> NativeFrameWorkFacts : complete call and scheduler evidence
 NativeFrameWorkExplanation ..> NativeFrameWorkFacts : ancestry and exclusive Running

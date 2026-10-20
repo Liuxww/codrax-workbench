@@ -1,5 +1,22 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-21 服务写锁与阶段租约的有界失败
+
+服务 SQLite writer 仍只在事务入场阶段等待，单次等待至多100ms，总等待仍为既有30秒。
+取消检查、事务体执行一次、回滚与连接释放不变。storage只给耗尽入场期限的原始
+SQLite OperationalError增加内部来源标记，保留类型、消息和可用的SQLite错误码。
+HTTP组合入口仅将该标记异常投影为既有timeout错误码、HTTP503、retryable=true和
+request_id；事务体错误及其他SQLite错误不能按消息误投影为可重试。worker/storage
+调用者仍收到原SQLite错误，不重放事务体、不自动重跑分析。
+
+StageCache的同一lease_wait_seconds同时约束等待活跃持有者与持续过期租约回收竞争。
+第一次排他创建仍可立即成功；竞争分支先核期限，再检查/回收，不能通过continue绕过
+期限。token所有权、缓存身份、保存值和正确持有者释放规则不变。本轮是Python运行
+编排修复，未新增组件、表、线程、预算或C++ ABI，现有类图组合关系不变。
+
+可重复验收入口见[有界稳定性回归](../stability-acceptance.md)：实际SQLite、拥有的
+子进程和显式冻结原生库；故障注入只作用临时工作区，不操作生产数据库或用户任务。
+
 ## 2026-10-20 reduce 内部比较与组装成本
 
 规约输入仍完整读取、hash 与 JSON 校验，不删除 unit 资产字段，也不改变最终输出。
@@ -3672,3 +3689,59 @@ message 展示；心跳保持仅 `type=heartbeat`，不代表模型已生成正�
 客户端复用原会话活动条：立即收到、累计等待时间，等待模型15秒后说明响应较慢且可停止；
 不猜测思考状态或生成百分比。完成、错误、超时与用户停止都清理计时器；状态和心跳不删除
 已经收到的正文，跨会话迟到状态不得覆盖其他会话。原权限、动作确认、历史上限与模型超时预算不变。
+# 窗口输入时间基准追加契约（2026-10-21）
+
+新增可选 `time_range.time_basis`，进入窗口行为 `row.time_basis`：`trace-relative`、`trace-local`、`trace-auto`。旧 Excel/API 没有该字段时保留原 trace-local 语义与输出，不按数值阈值猜测。自然语言“第 n 秒/开始后/相对”声明 relative，明确“内核/绝对/Trace轴”声明 local，裸时间声明 auto。Python 输入装配仅用 Decimal 生成精确 start_ns/end_ns 十进制字符串和展示 ms，不读取 Trace 换算原点；HTTP、UI 草稿和 worker 原样保留。
+
+ScopePlanner 在 SourceSet Store 已加载后、任何窗口查询前唯一解析。origin=该源 Store.first，合法域为[first,last]，窗口仍[start,end)。relative 请求坐标要求位于[0,last-first]且整数加法不溢出；local 要求在源域内；auto 两种有效且映射不同明确 window_time_basis_ambiguous，均无效明确 window_time_outside_trace。缺源/bounds、无效枚举、负数、反序、非完整 int64 纳秒字符串均拒绝，不扩大至全 Trace，不发布部分结论。不同 source 各自 origin，无额外 decode/probe。
+
+start_ns/end_ns 是权威精确坐标，字符串完整逐位校验为非负 int64。resolved row 保存原 requested_time_range 与 time_range_resolution（requested_time_basis、resolved_time_basis、trace_origin_ns、trace_last_ns、start_ns、end_ns），回执精确整数使用十进制字符串。后续选帧、scope 和 raw_trace_window 共用 resolved 整数 ns，不各自换算；展示 ms 浮点不作为整数原点计算。根因/优先级/预算/缓存版本不变；新显式基准是有意输入语义变化。
+
+## 2026-10-21 助手显式应用和历史数据定位
+
+自然语言入口在 Python 接入／编排边界消费用户明示的应用选择。数据完整 ID、短 ID、文件名仅定位数据；含应用名或“启动”的文件名不得作为 application_name。已识别的显式应用随草案及实际排队请求保留；未提供应用不猜测。原 review／auto 准入、共享工作区权限与原生应用选择规则不变。
+
+resource_context 保持仅有界元数据：最近 30 份数据、每份前 5 个完整文件名；消息中的完整 dataset ID、8 字符身份和最多 30 个明确文件名可执行等值元数据查询补入历史数据。被明确命中的文件名须附着到对应数据，不能因第 6 个文件或名称超过 128 字符而失去身份。文件重名仍要求用户用 ID 澄清，不读 Trace 内容、不按近似后缀选择。limits.files_per_dataset 表示默认预览上限，explicit_filename_matches 表示请求补入上限。
+
+分析与删除／释放的复合指令返回只读澄清，不挑选其中一个破坏性动作。单独删除仍沿原确认入口。显式要求仅分析某个操作名、但当前入口没有该操作选择器契约时，明确说明不支持且不提交；不得把忽略限制的全量分析当成成功。条件语句生成 review 草案但不排队仍为合法边界，不增加执行策略或计算内核能力。
+
+
+### 2026-10-21 帧内绝对执行观测（有意业务展示变化）
+
+原生 finding 可追加 `frame_local_conclusion`，schema 为
+`native-frame-local-conclusion/1`，domain 固定 `frame_local_absolute`。
+它与 relative hypotheses、primary_conclusion、validation_hypotheses 分离；
+validation 仍仅审计，报告不得直接提升其数组，也不改变原首因、群组与影响统计。
+原生复用当前 scope 已计算的 project_absolute_frame，不增加 Trace 查询或取证预算。
+
+授权同时绑定 source_id、observation_id、thread_id、start_ns/end_ns；仅完整的有限
+半开帧范围、完整调度覆盖和 unknown=0、已查询函数事实、允许线程且无生命周期冲突
+可令 eligible=true、closed_scope=true、constraints_applied=true。已发布 supported
+根因优先。绝对主状态为 Running 且原函数内核已支持时，保留真实函数和独占 Running；
+不得将版本零增量改成正向劣化。无实际 work-kind 调用（共享编码器排除 frame/binder
+包络和非栈 marker）、无其他具体支持时，才允许线程级 thread_high_load 观测。
+Running 主状态选择及最小量沿用共享内核与 scoped_impact_threshold，不另设比例规则。
+Runnable、调度缺口、未知时间、约束排除、供给/中断等已有具体支持均不能靠该字段绕过。
+
+conclusion 只包含原生标题、类型、实测 observed_work_ns 与少量函数计量；原有
+native_frame_work_facts.resource_context.target_running_intervals 是调度引用来源，
+不再复制整组函数/调度数组，也不造函数事件。causal_claim=false、
+regression_impact_ns=null、impact_duration_ns=null：实测执行占用不当作新增劣化责任。
+
+Python frame_local_projection 只核对显式授权/schema 与同源同帧身份并格式化计量，
+不得重判 Running、阈值或约束，不从缺失字段或 validation 推断支持。逐帧 UI 使用
+target.frame_local_observation 展示“帧内执行观测（不表示版本劣化）”，原
+analysis_results、比较差异和总览统计数据保持。旧收据无新字段按原样展示；纯重渲染
+不能宣称已取得新的原生授权。
+
+最终 native_frame_explanations 发布若已纳入具体支持解释，须撤销尚存的帧内观测授权；
+该追加展示不得覆盖后续已确认的具体原因。原 hypotheses 与统计输入仍保持不变。
+
+### 2026-10-21 case 内来源批量接入
+
+source_preparation 将当前已经准入的 case sources 一次交给既有
+BatchSourceLifecycle.acquire(sources, check)，不逐项调用 singleton acquire。
+VersionSourceLifecycle 继续使用同一冻结 download_workers 池、全局容量、取消与
+来源校验，不新增池、扩大 case 范围或同时驻留更多 case Store。返回保持输入顺序；
+单源下载失败作为该位置的显式失败保留，成功兄弟不回滚，恢复只补未完成来源。
+非托管输入仍复制元数据、按原顺序 staging；解析/原生决策/释放所有权不变。

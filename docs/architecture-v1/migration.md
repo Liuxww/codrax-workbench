@@ -1,5 +1,14 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 有界稳定性回归入口
+
+新增受控SQLite竞争、lease回收冲突、实际子进程低内存保护、取消/退出恢复、原生
+检查点完整性、原生完成后发布MemoryError/ENOSPC回滚及再次发布、四Trace完整报告
+链路测试入口。原始失败收据保留；HTTP写锁到期500与lease回收continue超期限分别
+在HTTP错误投影和既有租约循环修复。不延长SQLite等待、不吞事务体错误、不改变
+分析结论、原生库、生产预算或缓存身份。Windows长路径输入失败单独保留为未解决
+兼容限制，不用短测试路径宣称已经修复。见[回归入口](../stability-acceptance.md)。
+
 ## 2026-10-20 版本下载登记与来源释放的短writer
 
 UploadSink只抽取request快照构建职责，版本/链接登记在锁外生成大型JSON，项目容量门禁与
@@ -1524,3 +1533,21 @@ context_kind=requested_window_raw_facts；未知 raw schema/context_kind 明确�
 发布仅在 window_calculations 中序列化 raw_trace_window 一次；内部 plan resolution
 仍供组合使用，外部 external_frame_resolution 投影精确排除此大字段，直接复制其余
 字段，既不先深拷贝整个 raw 再删除，也不改变非 Fence 分析发布逻辑。
+# 窗口相对时间输入接入（2026-10-21）
+
+Python 负责自然语言 Decimal 与 basis 输入、HTTP/UI/worker 承接；C++ ScopePlanner 在同次已加载 Store 上唯一解析 relative/local/auto 域，将共享 resolved row 交现有选帧和 raw 预览。移除 relative_window_origin_required 临时阻断，不新增 Python Trace 扫描或第二解析规则。无 basis 旧 Excel/API 仍 local。行为验证覆盖 HTTP 排队精确字段→实际 worker 装配→native 窗口、不同 source 原点、歧义/溢出拒绝及失败后缓存恢复；冻结分析基线不重生。
+
+
+2026-10-21：帧内工作观测与版本差异分域。C++ 在调查最终 scope/约束检查后，复用
+已计算绝对内核结果生成 native-frame-local-conclusion/1；真实无 work 调用时可基于
+完整 Running 追加线程级执行观测，真实函数支持仍优先。relative hypotheses、
+validation 审计、原首因和群组统计不变。Python 只验证显式授权身份并投影可选
+frame_local_observation；逐帧展示明确不是版本新增耗时，缺新字段不提升旧审计。
+此为授权的业务展示变化，冻结分析 golden 不重生成；需真实原生 scope/生产 ABI
+和报告链反例验证，不以 Python 人工补字段证明原生已实现。
+
+2026-10-21 来源准备组合修复：已准入 case 的 sources 一次委托现有
+BatchSourceLifecycle.acquire 批量接口，恢复其冻结工作池的实际下载并发。
+职责仍是 Python 输入接入编排；不新增 C++ 业务或重复下载器，不改事实/统计，
+不提高 worker、原始字节驻留或解析预算。行为核验覆盖真实 HTTP 重叠、顺序、
+单源失败/恢复、取消与真实原生结果对照。

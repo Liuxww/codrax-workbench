@@ -259,6 +259,61 @@ void assert_absolute_and_relative_results_are_independent() {
             row.at("status").text()=="supported";
     require(absolute_function_support,"absolute validation recomputes function evidence");
     require(!relative_function_support,"relative finding does not inherit absolute support");
+    const auto& local=finding.at("frame_local_conclusion");
+    require(std::get<bool>(local.at("eligible").data),"absolute work explicitly authorized for frame-local display");
+    require(local.at("domain").text()=="frame_local_absolute","work display domain explicit");
+    require(local.at("conclusion").at("function").text()=="SkCodec::getPixels","actual leaf preserved");
+    require(!std::get<bool>(local.at("causal_claim").data),"frame-local work is not regression causality");
+
+    sources.entries[0]=source_entry(function_store(10,0,100000000,5000000,45000000,"SkCodec::getPixels"),
+        "absolute-target","target");
+    auto worse_query=make_scope_queries(sources,Value::object(),budget,control);
+    const auto worse_evidence=measure_scopes(plan,*worse_query,control);
+    comparisons.items[0].function_deltas[0].running_delta_ns=-50000000;
+    const auto worse=investigate_scopes(sources,plan,worse_evidence,comparisons,*worse_query,policy(),budget,control);
+    const auto& worse_finding=worse.findings.items()[0];
+    require(worse_finding.at("primary_conclusion").at("root_cause_id").text()=="unknown","worse baseline does not imply target regression");
+    require(worse_finding.at("frame_local_conclusion").at("conclusion").at("observed_work_ns").integer()==40000000,
+        "frame-local amount is actual target work, not negative/zero pair delta");
+}
+void assert_frame_local_running_without_work_calls() {
+    const auto run=[](std::shared_ptr<facts::Store> store,Value resolved=policy()) {
+        SourceSet sources;sources.entries.push_back(source_entry(store,"thread-load-source","target"));
+        ScopePlan plan;plan.scopes.push_back(simple_scope(0,0,10,0,100000000,"thread-load-observation"));
+        std::uint32_t cancelled=0;ControlView control{&cancelled};Value budget=Value::object();
+        auto query=make_scope_queries(sources,Value::object(),budget,control);
+        const auto evidence=measure_scopes(plan,*query,control);ComparisonPlan comparison;
+        return investigate_scopes(sources,plan,evidence,comparison,*query,resolved,budget,control).findings.items()[0];
+    };
+    auto no_calls=function_store(10,0,100000000,5000000,95000000,"work");
+    no_calls->functions[10].clear();
+    const auto missing=run(no_calls);const auto& local=missing.at("frame_local_conclusion");
+    require(missing.at("primary_conclusion").at("root_cause_id").text()=="unknown","original unknown root unchanged");
+    require(std::get<bool>(local.at("eligible").data),"complete Running without function calls is observable thread work");
+    require(local.at("conclusion").at("root_cause_id").text()=="thread_high_load","explicit thread fallback identity");
+    require(local.at("conclusion").at("function").null(),"fallback must not invent a function");
+    require(local.at("regression_impact_ns").null(),"absolute occupancy is not regression impact");
+
+    auto leaf=function_store(10,0,100000000,5000000,95000000,"measure");
+    const auto actual=run(leaf);
+    require(actual.at("primary_conclusion").at("function").text()=="measure","real supported leaf retains priority");
+    require(!std::get<bool>(actual.at("frame_local_conclusion").at("eligible").data),"confirmed original cause is not replaced");
+
+    auto runnable=function_store(10,0,100000000,5000000,95000000,"work");
+    runnable->functions[10].clear();runnable->states[10]={{0,100000000,1,1,0,2}};
+    require(!std::get<bool>(run(runnable).at("frame_local_conclusion").at("eligible").data),"Runnable is not CPU work");
+
+    auto partial=function_store(10,0,100000000,5000000,95000000,"work");
+    partial->functions[10].clear();partial->states[10]={{0,50000000,1,1,0,1}};
+    require(!std::get<bool>(run(partial).at("frame_local_conclusion").at("eligible").data),"unknown scheduler half cannot be filled as Running");
+    require(!std::get<bool>(run(no_calls,policy(Object{{"allowed_thread_ids",Array{I(20)}}})).at("frame_local_conclusion").at("eligible").data),
+        "thread constraint cannot be bypassed by local display");
+    require(!std::get<bool>(run(no_calls,policy(Object{{"exclude_mechanisms",Array{"function_load"}}})).at("frame_local_conclusion").at("eligible").data),
+        "work exclusion cannot be bypassed by thread fallback");
+    auto ambiguous=function_store(10,0,100000000,5000000,95000000,"work");ambiguous->functions[10].clear();
+    ambiguous->metadata["thread_lifecycles"]=Object{{"10",Array{
+        Object{{"start_ns",I(0)},{"end_ns",I(100000000)}},Object{{"start_ns",I(0)},{"end_ns",I(100000000)}}}}};
+    require(!std::get<bool>(run(ambiguous).at("frame_local_conclusion").at("eligible").data),"ambiguous incarnations cannot be merged");
 }
 void assert_multiple_mechanisms_keep_separate_support() {
     auto store=function_store(10,0,100000000,10000000,40000000,"sqlite3_step");
@@ -484,6 +539,8 @@ int main() {
         assert_budget_is_not_defaulted();
         std::cerr<<"case: assert_absolute_and_relative_results_are_independent\n";
         assert_absolute_and_relative_results_are_independent();
+        std::cerr<<"case: assert_frame_local_running_without_work_calls\n";
+        assert_frame_local_running_without_work_calls();
         std::cerr<<"case: assert_multiple_mechanisms_keep_separate_support\n";
         assert_multiple_mechanisms_keep_separate_support();
         std::cerr<<"case: assert_startup_and_fence_scopes_share_the_frame_rules\n";

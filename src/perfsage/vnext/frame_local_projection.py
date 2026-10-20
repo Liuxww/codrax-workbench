@@ -1,0 +1,36 @@
+"""Present an explicitly published native frame-local observation, not audit rules."""
+
+
+def frame_local_observation(finding):
+    """Validate persisted identity/authorization and format the native result.
+
+    No threshold, cause selection, scheduler inference or validation promotion
+    belongs here. Original hypotheses and statistical inputs remain untouched.
+    """
+    saved = finding.get('frame_local_conclusion')
+    if not isinstance(saved, dict):
+        return None
+    if (saved.get('schema') != 'native-frame-local-conclusion/1' or
+            saved.get('domain') != 'frame_local_absolute' or
+            saved.get('eligible') is not True or saved.get('status') != 'supported' or
+            saved.get('closed_scope') is not True or saved.get('constraints_applied') is not True or
+            saved.get('causal_claim') is not False):
+        return None
+    for key in ('source_id', 'observation_id', 'thread_id', 'start_ns', 'end_ns'):
+        if saved.get(key) is None or saved.get(key) != finding.get(key):
+            return None
+    if not saved.get('source_id') or not saved.get('observation_id'):
+        return None
+    conclusion = saved.get('conclusion')
+    if not isinstance(conclusion, dict) or conclusion.get('status') != 'supported' or not conclusion.get('title'):
+        return None
+    amount = conclusion.get('observed_work_ns')
+    if not isinstance(amount, (int, float)):
+        return None
+    return dict(root_cause=conclusion['title'], root_cause_id=conclusion.get('root_cause_id'),
+        status='supported', domain='frame_local_absolute', causal_claim=False,
+        evidence='帧内实测 Running %.2f ms；此为执行占用观测，不表示相对基线新增耗时。' % (amount / 1e6),
+        observed_work_ns=amount, impact_duration_ns=None, rank=1,
+        evidence_kind=conclusion.get('evidence_kind'), function=conclusion.get('function'),
+        source_id=saved['source_id'], observation_id=saved['observation_id'],
+        thread_id=saved['thread_id'], start_ns=saved['start_ns'], end_ns=saved['end_ns'])

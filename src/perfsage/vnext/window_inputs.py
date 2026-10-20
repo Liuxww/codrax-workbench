@@ -220,9 +220,25 @@ def validate_window_rows(rows, *, default_application=None, trace_root=None):
         elif not parsed.scheme and trace_root is not None and not Path(trace).is_absolute():
             trace=str((Path(trace_root)/trace).resolve())
         start=finite(row.get('start_ms'),'start_ms');end=finite(row.get('end_ms'),'end_ms')
-        if not 0<=start<end:raise ValueError('window %d: require 0 <= start_ms < end_ms'%identity)
+        exact_requested='time_basis' in row and row.get('start_ns') is not None and row.get('end_ns') is not None
+        if not (0<=start and 0<=end and (exact_requested or start<end)):
+            raise ValueError('window %d: require 0 <= start_ms < end_ms'%identity)
         if row.get('unit','ms')!='ms':raise ValueError('window unit must be ms')
         if row.get('clock_domain','trace-local')!='trace-local':raise ValueError('window clock_domain must be trace-local')
+        if 'time_basis' not in row and any(key in row for key in ('start_ns','end_ns')):
+            raise ValueError('window exact nanoseconds require an explicit time_basis')
+        if 'time_basis' in row:
+            if row['time_basis'] not in ('trace-relative','trace-local','trace-auto'):
+                raise ValueError('window time_basis must be trace-relative, trace-local or trace-auto')
+            ns=[]
+            for key in ('start_ns','end_ns'):
+                value=row.get(key)
+                if value is None:continue
+                if isinstance(value,bool) or not isinstance(value,(str,int)) or not re.fullmatch(r'[0-9]+',str(value)) or len(str(value))>19 or int(value)>9223372036854775807:
+                    raise ValueError('window %s must be an exact nonnegative int64 nanosecond coordinate'%key)
+                ns.append(int(value))
+            if len(ns)==1:raise ValueError('window exact nanoseconds require both bounds')
+            if ns and ns[1]<=ns[0]:raise ValueError('window exact nanoseconds must be half-open')
         url=row.get('trace_url') or (trace if urlsplit(trace).scheme in ('http','https') else '')
         if url and (not isinstance(url,str) or urlsplit(url).scheme not in ('http','https')):
             raise ValueError('trace_url must be an http(s) address')

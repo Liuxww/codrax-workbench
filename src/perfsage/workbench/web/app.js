@@ -450,7 +450,7 @@ function updateAnalysisRanges() {
   if(state.analysisTimeRange) {
     const range=state.analysisTimeRange;
     $('mode-field').hidden=true;$('mode-select').disabled=true;
-    $('analysis-input-help').textContent=`时间窗${startup?'启动':'丢帧'}分析：${range.start_ms/1000}s～${range.end_ms/1000}s。`;
+    $('analysis-input-help').textContent=`时间窗${startup?'启动':'丢帧'}分析：${range.start_ms/1000}s～${range.end_ms/1000}s（${traceTimeBasisLabel(range)}）。`;
     return hasExcel;
   }
   $('mode-field').hidden=startup || hasExcel;$('mode-select').disabled=startup || hasExcel;
@@ -1225,7 +1225,7 @@ function assistantAnalysisSummary(draft) {
   lines.push(`分析平台：${{all:'安卓和鸿蒙',aosp:'安卓应用',harmony:'鸿蒙应用',guest:'卓易通应用'}[draft.frame_platform] || '所选平台'}`);
   if(draft.frame_platform_by_side) lines.push(`对比平台：目标${draft.frame_platform_by_side.target==='guest' ? '卓易通应用' : '安卓应用'}，基线${draft.frame_platform_by_side.baseline==='guest' ? '卓易通应用' : '安卓应用'}`);
   if(draft.kind==='trace') lines.push(`丢帧判定：按${{frame_duration:'帧耗时',frame_interval:'帧间隔',present_fence:'PresentFence 连续性',jank_event_sync:'雷达事件'}[draft.mode] || '所选方式'}识别`);
-  if(draft.windows?.length) lines.push(`分析范围：${draft.windows.map(window=>`${window.start_ms/1000}s～${window.end_ms/1000}s`).join('；')}（Trace 时间轴）`);
+  if(draft.windows?.length) lines.push(`分析范围：${draft.windows.map(window=>`${window.start_ms/1000}s～${window.end_ms/1000}s（${traceTimeBasisLabel(window)}）`).join('；')}`);
   else if(draft.kind==='fence-gap' || draft.dataset_ids.some(id=>state.datasets.find(item=>item.id===id)?.has_excel_windows)) lines.push('分析范围：Excel 提供的时间窗');
   const profile=state.profiles.find(item=>item.id===draft.profile_id);
   if(profile?.name) lines.push(`分析配置：${profileDisplayName(profile)}`);
@@ -1316,7 +1316,8 @@ async function fillAssistantAnalysis(parameters) {
   if(parameters.dataset_ids) state.analysisTimeRange=null;
   if(parameters.time_range) {
     const range=parameters.time_range;
-    if(!Number.isFinite(range.start_ms) || !Number.isFinite(range.end_ms) || range.start_ms<0 || range.end_ms<=range.start_ms) throw new Error('分析时间窗无效。');
+    const exact=typeof range.start_ns==='string' && typeof range.end_ns==='string' && /^[0-9]{1,19}$/.test(range.start_ns) && /^[0-9]{1,19}$/.test(range.end_ns) && BigInt(range.end_ns)>BigInt(range.start_ns) && BigInt(range.end_ns)<=9223372036854775807n;
+    if(!Number.isFinite(range.start_ms) || !Number.isFinite(range.end_ms) || range.start_ms<0 || range.end_ms<0 || (!exact && range.end_ms<=range.start_ms)) throw new Error('分析时间窗无效。');
     state.analysisTimeRange={...range,dataset_ids:[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value)};
   }
   if(parameters.analysis_kind) { const hasExcel=updateAnalysisRanges(); if(!['trace','fence-gap','startup'].includes(parameters.analysis_kind)) throw new Error('请选择丢帧分析或应用启动分析。'); if(parameters.analysis_kind==='fence-gap' && !hasExcel && !state.analysisTimeRange) throw new Error('时间窗分析需要 Excel 或明确的起止时间。'); $('kind-select').value=parameters.analysis_kind==='startup' ? 'startup' : 'trace';updateAnalysisRanges(); }
@@ -2019,6 +2020,9 @@ $('history-search-button').addEventListener('click',()=>loadHistoryChoices());
 $('history-more').addEventListener('click',()=>loadHistoryChoices(true));
 $('history-clear').addEventListener('click',()=>{state.historySelected=new Map();renderHistoryChoices();});
 $('history-search').addEventListener('keydown',event=>{if(event.key==='Enter') {event.preventDefault();loadHistoryChoices();}});
+function traceTimeBasisLabel(range) {
+  return range.time_basis==='trace-relative' ? '相对 Trace 开始' : range.time_basis==='trace-auto' ? '自动判定时域' : 'Trace 内核时间';
+}
 function analysisDraft() {
   const hasExcel=updateAnalysisRanges();
   if (!capability('analyze')) throw new Error('请重新登录后提交分析。');
@@ -2046,7 +2050,9 @@ function analysisDraft() {
   if(range) {
     const assets=dataset_ids.flatMap(id=>(state.datasets.find(data=>data.id===id)?.assets || []).filter(asset=>asset.kind==='trace'));
     if(assets.length!==1) throw new Error('自然语言时间窗需明确对应一份 Trace，请只选择一份 Trace。');
-    payload.windows=[{asset_id:assets[0].id,start_ms:range.start_ms,end_ms:range.end_ms,application_name:'自动识别'}];
+    payload.windows=[{asset_id:assets[0].id,start_ms:range.start_ms,end_ms:range.end_ms,
+      ...(range.time_basis ? {time_basis:range.time_basis} : {}),
+      ...(range.start_ns!==undefined ? {start_ns:range.start_ns,end_ns:range.end_ns} : {}),application_name:'自动识别'}];
   }
   if(kind!=='startup') payload.mode=$('mode-select').value;
   if(kind==='trace' && payload.mode==='frame_duration') {

@@ -1,5 +1,6 @@
 #include "unit_supplementary_explanations.h"
 #include "unit_json.h"
+#include "unit_business.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -56,6 +57,18 @@ int main(int argc, char **argv) {
   // Raw evidence stays a full marker, not a fabricated CPU-only call.
   assert(cause.at("trace_markers").items().back().at("end_ns").integer() == 91000000);
   assert(original.json() == before);
+  // A specific explanation admitted at final publication must remain visible
+  // even if an earlier stage authorized a scheduler-only frame observation.
+  auto pending=original;
+  pending["frame_local_conclusion"]=O{{"eligible",true},{"status","supported"}};
+  pending["hypotheses"]=A{O{{"mechanism","unknown"},{"status","insufficient"}}};
+  Value publication=O{{"findings",A{pending}}};
+  project_native_frame_explanations(publication,O{},ControlView{});
+  const auto& final=publication.at("findings").items()[0];
+  assert(!final.at("native_frame_explanations").items().empty());
+  assert(!std::get<bool>(final.at("frame_local_conclusion").at("eligible").data));
+  assert(final.at("frame_local_conclusion").at("reason").text()=="published_specific_explanation_has_priority");
+  assert(final.at("hypotheses").json()==pending.at("hypotheses").json());
   auto row = original;
   auto &facts = row["native_frame_work_facts"];
   facts["resource_context"]["target_running_intervals"] = A{};

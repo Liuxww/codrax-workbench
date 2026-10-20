@@ -265,7 +265,8 @@
         "residency_limit: int",
         "validate(sources): void",
         "acquire(sources, check): SourceList",
-        "release(sources): void"
+        "release(sources): void",
+        "acquire receives one admitted case source list; ordered results, bounded frozen download pool"
       ]
     },
     "VersionSourceLifecycle": {
@@ -276,7 +277,8 @@
         "acquire(sources, check): SourceList",
         "release(sources): void",
         "close(): void",
-        "download_workers: allocated Trace workers (no fixed cap)"
+        "download_workers: allocated Trace workers (no fixed cap)",
+        "acquire receives one admitted case source list; ordered results, bounded frozen download pool"
       ]
     },
     "PublicationService": {
@@ -612,7 +614,8 @@
         "plan_unlabelled_fragments(global candidate summaries, MAD, representative budget): FragmentPlan",
         "window_startup(input boundary, activation, endpoint): SeparateBounds",
         "project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces",
-        "physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity"
+        "physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity",
+        "resolve_window_time_basis(requested row, loaded source Store.first/last): exact int64 requested/resolved half-open row; relative/local/auto ambiguity rejection; shared frame/raw coordinates; legacy unlabelled local unchanged"
       ]
     },
     "MatchingEngine": {
@@ -1690,6 +1693,16 @@
         "classify(selected_frames, start_ns, end_ns, cancel): mature FIRST_DRAW / traced event first frame / initial DOWN-MOVE / prediction / unknown context",
         "context only: no operation-name proof, no replacement of root or presentation claim; half-open ranges and cancellation preserved"
       ]
+    },
+    "NativeFrameLocalConclusion": {
+      "kind": "cpp",
+      "members": [
+        "authorize(existing absolute kernel result, exact scope, policy): frame-local observation",
+        "explicit domain / source / observation / tid / half-open scope; complete scheduler; unknown=0",
+        "specific function first; uninstrumented Running only -> thread work; no synthetic call",
+        "causal_claim=false; relative hypotheses / primary / statistics unchanged"
+      ],
+      "implementation": "native/unit_investigation.cpp; Python frame_local_projection validates explicit authorization only"
     }
   },
   "views": [
@@ -2355,6 +2368,7 @@
         "NativeUnitRequest",
         "NativeUnitOutcome",
         "NativeFrameWorkFacts",
+        "NativeFrameLocalConclusion",
         "NativeFrameSupplementary",
         "NativeFrameWorkExplanation",
         "NativeExplanationProjection",
@@ -2604,6 +2618,18 @@
           "NativeFrameSupplementary",
           "dependency",
           "ordered shared mechanisms"
+        ],
+        [
+          "KernelSession",
+          "NativeFrameLocalConclusion",
+          "dependency",
+          "reuse computed absolute frame result; explicit publication domain"
+        ],
+        [
+          "NativeFrameLocalConclusion",
+          "NativeFrameWorkFacts",
+          "dependency",
+          "same source/thread/scope; existing scheduler evidence reference"
         ],
         [
           "NativeExplanationProjection",

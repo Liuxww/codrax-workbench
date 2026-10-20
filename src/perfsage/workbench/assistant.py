@@ -134,7 +134,7 @@ def directory_analysis_draft(message,context):
 def version_analysis_draft(message,context):
     """Resolve only literal version text; provider choices are verified by UI."""
     from .assistant_intents import requested_application
-    if (context or {}).get('attachments') and requested_application(message) and not re.search(r'版本|产品',message):return None
+    if (context or {}).get('attachments') and requested_application(message,context) and not re.search(r'版本|产品',message):return None
     if re.search(r'不要|取消|停止|为什么|如何|是否',message):return None
     prefixed=re.fullmatch(r'\s*版本(?:号)?\s*[:：]?\s*[`“"]?([^\s`”"，,]+)[`”"]?\s*',message)
     bare=bool(prefixed or re.fullmatch(r'\s*(?:[A-Za-z0-9]+(?:[._@+\-][A-Za-z0-9]+)+|\d{4,}|[A-Za-z]+\d[A-Za-z0-9_.@+\-]*)\s*(?:版本)?\s*',message))
@@ -156,21 +156,32 @@ def version_analysis_draft(message,context):
 
 
 def requested_time_range(message):
-    """Explicit Trace-axis seconds only; never infer missing bounds."""
+    """Keep requested coordinates; only the loaded native Store resolves origin."""
     from decimal import Decimal
-    pattern=r'(?<![a-zA-Z0-9.\-])([0-9]+(?:\.[0-9]+)?)\s*(ms|毫秒|s|秒)?\s*(?:到|至|~|～|—|-)\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|毫秒|s|秒)(?![a-z])'
+    separator=r'(?:到|至|~|～|—|–|-)'
+    if re.search(r'(?<![\d.])[-–]\s*\d+(?:\.\d+)?\s*(?:ms|毫秒|s|秒)?\s*'+separator+r'\s*\d+(?:\.\d+)?\s*(?:ms|毫秒|s|秒)',message,re.I) or re.search(separator+r'\s*[-–]\s*\d+(?:\.\d+)?\s*(?:ms|毫秒|s|秒)',message,re.I):
+        raise ValueError('分析时间窗不能为负数。')
+    boundary=r'(?:(?<![a-zA-Z0-9.\-–])|(?<![a-zA-Z0-9]trace)(?<=trace))'
+    pattern=boundary+r'([0-9]+(?:\.[0-9]+)?)\s*(ms|毫秒|s|秒)?\s*'+separator+r'\s*第?\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|毫秒|s|秒)(?![a-z])'
     matches=list(re.finditer(pattern,message,re.I))
-    if not matches:return None
+    if not matches:
+        if re.search(r'第|相对|开始后|起点后|起始后|内核|绝对|trace\s*(?:轴|时间轴)',message,re.I) and re.search(r'\d\s*(?:ms|毫秒|s|秒)',message,re.I):
+            raise ValueError('请给出时间窗完整的起止时间。')
+        return None
     if len(matches)!=1:raise ValueError('请一次指定一个明确的分析时间窗。')
-    if (message[max(0,matches[0].start()-1):matches[0].start()]=='第'
-            or re.search(r'相对|开始后|起点后|起始后',message)):
-        raise WorkbenchError('relative_window_origin_required',400,
-            message='已识别为相对 Trace 开始的时间窗，但当前接口尚未换算原点，未提交分析任务。请先使用 Trace 内核时间窗。')
+    relative=(bool(re.search(r'第\s*$',message[:matches[0].start()]))
+              or bool(re.search(r'相对|开始后|起点后|起始后',message)))
+    local=bool(re.search(r'内核|绝对|trace\s*(?:轴|时间轴)',message,re.I))
+    if relative and local:raise ValueError('时间窗同时声明相对和内核坐标，请明确一种时间基准。')
     left,left_unit,right,right_unit=matches[0].groups()
     scale=lambda unit:1 if unit.lower() in ('ms','毫秒') else 1000
     start,end=Decimal(left)*scale(left_unit or right_unit),Decimal(right)*scale(right_unit)
     if end<=start:raise ValueError('时间窗结束时间必须晚于开始时间。')
-    return dict(start_ms=float(start),end_ms=float(end))
+    start_ns,end_ns=start*1000000,end*1000000
+    if start_ns!=start_ns.to_integral_value() or end_ns!=end_ns.to_integral_value() or end_ns>9223372036854775807:
+        raise ValueError('时间窗必须为有效的非负整数纳秒范围。')
+    return dict(start_ms=float(start),end_ms=float(end),start_ns=str(int(start_ns)),end_ns=str(int(end_ns)),
+                time_basis='trace-relative' if relative else 'trace-local' if local else 'trace-auto')
 
 
 def requested_frame_platform(message):
@@ -200,7 +211,7 @@ def attachment_draft(message, context):
     if not attachments or any(word in text for word in ('取消','停止','删除','不要','如何','为什么','能否','是不是','恢复','重跑','重新分析')):
         return None
     from .assistant_intents import requested_application
-    if not re.search(r'^(?:请|帮我|请帮我|麻烦)?\s*(?:分析|对比|比较)', text) and not requested_application(message):return None
+    if not re.search(r'^(?:请|帮我|请帮我|麻烦)?\s*(?:分析|对比|比较)', text) and not requested_application(message,context):return None
     if len(attachments)>1 and not any(word in text for word in ('对比','比较','这些','两份','附件')):return None
     platform=requested_frame_platform(text)
     if not platform and '鸿蒙' in text and any(word in text for word in ('aosp','安卓','东湖','双框架')):return None
@@ -241,7 +252,7 @@ def validate_plan(value, message, context=None):
     parameters = validate_parameters(action, value.get('parameters', {}), message, context)
     if action in ('analysis','submit_analysis','import_directory','import_version','import_links','source_comparison'):
         from .assistant_intents import requested_application
-        application=requested_application(message)
+        application=requested_application(message,context)
         if application:parameters=dict(parameters,application_name=application)
         platform=requested_frame_platform(message)
         if platform:parameters=dict(parameters,frame_platform=platform)

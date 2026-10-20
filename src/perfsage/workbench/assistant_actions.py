@@ -59,7 +59,7 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
     with store.db() as db:
         jobs = [dict(row) for row in db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs ORDER BY created DESC,id DESC LIMIT 20')]
         # Explicit task identities must resolve across history, not only the recent page.
-        identities=set(re.findall(r'(?<![a-f0-9])(?:job-[a-f0-9]{32}|[a-f0-9]{8})(?![a-f0-9])',message))
+        identities=set(re.findall(r'(?<![a-f0-9])(?:(?:job|dataset)-[a-f0-9]{32}|[a-f0-9]{8})(?![a-f0-9])',message))
         for identity in identities:
             historical=db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs WHERE id=? OR substr(id,-8)=? LIMIT 3',
                                   (identity,identity)).fetchall()
@@ -77,17 +77,21 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
         for identity in identities:
             for row in db.execute('SELECT id,status,request FROM datasets WHERE id=? OR substr(id,-8)=? LIMIT 3',(identity,identity)):
                 if not any(item['id']==row['id'] for item in datasets):datasets.append(dict(row))
-        names=re.findall(r'[^\s`“”"，,]+\.(?:sys|ftrace|systrace|zip|xlsx)',message,re.I)
+        from .assistant_intents import explicit_filenames
+        names=explicit_filenames(message)
         if len(set(names))>30:raise WorkbenchError('invalid_assistant_context',message='一次最多指定 30 份数据；整批分析请提供目录或版本号。')
+        matched_files={}
         for name in names:
             for row in db.execute('SELECT DISTINCT d.id,d.status,d.request FROM datasets d JOIN assets a ON a.dataset_id=d.id WHERE a.name=? LIMIT 31',(name,)):
                 if not any(item['id']==row['id'] for item in datasets):datasets.append(dict(row))
+                matched_files.setdefault(row['id'],[]).append(name)
         for dataset in datasets:
             selection=json.loads(dataset.pop('request',None) or '{}')
             groups=selection.get('version_groups',[])
             if groups:dataset['versions']=[dict(product_id=group['product_id'],version_id=group['version_id']) for group in groups]
             dataset['source_type']='version' if groups else 'shared' if any(source.get('root_id') for source in selection.get('sources',[])) else 'upload'
-            dataset['files'] = [row[0][:128] for row in db.execute('SELECT name FROM assets WHERE dataset_id=? ORDER BY id LIMIT 5', (dataset['id'],))]
+            dataset['files'] = [row[0] for row in db.execute('SELECT name FROM assets WHERE dataset_id=? ORDER BY id LIMIT 5', (dataset['id'],))]
+            dataset['files']+= [name for name in matched_files.get(dataset['id'],[]) if name not in dataset['files']]
         attachments = []
         for identity in attachment_ids:
             row = db.execute('SELECT id,status FROM datasets WHERE id=?', (identity,)).fetchone()
@@ -118,7 +122,8 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
     return dict(jobs=jobs, datasets=datasets, attachments=attachments, profiles=profiles, roots=roots,
                 accounts=accounts,
                 selected_job_id=selected_job_id, scope='recent_metadata_only',
-                limits=dict(jobs=20, datasets=30, files_per_dataset=5, profiles=30, roots=30, accounts=30))
+                limits=dict(jobs=20, datasets=30, files_per_dataset=5, explicit_filename_matches=30,
+                            profiles=30, roots=30, accounts=30))
 
 
 def resolve_job(job_id, message, context):
@@ -159,7 +164,7 @@ def validate_parameters(action, value, message, context):
     if 'application_name' in value:
         from .assistant_intents import requested_application
         name=value['application_name']
-        if not isinstance(name,str) or not 1<=len(name)<=128 or any(ord(c)<32 for c in name) or name!=requested_application(message):
+        if not isinstance(name,str) or not 1<=len(name)<=128 or any(ord(c)<32 for c in name) or name!=requested_application(message,context):
             raise ValueError('application must be explicitly named')
     if action=='import_version' and not value.get('version_name'):
         raise ValueError('explicit version is required')
