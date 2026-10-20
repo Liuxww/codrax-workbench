@@ -125,7 +125,9 @@ def project(result):
         if len(views)>1:raise ValueError('startup report requires a composed native preview')
         view=_response_preview(views[0],observation.get('response_endpoint')) if views else None
         if view is not None:
-            view=dict(view,overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
+            # Display profile only: keep native source provenance and select
+            # saved conclusion witnesses rather than the whole wake graph.
+            view=dict(view,preview_profile='startup_support_evidence/1',overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
                 end_ms=(p['end_us']-start/1000)/1000) for p in stages if not p['causes']],
                 focus_regions=[dict(label=cost['title'],start_ms=(min(a for a,b in cost['intervals_us'])*1000-start)/1e6,
                     end_ms=(max(b for a,b in cost['intervals_us'])*1000-start)/1e6,

@@ -1,5 +1,15 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 原生启动预览接入证据聚焦
+
+原生启动project保留通用source_kind，但新增明确的只读展示profile供共用JS消费。
+修复此前startup页面使用vnext_frame_facts绕过启动聚焦、全部wake关联线程被展示的
+接口缺口；phase视图同步保留顶层保存标记，避免无cost时清空关键call。只改报告
+投影/展示，不新增原生计算或扫描范围。真实b060保存结果重放从42线程/44轨/3512
+事件/64关系收束到主线程和已保存桌面端点，makeApplication及原始bindApplication
+父调用保留；无保存root关系不画箭头。受控正例验证明确rootwake及真实端点保留，
+普通/Fence与旧startup行为回归保持。07-history同步ReportProjector展示契约成员。
+
 ## 2026-10-21 两侧完整版本列表准备
 
 ConsoleIntentRouter在明确的“两列表对比”语法上保留完整version_name及产品字段；

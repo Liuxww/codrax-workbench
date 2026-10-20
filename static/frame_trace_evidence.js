@@ -13,6 +13,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     });
   }
   const startupWindows=new Map();
+  const startupSupport=w=>w?.source_kind==='startup_trace_facts'||w?.preview_profile==='startup_support_evidence/1';
   const lazyEvidence=new Map();
   function resolveEvidence(frame){
     const value=frame.trace_evidence,key=value?._codrax_lazy_evidence;
@@ -69,7 +70,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const initial={start_ms:0,end_ms:w.duration_ms};
     const buttons=regions.map((r,i)=>`<button type="button" class="startup-focus-button" data-startup-focus="${key}" data-region="${i}" aria-pressed="false" title="${esc(r.label)}">${esc(causeTitle(r.label))} · ${fmt(r.duration_ms)} ms</button>`).join('');
     const picker=observed.length||(w.overview_stages||[]).length?`<label class="startup-stage-picker">阶段／流程 <select data-startup-stage-picker="${key}" aria-label="选择启动阶段或执行流程"><option value="">查看全部</option>${observed.map((s,i)=>`<option value="phase:${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}${(w.overview_stages||[]).map((s,i)=>`<option value="${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}</select></label><div class="startup-stage-detail" aria-live="polite">点击阶段或流程块查看对应问题；过小的块可通过上方列表选择。</div>`:'';
-    return `<div data-startup-focus-panel="${key}">${phases}<div style="overflow:auto">${overview}</div>${picker}<div class="startup-focus-options">${buttons}</div><div class="startup-focus-local">${windowView(startupPhaseView(w,initial,null),'完整启动过程 · 0.00 ～ '+fmt(w.duration_ms)+' ms',true)}</div>${windowView(w,'完整时序（按需展开）',false)}</div>`;
+    return `<div data-startup-focus-panel="${key}">${phases}<div style="overflow:auto">${overview}</div>${picker}<div class="startup-focus-options">${buttons}</div><div class="startup-focus-local">${windowView(startupPhaseView(w,initial,null),'完整启动过程 · 0.00 ～ '+fmt(w.duration_ms)+' ms',true)}</div>${windowView(w,w.preview_profile==='startup_support_evidence/1'?'支撑证据时序（按需展开）':'完整时序（按需展开）',false)}</div>`;
   }
   function startupPhaseView(w,stage,panel){
     const article=panel?.closest('article');
@@ -82,8 +83,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const impact=r=>Number(r.impact_ms??r.duration_ms??0);
     const causes=(recorded.length?recorded:w.focus_regions||[]).filter(r=>r.end_ms>stage.start_ms&&r.start_ms<stage.end_ms&&impact(r)>0)
       .sort((a,b)=>impact(b)-impact(a)||a.start_ms-b.start_ms).slice(0,3);
-    const cropped=cropStartup(w,{...stage,phase_overview:true,evidence_events:[],label:''});
-    return {...cropped,selected_cause:'',evidence_events:[],evidence_relations:causes.flatMap(r=>r.evidence_relations||[]),
+    const nativeSupport=w.preview_profile==='startup_support_evidence/1';
+    const cropped=cropStartup(w,{...stage,phase_overview:true,evidence_events:nativeSupport?(w.evidence_events||[]):[],label:''});
+    return {...cropped,selected_cause:'',evidence_events:nativeSupport?cropped.evidence_events:[],
+      evidence_relations:[...new Set([...(nativeSupport?w.evidence_relations||[]:[]),...causes.flatMap(r=>r.evidence_relations||[])])],
       phase_cause_regions:causes.map(r=>({...r,start_ms:Math.max(r.start_ms,stage.start_ms)-cropped.axis_origin_ms,
         end_ms:Math.min(r.end_ms,stage.end_ms)-cropped.axis_origin_ms}))};
   }
@@ -146,7 +149,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const context=new Set((w.selection_relations||[]).map(String));
     // Markers highlight saved facts; they do not limit the bounded frame
     // context. Startup's explicit cause picker keeps its existing focus mode.
-    const constrained=w.source_kind==='startup_trace_facts'&&Object.prototype.hasOwnProperty.call(w,'evidence_events');
+    const constrained=startupSupport(w)&&Object.prototype.hasOwnProperty.call(w,'evidence_events');
     const available=(w.relations||[]).filter(r=>rawRootRelation(w,r)&&tracks.has(r.source_thread)&&tracks.has(r.target_thread)&&
       (!constrained||explicit.has(String(r.id))||(r.kind==='flow'&&context.has(String(r.id||r.evidence_id)))));
     if(w.context_kind==='requested_window_raw_facts')return available.map(r=>({...r,count:1,
@@ -216,7 +219,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     if(!w)return w;
     // Restore the original frame view: render the already bounded native
     // functions, scheduler states and observed edges before adding highlights.
-    if(w.source_kind!=='startup_trace_facts')return w;
+    if(!startupSupport(w))return w;
     // Legacy payloads without any conclusion-marker contract cannot safely
     // identify which contextual track supports a conclusion.
     if(!Object.prototype.hasOwnProperty.call(w,'evidence_events'))return {...w,focus_unavailable:true};
@@ -262,11 +265,11 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   function windowView(w,label,open){
     if(!w)return '';
     w=conclusionFocus(w);
-    const frameContext=w.source_kind!=='startup_trace_facts';
+    const frameContext=!startupSupport(w);
     if(frameContext&&w.axis_origin_ms==null&&Number.isFinite(w.start_ns))w={...w,axis_origin_ms:w.start_ns/1e6};
     const id='frame-evidence-'+(++serial),duration=Math.max(.01,w.duration_ms),x=t=>180+t/duration*920;
     let y=35,pieces=[],anchors=new Map(),eventLocations=new Map();
-    if(w.source_kind==='startup_trace_facts'){
+    if(startupSupport(w)){
       pieces.push('<text x="5" y="49" font-size="13">启动阶段</text>');
       const phases=w.overview_phases||[];
       for(const p of phases){
@@ -331,7 +334,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       }
     }
     const threadRank=key=>{const index=(w.thread_order||[]).indexOf(key);return index<0?Number.MAX_SAFE_INTEGER:index;};
-    const wakeRanks=['startup_trace_facts','fence_chain_facts','fence_window_cohort'].includes(w.source_kind)?new Map():wakeupThreadRanks(w,byThread,displayedRelations);
+    const wakeRanks=startupSupport(w)||['fence_chain_facts','fence_window_cohort'].includes(w.source_kind)?new Map():wakeupThreadRanks(w,byThread,displayedRelations);
     const orderedThreads=[...byThread.entries()].sort((a,b)=>
       (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0)||
       (wakeRanks.get(String(a[0]))??Number.MAX_SAFE_INTEGER)-(wakeRanks.get(String(b[0]))??Number.MAX_SAFE_INTEGER)||

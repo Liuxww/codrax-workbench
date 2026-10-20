@@ -80,6 +80,7 @@ class ReportProjector <<service>> {
   +Python envelope / audit graph only; no root, coverage or impact recomputation
   +root evidence: preserve scoped facts, separate supported dependency from other checks; internal reason codes only in bounded logs, no signature promotion
   +startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason
+  +startup_support_evidence/1: preserve native provenance; saved calls + ancestry + main states + explicit root relation endpoints only; phase retains top-level marks
   +Fence one conclusion list: saved multi-frame verdicts, stable measured-impact display order; original limits and native accounting unchanged
   +pipeline_selection: display native long-frame admission, separate original doFrame duration and linked stage effective duration
   +pipeline_stages and resolution: read saved application/RS stage verdicts into one impact-ordered window list; no per-frame panels
