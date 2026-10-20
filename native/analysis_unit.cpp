@@ -52,10 +52,11 @@ std::string text(const Value& value,const char* name){
     return result;
 }
 const Value& field(const Value& parent,const char* key){object(parent,"parent document");return parent.at(key);}
-void merge_unique(Value& target,const Value& source){
+void merge_unique(Value& target,Value&& source){
     auto& destination=std::get<Object>(target.data);
-    for(const auto& item:object(source,"analysis fields"))
-        if(!destination.emplace(item.first,item.second).second)
+    object(source,"analysis fields");
+    for(auto& item:std::get<Object>(source.data))
+        if(!destination.emplace(item.first,std::move(item.second)).second)
             throw std::runtime_error("native modules produced overlapping business field: "+item.first);
 }
 void identity(Value& target,const char* key,const Value& value){
@@ -605,8 +606,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
     population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
     stage="result_projection";
-    Value analysis=population.analysis_fields;object(analysis,"population analysis fields");
-    merge_unique(analysis,investigation.analysis_fields);
+    Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
+    merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
     const auto finding_scope_key=[](const Value& identity){
         return Value(Array{identity.at("source_index"),identity.at("thread_id"),identity.at("start_ns"),
@@ -644,12 +645,13 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     {
         Value fixed=Object{{"sources",Array{}},{"metrics",plan.metrics},
             {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
-            {trace_mode?"findings":"scope_findings",Value(std::move(business_findings))},
-            {"validation_findings",Value(std::move(validation_findings))},
-            {"decisions",investigation.decisions},{"optimizations",Value(std::move(business_optimizations))},
+            {"decisions",investigation.decisions},
             {"external_frame_resolution",plan.external_frame_resolution},{"fragment_inventory",plan.fragment_inventory},
             {"frame_inventory",plan.frame_inventory},
             {"comparison_contract",comparisons.contract}};
+        fixed[trace_mode?"findings":"scope_findings"]=std::move(business_findings);
+        fixed["validation_findings"]=std::move(validation_findings);
+        fixed["optimizations"]=std::move(business_optimizations);
         for(std::size_t index=0;index<sources.entries.size();++index){
             auto descriptor=sources.entries[index].descriptor;
             if(trace_mode&&config.at("jank_detection").at("mode").text()!="external"){
@@ -684,7 +686,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             {"comparison_contract",comparisons.contract}};
         assess_run_completion(execution);
         fixed["execution_status"]=execution.at("status");
-        merge_unique(analysis,fixed);
+        merge_unique(analysis,std::move(fixed));
         identity(analysis,"run_id",manifest.at("run_id"));
         identity(analysis,"analysis_fingerprint",request.at("analysis_fingerprint"));
         if(trace_mode){project_business_result(analysis,manifest);project_native_frame_explanations(analysis,manifest,control);require_trace_fields(analysis);}
@@ -768,7 +770,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         {"analysis_unit_identity",analysis_owner.null()?request.at("unit_identity"):analysis_owner},
         {"kind",request.at("kind")},{"source_identities",source_identities(manifest)},
         {"run_id",manifest.at("run_id")},{"configuration",manifest.at("config")},
-        {"budget_receipt",budget},{"payload",std::move(population.receipt)}};
+        {"budget_receipt",budget}};
+    receipt["payload"]=std::move(population.receipt);
     if(trace_mode){
         auto& payload=receipt["payload"];
         const auto add_projection=[&](const char* key,Value value){
@@ -786,8 +789,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         source_diagnostics.push_back(Object{{"source_id",source.descriptor.at("source_id")},
             {"diagnostics",source.diagnostics}});
     }
-    Value continuation=Object{{"investigation",std::move(investigation.continuation)},
-        {"population",std::move(population.continuation)},{"budget_receipt",budget},{"assets",std::move(recovery_assets)}};
+    Value continuation=Object{{"budget_receipt",budget}};
+    continuation["investigation"]=std::move(investigation.continuation);
+    continuation["population"]=std::move(population.continuation);
+    continuation["assets"]=std::move(recovery_assets);
     check(control);
     const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     Object additional_request_counts;
@@ -796,14 +801,17 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         auto& count=additional_request_counts[purpose];
         count=count.null()?I(1):count.integer()+1;
     }
-    return Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
-        {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")},
-        {"analysis",std::move(analysis)},{"receipt",std::move(receipt)},{"continuation",std::move(continuation)},
-        {"diagnostics",Object{{"elapsed_ms",elapsed},{"sources",I(sources.entries.size())},
+    Value output=Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
+        {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")}};
+    output["analysis"]=std::move(analysis);
+    output["receipt"]=std::move(receipt);
+    output["continuation"]=std::move(continuation);
+    output["diagnostics"]=Object{{"elapsed_ms",elapsed},{"sources",I(sources.entries.size())},
             {"source_diagnostics",std::move(source_diagnostics)},
             {"additional_scope_request_counts",std::move(additional_request_counts)},
             {"scope_plan",plan.diagnostics},{"measurements",evidence.diagnostics},
-            {"scopes",I(plan.scopes.size())},{"investigation",std::move(investigation.diagnostics)}}}};
+            {"scopes",I(plan.scopes.size())},{"investigation",std::move(investigation.diagnostics)}};
+    return output;
     }catch(const Cancelled&){
         throw;
     }catch(const std::bad_alloc&){

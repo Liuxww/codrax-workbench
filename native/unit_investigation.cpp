@@ -333,7 +333,6 @@ struct SourceQueryGeneration {
 struct QueryStorage {
     std::array<std::vector<I>,5> columns;
     std::vector<std::string> names;
-    Value metadata=Value::object();
 };
 
 class UnitQueryPort final:public ScopeQueryPort {
@@ -690,7 +689,6 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
             metadata["constraint_context"]=generation.constraint_facts->query(tid,ranges,control_);
         }
     }
-    storage->metadata=std::move(metadata);
     evidence->scope.ordinal=0;evidence->scope.source_index=source_index;evidence->scope.tid=tid;
     evidence->scope.start_ns=ranges.front().start_ns;evidence->scope.end_ns=ranges.back().end_ns;
     evidence->lifetime=storage;
@@ -701,7 +699,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
     evidence->running={values[3].data(),values[3].size()};
     evidence->function_loads={values[4].data(),values[4].size()};
     evidence->names={storage->names.data(),storage->names.size()};
-    evidence->metadata=storage->metadata;
+    evidence->metadata=std::move(metadata);
     return evidence;
 }
 

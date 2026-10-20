@@ -4,7 +4,7 @@ from perfsage.workbench.contracts import runtime_limits
 
 def test_large_host_and_explicit_override(monkeypatch):
     monkeypatch.setattr('perfsage.workbench.memory_budget.available_memory',lambda:400*1024**3)
-    assert runtime_limits()['max_tree_rss_bytes']==320*1024**3
+    assert runtime_limits()['max_tree_rss_bytes']==360*1024**3
     assert runtime_limits({'max_tree_rss_bytes':64*1024**3})['max_tree_rss_bytes']==64*1024**3
 
 
@@ -22,6 +22,17 @@ def test_nested_cgroup_v2_parent_headroom(tmp_path):
     (child/'memory.max').write_text('max');(child/'memory.current').write_text('10')
     (child.parent/'memory.max').write_text('100');(child.parent/'memory.current').write_text('40')
     assert available_memory(host_available=400,cgroup_root=root,membership=membership)==60
+
+
+def test_default_budget_reserves_ten_percent_of_effective_headroom(tmp_path,monkeypatch):
+    membership=tmp_path/'membership';membership.write_text('0::/service\n')
+    root=tmp_path/'cgroup';child=root/'service';child.mkdir(parents=True)
+    (child/'memory.max').write_text('100');(child/'memory.current').write_text('40')
+    monkeypatch.setattr('perfsage.workbench.memory_budget.available_memory',
+        lambda:available_memory(host_available=400,cgroup_root=root,membership=membership))
+    assert runtime_limits()['max_tree_rss_bytes']==54
+    (child/'memory.current').write_text('100')
+    assert runtime_limits()['max_tree_rss_bytes']==1
 
 
 def test_cgroup_v1_unlimited_and_host_headroom(tmp_path):

@@ -1,4 +1,4 @@
-"""Host and Linux cgroup headroom for a service-wide analysis RSS budget."""
+"""Host and Linux cgroup headroom for a service-wide analysis USS budget."""
 from pathlib import Path
 
 
@@ -33,4 +33,5 @@ def available_memory(*, host_available=None, cgroup_root=Path('/sys/fs/cgroup'),
 
 
 def default_memory_budget():
-    return max(1,available_memory()*4//5)
+    """Use 90% of available headroom, leaving 10% outside the worker budget."""
+    return max(1,available_memory()*9//10)
