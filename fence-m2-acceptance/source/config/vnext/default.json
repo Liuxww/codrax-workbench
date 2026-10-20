@@ -1,6 +1,0 @@
-{
-  "jank_detection": {
-    "mode": "external",
-    "refresh_hz": 60.0
-  }
-}

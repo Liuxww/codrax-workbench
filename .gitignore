@@ -9,6 +9,14 @@ build/
 # Local native build caches and test artifacts.
 /a03-m01-build/
 /rs2-agent2-build/
+# Local Fence builds, acceptance snapshots, and audit copies (keep locally only).
+/accessor-build/
+/fence-m[0-9]*/
+# Machine-local IDE state, permission-repair receipts, and shell output.
+/.idea/
+/.acl-recovery*/
+/acl-repair-*/
+/{2}
 .toolchain/
 tmp/
 # Local presentation build artifacts and installed JavaScript dependencies.

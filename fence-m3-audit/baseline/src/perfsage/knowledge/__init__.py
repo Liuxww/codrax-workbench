@@ -1,2 +1,0 @@
-"""Bundled optimization pattern cards."""
-

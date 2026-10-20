@@ -1,8 +1,0 @@
-g02v.app-700 (700) [000] .... 4.900000000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=g02v.app next_pid=700 next_prio=120
-g02v.app-700 (700) [000] .... 5.000000000: print: B|700|Choreographer#doFrame 91
-g02v.app-700 (700) [000] .... 5.001000000: print: B|700|BusinessPaint
-g02v.app-700 (700) [000] .... 5.001500000: print: E
-g02v.app-700 (700) [000] .... 5.008000000: print: E
-g02v.app-700 (700) [000] .... 5.008000000: print: B|700|Choreographer#doFrame 92
-g02v.app-700 (700) [000] .... 5.017000000: print: E
-g02v.app-700 (700) [000] .... 5.027000000: sched_switch: prev_comm=g02v.app prev_pid=700 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120

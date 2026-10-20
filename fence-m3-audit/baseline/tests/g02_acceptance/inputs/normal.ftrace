@@ -1,4 +1,0 @@
-g02.synthetic-31415 (31415) [000] .... 5.000000000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=g02.synthetic next_pid=31415 next_prio=120
-g02.synthetic-31415 (31415) [000] .... 5.001000000: print: B|31415|Choreographer#doFrame 703
-g02.synthetic-31415 (31415) [000] .... 5.009000000: print: E
-g02.synthetic-31415 (31415) [000] .... 5.011000000: sched_switch: prev_comm=g02.synthetic prev_pid=31415 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120

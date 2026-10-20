@@ -1,9 +1,0 @@
-# PerfSage branch fixture derived from donghu.ftrace dialect; seed_sha256=e15d3dfc7963739c648a3f4f40095cabff19716575949bf38ea02ef732672b25
-app-main                -17267 (17267) [003] .... 13763.791708: cpu_frequency: state=2000000 cpu_id=3
-app-main                -17267 (17267) [003] .... 13763.791708: cpu_frequency_limits: min=300000 max=2000000 cpu_id=3
-idle                    -0     (17267) [003] .... 13763.791708: sched_switch: prev_comm=idle prev_pid=0 prev_prio=-2 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=80
-app-main                -17267 (17267) [003] .... 13763.791709: print: B|17267|Choreographer#doFrame 900001
-app-main                -17267 (17267) [003] .... 13763.791710: print: B|17267|DecodeAndLayout
-app-main                -17267 (17267) [003] .... 13763.911708: print: E|17267
-app-main                -17267 (17267) [003] .... 13763.912707: print: E|17267
-app-main                -17267 (17267) [003] .... 13763.912708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=80 prev_state=R ==> next_comm=idle next_pid=0 next_prio=-2
