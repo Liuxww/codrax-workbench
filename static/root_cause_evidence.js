@@ -114,13 +114,26 @@
   function summaryMarkup(summary) {
     const cells = [['已分析Trace数',summary.analyzed],['通过验证的目标观测',summary.explained_union_frames],
       ['未获完整验证的目标观测',summary.unexplained_frames],['多原因重叠观测',summary.overlap_frames]];
+    if(Number.isFinite(summary.analyzed_window_count))cells.push(['已分析窗口数',summary.analyzed_window_count]);
     return cells.map(([label,value])=>`<article><span>${esc(label)}</span><strong>${esc(number(value))}</strong></article>`).join('')+
       note('Trace数按已保存来源计数（含目标/基线）；其余按目标观测去重。未获完整验证不等于没有逐帧支持结论。')+
       `<p class="root-evidence-note">以上为保存的批次口径，不是准确率。调查状态：${esc(word(summary.coverage_status))}。</p>`;
   }
 
+  function mountApplications(document, data) {
+    if(!data||data.schema!=='root-cause-evidence/1')return;
+    const directory=new Map(rows(data.scope_views?.application).filter(row=>row.app_name).map(row=>[row.app_name,row]));
+    document.querySelectorAll('[data-root-evidence-app]').forEach(container=>{
+      const app=container.dataset.rootEvidenceApp,choice=directory.get(app);
+      const ids=rows(choice?.sample_ids).filter(id=>data.samples?.[id]?.app_name===app);
+      container.hidden=!ids.length;
+      const markup=ids.length?`<h4>应用证据与待核查项</h4>`+note(`已关联 ${number(choice.sample_count)} 个目标观测；以下仅为已保存代表样本。`)+samplesMarkup(ids,data):'';
+      if(container.innerHTML!==markup)container.innerHTML=markup;
+    });
+  }
   function mount(document, data) {
     if (!data || data.schema !== 'root-cause-evidence/1') return;
+    mountApplications(document,data);
     const host = document.getElementById('rootEvidenceCases');
     if (host) {
       const search = document.getElementById('rootEvidenceSearch');
@@ -163,7 +176,7 @@
       select.addEventListener('change',render);render();
     });
   }
-  globalThis.CodraxRootCauseEvidence = Object.freeze({mount,sampleMarkup,caseMarkup,summaryMarkup});
+  globalThis.CodraxRootCauseEvidence = Object.freeze({mount,mountApplications,sampleMarkup,caseMarkup,summaryMarkup});
   const init=()=>mount(document,typeof REPORT_DATA==='object'?REPORT_DATA.root_cause_evidence:null);
   if(typeof document!=='undefined'){
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();

@@ -419,8 +419,25 @@ def build_fence_window_payload(result):
     saved_explanations=(lambda findings,**kwargs:{}) if result.get('schema')=='native-analysis-unit-analysis/1' else None
     payload=adapt(native,explanation_source=saved_explanations)
     chain_mode=any('reverse_chains' in (row.get('frame_decision') or {}) for row in result['windows'])
+    # The window entry is explicit: case/operation fields remain contextual
+    # facts on each item, not separate window-analysis pages.
     payload['report_layout'].update(target_metric_label='观测区间',impact_unit='个区间',
-        report_subtitle='PresentFence 观测区间分析')
+        report_subtitle='PresentFence 观测区间分析',report_kind='fence_window')
+    payload['report_layout']['pages']=[page for page in payload['report_layout']['pages']
+                                      if page not in ('test-case','operation')]
+    # Reuse the ordinary report's saved evidence components; never rerun a
+    # doFrame or root query for a window with no selected frame.
+    from .saved_core_evidence_report import attach_to_report as attach_saved
+    from .root_cause_report import attach_to_report as attach_roots
+    frames=payload.get('frame',{}).get('items',[])
+    attach_saved(payload,native,frame_items=frames)
+    attach_roots(payload,native,frame_items=frames)
+    # coverage.analyzed in this window envelope counts windows, while the
+    # shared card explicitly counts Trace sources. Keep the former untouched.
+    payload['root_cause_evidence']['summary']['analyzed_window_count']=native['coverage']['analyzed']
+    traces=result.get('trace_count')
+    payload['root_cause_evidence']['summary']['analyzed']=(traces
+        if isinstance(traces,int) and not isinstance(traces,bool) and traces>=0 else None)
     return payload
 
 

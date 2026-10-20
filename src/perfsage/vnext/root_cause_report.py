@@ -3,6 +3,7 @@
 This is report projection: no grouping, ranking, negative inference, causal
 decision or impact accounting. Missing checks and missing totals remain unknown.
 """
+from .report_units import duration_text_ms
 from collections import defaultdict
 import json
 import logging
@@ -242,7 +243,7 @@ def _sample(finding, frame, checks, catalogue):
     causes = []
     for cause in _rows(target.get('analysis_results'))[:MAX_CAUSES]:
         cause = _dict(cause)
-        causes.append(dict(title=_text(cause.get('root_cause')), evidence=_text(cause.get('evidence')),
+        causes.append(dict(title=_text(cause.get('root_cause')), evidence=duration_text_ms(_text(cause.get('evidence'))),
             status=_text(cause.get('status')) or 'not_recorded',
             mechanism=_text(cause.get('root_cause_id')),
             impact_duration_ns=_number(cause.get('impact_duration_ns'))))
@@ -251,7 +252,7 @@ def _sample(finding, frame, checks, catalogue):
         for hypothesis in _rows(finding.get('hypotheses'))[:MAX_CAUSES]:
             hypothesis = _dict(hypothesis)
             causes.append(dict(title=_text(hypothesis.get('cause') or hypothesis.get('mechanism')),
-                evidence=_text(hypothesis.get('reason')), mechanism=_text(hypothesis.get('mechanism')),
+                evidence=duration_text_ms(_text(hypothesis.get('reason'))), mechanism=_text(hypothesis.get('mechanism')),
                 status=_text(hypothesis.get('status')) or 'not_recorded',
                 impact_duration_ns=_number(hypothesis.get('impact_duration_ns'))))
     checked = []
@@ -331,7 +332,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
                 if len(scope_views[level]) >= MAX_SCOPES:
                     scope_omitted[level] += 1
                     continue
-                scope_views[level][parts] = dict(label=' / '.join(str(x) for x in parts if x is not None),
+                scope_views[level][parts] = dict(app_name=app, label=' / '.join(str(x) for x in parts if x is not None),
                     sample_ids=[], sample_count=0)
             view = scope_views[level][parts]
             view['sample_count'] += 1

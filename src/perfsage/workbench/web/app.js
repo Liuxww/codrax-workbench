@@ -9,7 +9,7 @@ function randomId() {
   const hex = [...bytes].map(value => value.toString(16).padStart(2,'0')).join('');
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
-const state = {user: null, csrf: '', project: null, projects: [], datasets: [], jobs: [], profiles: [], generation: 0, jobCursor: null, datasetCursor: null, selectedJob: null, detailRevision: 0, pending: null, reruns: new Map(), polling: false, inputLimits: {}};
+const state = {user: null, csrf: '', project: null, projects: [], datasets: [], jobs: [], profiles: [], generation: 0, jobCursor: null, datasetCursor: null, selectedJob: null, detailJob: null, detailRevision: 0, pending: null, reruns: new Map(), polling: false, inputLimits: {}};
 const versionGroups = [
   {id:'target-1',label:'数据组 1',product:'version-product',version:'version-number'},
   {id:'target-2',label:'数据组 2',product:'version-target-2-product',version:'version-target-2-number'}
@@ -350,7 +350,7 @@ function signedOut() {
   $('assistant-messages').replaceChildren(); $('assistant-input').value = ''; state.assistantHistory=[];
   assistantConversations.length=0;state.assistantAttachments=[];state.assistantJobNodes=[];state.assistantConversation=null;$('assistant-attachments').replaceChildren();$('assistant-conversations').replaceChildren();
   state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
-  state.pending = null; state.reruns.clear(); state.selectedJob = null;
+  state.pending = null; state.reruns.clear(); state.selectedJob = null;closeJobDetail();
   $('workspace').hidden = true; $('account').hidden = true; $('password-panel').hidden = true; $('login-panel').hidden = false;
   document.querySelectorAll('dialog[open]').forEach(x => x.close()); $('report-frame').removeAttribute('src');
 }
@@ -662,7 +662,7 @@ function jobActions(job, only) {
       if(action==='archive' && !confirm('归档校验成功后将释放本机报告及结果文件，保留任务记录。是否继续？')) return;
       await submitJobAction(job,action);
       notice(action==='archive' ? '归档已开始，完成后释放本机结果空间。' : '加载已开始，完成后可通过原任务查看报告。');
-      await loadJobs();await showJob(job.id);
+      await loadJobs();if(state.detailJob===job.id && !$('job-detail').hidden) await showJob(job.id,{refresh:true});
     }));
   }
   if (actions.includes('cancel')) row.append(button('请求取消',async () => {await submitJobAction(job,'cancel'); await loadJobs();}));
@@ -670,13 +670,14 @@ function jobActions(job, only) {
   if (actions.includes('resume') && job.error_code!=='analysis_engine_changed') row.append(button('恢复原任务',async () => {await submitJobAction(job,'resume'); await loadJobs();}));
   if (actions.includes('rerun')) row.append(button('重新分析（新任务）',async () => {
     const result = await submitJobAction(job,'rerun');
-    await loadJobs(); await showJob(result.id);
+    await loadJobs();if(state.detailJob===job.id && !$('job-detail').hidden) await showJob(job.id,{refresh:true});
     notice('新任务已接受，原任务及报告保留。重复点击返回同一新任务；再次分析可从新任务发起。');
   }));
   if(actions.includes('delete')) row.append(button('删除任务',async () => {
     if(!confirm('永久删除此任务、报告、归档副本和不再被其他任务使用的本地输入及过程数据。共享目录原文件不会删除。此操作不可撤销，是否继续？')) return;
     await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'});
-    if(state.selectedJob===job.id) closeJobDetail();
+    if(state.detailJob===job.id) closeJobDetail();
+    if(state.selectedJob===job.id) {state.selectedJob=null;const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);if(conversation?.selectedJob===job.id)conversation.selectedJob=null;}
     state.jobs=state.jobs.filter(item=>item.id!==job.id);
     await loadJobs();await loadDatasets();
     notice('任务及其独占数据已删除；共享原文件和其他任务使用的数据已保留。');
@@ -756,13 +757,15 @@ function renderJobs() {
     row.append(status,title,actor,created,elapsed,actions);list.append(row);
   }
 }
-async function showJob(id) {
+async function showJob(id,{refresh=false}={}) {
+  // Only an explicitly visible task page can own the detail overlay.
+  if(!state.user || $('workspace').hidden || state.activeTab!=='jobs' || $('tab-jobs').hidden) return;
   const generation = state.generation;
   const revision = ++state.detailRevision;
-  if(state.selectedJob !== id) {$('job-detail-content').replaceChildren(); $('artifact-list').replaceChildren();}
-  state.selectedJob = id;
+  if(state.detailJob !== id) {$('job-detail-content').replaceChildren(); $('artifact-list').replaceChildren();}
+  state.detailJob = id;
   const [detail,artifacts] = await Promise.all([request(`/jobs/${encodeURIComponent(id)}`),request(`/jobs/${encodeURIComponent(id)}/artifacts`)]);
-  if (generation !== state.generation || state.selectedJob !== id || revision !== state.detailRevision) return;
+  if (generation !== state.generation || state.detailJob !== id || revision !== state.detailRevision || !state.user || $('workspace').hidden || state.activeTab!=='jobs' || $('tab-jobs').hidden) return;
   $('job-detail').hidden = false; $('job-detail-backdrop').hidden = false; $('job-detail-content').replaceChildren();
   const job = detail.job || detail; $('job-detail-content').append(node('h3',jobTitle(state.jobs.find(item => item.id === id) || job)),node('p',`${job.id} · ${jobStatus(job)}`,'detail-identity'),jobActions(job));
   if((detail.creation_choices || []).length) {
@@ -819,6 +822,13 @@ async function showJob(id) {
     $('artifact-list').append(row);
   }
   if (!rows(artifacts,'artifacts').length) $('artifact-list').append(node('p',storage?.state==='archived' || storage?.state==='restoring' || storage?.state==='restore_failed' ? '结果已归档，请使用“加载结果”，不需要重新分析。' : '暂无已发布产物；失败或取消的任务可能没有报告。证据不足的已完成分析仍可报告其缺口。'));
+  // An actually displayed, user-selected task is a report context choice.
+  // Background refreshes may never replace the current conversation's choice.
+  if(!refresh && job.id===id) {
+    state.selectedJob=id;
+    const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
+    if(conversation)conversation.selectedJob=id;
+  }
   return job;
 }
 let reportBridge = null;
@@ -977,7 +987,7 @@ function assistantMessage(text, user = false) {
   log.scrollTop = log.scrollHeight;updateAssistantScrollButton(); return message;
 }
 function openAssistant(open) {
-  $('assistant-panel').hidden = false;tab(open ? 'assistant' : 'jobs');$('assistant-toggle').setAttribute('aria-expanded',String(open));
+  $('assistant-panel').hidden = false;tab(open ? 'assistant' : 'jobs',true);$('assistant-toggle').setAttribute('aria-expanded',String(open));
   if(open) $('assistant-input').focus(); else $('assistant-toggle').focus();
 }
 async function applyAssistantPlan(plan, generation) {
@@ -1071,19 +1081,21 @@ async function applyAssistantPlan(plan, generation) {
     return;
   }
   if(['reports','download','evidence'].includes(action)) {
-    tab('jobs');const job=await showJob(job_id);
-    if(generation !== state.generation) return;
+    const detail=await request(`/jobs/${encodeURIComponent(job_id)}`),job=detail.job || detail;
+    if(generation !== state.generation || originConversation!==state.assistantConversation) return;
+    const conversation=assistantConversations.find(item=>item.id===originConversation);
+    if(conversation) {conversation.selectedJob=job.id;state.selectedJob=job.id;}
     if(action === 'evidence') {
       const id = plan.parameters?.evidence_id;
       if(!id) {assistantMessage('请提供该任务中已登记的证据 ID。');return;}
       const evidence = await request(`/jobs/${encodeURIComponent(job_id)}/evidence/${encodeURIComponent(id)}`);
-      if(generation === state.generation) {
+      if(generation === state.generation && originConversation===state.assistantConversation) {
         const answer=assistantMessage(JSON.stringify(evidence.summary || evidence,null,2));
         if((evidence.allowed_actions || []).includes('download') && evidence.asset_id) {const link=node('a','下载该证据的原始 Trace');link.href=API+`/projects/${encodeURIComponent(job.project_id)}/assets/${encodeURIComponent(evidence.asset_id)}/download`;link.setAttribute('download','');answer.append(link);}
       }return;
     }
     const artifacts = rows(await request(`/jobs/${encodeURIComponent(job_id)}/artifacts`),'artifacts');
-    if(generation !== state.generation) return;
+    if(generation !== state.generation || originConversation!==state.assistantConversation) return;
     const answer = assistantMessage(artifacts.length ? '该任务已发布的输出文件如下，请选择下载或在线阅读。' : '该任务暂无已发布报告或输出文件。');
     for(const artifact of artifacts) {
       const row = node('p',artifact.name+' ');
@@ -1096,8 +1108,7 @@ async function applyAssistantPlan(plan, generation) {
     const detail = await request(`/jobs/${encodeURIComponent(job_id)}`);
     if(generation !== state.generation) return;
     const job = detail.job || detail;
-    tab('jobs');
-    if(action === 'job') {await showJob(job.id);const answer=assistantMessage(`${job.id} · ${jobStatus(job)} · ${jobTitle(job)}`);answer.append(progressNode(job),button('打开任务详情',()=>openAssistantJob(job.id)));return;}
+    if(action === 'job') {if(originConversation!==state.assistantConversation)return;const conversation=assistantConversations.find(item=>item.id===originConversation);if(conversation){conversation.selectedJob=job.id;state.selectedJob=job.id;}const answer=assistantMessage(`${job.id} · ${jobStatus(job)} · ${jobTitle(job)}`);answer.append(progressNode(job),button('打开任务详情',()=>openAssistantJob(job.id)));return;}
     const message = assistantMessage(`任务 ${job.id} 当前${jobStatus(job)}。${action === 'rerun' ? '重新分析会创建新任务。' : ''}`);
     if(!(job.allowed_actions || []).includes(action==='delete_job'?'delete':action)) {message.append(node('p','当前状态不支持该操作，请刷新任务详情。'));return;}
     const perform=async()=>{
@@ -1350,7 +1361,16 @@ async function fillAssistantDirectory(parameters) {
 }
 async function sendAssistant(message, shortcut) {
   if(!state.user || $('assistant-form').dataset.busy || state.assistantMutationBusy) return;
-  if(!state.assistantConversation) newAssistantConversation();
+  if(!state.assistantConversation) {
+    const selectedJob=state.selectedJob;
+    newAssistantConversation();
+    // Implicit first conversation inherits an explicit task selection;
+    // the separate New conversation action still starts without an anchor.
+    if(selectedJob && state.assistantConversation) {
+      state.selectedJob=selectedJob;
+      assistantConversations.find(item=>item.id===state.assistantConversation).selectedJob=selectedJob;
+    }
+  }
   const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
   if(!conversation) return;
   conversation.lastUser=message;
@@ -1384,7 +1404,7 @@ async function sendAssistant(message, shortcut) {
           }
         }}:{}),body:{message,history:conversation.history || [],attachment_ids,profile_id:profile,...(selectedJob ? {selected_job_id:selectedJob} : {})}});
       if(preview) preview.hidden=true;
-      if(generation !== state.generation) return;
+      if(generation !== state.generation || conversation.cancelled || conversation.deleted) return;
       // The verified report belongs to this conversation, including when its
       // response arrives while another conversation is visible.
       if(result.plan?.action==='chat' && result.plan.report_job_id) {
@@ -1883,7 +1903,7 @@ $('password-open').addEventListener('click',showPassword);
 $('password-back').addEventListener('click',() => guarded(() => enter({user:state.user,csrf:state.csrf})));
 $('password-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/password',{method:'POST',body:{current_password:$('password-current').value,new_password:$('password-new').value}}); $('password-current').value = ''; $('password-new').value = ''; signedOut(); notice('密码已修改，请重新登录。');}));});
 function closeJobDetail() {
-  state.selectedJob = null;state.detailRevision += 1;
+  state.detailJob = null;state.detailRevision += 1;
   $('job-detail').hidden = true;$('job-detail-backdrop').hidden = true;
 }
 $('job-detail-close').addEventListener('click',closeJobDetail);
@@ -2146,7 +2166,7 @@ async function poll() {
       if(state.user && state.project && !state.user.must_change) {
         if(state.activeTab==='cluster') await Promise.all([loadClusterNodes(),loadClusterPerformance()]);
         await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots(),loadVersionDatasets()]);
-        if(state.selectedJob) await showJob(state.selectedJob);
+        if(state.activeTab==='jobs' && state.detailJob && !$('job-detail').hidden && !$('tab-jobs').hidden) await showJob(state.detailJob,{refresh:true});
         $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;
       }
       if(disconnected) {notice('服务已恢复。');disconnected=false;}

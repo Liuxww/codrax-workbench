@@ -1,4 +1,5 @@
 #include "unit_lifecycle_facts.h"
+#include "priority_semantics.h"
 #include "public_lifecycle.h"
 #include <algorithm>
 #include <cctype>
@@ -25,7 +26,7 @@ I epoch(const facts::Store& store,I tid,I stamp) {
     return (get(*row,"end_ns").null()||stamp<get(*row,"end_ns").integer())?get(*row,"incarnation").integer(-1):-1;
 }
 I pid(const facts::Store& store,I tid){const auto* value=store.process_id(tid);return value?*value:-1;}
-Value priority(const facts::Store& store,I tid,I end) {
+Value priority(const facts::Store& store,I tid,I end,I direction) {
     const facts::Point* point=nullptr;
     for(I actor:{tid,pid(store,tid)}) {
         const auto& values=store.point_rows("priorities",actor);
@@ -33,12 +34,12 @@ Value priority(const facts::Store& store,I tid,I end) {
         if(item!=values.begin()){point=&*std::prev(item);break;}
     }
     Value output=Value::object();
-    if(point){output["target_scheduler_priority"]=point->a;output["priority_semantics"]="linux_sched_lower_number_is_higher";}
+    if(point){output["target_scheduler_priority"]=point->a;output["priority_semantics"]=perfsage::analysis::priority_semantics_name(direction);}
     return output;
 }
 }
 struct LifecycleFactsSource::Data {
-    const facts::Store* store=nullptr;void* handle=nullptr;
+    const facts::Store* store=nullptr;void* handle=nullptr;I priority_direction=0;
     std::vector<const Value*> events;
     std::vector<const facts::Function*> tasks;
     std::vector<const facts::Function*> lock_inputs;
@@ -49,7 +50,10 @@ struct LifecycleFactsSource::Data {
     I max_queries=8,max_depth=3;
     ~Data(){if(handle)perfsage_public_lifecycle_free(handle);}
 };
-LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value& policy,const ControlView& control):data_(std::make_unique<Data>()) {
+LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value& policy,const ControlView& control,I direction):data_(std::make_unique<Data>()) {
+    if(direction<0)direction=perfsage::analysis::resolve_priority_semantics({},store.metadata.at("source_format").text(),{}).direction;
+    if(direction>2)throw std::invalid_argument("invalid scheduler priority direction");
+    data_->priority_direction=direction;
     data_->store=&store;std::vector<PerfsageBinderEvent> events;std::set<I> participants;
     data_->max_queries=std::max<I>(0,std::min<I>(32,get(policy,"max_explanation_queries").integer(8)));
     data_->max_depth=std::max<I>(0,std::min<I>(8,get(policy,"explanation_max_depth").integer(3)));
@@ -372,12 +376,12 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             results.push(Object{{"thread_id",worker},{"start_ns",a},{"end_ns",b},{"states_ns",std::move(measured)},
                 {"start_time_us",double(a)/1000.0},{"end_time_us",double(b)/1000.0},
                 {"functions",std::move(functions)},
-                {"unknown_ns",b-a-known},{"resource_context",priority(store,worker,b)},
+                {"unknown_ns",b-a-known},{"resource_context",priority(store,worker,b,data_->priority_direction)},
                 {"thread_identity",Object{{"status",first_epoch>0&&last_epoch>0&&first_epoch!=last_epoch?
                     "multiple_incarnations":first_epoch>0&&first_epoch==last_epoch?"observed":"unavailable"}}}});
         }
         record["worker_results"]=std::move(results);record["worker_states"]=std::move(worker_states);
-        record["waiting_context"]=priority(store,tid,previous_end);
+        record["waiting_context"]=priority(store,tid,previous_end,data_->priority_direction);
     }
     for(auto& record:records.items()) {
         const auto family=get(record,"family").text();if(family!="task"&&family!="ipc"&&family!="lock")continue;

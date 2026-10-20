@@ -1,5 +1,30 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-21 宿主调度优先级语义修正
+
+OH/卓易通调度域按大数优先级高，AOSP 按小数优先级高。应用帧平台与宿主调度域
+分离：guest 中的 AOSP doFrame 不能覆盖明确的 OH/guest 调度上下文。仅接受可信
+source descriptor 显式 priority_semantics；其次使用真实 openharmony_sys/export
+格式；再使用任务/side 显式 analysis_platform（all 时可用显式 source.platform）。
+缺少这些证据时保存 unknown，不凭函数、进程名或通用 ftrace 字段默认 AOSP。
+显式语义优先；可信 OH 格式优先于应用选择，并保存 authority/platform_conflict。
+
+Resolved priority_semantics 及 provenance 属于本次不可变 SourceEntry；不写入共享或
+恢复的物理 Store，不改变 fact cache 版本。root、dependency、direct session 与
+LifecycleFactsSource 使用同一方向；direct session 的 platform 枚举是显式请求，
+不是函数模式识别结果。旧 Store 中自动生成的 Linux 标签不构成本次显式输入。
+
+现有优先级反转规则与门槛保留：已知/同语义、blocker Runnable 占优且较 waiter
+优先级低，采用既有 inversion witness；否则沿原 CPU 调度延迟分支。没有增加
+medium 竞争者或独立锁 owner 证据门槛。低优先级阈值比较同步按方向转换，保存
+的 priority/threshold 仍是原始数字。没有方向时不产生特定优先级高低结论。
+
+父 frame kernel 算出的 priority_relation 记录实际方向、caller/blocker priority、
+kernel branch 和 impact；sleep_detail.root_cause 投影该父方 witness。blocker
+自己的局部 CPUdelay 结论保留，不被父方 inversion 改写；不同 waiter 消费同一
+worker 时各自绑定，不共享可变分类。此为错误语义/投影的有意业务修复，原分析
+golden 不重生；实际 C++ 单元入口、AOSP 对照和恢复隔离行为测试单列验收。
+
 ## 2026-10-21 发布证据的只读范围投影
 
 ResultReader.iter_scope_descriptors只投影evidence_refs、local_trace、trace_path、
@@ -3849,3 +3874,48 @@ analysis_range 为原始半开分析区间，display_range 为实际查询保存
 analysis_range 时使用原输入范围。已有同源前窗 supplement 可组合，事件、clip_windows、
 标记 ranges、milestones 和关系端点均随显示原点平移，绝对 original bounds 不变。
 不同源不合图，不拼接未观测时段；没有前窗事实不能拉长裁片冒充原始内容。
+
+
+### 2026-10-21 应用页保存事实投影与展示单位
+
+root-cause-evidence/1.scope_views各目录追加显式app_name，展示label不是身份。
+应用证据仅挂载到同app_name卡片，样本归属再核对一次；脚本先后、筛选与重复挂载
+不得串应用。代表样本不用于推算分布。应用简要总结只读overview.core_issues中
+main_atom_operations的已保存应用/用例/操作帧数，一次建立索引，不改变统计或根因。
+
+application_resource_lenses继续消费内核已保存值、changes、availability与coverage。
+无明确has_baseline或该视角无基线可用性时，不展示基线/差值，不把缺失补零；资源
+摘要只能陈述保存事实及可用差异，不由资源变化新增根因。当前应用且仅包含同应用
+的scope_key不重复显示范围列，额外子范围及其他页面的真实维度仍保留。
+应用明细表每页最多20行，只创建当前页DOM；不截断数据，独立分页且筛选/切换重置。
+
+普通帧target/baseline.platform只投影已保存scope.platform；明确harmony/openharmony
+时隐藏Android RenderThread信息，不以函数名推测平台，不删除真实调度或Trace轨迹。
+面向用户的保存时长文本统一ms，结构化observed/impact优先格式化；显式时长文本仅
+换算带单位token，不修改TID、裸数字、原始ns事实或量化口径。影响下界仍标记“至少”。
+内部gap_collection工作流/保存状态保留，仅移出用户独立面板并记录限量状态/计数日志；
+实际逐原因证据限制仍显示。空跨帧规律卡不输出；规律观察不提升为因果根因。
+
+
+### 2026-10-21 显式窗口报告页面组合
+
+build_fence_window_payload已明确为Fence窗口入口。report_layout.report_kind=fence_window，
+pages移除test-case/operation，原逐窗用例/操作字段仍保留；普通adapt与版本对比页面不变。
+窗口复用普通root_cause_report/saved_core_evidence_report的保存事实附加与相同根因模板，
+不重跑帧选择/根因或为no_frame补doFrame。窗口summary.analyzed只投影已保存trace_count，
+缺失保留null；另存analyzed_window_count，避免把coverage.analyzed窗口数错称Trace数。
+原窗口总数、finding/group/首条原因与原分析均不变。
+
+
+### 2026-10-21 对话报告上下文与任务详情状态分离
+
+工作台state.selectedJob是当前对话已验证的报告任务锚点，并随conversation.selectedJob/
+持久selected_job_id切换与恢复。state.detailJob仅归可见任务页弹层；关闭/切页/助手
+打开只清detailJob并递增detailRevision，不撤销对话报告。showJob前后均检查登录、
+workspace/tasks页可见、generation、detailRevision和detailJob；poll只刷新已打开且
+可见的详情，不因报告锚点自动开弹层。只有显式打开任务详情操作可以导航并展示。
+
+对话reports/download/evidence/job读取任务元数据不调用showJob，不在后台切任务页。
+迟到报告结果仅更新原会话；用户切换时不将结果注入新会话，旧快照由原report_job_id
+恢复。流式/非流式连续三轮没有再次返回report_job_id时，保留此前锚点；注销清除两类
+状态并阻止旧generation响应。实际删除被关联任务可解除其锚点；无新后台资源或权限。

@@ -1,4 +1,5 @@
 #include "unit_investigation.h"
+#include "priority_semantics.h"
 #include "unit_comparison_frame_work.h"
 #include "unit_grouping.h"
 #include "unit_json.h"
@@ -677,7 +678,8 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
                 "top_running_threads","max_observed_cpu_frequency"})fields.erase(key);
     }
     if(profile=="all"||profile=="deep"||profile=="sleep"){
-        if(!generation.lifecycle_facts)generation.lifecycle_facts=std::make_unique<LifecycleFactsSource>(store,explanation_policy_,control_);
+        if(!generation.lifecycle_facts)generation.lifecycle_facts=std::make_unique<LifecycleFactsSource>(store,explanation_policy_,control_,
+            perfsage::analysis::priority_direction(sources_->entries[source_index].descriptor.at("priority_semantics").text()));
         metadata["scenario_evidence"]=generation.lifecycle_facts->query(tid,ranges,control_);
     }
     if(competitor_profile){
@@ -1956,7 +1958,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         const auto runnable=measured->states_ns[1];
         auto packet=std::make_shared<perfsage::analysis::EvidencePacket>(*store,scope.tid,scope.start_ns,
             scope.end_ns,calls,names,call_states,runnable,exact,true,control.cancelled,
-            io_source_index(query,scope.source_index));
+            io_source_index(query,scope.source_index),
+            perfsage::analysis::priority_direction(source.descriptor.at("priority_semantics").text()));
 
         const auto& policy=analysis_policy;
         const bool startup_objective=perfsage::unit::startup_impact(scope);
@@ -2194,12 +2197,11 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         // Do not rescan a conditional Value temporary through value_array():
         // its returned reference outlives the temporary before iteration starts.
         interrupt_values=packet->interrupt_values;
-        const auto platform=value_text(source.descriptor.at("platform"));
-        std::size_t priority_domain=platform=="aosp"||platform=="android"?1:platform=="harmony"||platform=="ohos"?2:0;
+        const auto priority_domain=packet->priority_flags[3];
         const auto& priority_policy=analysis_policy;
         const char* threshold_key=priority_domain==2?"harmony_low_priority_threshold":priority_domain==1?"aosp_low_priority_threshold":"low_priority_threshold";
         const auto& threshold=priority_policy.at(threshold_key);
-        const bool priority_known=!threshold.null();
+        const bool priority_known=priority_domain!=0&&!threshold.null();
         const double threshold_value=value_number(threshold,0.0);
         packet->runnable[0]=priority_known;packet->runnable[2]=threshold_value;
         packet->auxiliary.low_minimum_ms=value_number(policy.at("low_priority_min_duration_ms"),1.0);
@@ -2219,8 +2221,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::array<I,8> running_numbers{};std::array<double,2> running_ratios{};
         PerfsageRunningResult running_result{&function_result,running_numbers.data(),running_ratios.data()};
         PerfsageFrameAux* unused_aux=nullptr;(void)unused_aux;
-        const auto platform_semantics=value_text(store->metadata.at("priority_semantics"));
-        (void)platform_semantics;
         PerfsageFrameNode node{};std::array<I,20> state_columns{};std::array<I,7> wait{};
         for(std::size_t s=0;s<5;++s){state_columns[s*2]=I(s);state_columns[s*2+1]=measured->states_ns[s];}
         if(paired) {
@@ -2339,7 +2339,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 packet->auxiliary.blocker_priority_count=blocker->target_priority_count;
                 packet->auxiliary.blocker_priority=blocker->waiting_priority;
                 packet->priority_flags[1]=blocker->priority_flags?blocker->priority_flags[0]:0;
-                packet->priority_flags[2]=blocker->priority_flags&&
+                packet->priority_flags[2]=packet->priority_flags[3]!=0&&blocker->priority_flags&&
                     blocker->priority_flags[3]==packet->priority_flags[3];
             };
             root.project=[&](const perfsage::analysis::DependencyNodeFacts&,
@@ -2375,14 +2375,13 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     child->packet=std::make_unique<perfsage::analysis::EvidencePacket>(*store,
                         facts.thread_id,facts.start_ns,facts.end_ns,child->calls,child->names,
                         child->call_states,facts.frame_states_ns[1],exact,true,control.cancelled,
-                        io_source_index(query,scope.source_index));
-                    const auto child_platform=value_text(source.descriptor.at("platform"));
-                    const auto child_domain=child_platform=="aosp"||child_platform=="android"?1:
-                        child_platform=="harmony"||child_platform=="ohos"?2:0;
+                        io_source_index(query,scope.source_index),
+                        perfsage::analysis::priority_direction(source.descriptor.at("priority_semantics").text()));
+                    const auto child_domain=child->packet->priority_flags[3];
                     const char* child_threshold_key=child_domain==2?"harmony_low_priority_threshold":
                         child_domain==1?"aosp_low_priority_threshold":"low_priority_threshold";
                     const auto& child_threshold=analysis_policy.at(child_threshold_key);
-                    child->packet->runnable[0]=!child_threshold.null();
+                    child->packet->runnable[0]=child_domain!=0&&!child_threshold.null();
                     child->packet->runnable[2]=value_number(child_threshold,0.0);
                     child->packet->auxiliary.low_minimum_ms=value_number(analysis_policy.at("low_priority_min_duration_ms"),1.0);
                     child->packet->auxiliary.low_minimum_ratio=value_number(analysis_policy.at("low_priority_min_runnable_ratio"),.5);
@@ -2510,7 +2509,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     child->packet->auxiliary.blocker_priority_count=blocker->target_priority_count;
                     child->packet->auxiliary.blocker_priority=blocker->waiting_priority;
                     child->packet->priority_flags[1]=blocker->priority_flags?blocker->priority_flags[0]:0;
-                    child->packet->priority_flags[2]=blocker->priority_flags&&
+                    child->packet->priority_flags[2]=child->packet->priority_flags[3]!=0&&blocker->priority_flags&&
                         blocker->priority_flags[3]==child->packet->priority_flags[3];
                 };
                 prepared.project=[child,analysis_policy,store,control,&query](const perfsage::analysis::DependencyNodeFacts& dependency_facts,

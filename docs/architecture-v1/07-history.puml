@@ -88,6 +88,8 @@ class ReportProjector <<service>> {
   +optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]
   +Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged
   +raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range
+  +application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation
+  +window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count
 }
 class PreparedReportFrames <<resource>> {
   +source_identity: ArtifactGeneration?

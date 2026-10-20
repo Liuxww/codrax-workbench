@@ -138,6 +138,19 @@ def _report_profile(result, findings):
 
 def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     """Project observed wakeup edges, not a call stack, onto the frame chart."""
+    from decimal import Decimal, InvalidOperation
+    from .native_preview_projection import preview_window
+    if window.get('schema')=='native-frame-preview-facts/1':
+        # Reuse event formatting, but preserve typed relation fields until the
+        # explicit validation below. The general formatter assumes both ns
+        # endpoints exist and removes them after conversion.
+        original_relations=window.get('relations') or []
+        window=deepcopy(preview_window(dict(window,relations=[])))
+        window['relations']=deepcopy(original_relations)
+    else:window=deepcopy(window)
+    source_id=str(window.get('source_id') or finding.get('source_id') or '')
+    if (window.get('source_id') and finding.get('source_id') and
+            str(window['source_id'])!=str(finding['source_id'])):return None
     analysis=(finding.get('result') or {}).get('sleep_investigation') or {}
     detail=hypothesis.get('sleep_detail') or {}
     blocker=detail.get('blocker_thread_id')
@@ -166,9 +179,22 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     wake_facts={}
     for relation in window.get('relations') or []:
         if relation.get('kind')=='wakeup' and relation.get('source_lines'):
+            if source_id and relation.get('source_id') and str(relation['source_id'])!=source_id:continue
             key=(str(relation['source_thread']),str(relation['target_thread']),
                  tuple(relation['source_lines']))
             wake_facts[key]=relation
+
+    def saved_stamp(relation,endpoint):
+        if relation is None:return None
+        if endpoint+'_ns' in relation:
+            value=relation[endpoint+'_ns']
+            return value if isinstance(value,int) and not isinstance(value,bool) else None
+        value=relation.get(endpoint+'_ms')
+        if value is None or isinstance(value,bool):return None
+        try:
+            relative=Decimal(str(value))
+            return frame_start+int(round(relative*1_000_000)) if relative.is_finite() else None
+        except (InvalidOperation,ValueError,OverflowError):return None
 
     def ms(stamp):return min(duration,max(0,(int(stamp)-frame_start)/1e6))
     def add_event(tid,kind,event,name):
@@ -271,14 +297,16 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
         for edge_index,edge in enumerate(path):
             wakee=int(edge['wakee_tid']);waker=int(edge['waker_tid'])
             native_wake=wake_facts.get((str(waker),str(wakee),tuple(edge.get('source_lines') or [])))
-            # New previews resolve a graph reference against the actual source
-            # wake event. A cropped graph end is not its timestamp. For older
-            # saved previews the graph remains an explicitly limited fallback.
-            if 'unavailable_relation_count' in window and native_wake is None:continue
-            stamp=(frame_start+round(float(native_wake['target_ms'])*1e6)
-                   if native_wake is not None else int(edge['end_ns']))
+            # Native typed relations save absolute ns. Legacy relative ms is
+            # accepted only when explicitly present; a cropped graph boundary
+            # cannot supply a missing wake timestamp.
+            stamp=saved_stamp(native_wake,'target')
+            if stamp is None:continue
+            source_stamp=saved_stamp(native_wake,'source')
+            if any(name in native_wake for name in ('source_ns','source_ms')) and source_stamp is None:continue
             # Cropping an edge is not evidence of a wake at the crop boundary.
-            if stamp<frame_start or stamp>frame_end:continue
+            if stamp<frame_start or stamp>=frame_end:continue
+            if source_stamp is not None and not frame_start<=source_stamp<frame_end:continue
             left=ms(edge['start_ns']);right=ms(stamp)
             if right<=left:continue
             identity=(wakee,waker,int(edge['start_ns']),stamp)
@@ -300,13 +328,16 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
             add_event(waker,'wakeup',dict(id=wake_id,name='发出唤醒',
                 start_ms=right,end_ms=right,depth=0), '唤醒事件')
             source=state_anchor(waker,stamp)
-            relations.append(dict(id='sleep-relation:%d:%d' % (segment_index,edge_index),
-                kind='wakeup',source_thread=str(waker),target_thread=str(wakee),
-                source_event_id=source['id'] if source is not None else wake_id,
-                target_event_id=target['id'],
-                source_ms=right,target_ms=right,
-                label='%s 唤醒 %s' % (thread_names.get(str(waker),waker),thread_names.get(str(wakee),wakee)),
-                evidence_id=','.join(str(value) for value in edge.get('source_lines') or [])))
+            relation=dict(native_wake)
+            relation.setdefault('id','sleep-relation:%d:%d' % (segment_index,edge_index))
+            relation.setdefault('source_event_id',source['id'] if source is not None else wake_id)
+            relation.setdefault('target_event_id',target['id'])
+            relation.setdefault('source_id',source_id)
+            relation.setdefault('evidence_id',','.join(str(value) for value in edge.get('source_lines') or []))
+            relation.update(source_ms=(source_stamp-frame_start)/1e6 if source_stamp is not None else right,
+                target_ms=right,
+                label='%s 唤醒 %s' % (thread_names.get(str(waker),waker),thread_names.get(str(wakee),wakee)))
+            relations.append(relation)
     if relations:
         nested=detail.get('root_cause') or {}
         mechanism=nested.get('mechanism')
@@ -577,12 +608,13 @@ def _mark_supplementary_frame_causes(window,finding,causes,primary_rank=1):
 
 
 def _hypothesis_detail(hypothesis):
-    if hypothesis.get('network_detail'):return hypothesis.get('reason') or ''
+    from .report_units import duration_text_ms
+    if hypothesis.get('network_detail'):return duration_text_ms(hypothesis.get('reason'))
     if hypothesis.get('source') in ('window_observation','window_execution'):
-        return hypothesis.get('reason') or ''
+        return duration_text_ms(hypothesis.get('reason'))
     if hypothesis.get('source')=='llm':
         return '待核实线索：%s；%s' % (hypothesis.get('summary') or '未形成具体结论',
-                                   hypothesis.get('reason') or '仅有模型推断')
+                                   duration_text_ms(hypothesis.get('reason')) or '仅有模型推断')
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('cause') or '证据不足'
     if hypothesis.get('status')!='supported':return ''
@@ -620,7 +652,17 @@ def _hypothesis_detail(hypothesis):
             detail.get('waiting_thread_priority'),detail.get('blocker_thread_priority'),
             _number(detail.get('runnable_ns'))/1e6)
     if hypothesis.get('mechanism')=='cpu_scheduling_delay':
-        return hypothesis.get('reason') or '已观察到 Runnable 等待调度'
+        parts=[]
+        observed=hypothesis.get('observed_ns')
+        impact=hypothesis.get('impact_duration_ns')
+        candidate=hypothesis.get('candidate_impact_ns')
+        if isinstance(observed,(int,float)) and not isinstance(observed,bool):
+            parts.append('Runnable 状态时长 %.2f ms' % (observed/1e6))
+        if isinstance(impact,(int,float)) and not isinstance(impact,bool):
+            parts.append('影响时长 %.2f ms' % (impact/1e6))
+        if isinstance(candidate,(int,float)) and not isinstance(candidate,bool) and candidate!=impact:
+            parts.append('候选影响时长 %.2f ms' % (candidate/1e6))
+        return '；'.join(parts) or duration_text_ms(hypothesis.get('reason')) or '已观察到 Runnable 等待调度'
     if hypothesis.get('mechanism')=='cpu_supply':
         supply=hypothesis.get('supply_counterfactual') or {}
         ratio=supply.get('supply_ratio')
@@ -635,7 +677,7 @@ def _hypothesis_detail(hypothesis):
             detail.get('name') or hypothesis.get('function') or '线程',
             exclusive_ms,
             int(_number(detail.get('calls'))),exclusive_ms))
-    return hypothesis.get('reason') or '证据不足'
+    return duration_text_ms(hypothesis.get('reason')) or '证据不足'
 
 
 def _frame_vsync(finding):
@@ -958,6 +1000,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    rank=1, evidence=cause_detail,
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
+        if (finding.get('scope') or {}).get('platform'):
+            target['platform']=(finding.get('scope') or {})['platform']
         target['frame_display_name']=_frame_display_name(finding)
         from .frame_local_projection import frame_local_observation
         local_observation=frame_local_observation(finding)
@@ -1124,6 +1168,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
                                                        else 'joint_thread_time')
                 baseline_data['scheduler_threads']=_scheduler_threads(baseline)
+            if (baseline.get('scope') or {}).get('platform'):
+                baseline_data['platform']=(baseline.get('scope') or {})['platform']
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank)
         from .paired_frame_report import project_difference, project_causes, conclusion_mode
         measurements = project_difference(finding, baseline, trace_evidence) if baseline else []

@@ -81,6 +81,10 @@ int auxiliary(const PerfsageFrameAux& input,PerfsageFrameOutput& out,
         }
     }
     for (auto [a,b]:best) columns[0].insert(columns[0].end(),{a,b});
+    // Keep the low-priority threshold in its original numeric domain in saved
+    // facts. Normalize only this existing lower-is-higher comparison input.
+    if(input.priority_flags[3]==2) {runnable[1]=-runnable[1];runnable[2]=-runnable[2];}
+    else if(input.priority_flags[3]!=1)runnable[0]=0;
     auto status=perfsage_runnable_branch(out.priority_choices[2],out.priority_choices[3],runnable.data(),&out.runnable_branch);
     if (status) return status;
     status=perfsage_blocker_priority(input.blocker_states,blocker_duration,input.waiting_priority,

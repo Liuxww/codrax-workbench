@@ -137,7 +137,8 @@ struct EvidencePacket {
         const std::vector<std::int64_t>& calls,const std::vector<std::string>& names,
         const std::vector<std::int64_t>& call_states,std::int64_t runnable_duration,
         const std::vector<std::pair<std::int64_t,std::int64_t>>& scopes={},bool exact_scopes=false,
-        const std::uint32_t* cancelled=nullptr,const IoSourceIndex* io_index=nullptr);
+        const std::uint32_t* cancelled=nullptr,const IoSourceIndex* io_index=nullptr,
+        std::int64_t scheduler_priority_direction=-1);
     EvidencePacket(const EvidencePacket&)=delete;
     EvidencePacket& operator=(const EvidencePacket&)=delete;
     facts::Value project(const PerfsageFrameOutput&) const;

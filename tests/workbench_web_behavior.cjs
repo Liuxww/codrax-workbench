@@ -210,10 +210,10 @@ async function main() {
   assert.equal(get('tab-jobs').hidden,false);assert.equal(get('tab-assistant').hidden,true);
   assert.equal(get('job-search').value,'demo');assert.equal(get('job-status-filter').value,'running');
   assert.equal(get('refresh').disabled,false);
-  run("state.selectedJob='open-detail';$('job-detail').hidden=false;$('job-detail-backdrop').hidden=false");
+  run("state.selectedJob='conversation-report';state.detailJob='open-detail';$('job-detail').hidden=false;$('job-detail-backdrop').hidden=false");
   get('job-detail-backdrop').listeners.click();
   assert.equal(get('job-detail').hidden,true);assert.equal(get('job-detail-backdrop').hidden,true);
-  assert.equal(run('state.selectedJob'),null);
+  assert.equal(run('state.detailJob'),null);assert.equal(run('state.selectedJob'),'conversation-report');
   run("notice('已提交')");get('notice').listeners.click();assert.equal(get('notice').textContent,'');
   assert.match(css,/body>#notice[^}]*top:50%;left:50%/);
   assert.match(css,/\.detail\{top:50%;left:50%[^}]*border-radius:24px/);
@@ -355,7 +355,7 @@ async function main() {
   route=async()=>({body:{configuration_complete:true,checked_at:1,items:[{name:'Codrax',status:'discovered',runtime_status:'idle'}]}});await run('loadCodraxSlots()');assert.equal(get('codrax-slots').children[0].className,'slot-item slot-idle');assert.match(get('codrax-slots').children[0].title,/未接入分析/);assert.doesNotMatch(text(get('codrax-slots')),/当前无运行进程/);
   route=async()=>({body:{configuration_complete:true,checked_at:1,items:[{name:'Codrax',status:'discovered',runtime_status:'running'}]}});await run('loadCodraxSlots()');assert.equal(get('codrax-slots').children[0].className,'slot-item slot-busy');
   route=async()=>{throw Error('offline')};await run('loadCodraxSlots()');assert.match(get('codrax-summary').textContent,/无法确认/);assert.equal(get('codrax-slots').children.length,1);assert.equal(get('codrax-slots').children[0].className,'slot-item slot-unknown');
-  run("state.user={id:'u'};state.csrf='csrf';state.project={id:'p',allowed_actions:['analyze']}");
+  run("state.user={id:'u'};state.csrf='csrf';state.project={id:'p',allowed_actions:['analyze']};$('workspace').hidden=false");
   let current={id:'job',status:'running',allowed_actions:['cancel'],created:1,creation_choices:[{label:'分析平台',value:'安卓应用'},{label:'分析数据',value:'<script>unsafe</script>.ftrace'}],progress:{phase:'analysis',resources:{elapsed_seconds:3,peak_rss_bytes:1048576}}};
   let artifacts=[];
   route=async path=>({body:path==='/jobs/job' ? current : path.endsWith('/artifacts') ? {items:artifacts} : {items:[]}});
@@ -381,6 +381,17 @@ async function main() {
   await run('poll()');assert.match(text(get('job-detail-content')),/已完成/);assert.match(text(get('job-detail-content')),/未知不等于正常/);
   assert.equal(get('artifact-list').children[0].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/art/download');
   current={...current,status:'preparing',cancel_requested:true,allowed_actions:[]};await run("showJob('job')");assert.match(text(get('job-detail-content')),/尚未确认退出/);
+  // A delayed action refresh must not reopen a detail the user already closed.
+  let finishArchive;
+  route=async(path,options)=>path==='/jobs/archive-job/archive'&&options.method==='POST'
+    ?await new Promise(resolve=>finishArchive=resolve)
+    :{body:path==='/jobs/archive-job'?{id:'archive-job',status:'completed',result_storage:{state:'local'}}:{items:[]}};
+  await run("showJob('archive-job')");context.confirm=()=>true;
+  const archiveAction=run("jobActions({id:'archive-job',allowed_actions:['archive']})").children[0];
+  const archiving=archiveAction.listeners.click();await new Promise(setImmediate);
+  get('job-detail-close').listeners.click();finishArchive({body:{accepted:true}});await archiving;
+  assert.equal(get('job-detail').hidden,true);assert.equal(get('job-detail-backdrop').hidden,true);
+
   // A response for the previous selection must not overwrite a newer detail.
   let release;route=async path=>path==='/jobs/old' ? await new Promise(resolve=>release=resolve) : {body:path==='/jobs/new' ? {id:'new',status:'queued'} : {items:[]}};
   const old=run("showJob('old')");await run("showJob('new')");release({body:{id:'old',status:'completed'}});await old;assert.match(text(get('job-detail-content')),/new/);assert.doesNotMatch(text(get('job-detail-content')),/old/);
@@ -419,7 +430,7 @@ async function main() {
   assert.equal(run("jobTitle({display_name:'滑动测试',kind:'prepare'})"),'滑动测试');
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/report-table/download');
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='details').children[1].children.length,1);
-  get('job-detail-close').listeners.click();assert.equal(get('job-detail').hidden,true);assert.equal(run('state.selectedJob'),null);
+  get('job-detail-close').listeners.click();assert.equal(get('job-detail').hidden,true);assert.equal(run('state.detailJob'),null);
   // Assistant confirmations reuse the native submit path and never dispatch on planning.
   run("state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']};state.datasets=[{id:'dataset',assets:[{id:'asset-window',kind:'trace'}]}]");
   const timedDraft=run('analysisDraft()');assert.equal(timedDraft.kind,'fence-gap');assert.equal(timedDraft.windows[0].asset_id,'asset-window');assert.equal(timedDraft.windows[0].start_ms,1200);
@@ -473,7 +484,7 @@ async function main() {
   const summary=run("assistantAnalysisSummary({dataset_ids:['internal-data'],profile_id:'internal-profile',projectId:'internal-project',kind:'trace',mode:'frame_duration',frame_platform:'all',history_ids:[]})");
   assert.match(summary,/丢帧分析/);assert.match(summary,/帧耗时/);assert.match(summary,/安卓和鸿蒙/);
   assert.doesNotMatch(summary,/internal-|dataset_ids|profile_id|projectId|windows|\{/);
-  run("state.user={id:'u'};state.csrf='csrf';state.project={id:'p',allowed_actions:['analyze']}");
+  run("state.user={id:'u'};state.csrf='csrf';state.project={id:'p',allowed_actions:['analyze']};$('workspace').hidden=false");
   checked.checked=true;get('dataset-selection').children=[checked];get('mode-select').value='frame_duration';get('profile-select').value='profile';
   const beforeConfirmed=calls.filter(x=>x.path==='/projects/p/jobs').length;
   route=async()=>({body:{items:[],id:'confirmed'}});
@@ -700,6 +711,85 @@ async function main() {
   assert(selectedUploads.at(-2).path.includes('side=target'));
   assert(selectedUploads.at(-1).path.includes('side=baseline')); // Preserve the attachment roles through preparation.
   run("state.assistantAttachments=[]");
+  // Selecting a visible detail is an explicit report choice, unlike a poll refresh.
+  const manualJob='job-'+'f'.repeat(32);let manualBody;
+  route=async(path,options)=>{
+    if(path==='/assistant/plan'){manualBody=JSON.parse(options.body);return {body:{plan:{action:'chat',reply:'所选任务解释'}}};}
+    return {body:path===`/jobs/${manualJob}`?{id:manualJob,project_id:'p',status:'completed'}:{items:[]}};
+  };
+  run("state.assistantConversation=null;state.selectedJob=null;tab('jobs',true)");
+  await run(`showJob('${manualJob}')`);assert.equal(run('state.selectedJob'),manualJob);
+  get('job-detail-close').listeners.click();await run("sendAssistant('这个任务原因是什么')");
+  assert.equal(manualBody.selected_job_id,manualJob);
+  assert.equal(run('assistantConversations.find(x=>x.id===state.assistantConversation).selectedJob'),manualJob);
+  await run(`openAssistantJob('${manualJob}')`);
+  run("state.selectedJob='new-report-anchor'");await run('poll()');
+  assert.equal(run('state.selectedJob'),'new-report-anchor');
+  run('newAssistantConversation()');assert.equal(run('state.selectedJob'),null);
+
+  // Real openAssistant -> tab -> close -> save -> send, with no critical handler stub.
+  const reportJob='job-'+'d'.repeat(32),otherReportJob='job-'+'e'.repeat(32);
+  for(const streamedSend of [false,true]) {
+    context.ReadableStream=streamedSend?function(){}:undefined;
+    run("state.user={id:'u'};state.assistantAttachments=[];newAssistantConversation()");
+    const reportConversation=run('state.assistantConversation'),reportBodies=[];
+    let turn=0;
+    route=async(path,options)=>{
+      if(path==='/assistant/plan'||path==='/assistant/stream') {
+        const body=JSON.parse(options.body);reportBodies.push(body);turn++;
+        const result={plan:{action:'chat',reply:['RV OnBindView高负载','RV OnBindView解释','按已保存热点优化'][turn-1],...(turn===1?{report_job_id:reportJob}:{})}};
+        return streamedSend?{stream:[Buffer.from(JSON.stringify({type:'result',result})+'\n')]}:{body:result};
+      }
+      return {body:path===`/jobs/${reportJob}`?{id:reportJob,project_id:'p',status:'completed'}:{items:[]}};
+    };
+    await run("sendAssistant('ef81633e原因是什么')");
+    assert.equal(run('state.selectedJob'),reportJob);
+    await run(`openAssistantJob('${reportJob}')`);
+    assert.equal(get('job-detail').hidden,false);assert.equal(run('state.detailJob'),reportJob);
+    await run("sendAssistant('RV OnBindView是什么')"); // Opens chat, closes detail, preserves report.
+    assert.equal(get('job-detail').hidden,true);assert.equal(get('job-detail-backdrop').hidden,true);
+    assert.equal(run('state.detailJob'),null);assert.equal(run('state.selectedJob'),reportJob);
+    await run("sendAssistant('怎么优化')");
+    assert.equal(reportBodies[0].selected_job_id,undefined);
+    assert.equal(reportBodies[1].selected_job_id,reportJob);assert.equal(reportBodies[2].selected_job_id,reportJob);
+    assert.equal(reportBodies[2].history[2].content,'RV OnBindView是什么');
+    context.reportConversation=reportConversation;
+    assert.equal(run('assistantConversations.find(x=>x.id===reportConversation).selectedJob'),reportJob);
+    run('saveAssistantConversation(false)');
+    assert.equal(run('conversationSnapshot(assistantConversations.find(x=>x.id===reportConversation)).selected_job_id'),reportJob);
+    run('state.assistantExecuting=true');
+    for(const action of ['reports','download','job','evidence']) {
+      context.readPlan={action,job_id:reportJob,parameters:{evidence_id:'evidence'}};
+      await run('applyAssistantPlan(readPlan,state.generation)');
+      assert.equal(run('state.activeTab'),'assistant');assert.equal(get('job-detail-backdrop').hidden,true);
+    }
+    run('state.assistantExecuting=false');
+    const priorPoll=calls.length;await run('poll()');
+    assert(!calls.slice(priorPoll).some(x=>x.path===`/jobs/${reportJob}`));
+    assert.equal(get('job-detail-backdrop').hidden,true);
+    // Closing or switching pages invalidates an in-flight detail read.
+    for(const switchPage of [false,true]) {
+      let releaseDetail;route=async(path)=>path==='/jobs/late-detail'?await new Promise(resolve=>releaseDetail=resolve):{body:{items:[]}};
+      run("tab('jobs',true)");const late=run("showJob('late-detail')");await new Promise(setImmediate);
+      if(switchPage)run("tab('assistant',true)");else get('job-detail-close').listeners.click();
+      releaseDetail({body:{id:'late-detail',status:'completed'}});await late;
+      assert.equal(get('job-detail-backdrop').hidden,true);assert.equal(get('job-detail').hidden,true);
+      assert.equal(run('state.selectedJob'),reportJob);
+    }
+  }
+  context.ReadableStream=undefined;
+  // A late report binding stays with its originating chat and never the newly visible chat.
+  let releaseAnchor;
+  route=async(path)=>path==='/assistant/plan'?await new Promise(resolve=>releaseAnchor=resolve):{body:{items:[]}};
+  const originChat=run('state.assistantConversation'),lateAnchor=run("sendAssistant('继续解释这个报告')");await new Promise(setImmediate);
+  run('newAssistantConversation()');const newChat=run('state.assistantConversation');assert.notEqual(originChat,newChat);
+  assert.equal(run('state.selectedJob'),null);
+  releaseAnchor({body:{plan:{action:'chat',reply:'旧对话解释',report_job_id:otherReportJob}}});await lateAnchor;
+  assert.equal(run('state.selectedJob'),null);context.originChat=originChat;
+  assert.equal(run('assistantConversations.find(x=>x.id===originChat).selectedJob'),otherReportJob);
+  run('selectAssistantConversation(originChat)');await new Promise(setImmediate);
+  assert.equal(run('state.selectedJob'),otherReportJob);assert.equal(get('job-detail-backdrop').hidden,true);
+
   // Requests do not lock navigation, new conversations or destroy the next draft.
   let finishPlan;
   route=async path=>path==='/assistant/plan' ? await new Promise(resolve=>{finishPlan=resolve;}) : {body:{items:[]}};
@@ -866,6 +956,8 @@ async function main() {
   await run("fillAssistantAnalysis({})");assert.equal(get('analysis-application').value,'');
   run("renderAssistantJobProgress(document.getElementById('app-check-progress'),{id:'job-check',status:'completed',progress:{application_checks:[{message:'已检查微信：未观测到启动过程，保留默认分析结果。'}]}})");
   assert.match(text(get('app-check-progress')),/已检查微信.*保留默认分析结果/);
+  run("state.detailJob='last';$('job-detail').hidden=false;$('job-detail-backdrop').hidden=false;signedOut()");
+  assert.equal(run('state.detailJob'),null);assert.equal(run('state.selectedJob'),null);assert.equal(get('job-detail-backdrop').hidden,true);
   console.log('UI behavior checks passed: restart recovery, release fencing and existing flows');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

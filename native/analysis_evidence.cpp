@@ -1,4 +1,5 @@
 #include "analysis_evidence.h"
+#include "priority_semantics.h"
 #include "interval_sets.h"
 #include <algorithm>
 #include <map>
@@ -636,7 +637,7 @@ std::vector<const IoAccessFact*> IoAccessIndex::file_accesses(I tid,I start,I en
 EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         const std::vector<I>& calls,const std::vector<std::string>& names,
         const std::vector<I>& call_states,I runnable_duration,const std::vector<std::pair<I,I>>& scopes,
-        bool exact_scopes,const std::uint32_t* cancelled,const IoSourceIndex* io_index) {
+        bool exact_scopes,const std::uint32_t* cancelled,const IoSourceIndex* io_index,I scheduler_priority_direction) {
     evidence_thread_id=tid;
     this->cancelled=cancelled;
     if(store.metadata.at("source_ref_kind").text()=="sqlite_row_id"||
@@ -895,7 +896,10 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     auxiliary.blocker_states=blocker_states.data();auxiliary.priority_flags=priority_flags.data();
     const auto prior=std::upper_bound(points.begin(),points.end(),end,[](I t,const auto& point){return t<point.stamp;});
     if(prior!=points.begin()){priority_flags[0]=1;auxiliary.waiting_priority=double((prior-1)->a);}
-    priority_flags[3]=1; // All supported native SYS platforms use lower number = higher priority.
+    if(scheduler_priority_direction<0)
+        scheduler_priority_direction=resolve_priority_semantics({},store.metadata.at("source_format").text(),{}).direction;
+    if(scheduler_priority_direction>2)throw std::invalid_argument("invalid scheduler priority direction");
+    priority_flags[3]=scheduler_priority_direction;
     auxiliary.target_priorities=priorities.data();auxiliary.target_priority_count=priorities.size()/3;
     auxiliary.low_minimum_ms=1;auxiliary.low_minimum_ratio=.5;auxiliary.runnable_duration=runnable_duration;
     auxiliary.diagnostic_functions=diagnostics.data();auxiliary.diagnostic_function_count=diagnostics.size()/2;

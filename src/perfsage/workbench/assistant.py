@@ -140,15 +140,31 @@ def version_analysis_draft(message,context):
     bare=bool(prefixed or re.fullmatch(r'\s*(?:[A-Za-z0-9]+(?:[._@+\-][A-Za-z0-9]+)+|\d{4,}|[A-Za-z]+\d[A-Za-z0-9_.@+\-]*)\s*(?:版本)?\s*',message))
     if re.search(r'\.(?:sys|ftrace|systrace|zip|xlsx)\s*$',message,re.I) and not prefixed:bare=False
     if not bare and not any(word in message for word in ('分析','丢帧','启动')):return None
-    matches=re.findall(r'版本(?:号)?\s*[:：]?\s*[`“"]?([A-Za-z0-9][A-Za-z0-9_.@+\-]*)|([A-Za-z0-9][A-Za-z0-9_.@+\-]*)\s*版本',message)
-    names=list(dict.fromkeys(left or right for left,right in matches))
+    token=r'[A-Za-z0-9][A-Za-z0-9_.@+\-]*(?:\([A-Za-z0-9_.@+\-]+\)|（[A-Za-z0-9_.@+\-]+）)?'
+    matches=list(re.finditer(r'版本(?:号)?\s*[:：]?\s*[`“"]?('+token+r')|('+token+r')\s*版本',message))
+    names=list(dict.fromkeys(match.group(1) or match.group(2) for match in matches))
     if prefixed:names=[prefixed.group(1)]
     elif bare and not names:names=[re.sub(r'^版本(?:号)?\s*[:：]?\s*|\s*版本$','',message.strip())]
     if not names:return None
-    if len(names)!=1:return dict(action='chat',reply='检测到多个版本，请先明确本次分析的目标版本；版本对比可在数据接入中分别选择目标和基线。')
+    if len(names)!=1 or len(matches)>1:return dict(action='chat',reply='检测到多个版本，请先明确本次分析的目标版本；版本对比可在数据接入中分别选择目标和基线。')
+    if matches and re.match(r'\.(?:sys|ftrace|systrace|zip|xlsx|json|html)(?![A-Za-z0-9_])',message[matches[0].end():],re.I):return None
     parameters=dict(version_name=names[0],analysis_kind='startup' if '启动' in message else 'trace')
     product=re.search(r'产品\s*[:：]?\s*[`“"]?([^\s`”"，,]+?)(?:\s|的?版本)',message)
     if product:parameters['product_name']=product.group(1)
+    elif matches:
+        # The explicit device/product prefix also belongs to the complete
+        # version label. Retain both literals: product filtering must never
+        # shorten the version sent to the provider's exact unique lookup.
+        prefix=message[:matches[0].start()].strip()
+        prefix=re.sub(r'^\s*(?:请(?:你)?\s*)?(?:帮我|帮忙|麻烦(?:你)?|给我)?\s*(?:分析|检查|查看)(?:一下)?\s*','',prefix).strip()
+        if re.search(r'\.(?:sys|ftrace|systrace|zip|xlsx|json|html)$',prefix,re.I):return None
+        if (prefix and len(prefix)<=128 and prefix not in ('这个','该','当前','这些','全部','所有','版本','数据') and
+                re.fullmatch(r'[\w\u4e00-\u9fff][\w\u4e00-\u9fff .+()（）\-]*',prefix)):
+            if matches[0].group(2):
+                start=message.rfind(prefix,0,matches[0].start(2))
+                parameters['version_name']=message[start:matches[0].end(2)]
+                parameters['product_name']=prefix
+            elif prefix:return dict(action='chat',reply='请使用完整版本名称指定目标版本；仅在明确指定产品时使用“产品…的版本…”格式。')
     platform=requested_frame_platform(message)
     if platform:parameters['frame_platform']=platform
     if '雷达' in message:parameters['mode']='jank_event_sync'

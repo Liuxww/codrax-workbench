@@ -213,23 +213,11 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     render();
   }
 
-  function sceGapCollectionView(){
-    const g=sceObject(REPORT_DATA?.saved_core_evidence?.gap_collection);
-    const counters=sceObject(g.counters);
-    let markup=`<p>采集状态：${esc(sceWord(g.state||g.status))}；覆盖：${esc(sceWord(g.coverage))}；原因：${esc(sceWord(g.reason))}${g.error?`；错误：${esc(sceWord(g.error))}`:''}。</p>`;
-    markup+=sceTable(['计数','值'],Object.keys(counters).map(key=>[key,sceNum(counters[key])]));
-    markup+=sceNote(g.status==='not_recorded'
-      ? '未保存缺口采集状态，记为未记录；不代表没有缺口，也不代表相关能力已实现或已批准。'
-      : '采集只覆盖已保存原生审计缺口的有界范围；collected 不代表完整调查、研究完成、实施、批准或业务收益。');
-    sceBlock('sceGapCollection',markup);
-  }
-
   function renderSavedCoreEvidence(){
     if(!document.getElementById('page-root-cause'))return;
     sceHistoryView();
     sceResponsibilityView();
     sceSolutionsView();
-    sceGapCollectionView();
   }
 
   (function bindSavedCoreEvidence(){
@@ -349,9 +337,10 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
 
 function schedulerMetrics(data){
     const participants=Array.isArray(data?.scheduler_threads) ? data.scheduler_threads : null;
-    const columns=participants || [
+    const harmony=['harmony','openharmony'].includes(data?.platform);
+    const columns=(participants || [
       {role:'main',available:data?.scheduler_accounting!=='joint_thread_time',metrics:data?.scheduler_accounting==='joint_thread_time'?[]:data?.metrics || []},
-      {role:'render',available:false,metrics:[]}];
+      {role:'render',available:false,metrics:[]}]).filter(thread=>!harmony||thread.role!=='render');
     return `<div class="thread-scheduler-grid">${columns.map(thread=>{
       const rows=thread.metrics || [];
       const label=thread.role==='render'?'渲染线程':thread.role==='composition'?'CompThread':'主线程';
@@ -1146,7 +1135,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
             <div class="core-impact-badge">
               影响 ${esc(issue.affected_frames ?? 0)} 帧（${esc(issue.total_frame_ratio ?? 0)}%）
-              ${issue.aggregation_basis==='frame_primary_conclusion'?`<br>${issue.measured_impact_ms==null?'影响时长待量化':`已量化 ${issue.impact_exact?'':'至少 '}${esc(displayNumber(issue.measured_impact_ms))} ms`}`:''}
+              ${issue.aggregation_basis==='frame_primary_conclusion'?`<br>${issue.measured_impact_ms==null?'影响时长待量化':`影响时长 ${issue.impact_exact?'':'至少 '}${esc(displayNumber(issue.measured_impact_ms))} ms`}`:''}
             </div>
           </div>
 
@@ -1564,7 +1553,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const rows=(progressiveData().cross_frame_patterns||[])
       .filter(row=>row?.scope?.app_name===appName)
       .sort((a,b)=>Number(b?.impact?.affected_jank_frames||0)-Number(a?.impact?.affected_jank_frames||0));
-    if(!rows.length)return `<section class="capability-card application-patterns"><h4>跨帧规律与影响范围</h4><div class="empty-state">当前应用尚未形成可重复验证的跨帧规律</div></section>`;
+    if(!rows.length)return '';
     const total=Math.max(1,Number(REPORT_DATA.overview?.application_distribution?.find(row=>row.app_name===appName)?.target_count||0));
     return `<section class="capability-card application-patterns"><h4>跨帧规律与影响范围</h4><div class="application-pattern-list">${rows.slice(0,8).map((row,index)=>{
       const affected=Number(row?.impact?.affected_jank_frames||row?.impact?.affected_frames||0);
@@ -1572,14 +1561,40 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return `<article class="application-pattern-row"><span class="priority-rank">${index+1}</span><div class="application-pattern-copy"><strong>${esc(row.title||'跨帧规律')}</strong><span>${esc(row.why||'')}</span></div><div class="application-pattern-impact"><strong>${esc(affected)} 帧</strong><span>${esc(row.reproduction?.label||'')}</span><i><b style="width:${ratio}%"></b></i></div></article>`;
     }).join('')}</div></section>`;
   }
+  function applicationRootSummaries(){
+    const roots=REPORT_DATA.overview?.core_issues||[];
+    if(applicationRootSummaries.input===roots)return applicationRootSummaries.index;
+    const index=new Map();
+    roots.forEach((issue,issueIndex)=>{
+      const byApp=new Map();
+      (issue.main_atom_operations||[]).forEach((location,locationIndex)=>{
+        const app=location?.app_name,count=location?.affected_frames;
+        if(!app||!Number.isFinite(count)||count<=0)return;
+        if(!byApp.has(app))byApp.set(app,{title:issue.root_cause||issue.summary||'已保存问题',count:0,locations:[],issueIndex});
+        const row=byApp.get(app);row.count+=count;
+        row.locations.push({caseName:location.test_scene_name,operation:location.atom_scene_operation,count,locationIndex});
+      });
+      byApp.forEach((row,app)=>{if(!index.has(app))index.set(app,[]);index.get(app).push(row);});
+    });
+    index.forEach(rows=>rows.sort((a,b)=>b.count-a.count||a.issueIndex-b.issueIndex));
+    applicationRootSummaries.input=roots;applicationRootSummaries.index=index;return index;
+  }
+  function applicationRootSummary(appName){
+    const rows=applicationRootSummaries().get(appName)||[];
+    if(!rows.length)return '';
+    return `<p class="application-root-summary">已保存结果中，${rows.slice(0,3).map(row=>{
+      const places=[...row.locations].sort((a,b)=>b.count-a.count||a.locationIndex-b.locationIndex).slice(0,2)
+        .filter(p=>p.caseName||p.operation).map(p=>`${[p.caseName,p.operation].filter(Boolean).join(' / ')}（${p.count} 帧）`);
+      return `${esc(row.title)}涉及 ${esc(row.count)} 帧${places.length?`，见 ${places.map(esc).join('、')}`:''}`;
+    }).join('；')}。${rows.length>3?'其他已保存问题可在根因详情中查看。':''}</p>`;
+  }
   function applicationSummaryView(appName,distribution){
-    const target=Number(distribution?.target_count||0),baseline=Number(distribution?.baseline_count||0);
-    const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
-    const delta=target-baseline;
-    const validation=(progressiveData().analysis_coverage?.frame_diagnosis_by_application||{})[appName]
-      ||progressiveData().analysis_coverage?.hypothesis_validation||{};
-    const explained=Number(validation.explained_target_frames||0),unexplained=Number(validation.unexplained_target_frames||0);
-    return `<section class="capability-card application-summary-card"><div><span class="panel-kicker">应用结论</span><h3>${esc(appName)}</h3><p>${hasBaseline?`目标丢帧 ${target} 帧，基线 ${baseline} 帧，${delta>0?`增加 ${delta} 帧`:delta<0?`减少 ${-delta} 帧`:'数量持平'}。`:`共发现 ${target} 个丢帧。`}</p></div><div class="application-summary-metrics"><span>目标<strong>${esc(target)}</strong></span>${hasBaseline?`<span>基线<strong>${esc(baseline)}</strong></span><span>差值<strong class="${delta>0?'value-up':delta<0?'value-down':''}">${delta>0?'+':''}${esc(delta)}</strong></span>`:''}<span>帧内已定位<strong>${esc(explained)}</strong></span><span>原因未明<strong>${esc(unexplained)}</strong></span></div></section>`;
+    const target=distribution?.target_count,baseline=distribution?.baseline_count;
+    const hasBaseline=REPORT_DATA.report_layout?.has_baseline===true&&Number.isFinite(baseline);
+    const delta=hasBaseline&&Number.isFinite(target)?target-baseline:null;
+    const validation=(progressiveData().analysis_coverage?.frame_diagnosis_by_application||{})[appName];
+    const count=value=>Number.isFinite(value)?esc(value):'未记录';
+    return `<section class="capability-card application-summary-card"><div><span class="panel-kicker">应用结论</span><h3>${esc(appName)}</h3><p>${hasBaseline?`目标丢帧 ${count(target)} 帧，基线 ${count(baseline)} 帧${delta!=null?`，${delta>0?`增加 ${delta} 帧`:delta<0?`减少 ${-delta} 帧`:'数量持平'}`:''}。`:`本次保存 ${count(target)} 个丢帧。`}</p>${applicationRootSummary(appName)}</div><div class="application-summary-metrics"><span>目标<strong>${count(target)}</strong></span>${hasBaseline?`<span>基线<strong>${count(baseline)}</strong></span><span>差值<strong>${delta==null?'未记录':esc(delta)}</strong></span>`:''}${validation?`<span>帧内已定位<strong>${count(validation.explained_target_frames)}</strong></span><span>原因未明<strong>${count(validation.unexplained_target_frames)}</strong></span>`:''}</div></section>`;
   }
   function qualityBadge(status){
     const labels={valid:"可用",suspect:"可疑",invalid:"隔离",not_evaluated:"未评估"};
@@ -1652,10 +1667,48 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function lensUnit(name){
     return {gpu_submission:"帧数",lifecycle:"累计时长 ms",io_file:"出现次数",caller:"出现帧数",compute_supply:"平均供给（1=单大核满供给）",blocking_threads:"累计阻塞 ms",high_load_threads:"等效大核 ms",frame_func_info:"运行时长 ms"}[name]||"数值";
   }
+  function lensBaselineAvailable(item){
+    return REPORT_DATA.report_layout?.has_baseline===true && Number(item?.baseline_coverage?.available_count)>0;
+  }
+  function lensCoverage(side){
+    return Number.isFinite(side?.available_count)&&Number.isFinite(side?.total_count)?`${side.available_count}/${side.total_count}`:'未记录';
+  }
+  function lensValue(value,available=true){return available&&Number.isFinite(value)?displayNumber(value):'未取得';}
+  // UI-only pages retain references to saved rows and materialize at most 20 rows.
+  function lensPageState(){
+    if(!lensPageState.value)lensPageState.value={next:0,tables:new Map(),document:null};
+    return lensPageState.value;
+  }
+  function lensPageMarkup(id,state){
+    const pages=Math.max(1,Math.ceil(state.rows.length/20));state.page=Math.min(state.page,pages-1);
+    const body=state.rows.slice(state.page*20,state.page*20+20).map(state.renderRow).join('');
+    return `<div class="matrix-wrap"><table><thead><tr>${state.headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div><nav class="core-issue-pager" aria-label="表格分页"><span>共 ${state.rows.length} 项 · 第 ${state.page+1} / ${pages} 页</span>${pages>1?`<button class="pager-btn" data-lens-page="${id}" data-page="${state.page-1}" ${state.page===0?'disabled':''}>上一页</button><button class="pager-btn" data-lens-page="${id}" data-page="${state.page+1}" ${state.page===pages-1?'disabled':''}>下一页</button>`:''}</nav>`;
+  }
+  function lensPagedTable(headers,rows,renderRow){
+    const registry=lensPageState(),id=`lens-table-${++registry.next}`;
+    registry.tables.set(id,{headers,rows,renderRow,page:0});
+    if(registry.document!==document){
+      document.addEventListener('click',event=>{
+        const button=event.target?.closest?.('[data-lens-page]');if(!button||button.disabled)return;
+        const state=registry.tables.get(button.dataset.lensPage),host=document.getElementById(button.dataset.lensPage);
+        if(!state||!host)return;const page=Number(button.dataset.page);
+        if(!Number.isInteger(page)||page<0||page>=Math.ceil(state.rows.length/20))return;
+        state.page=page;host.innerHTML=lensPageMarkup(button.dataset.lensPage,state);
+      });registry.document=document;
+    }
+    return `<div id="${id}" data-lens-table>${lensPageMarkup(id,registry.tables.get(id))}</div>`;
+  }
+  function resetLensPages(root){
+    root?.querySelectorAll('[data-lens-table]').forEach(host=>{const state=lensPageState().tables.get(host.id);if(state){state.page=0;host.innerHTML=lensPageMarkup(host.id,state);}});
+  }
+  function pruneLensPages(){
+    lensPageState().tables.forEach((_,id)=>{if(!document.getElementById(id))lensPageState().tables.delete(id);});
+  }
   function detailComparisonTable(item){
-    const rows=item.comparison_rows||[], total=Number(item.comparison_total_count||rows.length), unit=lensUnit(item.lens);
-    if(!rows.length)return '<span class="lens-no-detail">无可比较明细</span>';
-    return `<details class="lens-detail"><summary>查看明细（${esc(Math.min(rows.length,total))}/${esc(total)}项）</summary><div class="lens-detail-wrap"><table><thead><tr><th>对象</th><th>目标版本</th><th>基线版本</th><th>差值</th><th>单位</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(lensItemLabel(item.lens,row.item))}</td><td>${esc(displayNumber(row.target_value))}</td><td>${esc(displayNumber(row.baseline_value))}</td><td class="${Number(row.delta)>0?'value-up':Number(row.delta)<0?'value-down':''}">${Number(row.delta)>0?'+':''}${esc(displayNumber(row.delta))}</td><td>${esc(unit)}</td></tr>`).join("")}</tbody></table></div></details>`;
+    const rows=item.comparison_rows||[],total=Number(item.comparison_total_count||rows.length),unit=lensUnit(item.lens),baseline=lensBaselineAvailable(item);
+    if(!rows.length)return '<span class="lens-no-detail">未保存可展示明细</span>';
+    const headers=['对象','目标版本',...(baseline?['基线版本','差值']:[]),'单位'];
+    return `<details class="lens-detail"><summary>查看明细（已保存 ${rows.length}/${total} 项）</summary>${lensPagedTable(headers,rows,row=>`<tr><td>${esc(lensItemLabel(item.lens,row.item))}</td><td>${esc(lensValue(row.target_value,Number(item.target_coverage?.available_count)>0))}</td>${baseline?`<td>${esc(lensValue(row.baseline_value))}</td><td>${esc(lensValue(row.delta,Number(item.target_coverage?.available_count)>0))}</td>`:''}<td>${esc(unit)}</td></tr>`)}</details>`;
   }
   function isLensRegression(lens,row){
     const delta=Number(row?.delta||0),name=String(row?.item||"");
@@ -1665,28 +1718,44 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(lens==="lifecycle")return delta>0;
     return delta>0;
   }
-  function lensTables(rows,title,summaryOnly=false){
-    if(!rows?.length)return '<div class="empty-state">当前范围没有可用的系统事实</div>';
+  function lensHighlights(items){
+    const lines=[];
+    for(const item of items){
+      const target=Number(item.target_coverage?.available_count)>0,baseline=lensBaselineAvailable(item);
+      if(!target)continue;
+      const changes=baseline?(item.changes||[]).filter(row=>Number.isFinite(row.delta)&&row.delta!==0):[];
+      const facts=changes.length?changes:(baseline?[]:(item.comparison_rows||[]).filter(row=>Number.isFinite(row.target_value)));
+      for(const row of facts.slice(0,1)){
+        const object=lensItemLabel(item.lens,row.item),unit=lensUnit(item.lens);
+        lines.push(`${lensLabel(item.lens)}：${object}${baseline?`较基线${row.delta>0?'增加':'减少'} ${displayNumber(Math.abs(row.delta))}`:`本次记录 ${displayNumber(row.target_value)}`} ${unit}（目标覆盖 ${lensCoverage(item.target_coverage)}${baseline?`，基线覆盖 ${lensCoverage(item.baseline_coverage)}`:''}）`);
+      }
+      if(lines.length>=3)break;
+    }
+    return lines.length?`<div class="application-resource-highlights"><strong>重点发现</strong><ul>${lines.map(line=>`<li>${esc(line)}</li>`).join('')}</ul><p class="muted">以上为已保存的资源事实${REPORT_DATA.report_layout?.has_baseline===true?'与可用比较':''}，不单独证明根因。</p></div>`:'';
+  }
+  function lensTables(rows,title,summaryOnly=false,context={}){
+    if(!rows?.length)return '';
     const groups=new Map();
-    rows.forEach(item=>{const key=item.lens||"unknown";if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);});
+    rows.forEach(item=>{const key=item.lens||'unknown';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);});
     const tables=[...groups.entries()].map(([lens,items])=>{
       let tableRows=[];
-      items.forEach(item=>{const changed=new Set((item.changes||[]).map(row=>String(row.item))),scope=scopeLabel(item.scope_key),targetCoverage=`${item.target_coverage?.available_count??0}/${item.target_coverage?.total_count??0}`,baselineCoverage=`${item.baseline_coverage?.available_count??0}/${item.baseline_coverage?.total_count??0}`;let details=item.comparison_rows||[];if(summaryOnly)details=details.filter(row=>changed.has(String(row.item))&&isLensRegression(lens,row));details.forEach(row=>tableRows.push({scope,row,targetCoverage,baselineCoverage}));});
+      items.forEach(item=>{const changed=new Set((item.changes||[]).map(row=>String(row.item)));let details=item.comparison_rows||[];
+        if(summaryOnly)details=details.filter(row=>lensBaselineAvailable(item)&&changed.has(String(row.item))&&isLensRegression(lens,row));
+        details.forEach(row=>tableRows.push({item,row}));});
       if(summaryOnly)tableRows=tableRows.sort((a,b)=>Math.abs(Number(b.row.delta||0))-Math.abs(Number(a.row.delta||0))).slice(0,5);
-      const body=tableRows.length?tableRows.map(({scope,row,targetCoverage,baselineCoverage})=>`<tr><td>${esc(scope)}</td><td>${esc(lensItemLabel(lens,row.item))}</td><td>${esc(displayNumber(row.target_value))}</td><td>${esc(displayNumber(row.baseline_value))}</td><td class="value-up">${Number(row.delta)>0?'+':''}${esc(displayNumber(row.delta))}</td><td>${esc(lensUnit(lens))}</td><td title="目标覆盖 / 基线覆盖">${esc(targetCoverage)} / ${esc(baselineCoverage)}</td></tr>`).join(""):`<tr><td colspan="7" class="lens-no-regression">未发现方向明确的劣化项</td></tr>`;
-      return `<article class="lens-perspective-table"><div class="lens-perspective-head"><div><h4>${esc(lensLabel(lens))}</h4><p>${summaryOnly?"仅列出方向明确且已达到变化门槛的劣化项。":"展示当前粒度的完整目标与基线明细。"}</p></div><span>${esc(tableRows.length)}项</span></div><div class="matrix-wrap lens-perspective-wrap"><table><thead><tr><th>${summaryOnly?"劣化应用 / 用例":"范围"}</th><th>对象</th><th>目标版本</th><th>基线版本</th><th>差值</th><th>单位</th><th>目标/基线覆盖</th></tr></thead><tbody>${body}</tbody></table></div></article>`;
-    }).join("");
-    return `<section class="lens-tables"><div class="priority-chart-heading"><h3>${esc(title)}</h3><span>${summaryOnly?"每个视角使用独立表格；总览仅显示明显劣化，完整数据请到对应粒度页面查看。":"每个视角使用独立表格；事实覆盖不足时不比较、不以0替代。"}</span></div><div class="lens-table-stack">${tables}</div></section>`;
+      if(!tableRows.length)return '';
+      const baseline=items.some(lensBaselineAvailable),hideScope=Boolean(context.appName)&&items.every(item=>item.scope==='application'&&item.scope_key?.length===1&&item.scope_key[0]===context.appName);
+      const headers=[...(!hideScope?[summaryOnly?'劣化应用 / 用例':'范围']:[]),'对象','目标版本',...(baseline?['基线版本','差值']:[]),'单位',baseline?'目标/基线覆盖':'目标覆盖'];
+      const render=({item,row})=>{const t=Number(item.target_coverage?.available_count)>0,b=lensBaselineAvailable(item);return `<tr>${hideScope?'':`<td>${esc(scopeLabel(item.scope_key))}</td>`}<td>${esc(lensItemLabel(lens,row.item))}</td><td>${esc(lensValue(row.target_value,t))}</td>${baseline?`<td>${esc(lensValue(row.baseline_value,b))}</td><td>${esc(lensValue(row.delta,t&&b))}</td>`:''}<td>${esc(lensUnit(lens))}</td><td>${esc(lensCoverage(item.target_coverage))}${baseline?` / ${b?esc(lensCoverage(item.baseline_coverage)):'未取得'}`:''}</td></tr>`;};
+      const table=context.appName?lensPagedTable(headers,tableRows,render):`<div class="matrix-wrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${tableRows.map(render).join('')}</tbody></table></div>`;
+      return `<article class="lens-perspective-table"><h4>${esc(lensLabel(lens))}</h4>${table}</article>`;
+    }).join('');
+    return tables?`<section class="lens-tables"><div class="priority-chart-heading"><h3>${esc(title)}</h3></div>${context.appName?`<details class="application-data"><summary>展开系统指标明细</summary>${tables}</details>`:tables}</section>`:'';
   }
   function lensCard(item){
-    const changes=(item.changes||[]).slice(0,5);
-    const coverage=(side)=>`${side?.available_count??0}/${side?.total_count??0}`;
-    return `<article class="lens-card">
-      <div class="lens-head"><strong>${esc(item.lens)}</strong><span>${esc(item.statistical_unit||"")}</span></div>
-      <p>${esc(item.conclusion||"")}</p>
-      <div class="lens-coverage">目标覆盖 ${esc(coverage(item.target_coverage))} · 基线覆盖 ${esc(coverage(item.baseline_coverage))} · ${esc(item.availability||"")}</div>
-      ${changes.length?`<ul class="lens-change-list">${changes.map(c=>`<li><span>${esc(lensItemLabel(item.lens,c.item))}</span><strong>${esc(displayNumber(c.target_value))} / ${esc(displayNumber(c.baseline_value))} (${Number(c.delta)>=0?"+":""}${esc(displayNumber(c.delta))})</strong></li>`).join("")}</ul>`:""}
-    </article>`;
+    const baseline=lensBaselineAvailable(item),target=Number(item.target_coverage?.available_count)>0;
+    const changes=(baseline?item.changes||[]:item.comparison_rows||[]).slice(0,5);
+    return `<article class="lens-card"><div class="lens-head"><strong>${esc(lensLabel(item.lens))}</strong><span>${esc(item.statistical_unit||'')}</span></div><p>${esc(item.conclusion||'')}</p><div class="lens-coverage">目标覆盖 ${esc(lensCoverage(item.target_coverage))}${baseline?` · 基线覆盖 ${esc(lensCoverage(item.baseline_coverage))}`:''}</div>${changes.length?`<ul class="lens-change-list">${changes.map(c=>`<li><span>${esc(lensItemLabel(item.lens,c.item))}</span><strong>${esc(lensValue(c.target_value,target))}${baseline?` / ${esc(lensValue(c.baseline_value))}（差值 ${esc(lensValue(c.delta,target))}）`:''}</strong></li>`).join('')}</ul>`:''}</article>`;
   }
   function crossFrameInsightList(item){
     const key=String(item?.frame_key||"");
@@ -1714,18 +1783,20 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       (lenses.application||[]).forEach(item=>{const name=item.scope_key?.[0]||'未知应用';if(!evidenceGroups.has(name))evidenceGroups.set(name,[]);evidenceGroups.get(name).push(item);});
       const distribution=new Map((REPORT_DATA.overview?.application_distribution||[]).map(row=>[row.app_name,row]));
       const patternApplications=(progressiveData().cross_frame_patterns||[]).map(row=>row?.scope?.app_name).filter(Boolean);
-      const names=[...new Set([...distribution.keys(),...evidenceGroups.keys(),...patternApplications])];
-      const workspace=names.length?`<div class="application-workspace cross-application-workspace"><nav class="application-nav" aria-label="应用选择"><label>查找应用<input type="search" placeholder="输入应用名" aria-label="查找应用"></label><div class="application-nav-items">${names.map((name,index)=>{const row=distribution.get(name)||{};return `<button type="button" data-name="${esc(name)}" aria-pressed="${index===0}"><strong>${esc(name)}</strong><span>丢帧 ${esc(row.target_count??0)} 帧</span></button>`;}).join('')}</div><p class="application-nav-empty" hidden>没有符合条件的应用</p></nav><div class="application-detail">${names.map((name,index)=>{const row=distribution.get(name)||{};return `<article class="application-section capability-layout" data-app-name="${esc(name)}" ${index?'hidden':''}>${applicationSummaryView(name,row)}${applicationPatternView(name)}<section class="capability-card application-system-proof"><h4>系统资源与绘帧规律</h4>${lensTables(evidenceGroups.get(name)||[],'系统指标详情')}</section></article>`;}).join('')}</div></div>`:'';
+      const names=[...new Set([...distribution.keys(),...evidenceGroups.keys(),...patternApplications,...(REPORT_DATA.root_cause_evidence?.scope_views?.application||[]).map(row=>row.app_name).filter(Boolean)])];
+      const workspace=names.length?`<div class="application-workspace cross-application-workspace"><nav class="application-nav" aria-label="应用选择"><label>查找应用<input type="search" placeholder="输入应用名" aria-label="查找应用"></label><div class="application-nav-items">${names.map((name,index)=>{const row=distribution.get(name)||{};return `<button type="button" data-name="${esc(name)}" aria-pressed="${index===0}"><strong>${esc(name)}</strong><span>丢帧 ${esc(row.target_count??0)} 帧</span></button>`;}).join('')}</div><p class="application-nav-empty" hidden>没有符合条件的应用</p></nav><div class="application-detail">${names.map((name,index)=>{const row=distribution.get(name)||{};return `<article class="application-section capability-layout" data-app-name="${esc(name)}" ${index?'hidden':''}>${applicationSummaryView(name,row)}<section class="capability-card" data-root-evidence-app="${esc(name)}"></section>${applicationPatternView(name)}${(evidenceGroups.get(name)||[]).some(x=>(x.comparison_rows||[]).length)?`<section class="capability-card application-system-proof"><h4>系统资源与绘帧规律</h4>${lensHighlights(evidenceGroups.get(name)||[])}${lensTables(evidenceGroups.get(name)||[],'系统指标详情',false,{appName:name})}</section>`:''}</article>`;}).join('')}</div></div>`:'';
       app.innerHTML=workspace||'<div class="empty-state">当前没有可识别的应用级数据</div>';
       const nav=app.querySelector('.application-nav');
       if(nav){
         const sections=[...app.querySelectorAll('.application-section')],buttons=[...nav.querySelectorAll('button[data-name]')];
-        const select=name=>{sections.forEach(section=>section.hidden=section.dataset.appName!==name);buttons.forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.name===name)));};
+        const select=name=>{sections.forEach(section=>{section.hidden=section.dataset.appName!==name;if(!section.hidden)resetLensPages(section);});buttons.forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.name===name)));};
         buttons.forEach(button=>button.addEventListener('click',()=>select(button.dataset.name)));
         const input=nav.querySelector('input');
         input.addEventListener('input',()=>{const query=input.value.trim().toLowerCase();let first=null,count=0;buttons.forEach(button=>{button.hidden=!button.dataset.name.toLowerCase().includes(query);if(!button.hidden){first=first||button;count++;}});nav.querySelector('.application-nav-empty').hidden=count>0;if(first&&!buttons.some(button=>!button.hidden&&button.getAttribute('aria-pressed')==='true'))select(first.dataset.name);});
       }
     }
+    pruneLensPages();
+    globalThis.CodraxRootCauseEvidence?.mountApplications(document,REPORT_DATA.root_cause_evidence);
     const test=document.getElementById("crossScopeTestCase");
     if(test)test.innerHTML=`<div class="analysis-summary"><h2>用例级系统视角</h2><p>用于对照不同trial与生命周期、送显、系统资源信号。</p></div>${lensTables(lenses.test_case||[],"用例关键指标对比")}`;
     const op=document.getElementById("crossScopeOperation");

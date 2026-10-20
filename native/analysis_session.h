@@ -11,7 +11,7 @@ struct PerfsageAnalysisSource {
     const char* execution_identity;
     std::int64_t side; // 0 target, 1 baseline; role is input, pairing is native.
     std::uint64_t max_bytes,max_events,max_record_bytes;
-    std::int64_t platform; // 0 Linux/default, 1 AOSP, 2 Harmony, 3 guest.
+    std::int64_t platform; // Explicit request: 0 unknown/all, 1 AOSP, 2 Harmony, 3 guest; never inferred from calls.
 };
 struct PerfsageAnalysisWindow {
     std::size_t source;

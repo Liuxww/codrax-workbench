@@ -659,7 +659,8 @@
         "execute_source_investigation(source_session, scope, ancestry, budget): OwnedDependencyFacts",
         "take_fact(group): OwnedFactColumns",
         "locate_blocked_calls(scope, intervals): BlockedCallPositions",
-        "DependencyFactPlan: nodes, requests, request_ranges, remaining_budget"
+        "DependencyFactPlan: nodes, requests, request_ranges, remaining_budget",
+        "bind parent kernel priority_relation witness; preserve child local verdict and per-waiter context"
       ]
     },
     "DifferenceInvestigator": {
@@ -1128,7 +1129,9 @@
         "window preview: selected native present_fence_wait is a separate context lane, no invented flow or root query",
         "optional saved opportunity_validation audit: read-only rendering; missing stays not_recorded; no normal/refutation recomputation [design only]",
         "Fence overview: final visible head after append/sort/cap; compact displayed_primary_problem; one window membership; C++ problem_totals unchanged",
-        "raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range"
+        "raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range",
+        "application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation",
+        "window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count"
       ]
     },
     "PreparedReportFrames": {
@@ -1191,7 +1194,8 @@
         "applyAssistantPlan(command, generation): Promise",
         "assistantRunMutation(generation, action): Promise",
         "runAssistantAnalysis(generation): Promise",
-        "assistantActivity: total elapsed; slow-model notice after 15s; finish / error / abort clear timer; no reasoning disclosure"
+        "assistantActivity: total elapsed; slow-model notice after 15s; finish / error / abort clear timer; no reasoning disclosure",
+        "UI: conversation selectedJob separate from visible detailJob; scoped late reads; explicit-only task overlay; polling never opens it"
       ]
     },
     "FrameExplanationPipeline": {
@@ -1322,7 +1326,8 @@
         "public_explanations(scope): measured stage roles; no independent causal admission",
         "RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null",
         "RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference",
-        "IO count: native dev/inode filemap event counts when no path; unavailable object/count stays null, never a synthetic zero"
+        "IO count: native dev/inode filemap event counts when no path; unavailable object/count stays null, never a synthetic zero",
+        "source/request scheduler direction: OH/guest higher-number, AOSP lower-number; unknown stays unknown"
       ]
     },
     "NativeFactStore": {
@@ -1630,7 +1635,8 @@
         "same existing D-IO scopes; append kernel_wait_context; old io_requests / root / statistics unchanged",
         "borrow immutable NativeFactStore; release index with source generation",
         "raw preview: pin observed key calls and real ancestors within existing 80/8/180/64 budget, then bounded context; explicit per-thread omissions",
-        "raw display_range: one real bounded prefix query from saved closed key starts, max 3 refresh periods / 100ms; immutable analysis_range; original analysis wake endpoints first"
+        "raw display_range: one real bounded prefix query from saved closed key starts, max 3 refresh periods / 100ms; immutable analysis_range; original analysis wake endpoints first",
+        "immutable source priority_semantics/provenance; never mutate reusable physical Store"
       ]
     },
     "ComparisonMeasurementBatch": {

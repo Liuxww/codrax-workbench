@@ -110,6 +110,7 @@ class ConsoleActionExecutor <<module>> {
   +assistantRunMutation(generation, action): Promise
   +runAssistantAnalysis(generation): Promise
   +assistantActivity: total elapsed; slow-model notice after 15s; finish / error / abort clear timer; no reasoning disclosure
+  +UI: conversation selectedJob separate from visible detailJob; scoped late reads; explicit-only task overlay; polling never opens it
 }
 class UploadSink <<service>> {
   +serialize_stream_writes: bool (quota admission policy)

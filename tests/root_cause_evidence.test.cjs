@@ -78,3 +78,26 @@ for(const token of ['validator_contract_missing','native_missing_interface','nat
 assert(publicMarkup.includes('部分所需证据暂未取得')&&publicMarkup.includes('Cookie')===false);
 assert(publicMarkup.includes('Original')&&publicMarkup.includes('SavedWorker'));
 console.log('root guidance: mechanism/source/scope separation, saved dependency facts and DOM mount passed');
+
+// Exact application ownership, late cards and repeat mounting are independent of selectors.
+const apps=[{dataset:{rootEvidenceApp:'reader / exact'},innerHTML:'',hidden:false},
+ {dataset:{rootEvidenceApp:'reader'},innerHTML:'',hidden:false},
+ {dataset:{rootEvidenceApp:'B'},innerHTML:'',hidden:false}];
+const appData={schema:'root-cause-evidence/1',scope_views:{application:[
+ {app_name:'reader / exact',label:'not the identity',sample_ids:['a','foreign'],sample_count:30},
+ {app_name:'B',sample_ids:['b'],sample_count:2}]},samples:{
+ a:{...sample,app_name:'reader / exact',label:'only-A'},
+ b:{...sample,app_name:'B',label:'only-B'},foreign:{...sample,app_name:'B',label:'foreign'}}};
+const original=JSON.stringify(appData),appDoc={querySelectorAll:()=>apps};
+ui.mountApplications({querySelectorAll:()=>[]},appData); // script initializes before cards
+ui.mountApplications(appDoc,appData);
+assert(apps[0].innerHTML.includes('only-A')&&!apps[0].innerHTML.includes('foreign')&&!apps[0].innerHTML.includes('only-B'));
+assert(apps[1].hidden&&apps[1].innerHTML==='');assert(apps[2].innerHTML.includes('only-B'));
+const mounted=apps.map(x=>x.innerHTML);ui.mountApplications(appDoc,appData);
+assert.deepEqual(apps.map(x=>x.innerHTML),mounted);assert.equal(JSON.stringify(appData),original);
+assert(apps[0].innerHTML.includes('30 个目标观测')&&apps[0].innerHTML.includes('代表样本'));
+console.log('application evidence: exact identity, no foreign sample, late/repeated mount passed');
+
+const windowSummary=ui.summaryMarkup({analyzed:1,analyzed_window_count:3});
+assert(windowSummary.includes('已分析Trace数')&&windowSummary.includes('已分析窗口数'));
+assert(!ui.summaryMarkup({analyzed:1}).includes('已分析窗口数'));

@@ -1,4 +1,5 @@
 #include "unit_verdict_projection.h"
+#include "priority_semantics.h"
 #include "public_mechanisms.h"
 #include "unit_conclusion_impact.h"
 
@@ -210,8 +211,8 @@ Value priority_detail(const PerfsageFrameAux& auxiliary,const PerfsageFrameOutpu
             {"scheduler_priority",row[1]!=0?Value(row[2]):Value()}});
         if(I(i)==selected&&row[1]!=0)selected_priority=I(row[2]);
     }
-    const auto semantics=auxiliary.priority_flags&&auxiliary.priority_flags[3]==1?
-        "linux_sched_lower_number_is_higher":"unknown";
+    const auto semantics=perfsage::analysis::priority_semantics_name(
+        auxiliary.priority_flags?auxiliary.priority_flags[3]:0);
     Array competitors;const auto& rows=value_array(query_metadata.at("runnable_running_threads"));
     for(std::size_t i=0;i<rows.size()&&i<5;++i)competitors.push_back(rows[i]);
     return Object{{"semantics",semantics},{"durations",std::move(durations)},

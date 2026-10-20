@@ -1,4 +1,5 @@
 #include "analysis_unit_contract.h"
+#include "priority_semantics.h"
 #include "mapped_input.h"
 #include "state_queries.h"
 #include "unit_clock.h"
@@ -1939,6 +1940,15 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             // extracted/converted asset consumed by the fact builder.
             if(entry.descriptor.at("format").null())entry.descriptor["format"]=actual_format;
             entry.descriptor["fact_format"]=actual_format;
+            // Application-frame markers never identify the host scheduler domain.
+            auto priority_platform=entry.descriptor.at("analysis_platform").text();
+            if(priority_platform.empty()||priority_platform=="all")priority_platform=entry.descriptor.at("platform").text();
+            const auto semantics=perfsage::analysis::resolve_priority_semantics(
+                entry.descriptor.at("priority_semantics").text(),actual_format,priority_platform);
+            entry.descriptor["priority_semantics"]=perfsage::analysis::priority_semantics_name(semantics.direction);
+            entry.descriptor["priority_semantics_provenance"]=Object{
+                {"authority",semantics.authority},{"source_format",actual_format},
+                {"analysis_platform",priority_platform},{"platform_conflict",semantics.platform_conflict}};
             if(!asset.value->at("conversion").null())entry.descriptor["conversion"]=asset.value->at("conversion");
             for(const auto* field:{"archive_member","adapter_caveats","trace_streamer_identity"})
                 if(!asset.value->at(field).null())entry.descriptor[field]=asset.value->at(field);

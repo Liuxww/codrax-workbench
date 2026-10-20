@@ -6,7 +6,8 @@ namespace perfsage::unit {
 // Caller serializes queries with the existing generation lock.
 class LifecycleFactsSource {
 public:
-    LifecycleFactsSource(const facts::Store&,const Value& explanation_policy,const ControlView&);
+    LifecycleFactsSource(const facts::Store&,const Value& explanation_policy,const ControlView&,
+        I scheduler_priority_direction=-1);
     ~LifecycleFactsSource();
     LifecycleFactsSource(const LifecycleFactsSource&)=delete;
     LifecycleFactsSource& operator=(const LifecycleFactsSource&)=delete;

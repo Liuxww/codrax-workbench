@@ -1,4 +1,5 @@
 #include "analysis_session.h"
+#include "priority_semantics.h"
 #include "analysis_evidence.h"
 #include "analysis_dependencies.h"
 #include "interval_sets.h"
@@ -176,9 +177,11 @@ struct ScopePacket {
             (perfsage::binder_transport_wrapper(names[std::size_t(calls[i*9+6])])||
              perfsage::frame_envelope_wrapper(names[std::size_t(calls[i*9+6])])))calls[i*9+7]=2;
     }
-    evidence=std::make_unique<perfsage::analysis::EvidencePacket>(store,window.tid,window.start_ns,window.end_ns,calls,names,call_states,totals[1],columns.scopes,dependency!=nullptr);
-    const auto priority_domain=platform==1?1:platform>=2?2:0;
-    evidence->runnable[0]=double(policy.low_priority_known[priority_domain]);
+    evidence=std::make_unique<perfsage::analysis::EvidencePacket>(store,window.tid,window.start_ns,window.end_ns,calls,names,call_states,totals[1],columns.scopes,dependency!=nullptr,nullptr,nullptr,
+        perfsage::analysis::resolve_priority_semantics({},store.metadata.at("source_format").text(),
+            platform==1?"aosp":platform==2?"harmony":platform==3?"guest":"all").direction);
+    const auto priority_domain=evidence->priority_flags[3];
+    evidence->runnable[0]=double(priority_domain!=0&&policy.low_priority_known[priority_domain]);
     evidence->runnable[2]=policy.low_priority_threshold[priority_domain];
     evidence->auxiliary.low_minimum_ms=policy.low_priority_minimum_ms;
     evidence->auxiliary.low_minimum_ratio=policy.low_priority_minimum_ratio;
@@ -295,7 +298,7 @@ perfsage::analysis::PreparedDependencyFrame prepare_dependency_frame(std::shared
             packet.auxiliary.blocker_priority_count=child->target_priority_count;
             packet.auxiliary.blocker_priority=child->waiting_priority;
             packet.priority_flags[1]=child->priority_flags?child->priority_flags[0]:0;
-            packet.priority_flags[2]=child->priority_flags&&child->priority_flags[3]==packet.priority_flags[3];
+            packet.priority_flags[2]=packet.priority_flags[3]!=0&&child->priority_flags&&child->priority_flags[3]==packet.priority_flags[3];
         }
     };
     prepared.project=[scope](const perfsage::analysis::DependencyNodeFacts&,const PerfsageFrameOutput& output){return scope->project(output);};

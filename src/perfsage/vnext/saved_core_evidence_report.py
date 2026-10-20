@@ -767,6 +767,12 @@ def project_saved_core_evidence(result, *, frame_items=(), gap_collection_status
     ``None``; nothing else is read.
     """
     result = result if isinstance(result, dict) else {}
+    collection=_gap_collection(gap_collection_status)
+    # This is an internal offline ledger, not a request to recapture Trace.
+    import logging
+    import json
+    logging.getLogger(__name__).info('stage=report_gap_collection status=%s counters=%s',
+        collection['status'], json.dumps(collection['counters'], separators=(',', ':')))
     return dict(
         schema=SCHEMA,
         source='saved_result_only',
@@ -776,7 +782,7 @@ def project_saved_core_evidence(result, *, frame_items=(), gap_collection_status
         history=_history(result),
         responsibility=_responsibility(result),
         solutions=_solutions(result, frame_items if frame_items is not None else ()),
-        gap_collection=_gap_collection(gap_collection_status),
+        gap_collection=collection,
         limitations=list(LIMITATIONS),
         read_only=True,
         trace_access=False,

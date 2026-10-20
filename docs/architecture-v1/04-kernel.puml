@@ -198,6 +198,7 @@ class DependencyInvestigator <<C++>> {
   +take_fact(group): OwnedFactColumns
   +locate_blocked_calls(scope, intervals): BlockedCallPositions
   +DependencyFactPlan: nodes, requests, request_ranges, remaining_budget
+  +bind parent kernel priority_relation witness; preserve child local verdict and per-waiter context
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
@@ -263,6 +264,7 @@ class EvidencePacket <<C++>> {
   +RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null
   +RP28.P06 design-only: reuse strict ART JIT witness across legacy/public entrances; Running not wall time; no TrimMaps inference
   +IO count: native dev/inode filemap event counts when no path; unavailable object/count stays null, never a synthetic zero
+  +source/request scheduler direction: OH/guest higher-number, AOSP lower-number; unknown stays unknown
 }
 class NativeFactStore <<C++>> {
   +state_rows / function_rows / point_rows: borrowed const facts
@@ -433,6 +435,7 @@ class SourceQueryGeneration <<C++>> {
   +borrow immutable NativeFactStore; release index with source generation
   +raw preview: pin observed key calls and real ancestors within existing 80/8/180/64 budget, then bounded context; explicit per-thread omissions
   +raw display_range: one real bounded prefix query from saved closed key starts, max 3 refresh periods / 100ms; immutable analysis_range; original analysis wake endpoints first
+  +immutable source priority_semantics/provenance; never mutate reusable physical Store
 }
 class ComparisonMeasurementBatch <<value>> {
   +analysis_unit.cpp -> measure_comparison_population; comparison-measurements/1 binding

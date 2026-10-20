@@ -1,4 +1,5 @@
 #include "analysis_dependencies.h"
+#include "priority_semantics.h"
 
 #include "marker_semantics.h"
 #include "state_queries.h"
@@ -69,6 +70,22 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
         if(!std::holds_alternative<Object>(root.data)||root.at("mechanism").null())root=Value();
         if(root.null())root=Object{{"mechanism","unknown"},{"status","insufficient"},
             {"reason","blocker_root_not_confirmed"}};
+        // The child verdict describes the worker in isolation. The parent's
+        // already calculated kernel witness additionally knows the waiter's
+        // priority; never lose that context while binding a local child copy.
+        const auto& relation=blocker.at("priority_relation");
+        const I priority_branch=relation.at("kernel_branch").integer();
+        if(relation.at("applied").integer()&&(priority_branch==1||priority_branch==2)) {
+            root["local_mechanism"]=root.at("mechanism");
+            const char* mechanism=priority_branch==1?"priority_inversion":"cpu_scheduling_delay";
+            root["mechanism"]=mechanism;root["root_cause_id"]=mechanism;
+            root["status"]="supported";root["priority_relation"]=relation;
+            root["impact_duration_ns"]=relation.at("impact_ns");
+            root["candidate_impact_ns"]=relation.at("impact_ns");
+            root["reason"]=priority_branch==1?
+                "parent native kernel supports priority inversion in this wait dependency":
+                "parent native kernel supports CPU scheduling delay in this wait dependency";
+        }
         Value detail=hypothesis.at("sleep_detail");
         if(!std::holds_alternative<Object>(detail.data))detail=Object{};
         const I impact=hypothesis.at("impact_duration_ns").integer(-1),observed=blocker.at("contribution_ns").integer();
@@ -737,6 +754,36 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
                     }
                     else if(child.null())child=Object{{"status","unknown"},{"causal_claim",false}};
                     record["top_blocker"]["result"]=std::move(child);
+                    const auto parent_frame=plan_to_frame[i];
+                    if(parent_frame<frames.size()) {
+                        const auto& parent=frames[parent_frame].node;
+                        const auto& output=outputs[parent_frame];
+                        if(parent.auxiliary&&!parent.guard&&output.active&&
+                                output.wait_plan[0]==2&&!output.wait_plan[1]&&parent.child>=0) {
+                            const auto& auxiliary=*parent.auxiliary;
+                            const auto* flags=auxiliary.priority_flags;
+                            const I selected=output.priority_choices[1];
+                            Value blocker_priority;
+                            if(selected>=0&&std::size_t(selected)<auxiliary.blocker_priority_count)
+                                blocker_priority=auxiliary.blocker_priorities[std::size_t(selected)*3+2];
+                            else if(flags&&flags[1])blocker_priority=auxiliary.blocker_priority;
+                            const I branch=output.blocker_priority[0];
+                            record["top_blocker"]["priority_relation"]=Object{
+                                {"kernel_branch",branch},{"applied",I((branch==1||branch==2)&&
+                                    output.verdicts[2*4+2]!=0)},
+                                {"impact_ns",Value(output.verdicts[2*4+1])},
+                                {"waiting_thread_id",parent.tid},
+                                {"blocker_thread_id",record.at("top_blocker").at("thread_id")},
+                                {"waiting_priority",flags&&flags[0]?Value(auxiliary.waiting_priority):Value()},
+                                {"blocker_priority",blocker_priority},
+                                {"priority_semantics",priority_semantics_name(flags?flags[3]:0)},
+                                {"same_semantics",I(flags&&flags[2])},
+                                {"blocker_lower_priority",output.blocker_priority[1]},
+                                {"runnable_dominant",output.blocker_priority[2]},
+                                {"diagnostic_code",output.blocker_priority[3]},
+                                {"source","native_parent_priority_witness"}};
+                        }
+                    }
                 }
             }
             // The graph already proved and bounded these contributors. The
