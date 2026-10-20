@@ -78,6 +78,35 @@ def test_compact_report_summaries_keep_problem_measurements():
     assert aggregate([_frame_summary(item)],{'one':row},1)==aggregate([item],{'one':row},1)
 
 
+@pytest.mark.parametrize('displayed_first',[False,True])
+def test_problem_concentrations_use_saved_frame_labels_and_unique_members(displayed_first):
+    from perfsage.vnext.external_report import _frame_summary
+    # Saved native aliases differ from the historic Python scope spelling.
+    rows=[];items=[]
+    for index,(case,operation) in enumerate([('case-first','open'),('case-later','scroll'),
+            ('case-later','scroll'),('case-later',None),('case-later',None),('case-last',None)]):
+        row=finding('observation-'+str(index));row['start_ns']=index*100_000_000
+        row['end_ns']=row['start_ns']+100_000_000
+        row['scope']=dict(application='app',test_case_name=case)
+        if operation is not None:row['scope']['operation_name']=operation
+        item=frame(row)
+        item.update(app_name='app',test_scene_name=case,atom_scene_operation=operation or '')
+        rows.append(row);items.append(item)
+    original=deepcopy((rows,items));by_id={row['observation_id']:row for row in rows}
+    # A repeated detail/frame projection must not inflate a concentration.
+    core,distribution=aggregate(items+[deepcopy(items[1])],by_id,6,displayed_first=displayed_first)
+    locations=core[0]['main_atom_operations']
+    assert [(row['test_scene_name'],row['atom_scene_operation'],row['affected_frames']) for row in locations]==[
+        ('case-later','scroll',2),('case-later','未提供操作',2),
+        ('case-first','open',1),('case-last','未提供操作',1)]
+    assert sum(row['affected_frames'] for row in locations)==core[0]['affected_frames']==6
+    assert core[0]['main_test_scene_name']=='case-later'
+    assert core[0]['main_atom_scene_operation']=='scroll'
+    assert aggregate([_frame_summary(item) for item in items],by_id,6,displayed_first=displayed_first)==(
+        core,distribution)
+    assert (rows,items)==original
+
+
 def test_normalized_extra_keeps_primary_and_original_evidence():
     from perfsage.vnext.problem_overview import normalize_supplementary
     results=[dict(root_cause_id='function_load',root_cause='OriginalPaint高负载',rank=1),

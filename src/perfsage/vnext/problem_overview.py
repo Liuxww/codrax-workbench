@@ -139,7 +139,13 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False):
         bucket=buckets.setdefault(cause['key'],dict(code=len(buckets),label=cause['label'],
             mechanism=cause['mechanism'],summary=cause['evidence'],members={},frame_keys=set()))
         bucket['frame_keys'].add(frame['frame_key'])
-        bucket['members'].setdefault(identity,finding.get('scope') or {})
+        scope=finding.get('scope') or {}
+        # Frame labels already project the saved case/operation aliases. Keep
+        # that exact assignment instead of guessing from a Trace filename.
+        bucket['members'].setdefault(identity,dict(
+            app_name=frame.get('app_name') or scope.get('application') or scope.get('app_name') or '全部数据',
+            test_scene_name=frame.get('test_scene_name') or scope.get('test_case') or '未提供用例',
+            atom_scene_operation=frame.get('atom_scene_operation') or scope.get('operation') or '未提供操作'))
         if displayed_first:
             # The displayed cause already contains the admitted native amount,
             # which can belong to a pipeline stage longer than the main frame.
@@ -155,9 +161,13 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False):
     ordered=list(buckets.values());bucket_keys=list(buckets);core=[];distribution=[]
     for position in order:
         bucket=ordered[int(position)];duration,count,unknown,exact=map(int,values[int(position)])
-        locations=[dict(app_name=s.get('application') or s.get('app_name') or '全部数据',
-            test_scene_name=s.get('test_case') or '未提供用例',atom_scene_operation=s.get('operation') or '未提供操作',
-            affected_frames=1) for s in bucket['members'].values()]
+        locations_by_scope={}
+        for scope in bucket['members'].values():
+            key=(scope['app_name'],scope['test_scene_name'],scope['atom_scene_operation'])
+            location=locations_by_scope.setdefault(key,dict(scope,affected_frames=0))
+            location['affected_frames']+=1
+        # Stable ties retain first observed order; only location rows change.
+        locations=sorted(locations_by_scope.values(),key=lambda row:-row['affected_frames'])
         location=locations[0]
         core.append(dict(root_cause=bucket['label'],mechanism_key=bucket_keys[int(position)],
             perfsage_categories=[bucket['mechanism']],summary=bucket['summary'],affected_frames=count,
