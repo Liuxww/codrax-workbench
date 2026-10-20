@@ -393,4 +393,8 @@ class GapCollectionPump:
 
     def close(self):
         self.stop_event.set()
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        # kick() retains the only submitted batch; cancel it explicitly so
+        # Python 3.8 keeps the same queued-work semantics as newer runtimes.
+        if self.future is not None:
+            self.future.cancel()
+        self.pool.shutdown(wait=False)
