@@ -11,6 +11,9 @@
 #include "unit_grouping.h"
 #include "unit_fragments.h"
 #include "unit_record_merge.h"
+#include "native_io_path.h"
+#include <exception>
+#include <thread>
 
 #include <algorithm>
 #include <array>
@@ -4056,6 +4059,149 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             manifest_source_order[id]=index;
         }
     }
+    // Frozen admission and per-file verification are independent. Workers
+    // own only their receipt; the original all-receipts-before-business barrier
+    // and ordered error delivery stay below this bounded read window.
+    const auto native_header=[&](const V& reference)->const V* {
+        if(!manifest||!array(get(*manifest,"sources")))
+            throw std::invalid_argument("native unit references require frozen manifest sources");
+        const V* lineage=nullptr;
+        if(const auto* entries=array(get(frozen_input,"receipt_lineage")))for(const auto& entry:*entries)
+            if(str(entry,"unit_identity")==str(reference,"unit_identity")) {
+                if(lineage)throw std::invalid_argument("duplicate native receipt lineage");
+                lineage=&entry;
+            }
+        if(lineage)for(const auto* key:{"analysis_fingerprint","implementation","source_identities","run_id"})
+            if(!same_json(get(*lineage,key),get(reference,key)))
+                throw std::invalid_argument("native receipt differs from committed lineage");
+        if(expected_fingerprint.empty()||(!lineage&&first_string(reference,{"analysis_fingerprint"})!=expected_fingerprint))
+            throw std::invalid_argument("native unit reference does not match frozen analysis fingerprint");
+        const auto* implementation=get(frozen_input,"implementation");
+        if(!implementation||!same_json(get(reference,"implementation"),implementation))
+            throw std::invalid_argument("native unit reference implementation differs from frozen input");
+        if(!has(frozen_input,"kind"))throw std::invalid_argument("native unit references require frozen analysis kind");
+        return lineage;
+    };
+    const auto native_receipt=[&](const V& reference,const V* lineage)->V {
+        // Validate in place, then transfer both nodes to resolved_value.
+        auto outcome=read_verified_receipt(reference,control);
+        if(str(outcome,"schema")!="native-analysis-unit-result/1")
+            throw std::invalid_argument("verified outcome has an unsupported native result schema");
+        const auto unit=first_string(reference,{"unit_identity"});
+        const auto fingerprint=first_string(reference,{"analysis_fingerprint"});
+        if(unit.empty()||str(outcome,"unit_identity")!=unit||str(outcome,"analysis_fingerprint")!=fingerprint)
+            throw std::invalid_argument("verified outcome identity differs from its file reference");
+        auto* receipt=get(outcome,"receipt");
+        auto* analysis=get(outcome,"analysis");
+        if(!receipt||!analysis||!object(analysis)||str(*receipt,"schema")!="native-analysis-unit-receipt/1"||
+           str(*receipt,"unit_identity")!=unit||str(*receipt,"analysis_fingerprint")!=fingerprint)
+            throw std::invalid_argument("verified outcome omits its matching business analysis or receipt");
+        if(lineage&&(!same_json(get(*receipt,"configuration"),get(*manifest,"config"))||
+                !same_json(get(*receipt,"run_id"),get(*lineage,"run_id"))))
+            throw std::invalid_argument("native receipt configuration/run differs from assembly lineage");
+        if(const auto* kind=get(frozen_input,"kind");kind&&string(kind)=="trace") {
+            const auto* run_id=get(lineage?*lineage:*manifest,"run_id");
+            if(!run_id||!same_json(get(*analysis,"run_id"),run_id))
+                throw std::invalid_argument("verified outcome belongs to another run");
+            if(string(get(*analysis,"analysis_fingerprint"))!=fingerprint)
+                throw std::invalid_argument("verified business analysis has another fingerprint");
+        }
+        if(const auto* kind=get(frozen_input,"kind");kind&&str(*receipt,"kind")!=string(kind))
+            throw std::invalid_argument("verified outcome kind differs from frozen input");
+        const auto* reference_sources=array(get(reference,"source_identities"));
+        const auto* receipt_sources=array(get(*receipt,"source_identities"));
+        if(!reference_sources||reference_sources->empty()||!receipt_sources||
+           V(*reference_sources).json()!=V(*receipt_sources).json())
+            throw std::invalid_argument("verified outcome source identities differ from file reference");
+        std::set<std::string> covered_sources;
+        std::size_t prior_source_order=0;bool first_source=true;
+        for(const auto& source:*reference_sources) {
+            const auto id=first_string(source,{"source_id"});
+            const auto found=manifest_sources.find(id);
+            const auto source_order=manifest_source_order.find(id);
+            bool compatible=found!=manifest_sources.end()&&found->second==source.json();
+            if(lineage&&found!=manifest_sources.end()) {
+                const auto frozen=parse_json(found->second);
+                compatible=true;
+                for(const auto* key:{"source_id","sha256","side"})
+                    compatible&=same_json(get(frozen,key),get(source,key));
+                if(const auto* fields=object(&frozen))for(const auto& item:*fields)
+                    compatible&=same_json(&item.second,get(source,item.first.c_str()));
+            }
+            if(id.empty()||source_order==manifest_source_order.end()||!compatible||
+               !covered_sources.insert(id).second||(!first_source&&source_order->second<=prior_source_order))
+                throw std::invalid_argument("verified outcome source identity is outside frozen manifest");
+            first_source=false;prior_source_order=source_order->second;
+        }
+        O verified;
+        verified.emplace("receipt",std::move(*receipt));
+        verified.emplace("analysis",std::move(*analysis));
+        return V(std::move(verified));
+    };
+    const auto native_batch=[&](std::size_t first)->std::size_t {
+        struct Slot {const V* reference=nullptr;const V* lineage=nullptr;V value;std::exception_ptr error;};
+        const auto workers=std::min<std::size_t>(4,control.workers);
+        constexpr std::uintmax_t read_window=64u*1024u*1024u;
+        std::vector<Slot> slots;slots.reserve(workers);
+        std::uintmax_t admitted_bytes=0;
+        for(std::size_t offset=0;offset<workers&&first+offset<input_references->size();++offset) {
+            check_cancelled(control);
+            const auto& reference=(*input_references)[first+offset];
+            if(str(reference,"schema")!="native-analysis-unit-reference/1")break;
+            Slot slot;slot.reference=&reference;
+            try {
+                slot.lineage=native_header(reference);
+                // Runtime residency hint only: an unknown, changed or large
+                // file is read serially with the unchanged authoritative checks.
+                // Bound by actual file size as well as the declared byte count.
+                auto size=read_window+1;
+                const auto* declared=std::get_if<I>(&reference.at("bytes").data);
+                const auto path=first_string(reference,{"path"});
+                if(declared&&*declared>=0&&!path.empty()&&path.find('\0')==std::string::npos) {
+                    try {
+                        std::error_code error;
+                        const auto actual=std::filesystem::file_size(perfsage::native_io_path(path),error);
+                        if(!error)size=std::max(std::uintmax_t(*declared),actual);
+                    } catch(const std::bad_alloc&) {throw;}
+                    catch(const std::exception&) {} // Authoritative reader preserves the original path/error order.
+                }
+                if(!slots.empty()&&(size>read_window||size>read_window-admitted_bytes))break;
+                admitted_bytes+=size;
+                slots.push_back(std::move(slot));
+                if(admitted_bytes>=read_window)break;
+            } catch(...) {
+                slot.error=std::current_exception();slots.push_back(std::move(slot));break;
+            }
+        }
+        const auto compute=[&](std::size_t index) {
+            auto& slot=slots[index];if(slot.error)return;
+            try {slot.value=native_receipt(*slot.reference,slot.lineage);}
+            catch(...) {slot.error=std::current_exception();}
+        };
+        std::vector<std::thread> threads;threads.reserve(slots.size()-1);
+        std::size_t next=1;
+        try {
+            for(;next<slots.size();++next)
+                if(!slots[next].error)threads.emplace_back(compute,next);
+            compute(0);
+        } catch(const std::system_error&) {
+            // Thread capacity is an optimization, not a new requirement for
+            // otherwise valid input. Finish only unscheduled slots serially.
+            for(auto& thread:threads)if(thread.joinable())thread.join();
+            compute(0);
+            for(;next<slots.size();++next)compute(next);
+        } catch(...) {
+            for(auto& thread:threads)if(thread.joinable())thread.join();
+            throw;
+        }
+        for(auto& thread:threads)if(thread.joinable())thread.join();
+        for(auto& slot:slots) {
+            check_cancelled(control);
+            if(slot.error)std::rethrow_exception(slot.error);
+            resolved_references.push_back(std::move(slot.value));
+        }
+        return slots.size();
+    };
     for(std::size_t position=0;position<input_references->size();++position) {
         if((position&31u)==0)check_cancelled(control);
         const auto& reference=(*input_references)[position];
@@ -4067,77 +4213,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             continue;
         }
         if(schema=="native-analysis-unit-reference/1") {
-            if(!manifest||!array(get(*manifest,"sources")))
-                throw std::invalid_argument("native unit references require frozen manifest sources");
-            const V* lineage=nullptr;
-            if(const auto* entries=array(get(frozen_input,"receipt_lineage")))for(const auto& entry:*entries)
-                if(str(entry,"unit_identity")==str(reference,"unit_identity")) {
-                    if(lineage)throw std::invalid_argument("duplicate native receipt lineage");
-                    lineage=&entry;
-                }
-            if(lineage)for(const auto* key:{"analysis_fingerprint","implementation","source_identities","run_id"})
-                if(!same_json(get(*lineage,key),get(reference,key)))
-                    throw std::invalid_argument("native receipt differs from committed lineage");
-            if(expected_fingerprint.empty()||(!lineage&&first_string(reference,{"analysis_fingerprint"})!=expected_fingerprint))
-                throw std::invalid_argument("native unit reference does not match frozen analysis fingerprint");
-            const auto* implementation=get(frozen_input,"implementation");
-            if(!implementation||!same_json(get(reference,"implementation"),implementation))
-                throw std::invalid_argument("native unit reference implementation differs from frozen input");
-            if(!has(frozen_input,"kind"))throw std::invalid_argument("native unit references require frozen analysis kind");
-            // Validate in place, then transfer both nodes to resolved_value.
-            auto outcome=read_verified_receipt(reference);
-            if(str(outcome,"schema")!="native-analysis-unit-result/1")
-                throw std::invalid_argument("verified outcome has an unsupported native result schema");
-            const auto unit=first_string(reference,{"unit_identity"});
-            const auto fingerprint=first_string(reference,{"analysis_fingerprint"});
-            if(unit.empty()||str(outcome,"unit_identity")!=unit||str(outcome,"analysis_fingerprint")!=fingerprint)
-                throw std::invalid_argument("verified outcome identity differs from its file reference");
-            auto* receipt=get(outcome,"receipt");
-            auto* analysis=get(outcome,"analysis");
-            if(!receipt||!analysis||!object(analysis)||str(*receipt,"schema")!="native-analysis-unit-receipt/1"||
-               str(*receipt,"unit_identity")!=unit||str(*receipt,"analysis_fingerprint")!=fingerprint)
-                throw std::invalid_argument("verified outcome omits its matching business analysis or receipt");
-            if(lineage&&(!same_json(get(*receipt,"configuration"),get(*manifest,"config"))||
-                    !same_json(get(*receipt,"run_id"),get(*lineage,"run_id"))))
-                throw std::invalid_argument("native receipt configuration/run differs from assembly lineage");
-            if(const auto* kind=get(frozen_input,"kind");kind&&string(kind)=="trace") {
-                const auto* run_id=get(lineage?*lineage:*manifest,"run_id");
-                if(!run_id||!same_json(get(*analysis,"run_id"),run_id))
-                    throw std::invalid_argument("verified outcome belongs to another run");
-                if(string(get(*analysis,"analysis_fingerprint"))!=fingerprint)
-                    throw std::invalid_argument("verified business analysis has another fingerprint");
-            }
-            if(const auto* kind=get(frozen_input,"kind");kind&&str(*receipt,"kind")!=string(kind))
-                throw std::invalid_argument("verified outcome kind differs from frozen input");
-            const auto* reference_sources=array(get(reference,"source_identities"));
-            const auto* receipt_sources=array(get(*receipt,"source_identities"));
-            if(!reference_sources||reference_sources->empty()||!receipt_sources||
-               V(*reference_sources).json()!=V(*receipt_sources).json())
-                throw std::invalid_argument("verified outcome source identities differ from file reference");
-            std::set<std::string> covered_sources;
-            std::size_t prior_source_order=0;bool first_source=true;
-            for(const auto& source:*reference_sources) {
-                const auto id=first_string(source,{"source_id"});
-                const auto found=manifest_sources.find(id);
-                const auto source_order=manifest_source_order.find(id);
-                bool compatible=found!=manifest_sources.end()&&found->second==source.json();
-                if(lineage&&found!=manifest_sources.end()) {
-                    const auto frozen=parse_json(found->second);
-                    compatible=true;
-                    for(const auto* key:{"source_id","sha256","side"})
-                        compatible&=same_json(get(frozen,key),get(source,key));
-                    if(const auto* fields=object(&frozen))for(const auto& item:*fields)
-                        compatible&=same_json(&item.second,get(source,item.first.c_str()));
-                }
-                if(id.empty()||source_order==manifest_source_order.end()||!compatible||
-                   !covered_sources.insert(id).second||(!first_source&&source_order->second<=prior_source_order))
-                    throw std::invalid_argument("verified outcome source identity is outside frozen manifest");
-                first_source=false;prior_source_order=source_order->second;
-            }
-            O verified;
-            verified.emplace("receipt",std::move(*receipt));
-            verified.emplace("analysis",std::move(*analysis));
-            resolved_references.emplace_back(std::move(verified));
+            if(control.workers<2)resolved_references.push_back(native_receipt(reference,native_header(reference)));
+            else position+=native_batch(position)-1;
             continue;
         }
         if(schema!="native-analysis-unit-receipt/1")

@@ -3,6 +3,7 @@
 #include <string_view>
 
 namespace perfsage::unit {
+struct ControlView;
 // Boundary documents only. Never serialize native facts between compute stages.
 // file_identity/local_copy_identity preserve arbitrary precision integer tokens
 // exactly. Computational numbers retain the signed int64 validation boundary.
@@ -16,4 +17,5 @@ std::string stable_integer_identity(std::string_view prefix,const facts::Value&)
 // Read, hash and parse the SAME immutable derived-result bytes. No reopen after
 // integrity verification and no Trace parsing. Used by the native reducer.
 facts::Value read_verified_receipt(const facts::Value& reference);
+facts::Value read_verified_receipt(const facts::Value& reference,const ControlView&);
 }

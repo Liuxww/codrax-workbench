@@ -476,7 +476,9 @@
         "promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt",
         "record_population_rounds(actual controller passes): OrderedRounds; finalize-only is not a new extraction round",
         "source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots",
-        "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; build complete ordered receipt_index only after all evidence borrowers finish; consume owned receipts at publication"
+        "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; build complete ordered receipt_index only after all evidence borrowers finish; consume owned receipts at publication",
+        "reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial",
+        "verified receipt reads: cooperative read/hash/UTF8/parse; ordered values/errors; join before ABI returns; global merge stays ordered"
       ]
     },
     "FactIndex": {

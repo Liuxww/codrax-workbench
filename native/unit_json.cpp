@@ -1,4 +1,5 @@
 #include "unit_json.h"
+#include "analysis_unit_contract.h"
 #include "native_io_path.h"
 #include <charconv>
 #include <array>
@@ -17,6 +18,11 @@ namespace perfsage::unit {
 using facts::Value;
 using I=std::int64_t;
 namespace {
+void receipt_poll(const ControlView* control) {
+    const volatile std::uint32_t* flag=control?control->cancelled:nullptr;
+    if(flag&&*flag)
+        throw std::runtime_error("native receipt loading cancelled");
+}
 // Older C++17 standard libraries provide integer charconv only. Keep the
 // shortest round-trip representation without relying on floating charconv.
 [[maybe_unused]] std::string shortest_decimal(double number,long){
@@ -95,10 +101,17 @@ public:
 class Parser {
     std::string_view input;
     std::size_t position=0;
+    const ControlView* control=nullptr;
+    std::size_t next_poll=0;
+    void poll() {
+        if(control&&position>=next_poll) {
+            receipt_poll(control);next_poll=position+4096;
+        }
+    }
     [[noreturn]] void fail() const {
         throw std::invalid_argument("invalid native unit JSON at byte "+std::to_string(position));
     }
-    void whitespace(){while(position<input.size()&&(input[position]==' '||input[position]=='\n'||input[position]=='\r'||input[position]=='\t'))++position;}
+    void whitespace(){while(position<input.size()&&(input[position]==' '||input[position]=='\n'||input[position]=='\r'||input[position]=='\t')){poll();++position;}}
     bool consume(char c){whitespace();if(position<input.size()&&input[position]==c){++position;return true;}return false;}
     void literal(std::string_view value){if(input.substr(position,value.size())!=value)fail();position+=value.size();}
     unsigned hex(){
@@ -123,6 +136,7 @@ class Parser {
     std::string string(){
         if(!consume('"'))fail();std::string result;
         while(position<input.size()){
+            poll();
             const auto c=input[position++];if(c=='"')return result;
             if(static_cast<unsigned char>(c)<32)fail();
             if(c!='\\'){result+=c;continue;}
@@ -139,17 +153,17 @@ class Parser {
         const auto first=position;if(input[position]=='-')++position;
         if(position==input.size())fail();
         if(input[position]=='0')++position;
-        else {if(input[position]<'1'||input[position]>'9')fail();while(position<input.size()&&input[position]>='0'&&input[position]<='9')++position;}
+        else {if(input[position]<'1'||input[position]>'9')fail();while(position<input.size()&&input[position]>='0'&&input[position]<='9'){poll();++position;}}
         bool floating=false;
         if(position<input.size()&&input[position]=='.'){
             floating=true;++position;const auto begin=position;
-            while(position<input.size()&&input[position]>='0'&&input[position]<='9')++position;
+            while(position<input.size()&&input[position]>='0'&&input[position]<='9'){poll();++position;}
             if(begin==position)fail();
         }
         if(position<input.size()&&(input[position]=='e'||input[position]=='E')){
             floating=true;++position;
             if(position<input.size()&&(input[position]=='+'||input[position]=='-'))++position;
-            const auto begin=position;while(position<input.size()&&input[position]>='0'&&input[position]<='9')++position;
+            const auto begin=position;while(position<input.size()&&input[position]>='0'&&input[position]<='9'){poll();++position;}
             if(begin==position)fail();
         }
         const auto value=input.substr(first,position-first);
@@ -160,6 +174,7 @@ class Parser {
         if(!stream||!std::isfinite(result))fail();return result;
     }
     Value value(std::size_t depth,bool identity=false){
+        poll();
         if(depth>256)throw std::invalid_argument("native unit JSON nesting exceeds boundary limit");
         whitespace();if(position==input.size())fail();
         switch(input[position]){
@@ -178,7 +193,7 @@ class Parser {
         }
     }
 public:
-    explicit Parser(std::string_view text):input(text){}
+    explicit Parser(std::string_view text,const ControlView* view=nullptr):input(text),control(view){}
     Value parse(){auto result=value(0);whitespace();if(position!=input.size())fail();return result;}
 };
 }
@@ -265,7 +280,9 @@ std::string stable_integer_identity(std::string_view prefix,const facts::Value& 
     }
     return stable_identity(prefix,value);
 }
-facts::Value read_verified_receipt(const facts::Value& reference){
+namespace {
+facts::Value read_receipt(const facts::Value& reference,const ControlView* control){
+    receipt_poll(control);
     if(!std::holds_alternative<facts::Object>(reference.data))throw std::invalid_argument("invalid receipt reference");
     const auto path=reference.at("path").text(),digest=reference.at("sha256").text();
     const auto* bytes=std::get_if<I>(&reference.at("bytes").data);
@@ -275,10 +292,39 @@ facts::Value read_verified_receipt(const facts::Value& reference){
     std::ifstream stream(perfsage::native_io_path(path),std::ios::binary);
     if(!stream)throw std::invalid_argument("native receipt unavailable");
     std::string raw(std::size_t(*bytes),'\0');
-    if(*bytes)stream.read(raw.data(),std::streamsize(*bytes));
+    if(control) {
+        for(std::size_t offset=0;offset<raw.size();) {
+            receipt_poll(control);
+            const auto count=std::min<std::size_t>(65536,raw.size()-offset);
+            stream.read(raw.data()+offset,std::streamsize(count));
+            if(!stream)break;
+            offset+=count;
+        }
+    } else if(*bytes)stream.read(raw.data(),std::streamsize(*bytes));
     if(!stream||stream.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("native receipt size changed");
-    Sha256 sha;sha.update(raw);
+    Sha256 sha;
+    if(control)for(std::size_t offset=0;offset<raw.size();offset+=std::min<std::size_t>(65536,raw.size()-offset)) {
+        receipt_poll(control);sha.update(std::string_view(raw).substr(offset,std::min<std::size_t>(65536,raw.size()-offset)));
+    } else sha.update(raw);
     if(sha.finish()!=digest)throw std::invalid_argument("native receipt integrity check failed");
-    return parse_json(raw);
+    if(!control)return parse_json(raw);
+    // Validate complete UTF-8 before JSON, keeping the old error priority.
+    // Chunks end at code-point boundaries; no second whole-file copy per reader.
+    for(std::size_t begin=0;begin<raw.size();) {
+        receipt_poll(control);
+        auto end=std::min(raw.size(),begin+65536);
+        if(end<raw.size())while(end>begin&&(static_cast<unsigned char>(raw[end])&0xc0)==0x80)--end;
+        if(end==begin||!facts::valid_utf8(raw.substr(begin,end-begin)))
+            throw std::invalid_argument("native unit JSON must be UTF-8");
+        begin=end;
+    }
+    return Parser(raw,control).parse();
+}
+}
+facts::Value read_verified_receipt(const facts::Value& reference){
+    return read_receipt(reference,nullptr);
+}
+facts::Value read_verified_receipt(const facts::Value& reference,const ControlView& control){
+    return read_receipt(reference,&control);
 }
 }

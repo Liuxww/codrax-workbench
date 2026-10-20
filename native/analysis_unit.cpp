@@ -52,6 +52,14 @@ std::string text(const Value& value,const char* name){
     return result;
 }
 const Value& field(const Value& parent,const char* key){object(parent,"parent document");return parent.at(key);}
+ControlView execution_control(const Value& request,ControlView control) {
+    if(!field(request,"execution_slots").null()){
+        const auto* slots=std::get_if<I>(&request.at("execution_slots").data);
+        if(!slots||*slots<1)throw std::invalid_argument("invalid leased native workers");
+        control.workers=std::size_t(*slots);
+    }
+    return control;
+}
 void merge_unique(Value& target,Value&& source){
     auto& destination=std::get<Object>(target.data);
     object(source,"analysis fields");
@@ -380,12 +388,7 @@ Value investigation_policy(const Value& config,const std::string& kind){
 Value execute_unit(const Value& request,const ControlView& input_control){
     const char* stage="request_validation";
     try {
-    auto control=input_control;
-    if(!field(request,"execution_slots").null()){
-        const auto* slots=std::get_if<I>(&request.at("execution_slots").data);
-        if(!slots||*slots<1)throw std::invalid_argument("invalid leased native workers");
-        control.workers=std::size_t(*slots);
-    }
+    auto control=execution_control(request,input_control);
     validate_request(request);check(control);
     const auto& planning_mode=field(request,"planning_mode");
     if(!planning_mode.null()&&
@@ -844,6 +847,7 @@ int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
         else if(reduce){
             if(text(field(request,"schema"),"reduce.schema")!="native-analysis-unit-reduce/1")throw std::invalid_argument("invalid native reduce schema");
             const auto& references=field(request,"receipts");array(references,"receipts");
+            control=execution_control(request,control);
             auto output=reduce_receipts(references,field(request,"frozen_input"),control);check(control);publish(std::move(output));
         }else publish(execute_unit(request,control));
         return 0;

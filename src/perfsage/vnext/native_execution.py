@@ -147,8 +147,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     return references
 
 
-def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None):
-    request=dict(schema='native-analysis-unit-reduce/1', receipts=references,
+def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1):
+    # Runtime stage allocation, within the existing lease. Preserve invalid
+    # values for the native lease validator rather than silently accepting them.
+    slots=min(workers,2) if type(workers) is int and 0<workers<2**63 else workers
+    request=dict(schema='native-analysis-unit-reduce/1', receipts=references, execution_slots=slots,
                  frozen_input=dict(manifest=manifest, kind=kind, analysis_fingerprint=fingerprint,
                                    implementation=implementation, excluded_sources=list(excluded)))
     if extra:request['frozen_input'].update(extra)
@@ -272,7 +275,8 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,selected_history=history,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=_reduce(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded, **({'history_summary':history_input['history_summary_input']} if history_input else {}))
+                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,
+                       **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
         result['stage_metrics']=stage_metrics
         result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
@@ -310,7 +314,7 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
         reduction_manifest['selected_history_catalog']=history_input['selected_history_catalog']
     result=_reduce(reduction_manifest,references,context.analysis_fingerprint,implementation,
 
-        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,
+        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,workers=context.workers,
 
         extra=dict(receipt_lineage=lineage),
         **({'history_summary':history_input['history_summary_input']} if history_input else {}))
