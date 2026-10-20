@@ -23,9 +23,10 @@ def install_tools(store,directory):
 
 
 def shared(store,root):
+    from test_sys_trace import write_sys
     case=root/'music_1'
     for folder in ('hitrace','stepinfo','inode'):(case/folder).mkdir(parents=True)
-    (case/'hitrace'/'one.ftrace').write_bytes(TRACE)
+    write_sys(case/'hitrace'/'one.sys')
     (case/'stepinfo'/'actions.json').write_text(json.dumps([dict(test_case_name='music',
         execution_id='1',operation_name='scroll',start_us=1000000,end_us=1020000)]))
     (case/'inode'/'map.json').write_text(json.dumps({'8:1':{'42':'/data/music'}}))
@@ -88,7 +89,7 @@ def test_partial_catalog_warns_for_later_execution_before_analysis_and_survives_
     store,root=environment;tools=install_tools(store,root.parent/'tools')
     later=root/'music_2'
     for folder in ('hitrace','stepinfo','inode'):(later/folder).mkdir(parents=True)
-    (later/'hitrace'/'two.ftrace').write_bytes(TRACE)
+    (later/'hitrace'/'two.sys').write_bytes(TRACE)
     (later/'stepinfo'/'actions.json').write_text('[]')
     (later/'inode'/'map.json').write_text(json.dumps({'8:1':{'42':'/data/music'}}))
     dataset=shared(store,root)

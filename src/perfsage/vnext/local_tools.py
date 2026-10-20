@@ -18,7 +18,7 @@ from collections import Counter
 
 from time import perf_counter
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 
 from .provider_jank import metrics as jank_metrics
 
@@ -133,7 +133,7 @@ def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem
     return rows,status
 
 
-def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None,workers=None):
+def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None,workers=None,on_progress=None):
     """Run installed import tools; return validated optional facts and status."""
     directory = (Path(tool_dir) if tool_dir else
                  Path(__file__).resolve().parents[3] / 'local_tools').resolve()
@@ -193,7 +193,17 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
             output_dir,timeout_seconds,stem) for context,scope_request,stem in scope_jobs]
         jank_future=(pool.submit(_run_one,'external_jank',directory,request_path,
             output_dir,timeout_seconds) if mode=='external' else None)
-        scope_results=[future.result() for future in scope_futures]
+        scope_results=[]
+        for future in scope_futures:
+            while True:
+                try:
+                    result=future.result(timeout=5 if on_progress else None)
+                    break
+                except TimeoutError:
+                    if future.done():raise
+                    if on_progress:on_progress(len(scope_results),len(scope_futures))
+            scope_results.append(result)
+            if on_progress:on_progress(len(scope_results),len(scope_futures))
         jank_result=jank_future.result() if jank_future else None
     per_source=list(reused)
     for (source,_,_), (rows,status) in zip(scope_jobs,scope_results):

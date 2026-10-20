@@ -1120,7 +1120,7 @@ acceptance-cases.json 将评审项映射为实现验收场景。仓库设计一�
 workbench/link_inputs.py 对应类图 LinkInputAcquisition，app.download-links 仅验证/登记，worker 的 prepare 分支执行下载后委托 common preparation；version_path_downloads.download_url 与 UploadSink.finish(dataset_context=...) 是共用传输和带 attempt 栅栏的发布接口。未将 HTTP 下载加入分析决策，也未改变普通 Trace、窗口或确定性规则。已有版本下载保留 version_context 兼容接口，普通上传和共享目录无需迁移；新增字段存于原 request，无新增数据库表。
 ### 当前结果保留实现
 
-共享目录发现/准备继续位于 workbench.inputs，共用 source_identity 的 immutable_shared/1：新准备的已注册兼容根原始 Trace 也走现有元数据身份分支，不重新定义文件身份。InputProgress 只负责节流和进度投影，worker 的既有 save_projection/公开 execution_progress 对接控制台列表与详情；CIFS 返回的 OSError 归为可重试输入不可用，不发布不完整发现清单。旧已发布内容身份与取消/恢复约定保留；内核 D 状态不能由 Python 异常转换解除。
+共享目录发现/准备继续位于 workbench.inputs，共用 source_identity 的 immutable_shared/1：新准备的已注册兼容根原始 Trace 也走现有元数据身份分支，不重新定义文件身份。共享目录 trace 准备的路径准入收敛到 hitrace 直属 .sys 与原有操作/inode 辅助识别；显式原文件、本地上传和 importer 不改。InputProgress 投影三类唯一发现数，不改清单上下文或最终处理项；扫描遍历量仅保留诊断日志。PreparationStage 复用 worker stderr/现有 attempt log 记录阶段起止、限频进展、耗时和缓存/失败/取消；没有新后台线程。collect 仅新增可选等待观察回调，操作解析规则不变。CIFS 返回的 OSError 归为可重试输入不可用，不发布不完整发现清单。旧已发布内容身份与取消/恢复约定保留；内核 D 状态不能由 Python 异常转换解除。
 
 丢帧版本任务已将输入获取接入既有 case_scheduler/engine 用例执行组合点：window_tasks.submit_source_plan 冻结小型源计划，run_pipeline.AnalysisContext 注入 BatchSourceLifecycle，workbench.VersionSourceLifecycle 拥有下载与原始资产回收。调度器预留 worker/驻留字节，检查点提交并关闭查询后再释放原始资产；旧版本准备继续委托同一 version_transfer.acquire_item。只接通 Trace 丢帧入口，不代表启动、独立窗口或分布式资源租约改造已完成。
 

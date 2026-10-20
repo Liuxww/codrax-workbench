@@ -717,15 +717,15 @@ function progressNode(job) {
   const box=node('div',undefined,'task-progress');
   const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
   if(steps) box.append(node('span',`步骤 ${steps.step_index}/${steps.step_total}${steps.step_label ? ' · '+steps.step_label : ''}`,'task-step'));
-  const scanText=stage==='input_discovery' ? ` · 已扫描 ${execution.scanned_directories ?? 0} 个目录、${execution.scanned_files ?? 0} 个文件` : '';
+  const scanText=stage==='input_discovery' ? ` · 已找到操作文件 ${execution.found_operations ?? 0} 个、inode 文件 ${execution.found_inode ?? 0} 个、.sys 文件 ${execution.found_sys ?? 0} 个` : '';
   const stageText=`${stageLabel(stage)}${scanText}${stage!=='input_discovery' && Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`;
   box.append(node('span',steps ? '本阶段 · '+stageText : stageText));
   if(stage==='download' && progress.current_file)box.append(node('span',`${progress.current_file}${Number.isFinite(progress.downloaded_bytes)?' · '+(progress.downloaded_bytes/1048576).toFixed(1)+' MiB':''}`));
   if(['input_discovery','input_identity','input_hash'].includes(stage) && progress.current_file)box.append(node('span',progress.current_file));
   if(!terminal && stage==='parse' && execution.current_file)box.append(node('span',`等待解析返回：${execution.current_file} · ${execution.wait_elapsed_s ?? 0} 秒 · 已派发 ${execution.in_flight ?? 0} 份${execution.queued ? ' · 待派发 '+execution.queued+' 份' : ''}`));
   if(steps && !terminal) {const eta=progressEta(job,steps,execution,progress);if(eta) box.append(node('span',eta,'task-eta'));}
-  if(!terminal && steps) {const bar=node('progress');bar.max=steps.step_total;bar.value=Math.min(steps.step_index,steps.step_total);bar.setAttribute('aria-label','任务整体进度');box.append(bar);}
-  else if(!terminal && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
+  if(!terminal && steps && stage!=='input_discovery') {const bar=node('progress');bar.max=steps.step_total;bar.value=Math.min(steps.step_index,steps.step_total);bar.setAttribute('aria-label','任务整体进度');box.append(bar);}
+  else if(!terminal && stage!=='input_discovery' && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
   return box;
 }
 function renderJobs() {

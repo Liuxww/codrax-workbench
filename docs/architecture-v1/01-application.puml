@@ -48,10 +48,12 @@ class MetadataPreparation <<service>> {
   +prepare_inventory(selection): ManifestRef
   +collect_operations(manifest): CaseMetadataRef
   +operation_coverage(manifest): DirectoryPreparationStatus
-  +scan_input(path, workers, cancelled, report): ordered leaf stat observations (Python IO; bounded directory threads)
+  +scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?): ordered leaf observations; shared directory hitrace/.sys plus existing auxiliaries
 }
 class InputProgress <<service>> {
-  +report(stage, finished, total, current_file, force, scanned_directories?, scanned_files?): void
+  +report(stage, finished, total, current_file, force, found_counts?, diagnostics?): void
+  +found_operations/found_inode/found_sys: unique side+kind+path; manifest contexts preserved
+  +diagnostic: PreparationStage (existing attempt stderr; monotonic elapsed; 5s updates)
 }
 interface MetadataProviderPort <<interface>> {
   +operations(manifest): OperationListRef

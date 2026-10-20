@@ -515,89 +515,116 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
         raise WorkbenchError('invalid_input_sources')
     candidates, errors, total = [], [], 0
     scanned_directories=scanned_files=0
+    found_counts=dict(found_operations=0,found_inode=0,found_sys=0)
+    found=set()
+    selected={}
+    scan_diagnostics=dict(ignored_names=0,filtered_files=0,repeated_selection=0)
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
         registered_roots=[row[0] for row in db.execute('SELECT id FROM import_roots WHERE project_id=?',(dataset['project_id'],))] if not setting else []
     immutable_roots=set(json.loads(setting[0])) if setting else set(registered_roots)
     from .input_progress import InputProgress
-    reporter=InputProgress(progress)
-    from perfsage.vnext.importer import directory_trace_candidate
-    from .input_inventory import input_kind
-    for source in sources:
-        _check_cancel(cancelled)
-        if not isinstance(source, dict):
-            raise WorkbenchError('invalid_input_sources')
-        side, kind = source.get('side', 'target'), source.get('kind', 'trace')
-        _selection(side, kind)
-        filter_trace_entries=kind=='trace'
-        try:
-            reporter.report('input_discovery',len(candidates),current_file=Path(source.get('relative_path') or source.get('name') or '输入').name,force=True,
-                scanned_directories=scanned_directories,scanned_files=scanned_files)
-            path, revision = _authorized_path(store, dataset['project_id'], source)
-            directory_input=path.is_dir()
-            root_path=None
-            if source.get('root_id'):
-                with store.db() as db:
-                    root_path=Path(db.execute('SELECT path FROM import_roots WHERE id=?',(source['root_id'],)).fetchone()['path']).absolute()
-            from .input_scan import scan_input
-            base_directories,base_files=scanned_directories,scanned_files
-            def scan_progress(directories,files,current):
-                reporter.report('input_discovery',len(candidates),current_file=Path(current).name,
-                    scanned_directories=base_directories+directories,scanned_files=base_files+files)
-                scan_counts[:]=[directories,files]
-            scan_counts=[0,0]
-            observations=scan_input(path,workers,cancelled,scan_progress,
-                filter_trace_entries=filter_trace_entries)
-            scanned_directories+=scan_counts[0]
-            scanned_files+=scan_counts[1]
-            for current,info in observations:
-                _check_cancel(cancelled)
-                if stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&0x400):
-                    errors.append(dict(name=current.name,error_code='path_alias_forbidden'))
-                    continue
-                if filter_trace_entries:
-                    selected_kind=input_kind(current) if directory_input else 'trace'
-                    if not selected_kind:continue
-                    if selected_kind=='trace' and directory_input and not directory_trace_candidate(current):continue
-                else:selected_kind=kind
-                if not stat.S_ISREG(info.st_mode):
-                    errors.append(dict(name=current.name, error_code='input_not_regular'))
-                    continue
-                external=bool(source.get('root_id'))
-                if not external:total += info.st_size
-                if len(candidates)>=limits['max_files']:
-                    raise WorkbenchError('file_limit_exceeded' if directory_input else 'capacity_exceeded',507)
-                if not external and (info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes']):
-                    raise WorkbenchError('capacity_exceeded', 507)
-                upload = None
-                if source.get('asset_id'):
+    with InputProgress(progress,workers=workers,dataset_id=dataset['id']) as reporter:
+        from perfsage.vnext.importer import directory_trace_candidate
+        from .input_inventory import input_kind,shared_directory_kind
+        def selection_key(side,kind,path):
+            return side,kind,os.path.normcase(os.path.abspath(str(path)))
+        def found_file(side,kind,path):
+            counter={'operations':'found_operations','io_map':'found_inode'}.get(kind)
+            if kind=='trace' and path.suffix.lower()=='.sys':counter='found_sys'
+            key=selection_key(side,kind,path)
+            if counter and key not in found:
+                found.add(key)
+                found_counts[counter]+=1
+        for source in sources:
+            _check_cancel(cancelled)
+            if not isinstance(source, dict):
+                raise WorkbenchError('invalid_input_sources')
+            side, kind = source.get('side', 'target'), source.get('kind', 'trace')
+            _selection(side, kind)
+            filter_trace_entries=kind=='trace'
+            try:
+                reporter.report('input_discovery',len(candidates),current_file=Path(source.get('relative_path') or source.get('name') or '输入').name,force=True,
+                    scanned_directories=scanned_directories,scanned_files=scanned_files,found_counts=found_counts,diagnostics=scan_diagnostics)
+                path, revision = _authorized_path(store, dataset['project_id'], source)
+                directory_input=path.is_dir()
+                shared_trace_directory=bool(source.get('root_id')) and directory_input and filter_trace_entries
+                root_path=None
+                if source.get('root_id'):
                     with store.db() as db:
-                        upload = db.execute('SELECT name,sha256,size FROM assets WHERE id=? AND project_id=?',
-                                            (source['asset_id'], dataset['project_id'])).fetchone()
-                    if upload['size'] != info.st_size:
-                        raise WorkbenchError('input_changed', 409)
-                item = dict(asset_id=source.get('asset_id') or identity('asset'), path=str(current), name=upload['name'] if upload else current.name,
-                            size=info.st_size, side=side, kind=selected_kind, root_id=source.get('root_id'),
-                            relative_path=source.get('relative_path'), root_revision=revision, fingerprint=_fingerprint(info))
-                if source.get('context_key'):item['context_key']=source['context_key']
-                if directory_input and filter_trace_entries:item['selection_root']=str(path)
-                if upload:
-                    item['expected_sha256'] = upload['sha256']
-                if item['root_id']:
-                    item['relative_path'] = str(current.relative_to(root_path))
-                    if (item['root_id'] in immutable_roots and selected_kind=='trace'
-                            and (setting is not None or current.suffix.lower() in ('.sys','.ftrace','.systrace'))):item['immutable_source']=True
-                candidates.append(item)
-        except WorkbenchError as exc:
-            if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
-            if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed'):
-                raise
-            errors.append(dict(name=source.get('relative_path', 'upload'), error_code=exc.code))
-        except OSError:
-            raise WorkbenchError('input_unavailable',503,retryable=True) from None
-    reporter.report('input_discovery',len(candidates),len(candidates),force=True,
-        scanned_directories=scanned_directories,scanned_files=scanned_files)
-    return dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
+                        root_path=Path(db.execute('SELECT path FROM import_roots WHERE id=?',(source['root_id'],)).fetchone()['path']).absolute()
+                from .input_scan import scan_input
+                base_directories,base_files=scanned_directories,scanned_files
+                scan_metrics={}
+                def scan_progress(directories,files,current):
+                    reporter.report('input_discovery',len(candidates),current_file=Path(current).name,
+                        scanned_directories=base_directories+directories,scanned_files=base_files+files,found_counts=found_counts,
+                        diagnostics={key:scan_diagnostics.get(key,0)+scan_metrics.get(key,0) for key in scan_diagnostics})
+                    scan_counts[:]=[directories,files]
+                def discovered_files(rows):
+                    for current,info in rows:found_file(side,shared_directory_kind(current),current)
+                scan_counts=[0,0]
+                observations=scan_input(path,workers,cancelled,scan_progress,
+                    filter_trace_entries=filter_trace_entries,shared_trace_directory=shared_trace_directory,
+                    on_files=discovered_files if shared_trace_directory else None,diagnostics=scan_metrics)
+                for key,count in scan_metrics.items():scan_diagnostics[key]+=count
+                scanned_directories+=scan_counts[0]
+                scanned_files+=scan_counts[1]
+                for current,info in observations:
+                    _check_cancel(cancelled)
+                    if stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&0x400):
+                        errors.append(dict(name=current.name,error_code='path_alias_forbidden'))
+                        continue
+                    if filter_trace_entries:
+                        selected_kind=(shared_directory_kind(current) if shared_trace_directory else
+                                       input_kind(current)) if directory_input else 'trace'
+                        if not selected_kind:continue
+                        if selected_kind=='trace' and directory_input and not directory_trace_candidate(current):continue
+                    else:selected_kind=kind
+                    if not stat.S_ISREG(info.st_mode):
+                        errors.append(dict(name=current.name, error_code='input_not_regular'))
+                        continue
+                    key=selection_key(side,selected_kind,current)
+                    if source.get('root_id') and key in selected:
+                        if selected[key]!=_fingerprint(info):raise WorkbenchError('input_changed',409)
+                        scan_diagnostics['repeated_selection']+=1
+                    external=bool(source.get('root_id'))
+                    if not external:total += info.st_size
+                    if len(candidates)>=limits['max_files']:
+                        raise WorkbenchError('file_limit_exceeded' if directory_input else 'capacity_exceeded',507)
+                    if not external and (info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes']):
+                        raise WorkbenchError('capacity_exceeded', 507)
+                    upload = None
+                    if source.get('asset_id'):
+                        with store.db() as db:
+                            upload = db.execute('SELECT name,sha256,size FROM assets WHERE id=? AND project_id=?',
+                                                (source['asset_id'], dataset['project_id'])).fetchone()
+                        if upload['size'] != info.st_size:
+                            raise WorkbenchError('input_changed', 409)
+                    item = dict(asset_id=source.get('asset_id') or identity('asset'), path=str(current), name=upload['name'] if upload else current.name,
+                                size=info.st_size, side=side, kind=selected_kind, root_id=source.get('root_id'),
+                                relative_path=source.get('relative_path'), root_revision=revision, fingerprint=_fingerprint(info))
+                    if source.get('context_key'):item['context_key']=source['context_key']
+                    if directory_input and filter_trace_entries:item['selection_root']=str(path)
+                    if upload:
+                        item['expected_sha256'] = upload['sha256']
+                    if item['root_id']:
+                        item['relative_path'] = str(current.relative_to(root_path))
+                        if (item['root_id'] in immutable_roots and selected_kind=='trace'
+                                and (setting is not None or current.suffix.lower() in ('.sys','.ftrace','.systrace'))):item['immutable_source']=True
+                    candidates.append(item)
+                    if source.get('root_id'):selected[key]=item['fingerprint']
+                    found_file(side,selected_kind,current)
+            except WorkbenchError as exc:
+                if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
+                if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed'):
+                    raise
+                errors.append(dict(name=source.get('relative_path', 'upload'), error_code=exc.code))
+            except OSError:
+                raise WorkbenchError('input_unavailable',503,retryable=True) from None
+        reporter.report('input_discovery',len(candidates),len(candidates),force=True,
+            scanned_directories=scanned_directories,scanned_files=scanned_files,found_counts=found_counts,diagnostics=scan_diagnostics)
+        return dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
 
 
 def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
@@ -684,83 +711,92 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
     limits = _limits(request.get('limits'))
     manifest = json.loads(dataset['manifest']) if dataset['manifest'] else None
     from .input_progress import InputProgress
-    reporter=InputProgress(progress)
-    if manifest and manifest.get('complete'):
-        _check_cancel(cancelled)
-        # No re-enumeration or changed digest on retries after publication.
-        checked=_input_results(manifest['entries'],lambda entry:_check_prepared_entry(store,dataset,entry,cancelled),workers,cancelled)
-        for position,(entry,_) in enumerate(checked,1):
-            stage='input_identity' if entry.get('file_identity') else 'input_hash'
-            reporter.report(stage,position,len(manifest['entries']),entry['name'],force=position==len(manifest['entries']))
-        from .prepared_metadata import prepare
-        try:
-            updated=prepare(store,dataset,request,manifest,cancelled,progress,workers=workers)
+    with InputProgress(progress,workers=workers,dataset_id=dataset['id']) as reporter:
+        original_cancelled=cancelled
+        def observed_cancelled():
+            if reporter.diagnostic:reporter.diagnostic.update()
+            return original_cancelled()
+        cancelled=observed_cancelled
+        if manifest and manifest.get('complete'):
             _check_cancel(cancelled)
-        except WorkbenchError as exc:
-            if exc.code in ('operation_preparation_failed','inode_preparation_failed'):
+            # No re-enumeration or changed digest on retries after publication.
+            checked=_input_results(manifest['entries'],lambda entry:_check_prepared_entry(store,dataset,entry,cancelled),workers,cancelled)
+            for position,(entry,_) in enumerate(checked,1):
+                stage='input_identity' if entry.get('file_identity') else 'input_hash'
+                reporter.report(stage,position,len(manifest['entries']),entry['name'],force=position==len(manifest['entries']))
+            reporter.finish()
+            from .prepared_metadata import prepare
+            try:
+                updated=prepare(store,dataset,request,manifest,cancelled,progress,workers=workers)
+                _check_cancel(cancelled)
+            except WorkbenchError as exc:
+                if exc.code in ('operation_preparation_failed','inode_preparation_failed'):
+                    with store.db(write=True) as db:
+                        db.execute("UPDATE datasets SET status='failed',error_code=? WHERE id=?",(exc.code,dataset_id))
+                raise
+            if updated!=manifest or (dataset['status']=='failed' and dataset['error_code'] in
+                                    ('operation_preparation_failed','inode_preparation_failed')):
                 with store.db(write=True) as db:
-                    db.execute("UPDATE datasets SET status='failed',error_code=? WHERE id=?",(exc.code,dataset_id))
+                    db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
+                        (encode(updated),'partial' if updated.get('errors') else 'ready',
+                         'partial_inputs' if updated.get('errors') else None,dataset_id))
+            manifest=updated
+            return manifest
+        try:
+            if manifest is None:
+                from .zip_uploads import expand
+                sources=expand(store,dataset,request.get('sources',[]),limits,cancelled)
+                proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits,progress=progress,workers=workers)
+                with store.db(write=True) as db:
+                    prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
+                    if prior:
+                        manifest = json.loads(prior)
+                    else:
+                        manifest = proposed
+                        db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
+            entries, errors = [], list(manifest['errors'])
+            candidates=manifest['candidates']
+            if candidates:
+                reporter.report('input_identity' if candidates[0].get('immutable_source') else 'input_hash',0,len(candidates),candidates[0]['name'],force=True)
+            checked=_input_results(candidates,lambda candidate:_prepare_candidate(store,dataset,candidate,limits,cancelled),workers,cancelled)
+            for position,(candidate,(entry,error)) in enumerate(checked,1):
+                if entry is not None:entries.append(entry)
+                if error is not None:errors.append(error)
+                stage='input_identity' if candidate.get('immutable_source') else 'input_hash'
+                reporter.report(stage,position,len(candidates),candidate['name'],force=position==len(candidates))
+            _check_cancel(cancelled)
+            reporter.finish()
+            from .input_inventory import attach_inventory
+            manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)
+            from .prepared_metadata import prepare
+            manifest=prepare(store,dataset,request,manifest,cancelled,progress,workers=workers)
+            from .input_progress import PreparationStage
+            with PreparationStage('input_registration',dataset_id=dataset_id,entries=len(entries),errors=len(errors)):
+                with store.db(write=True) as db:
+                    # A concurrent retry cannot replace an already published manifest.
+                    prior = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0])
+                    if prior.get('complete'):
+                        return prior
+                    registered = {row['id'] for row in db.execute('SELECT id FROM assets WHERE project_id=?', (dataset['project_id'],))}
+                    active_count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (dataset['project_id'],)).fetchone()[0]
+                    new_entries = [entry for entry in entries if entry['asset_id'] not in registered]
+                    sizes = _project_asset_sizes(db, dataset['project_id'])
+                    for entry in new_entries:
+                        if entry.get('root_id'):continue
+                        sizes[entry['path']] = max(sizes.get(entry['path'], 0), entry['size'])
+                    if active_count + len(new_entries) > limits['max_files'] or sum(sizes.values()) > limits['max_project_bytes']:
+                        raise WorkbenchError('capacity_exceeded', 507)
+                    for entry in entries:
+                        db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                   (entry['asset_id'], dataset_id, dataset['project_id'], entry['name'], entry['path'], entry['sha256'], entry['size'], entry['side'], entry['kind'], entry['root_id'], entry['relative_path']))
+                    status = 'ready' if entries else 'failed'
+                    codes={error['error_code'] for error in errors}
+                    failure=next(iter(codes)) if len(codes)==1 else 'no_supported_inputs'
+                    db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
+                               (encode(manifest), status, 'partial_inputs' if entries and errors else (failure if not entries else None), dataset_id))
+            return manifest
+        except WorkbenchError as exc:
+            with store.db(write=True) as db:
+                db.execute('UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!=?',
+                           ('cancelled' if exc.code == 'cancelled' else 'failed', exc.code, dataset_id, 'ready'))
             raise
-        if updated!=manifest or (dataset['status']=='failed' and dataset['error_code'] in
-                                ('operation_preparation_failed','inode_preparation_failed')):
-            with store.db(write=True) as db:
-                db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
-                    (encode(updated),'partial' if updated.get('errors') else 'ready',
-                     'partial_inputs' if updated.get('errors') else None,dataset_id))
-        manifest=updated
-        return manifest
-    try:
-        if manifest is None:
-            from .zip_uploads import expand
-            sources=expand(store,dataset,request.get('sources',[]),limits,cancelled)
-            proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits,progress=progress,workers=workers)
-            with store.db(write=True) as db:
-                prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
-                if prior:
-                    manifest = json.loads(prior)
-                else:
-                    manifest = proposed
-                    db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
-        entries, errors = [], list(manifest['errors'])
-        candidates=manifest['candidates']
-        if candidates:
-            reporter.report('input_identity' if candidates[0].get('immutable_source') else 'input_hash',0,len(candidates),candidates[0]['name'],force=True)
-        checked=_input_results(candidates,lambda candidate:_prepare_candidate(store,dataset,candidate,limits,cancelled),workers,cancelled)
-        for position,(candidate,(entry,error)) in enumerate(checked,1):
-            if entry is not None:entries.append(entry)
-            if error is not None:errors.append(error)
-            stage='input_identity' if candidate.get('immutable_source') else 'input_hash'
-            reporter.report(stage,position,len(candidates),candidate['name'],force=position==len(candidates))
-        _check_cancel(cancelled)
-        from .input_inventory import attach_inventory
-        manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)
-        from .prepared_metadata import prepare
-        manifest=prepare(store,dataset,request,manifest,cancelled,progress,workers=workers)
-        with store.db(write=True) as db:
-            # A concurrent retry cannot replace an already published manifest.
-            prior = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0])
-            if prior.get('complete'):
-                return prior
-            registered = {row['id'] for row in db.execute('SELECT id FROM assets WHERE project_id=?', (dataset['project_id'],))}
-            active_count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (dataset['project_id'],)).fetchone()[0]
-            new_entries = [entry for entry in entries if entry['asset_id'] not in registered]
-            sizes = _project_asset_sizes(db, dataset['project_id'])
-            for entry in new_entries:
-                if entry.get('root_id'):continue
-                sizes[entry['path']] = max(sizes.get(entry['path'], 0), entry['size'])
-            if active_count + len(new_entries) > limits['max_files'] or sum(sizes.values()) > limits['max_project_bytes']:
-                raise WorkbenchError('capacity_exceeded', 507)
-            for entry in entries:
-                db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                           (entry['asset_id'], dataset_id, dataset['project_id'], entry['name'], entry['path'], entry['sha256'], entry['size'], entry['side'], entry['kind'], entry['root_id'], entry['relative_path']))
-            status = 'ready' if entries else 'failed'
-            codes={error['error_code'] for error in errors}
-            failure=next(iter(codes)) if len(codes)==1 else 'no_supported_inputs'
-            db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
-                       (encode(manifest), status, 'partial_inputs' if entries and errors else (failure if not entries else None), dataset_id))
-        return manifest
-    except WorkbenchError as exc:
-        with store.db(write=True) as db:
-            db.execute('UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!=?',
-                       ('cancelled' if exc.code == 'cancelled' else 'failed', exc.code, dataset_id, 'ready'))
-        raise

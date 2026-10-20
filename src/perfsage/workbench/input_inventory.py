@@ -19,6 +19,14 @@ def input_kind(path):
     return auxiliary_kind(path) or ('trace' if str(path).lower().endswith(TRACE_EXTENSIONS) else None)
 
 
+def shared_directory_kind(path):
+    """Shared directory intake: exact hitrace/.sys plus existing auxiliaries."""
+    auxiliary=auxiliary_kind(path)
+    if auxiliary:return auxiliary
+    path=PurePosixPath(str(path).replace('\\','/'))
+    return 'trace' if path.parent.name.lower()=='hitrace' and path.suffix.lower()=='.sys' else None
+
+
 def auxiliary_directory(path):
     path=Path(path)
     for parent in path.parents:

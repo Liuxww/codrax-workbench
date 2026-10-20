@@ -1899,7 +1899,11 @@ AnalysisRequest 增加可选 test_case_names 非空字符串数组，去重前�
 
 目录扫描属于 Python 输入 IO。`input_scan.scan_input(path, workers, cancelled, report)` 使用最多 workers 个线程并发扫描目录，清单仍按原目录字典顺序发布。复用一次不跟随链接的文件属性读取完成发现阶段的类型、大小、属性身份检查：Unix 复用 DirEntry.stat，Windows 使用一次 os.stat 取得完整设备号和文件号，不能使用缺少这些字段的 DirEntry.stat。目录下降前及枚举后验证属性，准备与分析仍重新授权路径并检查身份，不跨阶段缓存安全决策。不可变原始 Trace 身份验证后没有内容读取，不再紧接一次重复 stat；内容读取路径保留读后校验。
 
-`execution_progress` 在 input_discovery 阶段增加 scanned_directories、scanned_files，分别表示完成枚举的目录数、已访问的非忽略文件数（包含最终未接入的文件），多来源累计。回调只在协调线程触发且保持节流。发现阶段没有可信总数，前端展示累计数量，不估算剩余时间。保留取消、CIFS OSError 可重试、目录变更拒绝及未完成清单不发布约定。
+`execution_progress` 在 input_discovery 阶段输出 found_operations、found_inode、found_sys：按已通过路径/常规文件准入的 `side + kind + 规范绝对路径` 计唯一已找到文件，多来源累计；target/baseline 各计，重叠目录和同文件的重复选择不加倍。该显示计数不去重或丢弃不同 root/context/selection_root 的清单条目，最终处理项数仍以清单 entries 为准。辅助格式/工具解析发生于后续阶段，发现数不表示其内容已验证。重试完整/冻结清单不重扫或重放增加发现数。回调只在协调线程触发且保持节流；scanned_directories、scanned_files 只用于诊断日志，不再投影到前端计数。发现阶段没有可信总数，前端展示三类累计数量，不展示扫描文件数、百分比或剩余时间。保留取消、CIFS OSError 可重试、目录变更拒绝及未完成清单不发布约定。
+
+共享 root_id 的目录 trace 准备，仅接受直属父目录名大小写不敏感等于 hitrace 的 .sys 文件，以及沿原 auxiliary_kind 命名/目录识别的 operations、io_map 辅助输入。prefix/hitrace/a.SYS 可接入，foo_hitrace/a.sys、hitrace/nested/a.sys、hitrace/a.ftrace 不接入；stepinfo/inode 目录内既有辅助文件不按后缀丢弃。过滤发生在 leaf stat、哈希、读取和登记之前；仍遍历允许目录来定位目标，不跟随 symlink/junction，保留忽略目录、授权、前后指纹、配额、取消和排序。显式共享原文件、上传、本地目录与普通 importer 的格式支持不扩大变更。
+
+准备阶段诊断复用现有 worker stderr → store.root/logs/job-attempt.log，不新增日志目录或后台线程，不调整全服务日志等级。worker input_preparation 记录 job/attempt/dataset 身份；input_discovery、input_hash/input_identity、operation_sequence、scope_catalog、inode_mapping、input_registration 记录开始/结束与 monotonic elapsed_s，现有轮询/数据处理点约5秒限频进展。阻塞的单次 OS 调用期间不伪造进展。日志共用已计算三类计数，附内部忽略/路径过滤/重复选择汇总、worker数、basename、缓存与失败/取消代码；不输出 Trace 内容、URL 查询参数或完整配置。collect 的可选 on_progress 只观察已有 future 的等待/完成，不改变操作规则、预算和返回顺序。
 
 ## 鸿蒙 VSync 交付周期与完整窗口图（2026-10-15）
 

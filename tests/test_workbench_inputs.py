@@ -151,28 +151,30 @@ def admit(store, sources, limits=None):
 
 def test_shared_directory_size_and_file_size_do_not_consume_upload_quota(environment):
     store,root=environment
-    for index in range(3):(root/('%d.ftrace'%index)).write_bytes(TRACE)
+    (root/'hitrace').mkdir();root=root/'hitrace'
+    for index in range(3):(root/('%d.sys'%index)).write_bytes(TRACE)
     dataset=admit(store,[dict(root_id='root',relative_path='.')],
                   dict(max_upload_bytes=8,max_project_bytes=16,max_files=10))
     manifest=prepare_dataset(store,dataset)
     assert len(manifest['entries'])==3 and not manifest['errors']
     from perfsage.workbench.inputs import _project_asset_sizes
     with store.db() as db:assert _project_asset_sizes(db,'project')=={}
-    assert all((root/('%d.ftrace'%index)).read_bytes()==TRACE for index in range(3))
-    sink=UploadSink(store,'project','user','too-large.ftrace',limits={'max_upload_bytes':8})
+    assert all((root/('%d.sys'%index)).read_bytes()==TRACE for index in range(3))
+    sink=UploadSink(store,'project','user','too-large.sys',limits={'max_upload_bytes':8})
     with pytest.raises(WorkbenchError,match='upload_too_large'):sink.write(TRACE)
 
 
 def test_regular_directory_filters_unrelated_files_before_admission(environment):
     store,root=environment
-    (root/'real.ftrace').write_bytes(TRACE)
+    (root/'hitrace').mkdir();root=root/'hitrace'
+    (root/'real.sys').write_bytes(TRACE)
     for name in ('notes.txt','operations.json','io_map.csv','analysis.sqlite'):
         (root/name).write_text('not trace')
     (root/'report.html').write_text('<!doctype html><title>Report</title>')
-    cached=root/'stage-cache';cached.mkdir();(cached/'copy.ftrace').write_bytes(TRACE)
+    cached=root/'stage-cache';cached.mkdir();(cached/'copy.sys').write_bytes(TRACE)
     task=admit(store,[dict(root_id='root',relative_path='.',kind='trace')])
     manifest=prepare_dataset(store,task)
-    assert [row['name'] for row in manifest['entries']]==['real.ftrace']
+    assert [row['name'] for row in manifest['entries']]==['real.sys']
     assert not manifest['errors']
 
 
@@ -182,7 +184,7 @@ def test_shared_preparation_freezes_scoped_auxiliary_inventory(environment,monke
     install_tools(store,root.parent/'tools')
     for case in ('music_1','music_2'):
         for folder in ('hitrace','stepinfo','inode'):(root/case/folder).mkdir(parents=True)
-        (root/case/'hitrace'/'one.ftrace').write_bytes(TRACE)
+        (root/case/'hitrace'/'one.sys').write_bytes(TRACE)
         (root/case/'stepinfo'/'actions.json').write_text('[]')
         (root/case/'inode'/'map.json').write_text('{}')
         (root/case/'debug.log').write_text('irrelevant')
@@ -205,7 +207,7 @@ def test_shared_root_auxiliary_catalog_is_available_without_losing_case_scope(en
     from test_prepared_metadata import install_tools
     install_tools(store,root.parent/'tools')
     capture=root/'music_1'/'hitrace';capture.mkdir(parents=True)
-    (capture/'one.ftrace').write_bytes(TRACE)
+    (capture/'one.sys').write_bytes(TRACE)
     catalog=root/'stepinfo.json';catalog.write_text('[]')
     dataset=admit(store,[dict(root_id='root',relative_path='.')])
     entries=prepare_dataset(store,dataset)['entries']
@@ -361,15 +363,19 @@ def test_directory_partial_failure_sides_and_distinct_observations(environment):
     store, root = environment
     (root / 'target').mkdir()
     (root / 'baseline').mkdir()
-    (root / 'target' / 'a.trace').write_bytes(TRACE)
-    (root / 'baseline' / 'a.trace').write_bytes(TRACE)
+    for side in ('target','baseline'):(root/side/'hitrace').mkdir()
+    (root / 'target' / 'hitrace' / 'a.sys').write_bytes(TRACE)
+    (root / 'baseline' / 'hitrace' / 'a.sys').write_bytes(TRACE)
     (root / 'target' / 'unknown.bin').write_bytes(b'unrecognized')
     dataset = admit(store, [dict(root_id='root', relative_path='target', side='target'),
                             dict(root_id='root', relative_path='baseline', side='baseline')])
     manifest = prepare_dataset(store, dataset)
     assert [entry['side'] for entry in manifest['entries']] == ['target', 'baseline']
     assert len({entry['asset_id'] for entry in manifest['entries']}) == 2
-    assert len({entry['sha256'] for entry in manifest['entries']}) == 1
+    # Shared .sys uses the existing side-qualified immutable source identity,
+    # not a content digest; target and baseline remain distinct observations.
+    assert len({entry['sha256'] for entry in manifest['entries']}) == 2
+    assert all(entry['file_identity']['kind']=='immutable_shared/1' for entry in manifest['entries'])
     assert not manifest['errors']  # Unrelated directory members are not failed inputs.
     with store.db() as db:
         row = db.execute('SELECT status,error_code FROM datasets WHERE id=?', (dataset,)).fetchone()
@@ -378,20 +384,22 @@ def test_directory_partial_failure_sides_and_distinct_observations(environment):
 
 def test_retry_never_enumerates_a_published_directory(environment):
     store, root = environment
-    (root / 'a.trace').write_bytes(TRACE)
+    (root/'hitrace').mkdir();root=root/'hitrace'
+    (root / 'a.sys').write_bytes(TRACE)
     dataset = admit(store, [dict(root_id='root', relative_path='.')])
     first = prepare_dataset(store, dataset)
-    (root / 'b.trace').write_bytes(TRACE + b'\n')
+    (root / 'b.sys').write_bytes(TRACE + b'\n')
     second = prepare_dataset(store, dataset)
     assert second == first and len(second['entries']) == 1
-    (root / 'a.trace').write_bytes(TRACE + b'changed')
+    (root / 'a.sys').write_bytes(TRACE + b'changed')
     with pytest.raises(WorkbenchError, match='input_changed'):
         prepare_dataset(store, dataset)
 
 
 def test_cancelled_hash_keeps_frozen_selection(environment):
     store, root = environment
-    (root / 'a.trace').write_bytes(TRACE)
+    (root/'hitrace').mkdir();root=root/'hitrace'
+    (root / 'a.sys').write_bytes(TRACE)
     dataset = admit(store, [dict(root_id='root', relative_path='.')])
     def cancelled():
         with store.db() as db:
@@ -399,15 +407,16 @@ def test_cancelled_hash_keeps_frozen_selection(environment):
         return row[0] is not None
     with pytest.raises(WorkbenchError, match='cancelled'):
         prepare_dataset(store, dataset, cancelled)
-    (root / 'b.trace').write_bytes(TRACE)
+    (root / 'b.sys').write_bytes(TRACE)
     result = prepare_dataset(store, dataset)
-    assert len(result['entries']) == 1 and result['entries'][0]['name'] == 'a.trace'
+    assert len(result['entries']) == 1 and result['entries'][0]['name'] == 'a.sys'
 
 
 def test_cancel_during_enumeration_and_file_limit(environment):
     store, root = environment
+    (root/'hitrace').mkdir();root=root/'hitrace'
     for index in range(6):
-        (root / ('%d.trace' % index)).write_bytes(TRACE)
+        (root / ('%d.sys' % index)).write_bytes(TRACE)
     dataset = admit(store, [dict(root_id='root', relative_path='.')], dict(max_files=3))
     with pytest.raises(WorkbenchError, match='file_limit_exceeded'):
         prepare_dataset(store, dataset)
@@ -559,7 +568,7 @@ def test_trace_zip_reuses_bounded_engine_container_rules(environment):
     with ZipFile(root / 'ambiguous.zip', 'w') as archive:
         archive.writestr('one.trace', TRACE)
         archive.writestr('two.trace', TRACE)
-    dataset = admit(store, [dict(root_id='root', relative_path='.')])
+    dataset = admit(store, [dict(root_id='root',relative_path=name) for name in ('ok.zip','ambiguous.zip')])
     result = prepare_dataset(store, dataset)
     assert len(result['entries']) == 1 and result['entries'][0]['format'] == 'zip_text_ftrace'
     assert result['errors'][0]['error_code'] == 'unsupported_trace_format'

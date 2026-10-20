@@ -4,6 +4,7 @@ import os
 import logging
 from pathlib import Path
 from .contracts import WorkbenchError, request_digest
+from .input_progress import PreparationStage
 from ..vnext.artifact_io import write_json
 
 LOG=logging.getLogger(__name__)
@@ -120,6 +121,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     """No Trace reading: invoke existing auxiliary adapters before publication."""
     entries=manifest['entries']
     if not request.get('version_groups') and not any(row.get('root_id') for row in entries):
+        with PreparationStage('auxiliary_preparation',dataset_id=dataset['id'],cache='not_applicable_local_upload'):pass
         return manifest
     from ..vnext.local_tools import collect,io_converter_config,directory_scopes
     from ..vnext.io_converter import _execute,_validate_directory_map,MAP_REQUEST_SCHEMA
@@ -177,14 +179,22 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
         if all(Path(row['path']).is_file() and file_digest(row['path'])==row.get('sha256') for row in old.get('maps',[])):
-                return attach(manifest,_annotate_operation_coverage(old,sources),grouped,aliases,identities,capture_names,selections)
+                with PreparationStage('auxiliary_preparation',dataset_id=dataset['id'],cache='hit',sources=len(sources)):
+                    return attach(manifest,_annotate_operation_coverage(old,sources),grouped,aliases,identities,capture_names,selections)
     if cancelled():raise WorkbenchError('cancelled',409)
     # A compact project-owned location also works with Windows MAX_PATH.
     root=store.project_dir(dataset['project_id'])/'metadata'/request_digest([dataset['id'],identity])[:32]
     if progress:progress('operation_sequence',operations=0)
-    local=collect(root,sources,'frame_duration',tool_dir,workers=workers)
-    if cancelled():raise WorkbenchError('cancelled',409)
-    local['scopes']=directory_scopes(local['scopes'],sources)
+    with PreparationStage('operation_sequence',dataset_id=dataset['id'],workers=max(1,int(workers or 1)),sources=len(sources),cache='miss') as diagnostic:
+        def operation_progress(finished,total):
+            diagnostic.update(finished=finished,total=total)
+            _check_metadata_cancel(cancelled)
+        local=collect(root,sources,'frame_duration',tool_dir,workers=workers,on_progress=operation_progress)
+        if cancelled():raise WorkbenchError('cancelled',409)
+        diagnostic.update(operations=len(local['scopes']))
+    with PreparationStage('scope_catalog',dataset_id=dataset['id'],operations=len(local['scopes'])) as diagnostic:
+        local['scopes']=directory_scopes(local['scopes'],sources)
+        diagnostic.update(operations=len(local['scopes']))
     maps=[]
     if progress:progress('inode_mapping',directories=0)
     unique={source['data_directory']:source for source in sources}
@@ -205,10 +215,16 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     from ..query_runtime import bounded_results
     jobs=list(enumerate(sorted(unique.items())))
     capacity=max(1,int(workers or 1))
-    if capacity>1 and len(jobs)>1:
-        with ThreadPoolExecutor(max_workers=min(capacity,len(jobs))) as pool:
-            maps=[row for row in bounded_results(pool,convert,jobs,capacity,lambda:_check_metadata_cancel(cancelled)) if row is not None]
-    else:maps=[row for row in map(convert,jobs) if row is not None]
+    with PreparationStage('inode_mapping',dataset_id=dataset['id'],workers=capacity,directories=len(jobs)) as diagnostic:
+        if capacity>1 and len(jobs)>1:
+            with ThreadPoolExecutor(max_workers=min(capacity,len(jobs))) as pool:
+                for position,row in enumerate(bounded_results(pool,convert,jobs,capacity,lambda:_check_metadata_cancel(cancelled)),1):
+                    if row is not None:maps.append(row)
+                    diagnostic.update(finished=position,maps=len(maps))
+        else:
+            for position,row in enumerate(map(convert,jobs),1):
+                if row is not None:maps.append(row)
+                diagnostic.update(finished=position,maps=len(maps))
     metadata=dict(schema='perfsage-prepared-metadata/1',identity=identity,
                   directories=list(dict.fromkeys((old or {}).get('directories',[])+[str(root)])),
                   scopes=local['scopes'],status=local['status'],maps=maps,

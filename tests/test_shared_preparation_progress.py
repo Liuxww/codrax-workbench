@@ -11,7 +11,7 @@ from perfsage.workbench.contracts import WorkbenchError,public_job
 
 def test_legacy_registered_shared_raw_uses_identity_without_hash_or_format_read(environment,monkeypatch):
     store,root=environment;(root/'one.ftrace').write_bytes(TRACE)
-    dataset=admit(store,[dict(root_id='root',relative_path='.')])
+    dataset=admit(store,[dict(root_id='root',relative_path='one.ftrace')])
     def forbidden(*args,**kwargs):raise AssertionError('shared raw preparation must not read contents')
     monkeypatch.setattr(inputs,'_hash',forbidden);monkeypatch.setattr(inputs,'_format',forbidden)
     manifest=inputs.prepare_dataset(store,dataset)
@@ -26,7 +26,8 @@ def test_legacy_registered_shared_raw_uses_identity_without_hash_or_format_read(
 
 
 def test_cifs_discovery_error_is_retryable_and_does_not_publish_incomplete_inventory(environment,monkeypatch):
-    store,root=environment;(root/'one.ftrace').write_bytes(TRACE)
+    store,root=environment
+    (root/'hitrace').mkdir();root=root/'hitrace';(root/'one.sys').write_bytes(TRACE)
     dataset=admit(store,[dict(root_id='root',relative_path='.')])
     original=inputs.os.scandir
     def disconnected(path):
@@ -42,7 +43,8 @@ def test_cifs_discovery_error_is_retryable_and_does_not_publish_incomplete_inven
 
 def test_cifs_identity_error_retains_frozen_selection_for_retry(environment,monkeypatch):
     from perfsage import source_identity
-    store,root=environment;(root/'one.ftrace').write_bytes(TRACE)
+    store,root=environment
+    (root/'hitrace').mkdir();root=root/'hitrace';(root/'one.sys').write_bytes(TRACE)
     dataset=admit(store,[dict(root_id='root',relative_path='.')])
     original=source_identity.validate_identity
     def disconnected(*args):raise OSError(errno.EIO,'synthetic CIFS disconnect')
@@ -52,9 +54,9 @@ def test_cifs_identity_error_retains_frozen_selection_for_retry(environment,monk
     with store.db() as db:
         frozen=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()[0])
     assert frozen['frozen'] and not frozen['complete'] and len(frozen['candidates'])==1
-    (root/'later.ftrace').write_bytes(TRACE)
+    (root/'later.sys').write_bytes(TRACE)
     monkeypatch.setattr(source_identity,'validate_identity',original)
-    assert [row['name'] for row in inputs.prepare_dataset(store,dataset)['entries']]==['one.ftrace']
+    assert [row['name'] for row in inputs.prepare_dataset(store,dataset)['entries']]==['one.sys']
 
 
 def test_authorized_path_io_error_is_not_a_partial_success(environment,monkeypatch):
@@ -94,9 +96,9 @@ def test_upload_hash_reports_current_file_before_read_and_reaches_public_job(env
 def test_scan_counts_reach_preparation_progress_and_worker_limit(environment,monkeypatch):
     from perfsage.workbench import input_scan
     store,root=environment
-    (root/'case').mkdir()
-    (root/'case'/'one.sys').write_bytes(TRACE)
-    (root/'case'/'notes.txt').write_text('not a trace')
+    (root/'hitrace').mkdir()
+    (root/'hitrace'/'one.sys').write_bytes(TRACE)
+    (root/'hitrace'/'notes.txt').write_text('not a trace')
     dataset=admit(store,[dict(root_id='root',relative_path='.')])
     events=[]
     original=input_scan.scan_input
@@ -110,4 +112,5 @@ def test_scan_counts_reach_preparation_progress_and_worker_limit(environment,mon
     assert observed==[3] and len(manifest['entries'])==1
     last=[event['execution_progress'] for event in events
         if event.get('execution_progress',{}).get('stage')=='input_discovery'][-1]
-    assert last['scanned_directories']==2 and last['scanned_files']==2
+    assert (last['found_operations'],last['found_inode'],last['found_sys'])==(0,0,1)
+    assert 'scanned_files' not in last and 'scanned_directories' not in last

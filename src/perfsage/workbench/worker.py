@@ -371,20 +371,22 @@ def execute_job(store,job_id,attempt):
         if cancellation_requested(store,job_id,attempt):complete('cancelled');return
         if job['kind']=='prepare':
             from .inputs import prepare_dataset
-            progress('prepare')
-            with store.db() as db:dataset_request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
-            if dataset_request.get('version_groups'):
-                from .version_downloads import prepare_version_dataset
-                with store.db(write=True) as db:db.execute("UPDATE datasets SET status='preparing',error_code=NULL WHERE id=?",(job['dataset_id'],))
-                manifest=prepare_version_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
-                    progress)
-            elif dataset_request.get('download_links'):
-                from .link_inputs import prepare_link_dataset
-                manifest=prepare_link_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
-                    progress)
-            else:
-                manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt),
-                    progress=progress,workers=json.loads(job['projection'] or '{}').get('allocated_workers',1))
+            from .input_progress import PreparationStage
+            with PreparationStage('input_preparation',job_id=job_id,attempt=attempt,dataset_id=job['dataset_id']):
+                progress('prepare')
+                with store.db() as db:dataset_request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
+                if dataset_request.get('version_groups'):
+                    from .version_downloads import prepare_version_dataset
+                    with store.db(write=True) as db:db.execute("UPDATE datasets SET status='preparing',error_code=NULL WHERE id=?",(job['dataset_id'],))
+                    manifest=prepare_version_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
+                        progress)
+                elif dataset_request.get('download_links'):
+                    from .link_inputs import prepare_link_dataset
+                    manifest=prepare_link_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
+                        progress)
+                else:
+                    manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt),
+                        progress=progress,workers=json.loads(job['projection'] or '{}').get('allocated_workers',1))
             errors=manifest.get('errors',[])
             progress('prepare',input_error_count=len(errors),
                             input_errors=[dict(name=error.get('name'),error_code=error.get('error_code'),message=error.get('message')) for error in errors])
