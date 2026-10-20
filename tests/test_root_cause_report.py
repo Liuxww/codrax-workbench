@@ -58,7 +58,8 @@ def test_refuted_inapplicable_unchecked_insufficient_are_not_merged():
     assert [row['status_label'] for row in sample['checks']] == ['有反证','不适用','未检查','证据不足']
     assert sample['checks'][2]['impact_duration_ns'] is None
     assert sample['checks'][3]['impact_duration_ns'] is None
-    assert sample['gaps'][0]['reason_code'] == 'candidate_signature_missing'
+    assert sample['gaps'][0]['reason'] == '这项判断的具体对象尚不明确'
+    assert 'reason_code' not in sample['gaps'][0]
     assert 'vmscan' not in str(sample)
 
 
@@ -74,12 +75,16 @@ def test_absent_checks_unknown_status_and_totals_do_not_default_to_success_or_ze
     assert view['summary']['explained_union_frames'] is None
 
 
-def test_unknown_native_reason_is_retained_without_inventing_missing_events():
+def test_unknown_native_reason_goes_to_log_without_inventing_missing_events(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger='perfsage.vnext.root_cause_report')
     result, frames = fixture()
     result['hypothesis_validation']['matrix'][0].update(reason='future_new_reason',status='future_state')
     view = project_root_cause_evidence(result, {}, frame_items=frames)
     row = view['samples']['one']['checks'][0]
-    assert row['reason_code'] == 'future_new_reason'
+    assert 'reason_code' not in row
+    assert 'future_new_reason' not in str(view)
+    assert 'future_new_reason' in caplog.text
     assert row['status'] == 'future_state'
     assert row['status_label'] == '状态未记录/无法识别'
     assert '不推断' in row['next_step']
@@ -183,3 +188,157 @@ def test_startup_scope_without_frame_keeps_business_identity_and_no_fake_frame_l
     assert view['samples']['startup']['frame_key'] is None
     assert view['samples']['startup']['app_name'] == 'app'
     assert view['samples']['startup']['causes'][0]['impact_duration_ns'] == 200000000
+
+
+def test_check_scope_and_unkeyed_metadata_do_not_borrow_blocker_scope():
+    result, frames = fixture()
+    finding = result['findings'][0]
+    finding.update(thread_id=11, start_ns=100, end_ns=200,
+        result=dict(query_coverage=dict(complete=False, unknown_ns=17, known_ns=83, requested_ns=100)))
+    validation = result['hypothesis_validation']
+    validation['matrix'] = [dict(observation_id='one', side='target', hypothesis_id='h',
+        status='insufficient', reason='scheduler_coverage_incomplete')]
+    validation['unkeyed_receipts'] = [dict(observation_id='one', mechanism='cpu_scheduling_delay',
+        source_status='insufficient', status='insufficient', reason='candidate_signature_missing',
+        coverage=dict(complete=False, unknown_ns=17, requested_ns=100)),
+        dict(observation_id='one', source_id='other-source', thread_id=72, start_ns=101, end_ns=103,
+        mechanism='sleep_dependency', source_status='supported', status='insufficient',
+        reason='candidate_signature_missing', coverage=dict(complete=True, unknown_ns=0, requested_ns=2))]
+    before = deepcopy((result, frames))
+    sample = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']
+    check = sample['checks'][0]
+    assert check['mechanism'] == 'io_blocking'
+    assert check['scope'] == dict(basis='observation_scope', source_id='source-one',
+        thread_id=11, start_ns=100, end_ns=200,
+        coverage=dict(complete=False, unknown_ns=17, known_ns=83, requested_ns=100))
+    assert sample['gaps'][0]['source_status'] == 'insufficient'
+    assert sample['gaps'][0]['mechanism'] == 'cpu_scheduling_delay'
+    assert sample['gaps'][0]['coverage']['unknown_ns'] == 17
+    assert sample['gaps'][1]['scope'] == dict(basis='saved_check_scope', source_id='other-source',
+        thread_id=72, start_ns=101, end_ns=103)
+    assert sample['gaps'][1]['source_status'] == 'supported'
+    assert (result, frames) == before
+
+
+def test_partial_explicit_scope_is_not_completed_from_main_observation():
+    result, frames = fixture()
+    result['findings'][0].update(thread_id=11, start_ns=100, end_ns=200)
+    result['hypothesis_validation']['matrix'][0]['thread_id'] = 72
+    check = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']['checks'][0]
+    assert check['scope']['basis'] == 'saved_check_scope'
+    assert check['scope']['thread_id'] == 72
+    assert check['scope']['source_id'] == ''
+    assert check['scope']['start_ns'] is None and check['scope']['end_ns'] is None
+
+
+def test_supported_dependency_coverage_and_absent_functions_are_distinct_saved_facts():
+    result, frames = fixture()
+    finding = result['findings'][0]
+    finding.update(thread_id=11, start_ns=0, end_ns=100,
+        result=dict(query_coverage=dict(complete=False, unknown_ns=10),
+            sleep_investigation=dict(top_blocker=dict(thread_id=72, result=dict(thread_id=72,
+                start_ns=20, end_ns=80, query_coverage=dict(complete=True, requested_ns=30,
+                    known_ns=30, unknown_ns=0), states_ns=dict(runnable=25, running=5), functions=[])))))
+    finding['hypotheses'][0]['sleep_detail'].update(status='supported', contribution_ns=25,
+        sleep_segment_count=3, root_cause=dict(mechanism='future_native_mechanism', status='supported'))
+    before = deepcopy((result, frames))
+    sample = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']
+    dependency = sample['dependencies'][0]
+    assert dependency['nested_mechanism'] == 'future_native_mechanism'
+    assert dependency['scope']['thread_id'] == 72
+    assert dependency['scope']['start_ns'] == 20
+    assert dependency['coverage'] == dict(complete=True, requested_ns=30, known_ns=30, unknown_ns=0)
+    assert dependency['states_ns'] == dict(runnable=25, running=5)
+    assert dependency['function_count'] == 0
+    assert dependency['sleep_segment_count'] == 3
+    assert [x['title'] for x in sample['causes']] == ['Original', 'Additional']
+    assert (result, frames) == before
+    finding['sleep_investigation'] = finding['result']['sleep_investigation']
+    finding['query_coverage'] = finding['result']['query_coverage']
+    finding['result'] = {'states_ns': {}}  # production external-report compact envelope
+    compact = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']['dependencies'][0]
+    assert compact == dependency
+    finding['sleep_investigation']['top_blocker']['result']['thread_id'] = 73
+    missing = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']['dependencies'][0]
+    assert missing['scope'] == {} and missing['coverage'] == {} and missing['function_count'] is None
+    saved = finding['sleep_investigation']['top_blocker']['result']
+    saved.update(thread_id=72, source_id='foreign-source')
+    foreign = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']['dependencies'][0]
+    assert foreign['scope'] == {} and foreign['coverage'] == {}
+
+
+def test_unsupported_dependency_is_not_promoted_and_nested_projection_is_bounded():
+    result, frames = fixture()
+    finding = result['findings'][0]
+    detail = finding['hypotheses'][0]['sleep_detail']
+    detail.update(status='supported', root_cause=finding['hypotheses'][0])
+    sample = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']
+    assert len(sample['dependencies']) == 1  # repeated object, no unbounded traversal
+    finding['hypotheses'][0]['status'] = 'insufficient'
+    sample = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']
+    assert sample['dependencies'] == []
+
+
+def test_global_quality_code_is_neutral_and_logs_are_compact_bounded_and_safe(caplog):
+    import json
+    import logging
+    import re
+    caplog.set_level(logging.INFO, logger='perfsage.vnext.root_cause_report')
+    result, frames = fixture()
+    finding = result['findings'][0]
+    finding.update(thread_id=11, start_ns=100, end_ns=200,
+        continuation=dict(quality_gaps=[dict(code='trace_quality_rows_present',count=27178)],
+            partial_reasons=[dict(code='wakeup_node_budget_exhausted',payload='SECRET'*100000)]))
+    result['hypothesis_validation']['matrix'] = [dict(observation_id='one', side='target',
+        hypothesis_id='h', status='insufficient', reason='trace_quality_gap') for _ in range(100)]
+    result['hypothesis_validation']['unkeyed_receipts'][0]['reason'] = 'https://secret.example/?token=credential'
+    sample = project_root_cause_evidence(result, {}, frame_items=frames)['samples']['one']
+    assert sample['checks'][0]['reason'] == '部分所需证据暂未取得'
+    assert all(word not in str(sample) for word in ('重新采集','Trace存在质量缺口','SECRET','credential','reason_code'))
+    messages=[r.getMessage() for r in caplog.records if 'stage=root_evidence_diagnostics' in r.getMessage()]
+    assert len(messages)==1 and len(messages[0])<16000
+    rows=json.loads(re.search(r'records=(.*) omitted=',messages[0]).group(1))
+    assert len(rows)==24 and 'omitted=79' in messages[0]
+    assert 'trace_quality_gap' in messages[0] and 'observation_id' in messages[0]
+    assert all(word not in messages[0] for word in ('SECRET','credential','secret.example','payload'))
+
+
+def test_saved_quality_and_stop_codes_are_logged_without_raw_source_payload(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger='perfsage.vnext.root_cause_report')
+    result, frames = fixture()
+    result['findings'][0]['continuation']=dict(quality_gaps=[dict(code='trace_quality_rows_present',count=27178)],
+        partial_reasons=[dict(code='wakeup_node_budget_exhausted',scope=dict(thread_id=11,frontier=['do not log']*1000))])
+    project_root_cause_evidence(result, {'saved_core_evidence':{'limitations':[
+        'read_only_saved_fields_no_trace_access']}}, frame_items=frames)
+    assert 'trace_quality_rows_present' in caplog.text and 'wakeup_node_budget_exhausted' in caplog.text
+    assert 'do not log' not in caplog.text
+    assert 'read_only_saved_fields_no_trace_access' in caplog.text
+
+
+def test_single_sided_measurement_panel_hidden_and_real_pair_remains_queryable():
+    from html.parser import HTMLParser
+    from jinja2 import Environment, FileSystemLoader
+    root = Path(__file__).resolve().parents[1]
+    env = Environment(loader=FileSystemLoader(str(root/'templates')), autoescape=True)
+    template = env.get_template('partials/root_measurements.html')
+    measurement = dict(status='partial', population=dict(target=dict(eligible_frames=2),
+        baseline=dict(eligible_frames=None)))
+    class Nodes(HTMLParser):
+        def __init__(self):
+            super().__init__(); self.ids = []
+        def handle_starttag(self, tag, attrs):
+            self.ids.extend(value for key,value in attrs if key=='id')
+    for layout, visible in [({'has_baseline':False},False), ({},False), ({'has_baseline':True},True)]:
+        html = template.render(layout=layout, report_data={'comparison_work_measurements':measurement})
+        dom = Nodes(); dom.feed(html)
+        assert ('comparison-work-measurements' in dom.ids) is visible
+        assert ('双侧测量完整性' in html) is visible
+        if visible:
+            assert '基线数据' in html and '未记录' in html
+            assert '人口' not in html
+    saved = env.get_template('partials/root_saved_evidence.html').render()
+    assert '分析口径与可比帧范围' in saved and '人口' not in saved
+    assert '证据读取边界' not in saved and 'sceLimitationsPanel' not in saved
+    assert '人口' not in (root/'static/report.js').read_text(encoding='utf-8')
+    assert '人口' not in (root/'static/root_cause_evidence.js').read_text(encoding='utf-8')

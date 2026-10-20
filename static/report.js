@@ -105,8 +105,8 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
       }).join('');
       const populations=sceRows(h.populations),unavailable=sceRows(h.unavailable);
       if(populations.length||unavailable.length){
-        markup+=`<details><summary>冻结人口与不可用摘要</summary>`+
-          (populations.length?sceTable(['运行','结果修订','帧人口','覆盖'],populations.map(p=>[
+        markup+=`<details><summary>保存的帧范围与不可用摘要</summary>`+
+          (populations.length?sceTable(['运行','结果修订','帧数与范围','覆盖'],populations.map(p=>[
             sceText(p.run_id),sceText(p.result_revision),
             JSON.stringify(sceObject(p.frame_population)),JSON.stringify(sceObject(p.coverage))])):'')+
           (unavailable.length?sceTable(['运行','原因'],unavailable.map(u=>[sceText(u.run_id),sceWord(u.reason)])):'')+`</details>`;
@@ -139,7 +139,7 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
       markup+=`<p>缺口类别：${esc(sceWord(r.gap_counts_status))}；原生省略范围：${esc(sceNum(r.native_scopes_omitted))}；本页省略范围：${esc(sceNum(r.scopes_omitted))}；范围明细位置：${esc(sceText(r.scope_records_location))}。</p>`+
         sceTable(['缺口类别','次数'],gapRows.length?gapRows:[['未记录','未记录']]);
       const normal=sceObject(r.normal_population);
-      if(Object.keys(normal).length)markup+=sceNote(`正常基线人口：${JSON.stringify(normal)}`);
+      if(Object.keys(normal).length)markup+=sceNote(`正常基线观测范围：${JSON.stringify(normal)}`);
       const units=sceRows(r.units);
       if(units.length){
         markup+=`<details><summary>逐单元摘要（${esc(units.length)} 个${r.units_omitted?`，另省略 ${esc(r.units_omitted)} 个`:''}）</summary>`+
@@ -224,22 +224,12 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     sceBlock('sceGapCollection',markup);
   }
 
-  function sceLimitationsView(){
-    const panel=document.getElementById('sceLimitationsPanel');
-    const items=sceRows(REPORT_DATA?.saved_core_evidence?.limitations);
-    if(!panel)return;
-    if(!items.length){panel.hidden=true;return;}
-    panel.hidden=false;
-    sceBlock('sceLimitations',`<ul>${items.map(item=>`<li>${esc(item)}</li>`).join('')}</ul>`);
-  }
-
   function renderSavedCoreEvidence(){
     if(!document.getElementById('page-root-cause'))return;
     sceHistoryView();
     sceResponsibilityView();
     sceSolutionsView();
     sceGapCollectionView();
-    sceLimitationsView();
   }
 
   (function bindSavedCoreEvidence(){
@@ -582,6 +572,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function solutionCardMarkup(s,index){
     const gain=s.optimizable_ms||{};
     const solved=s.fully_solved_frames||{};
+    const affected=typeof s.affected_frames==='number'&&Number.isFinite(s.affected_frames)?`${s.affected_frames} 帧`:'未记录';
+    const solvedText=typeof solved.low==='number'&&Number.isFinite(solved.low)&&typeof solved.high==='number'&&Number.isFinite(solved.high)
+      ?`${solved.low}～${solved.high} 帧`:'未记录';
     const citations=stepCitations(s);
     const matchScore=matchScoreMarkup(s,true);
     const insufficient=s.recommendation_mode==="insufficient";
@@ -594,9 +587,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <div class="solution-card-head"><div><h3>#${index+1} ${esc(recommendationPrefix(s.recommendation_mode))}${esc(s.title||"优化建议")}${matchScore}</h3></div></div>
       <div class="solution-badges">${causes}</div>
       <div class="solution-metrics">
-        <div class="solution-metric">影响范围<strong>${esc(s.affected_frames||0)} 帧</strong></div>
+        <div class="solution-metric">影响范围<strong>${esc(affected)}</strong></div>
         <div class="solution-metric">预计可优化<strong>${esc(gainRangeText(gain))}</strong></div>
-        <div class="solution-metric">预计完全解决<strong>${esc(solved.low??0)}～${esc(solved.high??0)} 帧</strong></div>
+        <div class="solution-metric">预计完全解决<strong>${esc(solvedText)}</strong></div>
       </div>
       ${insufficient?'<p class="solution-insufficient">当前证据不足以形成具体、可执行的优化建议。</p>':`<ol class="solution-actions">${actions}</ol>`}
       ${researchInspirationMarkup(s.research_inspirations)}
@@ -1262,10 +1255,19 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     renderCoreIssues();
   }
 
+  function hasSolutionContent(value){
+    if(!value||typeof value!=='object'||Array.isArray(value))return false;
+    const text=value=>typeof value==='string'&&value.trim().length>0;
+    const actions=value.recommendation_mode==='insufficient'?[]:value.actions;
+    return (Array.isArray(actions)&&actions.some(row=>text(row?.change)))
+      ||(Array.isArray(value.code_changes)&&value.code_changes.some(row=>text(row?.change_summary)||text(row?.implementation_sketch)))
+      ||(Array.isArray(value.research_inspirations)&&value.research_inspirations.some(row=>text(row?.application_to_current_problem)||text(row?.technique)||text(row?.title)));
+  }
   function renderSolutions(){
     const list=document.getElementById("rootCauseSolutionList");
     if(!list)return;
-    const solutions=[...(REPORT_DATA?.overview?.optimization_solutions||[])].sort(
+    const raw=REPORT_DATA?.overview?.optimization_solutions;
+    const solutions=(Array.isArray(raw)?raw:[]).filter(hasSolutionContent).sort(
       (a,b)=>Number(b.recommendation_priority?.score||0)-Number(a.recommendation_priority?.score||0)
         || Number(b.affected_frames||0)-Number(a.affected_frames||0)
     );
@@ -1273,13 +1275,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const selection=REPORT_DATA?.overview?.root_cause_solution_selection||{};
     if(summary){
       summary.textContent=selection.candidate_count!=null
-        ? `从 ${selection.candidate_count} 条跨应用候选中选出 ${selection.selected_count||0} 条；按实际证据对象区分，并综合版本差异、影响范围与代码锚点排序。`
+        ? `从 ${selection.candidate_count} 条跨应用候选中选出 ${selection.selected_count??'未记录'} 条；按实际证据对象区分，并综合版本差异、影响范围与代码锚点排序。`
         : String(REPORT_DATA?.solution_summary||"");
     }
     const count=document.getElementById("rootCauseSolutionCount");
-    if(count)count.textContent=String(solutions.length);
+    const panel=list.closest('.panel');
+    if(panel)panel.hidden=!solutions.length;
+    if(count)count.textContent=solutions.length?String(solutions.length):'';
     if(!solutions.length){
-      list.innerHTML='<div class="solution-empty">本批次暂无可输出的根因级优化建议。</div>';
+      list.innerHTML='';
       return;
     }
     list.innerHTML=solutions.map(solutionCardMarkup).join("");
@@ -1343,6 +1347,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     // Matched-frame causes explain a difference; unmatched-frame causes
     // explain the target itself. Neither is a baseline cause population.
     // Operation-level jank totals cannot be assigned to each listed cause.
+    const rootPanel=root.closest('.panel');if(rootPanel)rootPanel.hidden=false;
     root.innerHTML=`<div class="analysis-summary"><h2>根因结论如何理解</h2><p><strong>已匹配基线的帧：</strong>结论解释目标与基线两帧的差异，结合两帧证据确定优先改动的环节。</p><p><strong>未匹配基线的帧：</strong>结论解释目标帧自身的问题，结合目标帧证据给出优化建议，不能据此判断相对基线是否劣化。</p><p>上方优化建议按实际问题与证据组织；两类结论不作为两个版本的根因分布进行相减。具体依据与处理步骤见对应建议及帧详情。</p></div>`;
     const byApp={}; pairs.forEach(p=>{const k=p.target?.app_name||"未知应用";(byApp[k]??=[]).push(p)});
     const applicationFocus=[];
@@ -1698,7 +1703,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       overview.innerHTML=`${globalAttributionView(attribution,true)}${insights.length?priorityInsightChart(insights,"优先排查方向与关注要点"):''}${lensTables(lenses.test_case||[],"整机关键指标对比",true)}`;
     }
     const root=document.getElementById("crossScopeRootCause");
-    if(root)root.innerHTML=`<div class="analysis-summary"><h2>系统机制差异</h2><p>覆盖不足时只展示事实可用性，不把未提取基线当作0。</p></div>${lensTables((lenses.version||[]).filter(x=>["io_file","caller","compute_supply","blocking_threads","high_load_threads","frame_func_info"].includes(x.lens)),"根因相关系统指标对比")}`;
+    if(root){
+      const rootLenses=(lenses.version||[]).filter(x=>["io_file","caller","compute_supply","blocking_threads","high_load_threads","frame_func_info"].includes(x.lens));
+      const panel=root.closest('.panel');if(panel)panel.hidden=!rootLenses.length;
+      root.innerHTML=rootLenses.length?`<div class="analysis-summary"><h2>系统机制差异</h2><p>覆盖不足时只展示事实可用性，不把未提取基线当作0。</p></div>${lensTables(rootLenses,"根因相关系统指标对比")}`:'';
+    }
     const app=document.getElementById("crossScopeApplication");
     if(app){
       const evidenceGroups=new Map();

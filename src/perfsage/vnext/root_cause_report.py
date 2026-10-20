@@ -4,7 +4,12 @@ This is report projection: no grouping, ranking, negative inference, causal
 decision or impact accounting. Missing checks and missing totals remain unknown.
 """
 from collections import defaultdict
+import json
+import logging
 from math import isfinite
+import re
+
+LOG = logging.getLogger(__name__)
 
 SCHEMA = 'root-cause-evidence/1'
 MAX_CASES = 200
@@ -15,6 +20,7 @@ MAX_OBJECTS = 8
 MAX_TEXT = 600
 MAX_SCOPES = 200
 MAX_SAMPLE_DETAILS = 4096
+MAX_DIAGNOSTICS = 24
 
 STATUS_LABELS = {
     'supported': '证据支持', 'refuted': '有反证', 'not_applicable': '不适用',
@@ -22,21 +28,21 @@ STATUS_LABELS = {
 }
 # These describe the saved gap, not a new diagnosis or a predicted mechanism.
 GAPS = {
-    'scheduler_coverage_incomplete': ('调度状态覆盖不完整', '核对当前线程、区间的采集覆盖与丢事件记录；缺失部分仍无法判断。'),
+    'scheduler_coverage_incomplete': ('该区间部分调度状态未覆盖', '只对下列线程与区间保留未知时段，不扩大到其他已确认的部分。'),
     'application_frame_association_unproven': ('应用与帧的关联未获证明', '补齐应用、线程身份及帧关联证据后再判断。'),
     'deep_analysis_not_completed': ('深入调查尚未完成', '检查任务停止原因，继续调查该样本。'),
     'time_range_complete_unproven': ('时间范围完整性未获证明', '核对采集首尾、分析区间及完整性记录。'),
     'thread_scope_complete_unproven': ('相关线程覆盖未获证明', '核对相关线程是否均被采集并纳入调查。'),
-    'event_families_complete_unproven': ('所需事件覆盖未获证明', '核对事件采集配置与解析支持；不能仅凭未见事件判断机制不存在。'),
-    'trace_quality_gap': ('Trace存在质量缺口', '核对丢事件与损坏记录；必要时重新采集受影响区间。'),
-    'partial_investigation': ('调查尚未完成', '核对保存的停止原因；若额度或取消导致中断，继续调查。'),
-    'budget_exhausted': ('取证额度已耗尽', '继续取证后再判断未完成部分。'),
-    'no_complete_signature_check': ('尚无针对该具体机制的完整检查', '对该机制及对象继续核查；其他机制成立不代表它已被排除。'),
+    'event_families_complete_unproven': ('部分所需证据暂未取得', '这项判断仍受证据范围限制，不能仅凭未见事件排除该原因。'),
+    'trace_quality_gap': ('部分所需证据暂未取得', '此限制只适用于下面的判断范围，不表示整个 Trace 损坏。'),
+    'partial_investigation': ('这段调查尚未完成', '当前只展示已确认的部分，其余部分继续保留未知。'),
+    'budget_exhausted': ('这段调查尚未完成', '当前只展示已确认的部分，其余部分继续保留未知。'),
+    'no_complete_signature_check': ('尚不能完整判断这一原因', '这项原因仍需进一步核查，其他原因成立不代表它已被排除。'),
     'mechanism_not_checked': ('尚未检查该机制', '执行对应机制检查后再判断。'),
-    'candidate_signature_missing': ('证据尚未绑定到具体机制对象', '补齐对象与证据关联，再进行逐样本验证。'),
-    'conflicting_mechanism_receipts': ('机制检查记录冲突', '核对同一样本的检查范围与记录，当前不能确认或排除。'),
+    'candidate_signature_missing': ('这项判断的具体对象尚不明确', '现有信息不足以进一步细分，不影响其他已支持的结论。'),
+    'conflicting_mechanism_receipts': ('这项判断存在相互矛盾的证据', '当前不能确认或排除这一原因。'),
     'required_state_absent': ('完整检查中未出现所需调度状态', '仅对当前样本不适用，不作为其他样本的排除证明。'),
-    'complete_signature_check': ('针对该具体机制的完整检查提供反证', '反证仅适用于此样本、机制和检查范围。'),
+    'complete_signature_check': ('这一具体原因有反证', '反证仅适用于此样本、原因和检查范围。'),
     'matching_positive_evidence': ('存在与该机制匹配的正向证据', '查看该样本的具体依据和影响时长。'),
 }
 
@@ -61,8 +67,125 @@ def _number(value):
 
 def _gap(code):
     code = _text(code)
-    label, action = GAPS.get(code, ('未记录可解释的检查原因', '查看原始证据并补充检查记录；当前不推断缺失原因。'))
-    return dict(reason_code=code, reason=label, next_step=action)
+    label, action = GAPS.get(code, ('部分所需证据暂未取得', '仅展示已确认的事实，不推断尚未取得的部分。'))
+    return dict(reason=label, next_step=action)
+
+
+def _log_diagnostics(findings, checks, gaps, wanted, report_limits=()):
+    """One bounded log record; no payload, call stack, URL or free-form reason."""
+    if not LOG.isEnabledFor(logging.INFO):
+        return
+    def token(value):
+        return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,96}', value) else None
+    output = []
+    total = 0
+    for code in _rows(report_limits):
+        total += 1
+        if len(output) < MAX_DIAGNOSTICS:
+            output.append(dict(kind='report_contract', reason_code=token(code)))
+    for identity, finding in findings.items():
+        if identity not in wanted:
+            continue
+        continuation = _dict(finding.get('continuation') or _dict(finding.get('result')).get('continuation'))
+        families = [('check', checks[identity]), ('unkeyed', gaps[identity]),
+                    ('source_quality', _rows(continuation.get('quality_gaps'))),
+                    ('continuation', _rows(continuation.get('partial_reasons')))]
+        for family, records in families:
+            total += len(records)
+            for record in records[:max(0, MAX_DIAGNOSTICS-len(output))]:
+                scope = _evidence_scope(record, finding)
+                output.append(dict(kind=family, observation_id=token(identity),
+                    reason_code=token(record.get('reason_code') or record.get('reason') or record.get('code')),
+                    mechanism=token(record.get('mechanism')),
+                    status=token(record.get('status')), source_status=token(record.get('source_status')),
+                    source_id=token(scope.get('source_id')), thread_id=scope.get('thread_id'),
+                    start_ns=scope.get('start_ns'), end_ns=scope.get('end_ns'),
+                    coverage=_coverage(record.get('coverage') or scope.get('coverage')),
+                    count=_number(record.get('count'))))
+    if total:
+        LOG.info('stage=root_evidence_diagnostics records=%s omitted=%d',
+                 json.dumps(output, ensure_ascii=True, separators=(',', ':')), max(0, total-len(output)))
+
+
+def _coverage(value):
+    value = _dict(value)
+    return {key: value[key] for key in ('complete', 'requested_ns', 'known_ns',
+        'unknown_ns', 'state_observed_ns') if key in value and
+        (type(value[key]) is bool if key == 'complete' else _number(value[key]) is not None)}
+
+
+def _evidence_scope(record, finding):
+    """Keep an explicit check scope; otherwise label the owning observation.
+
+    An observation-keyed check without its own interval does not identify the
+    blocker interval. Never borrow that interval from a supported dependency.
+    """
+    scope = _dict(record.get('scope')) or _dict(record.get('scope_identity'))
+    explicit = {key: record.get(key) if record.get(key) is not None else scope.get(key) for key in
+                ('source_id', 'thread_id', 'start_ns', 'end_ns')}
+    supplied = any(value is not None and value != '' for value in explicit.values())
+    owner = explicit if supplied else finding
+    output = dict(basis='saved_check_scope' if supplied else 'observation_scope',
+                  source_id=_text(owner.get('source_id')),
+                  thread_id=_number(owner.get('thread_id')),
+                  start_ns=_number(owner.get('start_ns')), end_ns=_number(owner.get('end_ns')))
+    if not supplied:
+        result = _dict(finding.get('result')) or finding
+        output['coverage'] = _coverage(finding.get('query_coverage') or result.get('query_coverage'))
+    return output
+
+
+def _check_context(record, finding):
+    return dict(source_status=_text(record.get('source_status')),
+                coverage=_coverage(record.get('coverage')),
+                scope=_evidence_scope(record, finding))
+
+
+def _dependency_contexts(finding):
+    """Project bounded, already supported links and their saved scoped facts."""
+    output = []
+    result = _dict(finding.get('result')) or finding
+    # External report streams retain finding-level facts while deliberately
+    # narrowing the duplicate result envelope. Do not rehydrate raw previews.
+    investigation = _dict(finding.get('sleep_investigation') or result.get('sleep_investigation'))
+    blockers = [_dict(investigation.get('top_blocker'))] + list(
+        _rows(investigation.get('blocker_ranking'))[:MAX_OBJECTS])
+    seen = set()
+    for hypothesis in _rows(finding.get('hypotheses'))[:MAX_CAUSES]:
+        current = _dict(hypothesis)
+        for _ in range(4):
+            detail = _dict(current.get('sleep_detail'))
+            nested = _dict(detail.get('root_cause'))
+            tid = _number(detail.get('blocker_thread_id'))
+            if current.get('status') != 'supported' or detail.get('status') != 'supported' or tid is None:
+                break
+            key = (tid, current.get('id'), nested.get('mechanism'))
+            if key not in seen and len(output) < MAX_CAUSES:
+                seen.add(key)
+                # The result belongs to this saved blocker, not to the main
+                # thread's complete bounding interval or another candidate.
+                saved = next((_dict(row.get('result')) for row in blockers
+                    if row.get('thread_id') == tid and
+                    _dict(row.get('result')).get('thread_id') == tid and
+                    (not _dict(row.get('result')).get('source_id') or
+                     _dict(row.get('result')).get('source_id') == finding.get('source_id'))), {})
+                scope = _evidence_scope(saved, {}) if saved else {}
+                if saved:
+                    scope['source_id'] = _text(saved.get('source_id') or finding.get('source_id'))
+                functions = saved.get('functions')
+                output.append(dict(thread_id=tid, thread_name=_text(detail.get('blocker_thread_name')),
+                    status=_text(current.get('status')), mechanism=_text(current.get('mechanism')),
+                    nested_mechanism=_text(nested.get('mechanism')), nested_status=_text(nested.get('status')),
+                    contribution_ns=_number(detail.get('contribution_ns')),
+                    sleep_segment_count=_number(detail.get('sleep_segment_count')),
+                    scope=scope, coverage=_coverage(saved.get('query_coverage')),
+                    states_ns={key: value for key, value in _dict(saved.get('states_ns')).items()
+                               if key in ('running', 'runnable', 'sleep', 'io', 'd') and _number(value) is not None},
+                    function_count=len(functions) if isinstance(functions, list) else None))
+            current = nested
+            if not current:
+                break
+    return output
 
 
 def frame_evidence_summary(frame):
@@ -140,14 +263,15 @@ def _sample(finding, frame, checks, catalogue):
             title=_text(hypothesis.get('title') or check.get('mechanism')) or '未记录机制名称',
             status=status, status_label=STATUS_LABELS.get(status, '状态未记录/无法识别'),
             impact_duration_ns=_number(check.get('impact_duration_ns')),
+            **_check_context(check, finding),
             **_gap(check.get('reason_code') or check.get('reason'))))
     return dict(observation_id=identity, frame_key=frame.get('frame_key'),
-        label=_text(target.get('frame_display_name')) or str(target.get('vsync_id') or metric_scope.get('do_frame_vsync_id') or identity),
+        label=_text(target.get('frame_display_name')) or str(target.get('vsync_id') or metric_scope.get('do_frame_vsync_id') or finding.get('top_function') or '当前观测'),
         app_name=_text(frame.get('app_name') or display_scope.get('app_name') or finding.get('process_name')),
         test_scene_name=_text(frame.get('test_scene_name') or display_scope.get('test_scene_name')),
         operation=_text(frame.get('atom_scene_operation') or display_scope.get('atom_scene_operation')),
         source_id=_text(finding.get('source_id')), execution_id=_text(scope.get('test_case_execution_id')),
-        objects=_objects(finding), causes=causes,
+        objects=_objects(finding), causes=causes, dependencies=_dependency_contexts(finding),
         causes_omitted=max(0, len(_rows(target.get('analysis_results')))-MAX_CAUSES),
         checks=checked, checks_omitted=max(0, len(checks)-MAX_CHECKS),
         baseline_matched=_dict(frame.get('baseline_match')).get('matched'),
@@ -227,6 +351,8 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
     for row in _rows(validation.get('unkeyed_receipts')):
         if isinstance(row, dict) and row.get('observation_id') in wanted:
             gaps[row['observation_id']].append(row)
+    _log_diagnostics(findings, checks, gaps, wanted,
+                     _dict(report.get('saved_core_evidence')).get('limitations'))
     existing = _dict(_dict(report.get('progressive_diagnosis')).get('scope_views'))
     descriptions = {row.get('id'): row for row in _rows(existing.get('root_cause')) if isinstance(row, dict)}
     core = _dict(report.get('saved_core_evidence'))
@@ -241,7 +367,10 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
 
     def sample(identity):
         item = _sample(findings[identity], frames.get(identity), checks[identity], catalogue)
-        item['gaps'] = [_gap(row.get('reason_code') or row.get('reason')) for row in gaps[identity][:MAX_CHECKS]]
+        item['gaps'] = [dict(_gap(row.get('reason_code') or row.get('reason')),
+            mechanism=_text(row.get('mechanism')), status=_text(row.get('status')),
+            hypothesis_id=_text(row.get('hypothesis_id')),
+            **_check_context(row, findings[identity])) for row in gaps[identity][:MAX_CHECKS]]
         item['gaps_omitted'] = max(0, len(gaps[identity])-MAX_CHECKS)
         item['responsibility'] = responsibilities[identity][:MAX_CHECKS]
         item['proposal_states'] = proposals[identity][:MAX_CAUSES]

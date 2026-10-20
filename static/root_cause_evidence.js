@@ -10,10 +10,45 @@
     partial:'部分完成', complete:'完整', unknown:'未知', unavailable:'不可用',
     comparable:'可比', not_comparable:'不可比', incomparable:'不可比',
     measured:'已测量', unmeasured:'未测量', candidate:'候选', ready:'具备实施条件'};
-  const word = value => labels[value] || value || '未记录';
+  const word = value => labels[value] || (value ? '状态尚不明确' : '未记录');
+  const mechanisms={sleep_dependency:'线程阻塞',synchronous_wait:'同步等待',cpu_scheduling_delay:'CPU调度延迟',
+    priority_inversion:'优先级反转',priority_insufficiency:'调度优先级不足',function_load:'函数执行负载',
+    thread_high_load:'线程执行负载',cpu_supply:'CPU供给不足',interrupt_pressure:'中断影响',
+    lock_contention:'锁等待',io_blocking:'IO等待',unknown:'原因待进一步确认'};
+  const mechanismName = value => mechanisms[value] || '其他待核查原因';
   const title = value => ['原因待确认','原因未明确'].includes(value) ? '当前证据尚未明确原因' : value || '当前证据尚未明确原因';
   const note = text => `<p class="root-evidence-note">${esc(text)}</p>`;
   const table = (headers, values) => `<div class="table-wrap"><table class="data-table"><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${values.map(row=>`<tr>${row.map(cell=>`<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+
+  function scopeText(scope, sources) {
+    if (!scope || !Object.keys(scope).length) return '检查范围未记录';
+    const parts=[scope.basis==='observation_scope'?'原观测范围（未提供独立子区间）':'保存的取证范围'];
+    if(scope.thread_id!=null)parts.push(`TID ${scope.thread_id}`);
+    if(scope.source_id)parts.push(sources?.get(scope.source_id) || '对应Trace');
+    if(Number.isFinite(scope.start_ns)&&Number.isFinite(scope.end_ns))
+      parts.push(`[${(scope.start_ns/1e6).toFixed(6)}, ${(scope.end_ns/1e6).toFixed(6)}) ms`);
+    return parts.join(' · ');
+  }
+  function coverageText(coverage) {
+    if(!coverage || !Object.keys(coverage).length)return '覆盖未记录';
+    return [coverage.complete===true?'调度覆盖完整':coverage.complete===false?'调度覆盖不完整':'覆盖完整性未记录',
+      coverage.requested_ns!=null?`保存请求 ${ms(coverage.requested_ns)}`:'',
+      coverage.known_ns!=null?`已知 ${ms(coverage.known_ns)}`:'',
+      coverage.unknown_ns!=null?`未知 ${ms(coverage.unknown_ns)}`:''].filter(Boolean).join('；');
+  }
+  function checkIdentity(row) {
+    const scope=row.scope||{};
+    return JSON.stringify([row.hypothesis_id,row.mechanism,row.status,row.source_status,row.reason_code,
+      row.reason,scope.basis,scope.source_id,scope.thread_id,scope.start_ns,scope.end_ns,row.coverage,scope.coverage]);
+  }
+  function dependencyMarkup(row, sources) {
+    return `<section class="root-dependency-context"><strong>${esc(row.thread_name || '已记录阻塞线程')}（TID ${esc(row.thread_id)}）</strong>`+
+      `<p>阻塞链 ${esc(word(row.status))} · ${esc(mechanismName(row.nested_mechanism))}（${esc(word(row.nested_status))}）`+
+      ` · 保存贡献 ${esc(ms(row.contribution_ns))}${row.sleep_segment_count!=null?` · ${esc(row.sleep_segment_count)} 段 Sleep`:''}</p>`+
+      `<small>${esc(scopeText(row.scope,sources))}</small><p>${esc(coverageText(row.coverage))}</p>`+
+      (Object.keys(row.states_ns||{}).length?table(['该阻塞线程已保存状态','时长'],Object.entries(row.states_ns).map(([key,value])=>[key,ms(value)])):'')+
+      (row.function_count===0?note('该取证范围未保存函数点位；这与上列调度状态覆盖是不同信息。'):row.function_count!=null?note(`该取证范围保存 ${row.function_count} 个函数点位。`):'')+`</section>`;
+  }
 
   function sampleMarkup(sample) {
     if (!sample) return note('该样本的证据详情未保存。');
@@ -23,31 +58,42 @@
     const gaps = rows(sample.gaps);
     const location = [sample.app_name,sample.test_scene_name,sample.operation].filter(Boolean).join(' / ');
     const next = [...checks.filter(row=>['insufficient','unassessed','unchecked'].includes(row.status)),...gaps];
-    const distinct = [...new Map(next.map(row=>[row.reason_code,row])).values()];
+    const distinct = [...new Map(next.map(row=>[checkIdentity(row),row])).values()];
+    const sources=new Map();
+    if(sample.source_id)sources.set(sample.source_id,'当前Trace');
+    [...checks,...gaps,...rows(sample.dependencies)].forEach(row=>{
+      const key=row.scope?.source_id;if(key&&!sources.has(key))sources.set(key,`Trace ${sources.size+1}`);
+    });
     const responsibilities = rows(sample.responsibility);
     const proposals = rows(sample.proposal_states);
-    return `<article class="root-evidence-sample"><header><strong>${esc(sample.label || sample.observation_id)}</strong>`+
+    return `<article class="root-evidence-sample"><header><strong>${esc(sample.label || '当前观测')}</strong>`+
       (sample.frame_key ? `<button type="button" class="pager-btn" data-sce-frame="${esc(sample.frame_key)}">查看这帧</button>` : '')+`</header>`+
       `<p class="root-evidence-location">${esc(location || '范围归属未记录')} · ${sample.baseline_matched===true?'已有基线帧匹配（不等于因果成立）':sample.baseline_matched===false?'无可信逐帧配对':'未记录逐帧配对'}</p>`+
       `<div class="root-object-list">${objects.length ? objects.map(object=>`<span><small>${esc(object.kind)}</small><strong>${esc(object.name)}</strong>${object.thread_id!=null?`<small>TID ${esc(object.thread_id)}</small>`:''}</span>`).join('') : note('具体责任对象未记录，不能从线程名或父函数猜测。')}</div>`+
-      `<div class="root-cause-chain">${causes.length ? causes.map((cause,index)=>`<section><div><span class="root-check-status ${esc(cause.status)}">${esc(word(cause.status))}</span> <strong>${esc(title(cause.title))}</strong></div><p>${esc(cause.evidence || '未保存具体解释依据。')}</p><small>${index===0?'原首条结论':'追加解释'} · 机制 ${esc(cause.mechanism || '未记录')} · 保存影响 ${esc(ms(cause.impact_duration_ns))}</small></section>`).join('') : note('该样本没有保存根因结论，仍需继续调查。')}</div>`+
+      `<div class="root-cause-chain">${causes.length ? causes.map((cause,index)=>`<section><div><span class="root-check-status ${esc(cause.status)}">${esc(word(cause.status))}</span> <strong>${esc(title(cause.title))}</strong></div><p>${esc(cause.evidence || '未保存具体解释依据。')}</p><small>${index===0?'原首条结论':'追加解释'} · ${esc(mechanismName(cause.mechanism))} · 保存影响 ${esc(ms(cause.impact_duration_ns))}</small></section>`).join('') : note('该样本没有保存根因结论，仍需继续调查。')}</div>`+
+      (rows(sample.dependencies).length?`<details class="root-sample-extra" open><summary>已保存的阻塞链取证范围</summary>${rows(sample.dependencies).map(row=>dependencyMarkup(row,sources)).join('')}</details>`:'')+
       (sample.causes_omitted ? note(`另有 ${sample.causes_omitted} 条解释未在此展开，请查看帧详情。`) : '')+
       `<details class="root-sample-extra"><summary>逐机制检查与排除边界${checks.length ? `（展示 ${checks.length} 条）` : '（未记录）'}</summary>`+
       note('有反证只针对所列样本与具体机制；不适用不等于反证，未列出也不代表已经检查。不同机制可以并存。')+
-      (checks.length ? table(['具体机制','检查结果','检查依据','保存影响'],checks.map(check=>[
-        check.title,check.status_label,check.reason,ms(check.impact_duration_ns)])) :
+      (checks.length ? table(['具体机制','检查结果','检查依据','检查范围','保存覆盖','保存影响'],checks.map(check=>[
+        mechanismName(check.mechanism),check.status_label,check.reason,scopeText(check.scope,sources),
+        coverageText(Object.keys(check.coverage||{}).length?check.coverage:check.scope?.coverage),ms(check.impact_duration_ns)])) :
         note('未保存逐机制检查记录，不能声称已排除其他机制。'))+
       (sample.checks_omitted ? note(`另有 ${sample.checks_omitted} 条已保存检查未在此展开。`) : '')+`</details>`+
-      (distinct.length ? `<section class="root-next-evidence"><strong>还缺什么、下一步怎么查</strong><ul>${distinct.map(gap=>`<li><strong>${esc(gap.reason)}</strong>：${esc(gap.next_step)}<details><summary>检查原因代码</summary><code>${esc(gap.reason_code || '未记录')}</code></details></li>`).join('')}</ul></section>` : '')+
+      (distinct.length ? `<section class="root-next-evidence"><strong>其余机制检查与缺口</strong>`+
+        note('以下限制只对应各条记录的机制与范围，不撤销上方已支持的样本结论。')+
+        `<ul>${distinct.map(gap=>`<li><strong>${esc(mechanismName(gap.mechanism))} · ${esc(gap.reason)}</strong>：${esc(gap.next_step)}`+
+          `<p>${esc(scopeText(gap.scope,sources))}</p><p>${esc(coverageText(Object.keys(gap.coverage||{}).length?gap.coverage:gap.scope?.coverage))}</p>`+
+          (gap.source_status?`<small>原检查状态：${esc(word(gap.source_status))}</small>`:'')+
+          `</li>`).join('')}</ul></section>` : '')+
       (sample.gaps_omitted ? note(`另有 ${sample.gaps_omitted} 条缺口记录未在此展开。`) : '')+
       (responsibilities.length ? `<details class="root-sample-extra"><summary>本样本的责任证据缺口</summary>${responsibilities.map(row=>{
         const names={missing_facts:'缺事实',missing_relations:'缺关联',unsupported_rules:'缺规则',budget_limited:'预算限制',conflicting_evidence:'证据冲突'};
         return `<p>调查：${esc(word(row.status))}；是否已检查：${row.examined===true?'是':row.examined===false?'否':'未记录'}</p>`+
-          table(['缺口类别','已保存记录'],Object.entries(row.gaps||{}).map(([key,tokens])=>[names[key]||key,rows(tokens).join('、')||'未记录']));
+          table(['受限部分','记录数量'],Object.entries(row.gaps||{}).map(([key,tokens])=>[names[key]||'其他待确认部分',String(rows(tokens).length)]));
       }).join('')}</details>` : '')+
-      (proposals.length ? `<details class="root-sample-extra"><summary>本样本的方案状态</summary>${table(['方案','当前状态','已实施','收益已验证'],proposals.map(row=>[
-        row.proposal_id||'方案引用未记录',word(row.state),'未记录','未记录']))}${note('具备实施条件不是已实施，预估收益不是验证收益；具体处理步骤见帧详情。')}</details>` : '')+
-      `<details class="root-sample-extra"><summary>证据引用</summary><p>观测 ${esc(sample.observation_id)} · 来源 ${esc(sample.source_id || '未记录')} · 执行 ${esc(sample.execution_id || '未记录')}</p></details></article>`;
+      (proposals.length ? `<details class="root-sample-extra"><summary>本样本的方案状态</summary>${table(['方案','当前状态','已实施','收益已验证'],proposals.map((row,index)=>[
+        `方案 ${index+1}`,word(row.state),'未记录','未记录']))}${note('具备实施条件不是已实施，预估收益不是验证收益；具体处理步骤见帧详情。')}</details>` : '')+`</article>`;
   }
 
   function samplesMarkup(ids, data) {
@@ -58,7 +104,7 @@
 
   function caseMarkup(item, data) {
     return `<article class="root-problem-dossier"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>${esc(number(item.member_count))} 个关联目标观测</strong></header>`+
-      `<p class="root-evidence-location">机制 ${esc(item.mechanism || '未记录')} · ${esc(item.validation_status==='single_source'?'当前仅单来源证据，复现范围有限':word(item.validation_status))}</p>`+
+      `<p class="root-evidence-location">${esc(mechanismName(item.mechanism))} · ${esc(item.validation_status==='single_source'?'当前仅单来源证据，复现范围有限':word(item.validation_status))}</p>`+
       (item.evidence ? `<p>${esc(item.evidence)}</p>` : '')+
       samplesMarkup(item.sample_ids,data)+
       (item.samples_omitted ? note(`此处展示代表样本，其余 ${item.samples_omitted} 个成员仍保留在帧分析中；不从代表样本推算总体。`) : '')+
@@ -66,10 +112,11 @@
   }
 
   function summaryMarkup(summary) {
-    const cells = [['已分析样本',summary.analyzed],['全量验证已解释',summary.explained_union_frames],
-      ['全量验证未解释',summary.unexplained_frames],['重叠归因帧',summary.overlap_frames]];
+    const cells = [['已分析Trace数',summary.analyzed],['通过验证的目标观测',summary.explained_union_frames],
+      ['未获完整验证的目标观测',summary.unexplained_frames],['多原因重叠观测',summary.overlap_frames]];
     return cells.map(([label,value])=>`<article><span>${esc(label)}</span><strong>${esc(number(value))}</strong></article>`).join('')+
-      `<p class="root-evidence-note">以上为保存的批次口径，不是准确率。调查状态：${esc(word(summary.coverage_status))}；${summary.signature_catalogue_complete===true?'机制签名目录已完整保存。':'未证明机制签名目录完整，不能宣称检查了所有机制。'}</p>`;
+      note('Trace数按已保存来源计数（含目标/基线）；其余按目标观测去重。未获完整验证不等于没有逐帧支持结论。')+
+      `<p class="root-evidence-note">以上为保存的批次口径，不是准确率。调查状态：${esc(word(summary.coverage_status))}。</p>`;
   }
 
   function mount(document, data) {
@@ -110,7 +157,7 @@
       const select=container.querySelector('select'),body=container.querySelector('.root-scope-content');
       const render=()=>{
         const choice=choices[Number(select.value)||0];
-        body.innerHTML=note(`已关联 ${choice.sample_count} 个目标观测，以下为其中的代表样本；不代表本范围的全量正常/异常人口。`)+samplesMarkup(choice.sample_ids,data)+
+        body.innerHTML=note(`已关联 ${choice.sample_count} 个目标观测，以下为其中的代表样本；不代表本范围的全部正常/异常观测。`)+samplesMarkup(choice.sample_ids,data)+
           (data.scope_omitted_observations?.[level]?note(`范围目录达到展示上限，另有 ${data.scope_omitted_observations[level]} 条范围观测未展开。`):'');
       };
       select.addEventListener('change',render);render();

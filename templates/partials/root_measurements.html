@@ -1,3 +1,4 @@
+{% if layout.has_baseline is sameas true %}
 <details class="panel root-batch-evidence"><summary>双侧测量完整性与保存明细（批次范围）</summary>
   {% if report_data.comparison_work_measurements is defined %}
   {% set wm = report_data.comparison_work_measurements %}
@@ -5,7 +6,7 @@
   {% macro measured_ms(value) %}{% if value is number %}{{ "%.3f"|format(value / 1000000) }} ms{% else %}未记录{% endif %}{% endmacro %}
   <section class="panel evidence-panel" id="comparison-work-measurements">
     <div class="panel-header"><div><h2>双侧基础测量</h2>
-      <p>包含已准入的正常与异常帧；测量完整度与故障识别分别展示。工作次数、单次 Running CPU 和等待独立记录，不作为根因或收益证明。人口范围和完整度以保存的计数为准；单元资产引用不证明全局覆盖完整。</p>
+      <p>包含已准入的正常与异常帧；测量完整度与故障识别分别展示。工作次数、单次 Running CPU 和等待独立记录，不作为根因或收益证明。测量帧范围和完整度以保存的计数为准；单元资产引用不证明全局覆盖完整。</p>
     </div></div>
     <p>测量状态：{{ wm.status }}{% if wm.reason %} · {{ wm.reason }}{% endif %}；{{ wm.schema | default('不支持的测量版本') }}</p>
     {% if wm.population %}
@@ -15,7 +16,7 @@
     </tr>{% endfor %}</tbody></table></div>
     <p class="muted">不可用来源：{{ measured(wm.population.get('unavailable_sources')) }}；归属未知帧：{{ measured(wm.population.get('unknown_side_frames')) }}。</p>
     {% endif %}
-    {% if wm.population_aggregation %}<p class="muted">人口汇总依据：{{ wm.population_aggregation }}；全局人口完整：{{ wm.completeness.get('population_complete','未记录') }}。缺少来源互斥证明时，上方总体保留未知，下面逐单元展示，不相加。</p>{% endif %}
+    {% if wm.population_aggregation %}<p class="muted">帧数汇总依据：{{ wm.population_aggregation }}；全批帧范围完整：{{ wm.completeness.get('population_complete','未记录') }}。缺少来源互斥证明时，上方总体保留未知，下面逐单元展示，不相加。</p>{% endif %}
     {% if wm.unit_refs %}
     <div class="table-wrap"><table class="data-table"><thead><tr><th>单元</th><th>资产状态</th><th>数据</th><th>范围覆盖</th><th>准入帧</th><th>完整测量</th><th>部分测量</th><th>未测量</th><th>正常</th><th>异常</th><th>识别未知</th><th>可用来源</th><th>不可用来源</th></tr></thead><tbody>
     {% for ref in wm.unit_refs %}{% for side,label in [('target','目标数据'),('baseline','基线数据')] %}{% set pop=ref.unit_summary.get(side,{}) %}<tr><td>{{ ref.unit_ref or '单元身份未记录' }}</td><td>{{ ref.status }}</td><td>{{ label }}</td><td>{{ pop.get('coverage_status') or '未记录' }}</td>{% for key in ['eligible_frames','observed_frames','partial_frames','unmeasured_frames','normal_frames','anomaly_frames','detection_unknown_frames','available_sources','unavailable_sources'] %}<td>{{ measured(pop.get(key)) }}</td>{% endfor %}</tr>{% endfor %}{% endfor %}
@@ -32,7 +33,7 @@
     </details>{% endif %}
     {% if wm.completeness %}<p class="muted">典型比较准入 {{ measured(wm.completeness.get('eligible_pair_comparisons')) }}；省略 {{ measured(wm.completeness.get('omitted_pair_comparisons')) }}；引用歧义 {{ measured(wm.completeness.get('pair_reference_ambiguities')) }}。只读保存结果，不补做匹配或计算。</p>{% endif %}
     {% if wm.binding %}<details><summary>固定测量身份</summary><pre>{{ wm.binding | tojson(indent=2) }}</pre></details>{% endif %}
-    {% if wm.completeness %}<p class="muted">明细保留状态：{{ wm.completeness.get('optional_rows_complete','未记录') }}；省略帧明细 {{ measured(wm.completeness.get('measurement_rows_omitted')) }}，来源明细 {{ measured(wm.completeness.get('source_rows_omitted')) }}，工作明细 {{ measured(wm.completeness.get('work_rows_omitted')) }}。省略明细不改变上方已保存的人口，不代表未测量或正常。</p>{% endif %}
+    {% if wm.completeness %}<p class="muted">明细保留状态：{{ wm.completeness.get('optional_rows_complete','未记录') }}；省略帧明细 {{ measured(wm.completeness.get('measurement_rows_omitted')) }}，来源明细 {{ measured(wm.completeness.get('source_rows_omitted')) }}，工作明细 {{ measured(wm.completeness.get('work_rows_omitted')) }}。省略明细不改变上方已保存的帧数，不代表未测量或正常。</p>{% endif %}
     {% for row in wm.measurements %}
     <details><summary>{{ row.frame_ref.get('side','未记录') if row.frame_ref is mapping else '归属未记录' }} · {{ row.measurement_id or '测量引用未记录' }} · {{ row.status }}</summary>
       <p>责任范围：{{ row.basis or '未记录' }}；{{ row.reason or '' }}</p>
@@ -52,3 +53,4 @@
 
 
 </details>
+{% endif %}
