@@ -26,7 +26,14 @@ def _acquire_write(db, cancelled):
                 break
             except sqlite3.OperationalError as error:
                 code = getattr(error, 'sqlite_errorcode', None)
-                contention = isinstance(code, int) and (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                contention = isinstance(code, int) and (code & 255) in (
+                    getattr(sqlite3, 'SQLITE_BUSY', 5), getattr(sqlite3, 'SQLITE_LOCKED', 6))
+                if code is None:
+                    # Python 3.8-3.10 SQLite errors lack sqlite_errorcode. Match
+                    # only SQLite's canonical lock messages, not arbitrary
+                    # OperationalError text or transaction-body failures.
+                    contention = str(error).partition(':')[0].strip().lower() in (
+                        'database is locked', 'database table is locked', 'database schema is locked')
                 if not contention:
                     raise
                 if time.monotonic() >= deadline:

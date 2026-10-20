@@ -3486,7 +3486,9 @@ render_run 仅读 run_id/task_graph/coverage/status。旧文件转为自包含�
 
 `Store.db(write=True, cancelled=None)` 的 WAL 配置和 BEGIN IMMEDIATE 共用 30 秒准入上限；
 SQLite 每次最多等待 100 毫秒，仅 SQLITE_BUSY／SQLITE_LOCKED（含扩展码）在准入阶段
-继续等待，其他错误立即抛出。取得锁后的事务体和 commit 不重放，异常按原约定回滚；
+继续等待；Python 3.8–3.10 的 SQLite 异常缺少 sqlite_errorcode 时，只识别标准
+database is locked／database table is locked／database schema is locked 消息（可含冒号后的表名），
+仍沿相同准入等待；存在数值错误码时以错误码为准。其他错误立即抛出。取得锁后的事务体和 commit 不重放，异常按原约定回滚；
 读连接仍为只读，事务内 busy_timeout 仍为 10 秒。版本 acquire_item 将既有取消检查
 传入 `UploadSink.finish(..., cancelled=...)`，锁等待中及获得锁后、进入事务体前复核取消，
 取消返回既有 cancelled；已下载文件在等待期间保留，不重启传输。耗尽准入时限仍明确失败，

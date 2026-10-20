@@ -1,5 +1,15 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-20 SQLite 写锁准入的 Python 3.8 兼容
+
+Store.db 的写锁准入在旧 Python SQLite 异常不提供 sqlite_errorcode 时，精确识别 SQLite
+标准锁消息，复用既有100ms轮询、30s总界与取消检查。新版数值错误码仍优先，其他错误、
+事务体及 commit 不重放。不迁移分析职责，不改变接口、schema、缓存或资产释放协议。
+受控真实SQLite验证原生单元完成后的 source_preparation → VersionSourceLifecycle →
+release_item 第二写事务与另一真实持锁者竞争后正常完成；并发释放、取消、失败恢复及原
+写锁准入测试保留。该兼容修复不等于已经确认线上长持锁方；继续依现有 long_transaction
+与 lock_timeout 收据核查，不在本小修夹带 request/manifest CAS 优化或延长超时。
+
 ## 2026-10-20 reduce 重复组装收敛
 
 规约比较、去重与 Value 组装均已在 C++ 内核，本次直接优化既有实现，不新增 Python
