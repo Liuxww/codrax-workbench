@@ -377,6 +377,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
     from ..vnext.llm_runner import authorization_headers
     request = Request(endpoint['url'], data=payload, headers=dict({'Content-Type': 'application/json'},
                       **authorization_headers(endpoint)), method='POST')
+    if emit:emit(dict(type='status',phase='waiting_model',message='正在等待模型响应…'))
     with urlopen(request, timeout=timeout) as response:
         if emit:
             from .assistant_stream import read_model_stream

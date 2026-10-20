@@ -434,7 +434,8 @@ function updateAnalysisRanges() {
   const selected=new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value));
   const hasExcel=state.datasets.some(data=>selected.has(data.id) && (data.has_excel_windows || (data.assets || []).some(asset=>asset.kind==='windows' && /\.xlsx$/i.test(asset.name || ''))));
   const previous=$('kind-select').value;
-  options($('kind-select'),[{id:'trace',name:'丢帧分析'},{id:'startup',name:'应用启动分析'}],item=>item.name,previous);
+  const windowed=hasExcel || Boolean(state.analysisTimeRange);
+  options($('kind-select'),[{id:'trace',name:windowed ? (hasExcel ? 'Excel 时间窗丢帧分析' : '指定时间窗丢帧分析') : '丢帧分析'},{id:'startup',name:'应用启动分析'}],item=>item.name,previous);
   const startup=$('kind-select').value==='startup';
   const duration=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_duration';
   const interval=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_interval';
@@ -444,16 +445,25 @@ function updateAnalysisRanges() {
   $('duration-threshold-number').disabled=!duration;
   $('frame-interval-threshold-field').hidden=!interval;$('frame-interval-threshold-number').disabled=!interval;
   $('fence-gap-threshold-field').hidden=!fenceGap;$('fence-gap-threshold-number').disabled=!fenceGap;
+  $('analysis-range-field').hidden=!state.analysisTimeRange;
+  if(state.analysisTimeRange) $('analysis-range-summary').textContent=`已指定 Trace 时间窗：${state.analysisTimeRange.start_ms/1000}s～${state.analysisTimeRange.end_ms/1000}s`;
   if(state.analysisTimeRange) {
     const range=state.analysisTimeRange;
     $('mode-field').hidden=true;$('mode-select').disabled=true;
     $('analysis-input-help').textContent=`时间窗${startup?'启动':'丢帧'}分析：${range.start_ms/1000}s～${range.end_ms/1000}s。`;
     return hasExcel;
   }
-  $('mode-field').hidden=startup;$('mode-select').disabled=startup;
+  $('mode-field').hidden=startup || hasExcel;$('mode-select').disabled=startup || hasExcel;
   $('analysis-input-help').textContent=startup ? (hasExcel ? '时间窗启动分析：按 Excel 的开始、结束时间分析。' : '雷达启动分析：自动识别应用启动，分析到首帧。') : (hasExcel ? '按 Excel 时间窗分析丢帧。' : '使用整个 Trace，按所选方式识别丢帧。');
   return hasExcel;
 }
+function newManualAnalysis() {
+  state.analysisTimeRange=null;
+  $('kind-select').value='trace';
+  updateAnalysisRanges();
+  tab('analysis',true);
+}
+$('analysis-range-clear').addEventListener('click',()=>{state.analysisTimeRange=null;updateAnalysisRanges();});
 $('kind-select').addEventListener('change',updateAnalysisRanges);
 $('mode-select').addEventListener('change',updateAnalysisRanges);
 $('duration-threshold').addEventListener('input',()=>{$('duration-threshold-number').value=$('duration-threshold').value;});
@@ -1263,6 +1273,7 @@ async function runAssistantAnalysis(generation,conversation=state.assistantConve
 }
 async function fillAssistantAnalysis(parameters) {
   const generation=state.generation;
+  if(!Object.keys(parameters).length) {state.analysisTimeRange=null;$('kind-select').value='trace';}
   $('analysis-application').value=parameters.application_name || '';
   const applicationOnly=parameters.application_name && Object.keys(parameters).every(key=>['application_name','dataset_ids'].includes(key));
   if(applicationOnly) {
@@ -1357,15 +1368,15 @@ async function sendAssistant(message, shortcut) {
       if(shortcut) {state.assistantExecuting=true;await applyAssistantPlan(shortcut,generation);return;}
       await uploadAssistantAttachments(generation,conversation.attachments,activity.update,()=>conversation.cancelled);
       if(conversation.cancelled) throw new Error('已停止等待；附件保留在数据接入中。');
-      activity.update('正在理解请求并生成分析草案…');
+      activity.update('正在定位数据…',undefined,undefined,'locating_data');
       const attachment_ids=conversation.attachments.map(x=>x.id).filter(Boolean);
       const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
       const result = await request(streaming?'/assistant/stream':'/assistant/plan',{method:'POST',signal:conversation.controller?.signal,timeout_ms:125000,
         ...(streaming?{onEvent:event=>{
           if(generation!==state.generation || conversation.cancelled || state.assistantConversation!==conversation.id) return;
-          if(event.type==='status') activity.update(event.message);
+          if(event.type==='status') activity.update(event.message,undefined,undefined,event.phase);
           if(event.type==='text') {
-            activity.update('正在生成回答（待校验）…');
+            activity.update('正在生成回答（待校验）…',undefined,undefined,'generating_answer');
             if(!preview) {preview=conversationMessage('');preview.setAttribute('aria-busy','true');$('assistant-messages').append(preview);}
             previewText=event.text;
             if(previewFrame===null) previewFrame=requestAnimationFrame(flushPreview);
@@ -1605,12 +1616,36 @@ function updateAssistantComposer() {
   $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':'性能分析工作台';
 }
 function assistantActivity(conversation) {
-  const answer=assistantMessage(''),label=node('span','正在接入附件…'),bar=node('progress'),elapsed=node('small'),cancel=button('停止等待',()=>{conversation.cancelled=true;conversation.controller?.abort();label.textContent='正在停止等待；上传中的文件会完成接入，不自动重发。';});
+  let timer,finished=false,stopped=false,phase='received',phaseStarted=Date.now(),transient=true;
+  const answer=assistantMessage(''),label=node('span','已收到请求'),bar=node('progress'),elapsed=node('small');
+  const cancel=button('停止等待',()=>{
+    stopped=true;transient=false;clearTimeout(timer);
+    conversation.cancelled=true;conversation.controller?.abort();
+    label.textContent='已停止等待；已提交的分析任务不受影响。';
+    cancel.disabled=true;
+  });
   answer.className='assistant-answer chat-activity';answer.append(label,bar,elapsed,cancel);
-  const started=Date.now();let timer;
-  const tick=()=>{if(!conversation.busy) return;elapsed.textContent=`已等待 ${Math.floor((Date.now()-started)/1000)} 秒`;timer=setTimeout(tick,1000);};tick();
-  return {update:(text,loaded,total)=>{label.textContent=text;if(Number.isFinite(total)&&total>0) {bar.max=total;bar.value=loaded;}else bar.removeAttribute('value');},finish:()=>{clearTimeout(timer);bar.hidden=true;cancel.disabled=true;cancel.hidden=true;elapsed.hidden=true;if(['正在接入附件…','正在理解请求并生成分析草案…','正在处理请求…','正在读取已发布报告…','正在生成回答…','正在生成回答（待校验）…'].includes(label.textContent)) {label.textContent='请求已处理。';answer.hidden=true;}}};
+  const started=Date.now();
+  const tick=()=>{
+    if(finished || stopped || !conversation.busy) return;
+    elapsed.textContent=`已等待 ${Math.floor((Date.now()-started)/1000)} 秒`;
+    if(phase==='waiting_model' && Date.now()-phaseStarted>=15000)
+      label.textContent='模型响应较慢，仍在等待，可随时停止。';
+    timer=setTimeout(tick,1000);
+  };tick();
+  return {update:(text,loaded,total,nextPhase)=>{
+    if(finished || stopped) return;
+    if(nextPhase && nextPhase!==phase) {phase=nextPhase;phaseStarted=Date.now();}
+    label.textContent=text;
+    transient=!!nextPhase || ['正在接入附件…','正在定位数据…','正在处理请求…','正在读取已发布报告…','正在等待模型响应…','正在生成回答…','正在生成回答（待校验）…'].includes(text);
+    if(Number.isFinite(total)&&total>0) {bar.max=total;bar.value=loaded;}else bar.removeAttribute('value');
+  },finish:()=>{
+    if(finished) return;
+    finished=true;clearTimeout(timer);bar.hidden=true;cancel.disabled=true;cancel.hidden=true;elapsed.hidden=true;
+    if(transient) {label.textContent='请求已处理。';answer.hidden=true;}
+  }};
 }
+
 function assistantJobProgress(job) {
   const box=node('div',undefined,'chat-task-progress');renderAssistantJobProgress(box,job);
   state.assistantJobNodes=[...(state.assistantJobNodes || []),{id:job.id,box}].slice(-100);return box;
@@ -1856,7 +1891,7 @@ let searchTimer;
 function filterJobs() {state.jobQueryRevision = (state.jobQueryRevision || 0)+1;state.jobCursor = null;guarded(() => loadJobs());}
 $('job-search').addEventListener('input',() => {clearTimeout(searchTimer);searchTimer = setTimeout(filterJobs,300);});
 $('job-status-filter').addEventListener('change',filterJobs);
-$('new-analysis').addEventListener('click',() => tab('analysis',true));
+$('new-analysis').addEventListener('click',newManualAnalysis);
 $('import-data').addEventListener('click',() => tab('datasets'));
 async function refreshCurrentPage() {
   const control = $('refresh');

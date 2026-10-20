@@ -1164,7 +1164,8 @@
       "members": [
         "report follow-up: bounded published facts + allowlisted research excerpts; separate research and observed evidence",
         "command_plan(message, metadata): ConsoleCommand?",
-        "execution_mode(command, message, metadata): auto | review"
+        "execution_mode(command, message, metadata): auto | review",
+        "stream status.phase?: received / locating_data / reading_report / processing / waiting_model / generating_answer; provisional text only"
       ]
     },
     "ConsoleCommand": {
@@ -1182,7 +1183,8 @@
         "fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion",
         "applyAssistantPlan(command, generation): Promise",
         "assistantRunMutation(generation, action): Promise",
-        "runAssistantAnalysis(generation): Promise"
+        "runAssistantAnalysis(generation): Promise",
+        "assistantActivity: total elapsed; slow-model notice after 15s; finish / error / abort clear timer; no reasoning disclosure"
       ]
     },
     "FrameExplanationPipeline": {

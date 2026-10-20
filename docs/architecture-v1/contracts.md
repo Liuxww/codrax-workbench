@@ -3658,3 +3658,17 @@ context_kind=requested_window_raw_facts；未知 raw schema/context_kind 明确�
 发布仅在 window_calculations 中序列化 raw_trace_window 一次；内部 plan resolution
 仍供组合使用，外部 external_frame_resolution 投影精确排除此大字段，直接复制其余
 字段，既不先深拷贝整个 raw 再删除，也不改变非 Fence 分析发布逻辑。
+
+
+## 2026-10-21 助手等待状态与报告流式预览
+
+现有 NDJSON `status/message` 事件新增可选 `phase` 遥测：`received`、`locating_data`、
+`reading_report`、`processing`、`waiting_model`、`generating_answer`。未识别该字段的旧消费者仍按
+message 展示；心跳保持仅 `type=heartbeat`，不代表模型已生成正文。只有实际进入 HTTP provider
+调用前发 waiting_model；首段可预览回答正文后才发 generating_answer。provider reasoning 字段不输出。
+
+报告只读回答兼容 JSON reply 与纯文本 SSE；text 事件始终 provisional，最多4096字符，
+最终仍经原报告引用与计划校验。操作 JSON 不作为正文预览，不因预览提前执行动作。
+客户端复用原会话活动条：立即收到、累计等待时间，等待模型15秒后说明响应较慢且可停止；
+不猜测思考状态或生成百分比。完成、错误、超时与用户停止都清理计时器；状态和心跳不删除
+已经收到的正文，跨会话迟到状态不得覆盖其他会话。原权限、动作确认、历史上限与模型超时预算不变。

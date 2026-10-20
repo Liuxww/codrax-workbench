@@ -33,6 +33,9 @@ const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JS
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
+  const formHtml=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'index.html'),'utf8');
+  for(const mode of ['frame_duration','present_fence','jank_event_sync','frame_interval']) assert(formHtml.includes(`option value="${mode}"`));
+  assert.match(formHtml,/id="analysis-range-clear" type="button"/);
   const css=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'style.css'),'utf8');
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
@@ -421,6 +424,45 @@ async function main() {
   run("state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']};state.datasets=[{id:'dataset',assets:[{id:'asset-window',kind:'trace'}]}]");
   const timedDraft=run('analysisDraft()');assert.equal(timedDraft.kind,'fence-gap');assert.equal(timedDraft.windows[0].asset_id,'asset-window');assert.equal(timedDraft.windows[0].start_ms,1200);
   assert.match(run('assistantAnalysisSummary(analysisDraft())'),/1.2s～3.4s/);
+  assert.equal(get('analysis-range-field').hidden,false);
+  assert.match(get('analysis-range-summary').textContent,/1.2s～3.4s/);
+  assert.match(get('kind-select').options[0].textContent,/指定时间窗/);
+  assert.equal(get('mode-field').hidden,true);
+  // Closing a deliberate window draft does not silently broaden its range.
+  run('openAnalysisDialog(state.generation)');get('analysis-dialog-close').listeners.click();
+  assert.equal(run('analysisDraft().kind'),'fence-gap');
+  // The explicit range action restores ordinary Trace detector selection.
+  get('analysis-range-clear').listeners.click();
+  assert.equal(run('analysisDraft().kind'),'trace');assert.equal(get('mode-field').hidden,false);
+  assert.equal(get('mode-select').disabled,false);assert.equal(get('analysis-range-field').hidden,true);
+  // A fresh manual task cannot inherit the preceding NL window or startup kind.
+  run("state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']};$('kind-select').value='startup'");
+  get('new-analysis').listeners.click();
+  assert.equal(run('state.analysisTimeRange'),null);assert.equal(run('analysisDraft().kind'),'trace');
+  assert.equal(get('mode-field').hidden,false);
+  // All four real POST bodies preserve the explicit detector, not fence-gap.
+  const detectorRoute=route;route=async()=>({body:{id:'detector-job',items:[]}});
+  for(const mode of ['frame_duration','present_fence','jank_event_sync','frame_interval']) {
+    get('mode-select').value=mode;get('mode-select').listeners.change();
+    await run('submitAnalysis()');
+    const posted=JSON.parse(calls.findLast(x=>x.path==='/projects/p/jobs').body);
+    assert.equal(posted.kind,'trace');assert.equal(posted.mode,mode);assert.deepEqual(posted.windows,[]);
+  }
+  route=detectorRoute;
+  // Empty NL "new analysis" resets stale scope; changing an existing draft does not.
+  run("state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']}");
+  await run('fillAssistantAnalysis({})');assert.equal(run('state.analysisTimeRange'),null);
+  run("state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']}");
+  await run("fillAssistantAnalysis({mode:'present_fence'})");
+  assert.equal(run('analysisDraft().kind'),'fence-gap');assert.equal(get('mode-field').hidden,true);
+  get('kind-select').value='startup';get('kind-select').listeners.change();
+  assert.equal(run('analysisDraft().mode'),undefined);
+  get('kind-select').value='trace';get('kind-select').listeners.change();
+  assert.equal(run('analysisDraft().kind'),'fence-gap');
+  run("state.datasets[0].has_excel_windows=true;state.analysisTimeRange=null");
+  assert.equal(run('analysisDraft().kind'),'fence-gap');assert.equal(get('mode-field').hidden,true);
+  assert.match(get('kind-select').options[0].textContent,/Excel 时间窗/);
+  run("delete state.datasets[0].has_excel_windows;state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']}");
   const reservation=new Date(Date.now()+86400000);reservation.setSeconds(0,0);
   await run(`fillAssistantAnalysis({scheduled_at:${JSON.stringify(reservation.toISOString())}})`);
   assert.equal(new Date(run('analysisDraft().scheduled_at')).getTime(),reservation.getTime());

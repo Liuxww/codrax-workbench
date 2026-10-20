@@ -5,6 +5,14 @@ import time
 
 
 def reply_preview(content, report=False):
+    # Read-only report providers may return prose despite response_format.
+    # Structured/code-fenced responses stay on the JSON reply-only path.
+    stripped=content.lstrip()
+    structured=(stripped.startswith(('{','[','```')) or stripped in ('`','``'))
+    if report and stripped and not structured:
+        return content[:4096]
+    if re.search(r'"action"\s*:',content) and not re.search(r'"action"\s*:\s*"chat"',content):
+        return ''
     if not report and not re.search(r'"action"\s*:\s*"chat"', content):
         return ''
     match=re.search(r'"reply"\s*:\s*"',content)
@@ -24,7 +32,7 @@ def reply_preview(content, report=False):
 
 
 def read_model_stream(response, emit, report=False):
-    content='';received=0;last='';updated=0;finish=None
+    content='';received=0;last='';updated=0;finish=None;generating=False
     for line in response:
         received+=len(line)
         if received>1024*1024:raise ValueError('model stream too large')
@@ -42,7 +50,14 @@ def read_model_stream(response, emit, report=False):
         preview=reply_preview(content,report)
         now=time.monotonic()
         if preview and preview!=last and now-updated>=0.04:
+            if not generating:
+                emit(dict(type='status',phase='generating_answer',message='正在生成回答…'));generating=True
             emit(dict(type='text',text=preview,provisional=True));last=preview;updated=now
         if choice.get('finish_reason'):finish=choice['finish_reason']
     if finish not in ('stop','length'):raise ValueError('incomplete model stream')
+    # Flush the last safe preview even when the last chunk arrived within 40ms.
+    preview=reply_preview(content,report)
+    if preview and preview!=last:
+        if not generating:emit(dict(type='status',phase='generating_answer',message='正在生成回答…'))
+        emit(dict(type='text',text=preview,provisional=True))
     return dict(message=dict(content=content),finish_reason=finish)

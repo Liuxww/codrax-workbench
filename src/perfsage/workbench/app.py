@@ -378,6 +378,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         try:
             from .assistant import plan
             from .assistant_actions import resource_context
+            if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',phase='locating_data',message='正在定位数据…'))
             context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'])
             from .assistant import is_source_operation
             try:new_source=is_source_operation(value['message'],context)
@@ -401,7 +402,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 return dict(source='builtin',plan=dict(action='statistics',statistics=statistics_result))
             from .report_answers import is_report_question, report_context, report_followup_query
             if not new_source and is_report_question(value['message'],value.get('history') or (),value.get('selected_job_id')):
-                if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',message='正在读取已发布报告…'))
+                if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',phase='reading_report',message='正在读取已发布报告…'))
                 from .assistant_actions import resolve_job
                 target=resolve_job('',value['message'],context)
                 if not target and not re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message']):target=value.get('selected_job_id')
@@ -414,7 +415,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     matches=[job for job in context['jobs'] if job['id'] in value['message'] or job['id'][-8:] in value['message']]
                     context['report']=dict(status=('ambiguous' if len(matches)>1 else 'not_found') if explicit else 'select_task',excerpts=[])
             emit=getattr(request.state,'assistant_emit',None)
-            if emit:emit(dict(type='status',message='正在生成回答…'))
+            if emit:emit(dict(type='status',phase='processing',message='正在处理请求…'))
             try:
                 result=await run_in_threadpool(plan,model_config,value['message'],context=context,
                                               **({'history':value['history']} if 'history' in value else {}),
@@ -452,7 +453,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         async def stream():
             task=asyncio.create_task(execute())
             try:
-                yield json.dumps(dict(type='status',message='正在处理请求…'),ensure_ascii=False)+'\n'
+                yield json.dumps(dict(type='status',phase='received',message='已收到请求'),ensure_ascii=False)+'\n'
                 while True:
                     try:event=await asyncio.wait_for(events.get(),timeout=10)
                     except asyncio.TimeoutError:
