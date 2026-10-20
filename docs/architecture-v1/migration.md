@@ -1,5 +1,13 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-20 reduce 重复组装收敛
+
+规约比较、去重与 Value 组装均已在 C++ 内核，本次直接优化既有实现，不新增 Python
+业务替代。消除第二个及以后 unit 被通用循环立即跳过字段的临时全树克隆；通用数组和
+profile.frames 复用行序号索引，结构比较保规范数值拼写与精确碰撞确认。完整文件校验、
+专属全局规约、输出字段、顺序／冲突语义及预算不变。未将输入窄化偷换为删除取证数据。
+该变更不修改跨语言职责或持久契约；进度观察的独立接口变更见对应条目和类图。
+
 ## 2026-10-20 Fence M2 事实复核：区间索引、时间域与身份
 
 修正诊断账本的三处缺口，仍只登记事实候选，不进入 M3/M4/M5：
@@ -1403,3 +1411,32 @@ ControlView.workers 约束；共享缓存目标、读写相交、未知大小及
 每源事实 owner 与原范围消费生命周期保持，按输入顺序收回状态/异常，取消后 join。
 这不是全链并行：Python 准备转换、根因与全局归约不在本次变更中；不改变公共接口签名、
 ABI、结果、缓存版本、调查预算或业务分组。运行上限不能等同于事实内存准入证明。
+
+## 2026-10-20 原生 reduce 可观测进度（非业务输出）
+
+`perfsage_reduce_analysis_units_observed` 是 ABI 1 的可选窄扩展；旧四参数入口与
+结果 schema 保持不变。新增入口只接收同步、串行、`noexcept` 的进度回调与借用
+context，回调不会在 receipt 读取子线程调用，不取得分析或 Trace 查询能力。
+`ControlView` 借用本次调用独有的 `ReductionProgress`；没有全局状态或缓存变化。
+
+生产 `_reduce` 经 `native_unit.reduce(..., progress=PhaseProgress.observe)` 进入扩展。
+回调只传固定阶段名与五个 uint64 计数：`verified_units`、`reduced_units`、
+`total_units`、`verified_checkpoint_bytes`、`checkpoint_bytes`。计数单位是按原顺序
+提交的**输入引用**，合法重复引用也计数；不冒充去重后的业务 `unit_count`。
+第一 pass 校验/解析并提交引用后才增加 verified，第二 pass 完成该引用业务合并
+（或确认同一合法重复）后才增加 reduced；失败引用不计为完成。嵌入式兼容 fixture
+没有文件字节，其 verified 只表示原接收 pass 已完成，不代替第二 pass 的业务校验。
+bytes 只求和已登记原生文件引用的非负声明大小，验证成功后才计为 verified bytes；
+不是实际 USS/RSS、IO 采样量或剩余计算量。异常/未知字节不推断，uint64 溢出饱和。
+
+阶段为 receipt_validation、unit_reduction、global_reduction、comparison_measurements、
+work_evidence、business_projection、可选 history_projection、explanation_projection、
+output_encoding、native_completed，绑定再报告 result_decoding。全局阶段仍可能耗时，
+即使 reduced_units == total_units 也不代表最终报告完成。阶段切换记录上一阶段实测
+phase_elapsed_s；原 10 秒 heartbeat 仅重复最近计数与当前阶段耗时，不虚增进度。
+不为进度重新遍历/序列化大树，不写业务 JSON、manifest、checkpoint 或缓存身份。
+
+回调仅更新有锁的小进度 payload；ctypes 持有 callback 直到调用及取消 join 完成，
+进入回调时取得 GIL。Python 回调异常由 wrapper 捕获并置既有取消旗，等待所有原生
+线程结束、释放结果后在调用者抛回原异常，不被 ctypes 吞掉或跨 C++ 展开。已有
+原生库缺扩展时显式拒绝该观察调用，不静默伪造进度。默认无 observer 的旧调用不变。

@@ -1,5 +1,6 @@
 #pragma once
 #include "fact_store.h"
+#include "unit_value_compare.h"
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -15,12 +16,11 @@ struct RecordArrayMergeIndex {
 
     void append(facts::Array& existing,const facts::Array& incoming) {
         for(;indexed_rows<existing.size();++indexed_rows)
-            buckets[std::hash<std::string>{}(existing[indexed_rows].json())].push_back(indexed_rows);
+            buckets[canonical_value_hash(existing[indexed_rows])].push_back(indexed_rows);
         for(const auto& row:incoming) {
-            const auto canonical=row.json();
-            auto& indices=buckets[std::hash<std::string>{}(canonical)];
+            auto& indices=buckets[canonical_value_hash(row)];
             const bool duplicate=std::any_of(indices.begin(),indices.end(),[&](std::size_t index) {
-                return existing[index].json()==canonical;
+                return canonical_value_equal(existing[index],row);
             });
             if(!duplicate) {
                 indices.push_back(existing.size());

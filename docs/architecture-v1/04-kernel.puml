@@ -11,7 +11,7 @@ interface KernelClientPort <<interface>> {
   +close(session): void
   +execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]
   +execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
-  +reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
+  +reduce_unit_receipts(ordered_refs, frozen_input, cancel, optional_progress): NativeUnitOutcome [serialized observational callback; fixed counters; no business output changes]
   +tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]
 }
 class LocalKernelClient <<adapter>> {
@@ -20,7 +20,7 @@ class LocalKernelClient <<adapter>> {
   +close(session): void
   +execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]
   +execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
-  +reduce_unit_receipts(ordered_refs, frozen_input, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]
+  +reduce_unit_receipts(ordered_refs, frozen_input, cancel, optional_progress): NativeUnitOutcome [serialized observational callback; fixed counters; no business output changes]
   +ordered durable receipts; replay committed callback without recomputation
   +freeze explicit historical revisions once; resume uses the same snapshot
   +ToolSession: ordered durable admission journal and cancellable transport; replay successful replies

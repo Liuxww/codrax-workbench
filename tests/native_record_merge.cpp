@@ -37,12 +37,29 @@ int main() {
     assert(actual[0].json()==a.json()&&actual[1].json()==a.json());
     assert(actual[2].json()==b.json());
 
+    // Structural comparison must preserve canonical spelling equality.
+    const std::vector<Value> leaves{Value(),false,true,0,1,-1,0.0,-0.0,1.0,1.5,
+        Value(perfsage::facts::IdentityInteger{"1"}),
+        Value(perfsage::facts::IdentityInteger{"9223372036854775808"}),
+        "1","null","[1]","\\\"\n",Value(Array{}),Value(Object{})};
+    std::vector<Value> values=leaves;
+    for(const auto& leaf:leaves) {
+        values.emplace_back(Array{leaf,leaf});
+        values.emplace_back(Object{{"value",leaf},{"汉字",Array{leaf}}});
+    }
+    for(const auto& left:values)for(const auto& right:values) {
+        const bool expected_equal=left.json()==right.json();
+        assert(perfsage::unit::detail::canonical_value_equal(left,right)==expected_equal);
+        if(expected_equal)assert(perfsage::unit::detail::canonical_value_hash(left)==
+            perfsage::unit::detail::canonical_value_hash(right));
+    }
+
     // A bucket may contain distinct canonical rows: force that condition
     // without changing production hashing or relying on a rare real collision.
     Array collision;
     RecordArrayMergeIndex collision_index;
     collision_index.append(collision,Array{a});
-    const auto hash_b=std::hash<std::string>{}(b.json());
+    const auto hash_b=perfsage::unit::detail::canonical_value_hash(b);
     auto& bucket=collision_index.buckets[hash_b];
     if(std::find(bucket.begin(),bucket.end(),0)==bucket.end())bucket.push_back(0);
     collision_index.append(collision,Array{b,b,a});

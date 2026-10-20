@@ -833,13 +833,16 @@ Value execute_unit(const Value& request,const ControlView& input_control){
 namespace {
 struct Output {std::string text;};
 int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
-        PerfsageAnalysisUnitResult* result,bool reduce) noexcept {
+        PerfsageAnalysisUnitResult* result,bool reduce,
+        PerfsageReduceProgressCallback observer=nullptr,void* observer_context=nullptr) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
     const auto publish=[&](Value value){auto owner=std::make_unique<Output>();owner->text=value.json();
         result->data=owner->text.data();result->size=owner->text.size();result->owner=owner.release();};
     try {
         if(!bytes||!size)throw std::invalid_argument("empty native unit request");
-        ControlView control{cancelled};check(control);auto request=parse_json({bytes,size});check(control);
+        ReductionProgress progress;progress.callback=observer;progress.context=observer_context;
+        ControlView control{cancelled};control.progress=observer?&progress:nullptr;
+        check(control);auto request=parse_json({bytes,size});check(control);
         if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
         else if(request.at("schema").text()=="native-fragment-plan-request/1") {
             auto plan=plan_fragment_catalogues(request,control);check(control);publish(std::move(plan));
@@ -848,7 +851,10 @@ int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
             if(text(field(request,"schema"),"reduce.schema")!="native-analysis-unit-reduce/1")throw std::invalid_argument("invalid native reduce schema");
             const auto& references=field(request,"receipts");array(references,"receipts");
             control=execution_control(request,control);
-            auto output=reduce_receipts(references,field(request,"frozen_input"),control);check(control);publish(std::move(output));
+            auto output=reduce_receipts(references,field(request,"frozen_input"),control);check(control);
+            if(control.progress)control.progress->enter("output_encoding");
+            publish(std::move(output));
+            if(control.progress)control.progress->enter("native_completed");
         }else publish(execute_unit(request,control));
         return 0;
     }catch(const Cancelled& error){try{publish(Object{{"error_code","cancelled"},{"error",error.what()}});}catch(...){}return 5;}
@@ -869,5 +875,10 @@ PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char* bytes,std::size_t
 }
 PERFSAGE_KERNEL int perfsage_reduce_analysis_units(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
     return perfsage::unit::boundary(bytes,size,cancelled,result,true);
+}
+PERFSAGE_KERNEL int perfsage_reduce_analysis_units_observed(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,
+        PerfsageReduceProgressCallback observer,void* context){
+    return perfsage::unit::boundary(bytes,size,cancelled,result,true,observer,context);
 }
 PERFSAGE_KERNEL void perfsage_analysis_unit_result_free(void* owner){delete static_cast<perfsage::unit::Output*>(owner);}

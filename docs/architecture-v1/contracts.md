@@ -1,5 +1,17 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-20 reduce 内部比较与组装成本
+
+规约输入仍完整读取、hash 与 JSON 校验，不删除 unit 资产字段，也不改变最终输出。
+`compose_business_result` 对第二个及以后 unit 只克隆既有通用合并循环实际消费的字段；
+原本由专属 reducer／全局 reduction 接管的字段在该次临时克隆前跳过，首 unit 投影与
+专属消费链不变。通用数组及 marker profile 的 frames 使用 append-only 行序号索引，
+不重复构造累计数组副本或重建历史 seen；索引在后续全局投影前销毁。
+内部 Value 比较／指纹适用于已经输入边界校验的有限 JSON 树，直接访问容器和字符串；
+数字叶子沿用现有 JSON 拼写，保留 int64、double、IdentityInteger 的规范等价关系。
+hash 碰撞仍做完整结构比较，初始重复行、首次出现顺序、同身份不同内容及错误优先序不变。
+这是内部计算优化，无新增持久格式／缓存版本／业务预算或根因规则。
+
 ## 2026-10-20 M2 事实接线复核修正（成本/时间域/身份）
 
 本段修正上一节的三处过度声明，不进入 M3/M4/M5：
@@ -3525,3 +3537,32 @@ worker 数表示上限，不能据此声称全局归并/报告已并行或现场
 该改动只在既有加载组合点利用运行租约，不改变 Python case 分组或 C++ 接口签名、ABI、
 预算、缓存格式及 schema。仍需区分原始 SYS 解析和事实恢复的完整输出与峰值内存对照；
 合成工作负载不能证明生产每份 200 MB、1000 份 Trace 已验收。
+
+## 2026-10-20 原生 reduce 可观测进度（非业务输出）
+
+`perfsage_reduce_analysis_units_observed` 是 ABI 1 的可选窄扩展；旧四参数入口与
+结果 schema 保持不变。新增入口只接收同步、串行、`noexcept` 的进度回调与借用
+context，回调不会在 receipt 读取子线程调用，不取得分析或 Trace 查询能力。
+`ControlView` 借用本次调用独有的 `ReductionProgress`；没有全局状态或缓存变化。
+
+生产 `_reduce` 经 `native_unit.reduce(..., progress=PhaseProgress.observe)` 进入扩展。
+回调只传固定阶段名与五个 uint64 计数：`verified_units`、`reduced_units`、
+`total_units`、`verified_checkpoint_bytes`、`checkpoint_bytes`。计数单位是按原顺序
+提交的**输入引用**，合法重复引用也计数；不冒充去重后的业务 `unit_count`。
+第一 pass 校验/解析并提交引用后才增加 verified，第二 pass 完成该引用业务合并
+（或确认同一合法重复）后才增加 reduced；失败引用不计为完成。嵌入式兼容 fixture
+没有文件字节，其 verified 只表示原接收 pass 已完成，不代替第二 pass 的业务校验。
+bytes 只求和已登记原生文件引用的非负声明大小，验证成功后才计为 verified bytes；
+不是实际 USS/RSS、IO 采样量或剩余计算量。异常/未知字节不推断，uint64 溢出饱和。
+
+阶段为 receipt_validation、unit_reduction、global_reduction、comparison_measurements、
+work_evidence、business_projection、可选 history_projection、explanation_projection、
+output_encoding、native_completed，绑定再报告 result_decoding。全局阶段仍可能耗时，
+即使 reduced_units == total_units 也不代表最终报告完成。阶段切换记录上一阶段实测
+phase_elapsed_s；原 10 秒 heartbeat 仅重复最近计数与当前阶段耗时，不虚增进度。
+不为进度重新遍历/序列化大树，不写业务 JSON、manifest、checkpoint 或缓存身份。
+
+回调仅更新有锁的小进度 payload；ctypes 持有 callback 直到调用及取消 join 完成，
+进入回调时取得 GIL。Python 回调异常由 wrapper 捕获并置既有取消旗，等待所有原生
+线程结束、释放结果后在调用者抛回原异常，不被 ctypes 吞掉或跨 C++ 展开。已有
+原生库缺扩展时显式拒绝该观察调用，不静默伪造进度。默认无 observer 的旧调用不变。

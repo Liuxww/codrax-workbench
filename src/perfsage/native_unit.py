@@ -42,7 +42,7 @@ def implementation_identity():
     return dict(abi=1, artifact_sha256=digest)
 
 
-def _invoke(request, operation, cancelled):
+def _invoke(request, operation, cancelled, progress=None):
     library = available_library()
     encoded = json.dumps(request, ensure_ascii=False, allow_nan=False,
                          separators=(',', ':')).encode('utf-8')
@@ -65,9 +65,34 @@ def _invoke(request, operation, cancelled):
     call.restype = ctypes.c_int
     release = library.perfsage_analysis_unit_result_free
     release.argtypes = (ctypes.c_void_p,); release.restype = None
+    # The optional extension reports observations only; old ABI 1 callers keep
+    # their exact entry point. The synchronous callback lifetime is the entire
+    # call including cancellation join. ctypes acquires the GIL for it.
+    observer=None;latest_progress={}
+    if progress is not None:
+        name='perfsage_reduce_analysis_units_observed'
+        if not hasattr(library,name):
+            raise NativeUnitUnavailable('原生规约进度入口尚未编入运行库；需要匹配的原生构建')
+        callback_type=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_char_p,
+            ctypes.c_uint64,ctypes.c_uint64,ctypes.c_uint64,ctypes.c_uint64,ctypes.c_uint64)
+        def observed(context,phase,verified,reduced,total,verified_bytes,input_bytes):
+            try:
+                latest_progress.update(phase=phase.decode('ascii'),verified_units=verified,
+                    reduced_units=reduced,total_units=total,verified_checkpoint_bytes=verified_bytes,
+                    checkpoint_bytes=input_bytes)
+                progress(dict(latest_progress))
+            except BaseException as exc:
+                errors.append(exc);flag.value=1
+        observer=callback_type(observed)
+        call=getattr(library,name)
+        call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(_Result),callback_type,ctypes.c_void_p)
+        call.restype=ctypes.c_int
     completed={}
     def compute():
-        try:completed['code']=call(encoded,len(encoded),ctypes.byref(flag),ctypes.byref(result))
+        try:
+            args=(encoded,len(encoded),ctypes.byref(flag),ctypes.byref(result))
+            completed['code']=call(*args,observer,None) if observer is not None else call(*args)
         except BaseException as exc:completed['error']=exc
     # Keep the calling thread responsive to Ctrl+C even when a synchronous
     # ctypes call would otherwise defer Python's signal handler until return.
@@ -85,6 +110,8 @@ def _invoke(request, operation, cancelled):
         if flag.value or code == 5: raise NativeUnitCancelled('analysis cancelled during native execution')
         if code == 4: raise MemoryError('native unit allocation failed')
         if not result.data:raise NativeUnitRejected('native unit returned an empty result')
+        if progress is not None and not code:
+            progress(dict(latest_progress,phase='result_decoding'))
         # The call has returned: copy the transport bytes, then release the
         # native JSON allocation before building the much larger Python tree.
         # Keep cancellation/error cleanup single-owner even if decoding fails.
@@ -118,8 +145,8 @@ def execute(request, *, cancelled=lambda: False):
     return _invoke(request, 'perfsage_execute_analysis_unit', cancelled)
 
 
-def reduce(request, *, cancelled=lambda: False):
-    return _invoke(request, 'perfsage_reduce_analysis_units', cancelled)
+def reduce(request, *, cancelled=lambda: False, progress=None):
+    return _invoke(request, 'perfsage_reduce_analysis_units', cancelled, progress)
 
 
 def plan_fragments(request, *, cancelled=lambda: False):

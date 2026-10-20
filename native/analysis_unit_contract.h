@@ -13,14 +13,32 @@
 #include <vector>
 #include <stdexcept>
 
+// Optional observational extension. The callback is synchronous, serialized on
+// the invoking native thread, and must not throw or retain the borrowed phase.
+using PerfsageReduceProgressCallback=void (*)(void*,const char*,std::uint64_t,
+    std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t) noexcept;
+
 namespace perfsage::unit {
 
 using facts::Value;
 using I=std::int64_t;
 
+struct ReductionProgress {
+    PerfsageReduceProgressCallback callback=nullptr;
+    void* context=nullptr;
+    std::uint64_t verified_units=0,reduced_units=0,total_units=0;
+    std::uint64_t verified_bytes=0,input_bytes=0;
+    const char* phase="receipt_validation";
+    void notify() const noexcept {
+        if(callback)callback(context,phase,verified_units,reduced_units,total_units,verified_bytes,input_bytes);
+    }
+    void enter(const char* value){phase=value;notify();}
+};
+
 struct ControlView {
     const std::uint32_t* cancelled=nullptr;
     std::size_t workers=1; // Already leased from the configured shared worker capacity.
+    ReductionProgress* progress=nullptr; // Optional, caller-owned and never used by receipt reader threads.
 };
 
 // Neither descriptors nor diagnostic documents contain the Trace event set.
@@ -294,4 +312,6 @@ PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char*,std::size_t,
     const std::uint32_t*,PerfsageAnalysisUnitResult*);
 PERFSAGE_KERNEL int perfsage_reduce_analysis_units(const char*,std::size_t,
     const std::uint32_t*,PerfsageAnalysisUnitResult*);
+PERFSAGE_KERNEL int perfsage_reduce_analysis_units_observed(const char*,std::size_t,
+    const std::uint32_t*,PerfsageAnalysisUnitResult*,PerfsageReduceProgressCallback,void*);
 PERFSAGE_KERNEL void perfsage_analysis_unit_result_free(void*);

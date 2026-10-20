@@ -158,8 +158,9 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     if history_summary is not None:request['frozen_input']['history_summary_input']=history_summary
     from .phase_progress import PhaseProgress
     checkpoint_bytes=sum(row['bytes'] for row in references if type(row.get('bytes')) is int and row['bytes']>=0)
-    with PhaseProgress('native_reduce',run_id=manifest['run_id'],units=len(references),checkpoint_bytes=checkpoint_bytes):
-        result=native_unit.reduce(request, cancelled=cancelled)
+    with PhaseProgress('native_reduce',run_id=manifest['run_id'],units=len(references),
+            checkpoint_bytes=checkpoint_bytes,verified_units=0,reduced_units=0,total_units=len(references)) as progress:
+        result=native_unit.reduce(request, cancelled=cancelled,progress=progress.observe)
     if not isinstance(result,dict):raise native_unit.NativeUnitRejected('native reduction returned a non-object calculation')
     if kind=='trace' and (result.get('run_id') != manifest['run_id'] or
                           result.get('analysis_fingerprint') != fingerprint):
