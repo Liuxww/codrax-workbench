@@ -56,6 +56,10 @@ class KernelSession <<C++>> {
   +reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; build complete ordered receipt_index only after all evidence borrowers finish; consume owned receipts at publication
   +reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial
   +verified receipt reads: cooperative read/hash/UTF8/parse; ordered values/errors; join before ABI returns; global merge stays ordered
+  +plan_comparisons(fence-gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population
+  +validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests
+  +reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference
+  +append_window_pre_frame_analyses(long selected frame): same-source/thread nearest preceding frame; query uncovered gap through shared root engine; append explanations and bounded chart, preserve original cause/count/impact
 }
 class FactIndex <<C++>> {
   +view(scope, families): FactView
@@ -431,6 +435,11 @@ class ComparisonMeasurementBatch <<value>> {
   +real saved unit refs and bounded pair authority -> existing prepared report cache and pure projection
   +cancel unfinished unit via existing exception; completed immutable unit recovery, no new per-frame checkpoint
 }
+class FrameExperienceIndex <<C++>> {
+  +index(Store, ControlView): same-source compact marker pointers per thread; stable event-end order
+  +classify(selected_frames, start_ns, end_ns, cancel): mature FIRST_DRAW / traced event first frame / initial DOWN-MOVE / prediction / unknown context
+  +context only: no operation-name proof, no replacement of root or presentation claim; half-open ranges and cancellation preserved
+}
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
@@ -498,4 +507,5 @@ IoAccessIndex ..> NativeFactStore : build indexes once from existing facts
 MatchingEngine ..> ComparisonMeasurementBatch : M03 frozen paired/all-population measures (104r2 scoped engineering accepted; V01 full-cache proof separate)
 ComparisonMeasurementBatch ..> SourceQueryGeneration : reuse compact indexed queries and joint work (source wired; newcandidate verification pending)
 ComparisonMeasurementBatch ..> EvidenceMemoryReservation : M03 shared prepaid summary, not source residency (104r2 scoped engineering accepted; V01 full-cache proof separate)
+KernelSession ..> FrameExperienceIndex : selected same-source frame context
 @enduml

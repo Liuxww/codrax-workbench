@@ -6108,3 +6108,16 @@ WAL 配置和 BEGIN，每次驱动等待至多 100 毫秒；版本源等待期�
 （outputs/storage-contention-final.log），版本传输只执行一次且资产、版本完成映射一致。
 01-application／02-runtime UML 均校验通过。未部署到用户测试机；现场持续持锁超过
 30 秒仍须依据新增 long_transaction／lock_timeout 日志定位，不能宣称已消除所有长期持锁。
+
+
+### 2026-10-20：窗口独立绑定及成熟规则恢复候选
+
+窗口只使用原 Excel 行和验证来源绑定，跳过操作目录归属、跨 Trace 比较和人口推断；
+保 composer 的冻结行校验和原序合并。对照 39e508e / 9b8f131，恢复长短帧优先、局部
+绘制/提交观察、实际点击上下文和同源前序未覆盖 gap 的追加调查，新增规则接入 C++。
+保留原始首因、半开区间、预算和恢复，Python 仅装配及投影。身份诊断区分空 scope
+与缺 source/observation ID，不猜补。恢复投影发现上一轮完整分析被重复存入每条策略，
+e516 与候选均从约0.5MB膨胀到4.4MB；原生策略快照组合前排除 transient continuation
+正文，真实续查状态和预算收据保持原路径。20 个原生 smoke 曾通过；最终重建、匹配
+DLL 行为回归、普通模式对照及有界成本收据由 tmp/window-direct-handoff.md 跟踪，
+待独立验收后发布，不代表恢复 M3a 或完成真实4000份生产压测。

@@ -4,8 +4,8 @@ Expected bounds come from window_analysis._outside_window_result; Excel startup
 start/ownership semantics come from startup_windows._discover_in_window. These
 assert the observable contract without importing the retired solver at runtime.
 No parser, scope planner or native result is mocked.
-The 2026-10-17 target-supply admission intentionally supersedes the retired
-UI-only not-submitted inference; candidate observations remain available.
+The mature 39e508e/9b8f131 UI progress observations remain local observations;
+they do not assert target-wide content supply or actual buffer presentation.
 """
 import hashlib
 from copy import deepcopy
@@ -30,11 +30,12 @@ def _row(**values):
 
 
 def _semantic_result(value, parent=''):
-    # Acquisition diagnostics legitimately change saved -> reused. Keep all
-    # measured facts, coverage, conclusions and query/observation identities.
+    # Only this acquisition audit value changes saved -> reused. Preserve
+    # every other error, truncation, budget and decoding diagnostic.
     if isinstance(value, dict):
-        return {key: _semantic_result(item, key) for key, item in value.items()
-                if not (parent == 'source_status' and key == 'diagnostics')}
+        return {key: _semantic_result(item, parent+'.'+key if parent else key)
+                for key, item in value.items()
+                if not (parent.endswith('source_status.diagnostics') and key == 'recovery_status')}
     if isinstance(value, list):
         return [_semantic_result(item, parent) for item in value]
     return value
@@ -156,6 +157,13 @@ def _bounded_dependency_request(tmp_path, nodes=1):
     from synthetic_trace_fixture import write_trace
     path = tmp_path / 'dependency.ftrace'
     write_trace(path, 1, 'sleep', 'target')
+    # The generic corpus explicitly does not claim its DrawFrame marker is an
+    # Android frame. This window/continuation fixture needs a real doFrame and
+    # the complete 94us scope asserted below, not an unrelated empty window.
+    text=path.read_text(encoding='utf8').replace('worker-','com.example.app-')
+    text=text.replace('B|100|DrawFrame','B|100|Choreographer#doFrame 42')
+    text=text.replace('1.000080: tracing_mark_write: E','1.000095: tracing_mark_write: E')
+    path.write_text(text,encoding='utf8')
     source = _source_for(path)
     config = _config()
     config['budgets']['max_investigation_nodes'] = nodes
@@ -294,14 +302,24 @@ def test_harmony_frame_directory_prefers_wm_entry_per_thread_and_keeps_callback_
                         rows=[_row(platform='harmony')])['analysis']
     assert analysis['frame_inventory']['frame_count'] == 2
     candidates = analysis['window_calculations'][0]['frame_decision']['candidate_frames']
-    assert len(candidates) == 2
+    # The directory includes both source threads; application selection keeps
+    # the WM application's main frame and does not merge another process.
+    assert len(candidates) == 1
     by_tid = {row['thread_id']: row for row in candidates}
     assert by_tid[100]['start_ns'] == 1_000_000_000
     assert by_tid[100]['end_ns'] == 1_100_000_000
     assert by_tid[100]['frame_identity'] == 42
     assert 'ReceiveVsync name:WM_' in by_tid[100]['name']
-    assert by_tid[200]['start_ns'] == 1_020_000_000
-    assert by_tid[200]['end_ns'] == 1_080_000_000
+    callback=tmp_path/'callback-only.ftrace'
+    callback.write_text(''.join(line for line in path.read_text(encoding='utf8').splitlines(True)
+        if 'harmony-200 ' in line),encoding='utf8')
+    fallback=_execute(tmp_path, [dict(_source_for(callback),platform='openharmony')],
+        kind='fence-gap',rows=[_row(platform='harmony')])['analysis']
+    assert fallback['frame_inventory']['frame_count']==1
+    callback_frames=fallback['window_calculations'][0]['frame_decision']['candidate_frames']
+    assert len(callback_frames)==1 and callback_frames[0]['thread_id']==200
+    assert callback_frames[0]['start_ns'] == 1_020_000_000
+    assert callback_frames[0]['end_ns'] == 1_080_000_000
 
 
 def test_fragment_inventory_is_a_coarse_acquisition_pass_with_reusable_assets(tmp_path):
@@ -361,7 +379,7 @@ def _short_submission_trace(path, *, submitted=False, render_pid=123, render_id=
     return path
 
 
-@pytest.mark.parametrize('submitted,expected', [(False, '目标内容供给状态待确认'), (True, '目标内容供给状态待确认')])
+@pytest.mark.parametrize('submitted,expected', [(False, '应用未送显'), (True, '前序帧未送显')])
 def test_native_short_window_preserves_submission_observations_without_claiming_a_fence_cause(tmp_path, submitted, expected):
     path = _short_submission_trace(tmp_path / 'short.ftrace', submitted=submitted)
     row = _row(start_ms=100010, end_ms=100060)
@@ -381,9 +399,10 @@ def test_native_short_window_preserves_submission_observations_without_claiming_
         assert window['candidate_submission_sequence']['frame_ids'] == ['1']
     else:
         assert window['candidate_submission_classification'] == 'application_not_submitted'
-    assert window['submission_sequence'] is None
-    assert window['diagnostic_reason'] == 'target_supply_evidence_incomplete'
-    assert window['native_window_conclusion']['status'] == 'insufficient'
+    if submitted:assert window['submission_sequence']['frame_ids'] == ['1']
+    else:assert window['submission_sequence'] is None
+    assert window['native_window_conclusion']['status'] == 'supported'
+    assert window['native_window_conclusion']['causal_claim'] is False
     assert window['explanation_coverage']['status'] == 'insufficient'
     recovered = _execute(tmp_path, [_source_for(path)], kind='fence-gap', rows=[row],
                          input_assets=result['continuation']['assets'])
@@ -419,8 +438,8 @@ def test_native_short_window_preserves_empty_frames_before_the_first_owned_rende
                       rows=[_row(start_ms=100010, end_ms=100060)])['analysis']['window_calculations'][0]
     assert window['candidate_draw_sequence']['frame_ids'] == ['1']
     assert window['candidate_draw_sequence']['first_drawn_frame_id'] == '2'
-    assert window['draw_sequence'] is None
-    assert window['conclusion'] == '目标内容供给状态待确认' and not window['findings']
+    assert window['draw_sequence']['frame_ids'] == ['1']
+    assert window['conclusion'] == '应用未绘制' and not window['findings']
 
 
 def test_excel_short_fence_submission_observation_reaches_the_formal_native_report(tmp_path):
@@ -440,8 +459,8 @@ def test_excel_short_fence_submission_observation_reaches_the_formal_native_repo
     task = tasks.execute_task(workspace, task['run_id'])
     result = read_result(Path(task['artifacts']['result.json']))
     report = task['artifacts']['report.html']
-    assert result['windows'][0]['conclusion'] == '目标内容供给状态待确认'
-    assert result['windows'][0]['diagnostic_reason'] == 'target_supply_evidence_incomplete'
+    assert result['windows'][0]['conclusion'] == '应用未送显'
+    assert result['windows'][0]['native_window_conclusion']['causal_claim'] is False
     assert result['windows'][0]['frame_count'] == 2
     assert result['windows'][0]['renderthread_submission']['attribution'] == 'same_process'
     assert Path(report).is_file()

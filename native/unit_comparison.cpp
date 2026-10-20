@@ -500,6 +500,34 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     (void)budget_state; // Existing comparison budgets remain owned by the unit controller.
     check_cancelled(control);
     ComparisonPlan result;
+    if(str(comparison_input,"kind")=="fence-gap") {
+        // Excel already owns the business assignment. These narrow bindings
+        // feed the existing finding/window consumers without scanning the
+        // operation catalogue or assigning every frame to an operation.
+        A bindings;bindings.reserve(scopes.scopes.size());
+        for(std::size_t index=0;index<scopes.scopes.size();++index) {
+            check_cancelled(control);
+            const auto& selected=scopes.scopes[index];
+            const auto* window=get(selected.observation,"window");
+            if(!window||!object(window))continue;
+            if(selected.source_index>=sources.entries.size())
+                throw std::invalid_argument("window scope belongs to an unknown source");
+            const auto& source=sources.entries[selected.source_index].descriptor;
+            O scope{{"source_id",copy(get(source,"source_id"))},
+                {"window_row",copy(get(*window,"row"))},
+                {"source_row",copy(get(*window,has(*window,"source_row")?"source_row":"row"))}};
+            for(const auto* key:{"test_case_name","test_case_execution_id","operation_name",
+                    "operation_id","operation_index","platform"})
+                if(const auto* value=get(*window,key))scope[key]=*value;
+            if(const auto* application=get(*window,"application_name"))scope["application"]=*application;
+            bindings.emplace_back(O{{"scope_index",I(index)},
+                {"observation_id",observation_id(selected.observation)},
+                {"source_id",copy(get(source,"source_id"))},{"side",copy(get(source,"side"))},
+                {"scope",V(std::move(scope))},{"binding_basis","explicit_window_row"}});
+        }
+        result.operation_bindings=std::move(bindings);
+        return result;
+    }
     const V* context=get(comparison_input,"comparison_context");
     if(!context)if(const auto* manifest=get(comparison_input,"manifest"))context=get(*manifest,"comparison_context");
     result.contract=context&&object(context)?*context:V::object();
@@ -1151,6 +1179,7 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
  ComparisonPlan& comparisons,ScopeQueryPort& raw_query,const V& frozen_selection,const V& binding,
  V& budget_state,const ControlView& control){
  using namespace m03_detail;check_cancelled(control);
+ if(text(frozen_selection,"kind")=="fence-gap")return;
  // A single-source task is not silently expanded into a normal-population
  // investigation. Failed baseline descriptors still express an explicit side.
  const bool requested=std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& s){return first_string(s.descriptor,{"side","role"})=="baseline";});

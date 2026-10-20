@@ -497,7 +497,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     stage="plan_comparisons";
     auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
     // Fixed identity field is covered by the producer's prepaid audit header.
-    if(auto* audit=std::get_if<Object>(&comparisons.contract["frame_matching"]["matching_audit"].data)) {
+    const bool independent_windows=request.at("kind").text()=="fence-gap";
+    if(!independent_windows)if(auto* audit=std::get_if<Object>(&comparisons.contract["frame_matching"]["matching_audit"].data)) {
         const auto* unit_ref=std::get_if<std::string>(&request.at("unit_identity").data);
         (*audit)["unit_ref"]=unit_ref&&unit_ref->size()<=256?Value(*unit_ref):Value();
     }
@@ -536,6 +537,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     stage="investigate_scopes";
     auto investigation=investigate_scopes(sources,plan,evidence,comparisons,*queries,root_policy,budget,control);
     check(control);
+    if(independent_windows) {
+        stage="window_pre_frame_analysis";
+        append_window_pre_frame_analyses(sources,plan,*queries,root_policy,budget,control,investigation);
+        check(control);
+    }
     stage="finding_projection";
     project_finding_envelopes(investigation,plan,sources,comparisons);
     std::map<std::string,const Value*> operation_bindings;
@@ -547,7 +553,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         const auto& scope=binding->second->at("scope");
         if(std::holds_alternative<Object>(scope.data))
             for(const auto& field:std::get<Object>(scope.data))finding["scope"][field.first]=field.second;
-        finding["operation_alignment"]=binding->second->at("operation_alignment");
+        if(!binding->second->at("operation_alignment").null())
+            finding["operation_alignment"]=binding->second->at("operation_alignment");
         finding["result"]["scope"]=finding.at("scope");
         const auto source_index=finding.at("scope_identity").at("source_index").integer(-1);
         if(source_index>=0&&std::size_t(source_index)<sources.entries.size()) {
@@ -584,7 +591,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         prepare_scoped_explanations();
         stage="validate_population";
         population=validate_population(plan,evidence,comparisons,investigation,*queries,validation_policy,budget,control);check(control);
-        if(const auto* recorded=std::get_if<Array>(&population.analysis_fields.at("deep_investigation_plan").at("rounds").data))
+        if(!independent_windows)if(const auto* recorded=std::get_if<Array>(&population.analysis_fields.at("deep_investigation_plan").at("rounds").data))
             for(const auto& row:*recorded)population_rounds.push_back(row);
         if(population.complete)break;
         if(population.next_requests.empty())throw std::runtime_error("native population did not return a terminal coverage receipt");
@@ -606,10 +613,13 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
     // Keep only rounds actually executed by this controller, including a final
     // no-request round. Neither the reducer nor publication invents iterations.
-    population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
-    population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
+    if(!independent_windows) {
+        population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
+        population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
+    }
     stage="result_projection";
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
+    if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
     const auto finding_scope_key=[](const Value& identity){
@@ -736,7 +746,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         const auto& rows=loaded.entries[si].store->function_rows(tid);
         return std::size_t(identity)<rows.size()?&rows[std::size_t(identity)]:nullptr;
     }};
-    if(work_projection_reservation.derived_bytes) {
+    if(!independent_windows&&work_projection_reservation.derived_bytes) {
         auto opportunities=discover_cross_frame_opportunities(work_view,
             combine_evidence_reservations(work_identities.prior_reservation,work_projection_reservation),
             manifest.at("sources"),raw_calls,control,&o04_live);

@@ -297,11 +297,20 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
     swaps["frame_submissions"]=submissions;swaps["markers"]=markers;
     if(!markers.empty())swaps["status"]="observed";
     I classification=0;
-    if(perfsage_window_submissions(states.data(),states.size(),render_ids.empty()?0:1,render_ids.empty()?1:0,
+    // An uncaptured renderer is not proof that no renderer or submission exists.
+    if(perfsage_window_submissions(states.data(),states.size(),render_ids.empty()?0:1,0,
         markers.empty()?0:1,0,&classification))throw std::runtime_error("window submission classification rejected frame facts");
-    if(!any_owned_frames&&!get(swaps,"window_markers").items().empty()) {
+    const bool unlinked_markers=markers.empty()&&!get(swaps,"window_markers").items().empty();
+    I first_frame=start,last_frame=end;
+    for(const auto& frame:frames){first_frame=std::min(first_frame,number(frame,"start_ns"));last_frame=std::max(last_frame,number(frame,"end_ns"));}
+    const bool range_captured=data_->store->first>=0&&data_->store->first<=first_frame&&data_->store->last>=last_frame;
+    if(!render_ids.empty()&&(!any_owned_frames||unlinked_markers)) {
         classification=0;result["conclusion"]="候选帧提交状态待确认（RenderThread缺少帧号）";
         result["diagnostic_reason"]="render_frame_id_unavailable";
+    }
+    if(!range_captured) {
+        classification=0;result["conclusion"]="候选帧提交状态待确认";
+        result["diagnostic_reason"]="submission_range_not_fully_captured";
     }
     const char* code=classification==1?"application_not_submitted":classification==2?"preceding_not_submitted":classification==3?"submitted":"unknown";
     result["submission_classification"]=code;result["renderthread_submission"]=std::move(swaps);
@@ -311,15 +320,15 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
         Array earlier;I first=-1;
         bool ordered=true;for(std::size_t i=0;i<frames.size();++i) {
             if(states[i]==2&&first<0)first=I(i);
-            if(i+1<frames.size()&&states[i]!=2)earlier.emplace_back(frame_id(frames[i]));
             if(i+1<frames.size()&&number(frames[i],"end_ns")>number(frames[i+1],"start_ns"))ordered=false;
         }
+        for(I i=0;i<first;++i)if(states[std::size_t(i)]==1)earlier.emplace_back(frame_id(frames[std::size_t(i)]));
         if(owners.size()==1&&ordered&&!earlier.empty()&&first>=0) {
             result["submission_sequence"]=Object{{"status","preceding_frames_not_submitted"},{"count",I(earlier.size())},
                 {"frame_ids",std::move(earlier)},{"first_submitted_frame_id",frame_id(frames[std::size_t(first)])},
                 {"last_submitted_frame_id",frame_id(frames.back())},{"association","same_process_renderthread_frame_vsync_id"}};
             result["conclusion"]="前序帧未送显";result["diagnostic_reason"]="frame_sequence_observed";
-        } else {result["conclusion"]="应用已提交Buffer，送显状态待确认";
+        } else {result["submission_classification"]="submitted";result["conclusion"]="应用已提交Buffer，送显状态待确认";
             result["diagnostic_reason"]="buffer_submitted_fence_cause_unlinked";}
     }
     // Empty earlier doFrames are a separate progress observation. Require a
@@ -329,7 +338,8 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
     for(std::size_t i=0;i<frames.size();++i)
         if(number(frames[i],"start_ns")>=start&&number(frames[i],"start_ns")<end)observed.push_back(i);
     std::size_t first_draw=observed.size();
-    if(owners.size()==1&&observed.size()>1&&!render_ids.empty()) {
+    const bool known_ids=std::all_of(states.begin(),states.end(),[](I state){return state==1||state==2;});
+    if(range_captured&&known_ids&&owners.size()==1&&observed.size()>1&&!render_ids.empty()) {
         for(std::size_t i=0;i<observed.size();++i)
             if(!get(submissions[observed[i]],"render_frames").items().empty()){first_draw=i;break;}
         bool empty=first_draw>0&&first_draw<observed.size();
@@ -353,21 +363,15 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
             result["conclusion"]="应用未绘制";result["diagnostic_reason"]="frame_sequence_observed";
         }
     }
-    // The frame-linked UI catalogue is only one producer branch. It cannot
-    // prove the operation's complete target set or a missed display deadline.
-    // Preserve those observations without upgrading absence into application-
-    // wide supply loss or claiming that the final submitted frame was shown.
-    result["candidate_submission_classification"]=code;
-    TargetSupplyEvidence supply;
-    supply.observed_start_ns=start;supply.observed_end_ns=end;
-    if((classification==1||classification==2||!get(result,"draw_sequence").null())&&
-        !application_supply_missing(supply)) {
+    // Restore the mature, bounded UI-frame observation. A target-wide supply
+    // claim is a different question and cannot erase these recorded facts.
+    result["candidate_submission_classification"]=get(result,"submission_classification");
+    result["conclusion_scope"]="observed_candidate_application_frames";
+    result["target_supply_status"]="unverified";
+    result["presentation_claim"]=false;
+    if(classification==1||classification==2||!get(result,"draw_sequence").null()) {
         result["candidate_submission_sequence"]=get(result,"submission_sequence");
         result["candidate_draw_sequence"]=get(result,"draw_sequence");
-        result["submission_sequence"]=Value();result["draw_sequence"]=Value();
-        result["submission_classification"]="unknown";
-        result["conclusion"]="目标内容供给状态待确认";
-        result["diagnostic_reason"]="target_supply_evidence_incomplete";
         result["supply_gaps"]=Array{"operation_target_unresolved","update_requirement_unresolved",
             "all_producer_coverage_unproven","affected_display_opportunity_unresolved"};
     }

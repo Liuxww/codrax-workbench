@@ -4,6 +4,7 @@
 #include "unit_json.h"
 #include "unit_fragments.h"
 #include "unit_window_submission.h"
+#include "unit_frame_experience.h"
 #include "unit_content_paths.h"
 #include "unit_source_probe.h"
 #include "unit_buffer_dependencies.h"
@@ -1914,7 +1915,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         decision["observed_content_paths"]=Value(std::move(submissions));
     }
     Value submission;
-    if(!bounded_fence&&text(decision.at("kind"))=="short_frames"&&submission_indices) {
+    if(text(decision.at("kind"))=="short_frames"&&submission_indices) {
         auto& index=(*submission_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::WindowSubmissionIndex>(store,control);
         submission=index->project(Value(frames),start,end,control);
@@ -1929,13 +1930,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 independent|=!observed.at("paths").items().empty();
                 if(!observed.at("paths").items().empty())decision["content_path_validation"]=observed;
             }
-            if(independent&&(submission.at("submission_classification").text()=="application_not_submitted"||
-                !submission.at("draw_sequence").null())) {
-                submission["submission_classification"]="unknown";
-                submission["conclusion"]="候选帧提交状态待确认";
-                submission["diagnostic_reason"]="independent_content_target_unresolved";
-                submission["draw_sequence"]=Value();submission["submission_sequence"]=Value();
-            }
+            if(independent)submission["independent_content_observed"]=true;
         }
         decision["submission_classification"]=submission.at("submission_classification");
     }
@@ -4228,6 +4223,28 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         }
         if(!frames.empty())scope.observation["presentation_validation"]=Object{{"schema","frame-presentation/1"},
             {"frames",std::move(frames)},{"visual_jank_disposition","unresolved"},{"normal_classification",false}};
+    }
+    if(kind=="fence-gap") {
+        std::map<std::size_t,std::shared_ptr<FrameExperienceIndex>> experience_indices;
+        for(auto& resolution:plan.external_frame_resolution.items()) {
+            check_cancelled(control);
+            const auto& window=resolution.at("observation");
+            const auto& decision=resolution.at("frame_decision");
+            if(!object(window)||!object(decision))continue;
+            const auto source=source_by_identity(sources,window);
+            if(!source||!sources.entries[*source].store)continue;
+            Value selected=decision.at("candidate_frames");
+            if(text(decision.at("kind"))=="long_frame"&&object(decision.at("representative")))
+                selected=Array{decision.at("representative")};
+            const auto* frames=array(selected);if(!frames||frames->empty())continue;
+            const Value* first=nullptr;
+            for(const auto& frame:*frames)if(!first||frame.at("start_ns").integer()<first->at("start_ns").integer())first=&frame;
+            const I start=first->at("start_ns").integer(-1),end=first->at("end_ns").integer(-1);
+            if(start<0||end<=start)continue;
+            auto& index=experience_indices[*source];
+            if(!index)index=std::make_shared<FrameExperienceIndex>(*sources.entries[*source].store,control);
+            resolution["experience_impact"]=index->classify(selected,start,end,control);
+        }
     }
     plan.diagnostics["scope_count"]=std::int64_t(plan.scopes.size());
     plan.diagnostics["unresolved_count"]=std::int64_t(plan.external_frame_resolution.items().size());

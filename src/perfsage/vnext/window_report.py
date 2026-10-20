@@ -39,8 +39,7 @@ def _window_finding(row):
     gap_supported=('reverse_chains' not in decision or
                    (coverage.get('ratio') is not None and coverage.get('explained_ns',0)>0))
     reverse_chain=bool(decision.get('reverse_chains'))
-    long_frame=(reverse_chain or decision.get('kind')=='long_frame' or
-                (decision.get('kind') is None and bool(decision.get('representative'))))
+    long_frame=decision.get('kind')=='long_frame'
     details=row.get('details') or []
     detail=(next((item for item in details if item.get('evidence_status')=='supported' and
                  ('reverse_chains' not in decision or item.get('impact_ms',0)>0)),
@@ -57,6 +56,7 @@ def _window_finding(row):
     # older gap investigations or external fallback results.
     fallback=(row.get('fallback') or {}) if decision.get('kind') not in ('short_frames','fence_frame') else {}
     representative=selected_frame
+    identity_frame=selected_frame or decision.get('representative') or {}
     if row.get('status') in ('failed','cancelled'):
         status='unchecked'
         hypothesis=dict(source='window_execution',mechanism='window_investigation',status=status,
@@ -71,14 +71,14 @@ def _window_finding(row):
             reason+='Trace 范围：%s～%s ms。' % tuple(bounds)
         hypothesis=dict(source='window_execution',mechanism='window_investigation',status=status,
             summary='时间区间不在 Trace 内',reason=reason)
+    elif row.get('native_window_conclusion'):
+        hypothesis=dict(row['native_window_conclusion'])
+        status=hypothesis['status']
     elif 'reverse_chains' in decision and not reverse_chain:
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',status=status,
             summary=row.get('conclusion') or '未找到可关联的合成帧',
             reason='CompThread_、同 vsync 的 RS 链或应用关联证据缺失；不能判定为无丢帧。')
-    elif row.get('native_window_conclusion'):
-        hypothesis=dict(row['native_window_conclusion'])
-        status=hypothesis['status']
     elif native_primary.get('status') and 'reverse_chains' not in decision:
         # The kernel has already decided this selected long frame.  Project its
         # first conclusion unchanged; this is not evidence for a Fence gap.
@@ -167,8 +167,8 @@ def _window_finding(row):
         scope=dict(application=window['application_name'],
                    test_case=window.get('test_case_name') or '',
                    operation=window.get('operation_name') or '',
-                   platform=(representative or {}).get('platform'),
-                   do_frame_vsync_id=(representative or {}).get('do_frame_vsync_id',(representative or {}).get('frame_identity')),
+                   platform=identity_frame.get('platform'),
+                   do_frame_vsync_id=identity_frame.get('do_frame_vsync_id',identity_frame.get('frame_identity')),
                    observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
             '观测区间 '+_interval_label(window)),
@@ -211,6 +211,7 @@ def _window_finding(row):
             analysis_interval=decision.get('analysis_interval'),
             delivery_cycles=decision.get('delivery_cycles'),
             interval_work=row.get('interval_work') or [],
+            pre_frame_analysis=row.get('pre_frame_analysis'),
             explanations=list(row.get('explanations') or [])+frame_explanations+
                 _application_frame_conclusions(details,decision),
             conclusion_order='impact_descending',
@@ -269,8 +270,9 @@ def _raw_report_windows(windows):
     from .window_chain_projection import window_chart,causes
     for row in windows:
         decision=row.get('frame_decision') or {}
+        pre_frame_explanations=(row.get('pre_frame_analysis') or {}).get('explanations') or []
         if ((row.get('interval_trace_evidence') or {}).get('target') or {}).get('source_kind')=='fence_window_cohort':
-            yield dict(row,explanations=causes(row.get('details') or [])) if 'reverse_chains' in decision else row
+            yield dict(row,explanations=causes(row.get('details') or [])+list(pre_frame_explanations)) if 'reverse_chains' in decision else row
             continue
         if decision.get('associated_chains'):
             chains=decision['associated_chains'];views=list(row.get('related_thread_analysis') or [])
@@ -346,14 +348,35 @@ def _raw_report_windows(windows):
             right=row['window']['end_ms']-trace_chart['start_ns']/1e6
             trace_chart['focus']=dict(start_ms=left,end_ms=right)
             trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
-        yield dict(row,explanations=causes(details),explanation_coverage=coverage,
+        yield dict(row,explanations=causes(details)+list(pre_frame_explanations),explanation_coverage=coverage,
             interval_trace_evidence=dict(title='应用至Fence完整链路',target=trace_chart) if trace_chart else None)
 
 
 def _report_windows(windows):
     from .window_preview import project_window_preview
+    from .window_chain_projection import window_chart
+    from .native_preview_projection import preview_window
     for row in _raw_report_windows(windows):
         current=(row.get('interval_trace_evidence') or {}).get('target')
+        supplement=((row.get('pre_frame_analysis') or {}).get('trace_evidence') or {}).get('frame_trace_window')
+        if supplement:
+            supplement=preview_window(supplement)
+            views=[]
+            for saved in (current,supplement):
+                if not saved:continue
+                key=saved.get('main_thread_key')
+                if key is None or not str(key).isdigit():continue
+                views.append(dict(chart_only=True,result=dict(frame_trace_window=saved),
+                    frame=dict(thread_id=int(key),start_ns=saved['start_ns'],end_ns=saved['end_ns'],chain_index=-1)))
+            merged=window_chart([],views) if views else None
+            if merged:
+                merged.update(source_kind='fence_window_cohort',title='应用帧及帧前线程活动',
+                    main_thread_key=supplement['main_thread_key'])
+                left=row['window']['start_ms']-merged['start_ns']/1e6
+                right=row['window']['end_ms']-merged['start_ns']/1e6
+                merged['focus']=dict(start_ms=left,end_ms=right)
+                merged['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
+                current=merged
         chart=project_window_preview(row,current)
         if chart:
             yield dict(row,interval_trace_evidence=dict(title=chart.get('title') or '应用帧及关联线程',target=chart))

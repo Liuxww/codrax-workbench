@@ -40,6 +40,26 @@ const Value& value_field(const Value& value,const char* key) {
 std::string value_text(const Value& value) {
     const auto* result=std::get_if<std::string>(&value.data);return result?*result:std::string();
 }
+Value saved_policy(const Value& policy) {
+    const auto& execution=value_field(policy,"_native_execution");
+    if(value_text(value_field(execution,"kind"))!="fence-gap")return policy;
+    // Continuation is a runtime input, not an analysis rule. In particular,
+    // completed_analysis must never recursively become each finding's policy.
+    // Compose before copying this branch; copy-then-erase still materializes
+    // the entire previous run once per finding. The actual durable state and
+    // budget receipt remain on the unit continuation path, unchanged.
+    const auto* fields=std::get_if<Object>(&policy.data);
+    if(!fields)return policy;
+    Object snapshot;
+    for(const auto& item:*fields) {
+        if(item.first!="_native_execution"){snapshot.emplace(item);continue;}
+        Object identity;
+        if(const auto* values=std::get_if<Object>(&execution.data))for(const auto& value:*values)
+            identity.emplace(value.first,value.first=="continuation"?Value(Object{}):value.second);
+        snapshot.emplace(item.first,std::move(identity));
+    }
+    return snapshot;
+}
 I value_integer(const Value& value,I fallback=0) {
     const auto* result=std::get_if<I>(&value.data);return result?*result:fallback;
 }
@@ -770,7 +790,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"states_ns",state_values(evidence.states_ns)},{"unknown_ns",evidence.unknown_ns},
         {"primary_conclusion",primary},{"hypotheses",decisions},
         {"evidence",evidence_value},{"query_coverage",query_coverage},
-        {"analysis_policy",policy},{"native_scheduler_selection",selection}};
+        {"analysis_policy",saved_policy(policy)},{"native_scheduler_selection",selection}};
     result.decisions=std::move(decisions);result.receipts=std::move(receipts);
     return result;
 }

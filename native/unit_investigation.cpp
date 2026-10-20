@@ -2934,6 +2934,146 @@ InvestigationResults investigate_scopes(const SourceSet& sources,const ScopePlan
         budget_state,control,{});
 }
 
+void append_window_pre_frame_analyses(const SourceSet& sources,const ScopePlan& plan,
+        ScopeQueryPort& query,const Value& policy,Value& budget,const ControlView& control,
+        InvestigationResults& output) {
+    if(!plan.frames)return;
+    Array analyses;std::set<std::pair<std::size_t,I>> visited;
+    struct Job {const ScopeDescriptor* original;I row,tid,start,end;
+        const FrameDirectoryRow *current=nullptr,*previous=nullptr;};
+    std::vector<Job> jobs;
+    for(const auto& resolution:value_array(plan.external_frame_resolution)) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("pre-frame analysis cancelled");
+        const auto& decision=member(resolution,"frame_decision");
+        if(value_text(member(decision,"kind"))!="long_frame")continue;
+        const auto& window=member(resolution,"observation");
+        const auto& selected=member(decision,"representative");
+        const I row=value_int(member(window,"row"),-1),tid=value_int(member(selected,"thread_id"),-1);
+        const I start=value_int(member(selected,"start_ns"),-1),end=value_int(member(selected,"end_ns"),-1);
+        if(row<0||tid<=0||start<0||end<=start)continue;
+        const ScopeDescriptor* original=nullptr;
+        for(const auto& scope:plan.scopes) {
+            const auto& own=member(scope.observation,"window");
+            if(scope.tid==tid&&value_int(member(own,"row"),-2)==row&&
+                    scope.start_ns<=start&&scope.end_ns>=end) {
+                if(original&&original->source_index!=scope.source_index)
+                    throw std::runtime_error("ambiguous pre-frame window source");
+                original=&scope;
+            }
+        }
+        if(!original||original->source_index>=sources.entries.size())continue;
+        const auto index=original->source_index;
+        if(!visited.emplace(index,row).second)continue;
+        jobs.push_back({original,row,tid,start,end});
+    }
+    if(jobs.empty())return;
+    // Index only requested windows, not every Trace frame. One directory pass
+    // assigns each prior frame to its next selected start; a prefix maximum
+    // then propagates the nearest predecessor to subsequent selected windows.
+    std::map<std::pair<std::size_t,I>,std::vector<Job*>> selected_by_thread;
+    for(auto& job:jobs)selected_by_thread[{job.original->source_index,job.tid}].push_back(&job);
+    for(auto& thread:selected_by_thread)std::stable_sort(thread.second.begin(),thread.second.end(),
+        [](const Job* a,const Job* b){return a->start<b->start;});
+    const auto nearer=[](const FrameDirectoryRow* a,const FrameDirectoryRow* b) {
+        return b&&(!a||b->end_ns>a->end_ns||(b->end_ns==a->end_ns&&b->start_ns>a->start_ns))?b:a;
+    };
+    std::size_t scanned=0;
+    for(const auto& frame:plan.frames->rows) {
+        if((scanned++&1023u)==0&&control.cancelled&&*control.cancelled)
+            throw std::runtime_error("pre-frame directory scan cancelled");
+        const auto found=selected_by_thread.find({frame.source_index,frame.tid});
+        if(found==selected_by_thread.end())continue;
+        const auto& selected=found->second;
+        auto current=std::lower_bound(selected.begin(),selected.end(),frame.start_ns,
+            [](const Job* job,I stamp){return job->start<stamp;});
+        for(;current!=selected.end()&&(*current)->start==frame.start_ns;++current)
+            if((*current)->end==frame.end_ns)(*current)->current=&frame;
+        const auto next=std::lower_bound(selected.begin(),selected.end(),frame.end_ns,
+            [](const Job* job,I stamp){return job->start<stamp;});
+        if(next!=selected.end()&&frame.start_ns<(*next)->start)
+            (*next)->previous=nearer((*next)->previous,&frame);
+    }
+    for(auto& thread:selected_by_thread) {
+        const FrameDirectoryRow* previous=nullptr;
+        for(auto* job:thread.second){previous=nearer(previous,job->previous);job->previous=previous;}
+    }
+    for(const auto& job:jobs) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("pre-frame analysis cancelled");
+        const auto* original=job.original;const auto index=original->source_index;
+        const I row=job.row,tid=job.tid,start=job.start,end=job.end;
+        const auto& source=sources.entries[index];if(!source.store)continue;
+        const auto *current=job.current,*previous=job.previous;
+        if(!current||!previous||previous->end_ns>=original->start_ns||previous->end_ns>=start)continue;
+        const auto& calls=source.store->function_rows(tid);
+        if(previous->source_call<0||current->source_call<0||
+                std::size_t(previous->source_call)>=calls.size()||std::size_t(current->source_call)>=calls.size())continue;
+        const auto& prior=calls[std::size_t(previous->source_call)];
+        const auto& call=calls[std::size_t(current->source_call)];
+        // Thread reuse cannot connect different recorded process incarnations.
+        if(prior.pid!=call.pid)continue;
+        Value analysis=Object{{"status","unchecked"},{"start_ns",previous->end_ns},{"end_ns",start},
+            {"previous_frame",prior.name},{"current_frame",call.name},{"explanations",Array{}}};
+        const auto publish=[&]() {analyses.emplace_back(Object{{"row",row},
+            {"source_id",member(source.descriptor,"source_id")},{"analysis",analysis}});};
+        if(!prior.closed||prior.asynchronous) {
+            analysis["reason"]="前序帧标记未完整闭合，未调查帧间区间";publish();continue;
+        }
+        const auto parent=value_text(member(original->observation,"observation_id"));
+        if(parent.empty())throw std::runtime_error("pre-frame parent observation identity missing");
+        ScopeDescriptor gap;gap.source_index=index;gap.tid=tid;gap.start_ns=previous->end_ns;gap.end_ns=start;
+        gap.purpose="pre_frame";gap.observation=original->observation;
+        gap.observation["id"]=parent+":pre_frame";gap.observation["observation_id"]=parent+":pre_frame";
+        gap.observation["parent_observation_id"]=parent;gap.observation["purpose"]="pre_frame";
+        ScopeRequest request;request.source_index=index;request.tid=tid;request.profile="all";
+        request.identity=gap.observation;request.ranges={{tid,gap.start_ns,gap.end_ns}};
+        auto measured=query.query(request);
+        if(!measured){analysis["status"]="insufficient";analysis["reason"]="帧前线程事实不可用";publish();continue;}
+        ScopePlan local;local.scopes.push_back(gap);EvidenceSet evidence;evidence.scopes.push_back(measured);
+        ComparisonPlan comparison;
+        auto investigated=investigate_scopes_impl(sources,local,evidence,comparison,query,policy,budget,control,{});
+        analysis["status"]="analyzed";analysis["query_coverage"]=member(measured->metadata,"coverage");
+        analysis["states_ns"]=Array{measured->states_ns[0],measured->states_ns[1],measured->states_ns[2],
+            measured->states_ns[3],measured->states_ns[4]};
+        Array explanations{Object{{"id","pre_frame_observation"},{"title","帧前线程活动（因果待核实）"},
+            {"status","observed"},{"context","pre_frame"},{"thread_id",tid},
+            {"start_ns",gap.start_ns},{"end_ns",gap.end_ns},{"causal_claim",false}}};
+        Array hypotheses;
+        for(const auto& finding:investigated.findings.items()) {
+            for(const auto& hypothesis:value_array(member(finding,"hypotheses"))) {
+                if(value_text(member(hypothesis,"status"))!="supported"||
+                        value_bool(member(hypothesis,"excluded_by_constraint"),false))continue;
+                hypotheses.push_back(hypothesis);
+                std::string title;
+                for(const auto* key:{"summary","title","conclusion","function","mechanism"})
+                    if(title.empty())title=value_text(member(hypothesis,key));
+                explanations.emplace_back(Object{{"id","pre_frame:"+value_text(member(hypothesis,"mechanism"))},
+                    {"title","帧前工作："+title},{"status","supported"},{"context","pre_frame"},
+                    {"thread_id",tid},{"hypothesis",hypothesis},{"causal_claim",false}});
+            }
+        }
+        analysis["hypotheses"]=std::move(hypotheses);analysis["explanations"]=std::move(explanations);
+        // The chart has the original mature context [previous end,current end),
+        // while causal investigation remains confined to the uncovered gap.
+        auto expanded=gap;expanded.end_ns=end;request.ranges={{tid,gap.start_ns,end}};
+        expanded.observation["id"]=parent+":pre_frame_context";
+        expanded.observation["observation_id"]=parent+":pre_frame_context";
+        request.identity=expanded.observation;
+        auto context=query.query(request);
+        if(context) {
+            const auto* name=source.store->thread_name(tid);
+            Array tracks{Object{{"thread_id",tid},{"thread_role","main"},
+                {"thread_name",name?Value(*name):Value()},
+                {"scope_ranges",member(context->metadata,"ranges")},
+                {"states",exact_state_timeline(*source.store,expanded,exact_ranges(*context,expanded),control)},
+                {"functions",compact_function_groups(*context)},{"coverage",member(context->metadata,"coverage")}}};
+            auto chart=frame_preview(*source.store,expanded,tracks,{{expanded,context}},Value(),control);
+            analysis["trace_evidence"]=Object{{"title","帧前线程活动"},{"frame_trace_window",std::move(chart)}};
+        }
+        publish();
+    }
+    if(!analyses.empty())output.analysis_fields["window_pre_frame_analyses"]=std::move(analyses);
+}
+
 InvestigationResults investigate_requested_scopes(const SourceSet& sources,const ScopePlan& original_plan,
         const EvidenceSet& evidence,const ComparisonPlan& comparison,ScopeQueryPort& query,
         const Value& resolved_policy,Value& budget_state,const std::vector<ScopeRequest>& new_requests,

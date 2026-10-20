@@ -1462,3 +1462,51 @@ phase_elapsed_s；原 10 秒 heartbeat 仅重复最近计数与当前阶段耗�
 进入回调时取得 GIL。Python 回调异常由 wrapper 捕获并置既有取消旗，等待所有原生
 线程结束、释放结果后在调用者抛回原异常，不被 ctypes 吞掉或跨 C++ 展开。已有
 原生库缺扩展时显式拒绝该观察调用，不静默伪造进度。默认无 observer 的旧调用不变。
+
+### 2026-10-20 Excel 窗口直接绑定与独立汇总
+
+用户明确窗口的用例/操作归属由 Excel 给定，逐窗独立，不做跨 Trace 分析。改动位于已有
+C++ comparison/controller/population 组合点，不增加 Python 根因实现或新的策略框架。
+窗口的 ComparisonPlan 仅保存 row+source 的窄直接绑定，复用原 finding 和 window detail
+消费者，跳过全量操作目录/帧归属及比较人口。窗口 population 只投影已有调查；归约在
+相同验证/来源所有权/重复冲突门禁后转入原有逐窗原序合并及统计，不再做跨窗口判因。
+原半开区间、ms→ns、时钟事实、帧/Fence/wakeup/调用链、原首因及事实缓存版本保留。
+重叠窗口同帧仍分别保留 Excel 标签和观察身份；缺列不猜。普通 trace/operation/startup
+旧路径保持。窗口通用人口/自动归属字段的删除是此明确业务修正，不是冻结输出等价重构；
+需真实 native 与 run_rows 发布/恢复、干扰目录/baseline、旧比较及成本证据独立验收。
+
+
+## 成熟窗口规则恢复与原生补齐（独立候选，待验收）
+
+规则对照为 39e508e（2026-10-12 用户稳定口径）及 9b8f131（完整旧生产链最后版本），
+不是已经迁移后的 0767d80；不整库回滚、不恢复无关 Fence 扩展。端点选择、已验收的
+reduce/内存/并发改进保留。先按既有刷新率阈值和完整应用帧或合法流水线工作判长短帧。
+短帧固有的 function_load 仅保留详情；未证明对实际空档有贡献时不升级为窗口首因。
+
+WindowSubmissionIndex 保留已选同源应用帧的未提交、首次提交前的未提交前缀及空绘制
+观察；非前缀缺提交不生成前序序列。同进程归属、帧号、调用闭合、已采集范围及实质工作
+反例继续校验。观察不是目标全集供给缺失或实际 buffer 呈现证明；不再用未装配的全目标
+证据清空这些成熟局部事实。报告投影保存的原生结论，不新建 Python 根因实现。
+
+FrameExperienceIndex 借用不可变 Store，在窗口组合点按源复用紧凑索引。优先级及四字段
+结果与既有 experience_impact 纯规则 oracle 对照；真实 FIRST_DRAW、同线程事件后首帧、
+DOWN 后 200ms 内 1–3 次 MOVE 且无 UP 分别归类。操作名称不参与证明，取消和半开区间
+保持；Python 仅规范化和展示。原生构建必须包含该实际生产源及 smoke，不接受回退代验。
+
+前序补充只针对选中的真实长帧，使用同源同线程最近 preceding doFrame，区分已覆盖区间
+与未覆盖 gap。未闭合前序标记保留 unchecked。额外 gap 通过同一事实查询和根因实现，
+图表上下文为 [previous.end,current.end)；只向 window.pre_frame_analysis / explanations
+追加，不把补充 finding 混入原帧计数、首因或空档贡献统计。共享预算与取消继续生效。
+按相关线程一次建立紧凑目录索引，避免对每窗口全帧扫描。
+
+窗口覆盖诊断区分 expected_scopes 为空（window_scope_unavailable）与来源或观察 ID 任一
+缺失（window_scope_identity_incomplete）。身份取绑定后原始 observation 和显式验证过的
+来源绑定；冲突报错，不以行号、路径或随机 ID 猜补。有效帧探针的首次、恢复和 reduce
+身份完整；真实环境所报缺失链路尚无样本证实，不能宣称所有 scope 都曾丢失来源。
+
+
+完整窗口恢复的策略快照只保存规则参数和执行身份；analysis_policy 及其派生
+supplementary_policy 中 _native_execution.continuation 为固定空对象。真实恢复状态
+仍由 unit outcome 的 continuation、source assets 和预算收据承载，续查请求及其身份
+继续验证。原生结果投影在组合快照时排除正文，不能先完整复制上一轮分析后再删除。
+这是已复现递归结果膨胀的修复，不改变事实、首因、查询预算、缓存版本或恢复令牌。

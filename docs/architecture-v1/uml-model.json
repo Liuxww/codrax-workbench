@@ -480,7 +480,11 @@
         "source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots",
         "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; build complete ordered receipt_index only after all evidence borrowers finish; consume owned receipts at publication",
         "reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial",
-        "verified receipt reads: cooperative read/hash/UTF8/parse; ordered values/errors; join before ABI returns; global merge stays ordered"
+        "verified receipt reads: cooperative read/hash/UTF8/parse; ordered values/errors; join before ABI returns; global merge stays ordered",
+        "plan_comparisons(fence-gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population",
+        "validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests",
+        "reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference",
+        "append_window_pre_frame_analyses(long selected frame): same-source/thread nearest preceding frame; query uncovered gap through shared root engine; append explanations and bounded chart, preserve original cause/count/impact"
       ]
     },
     "FactIndex": {
@@ -1675,6 +1679,15 @@
         "has_field(name): generation-bound field presence without receipt hydration",
         "iter_findings(ids?, result_fields?): stored-order projection"
       ]
+    },
+    "FrameExperienceIndex": {
+      "kind": "cpp",
+      "implementation": "native/unit_frame_experience.h/.cpp; actual selected-window producer, borrowed immutable Store",
+      "members": [
+        "index(Store, ControlView): same-source compact marker pointers per thread; stable event-end order",
+        "classify(selected_frames, start_ns, end_ns, cancel): mature FIRST_DRAW / traced event first frame / initial DOWN-MOVE / prediction / unknown context",
+        "context only: no operation-name proof, no replacement of root or presentation claim; half-open ranges and cancellation preserved"
+      ]
     }
   },
   "views": [
@@ -2358,7 +2371,8 @@
         "OptimizationActionPlan",
         "IoAccessIndex",
         "SourceQueryGeneration",
-        "ComparisonMeasurementBatch"
+        "ComparisonMeasurementBatch",
+        "FrameExperienceIndex"
       ],
       "edges": [
         [
@@ -2762,6 +2776,12 @@
           "EvidenceMemoryReservation",
           "dependency",
           "M03 shared prepaid summary, not source residency (104r2 scoped engineering accepted; V01 full-cache proof separate)"
+        ],
+        [
+          "KernelSession",
+          "FrameExperienceIndex",
+          "dependency",
+          "selected same-source frame context"
         ]
       ]
     },

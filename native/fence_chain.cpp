@@ -507,10 +507,10 @@ PERFSAGE_KERNEL int perfsage_window_submissions(const int64_t* states,size_t n,i
     for(size_t i=0;i<n;++i)if(states[i]<0||states[i]>3)return 2;
     int64_t result=0;
     if(!long_frame&&n){
-        bool unknown=false,submitted=false,missing=false;
+        bool unknown=false,submitted=false;size_t first=n;
         for(size_t i=0;i<n;++i){unknown=unknown||states[i]==0||states[i]==3;
-            submitted=submitted||states[i]==2;missing=missing||(i+1<n&&states[i]==1);}
-        if(!unknown&&states[n-1]==2&&missing)result=2;
+            submitted=submitted||states[i]==2;if(states[i]==2&&first==n)first=i;}
+        if(!unknown&&states[n-1]==2&&first>0&&first<n)result=2;
         else if((same_process&&!unknown&&states[n-1]==1)||(!submitted&&!markers&&no_renderer))result=1;
         else if(submitted)result=3;
     }

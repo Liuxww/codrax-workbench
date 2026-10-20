@@ -39,6 +39,11 @@ ComparisonFrameWork query_comparison_frame_work(const SourceEntry&,const ScopeDe
 // Refresh only the projection of current findings/receipts after an authorized
 // root promotion. Does not select frames, query facts or evaluate a mechanism.
 void refresh_fence_window_contributions(InvestigationResults&,const ScopePlan&);
+// Mature window supplement: query only an uncovered same-source/thread gap
+// before the selected long frame. Keep original roots, counts and impact intact.
+void append_window_pre_frame_analyses(const SourceSet&,const ScopePlan&,
+    ScopeQueryPort&,const Value& resolved_policy,Value& budget_state,
+    const ControlView&,InvestigationResults&);
 // Frozen integration port; implementation belongs to parallel task 2.
 // Only newly requested scopes are investigated; existing root work is reused.
 InvestigationResults investigate_requested_scopes(

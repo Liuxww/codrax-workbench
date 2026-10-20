@@ -102,7 +102,7 @@ def main(argv=None):
                     'unit_investigation.cpp','unit_comparison_frame_work.cpp','unit_work_evidence.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_cross_frame_opportunities.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
                     'unit_operations.cpp','unit_population.cpp','unit_fragments.cpp',
                     'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
-                    'unit_window_submission.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
+                    'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
                     'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',
                     'unit_lifecycle_facts.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',
                     'unit_optimization_knowledge.cpp','unit_optimization_advisor.cpp',
@@ -169,7 +169,8 @@ def main(argv=None):
                    'native_parallel_3_continuation','native_parallel_4_population_history',
                    'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
                    'native_content_paths','native_record_merge','native_receipt_io','native_analysis_dependencies_smoke','native_optimization_advisor',
-                   'native_list_solution_rs2','native_io_solution_rs2_index','native_work_evidence_u02','native_render_ui_rt_r12')
+                   'native_list_solution_rs2','native_io_solution_rs2_index','native_work_evidence_u02','native_render_ui_rt_r12',
+                   'native_frame_experience','native_window_pre_frame')
             test_sources=[tests/(name+'.cpp') for name in names]
             for source in test_sources:
                 if not source.is_file():raise FileNotFoundError('native smoke source unavailable: '+str(source))

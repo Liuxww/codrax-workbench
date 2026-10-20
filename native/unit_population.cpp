@@ -1671,9 +1671,11 @@ V calculate_window_explanation(const V* inputs,std::int64_t row_number) {
     };
     std::map<std::string,V> expected_by_identity,receipt_by_identity;
     bool expected_identity_complete=true;
+    if(expected->empty())return insufficient_window_explanation("window_scope_unavailable");
     for(const auto& item:*expected) {
         const auto key=identity_key(item);
-        if(key=="\x1f") {expected_identity_complete=false;continue;}
+        if(first_string(item,{"source_id"}).empty()||first_string(item,{"observation_id"}).empty())
+            {expected_identity_complete=false;continue;}
         const auto [found,inserted]=expected_by_identity.emplace(key,item);
         if(!inserted&&found->second.json()!=item.json())
             return insufficient_window_explanation("conflicting_expected_scope_identity");
@@ -1681,7 +1683,8 @@ V calculate_window_explanation(const V* inputs,std::int64_t row_number) {
     for(const auto& receipt:*receipts) {
         if(!object(&receipt)||int_at(receipt,"row").value_or(-1)!=row_number)continue;
         const auto key=identity_key(receipt);
-        if(key=="\x1f")return insufficient_window_explanation("contribution_scope_identity_missing");
+        if(first_string(receipt,{"source_id"}).empty()||first_string(receipt,{"observation_id"}).empty())
+            return insufficient_window_explanation("contribution_scope_identity_missing");
         if(!expected_by_identity.count(key))
             return insufficient_window_explanation("contribution_outside_window_scope");
         const auto [found,inserted]=receipt_by_identity.emplace(key,receipt);
@@ -1757,7 +1760,7 @@ void project_window_execution(V& result) {
 V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
         const ComparisonPlan& comparisons,const InvestigationResults& investigation) {
     struct WindowRow {V window;std::set<std::size_t> scopes;std::vector<std::string> resolutions;
-        V trace_bounds_ms,frame_decision,submission;bool skipped_invalid=false;};
+        V trace_bounds_ms,frame_decision,submission,experience;bool skipped_invalid=false;};
     std::map<std::int64_t,WindowRow> windows;
     std::map<std::size_t,std::string> source_by_scope;
     if(const auto* bindings=array(&comparisons.operation_bindings))for(const auto& binding:*bindings) {
@@ -1780,6 +1783,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 if(const auto* bounds=get(resolution,"trace_bounds_ms"))entry.trace_bounds_ms=*bounds;
                 if(const auto* decision=get(resolution,"frame_decision"))entry.frame_decision=*decision;
                 if(const auto* submission=get(resolution,"window_submission"))entry.submission=*submission;
+                if(const auto* experience=get(resolution,"experience_impact"))entry.experience=*experience;
                 entry.skipped_invalid|=truthy(get(resolution,"skipped_invalid"));
             }
         }
@@ -1800,13 +1804,22 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
     A calculations;
     for(const auto& [row_number,window]:windows) {
         A details,observations;std::set<std::string> seen_findings,seen_frames;
+        const V* planned_decision=get(window.window,"frame_decision");
+        if(!planned_decision&&!window.frame_decision.null())planned_decision=&window.frame_decision;
+        const bool long_window=planned_decision&&str(*planned_decision,"kind")=="long_frame";
         A expected_scopes,window_contributions;std::set<std::string> expected_scope_keys;
         struct FindingAggregate {std::string mechanism,title;std::set<std::string> members;
             std::map<std::string,std::int64_t> impacts;};
         std::map<std::string,FindingAggregate> grouped_findings;
         for(const auto index:window.scopes) {
             const auto& scope=scopes.scopes[index];const auto identity=scope_identity_value(scope);
-            const auto source=source_by_scope[index];
+            auto source=observation_source_id(scope.observation);
+            const auto bound_source=source_by_scope.find(index);
+            if(bound_source!=source_by_scope.end()) {
+                if(!source.empty()&&!bound_source->second.empty()&&source!=bound_source->second)
+                    throw std::runtime_error("window scope source differs from its verified binding");
+                if(source.empty())source=bound_source->second; // Explicit legacy binding, never an index/path guess.
+            }
             const auto observation=observation_id(scope.observation);
             const auto expected_key=source+"\x1f"+observation;
             if(expected_scope_keys.insert(expected_key).second)
@@ -1835,6 +1848,19 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 if(seen_findings.insert(finding->json()).second)details.push_back(*finding);
                 const auto* primary=get(*finding,"primary_conclusion");
                 if(!primary||str(*primary,"status")!="supported")continue;
+                // A supported cause inside an ordinary short frame does not
+                // establish the cause of the whole Fence observation gap.
+                bool gap_scope=false;
+                if(!long_window&&truthy(get(scope.observation,"endpoint_interval"))&&contribution_rows)
+                    for(const auto& receipt:*contribution_rows) {
+                        if(int_at(receipt,"row")!=row_number||str(receipt,"source_id")!=source||
+                           str(receipt,"observation_id")!=observation||str(receipt,"coverage_status")!="complete")continue;
+                        if(const auto* rows=array(get(receipt,"contributions")))for(const auto& row:*rows)
+                            if(truthy(get(row,"supported"))&&int_at(row,"unclipped_impact_ns").value_or(0)>0&&
+                               int_at(row,"frame_start_ns").value_or(-1)<int_at(row,"gap_end_ns").value_or(-1)&&
+                               int_at(row,"frame_end_ns").value_or(-1)>int_at(row,"gap_start_ns").value_or(-1))gap_scope=true;
+                    }
+                if(!long_window&&!gap_scope)continue;
                 const auto mechanism=first_string(*primary,{"mechanism"});
                 const auto title=first_string(*primary,{"title","name","conclusion","mechanism"});
                 const auto signature=exact_signature(*primary);
@@ -1920,21 +1946,20 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
         if(const auto* markers=array(get(window.window,"fence_markers")))fence_markers=*markers;
         if(fence_markers.empty()&&decision)
             if(const auto* markers=array(get(*decision,"fence_markers")))fence_markers=*markers;
-        // The report projects this native result instead of re-inferring
-        // application-wide absence from a candidate UI frame's empty swaps.
+        // The report projects the saved local progress classification. It is
+        // not a proof of target-wide supply loss or actual buffer presentation.
         V content_primary;
-        const bool supply_unresolved=str(window.submission,"diagnostic_reason")=="target_supply_evidence_incomplete";
-        if(has(frame_decision,"content_paths")||has(frame_decision,"content_path_validation")||supply_unresolved) {
-            content_primary=O{{"root_cause_id","unknown"},{"mechanism","window_presentation"},
-                {"status","insufficient"},{"summary","候选内容呈现状态待确认"},
-                {"reason","已关联内容生产／提交，但操作目标、可见性与逐内容及时呈现尚未完整验证"},
-                {"causal_claim",false}};
-            if(supply_unresolved) {
-                content_primary["summary"]="目标内容供给状态待确认";
-                content_primary["reason"]="仅取得候选UI帧的绘制／提交观测，尚未证明目标更新需求、全部生产通路及受影响显示机会";
-                content_primary["gaps"]=copy(get(window.submission,"supply_gaps"));
-            }
-            if(str(frame_decision,"kind")=="long_frame")for(const auto& detail:details) {
+        const bool progress_observed=short_observation&&(
+            object(get(window.submission,"draw_sequence"))||object(get(window.submission,"submission_sequence"))||
+            str(window.submission,"submission_classification")=="application_not_submitted");
+        if(progress_observed&&!supported_window) {
+            content_primary=O{{"source","window_observation"},{"mechanism","window_presentation"},
+                {"status","supported"},{"summary",copy(get(window.submission,"conclusion"))},
+                {"reason","所选应用帧及同进程逐帧 RenderThread 调用中的绘制／提交进度；不证明全部目标内容供给或真实送显"},
+                {"conclusion_scope","observed_candidate_application_frames"},{"causal_claim",false}};
+        }
+        if(str(frame_decision,"kind")=="long_frame") {
+            for(const auto& detail:details) {
                 const auto* primary=get(detail,"primary_conclusion");
                 if(primary&&str(*primary,"status")=="supported"){content_primary=*primary;break;}
             }
@@ -1968,6 +1993,15 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             {"resolution_statuses",V(std::move(resolution_statuses))},
             {"_native_explanation_coverage_inputs",coverage_inputs}});
         if(!content_primary.null())calculations.back()["native_window_conclusion"]=std::move(content_primary);
+        if(!window.experience.null())calculations.back()["experience_impact"]=window.experience;
+        if(const auto* supplements=array(get(investigation.analysis_fields,"window_pre_frame_analyses")))
+            for(const auto& supplement:*supplements)if(int_at(supplement,"row")==row_number) {
+                if(expected_scopes.empty()||str(expected_scopes.front(),"source_id")!=str(supplement,"source_id"))
+                    throw std::runtime_error("pre-frame supplement differs from verified window source");
+                const auto* analysis=get(supplement,"analysis");if(!analysis)continue;
+                calculations.back()["pre_frame_analysis"]=*analysis;
+                if(const auto* explanations=get(*analysis,"explanations"))calculations.back()["explanations"]=*explanations;
+            }
         if(!window.trace_bounds_ms.null())calculations.back()["trace_bounds_ms"]=window.trace_bounds_ms;
         if(!scopes.presentation_ledgers.null()) {
             // M2 diagnose-only facts: one ledger per source+window, projected by
@@ -2725,6 +2759,20 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     const auto last_round=truthy(execution?get(*execution,"last_round"):nullptr);
     const auto finalize_only=truthy(execution?get(*execution,"finalize_only"):nullptr);
     if(max_rounds<1||residual_limit<1||round<0)throw std::invalid_argument("invalid iterative population limits");
+
+    if(execution&&str(*execution,"kind")=="fence-gap") {
+        // Window conclusions already come from the shared investigation of
+        // their own scopes. No population/representative inference is needed.
+        output.analysis_fields=O{{"schema","native-analysis-unit-analysis/1"},{"status","complete"},
+            {"window_calculations",build_window_calculations(scopes,evidence,comparisons,investigation)}};
+        project_window_execution(output.analysis_fields);
+        output.complete=true;
+        output.receipt=O{{"schema","native-analysis-unit-population-receipt/1"},
+            {"window_calculations",copy(get(output.analysis_fields,"window_calculations"))},
+            {"analysis_status","complete"},{"complete",true}};
+        output.continuation=O{{"round",round+1},{"terminal",true}};
+        return output;
+    }
 
     std::map<std::string,std::size_t> index_by_id;
     std::map<std::size_t,std::string> side_by_index;
@@ -4025,6 +4073,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     check_cancelled(control);
     const auto* input_references=array(&ordered_receipt_refs);
     if(!input_references)throw std::invalid_argument("ordered receipt references must be an array");
+    const bool independent_windows=str(frozen_input,"kind")=="fence-gap";
     // Counters describe committed input references, not unique business units or
     // bytes merely read by a speculative worker. No payload serialization occurs.
     auto* progress=control.progress;
@@ -4396,11 +4445,13 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                 startup_host_grant?StartupEvidenceHostBudgetProof::complete_prior_verified:
                     StartupEvidenceHostBudgetProof::unavailable);
         if(business_analysis&&object(business_analysis)) {
-            matching_audit.consume((*input_references)[position],*business_analysis,*receipt,
-                combine_evidence_reservations(history_header,startup_evidence_units.reservation()));
             business_analyses.push_back(business_analysis);
-            if(const auto* contract=get(*business_analysis,"comparison_contract");contract&&object(contract))
-                case_comparison_contracts.push_back(matching_legacy_contract(*contract));
+            if(!independent_windows) {
+                matching_audit.consume((*input_references)[position],*business_analysis,*receipt,
+                    combine_evidence_reservations(history_header,startup_evidence_units.reservation()));
+                if(const auto* contract=get(*business_analysis,"comparison_contract");contract&&object(contract))
+                    case_comparison_contracts.push_back(matching_legacy_contract(*contract));
+            }
         }
         accepted_receipts.push_back(receipt);
         // Borrowed pointers remain valid: resolved_value owns the validated
@@ -4431,6 +4482,10 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         if(str(*payload,"schema")!="native-analysis-unit-population-receipt/1")
             throw std::invalid_argument("population receipt payload has an unsupported schema");
         if(str(*payload,"analysis_status")=="partial"||!truthy(get(*payload,"complete")))partial_analysis=true;
+        // Header/file identity, duplicate conflicts, source ownership and the
+        // population receipt envelope have all used the same checks above.
+        // Window rows are validated by the shared ordered compositor below.
+        if(independent_windows) {reduced();continue;}
         if(const auto* rows=array(get(*payload,"groups")))for(const auto& row:*rows) {
             const auto id=first_string(row,{"id"});if(id.empty())continue;
             const auto [found,inserted]=grouped_rows.emplace(id,row);
@@ -4700,6 +4755,66 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             }
         }
         reduced();
+    }
+
+    A units;
+    for(const auto& [unit,info]:seen)units.emplace_back(O{{"unit_identity",unit},
+        {"analysis_fingerprint",info.fingerprint}});
+    std::int64_t target_source_count=0,baseline_source_count=0;
+    for(const auto& source:source_identities) {
+        const auto side=first_string(source,{"side"});
+        if(side=="target")++target_source_count;else if(side=="baseline")++baseline_source_count;
+    }
+    std::stable_sort(source_identities.begin(),source_identities.end(),[&](const V& left,const V& right) {
+        const auto left_order=manifest_source_order.find(first_string(left,{"source_id"}));
+        const auto right_order=manifest_source_order.find(first_string(right,{"source_id"}));
+        const auto li=left_order==manifest_source_order.end()?(std::numeric_limits<std::size_t>::max)():left_order->second;
+        const auto ri=right_order==manifest_source_order.end()?(std::numeric_limits<std::size_t>::max)():right_order->second;
+        return li<ri;
+    });
+    const auto project_receipt_index=[&] {
+        A rows;rows.reserve(accepted_receipts.size());
+        for(std::size_t index=0;index<accepted_receipts.size();++index) {
+            check_cancelled(control);
+            rows.push_back(legacy_startup_receipt(*accepted_receipts[index]));
+            *accepted_receipts[index]=V();
+        }
+        return V(std::move(rows));
+    };
+    const auto publish_unit_metadata=[&](V& result,V& reduction) {
+        result["receipt_index"]=project_receipt_index();
+        for(const auto* field:{"unit_count","units","source_identities",
+                "target_source_count","baseline_source_count","case_comparison_contracts"})
+            result[field]=std::move(reduction[field]);
+    };
+    const auto work_summary_binding=[&] {
+        const auto summary_identity=[](const V* value)->V {
+            if(!value)return V();
+            if(const auto* text=std::get_if<std::string>(&value->data))return text->size()<=256?V(*text):V();
+            return V();
+        };
+        return V(O{{"analysis_fingerprint",summary_identity(get(frozen_input,"analysis_fingerprint"))},
+            {"kind",summary_identity(get(frozen_input,"kind"))},
+            {"reference_table_limited",work_summary_refs_limited},
+            {"expected_source_count",I(manifest&&array(get(*manifest,"sources"))?array(get(*manifest,"sources"))->size():0)},
+            {"excluded_source_count",I(array(get(frozen_input,"excluded_sources"))?array(get(frozen_input,"excluded_sources"))->size():0)}});
+    };
+    if(independent_windows) {
+        if(progress)progress->enter("work_evidence");
+        EvidenceMemoryReservation work_reservation;
+        auto summaries=reduce_work_evidence(work_summary_refs,work_summary_binding(),control,{},&work_reservation);
+        if(completed_reservation)*completed_reservation=work_reservation;
+        V reduction=O{{"schema","native-analysis-unit-reduction/1"},
+            {"status",seen.empty()?"failed":partial_analysis?"partial":"complete"},
+            {"unit_count",I(seen.size())},{"units",std::move(units)},
+            {"source_identities",std::move(source_identities)},
+            {"target_source_count",target_source_count},{"baseline_source_count",baseline_source_count},
+            {"case_comparison_contracts",A{}}};
+        if(progress)progress->enter("business_projection");
+        auto result=compose_business_result(business_analyses,reduction,frozen_input);
+        for(auto& field:std::get<O>(summaries.data))result[field.first]=std::move(field.second);
+        publish_unit_metadata(result,reduction);
+        return result;
     }
 
     if(progress)progress->enter("global_reduction");
@@ -5179,23 +5294,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"unexplained_target_observation_ids",copy(get(validation,"unexplained_target_observation_ids"))},
         {"overlap_frames",overlap_count},{"accounting_complete",explained_count<=static_cast<std::int64_t>(all_targets.size())},
         {"primary_assignment",V(std::move(primary_assignment))}});
-    A units;
-    for(const auto& [unit,info]:seen)units.emplace_back(O{{"unit_identity",unit},
-        {"analysis_fingerprint",info.fingerprint}});
     std::map<std::string,std::int64_t> status_counts;
     for(const auto& [status,count]:comparison_status_counts)status_counts[status]=count;
-    std::int64_t target_source_count=0,baseline_source_count=0;
-    for(const auto& source:source_identities) {
-        const auto side=first_string(source,{"side"});
-        if(side=="target")++target_source_count;else if(side=="baseline")++baseline_source_count;
-    }
-    std::stable_sort(source_identities.begin(),source_identities.end(),[&](const V& left,const V& right) {
-        const auto left_order=manifest_source_order.find(first_string(left,{"source_id"}));
-        const auto right_order=manifest_source_order.find(first_string(right,{"source_id"}));
-        const auto li=left_order==manifest_source_order.end()?(std::numeric_limits<std::size_t>::max)():left_order->second;
-        const auto ri=right_order==manifest_source_order.end()?(std::numeric_limits<std::size_t>::max)():right_order->second;
-        return li<ri;
-    });
     A baseline_ids_value;for(const auto& id:all_baselines)baseline_ids_value.emplace_back(id);
     std::map<std::string,bool> hypothesis_complete;
     if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
@@ -5778,15 +5878,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"normal_frames",normal_frames},{"anomaly_frames",anomaly_frames},{"unknown_frames",unknown_frames}};
     // Delay output receipt copies until every M03/U02/R13/O04 borrower is
     // done. Final output preserves the same projection and accepted order.
-    const auto project_receipt_index=[&] {
-        A rows;rows.reserve(accepted_receipts.size());
-        for(std::size_t index=0;index<accepted_receipts.size();++index) {
-            check_cancelled(control);
-            rows.push_back(legacy_startup_receipt(*accepted_receipts[index]));
-            *accepted_receipts[index]=V();
-        }
-        return V(std::move(rows));
-    };
     V reduction=V(O{{"schema","native-analysis-unit-reduction/1"},
         {"status",result_status},{"unit_count",static_cast<std::int64_t>(seen.size())},
         {"units",V(std::move(units))},{"source_identities",V(std::move(source_identities))},
@@ -5813,11 +5904,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"baseline_observation_count",static_cast<std::int64_t>(all_baselines.size())},
 
         {"frozen_input_identity",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
-    const auto summary_identity=[](const V* value)->V {
-        if(!value)return V();
-        if(const auto* text=std::get_if<std::string>(&value->data))return text->size()<=256?V(*text):V();
-        return V();
-    };
     if(startup_seen_advance.attempted) {
         std::size_t completed_key_bytes=0;
         for(const auto& entry:seen) {
@@ -5848,11 +5934,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     EvidenceMemoryReservation work_reservation;
     if(progress)progress->enter("work_evidence");
     auto work_summaries=reduce_work_evidence(work_summary_refs,
-        O{{"analysis_fingerprint",summary_identity(get(frozen_input,"analysis_fingerprint"))},
-          {"kind",summary_identity(get(frozen_input,"kind"))},
-          {"reference_table_limited",work_summary_refs_limited},
-          {"expected_source_count",I(manifest&&array(get(*manifest,"sources"))?array(get(*manifest,"sources"))->size():0)},
-          {"excluded_source_count",I(array(get(frozen_input,"excluded_sources"))?array(get(frozen_input,"excluded_sources"))->size():0)}},control,combined_reservation,&work_reservation);
+        work_summary_binding(),control,combined_reservation,&work_reservation);
     auto completed_optional_reservation=combine_evidence_reservations(combined_reservation,work_reservation);
     EvidenceMemoryReservation o04_reduction_live;
     if(work_reservation.derived_bytes) {
@@ -5888,9 +5970,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     auto matching_summary=matching_audit.project();
     if(!matching_summary.null()&&object(get(result,"comparison_contract")))
         result["comparison_contract"]["frame_matching"]["matching_audit"]=std::move(matching_summary);
-    result["receipt_index"]=project_receipt_index();
-    for(const auto* field:{"unit_count","units","source_identities",
-            "target_source_count","baseline_source_count","case_comparison_contracts"})result[field]=std::move(reduction[field]);
+    publish_unit_metadata(result,reduction);
     for(const auto* field:{"analysis_depth_summary","work_evidence_summary","cross_frame_opportunities"}) {
         if(const auto* summary=get(reduction,field))result[field]=*summary;
         else std::get<O>(result.data).erase(field); // Never inherit first-unit audit as global coverage.
@@ -5916,7 +5996,8 @@ Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_inpu
         const ControlView& control,EvidenceMemoryReservation* completed) {
     if(completed)*completed={};
     const auto* history=operation_analysis::get(frozen_input,"history_summary_input");
-    const bool history_pairs=history&&operation_analysis::get(*history,"comparison_pairs");
+    const bool independent_windows=operation_analysis::str(frozen_input,"kind")=="fence-gap";
+    const bool history_pairs=!independent_windows&&history&&operation_analysis::get(*history,"comparison_pairs");
     EvidenceMemoryReservation completed_reservation;
     const auto history_header=history_pairs?history_difference_header_reservation(*history):EvidenceMemoryReservation{};
     // Always capture the SAME old implementation's completed reservations.
@@ -5924,7 +6005,7 @@ Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_inpu
     auto result=operation_analysis::reduce_receipts(ordered_receipt_refs,frozen_input,control,
         history_header,&completed_reservation);
     // History is a run-level frozen population, never a sum of case copies.
-    if(const auto* input=operation_analysis::get(frozen_input,"history_summary_input")) {
+    if(!independent_windows)if(const auto* input=operation_analysis::get(frozen_input,"history_summary_input")) {
         if(control.progress)control.progress->enter("history_projection");
         const auto detail=frozen_history_population(*input,control);
         const auto require_same=[&](const Value& contract) {
