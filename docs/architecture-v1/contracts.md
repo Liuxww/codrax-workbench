@@ -2542,6 +2542,10 @@ finish 在已有发布写事务中，按原账户／文件数／attempt／取消
 
 VersionInputRelease 对应 workbench/version_release.py 的 release_item(store, dataset_id, key, job)。在已提交检查点和关闭查询借用者后，短事务复核 attempt、取消、源资产及共享引用，保留 version_completed 并登记 version_release_pending 与实测内容，再标记不可用；unlink 在事务外执行。成功后读取最新 request/manifest，移除该资产的待释放记录、来源及条目，保留并发下载登记的其他用例。失败或崩溃后原引用仍在，acquire_item 先重试该待释放项再下载，并继续比对 version_observed_content。无新数据库表、缓存版本或分析规则。
 
+版本/链接下载登记与来源释放的 request/manifest JSON 解码、筛选、复制及编码在 SQLite writer 外完成。UploadSink.finish 保留项目 upload-capacity 门禁，并只在 context 登记时按 capacity → dataset-deletions → SQL 顺序取得已有数据集发布门禁；下载传输在这些提交门禁外保持并行。来源释放/删除只取 dataset-deletions，不反向取得 capacity；不在 SQL writer 内等待文件门禁。正常同数据集元数据提交被数据集门禁串行化，其他项目/服务元数据写锁不被 JSON 处理占用。
+
+锁外构建结果在短事务内以原始 request（释放final还含manifest）做新鲜比较和条件更新；同时保留原 attempt/cancel、dataset可用性、资产全字段及共享引用保护。与未采用门禁的旧元数据写者冲突时，只重新读取并在锁外计算，最多8次；连续冲突返回 retryable input_changed，不能把旧快照覆盖新数据，也不无限重算。文件rename/资产登记只在最终准入成功后执行一次；释放仍为 pending提交 → 锁外unlink → 最新快照finalize，unlink失败/取消/恢复协议不变。SQL自身比较和持久化大字符串仍有成本，本项不宣称 writer成本与元数据大小无关，不增加SQLite等待上限。既有long_transaction日志继续定位实际长持锁调用者，不记录JSON内容。
+
 共享派生缓存清理先取得引擎目录锁，在服务写事务外完成文件与所有权证明；短服务事务仅对照相关任务状态及全体资产／报告路径快照，拒绝恢复或新登记导致的旧计划，再改名到私有回收目录。递归删除仍在事务外。报告发布提前生成证据 UUID 和 JSON，事务内批量写入并保留授权、attempt、取消和重复发布校验。本机账号恢复的密码哈希也在写事务外，提交前重新校验账号有效性。
 
 归档传输、校验和与文件拷贝原已在事务外，归档进度已有秒级节流；任务删除原已先提交删除标记再清理文件，现在还按排序取得相关数据集文件锁，与上述输入清理共享所有权，等待发生在写事务外。分析任务复用增加 verified_report_paths 只读准备，reusable_job/reusable_job_id 接受可选 verified_paths；提交入口先在线程池检查报告存在性，写事务内只核对仍发布的登记路径，旧只读调用保留兼容路径。离线备份恢复写入独立恢复库，不与运行服务的 writer 竞争，未改变其恢复契约。原子发布改名仍在短写事务内，以保留文件与登记的一致性；不保证异常存储故障或外部持锁进程永不触发 SQLite 锁等待。

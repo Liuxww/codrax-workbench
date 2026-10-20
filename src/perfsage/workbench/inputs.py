@@ -317,6 +317,22 @@ class UploadSink:
         if _fingerprint(self.temporary.stat())!=expected:raise WorkbenchError('input_changed',409)
         self.digest,self.size=digest,size
 
+    def _registration_snapshot(self,context,version_context):
+        """Build the potentially large request before writer admission."""
+        request=dict(sources=[dict(asset_id=self.asset_id,side=self.side,kind=self.kind)],limits=self.limits)
+        if context and len(context)>4:request['sources'][0]['context_key']=context[4]
+        if not context:return None,encode(request)
+        with self.store.db() as db:
+            dataset=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
+                               (context[0],self.project_id)).fetchone()
+        if not dataset:raise WorkbenchError('cancelled',409)
+        original=dataset['request'];prior=json.loads(original)
+        prior.setdefault('sources',[]).extend(request['sources'])
+        prior.setdefault('version_completed' if version_context else 'link_completed',{})[context[3]]=self.asset_id
+        if version_context and len(version_context)>5:
+            prior.setdefault('version_verification',{})[context[3]]=version_context[5]
+        return original,encode(prior)
+
     def finish(self, version_context=None, dataset_context=None, *, cancelled=None):
         context=version_context or dataset_context
         if self.closed:
@@ -331,39 +347,48 @@ class UploadSink:
             with self._capacity_guard():
                 disk=self._disk_usage()
                 admission={'cancelled':cancelled} if cancelled is not None else {}
-                with self.store.db(write=True,**admission) as db:
-                    account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
-                    if not account or not account['enabled']:
-                        raise WorkbenchError('resource_not_found', 404)
-                    count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (self.project_id,)).fetchone()[0]
-                    if count >= self.limits['max_files']:
-                        raise WorkbenchError('file_limit_exceeded', 507)
-                    if context:
-                        dataset_id,job_id,attempt,object_key=context[:4]
-                        job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
-                        dataset=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
-                        if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
-                            raise WorkbenchError('cancelled',409)
-                        from .dataset_deletion import require_available
-                        require_available(db,{},dataset_id)
-                        self.dataset_id=dataset_id
-                    self._check_stored_capacity(db,disk)
-                    os.replace(self.temporary, self.destination)
-                    request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
-                    if context and len(context)>4:
-                        request['sources'][0]['context_key']=context[4]
-                    if context:
-                        prior=json.loads(dataset['request']);prior.setdefault('sources',[]).extend(request['sources'])
-                        prior.setdefault('version_completed' if version_context else 'link_completed',{})[object_key]=self.asset_id
-                        if version_context and len(version_context)>5:
-                            prior.setdefault('version_verification',{})[object_key]=version_context[5]
-                        db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(prior),self.dataset_id))
-                    else:
-                        db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                                   (self.dataset_id, self.project_id, self.creator, 'accepted', encode(request), time.time()))
-                    db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
-                               (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
-                    audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
+                from contextlib import nullcontext
+                from ..vnext.task_publication import PublicationGate
+                # Existing order: project capacity -> dataset publication -> SQL.
+                # Transfer remains outside both gates; release/deletion never
+                # acquire the project capacity gate while holding the dataset.
+                gate=(PublicationGate(self.store.root/'dataset-deletions',context[0]).hold()
+                      if context else nullcontext())
+                with gate:
+                    for revision_attempt in range(8):
+                        if cancelled is not None:_check_cancel(cancelled)
+                        original,request_text=self._registration_snapshot(context,version_context)
+                        with self.store.db(write=True,**admission) as db:
+                            account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
+                            if not account or not account['enabled']:
+                                raise WorkbenchError('resource_not_found', 404)
+                            count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (self.project_id,)).fetchone()[0]
+                            if count >= self.limits['max_files']:
+                                raise WorkbenchError('file_limit_exceeded', 507)
+                            if context:
+                                dataset_id,job_id,attempt,object_key=context[:4]
+                                job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
+                                dataset=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
+                                if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
+                                    raise WorkbenchError('cancelled',409)
+                                from .dataset_deletion import require_available
+                                require_available(db,{},dataset_id)
+                                if dataset['request']!=original:continue
+                                self.dataset_id=dataset_id
+                            self._check_stored_capacity(db,disk)
+                            os.replace(self.temporary, self.destination)
+                            if context:
+                                changed=db.execute('UPDATE datasets SET request=? WHERE id=? AND request=?',
+                                                   (request_text,self.dataset_id,original)).rowcount
+                                if changed!=1:raise WorkbenchError('input_changed',409)
+                            else:
+                                db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                                           (self.dataset_id, self.project_id, self.creator, 'accepted', request_text, time.time()))
+                            db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
+                                       (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
+                            audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
+                        break
+                    else:raise WorkbenchError('input_changed',409,retryable=True)
             self.closed = True
             self._clear_reservation()
             return dict(id=self.dataset_id, asset_id=self.asset_id, status='accepted')

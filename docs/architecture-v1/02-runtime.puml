@@ -171,7 +171,7 @@ class UploadSink <<service>> {
   +serialize_stream_writes: bool (quota admission policy)
   +write(bytes): project byte gate / read quota / file / hash
   +check_external(expected_size): read-only owned part monitor
-  +finish(context?, cancelled?): cancellable bounded writer admission / scan outside SQL / atomic quota and asset fence
+  +finish(context?, cancelled?): outside-writer request JSON / capacity -> dataset gate -> fresh CAS / atomic quota and asset fence
   +abort(): remove owned unpublished part
   +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
   +reopen_reserved(server receipt): resume owned HTTP part without reallocating quota
@@ -179,6 +179,7 @@ class UploadSink <<service>> {
 class VersionInputRelease <<module>> {
   +release_item(store, dataset_id, key, job): void
   +pending tombstone / unlink outside writer / retryable finalization
+  +mark/finalize: outside-writer JSON; raw request+manifest CAS; bounded snapshot retries
 }
 class ProcessResourceSampler <<module>> {
   +sample_tree(pid, include_cpu=True): ResourceSnapshot

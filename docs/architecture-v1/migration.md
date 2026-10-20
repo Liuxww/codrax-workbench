@@ -1,5 +1,15 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-20 版本下载登记与来源释放的短writer
+
+UploadSink只抽取request快照构建职责，版本/链接登记在锁外生成大型JSON，项目容量门禁与
+数据集发布门禁内由短CAS事务新鲜复核并原子登记。release_item复用原数据集门禁，
+_mark_pending/_finalize_pending分别在锁外解析/编码request和manifest，写锁内只做身份、
+引用、原文CAS与更新；不重排pending→unlink→final。正常同dataset提交避免CAS风暴，
+非协作元数据更新最多8次新鲜重算后明确可重试失败，无丢sources/manifest、无重复rename。
+下载仍并行，门禁顺序capacity→dataset→SQL；所有dataset持有者无反向capacity获取。
+这是Python运行/输入持久化的局部优化，不改变C++、事实、预算、原始输入或恢复身份。
+
 ## 2026-10-20 SQLite 写锁准入的 Python 3.8 兼容
 
 Store.db 的写锁准入在旧 Python SQLite 异常不提供 sqlite_errorcode 时，精确识别 SQLite
