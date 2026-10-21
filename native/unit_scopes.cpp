@@ -261,7 +261,7 @@ FenceTemporalCandidates relevant_fence_frames(const std::vector<FrameRef>& frame
     std::size_t observed=0,prior_count=0;bool truncated=false;
     for(std::size_t i=std::size_t(first-index.frame_prefix_end.begin());i<frames.size()&&frames[i].start<end;++i) {
         if((i&1023)==0)check_cancelled(control);const auto& frame=frames[i];
-        if(frame.end<=lower||(explicit_tid&&frame.tid!=*explicit_tid)||
+        if(frame.end<=lower||frame.end>end||(explicit_tid&&frame.tid!=*explicit_tid)||
            !((frame.platform=="aosp"&&aosp_platform(platform))||(frame.platform=="harmony"&&harmony_platform(platform))))continue;
         // The historical discovery pass is chronological and bounded to 1M.
         if(observed++>=1000000){truncated=true;break;}
@@ -1384,6 +1384,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
             }
             const auto append=[&](const FrameRef& frame) {
                 check_cancelled(control);
+                if(frame.end>end)return;
                 fallback_frames.emplace_back(frame_proof(frame));
                 Value observation=Object{{"window",row},{"frame_scope",range_record(fallback_start,end,"fallback","fixed_lookback")},
                     {"frame_index",std::int64_t(frame.row)},{"frame_identity",frame.identity}};
@@ -1460,7 +1461,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         std::vector<std::int64_t> frame_columns;
         std::vector<std::size_t> source_frames;
         const auto append_column=[&](const FrameRef& frame) {
-            if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>search_start&&
+            if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end<=end&&frame.end>search_start&&
                ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
                 frame_columns.insert(frame_columns.end(),{frame.tid,frame.start,frame.end,1});
                 source_frames.push_back(frame.row);

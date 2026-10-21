@@ -116,9 +116,11 @@ def test_same_boundary_fence_does_not_pull_in_later_composition(tmp_path):
     assert (decision['fence_boundary']['start_ns'],decision['fence_boundary']['end_ns'])==(1050000000,1053000000)
     assert {marker['boundary_role'] for marker in decision['fence_markers']}=={'start_end','start_end_composition'}
     assert decision['frame_match_paths']==[]
-    assert {frame['frame_identity'] for frame in decision['candidate_frames']}=={42}
-    assert decision['matching_method']=='time_window'
-    assert any(finding['thread_id']==100 for finding in analysis['scope_findings'])
+    # Frame42 ends at1105ms, after this row's1070ms boundary. Preserve the
+    # independently observed Fence bracket without inventing a clipped frame.
+    assert decision['candidate_frames']==[] and decision['kind']=='no_frame'
+    assert window['details']==[]
+    assert not any(finding['thread_id']==100 for finding in analysis['scope_findings'])
 
 
 def test_ipc_request_next_rs_frame_wins_over_earlier_temporal_composition(tmp_path):

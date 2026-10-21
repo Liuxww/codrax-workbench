@@ -44,8 +44,9 @@ def _make(directory, *, source_id='forward', fault='missing_composition',
             line = line[:match.start(1)] + '%.9f'%(stamp/1e9) + line[match.end(1):]
         events.append((stamp,position,line))
     if second_long:
+        second_name='H:OnVsyncEvent now:1072000000' if harmony else 'Choreographer#doFrame 43'
         extra = [(1071990000,'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120'),
-                 (1072000000,'print: B|100|Choreographer#doFrame 43'),
+                 (1072000000,'print: B|100|'+second_name),
                  (1073000000,'print: B|100|KnownLongWork'),
                  (1139000000,'print: E'),(1140000000,'print: E'),
                  (1140010000,'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')]
@@ -127,6 +128,89 @@ def test_prior_frame_within_original_three_periods_is_queried_in_full(tmp_path):
     source=_make(tmp_path,app=(1030000000,1040000000))
     _,window=_window(tmp_path,source)
     _assert_time_frame(window,(1030000000,1040000000))
+
+
+@pytest.mark.parametrize('platform',['guest','harmony'])
+@pytest.mark.parametrize('end_offset_ns',[0,1])
+def test_frame_must_complete_no_later_than_requested_window_end(tmp_path,platform,end_offset_ns):
+    bounds=(1055000000,1160000000+end_offset_ns)
+    source=_make(tmp_path,app=bounds,harmony=platform=='harmony')
+    source['platform']=platform
+    _,window=_window(tmp_path,source,_row(platform=platform))
+    decision=window['frame_decision']
+    # The observed complete function is retained or excluded, never clipped
+    # into an invented frame ending at the user's boundary.
+    if end_offset_ns==0:
+        _assert_time_frame(window,bounds)
+        assert decision['kind']=='long_frame'
+    else:
+        assert decision['candidate_frames']==[] and decision['kind']=='no_frame'
+        assert _main_bounds(window)==set()
+        assert decision['frame_match_paths']==[]
+    assert (decision['fence_boundary']['start_ns'],decision['fence_boundary']['end_ns'])==(1050000000,1153000000)
+
+
+@pytest.mark.parametrize('platform',['guest','harmony'])
+def test_cross_window_long_frame_does_not_replace_completed_short_candidate(tmp_path,platform):
+    source=_make(tmp_path,app=(1055000000,1065000000),second_long=True,
+                 harmony=platform=='harmony')
+    source['platform']=platform
+    _,window=_window(tmp_path,source,_row(end_ms=1100,platform=platform))
+    decision=window['frame_decision']
+    assert [(frame['start_ns'],frame['end_ns']) for frame in decision['candidate_frames']]==[
+        (1055000000,1065000000)]
+    assert decision['kind']=='short_frames'
+    assert _main_bounds(window)=={(1055000000,1065000000)}
+    assert decision['frame_match_paths']==[]
+
+
+@pytest.mark.parametrize('platform',['guest','harmony'])
+def test_same_trace_window_rows_filter_by_each_own_end_boundary(tmp_path,platform):
+    source=_make(tmp_path,app=(1055000000,1065000000),second_long=True,
+                 harmony=platform=='harmony')
+    source['platform']=platform
+    rows=[_row(number=2,end_ms=1100,platform=platform),
+          _row(number=130,end_ms=1140,platform=platform)]
+    before=deepcopy(rows)
+    analysis=_execute(tmp_path,[source],kind='fence-gap',rows=rows)['analysis']
+    early,late=analysis['window_calculations']
+    assert [window['window']['row'] for window in (early,late)]==[2,130]
+    assert [(frame['start_ns'],frame['end_ns']) for frame in early['frame_decision']['candidate_frames']]==[
+        (1055000000,1065000000)]
+    assert early['frame_decision']['kind']=='short_frames'
+    assert _main_bounds(early)=={(1055000000,1065000000)}
+    assert [(frame['start_ns'],frame['end_ns']) for frame in late['frame_decision']['candidate_frames']]==[
+        (1055000000,1065000000),(1072000000,1140000000)]
+    assert late['frame_decision']['kind']=='long_frame'
+    representative=late['frame_decision']['representative']
+    assert (representative['start_ns'],representative['end_ns'])==(1072000000,1140000000)
+    assert _main_bounds(late)=={(1072000000,1140000000)}
+    assert rows==before
+
+
+@pytest.mark.parametrize('end_offset_ns',[0,1])
+def test_trace_typed_local_fence_scope_cannot_bypass_completed_frame_boundary(tmp_path,end_offset_ns):
+    bounds=(1055000000,1160000000+end_offset_ns)
+    source=_make(tmp_path,app=bounds)
+    row=_row()
+    manifest=dict(run_id='typed-local-fence',config=_config(),sources=[source],metrics=[],
+        local_scopes=[row],comparison_context={})
+    request=_request(manifest,'typed-local-fence','typed-local-fence-fp',
+        native_unit.implementation_identity(),kind='trace')
+    request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'/'forward'))]
+    before=deepcopy(request)
+    outcome=native_unit.execute(request)
+    assert request==before
+    # A trace request can also admit ordinary frame scopes. Only the explicit
+    # typed-Fence scope is constrained by this local row's end; do not confuse
+    # ordinary full-Trace findings with a bypass of the Fence boundary.
+    fence_main=[finding for finding in outcome['analysis']['findings']
+        if finding['thread_id']==100 and
+        finding.get('analysis_purpose','').startswith('fence_')]
+    if end_offset_ns==0:
+        assert fence_main  # The positive ABI case must exercise this admission route.
+    assert {(finding['start_ns'],finding['end_ns']) for finding in fence_main}==(
+        {bounds} if end_offset_ns==0 else set())
 
 
 @pytest.mark.parametrize('negative',['truly_absent','end_equals_fallback_lower','guest_cannot_use_oh'])
