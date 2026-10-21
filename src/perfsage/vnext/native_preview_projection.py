@@ -42,6 +42,15 @@ def selection_source_matches(view,selection):
     return (own['source_id'] if own is not None else view.get('source_id'))==selection['source_id']
 
 
+def _optional_preview_list(view,field,*,objects=False):
+    """Null optional display lists are empty; malformed shapes stay errors."""
+    rows=view.get(field)
+    if rows is None:return []
+    if not isinstance(rows,list) or (objects and any(not isinstance(row,dict) for row in rows)):
+        raise ValueError('invalid native preview '+field)
+    return rows
+
+
 def enforce_preview_selection(view):
     """Project a new native allowlist; old saved views retain their behavior."""
     selection=native_preview_selection(view)
@@ -62,17 +71,17 @@ def enforce_preview_selection(view):
         relation_display='native_selection_only',event_count=sum(len(track['events']) for track in tracks),
         evidence_relations=[edge['id'] for edge in relations])
     for field in ('evidence_events','selection_events'):
-        if field in view:result[field]=[mark for mark in view[field] if str(mark.get('id')) in event_ids and
+        if field in view:result[field]=[mark for mark in _optional_preview_list(view,field,objects=True) if str(mark.get('id')) in event_ids and
             str(mark.get('source_id') or source)==source and
             (mark.get('thread_id') is None or str(mark['thread_id']) in allowed)]
     if 'selection_relations' in view:
-        result['selection_relations']=[key for key in view['selection_relations'] if str(key) in relation_ids]
+        result['selection_relations']=[key for key in _optional_preview_list(view,'selection_relations') if str(key) in relation_ids]
     if 'evidence_relation_marks' in view:
-        result['evidence_relation_marks']=[mark for mark in view['evidence_relation_marks'] if
+        result['evidence_relation_marks']=[mark for mark in _optional_preview_list(view,'evidence_relation_marks',objects=True) if
             str(mark.get('id')) in relation_ids and str(mark.get('source_id') or source)==source]
     if 'thread_order' in view:
         keys={str(track.get('thread_key')) for track in tracks}
-        result['thread_order']=[key for key in view['thread_order'] if str(key) in keys]
+        result['thread_order']=[key for key in _optional_preview_list(view,'thread_order') if str(key) in keys]
     return result
 
 
@@ -330,7 +339,11 @@ def merge_preview_marks(target, source):
     if selection is not None and not selection_source_matches(source,selection):return
     if selection is not None and not selection_source_matches(target,selection):
         target.update(tracks=[],relations=[],evidence_events=[],selection_events=[],evidence_relations=[])
-    marks=source.get('evidence_events') or []
+    if selection is not None:
+        for field in ('evidence_events','evidence_relations'):
+            if field in target:target[field]=_optional_preview_list(target,field,objects=field=='evidence_events')
+        marks=_optional_preview_list(source,'evidence_events',objects=True)
+    else:marks=source.get('evidence_events') or []
     ids={str(mark['id']) for mark in marks}
     offset=(source['start_ns']-target['start_ns'])/1e6
     tracks={(str(t['thread_key']),t['kind']):t for t in target.get('tracks') or []}
