@@ -881,7 +881,7 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval, primar
     if raw.get('context_kind')=='requested_window_raw_facts':
         from .native_preview_projection import mark_raw_preview
         trace_evidence=dict(saved_interval,target=mark_raw_preview(
-            raw,finding,hypothesis,target['analysis_results']))
+            raw,finding,hypothesis,target['analysis_results'],primary_rank))
         if baseline and (baseline.get('result') or {}).get('frame_trace_window'):
             trace_evidence['baseline']=deepcopy(baseline['result']['frame_trace_window'])
         return trace_evidence
@@ -1126,13 +1126,22 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         target['analysis_results']=append_content_submission_summaries(target['analysis_results'],finding)
         from .native_supplementary_projection import append_native_investigation_evidence
         target['analysis_results']=append_native_investigation_evidence(target['analysis_results'],finding)
+        # Merge identity/overview accounting above use their original raw labels.
+        # Only these final display rows consume the native title envelope.
+        from ..analysis.results import project_native_cause_titles
+        original_titles=target['analysis_results']
+        target['analysis_results']=project_native_cause_titles(original_titles)
+        if original_titles and target.get('root_cause') and target['root_cause']==original_titles[0].get('root_cause'):
+            target['root_cause']=target['analysis_results'][0]['root_cause']
         if interval.get('matching_note'):
             target['analysis_results'][0]['evidence']='；'.join(filter(None,[
                 target['analysis_results'][0].get('evidence'),interval['matching_note']]))
         from .report_conclusions import finalize_conclusions
         target['analysis_results'],primary_rank,omitted=finalize_conclusions(
             target['analysis_results'],primary_rank,
-            impact_order=interval.get('conclusion_order')=='impact_descending')
+            impact_order=interval.get('conclusion_order') in (
+                'impact_descending','native_window_conclusion_before_frame_details'),
+            primary_first=interval.get('conclusion_order')=='native_window_conclusion_before_frame_details')
         if omitted:target['analysis_results_omitted']=omitted
         if profile.get('overview_conclusion_basis')=='displayed_first_conclusion':
             from .problem_overview import displayed_problem

@@ -6,7 +6,7 @@ from ..analysis.result_formatting import impact_text,saved_io_objects
 MAX_FRAME_CONCLUSIONS=5
 
 
-def finalize_conclusions(causes,primary_rank=1,*,impact_order=False):
+def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_first=False):
     rows=[];unresolved=None
     for cause in causes:
         row=dict(cause)
@@ -31,7 +31,11 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False):
     elif unresolved and not unresolved.get('evidence'):
         unresolved['evidence']='现有证据不足以确认原因。'
         if unresolved['unresolved_details']:unresolved['evidence_details']=unresolved['unresolved_details'][0]
-    if impact_order:rows=measured_impact_order(rows)
+    if primary_first:
+        primary=[row for row in rows if row['_display_primary']]
+        secondary=[row for row in rows if not row['_display_primary']]
+        rows=primary+(measured_impact_order(secondary) if impact_order else secondary)
+    elif impact_order:rows=measured_impact_order(rows)
     omitted=max(0,len(rows)-MAX_FRAME_CONCLUSIONS)
     rows=rows[:MAX_FRAME_CONCLUSIONS]
     selected=next((i+1 for i,row in enumerate(rows) if row['_display_primary']),0)

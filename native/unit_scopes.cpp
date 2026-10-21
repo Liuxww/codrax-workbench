@@ -405,14 +405,27 @@ std::string python_string(const Value& value) {
 
 std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source_index,
     const std::string& platform,std::vector<std::string>& applications,
-    std::vector<FrameDirectoryRow>& output,const std::string& requested={}) {
+    std::vector<FrameDirectoryRow>& output,const std::string& requested={},Value* completeness=nullptr) {
     std::vector<FrameRef> found;
     const auto& source=sources.entries[source_index];if(!source.store)return found;
     static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
+    static const std::regex aosp_frame_marker(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\b)",std::regex::icase);
     static const std::regex harmony_frame(R"(^\s*(?:H:)?OnVsyncEvent\b)",std::regex::icase);
     static const std::regex harmony_receive(R"(^\s*(?:H:)?ReceiveVsync\s+name:WM_.*?\bvsyncId:\s*([0-9]+)\b)",std::regex::icase);
     static const std::regex receive_now(R"(\bnow:([0-9]+))",std::regex::icase);
     static const std::regex receive_vsync_id(R"(\bvsyncId:([0-9]+))",std::regex::icase);
+    const auto aosp_prefix=[](std::string_view name) {
+        name=perfsage::hitrace_name(name);
+        while(!name.empty()&&std::isspace(static_cast<unsigned char>(name.front())))name.remove_prefix(1);
+        for(const std::string_view prefix:{"doframe","choreographer#doframe","choreographer.doframe"}) {
+            if(name.size()<prefix.size())continue;
+            bool same=true;
+            for(std::size_t i=0;i<prefix.size();++i)
+                if(std::tolower(static_cast<unsigned char>(name[i]))!=prefix[i]){same=false;break;}
+            if(same)return true;
+        }
+        return false;
+    };
     struct ReceiveIdentity {I vsync=-1;bool conflict=false;};
     std::map<std::pair<I,I>,ReceiveIdentity> receive_ids;
     std::set<I> receive_threads;
@@ -442,7 +455,18 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         const auto app_code=static_cast<I>(std::find(applications.begin(),applications.end(),app)-applications.begin());
         const bool has_receive=receive_threads.count(thread.first)!=0;
         for(std::size_t index=0;index<thread.second.size();++index) {
-            const auto& fn=thread.second[index];if(!fn.closed||fn.end<=fn.start||fn.asynchronous||perfsage::non_stack_marker(fn.name,fn.asynchronous))continue;
+            const auto& fn=thread.second[index];
+            if(!fn.closed||fn.end<=fn.start||fn.asynchronous||perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
+                // Only the otherwise skipped rows need an additional marker
+                // check. Valid rows reuse the established captures below.
+                const bool aosp_marker=completeness&&aosp_candidate&&aosp_platform(platform)&&
+                    std::regex_search(fn.name.begin(),fn.name.end(),aosp_frame_marker);
+                const bool oh_marker=completeness&&pid&&harmony_platform(platform)&&
+                    (capture(harmony_receive,fn.name)||std::regex_search(
+                        perfsage::hitrace_name(fn.name).begin(),perfsage::hitrace_name(fn.name).end(),harmony_frame));
+                if(aosp_marker||oh_marker)(*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
+                continue;
+            }
             I identity=-1;std::string kind;
             if(aosp_candidate&&aosp_platform(platform)) {
                 const auto id=capture(do_frame,fn.name);if(id){identity=*id;kind="aosp";}
@@ -462,7 +486,13 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                     }
                 }
             }
-            if(kind.empty())continue;
+            if(kind.empty()) {
+                if(completeness&&aosp_candidate&&aosp_platform(platform)&&aosp_prefix(fn.name)&&
+                        std::regex_search(fn.name.begin(),fn.name.end(),aosp_frame_marker))
+                    (*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
+                continue;
+            }
+            if(completeness&&identity<0)(*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
             const auto row_index=output.size();
             output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start,fn.end,app_code,-1,
                 std::uint8_t(kind=="aosp"?1:2)});
@@ -1728,10 +1758,53 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].ordinal=i;
     }
     std::vector<I> columns;Array frames;
+    // This observation uses the source-owned directory, before scope/Fence
+    // selection. Display caps and selected candidate arrays cannot prove absence.
+    const auto drawing_field=[](const Value& parent,const std::string& key)->const Value& {
+        static const Value missing;
+        const auto* fields=object(parent);if(!fields)return missing;
+        const auto found=fields->find(key);return found==fields->end()?missing:found->second;
+    };
+    const auto& family=drawing_field(drawing_field(drawing_field(store.metadata,"fact_family_coverage"),"families"),"functions");
+    const auto* complete=std::get_if<bool>(&drawing_field(family,"complete").data);
+    const Value missing_directory;
+    const auto& directory_scan=drawing_field(drawing_field(plan.frames?plan.frames->diagnostics:missing_directory,
+        "source_frame_completeness"),std::to_string(*source));
+    const auto* scanned=std::get_if<bool>(&drawing_field(directory_scan,"scan_complete").data);
+    const auto* main_process=application_tid>0?store.process_id(application_tid):nullptr;
+    const auto source_id=text(sources.entries[*source].descriptor.at("source_id"));
+    bool drawing_complete=(kind=="fence-gap"||kind=="fence-window")&&application_tid>0&&
+        main_process&&*main_process>0&&!source_id.empty()&&
+        (text(row.at("source_id")).empty()||text(row.at("source_id"))==source_id)&&
+        complete&&*complete&&(text(drawing_field(family,"status"))=="available"||
+            text(drawing_field(family,"status"))=="available_empty")&&scanned&&*scanned&&
+        drawing_field(family,"coverage_start_ns").integer(-1)>=0&&drawing_field(family,"coverage_start_ns").integer(-1)<=start&&
+        drawing_field(family,"coverage_end_ns").integer(-1)>=end&&
+        drawing_field(drawing_field(directory_scan,"incomplete_threads"),std::to_string(application_tid)).null();
+    I drawing_cursor=start,drawing_gap_start=start,drawing_gap_end=start,drawing_frame_count=0,drawing_scanned_count=0;
+    const FrameRef* drawing_cursor_frame=nullptr;const FrameRef* drawing_left=nullptr;const FrameRef* drawing_right=nullptr;
+    const auto record_gap=[&](I a,I b,const FrameRef* right=nullptr) {
+        if(b-a>drawing_gap_end-drawing_gap_start) {
+            drawing_gap_start=a;drawing_gap_end=b;drawing_left=drawing_cursor_frame;drawing_right=right;
+        }
+    };
     std::set<std::tuple<I,I,I>> selected;
     for(std::size_t i=begin;i<plan.scopes.size();++i)for(const auto& link:plan.scopes[i].frame_links)
         selected.emplace(link.tid,link.start_ns,link.end_ns);
+    // collect_frames stable-sorts by (start,tid,end,source_call). Any selected
+    // main-thread subsequence therefore has nondecreasing original start times.
     for(const auto& frame:frame_refs[*source]) {
+        if((drawing_scanned_count++&1023)==0)check_cancelled(control);
+        if(drawing_complete&&frame.tid==application_tid&&frame.start<end&&frame.end>start&&
+                ((frame.platform=="aosp"&&aosp_platform(platform))||(frame.platform=="harmony"&&harmony_platform(platform)))) {
+            if(frame.process!=*main_process||frame.identity<0) drawing_complete=false;
+            else {
+                ++drawing_frame_count;
+                const I a=std::max(start,frame.start),b=std::min(end,frame.end);
+                record_gap(drawing_cursor,a,&frame);
+                if(b>drawing_cursor){drawing_cursor=b;drawing_cursor_frame=&frame;}
+            }
+        }
         if(!selected.count({frame.tid,frame.start,frame.end}))continue;
         const I overlap=std::max<I>(0,std::min(end,frame.end)-std::max(start,frame.start));
         columns.insert(columns.end(),{frame.tid,frame.start,frame.end,frame.end<=start?1:0,1,overlap});
@@ -1844,7 +1917,30 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         {"frame_search_source",content_frame_linked?"buffer_producer_reverse":
             qualities<plan.fence_quality.items().size()?
                 text(plan.fence_quality.items()[qualities].at("selection_method")):"explicit_thread_window"}};
+    decision["frame_platform"]=platform;
     if(!application_selection.null())decision["application_selection"]=application_selection;
+    record_gap(drawing_cursor,end);
+    drawing_complete=drawing_complete&&drawing_frame_count>0;
+    const auto drawing_ref=[&](const FrameRef* frame)->Value {
+        if(!drawing_complete||!frame)return Value();
+        return Object{{"source_id",source_id},{"thread_id",frame->tid},{"frame_identity",frame->identity},
+            {"source_call_index",frame->source_call},{"refkind","store_function_index"},
+            {"start_ns",frame->start},{"end_ns",frame->end}};
+    };
+    decision["application_drawing_observation"]=Object{
+        {"schema","window-application-drawing/1"},{"status",drawing_complete?"observed":"insufficient"},
+        {"complete",drawing_complete},{"basis","complete_source_main_frame_directory_interval_union"},
+        {"source_id",source_id},{"thread_id",application_tid},{"process_id",main_process?Value(*main_process):Value()},
+        {"start_ns",start},{"end_ns",end},{"threshold_ns",threshold},
+        {"frame_count",drawing_frame_count},{"directory_rows_visited",drawing_scanned_count},
+        {"function_coverage",Object{{"status",drawing_field(family,"status")},
+            {"complete",complete?Value(*complete):Value()},
+            {"start_ns",drawing_field(family,"coverage_start_ns")},{"end_ns",drawing_field(family,"coverage_end_ns")}}},
+        {"left_frame_ref",drawing_ref(drawing_left)},{"right_frame_ref",drawing_ref(drawing_right)},
+        {"max_gap_start_ns",drawing_complete?Value(drawing_gap_start):Value()},
+        {"max_gap_end_ns",drawing_complete?Value(drawing_gap_end):Value()},
+        {"max_gap_ns",drawing_complete?Value(drawing_gap_end-drawing_gap_start):Value()},
+        {"causal_claim",false},{"presentation_claim",false}};
     const bool time_fallback=text(decision.at("frame_search_source"))=="fixed_lookback";
     decision["matching_method"]=time_fallback?"time_window":content_frame_linked?"buffer_association":
         text(decision.at("frame_search_source"))=="fence_reverse"?"fence_association":"explicit_thread_window";
@@ -4079,6 +4175,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     if(ledger_mode!="off"&&ledger_mode!="diagnose")
         throw std::runtime_error("invalid presentation_ledger mode");
     ScopePlan plan;plan.presentation_ledger_mode=ledger_mode;auto directory=std::make_shared<FrameDirectory>();plan.frames=directory;
+    directory->diagnostics=Object{{"source_frame_completeness",Object{}}};
     plan.metrics=Value::array();plan.frame_inventory=Object{};plan.metric_associations=Value::array();
     plan.fence_quality=Value::array();plan.external_frame_resolution=Value::array();
     plan.fragment_inventory=Object{{"sources",Value::array()}};
@@ -4103,8 +4200,11 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         }
         for(const auto& thread:entry.store->function_threads())function_counts[source]+=thread.second.size();
         const auto platform=normalize_platform(entry.descriptor,range_policy);
+        Value frame_completeness=Object{{"scan_complete",false},{"incomplete_threads",Object{}}};
         frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows,
-            text(range_policy.at("application_name")));
+            text(range_policy.at("application_name")),&frame_completeness);
+        frame_completeness["scan_complete"]=true;
+        directory->diagnostics["source_frame_completeness"][std::to_string(source)]=std::move(frame_completeness);
         frame_counts[source]=frame_refs[source].size();
         metadata["event_count"]=static_cast<I>(std::min<std::uint64_t>(entry.store->event_count,
             std::uint64_t((std::numeric_limits<I>::max)())));

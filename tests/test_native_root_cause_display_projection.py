@@ -24,11 +24,17 @@ def test_unrecognized_or_mismatched_native_display_does_not_override():
     assert _hypothesis_title(row) == "HTTP2高负载"
 
 
-def test_native_display_does_not_bypass_admission_or_observation_guards():
+def test_native_display_keeps_admission_guard_and_precedes_raw_source_titles():
     for admission in ("below_threshold", "not_quantified"):
         assert _hypothesis_title(_cause(impact_admission=admission)) == "原因待确认"
-    assert _hypothesis_title(_cause(source="window_observation", summary="Observed")) == "Observed"
-    assert _hypothesis_title(_cause(source="codrax", summary="Candidate")) == "Candidate"
+    # Display-only normalization intentionally precedes the raw source summary.
+    # The raw hypothesis and admission result remain unchanged.
+    for source, summary in (("window_observation", "Observed"), ("codrax", "Candidate")):
+        row = _cause(source=source, summary=summary)
+        assert _hypothesis_title(row) == "NativeFunction高负载"
+        assert row['summary'] == summary
+        row.pop('root_cause_display')
+        assert _hypothesis_title(row) == summary
 
 
 def test_malformed_native_display_is_not_a_report_failure():

@@ -3257,9 +3257,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         projected.finding["continuation"]=candidate_continuation(projected.finding);
         projected.finding["frame_local_conclusion"]=frame_local_conclusion(source,scope,*measured,
             absolute_projection,projected.finding,analysis_policy,node.guard!=0||lifecycle_ambiguous);
-        grouping::project_conclusion_display(projected.finding);
         for(const auto* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"})
             if(!member(scope.observation,key).null())projected.finding[key]=member(scope.observation,key);
+        grouping::project_conclusion_display(projected.finding);
         findings.push_back(std::move(projected.finding));
         for(auto& row:frame_decisions)decisions.push_back(std::move(row));
         for(auto& row:frame_receipts)receipts.push_back(std::move(row));

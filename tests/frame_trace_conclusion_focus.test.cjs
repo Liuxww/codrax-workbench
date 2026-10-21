@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 require('../static/frame_trace_evidence.js');
 const api=globalThis.PerfSageFrameTraceEvidence;
 const state=(tid,id,name,a,b)=>({thread_key:tid,kind:'state',thread_name:tid,events:[{id,name,start_ms:a,end_ms:b}]});
-const w={duration_ms:100,main_thread_key:'1',tracks:[state('1','wait','Sleep',0,50),
+const w={duration_ms:100,source_id:'saved-startup-source',source_kind:'vnext_frame_facts',preview_profile:'startup_support_evidence/1',main_thread_key:'1',tracks:[state('1','wait','Sleep',0,50),
   {thread_key:'2',thread_name:'Supporting worker',kind:'state',events:[
     {id:'run',name:'Running',start_ms:0,end_ms:30},{id:'ready',name:'Runnable',start_ms:30,end_ms:50},
     {id:'sleep',name:'Sleep',start_ms:50,end_ms:100}]},
@@ -17,16 +17,28 @@ assert.deepEqual(view.tracks[1].events.map(e=>e.name),['Running','Runnable','Sle
 assert.deepEqual(view.relations.map(r=>r.id),['supported-wake']);
 assert.equal(view.focus_omitted_tracks,2);assert.equal(view.focus_omitted_relations,2);
 assert.equal(JSON.stringify(w),before);
+// Fence renders the saved bounded raw tracks first; this must not globally
+// disable the explicit startup support-evidence profile.
+const ordinary={...w,preview_profile:undefined};
+assert.equal(api.conclusionFocus(ordinary),ordinary);
+const fence={...ordinary,context_kind:'requested_window_raw_facts',source_kind:'fence_window_cohort'};
+const fenceBefore=JSON.stringify(fence);
+assert.deepEqual(api.conclusionFocus(fence).tracks.map(t=>t.thread_key),['1','2','99','99']);
+assert.deepEqual(api.conclusionFocus(fence).relations.map(r=>r.id),['supported-wake','noise-wake','noise-lock']);
+assert.equal(JSON.stringify(fence),fenceBefore);
+const startupProfile=api.conclusionFocus({...fence,preview_profile:'startup_support_evidence/1'});
+assert.deepEqual(startupProfile.tracks.map(t=>t.thread_key),['1','2']);
+assert.deepEqual(startupProfile.relations.map(r=>r.id),['supported-wake']);
 const none=api.conclusionFocus({...w,evidence_events:[],evidence_relations:[]});
 assert.deepEqual(none.tracks.map(t=>t.thread_key),['1']);assert.equal(none.relations.length,0);
-const legacy=api.conclusionFocus({duration_ms:1,tracks:[],relations:[]});assert(legacy.focus_unavailable);
+const legacy=api.conclusionFocus({duration_ms:1,preview_profile:'startup_support_evidence/1',tracks:[],relations:[]});assert(legacy.focus_unavailable);
 const phase=api.conclusionFocus({...w,evidence_events:[],evidence_relations:[],phase_cause_regions:[
   {label:'saved startup cause',thread_name:'Supporting worker',evidence_events:[{id:'ready'}]}]});
 assert.deepEqual(phase.tracks.map(t=>t.thread_key),['1','2']);
 assert(!phase.tracks.some(t=>t.thread_key==='99'));
 console.log('Conclusion-focused tracks, actual wakes, four-state context and immutable saved facts: passed');
 
-const pipeline={duration_ms:40,main_thread_key:'1',evidence_events:[{id:'measure',label:'measure evidence'}],
+const pipeline={duration_ms:40,source_id:'saved-startup-source',source_kind:'vnext_frame_facts',preview_profile:'startup_support_evidence/1',main_thread_key:'1',evidence_events:[{id:'measure',label:'measure evidence'}],
   selection_events:[{id:'frame'},{id:'render'},{id:'compose'},{id:'fence'}],selection_relations:['recorded-content-link'],
   tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
     {id:'frame',name:'doFrame',depth:0,start_ms:0,end_ms:30},

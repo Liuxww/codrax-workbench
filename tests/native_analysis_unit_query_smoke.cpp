@@ -1,4 +1,6 @@
 #include "analysis_unit_contract.h"
+#include "analysis_core.h"
+#include <cstring>
 #include "analysis_evidence.h"
 #include "unit_investigation.h"
 #include "trace_engine.h"
@@ -23,6 +25,48 @@ using I=std::int64_t;
 
 
 namespace {
+void test_complete_drawing_directory_is_independent_of_preview_cap() {
+    using namespace perfsage::facts;
+    auto store=std::make_shared<facts::Store>();
+    store->first=1000000000;store->last=1600000000;
+    store->names[100]="com.demo.app";store->processes[100]=100;
+    const Value family=Object{{"status","available"},{"complete",true},
+        {"coverage_start_ns",I(1000000000)},{"coverage_end_ns",I(1600000000)}};
+    store->metadata=Object{{"fact_family_coverage",Object{{"families",Object{{"functions",family}}}}}};
+    // Construct only original source calls. The production collect_frames and
+    // planner build the directory, selected scopes and preview seeds themselves.
+    for(I n=0;n<81;++n) {
+        const I start=1010000000+n*6000000;
+        store->functions[100].push_back(facts::Function{start,start+5000000,n*2+1,n*2+2,
+            100,0,100,-1,"Choreographer#doFrame "+std::to_string(n+1),{},false,true});
+    }
+    SourceEntry source;source.owner=store;source.store=store.get();
+    source.descriptor=Object{{"source_id","drawing-cap-source"},{"side","target"},{"platform","guest"}};
+    SourceSet sources;sources.entries.push_back(source);
+    const Value row=Object{{"row",2},{"source_id","drawing-cap-source"},{"thread_id",100},
+        {"platform","guest"},{"start_ns",I(1010000000)},{"end_ns",I(1495000000)}};
+    const auto plan=plan_scopes(sources,Object{{"kind","fence-gap"},{"rows",Array{row}}},
+        Object{{"jank_detection",Object{{"mode","external"},{"refresh_hz",60}}}},ControlView{});
+    assert(plan.frames&&plan.frames->rows.size()==81);
+    const auto seeds=plan.window_preview_seeds.find({0,2});
+    assert(seeds!=plan.window_preview_seeds.end());
+    assert(seeds->second.application_frames.size()==80&&seeds->second.frames_truncated);
+    bool found=false;
+    for(const auto& resolution:plan.external_frame_resolution.items()) {
+        const auto& decision=resolution.at("frame_decision");
+        if(!std::holds_alternative<Object>(decision.data))continue;
+        const auto& observed=decision.at("application_drawing_observation");
+        assert(std::get<bool>(observed.at("complete").data));
+        assert(observed.at("frame_count").integer()==81);
+        assert(observed.at("max_gap_ns").integer()==1000000);
+        assert(observed.at("max_gap_ns").integer()<=observed.at("threshold_ns").integer());
+        found=true;
+    }
+    assert(found);
+    std::cout<<"drawing cap planner: directory=81 preview=80 truncated=true max_gap_ns=1000000 scopes="
+        <<plan.scopes.size()<<" (no measure/investigate/reduce)\n";
+}
+
 void result_transport_codec_cases() {
     using namespace perfsage::facts;
     // Frozen pre-change encoding: ordering, escaping, UTF-8, integer and float forms.
@@ -67,6 +111,7 @@ void result_transport_codec_cases() {
 }
 
 int main() {
+    test_complete_drawing_directory_is_independent_of_preview_cap();
     result_transport_codec_cases();
     try {
     auto store=std::make_shared<facts::Store>();
@@ -277,6 +322,37 @@ int main() {
     // The 2ms witness is retained, but is below 10% of the 100ms scope.
     assert(!image_decode_supported);
     assert(running_finding.at("primary_conclusion").at("running_mechanism").at("impact_duration_ns").integer()==2000000);
+
+
+    // Real query/investigation projection of a sparse texture witness. Its
+    // measured 2ms does not upgrade the unchanged unknown whole-frame root.
+    auto texture_store=std::make_shared<facts::Store>(*running_store);
+    texture_store->functions[20][0].name="Texture upload(98)";
+    SourceSet texture_sources;auto texture_source=running_source;
+    texture_source.owner=texture_store;texture_source.store=texture_store.get();
+    texture_source.descriptor["source_id"]="texture-clue";
+    texture_sources.entries.push_back(texture_source);
+    auto texture_query=make_scope_queries(texture_sources,policy,budget,control);
+    auto texture_evidence=measure_scopes(running_plan,*texture_query,control);
+    const auto texture_result=investigate_scopes(texture_sources,running_plan,texture_evidence,
+        comparisons,*texture_query,running_policy,budget,control);
+    const auto& texture_primary=texture_result.findings.items()[0].at("primary_conclusion");
+    assert(texture_primary.at("root_cause_id").text()=="unknown");
+    assert(texture_primary.at("running_clue").at("family").text()=="texture_upload");
+    assert(texture_primary.at("running_mechanism").at("root_cause_id").text()=="texture_upload");
+    assert(texture_primary.at("running_mechanism").at("impact_duration_ns").integer()==2000000);
+    const I amounts[]={2000000,9000000};
+    const char* markers[]={"glTexImage2D","inflate"};
+    const std::size_t lengths[]={std::strlen(markers[0]),std::strlen(markers[1])};
+    I texture_aggregate[6]{};
+    assert(perfsage_running_mechanism(amounts,markers,lengths,2,100000000,1000000,texture_aggregate)==0);
+    assert(texture_aggregate[0]==7&&texture_aggregate[1]==2000000&&texture_aggregate[2]==1&&texture_aggregate[4]==0);
+    for(const char* marker:{"UnknownApi(texture_upload)","UnknownApi[Texture upload(98)]"}) {
+        const I amount=2000000;I clue[3]{};
+        assert(perfsage_sparse_running_clue(&amount,1,100000000,amount,8000000,
+            marker,std::strlen(marker),clue)==0);
+        assert(clue[0]==6);
+    }
 
     auto supplementary_store=std::make_shared<facts::Store>();
     supplementary_store->names[25]="app.main";supplementary_store->processes[25]=300;

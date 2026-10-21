@@ -161,6 +161,14 @@ def _window_finding(row):
     identifier='window-%s' % number
     if row.get('_chain_index') is not None:identifier+='-chain-%s'%row['_chain_index']
     raw=row.get('raw_trace_window') or {}
+    saved_window_primary=row.get('native_window_conclusion') or {}
+    # The native packet already distinguishes the whole-window progress
+    # observation from individual frame causes. Preserve that explicit role;
+    # do not infer a new submission/presentation verdict from report fields.
+    window_primary=(saved_window_primary==hypothesis and
+        saved_window_primary.get('mechanism')=='window_presentation' and
+        saved_window_primary.get('status')=='supported' and
+        saved_window_primary.get('causal_claim') is False)
     return dict(observation_id=identifier,source_id=str(raw.get('source_id') or window.get('local_trace') or ''),
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
         thread_id=(int(selected_frame['thread_id']) if selected_frame else
@@ -216,8 +224,9 @@ def _window_finding(row):
             interval_work=row.get('interval_work') or [],
             pre_frame_analysis=row.get('pre_frame_analysis'),
             explanations=list(row.get('explanations') or [])+frame_explanations+
-                _application_frame_conclusions(details,decision),
-            conclusion_order='impact_descending',
+                _application_frame_conclusions(details,decision,(row.get('interval_trace_evidence') or {}).get('target')),
+            conclusion_order=('native_window_conclusion_before_frame_details' if window_primary
+                              else 'impact_descending'),
             explanation_diagnostics=row.get('explanation_diagnostics') or [],
             frame_association=decision.get('association',decision.get('basis')),
             reverse_chains=decision.get('reverse_chains'),chain_diagnostics=decision.get('chain_diagnostics'),
@@ -233,7 +242,7 @@ def _window_finding(row):
             **({'drawing_duration_ms':decision['drawing_duration_ns']/1e6} if decision.get('gap_scope') else {}))),status
 
 
-def _application_frame_conclusions(details,decision):
+def _application_frame_conclusions(details,decision,chart=None):
     """Feed saved frame verdicts to the established, shared conclusion list."""
     from ..analysis.results import _hypothesis_title,wait_evidence_text
     frames=decision.get('candidate_frames') or []
@@ -250,6 +259,8 @@ def _application_frame_conclusions(details,decision):
             continue
         if (detail.get('analysis_purpose')=='fence_pipeline_stage' or role in ('rs_main','rs_render','composition')):
             if not any(detail is previous for previous in selected):selected.append(detail)
+    from .native_preview_projection import bind_raw_cause_refs,raw_preview_index
+    preview_index=raw_preview_index(chart) if selected and chart and chart.get('context_kind')=='requested_window_raw_facts' else None
     for detail in selected:
         causes=[]
         if detail:
@@ -263,7 +274,8 @@ def _application_frame_conclusions(details,decision):
             # Preserve names/status; do not turn frame-local evidence
             # into a supported cause of a temporally matched Fence gap.
             causes.extend(dict(cause) for cause in detail.get('native_frame_explanations') or [])
-        output.extend(dict(cause,evidence_scope='pipeline_stage',fence_causal_claim=False)
+        output.extend(dict(bind_raw_cause_refs(chart,detail,cause,preview_index),
+                           evidence_scope='pipeline_stage',fence_causal_claim=False)
                       for cause in causes)
     return output
 

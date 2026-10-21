@@ -5,7 +5,8 @@ from .decision_kernel import _bound, supports
 
 FAMILIES={1:('media_codec','音视频编解码'),2:('graphics_api','GPU／图形接口'),
           3:('graphics_buffer','图形缓冲区／分配'),4:('image_decode','图像解码'),
-          5:('native_audio','音频处理'),6:('trace_marker','特殊点位')}
+          5:('native_audio','音频处理'),6:('trace_marker','特殊点位'),
+          7:('texture_upload','纹理上传')}
 
 
 def observe(leaves,top,duration,explanatory,minimum):
@@ -66,7 +67,7 @@ def mechanism(leaves,duration,minimum,*,paired=False):
     if not output[0]:return None
     identities={1:('media_codec','音视频编解码执行耗时'),2:('graphics_api_work','图形接口执行耗时'),
         3:('graphics_buffer_work','图形缓冲区处理耗时'),4:('image_decode','图片解码'),
-        5:('audio_processing','音频处理耗时')}
+        5:('audio_processing','音频处理耗时'),7:('texture_upload','纹理上传耗时')}
     identity,title=identities[int(output[0])]
     members=[leaves[int(i)] for i in output[4:4+int(output[2])]]
     return dict(root_cause_id=identity,root_cause=title,status='supported',

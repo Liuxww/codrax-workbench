@@ -2,15 +2,41 @@
 from copy import deepcopy
 
 
-def select_root_relations(view,details):
-    """Select recorded edges referenced by supported native root evidence.
+def _recorded_relation_matches(view,references):
+    source=str(view.get('source_id') or '');selected=[];unlocated=0
+    for reference in references:
+        if str(reference.get('source_id') or source)!=source:continue
+        lines=reference.get('source_lines')
+        if not lines:
+            text=str(reference.get('evidence_id') or '')
+            lines=[int(item) for item in text.split(',')] if text and all(
+                item.isdigit() for item in text.split(',')) else []
+        matches=[edge for edge in view.get('relations') or [] if
+            str(edge.get('source_id') or '')==source and edge.get('kind') in ('wakeup','lock_owner') and
+            edge.get('kind')==reference.get('kind') and
+            str(edge.get('source_thread'))==str(reference.get('source_thread')) and
+            str(edge.get('target_thread'))==str(reference.get('target_thread')) and
+            (reference.get('id') is not None and str(edge.get('id'))==str(reference['id']) or
+             bool(lines) and tuple(edge.get('source_lines') or [])==tuple(lines))]
+        if len(matches)==1:
+            if matches[0] not in selected:selected.append(matches[0])
+        else:unlocated+=1
+    return selected,unlocated
 
-    Keep contextual relations as saved facts. Only their display selection is
-    restricted; scheduler co-occurrence never grants a conclusion arrow.
-    """
+
+def _saved_root_relations(view,finding,hypothesis):
+    if hypothesis.get('status')!='supported' or hypothesis.get('mechanism')!='sleep_dependency':return []
     from .legacy_report_adapter import _marked_sleep_wakeup_chain
-    source=str(view.get('source_id') or '')
-    selected=set();unlocated=0
+    # The established projector locates the saved root graph. Never copy its
+    # annotation tracks into the original timeline or create a new relation.
+    marked=_marked_sleep_wakeup_chain(dict(view,tracks=[track for track in view.get('tracks') or []
+        if track.get('kind')=='state']),finding,hypothesis)
+    return (marked or {}).get('relations') or []
+
+
+def select_root_relations(view,details):
+    """Select only existing edges referenced by saved supported native roots."""
+    source=str(view.get('source_id') or '');selected=set();unlocated=0
     for finding in details:
         if not source or str(finding.get('source_id') or '')!=source:continue
         hypotheses=list(finding.get('hypotheses') or [])
@@ -20,32 +46,12 @@ def select_root_relations(view,details):
         if str(saved.get('source_id') or source)!=source:saved={}
         for hypothesis in hypotheses:
             if hypothesis.get('status')!='supported':continue
-            references=[]
             ids={str(value) for field in ('evidence_relations','selection_relations')
                  for value in saved.get(field) or []}
-            for edge in saved.get('relations') or []:
-                if str(edge.get('id')) in ids:references.append(edge)
-            if hypothesis.get('mechanism')=='sleep_dependency':
-                # Reuse the established root→recorded wake path projection;
-                # its annotations/tracks are never copied into the raw base.
-                marked=_marked_sleep_wakeup_chain(deepcopy(view),finding,hypothesis)
-                references.extend((marked or {}).get('relations') or [])
-            for reference in references:
-                if str(reference.get('source_id') or source)!=source:continue
-                lines=reference.get('source_lines')
-                if not lines:
-                    text=str(reference.get('evidence_id') or '')
-                    lines=[int(item) for item in text.split(',')] if text and all(
-                        item.isdigit() for item in text.split(',')) else []
-                matches=[edge for edge in view.get('relations') or [] if
-                    str(edge.get('source_id') or '')==source and edge.get('kind') in ('wakeup','lock_owner') and
-                    edge.get('kind')==reference.get('kind') and
-                    str(edge.get('source_thread'))==str(reference.get('source_thread')) and
-                    str(edge.get('target_thread'))==str(reference.get('target_thread')) and
-                    (str(edge.get('id'))==str(reference.get('id')) or
-                     bool(lines) and tuple(edge.get('source_lines') or [])==tuple(lines))]
-                if len(matches)==1:selected.add(str(matches[0]['id']))
-                elif references:unlocated+=1
+            references=[edge for edge in saved.get('relations') or [] if str(edge.get('id')) in ids]
+            references.extend(_saved_root_relations(view,finding,hypothesis))
+            matches,missing=_recorded_relation_matches(view,references)
+            selected.update(str(edge['id']) for edge in matches);unlocated+=missing
     view['relation_display']='root_evidence_only'
     view['evidence_relations']=sorted(selected)
     view['unlocated_root_relations']=unlocated
@@ -99,53 +105,143 @@ def combine_saved_context(base,supplement):
     return view
 
 
-def mark_raw_preview(chart,finding,hypothesis,causes):
+def raw_preview_index(chart):
+    """Build one bounded saved-identity index, shared by a window's causes."""
+    by_index={};by_call={};by_event={}
+    for track in chart.get('tracks') or []:
+        if track.get('kind')!='slice':continue
+        for event in track.get('events') or []:
+            namespace=event.get('refkind') or track.get('refkind')
+            sid=str(event.get('source_id') or track.get('source_id') or '')
+            tid=event.get('thread_id',track.get('thread_id'))
+            if not sid or tid is None or namespace not in ('thread_function_index','sqlite_row_id'):continue
+            by_event.setdefault((sid,str(tid),namespace,str(event.get('id'))),[]).append(event)
+            if event.get('source_call_index') is not None:
+                by_index.setdefault((sid,str(tid),str(event['source_call_index'])),[]).append(event)
+            call=event.get('source_row_id') if namespace=='sqlite_row_id' else event.get('source_call_index')
+            if call is not None:by_call.setdefault((sid,str(tid),namespace,str(call)),[]).append(event)
+    return by_index,by_call,by_event
+
+
+def mark_raw_preview(chart,finding,hypothesis,causes,primary_rank=1):
+    view=deepcopy(chart)
+    return _mark_raw_view(view,finding,hypothesis,causes,primary_rank)
+
+
+def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
     """Highlight saved native call identities; the raw timeline stays intact.
 
     source_call_ids are Store indices, including SQLite. Native raw function
     rows use their declared refkind (SQLite row IDs or thread-local indices).
     Never match names/times to choose an individual call or copy scoped events.
     """
-    view=deepcopy(chart)
     source=str(finding.get('source_id') or '')
-    if not source:return view
-    by_index={};by_call={}
-    for track in view.get('tracks') or []:
-        if track.get('kind')!='slice':continue
-        for event in track.get('events') or []:
-            namespace=event.get('refkind') or track.get('refkind')
-            sid=str(event.get('source_id') or track.get('source_id') or '')
-            tid=event.get('thread_id',track.get('thread_id'))
-            if sid!=source or tid is None or namespace not in ('thread_function_index','sqlite_row_id'):continue
-            if event.get('source_call_index') is not None:
-                by_index.setdefault((sid,str(tid),str(event['source_call_index'])),[]).append(event)
-            call=event.get('source_row_id') if namespace=='sqlite_row_id' else event.get('source_call_index')
-            if call is not None:by_call.setdefault((sid,str(tid),namespace,str(call)),[]).append(event)
+    if not source or str(view.get('source_id') or source)!=source:return view
+    by_index,by_call,by_event=index or raw_preview_index(view)
     groups=(finding.get('result') or {}).get('functions') or []
     raw=(finding.get('native_frame_work_facts') or {}).get('functions') or []
     for cause in causes:
-        name=cause.get('primary_function') or (hypothesis.get('function') if cause.get('rank',1)==1 else None)
-        if not name:continue
-        # A name selects the native aggregate named by the verdict; only its
-        # recorded IDs locate calls in this source and thread.
-        matches=[]
-        for group in groups:
-            if group.get('name')!=name:continue
-            tid=group.get('thread_id',finding.get('thread_id'))
-            for index in group.get('source_call_ids') or []:
-                saved=by_index.get((source,str(tid),str(index)),[])
-                if len(saved)==1:matches.extend(saved)
-        for call in raw:
-            if call.get('name')!=name or call.get('id') is None:continue
-            tid=call.get('thread_id',finding.get('thread_id'))
-            for namespace in ('thread_function_index','sqlite_row_id'):
-                saved=by_call.get((source,str(tid),namespace,str(call['id'])),[])
-                if len(saved)==1:matches.extend(saved)
+        rank=cause.get('rank',1);title=cause.get('root_cause') or ''
+        if not title:continue
+        native=cause.get('state_hypothesis') or (hypothesis if rank==primary_rank else {})
+        name=cause.get('primary_function') or native.get('function')
+        matches=[];ref_ranges={}
+        explicit=cause.get('trace_event_refs') or []
+        for ref in explicit:
+            if str(ref.get('source_id') or '')!=source:continue
+            key=(str(ref.get('source_id') or ''),str(ref.get('thread_id')),
+                 ref.get('refkind'),str(ref.get('id')))
+            saved=by_event.get(key,[])
+            if len(saved)!=1:continue
+            matches.extend(saved)
+            if 'ranges' in ref:
+                ranges=ref_ranges.setdefault(key,[])
+                for span in ref['ranges']:
+                    if span not in ranges:ranges.append(deepcopy(span))
+        if name and not explicit:
+            # Names select a saved native aggregate; IDs alone locate calls.
+            for group in groups:
+                if group.get('name')!=name:continue
+                tid=group.get('thread_id',finding.get('thread_id'))
+                for index in group.get('source_call_ids') or []:
+                    saved=by_index.get((source,str(tid),str(index)),[])
+                    if len(saved)==1:matches.extend(saved)
+            for call in raw:
+                if call.get('name')!=name or call.get('id') is None:continue
+                tid=call.get('thread_id',finding.get('thread_id'))
+                for namespace in ('thread_function_index','sqlite_row_id'):
+                    saved=by_call.get((source,str(tid),namespace,str(call['id'])),[])
+                    if len(saved)==1:matches.extend(saved)
+        spans=[]
+        for marker in cause.get('trace_markers') or []:
+            if str(marker.get('source_id') or source)!=source:continue
+            if marker.get('start_ns') is None or marker.get('end_ns') is None:continue
+            left=max(view['start_ns'],marker['start_ns']);right=min(view['end_ns'],marker['end_ns'])
+            if right<=left:continue
+            span=dict(start_ms=(left-view['start_ns'])/1e6,end_ms=(right-view['start_ns'])/1e6,
+                thread_id=marker.get('thread_id',finding.get('thread_id')),source_id=source)
+            if span not in spans:spans.append(span)
+        observation=(native.get('source')=='window_observation' and
+                     native.get('mechanism')=='window_presentation' and
+                     native.get('start_ns') is not None and native.get('end_ns') is not None)
+        if observation:
+            left=max(view['start_ns'],native['start_ns']);right=min(view['end_ns'],native['end_ns'])
+            if right>left:
+                spans.append(dict(start_ms=(left-view['start_ns'])/1e6,end_ms=(right-view['start_ns'])/1e6,
+                    thread_id=native.get('thread_id',view.get('main_thread_key')),source_id=source))
+        located=False
         for event in matches:
             marker=dict(id=event['id'],source_id=source,thread_id=event.get('thread_id'),
-                refkind=event.get('refkind'),rank=cause.get('rank',1),label=cause['root_cause'])
+                refkind=event.get('refkind'),rank=rank,label=title)
+            event_key=(source,str(event.get('thread_id')),event.get('refkind'),str(event['id']))
+            if event_key in ref_ranges:
+                ranges=[dict(start_ms=max(event['start_ms'],span['start_ms']),
+                             end_ms=min(event['end_ms'],span['end_ms'])) for span in ref_ranges[event_key]
+                        if min(event['end_ms'],span['end_ms'])>max(event['start_ms'],span['start_ms'])]
+                if not ranges:continue
+                marker['ranges']=ranges
+            elif spans:
+                ranges=[dict(start_ms=max(event['start_ms'],span['start_ms']),
+                             end_ms=min(event['end_ms'],span['end_ms'])) for span in spans
+                        if str(span['thread_id'])==str(event.get('thread_id')) and
+                        min(event['end_ms'],span['end_ms'])>max(event['start_ms'],span['start_ms'])]
+                if not ranges:continue
+                marker['ranges']=ranges
             if marker not in view.setdefault('evidence_events',[]):view['evidence_events'].append(marker)
+            located=True
+        # An existing selected edge is not automatically owned by every cause.
+        references=cause.get('trace_relation_refs') or _saved_root_relations(view,finding,native)
+        edges,_=_recorded_relation_matches(view,references)
+        for edge in edges:
+            marker=dict(id=edge['id'],source_id=source,kind=edge['kind'],
+                source_thread=edge['source_thread'],target_thread=edge['target_thread'],rank=rank,label=title)
+            if marker not in view.setdefault('evidence_relation_marks',[]):view['evidence_relation_marks'].append(marker)
+            if edge['id'] not in view.setdefault('evidence_relations',[]):view['evidence_relations'].append(edge['id'])
+            located=True
+        entry=dict(rank=rank,title=title)
+        if not located:
+            entry['range_only' if observation and spans else 'unlocated']=True
+            if spans:entry['ranges']=spans
+        causes_view=view.setdefault('evidence_causes',[])
+        if entry not in causes_view:causes_view.append(entry)
     return view
+
+
+def bind_raw_cause_refs(chart,finding,cause,index=None):
+    """Carry only located original identities across final window row ordering."""
+    if not chart or chart.get('context_kind')!='requested_window_raw_facts':return cause
+    clean=dict(chart,evidence_events=[],evidence_relation_marks=[],evidence_causes=[],
+               evidence_relations=list(chart.get('evidence_relations') or []))
+    hypothesis=cause.get('state_hypothesis') or cause
+    marked=_mark_raw_view(clean,finding,hypothesis,[dict(cause,rank=1)],primary_rank=1,index=index)
+    result=dict(cause)
+    events=[{key:value for key,value in mark.items() if key not in ('rank','label')}
+            for mark in marked.get('evidence_events') or []]
+    relations=[{key:value for key,value in mark.items() if key not in ('rank','label')}
+               for mark in marked.get('evidence_relation_marks') or []]
+    if events:result['trace_event_refs']=events
+    if relations:result['trace_relation_refs']=relations
+    return result
 
 
 def merge_preview_marks(target, source):

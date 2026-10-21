@@ -6,6 +6,7 @@
 #include <regex>
 #include <sstream>
 #include <iomanip>
+#include <string_view>
 
 namespace perfsage::unit::grouping {
 using namespace operation_analysis;
@@ -70,6 +71,148 @@ std::string label_at(const V& hypothesis,std::size_t depth) {
     return "原因待确认";
 }
 std::string label(const V& hypothesis) {return label_at(hypothesis,0);}
+
+
+// Display-only, linear balanced-segment scan; raw Trace names stay untouched.
+std::string without_numeric_parameters(const std::string& text) {
+    static const std::array<std::pair<std::string_view,std::string_view>,5> pairs{{
+        {"(",")"},{"[","]"},{"{","}"},{"（","）"},{"【","】"}}};
+    std::vector<std::string_view> closing;std::string output;output.reserve(text.size());
+    std::size_t start=0;bool numeric=false;
+    for(std::size_t i=0;i<text.size();) {
+        bool opening=false;
+        for(const auto& pair:pairs)if(text.compare(i,pair.first.size(),pair.first)==0) {
+            if(closing.empty()){start=i;numeric=false;}
+            closing.push_back(pair.second);i+=pair.first.size();opening=true;break;
+        }
+        if(opening)continue;
+        if(!closing.empty()) {
+            const auto end=closing.back();
+            if(text.compare(i,end.size(),end)==0) {
+                i+=end.size();closing.pop_back();
+                if(closing.empty()&&!numeric)output.append(text,start,i-start);
+                continue;
+            }
+            if(text[i]>='0'&&text[i]<='9')numeric=true;
+        } else output+=text[i];
+        ++i;
+    }
+    if(!closing.empty()&&!numeric)output.append(text,start,text.size()-start);
+    return output;
+}
+
+
+bool display_digit(char c) {return c>='0'&&c<='9';}
+bool display_word(char c) {return display_digit(c)||(c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='_';}
+bool display_space(char c) {return c==' '||c=='\t'||c=='\r'||c=='\n';}
+bool display_prefix(const std::string& text,std::size_t at,std::string_view value) {
+    if(value.size()>text.size()-at)return false;
+    for(std::size_t n=0;n<value.size();++n) {
+        auto a=static_cast<unsigned char>(text[at+n]),b=static_cast<unsigned char>(value[n]);
+        if(a>='A'&&a<='Z')a+=32;if(b>='A'&&b<='Z')b+=32;
+        if(a!=b)return false;
+    }
+    return true;
+}
+struct DisplayNumber {std::size_t end;bool exponent=false;};
+DisplayNumber display_number(const std::string& text,std::size_t start) {
+    auto i=start;if(i<text.size()&&(text[i]=='+'||text[i]=='-'))++i;
+    std::size_t digits=0;
+    while(i<text.size()&&display_digit(text[i])){++i;++digits;}
+    if(i<text.size()&&text[i]=='.') {
+        ++i;while(i<text.size()&&display_digit(text[i])){++i;++digits;}
+    }
+    if(!digits)return {start,false};
+    if(i<text.size()&&(text[i]=='e'||text[i]=='E')) {
+        auto end=i+1;if(end<text.size()&&(text[end]=='+'||text[end]=='-'))++end;
+        const auto first=end;while(end<text.size()&&display_digit(text[end]))++end;
+        if(end>first)return {end,true};
+    }
+    return {i,false};
+}
+std::size_t display_unit_end(const std::string& text,std::size_t start) {
+    static const std::array<std::string_view,29> units{{"GHz","MHz","kHz","Hz","ms","us","ns","s","%",
+        "calls","call","times","time","items","item","frames","frame","毫秒","微秒","纳秒","秒","次","个","项","帧","条","组","samples","sample"}};
+    auto i=start;while(i<text.size()&&display_space(text[i]))++i;
+    for(const auto unit:units)if(display_prefix(text,i,unit)) {
+        const auto end=i+unit.size();if(end==text.size()||!display_word(text[end]))return end;
+    }
+    return start;
+}
+std::string without_title_amounts(const std::string& text) {
+    static const std::array<std::string_view,8> keys{{"timestamp","vsyncID","instanceID","nodeCount","nodeId","frameNumber","frameId","bufferSequence"}};
+    std::string output;output.reserve(text.size());
+    for(std::size_t i=0;i<text.size();) {
+        bool parameter=false;
+        if(i==0||!display_word(text[i-1]))for(const auto key:keys)if(display_prefix(text,i,key)) {
+            auto value=i+key.size();while(value<text.size()&&display_space(text[value]))++value;
+            if(value==text.size()||(text[value]!=':'&&text[value]!='='))continue;
+            ++value;while(value<text.size()&&display_space(text[value]))++value;
+            auto number=display_number(text,value);
+            // Recorded node/frame IDs can be hexadecimal; only metadata keys
+            // authorize consuming the hex suffix, never ordinary API names.
+            if(value+2<text.size()&&text[value]=='0'&&(text[value+1]=='x'||text[value+1]=='X')) {
+                auto end=value+2;
+                while(end<text.size()&&(display_digit(text[end])||
+                        (text[end]>='a'&&text[end]<='f')||(text[end]>='A'&&text[end]<='F')))++end;
+                if(end>value+2)number={end,false};
+            }
+            if(number.end==value)continue;
+            i=display_unit_end(text,number.end);
+            while(!output.empty()&&(display_space(output.back())||output.back()==','||output.back()==';'))output.pop_back();
+            auto end=i;while(end<text.size()&&display_space(text[end]))++end;
+            if(end<text.size()&&(text[end]==','||text[end]==';'))i=end+1;
+            parameter=true;break;
+        }
+        if(parameter)continue;
+        if(text.compare(i,std::string_view("等").size(),"等")==0) {
+            auto start=i+std::string_view("等").size();while(start<text.size()&&display_space(text[start]))++start;
+            const auto number=display_number(text,start);const auto end=display_unit_end(text,number.end);
+            if(number.end>start&&end>number.end){i=end;continue;}
+        }
+        const auto number=display_number(text,i);
+        if(number.end>i) {
+            const auto end=display_unit_end(text,number.end);
+            if(end>number.end||number.exponent){i=end;continue;}
+            output.append(text,i,number.end-i);i=number.end;continue;
+        }
+        output+=text[i++];
+    }
+    return output;
+}
+
+// Final user-facing titles omit numeric data. Raw names, evidence, signatures,
+// counts and durations remain unchanged and available in the details.
+std::string conclusion_display_text(const std::string& raw) {
+    auto text=without_numeric_parameters(cause_identity::function_name(raw));
+    text=without_title_amounts(text);
+    const auto numeric_punctuation=[](unsigned char c) {
+        return c=='+'||c=='-'||c=='.'||c==':'||c=='/'||c=='_'||c=='#'||
+            c=='['||c==']'||c=='('||c==')'||c=='{'||c=='}';
+    };
+    std::string output;output.reserve(text.size());
+    for(std::size_t i=0;i<text.size();) {
+        const auto c=static_cast<unsigned char>(text[i]);
+        if((c>='0'&&c<='9')||numeric_punctuation(c)) {
+            auto end=i;bool number=false;
+            while(end<text.size()) {
+                const auto next=static_cast<unsigned char>(text[end]);
+                if(next>='0'&&next<='9')number=true;
+                else if(!numeric_punctuation(next))break;
+                ++end;
+            }
+            if(!number)output.append(text,i,end-i);
+            i=end;continue;
+        }
+        if(c==' '||c=='\t'||c=='\r'||c=='\n') {
+            if(!output.empty()&&output.back()!=' ')output+=' ';
+        } else output+=text[i];
+        ++i;
+    }
+    const auto title=trim(output);
+    return title.empty()&&!raw.empty()?"已记录活动":title;
+}
+
 // Freeze the pre-existing adaptive group key while correcting its displayed
 // name. The additional cause-category directory owns the new presentation key.
 std::string frozen_feature_label(const V& hypothesis) {
@@ -268,18 +411,22 @@ void display_at(V& cause,std::size_t depth) {
     auto title=label_at(cause,depth);const auto mechanism=cause_identity::mechanism(cause);
     if(mechanism=="harmony_dirty_layout")title="脏节点刷新触发长时间布局";
     else if(title=="原因待确认"&&!str(cause,"root_cause").empty())title=str(cause,"root_cause");
+    else if(title=="原因待确认"&&(mechanism=="content_submission_observed"||
+            str(cause,"source")=="window_observation"||str(cause,"source")=="window_execution")&&
+            !str(cause,"summary").empty())title=str(cause,"summary");
     if(title=="原因待确认"&&str(cause,"root_cause").empty())return;
+    title=conclusion_display_text(title);
     if(!title.empty())cause["root_cause_display"]=O{{"schema","native-root-cause-display/1"},
         {"title",title},{"mechanism",mechanism},{"raw_function_name_preserved",true}};
     if(auto* detail=get(cause,"sleep_detail"))if(auto* nested=get(*detail,"root_cause"))display_at(*nested,depth+1);
 }
 }
 V concrete_signature(const V& hypothesis) {return signature_at(hypothesis,0);}
-std::string display_title(const V& hypothesis) {return label(hypothesis);}
+std::string display_title(const V& hypothesis) {return conclusion_display_text(label(hypothesis));}
 void project_cause_display(V& cause) {display_at(cause,0);}
 void project_conclusion_display(V& finding) {
     if(auto* primary=get(finding,"primary_conclusion"))display_at(*primary,0);
-    for(const char* family:{"hypotheses","native_frame_explanations"})
+    for(const char* family:{"hypotheses","native_frame_explanations","content_submission_summaries"})
         if(auto* values=get(finding,family))if(auto* list=std::get_if<A>(&values->data))for(auto& cause:*list)display_at(cause,0);
     if(auto* local=get(finding,"frame_local_conclusion"))if(auto* cause=get(*local,"conclusion"))display_at(*cause,0);
 }
@@ -392,6 +539,7 @@ V root_categories(const std::vector<CategoryInput>& selected,const A& original_g
                 category.title=mechanism=="harmony_dirty_layout"?"脏节点刷新触发长时间布局":
                     explanation?str(cause,"root_cause"):
                     !root_object.empty()&&(mechanism=="cpu_supply"||mechanism=="priority_insufficiency"||mechanism=="priority_inversion"||mechanism=="cpu_scheduling_delay")?root_object+display_title(*root):display_title(*root);
+                category.title=conclusion_display_text(category.title);
                 found=positions.emplace(key,categories.size()).first;categories.push_back(std::move(category));
             }
             auto& category=categories[found->second];

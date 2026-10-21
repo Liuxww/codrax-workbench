@@ -1991,7 +1991,12 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
         const bool prior_submission_domain=short_observation&&progress_observed&&!supported_window&&
             (str(window.submission,"submission_classification")=="application_not_submitted"||
              str(window.submission,"submission_classification")=="application_not_drawn");
-        if((str(frame_decision,"kind")=="no_frame"||prior_submission_domain)&&!supported_window) {
+        const bool unknown_long_window=str(frame_decision,"kind")=="long_frame"&&
+            conclusion=="原因待确认"&&!supported_window&&std::none_of(details.begin(),details.end(),[](const V& detail) {
+                const auto* primary=get(detail,"primary_conclusion");
+                return primary&&str(*primary,"status")=="supported";
+            });
+        if((str(frame_decision,"kind")=="no_frame"||prior_submission_domain||unknown_long_window)&&!supported_window) {
             const auto* context=get(frame_decision,"content_observation_context");
             const auto source_id=context?str(*context,"source_id"):std::string();
             const I pid=context?int_at(*context,"application_process_id").value_or(-1):-1;
@@ -2001,13 +2006,27 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             A members;std::set<I> threads;I eligible_members=0;bool members_truncated=false;
             const bool context_known=!source_id.empty()&&source_id==str(window.window,"source_id")&&pid>0&&main>0&&end>start&&
                 str(*context,"basis")=="native_selected_application_process";
-            if(context_known&&!prior_submission_domain)
+            // A lookback UI frame ending exactly at this window's start is
+            // outside its half-open interval. A confirmed independent producer
+            // is retained, but does not make that old UI frame an in-window one.
+            const auto* selected=get(frame_decision,"representative");
+            bool main_outside_window=unknown_long_window&&context_known&&selected&&
+                int_at(*selected,"thread_id").value_or(-1)==main&&
+                int_at(*selected,"start_ns").value_or(-1)>=0&&
+                int_at(*selected,"end_ns").value_or(-1)>int_at(*selected,"start_ns").value_or(-1)&&
+                int_at(*selected,"end_ns").value_or(end)<=start;
+            if(main_outside_window)if(const auto* frames=array(get(frame_decision,"candidate_frames")))
+                for(const auto& frame:*frames)if(int_at(frame,"thread_id").value_or(-1)==main&&
+                    int_at(frame,"start_ns").value_or(end)<end&&int_at(frame,"end_ns").value_or(-1)>start)
+                    main_outside_window=false;
+            if(context_known&&!prior_submission_domain&&(!unknown_long_window||main_outside_window))
                 if(const auto* summaries=array(get(frame_decision,"content_submission_summaries")))for(const auto& summary:*summaries) {
                     const I tid=int_at(summary,"thread_id").value_or(-1);
                     if(tid<=0||tid==main||int_at(summary,"process_id").value_or(-1)!=pid||
                        int_at(summary,"start_ns").value_or(-1)!=start||int_at(summary,"end_ns").value_or(-1)!=end||
                        int_at(summary,"submitted_frame_count").value_or(0)<=0||str(summary,"status")!="supported"||
-                       str(summary,"count_basis")!="unique_producer_submission_in_half_open_range")continue;
+                       str(summary,"count_basis")!="unique_producer_submission_in_half_open_range"||
+                       (unknown_long_window&&int_at(summary,"fence_linked_frame_count").value_or(0)<=0))continue;
                     threads.insert(tid);++eligible_members;
                     if(members.size()>=80){members_truncated=true;continue;}
                     members.emplace_back(O{{"source_id",source_id},{"thread_id",tid},
@@ -2062,6 +2081,24 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                     {"member_budget",I(80)},{"eligible_member_count",eligible_members},{"members_truncated",members_truncated},
                     {"causal_claim",false},{"presentation_claim",false},{"visual_jank_disposition","unresolved"}};
                 conclusion=title;
+                if(main_outside_window) {
+                    // This is the requested-window progress label, not a new
+                    // physical presentation claim or a replacement root cause.
+                    content_primary["root_cause_id"]="window_presentation";
+                    content_primary["mechanism"]="window_presentation";
+                    content_primary["summary"]="应用未送显";
+                    content_primary["reason"]="本窗口未匹配到主应用绘制帧；"+title;
+                    content_primary["conclusion_scope"]="selected_application_no_in_window_ui_frame_with_independent_submission";
+                    conclusion="应用未送显";
+                }
+                if(str(frame_decision,"kind")=="no_frame") {
+                    content_primary["root_cause_id"]="window_presentation";
+                    content_primary["mechanism"]="window_presentation";
+                    content_primary["summary"]="应用未送显";
+                    content_primary["reason"]="本窗口未匹配到主应用绘制帧；"+title;
+                    content_primary["conclusion_scope"]="selected_application_no_matched_ui_frame_with_independent_submission";
+                    conclusion="应用未送显";
+                }
             }
         }
         if(str(frame_decision,"kind")=="long_frame") {
@@ -2091,6 +2128,35 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             if(object(&content_primary)&&!has(content_primary,"summary"))content_primary["summary"]=
                 first_string(content_primary,{"title","name","conclusion","function","mechanism"});
         }
+        if(str(frame_decision,"kind")=="no_frame"&&content_primary.null()&&!supported_window) {
+            const auto resolved_platform=str(frame_decision,"frame_platform");
+            const auto platform=resolved_platform.empty()?first_string(window.window,{"frame_platform","platform"}):resolved_platform;
+            if(platform=="guest"||platform=="aosp"||platform=="android") {
+                conclusion="未找到应用帧";
+                content_primary=O{{"source","window_observation"},{"mechanism","window_presentation"},
+                    {"status","insufficient"},{"summary",conclusion},
+                    {"reason","未找到所选应用的doFrame绘制帧"},
+                    {"conclusion_scope","selected_application_frame_search"},{"causal_claim",false},{"presentation_claim",false}};
+            }
+        }
+        if(short_observation&&content_primary.null()&&!supported_window) {
+            const auto* drawing=get(frame_decision,"application_drawing_observation");
+            const auto* complete=drawing?get(*drawing,"complete"):nullptr;
+            const I gap=drawing?int_at(*drawing,"max_gap_ns").value_or(-1):-1;
+            const I threshold=drawing?int_at(*drawing,"threshold_ns").value_or(-1):-1;
+            if(complete&&std::holds_alternative<bool>(complete->data)&&std::get<bool>(complete->data)&&
+                    str(*drawing,"status")=="observed"&&threshold>0&&gap>threshold) {
+                conclusion="应用长时间未绘制";
+                content_primary=O{{"source","window_observation"},{"mechanism","window_presentation"},
+                    {"status","supported"},{"summary",conclusion},{"reason","本窗口内应用绘制帧之间存在较长空白"},
+                    {"reason_code","drawing_gap_observed"},
+                    {"conclusion_scope","complete_source_main_frame_directory_interval_union"},
+                    {"source_id",copy(get(*drawing,"source_id"))},{"thread_id",copy(get(*drawing,"thread_id"))},
+                    {"start_ns",copy(get(*drawing,"max_gap_start_ns"))},{"end_ns",copy(get(*drawing,"max_gap_end_ns"))},
+                    {"observation",*drawing},{"causal_claim",false},{"presentation_claim",false},
+                    {"visual_jank_disposition","unresolved"}};
+            }
+        }
         calculations.emplace_back(O{{"row",row_number},{"window",window.window},{"status",status},
             {"conclusion",conclusion},{"frame_count",static_cast<std::int64_t>(seen_frames.size())},
             {"frame_decision",std::move(frame_decision)},{"explanation_coverage",std::move(explanation)},
@@ -2099,7 +2165,10 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             {"observations",V(std::move(observations))},{"fence_markers",V(std::move(fence_markers))},
             {"resolution_statuses",V(std::move(resolution_statuses))},
             {"_native_explanation_coverage_inputs",coverage_inputs}});
-        if(!content_primary.null())calculations.back()["native_window_conclusion"]=std::move(content_primary);
+        if(!content_primary.null()) {
+            grouping::project_cause_display(content_primary);
+            calculations.back()["native_window_conclusion"]=std::move(content_primary);
+        }
         if(!window.experience.null())calculations.back()["experience_impact"]=window.experience;
         if(!window.raw_trace_window.null())calculations.back()["raw_trace_window"]=window.raw_trace_window;
         if(const auto* supplements=array(get(investigation.analysis_fields,"window_pre_frame_analyses")))

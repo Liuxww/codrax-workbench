@@ -79,8 +79,9 @@ def test_window_keeps_only_producer_started_inside_half_open_scope(tmp_path):
     assert window["frame_decision"]["content_submission_summaries"][0]["presentation_claim"] is False
     assert window["frame_decision"]["kind"] == "no_frame"
     classification = window["native_window_conclusion"]
-    assert classification["root_cause_id"] == "content_submission_observed"
-    assert "VideoOutput" in classification["summary"]
+    assert classification["root_cause_id"] == "window_presentation"
+    assert classification["summary"] == "应用未送显"
+    assert "VideoOutput" in classification["reason"]
     assert window["conclusion"] == classification["summary"]
     assert classification["presentation_claim"] is classification["causal_claim"] is False
     assert classification["members"][0]["submitted_frame_count"] == 1
@@ -90,6 +91,7 @@ def test_window_keeps_only_producer_started_inside_half_open_scope(tmp_path):
     assert outside["frame_decision"].get("content_submission_summaries", []) == []
     assert functions(outside["raw_trace_window"], 102) == []
     assert outside.get("native_window_conclusion", {}).get("root_cause_id") != "content_submission_observed"
+    assert outside.get("native_window_conclusion", {}).get("summary") != "应用未送显"
 
 
 def test_unrelated_process_submission_cannot_classify_selected_application(tmp_path):
@@ -103,6 +105,7 @@ def test_unrelated_process_submission_cannot_classify_selected_application(tmp_p
     window = _execute(tmp_path, [source(path)], kind="fence-gap", rows=[row])["analysis"]["window_calculations"][0]
     assert window["frame_decision"].get("content_submission_summaries", []) == []
     assert window.get("native_window_conclusion", {}).get("root_cause_id") != "content_submission_observed"
+    assert window.get("native_window_conclusion", {}).get("summary") != "应用未送显"
 
 
 def test_many_early_video_children_cannot_displace_real_submission(tmp_path):

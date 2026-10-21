@@ -1,3 +1,4 @@
+#include <chrono>
 #include "unit_grouping.h"
 #include "unit_json.h"
 #include "unit_operations.h"
@@ -126,8 +127,53 @@ void cause_display_categories() {
         {"sleep_detail",Object{{"blocker_thread_id",514},{"blocker_thread_name","wk:0/-20/0/12"},
             {"blocked_subject",Object{{"kind","function"},{"name","H:ExecuteJS"}}},{"root_cause",root}}}};
     g::project_cause_display(wait);
-    assert(wait.at("root_cause_display").at("title").text()=="H:ExecuteJS被wk:0/-20/0/12阻塞，CPU调度延迟");
+    assert(wait.at("root_cause_display").at("title").text()=="H:ExecuteJS被wk阻塞，CPU调度延迟");
     assert(!g::concrete_signature(wait).null());
+
+    assert(wait.at("sleep_detail").at("blocker_thread_name").text()=="wk:0/-20/0/12");
+    auto numeric=load("DrawFrames 3054");
+    const auto numeric_signature=g::concrete_signature(numeric).json();
+    g::project_cause_display(numeric);
+    assert(numeric.at("root_cause_display").at("title").text()=="DrawFrames 高负载");
+    assert(numeric.at("function").text()=="DrawFrames 3054");
+    assert(numeric.at("impact_duration_ns").integer()==12000000);
+    assert(g::concrete_signature(numeric).json()==numeric_signature);
+    const auto projected=numeric.json();g::project_cause_display(numeric);
+    assert(numeric.json()==projected);
+    assert(g::display_title(load("Worker7_Task[123]"))=="WorkerTask高负载");
+    for(const auto* text:{"Task(32.852ms)","Task[nodeId:123]","Task(nodeCount=6)",
+            "Task(mode(foo,nodeCount=6))","Task（32.852ms）"})
+        assert(g::display_title(load(text))=="Task高负载");
+    assert(g::display_title(load("Task 3.5 ms"))=="Task 高负载");
+    assert(g::display_title(load("Task 等 6 个子项"))=="Task 子项高负载");
+    assert(g::display_title(load("Task nodeCount=6"))=="Task高负载");
+    assert(g::display_title(load("Task nodeId=0x1A3F"))=="Task高负载");
+    assert(g::display_title(load("Task 1.2e+06ms"))=="Task 高负载");
+    assert(g::display_title(load("Task（已记录上下文）"))=="Task（已记录上下文）高负载");
+    Value submission=Object{{"source","native_content_submission"},{"mechanism","content_submission_observed"},
+        {"status","supported"},{"summary","应用子线程VOutle2-V15独立提交Buffer"},
+        {"reason","本窗提交1次，Running 1.226ms；未确认呈现"},{"submitted_frame_count",1}};
+    const auto raw_submission=submission.json();g::project_cause_display(submission);
+    assert(submission.at("root_cause_display").at("title").text()=="应用子线程VOutleV独立提交Buffer");
+    assert(submission.at("summary").text()=="应用子线程VOutle2-V15独立提交Buffer");
+    const auto projection=submission.json();g::project_cause_display(submission);assert(submission.json()==projection);
+    std::get<Object>(submission.data).erase("root_cause_display");assert(submission.json()==raw_submission);
+    const auto stress_start=std::chrono::steady_clock::now();
+    const auto digits=std::string(10000,'9');
+    assert(g::display_title(load(digits.c_str()))=="高负载");
+    const auto brackets=std::string(5000,'(')+std::string(5000,')');
+    assert(g::display_title(load(brackets.c_str()))==brackets+"高负载");
+    const auto nested=std::string(5000,'(')+"nodeCount=6"+std::string(5000,')');
+    assert(g::display_title(load(nested.c_str()))=="高负载");
+    auto no_digits=load("Stable（已记录上下文）::Handler");g::project_cause_display(no_digits);
+    const auto once=no_digits.json();g::project_cause_display(no_digits);assert(no_digits.json()==once);
+    assert(no_digits.at("root_cause_display").at("title").text()=="Stable（已记录上下文）::Handler高负载");
+    std::cerr<<"display stress 10k digits/brackets/nested elapsed_ms="<<
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-stress_start).count()<<"\n";
+    // A display-only removal must not join distinct real API identities.
+    assert(g::display_title(load("GLES2"))=="GLES高负载");
+    assert(g::concrete_signature(load("GLES2")).json()!=g::concrete_signature(load("GLES3")).json());
+
     for(int i=0;i<10;++i)wait=Object{{"mechanism","sleep_dependency"},{"status","supported"},
         {"sleep_detail",Object{{"root_cause",std::move(wait)}}}};
     assert(g::concrete_signature(wait).null());

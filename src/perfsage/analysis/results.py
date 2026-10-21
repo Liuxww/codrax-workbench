@@ -4,18 +4,32 @@ from .labels import mechanism_label
 from .model_candidates import is_llm_candidate
 
 
-def _hypothesis_title(hypothesis):
-    if hypothesis.get('impact_admission') in ('below_threshold','not_quantified'):
-        return '原因待确认'
-    if hypothesis.get('source') in ('window_observation','window_execution'):
-        return hypothesis.get('summary') or '原因待确认'
-    if hypothesis.get('source')=='codrax':
-        return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'
+def _native_display_title(hypothesis):
+    """Validate an existing native display envelope; do not manufacture a title."""
     saved_display=hypothesis.get('root_cause_display') or {}
     if (isinstance(saved_display,dict) and saved_display.get('schema')=='native-root-cause-display/1' and
             saved_display.get('mechanism')==(hypothesis.get('mechanism') or hypothesis.get('root_cause_id')) and
             isinstance(saved_display.get('title'),str) and saved_display['title']):
         return saved_display['title']
+    return None
+
+
+def _hypothesis_title(hypothesis):
+    if hypothesis.get('impact_admission') in ('below_threshold','not_quantified'):
+        return '原因待确认'
+    saved_display=_native_display_title(hypothesis)
+    if saved_display:return saved_display
+    if (hypothesis.get('source')=='native_content_submission' and
+            hypothesis.get('mechanism')=='window_presentation' and
+            hypothesis.get('status')=='supported' and
+            hypothesis.get('causal_claim') is False):
+        # The native window packet already chose this observation. Its source
+        # describes the saved producer evidence, not a separate root mechanism.
+        return hypothesis.get('summary') or '原因待确认'
+    if hypothesis.get('source') in ('window_observation','window_execution'):
+        return hypothesis.get('summary') or '原因待确认'
+    if hypothesis.get('source')=='codrax':
+        return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'
     detail=hypothesis.get('sleep_detail') or {}
     if (hypothesis.get('mechanism')=='synchronous_wait' and
             detail.get('blocker_thread_name') and detail.get('contribution_ns',0)>0):
@@ -38,6 +52,13 @@ def _hypothesis_title(hypothesis):
         return detail.get('cause') or hypothesis.get('cause') or '原因待确认'
     return mechanism_label(hypothesis,normalize_thread=normalize_thread_name,
                            normalize_caller=normalize_caller_symbol)
+
+
+def project_native_cause_titles(rows):
+    """Final display projection, after merges; never changes cause identity/count."""
+    return [dict(row,root_cause=_hypothesis_title(row))
+            if isinstance(row,dict) and _native_display_title(row) else row
+            for row in rows]
 
 
 def _display_hypothesis(finding):

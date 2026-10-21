@@ -623,7 +623,8 @@
         "project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces",
         "physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity",
         "resolve_window_time_basis(requested row, loaded source Store.first/last): exact int64 requested/resolved half-open row; relative/local/auto ambiguity rejection; shared frame/raw coordinates; legacy unlabelled local unchanged",
-        "window_preview_seeds(existing FrameDirectory loop): bounded real overlapping call indices; independent of Fence match; no new root scope"
+        "window_preview_seeds(existing FrameDirectory loop): bounded real overlapping call indices; independent of Fence match; no new root scope",
+        "observe_application_drawing(source full FrameDirectory, selected main, complete functions coverage): window-application-drawing/1 max half-open gap + existing threshold; no selected-scope/preview absence; window_observation only"
       ]
     },
     "MatchingEngine": {
@@ -1146,7 +1147,8 @@
         "application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation",
         "window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count",
         "native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization",
-        "Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation"
+        "Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation",
+        "Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only"
       ]
     },
     "PreparedReportFrames": {
@@ -1445,7 +1447,9 @@
       "members": [
         "project_native_frame_explanations(result, manifest): saved report decisions",
         "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary",
-        "IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded"
+        "IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded",
+        "Running family 7 texture_upload / CPU Running only; preserve graphics API family2 and generic marker6 non-causal; native matcher excludes parameter-only names",
+        "final native-root-cause-display/1 title: linear numeric parameter/unit cleanup for ordinary and window summary; raw facts/groups unchanged; Python admission first then saved display"
       ]
     },
     "OptimizationEvidence": {

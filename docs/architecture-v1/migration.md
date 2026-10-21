@@ -1,5 +1,21 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 guest 无 AOSP 主帧的窗口提示
+
+只沿已正确的平台选择结果修本窗提示：guest/aosp 未匹配时保存未找到应用帧；
+已准入其他 producer 独立提交时优先保应用未送显的本窗业务标签及具体事实。
+OH-only+guest/aosp、doFrame+guest、OH+harmony 及无帧有独立 producer 的真实 ABI
+控制场景用于后续集成验证。无新平台识别／帧算法、RenderThread 最大空段规则或
+逐 Buffer 呈现结论；普通帧、启动和已有明确根因保持。
+
+## 2026-10-21 Fence 独立提交场景的本窗进度名称
+
+window population 原生出口补充窄业务分类：窗前主帧 end==本窗 start 不算本窗 UI
+绘制；原 unknown 且同源其他应用线程提交已关联当前 Fence 批次时，本窗名称为应用
+未送显。保留独立 producer 说明及 presentation/causal=false；未增加事实查询、
+预算或逐 Buffer 呈现推断。无独立证据、只有未关联提交、当前 UI 帧重叠和已有明确
+根因均保持旧结论。此为有意的窗口现象名称变化，不重生冻结分析基线。
+
 ## 2026-10-21 Fence planner非producer路径回归
 
 c628扩展bounded Fence内容观察后，正常fence_frame_pipeline路径进入提交汇总，而该路径
@@ -1791,3 +1807,94 @@ rejection must return 2 with no partial payload. The limit does not solve source
 field duplication or bound the native Value tree; input/output thinning remains
 a separate measured performance task. Local 1/4MiB codec microbenchmarks do not
 establish end-to-end speed or memory savings. Frozen analysis goldens stay intact.
+
+### Running texture upload classification (2026-10-21)
+
+The existing sparse Running C ABI preserves family codes 1 media, 2 graphics API,
+3 graphics buffer, 4 image decoding, 5 audio, and 6 generic marker. It appends code
+7 for known texture-upload API/marker names: glTexImage2D, glTexSubImage2D,
+texImage, texSubImage, Texture upload, texture_upload and HardwareBitmapUploader.
+Matching remains case-insensitive with existing identifier boundaries. Code 7
+can only match before the first parenthesized/bracketed/braced argument segment;
+another API's parameter containing texture_upload is not an upload witness.
+Generic GL draw/Vulkan calls keep family 2. Family 6 remains a non-causal marker
+and is explicitly excluded when aggregating known measured Running work.
+
+Native aggregation uses eight indexed totals, skips slot 6, and appends 7 after
+the previous 1..5 order. Existing ties, admission threshold, exclusivity, signed
+paired deltas, input validation and unknown Running allocation are unchanged.
+The output buffer and C ABI signatures do not change. Native and Python projection
+maps both expose texture_upload / 纹理上传耗时; sparse clue remains a candidate,
+with causal_claim=false and no inferred impact. A supported aggregate accounts
+only for observed exclusive CPU Running (or its measured paired delta), not GPU
+execution, DMA transfer, submission completion or unrecorded work. Original Trace
+function names/IDs/bounds and primary function-load ordering remain intact.
+
+Tests cover sparse and aggregate real C ABI, complete-unit native projection,
+generic family 6 exclusion, old draw/Vulkan classifications, embedded parameter
+negatives and signed paired input. Intentional business-label correction:
+Texture upload(98) was graphics_api; it is now texture_upload. Frozen analysis
+goldens are not regenerated, and no cache version or query scope is changed.
+
+### Conclusion title numeric-data presentation (2026-10-21)
+
+The common native conclusion display projection removes digits and adjacent
+numeric parameter separators from final user-facing titles. Declared volatile
+marker metadata is removed first. Raw function/thread names, original hypotheses,
+mechanism and object signatures, admission, ordering, frame counts and measured
+durations remain intact in saved details. Root-category titles use the same
+presentation helper; numeric text removal does not merge distinct API identities.
+This is an intentional title-format change, not a Trace or root-decision rewrite.
+Official native grouping checks cover dynamic IDs, numeric worker names, raw
+evidence preservation and repeated projection; frozen goldens are not regenerated.
+
+
+#### Display-number cleanup completion
+
+The final native title producer strips complete numeric parameter segments with
+an iterative balanced-delimiter scan, then consumes numeric/exponent/unit tokens
+once from each recognized number start. Known metadata key/value fragments are
+removed only from display text. No new whole-number regex search/backtracking is
+introduced; the final adjacent numeric/punctuation run is appended or skipped
+once, including a no-digit 10k delimiter run. Existing raw-function metadata
+normalization is unchanged. Non-numeric meaningful parentheses are retained.
+Counts/durations/Hz and their empty parameter shells never become native title
+text; original summary/reason/name/count/impact/signature/group identity stay raw.
+
+The final native window conclusion also receives the existing
+native-root-cause-display/1 envelope, including native_content_submission summary.
+Python's common hypothesis-title projection honors a valid matching saved display
+**after** impact_admission rejection and before source-specific window/codrax
+summary fallback. Without native saved metadata, old source-specific behavior
+remains explicitly compatible. Python does not generate or clean business titles.
+This is a display correction, not a changed root, status, ordering or grouping.
+The old formal grouping cause/features remain audit identities; new native cause
+category titles and ordinary/window hypothesis displays share the cleanup entry.
+
+Official native tests cover raw preservation, numeric units/parameters, blocked
+worker name, ordinary/window summary, no-digit idempotence and 10k numeric and
+bracket runs, with elapsed time recorded. Native execution is pending the unified
+single build; pure Python tests prove metadata priority and admission safety.
+
+### Fence 绘制空白局部观察（2026-10-21）
+
+本片不恢复全量迁移。C++ `collect_frames` 复用原有 source 遍历保留帧完整性门禁；
+`add_explicit_row` 在完整主帧目录既有有序遍历计算有界区间并集，产出
+`window-application-drawing/1`。`unit_population` 在现有整窗现象优先级后加入
+“应用长时间未绘制”，保留原 short_frames 与每帧首因。函数族未完整、覆盖不足、
+缺身份、未闭合／无帧号等不推断缺失。此为明确新增的业务观察，非结构重构等价宣称；
+不改变普通帧、启动、根因规则、预算、查询、缓存版本、原始事件与冻结分析基线。
+实际原生 ABI、收据规约、payload/HTML、连续覆盖/缺口/partial/open/跨 source/cap
+反例必须在联合候选构建后验证，本独立候选尚未构建，不宣称能力已上线。
+
+### Fence cause mark presentation closure (2026-10-21)
+
+The raw Trace branch now keeps final cause-number legend metadata instead of
+returning only call marks. The renderer retains each scoped rank/range, replacing
+an unnumbered single-color dot and minimum-rank collapse with numbered overlays on
+existing events. Root-wakeup references reuse the already saved root graph and
+exact recorded edge matcher; unknown membership is not promoted to rank 1. No
+native computation, range/budget, query, cache identity, first cause or root count
+changes. New controlled full-window payload and browser DOM tests cover one root,
+two ranks/two spans on one call, foreign source/identity, unlocated explicit range,
+saved wake chain and nonzero original coordinates. Frozen analysis goldens stay.

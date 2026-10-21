@@ -1,0 +1,821 @@
+{
+  "single": {
+    "trace_evidence": {
+      "title": "所选原始 Trace 区间",
+      "target": {
+        "schema": "native-frame-trace-window/1",
+        "context_kind": "requested_window_raw_facts",
+        "source_id": "A",
+        "refkind": "thread_function_index",
+        "start_ns": 100000000,
+        "end_ns": 120000000,
+        "main_thread_key": "10",
+        "event_count": 2,
+        "truncated": false,
+        "status": "complete",
+        "tracks": [
+          {
+            "source_id": "A",
+            "refkind": "thread_function_index",
+            "thread_id": 10,
+            "thread_key": "10",
+            "kind": "slice",
+            "thread_role": "main",
+            "thread_name": "app",
+            "events": [
+              {
+                "id": "function:10:7",
+                "name": "doFrame",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 7,
+                "source_row_id": null,
+                "original_start_ns": 95000000,
+                "original_end_ns": 125000000,
+                "depth": 0,
+                "parent_event_id": null,
+                "closed": true,
+                "clipped": true,
+                "open_end": false,
+                "start_ms": 0.0,
+                "end_ms": 20.0,
+                "duration_ms": 30.0
+              },
+              {
+                "id": "function:10:8",
+                "name": "measure",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 8,
+                "source_row_id": null,
+                "depth": 1,
+                "parent_event_id": "function:10:7",
+                "closed": true,
+                "clipped": false,
+                "open_end": false,
+                "start_ms": 2.0,
+                "end_ms": 10.0,
+                "duration_ms": 8.0
+              }
+            ]
+          }
+        ],
+        "relations": [],
+        "schema_version": "1.0",
+        "title": "所选原始 Trace 区间",
+        "source_kind": "fence_window_cohort",
+        "duration_ms": 20.0,
+        "missing_tracks": [
+          "state"
+        ],
+        "milestones": [
+          {
+            "time_ms": 0.0,
+            "label": "观测区间起点 100.000 ms"
+          },
+          {
+            "time_ms": 20.0,
+            "label": "观测区间终点 120.000 ms"
+          }
+        ],
+        "selection_events": [],
+        "pipeline_gaps": [
+          "CompThread：未保存可关联的线程片段，不据此认定未执行。"
+        ],
+        "interval_regions": [
+          {
+            "label": "观测区间",
+            "start_ms": 0.0,
+            "end_ms": 20.0
+          }
+        ],
+        "focus": {
+          "start_ms": 0.0,
+          "end_ms": 20.0
+        },
+        "analysis_range": {
+          "start_ns": 100000000,
+          "end_ns": 120000000,
+          "interval": "half_open"
+        },
+        "display_range": {
+          "start_ns": 100000000,
+          "end_ns": 120000000
+        },
+        "thread_order": [
+          "10"
+        ],
+        "relation_display": "root_evidence_only",
+        "evidence_relations": [],
+        "unlocated_root_relations": 0,
+        "evidence_events": [
+          {
+            "id": "function:10:8",
+            "source_id": "A",
+            "thread_id": 10,
+            "refkind": "thread_function_index",
+            "rank": 1,
+            "label": "measure高负载"
+          }
+        ],
+        "evidence_causes": [
+          {
+            "rank": 1,
+            "title": "measure高负载"
+          }
+        ]
+      }
+    }
+  },
+  "short-final": {
+    "trace_evidence": {
+      "title": "所选原始 Trace 区间",
+      "target": {
+        "schema": "native-frame-trace-window/1",
+        "context_kind": "requested_window_raw_facts",
+        "source_id": "A",
+        "refkind": "thread_function_index",
+        "start_ns": 100000000,
+        "end_ns": 120000000,
+        "main_thread_key": "10",
+        "event_count": 2,
+        "truncated": false,
+        "status": "complete",
+        "tracks": [
+          {
+            "source_id": "A",
+            "refkind": "thread_function_index",
+            "thread_key": "10",
+            "thread_id": 10,
+            "thread_name": "app10",
+            "kind": "slice",
+            "events": [
+              {
+                "id": "function:7",
+                "name": "measure",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 7,
+                "depth": 0,
+                "parent_event_id": null,
+                "closed": true,
+                "start_ms": 0.0,
+                "end_ms": 5.0,
+                "duration_ms": 5.0
+              }
+            ]
+          },
+          {
+            "source_id": "A",
+            "refkind": "thread_function_index",
+            "thread_key": "20",
+            "thread_id": 20,
+            "thread_name": "app20",
+            "kind": "slice",
+            "events": [
+              {
+                "id": "function:7",
+                "name": "measure",
+                "source_id": "A",
+                "thread_id": 20,
+                "refkind": "thread_function_index",
+                "source_call_index": 7,
+                "depth": 0,
+                "parent_event_id": null,
+                "closed": true,
+                "start_ms": 8.0,
+                "end_ms": 15.0,
+                "duration_ms": 7.0
+              }
+            ]
+          }
+        ],
+        "relations": [],
+        "schema_version": "1.0",
+        "title": "所选原始 Trace 区间",
+        "source_kind": "fence_window_cohort",
+        "duration_ms": 20.0,
+        "missing_tracks": [
+          "state"
+        ],
+        "milestones": [
+          {
+            "time_ms": 0.0,
+            "label": "观测区间起点 100.000 ms"
+          },
+          {
+            "time_ms": 20.0,
+            "label": "观测区间终点 120.000 ms"
+          }
+        ],
+        "selection_events": [],
+        "pipeline_gaps": [
+          "CompThread：未保存可关联的线程片段，不据此认定未执行。"
+        ],
+        "interval_regions": [
+          {
+            "label": "观测区间",
+            "start_ms": 0.0,
+            "end_ms": 20.0
+          }
+        ],
+        "focus": {
+          "start_ms": 0.0,
+          "end_ms": 20.0
+        },
+        "analysis_range": {
+          "start_ns": 100000000,
+          "end_ns": 120000000,
+          "interval": "half_open"
+        },
+        "display_range": {
+          "start_ns": 100000000,
+          "end_ns": 120000000
+        },
+        "thread_order": [
+          "10",
+          "20"
+        ],
+        "relation_display": "root_evidence_only",
+        "evidence_relations": [],
+        "unlocated_root_relations": 0,
+        "evidence_causes": [
+          {
+            "rank": 1,
+            "title": "saved whole-window observation",
+            "range_only": true,
+            "ranges": [
+              {
+                "start_ms": 5.0,
+                "end_ms": 8.0,
+                "thread_id": "10",
+                "source_id": "A"
+              }
+            ]
+          },
+          {
+            "rank": 2,
+            "title": "measure高负载"
+          }
+        ],
+        "evidence_events": [
+          {
+            "id": "function:7",
+            "source_id": "A",
+            "thread_id": 10,
+            "refkind": "thread_function_index",
+            "rank": 2,
+            "label": "measure高负载"
+          },
+          {
+            "id": "function:7",
+            "source_id": "A",
+            "thread_id": 20,
+            "refkind": "thread_function_index",
+            "rank": 2,
+            "label": "measure高负载"
+          }
+        ]
+      }
+    }
+  },
+  "multi": {
+    "trace_evidence": {
+      "target": {
+        "schema": "native-frame-trace-window/1",
+        "context_kind": "requested_window_raw_facts",
+        "source_id": "A",
+        "refkind": "thread_function_index",
+        "start_ns": 100000000,
+        "end_ns": 120000000,
+        "main_thread_key": "10",
+        "event_count": 2,
+        "truncated": false,
+        "status": "complete",
+        "tracks": [
+          {
+            "source_id": "A",
+            "refkind": "thread_function_index",
+            "thread_id": 10,
+            "thread_key": "10",
+            "kind": "slice",
+            "thread_role": "main",
+            "thread_name": "app",
+            "events": [
+              {
+                "id": "function:10:7",
+                "name": "doFrame",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 7,
+                "source_row_id": null,
+                "original_start_ns": 95000000,
+                "original_end_ns": 125000000,
+                "depth": 0,
+                "parent_event_id": null,
+                "closed": true,
+                "clipped": true,
+                "open_end": false,
+                "start_ms": 0.0,
+                "end_ms": 20.0,
+                "duration_ms": 30.0
+              },
+              {
+                "id": "function:10:8",
+                "name": "measure",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 8,
+                "source_row_id": null,
+                "depth": 1,
+                "parent_event_id": "function:10:7",
+                "closed": true,
+                "clipped": false,
+                "open_end": false,
+                "start_ms": 2.0,
+                "end_ms": 10.0,
+                "duration_ms": 8.0
+              }
+            ]
+          }
+        ],
+        "relations": [],
+        "schema_version": "1.0",
+        "title": "所选原始 Trace 区间",
+        "source_kind": "fence_window_cohort",
+        "duration_ms": 20.0,
+        "missing_tracks": [
+          "state"
+        ],
+        "evidence_events": [
+          {
+            "id": "function:10:8",
+            "source_id": "A",
+            "thread_id": 10,
+            "refkind": "thread_function_index",
+            "rank": 2,
+            "label": "second saved cause",
+            "ranges": [
+              {
+                "start_ms": 2.0,
+                "end_ms": 5.0
+              }
+            ]
+          },
+          {
+            "id": "function:10:8",
+            "source_id": "A",
+            "thread_id": 10,
+            "refkind": "thread_function_index",
+            "rank": 4,
+            "label": "fourth saved cause",
+            "ranges": [
+              {
+                "start_ms": 6.0,
+                "end_ms": 10.0
+              }
+            ]
+          }
+        ],
+        "evidence_causes": [
+          {
+            "rank": 2,
+            "title": "second saved cause"
+          },
+          {
+            "rank": 4,
+            "title": "fourth saved cause"
+          }
+        ]
+      }
+    }
+  },
+  "foreign": {
+    "trace_evidence": {
+      "target": {
+        "schema": "native-frame-trace-window/1",
+        "context_kind": "requested_window_raw_facts",
+        "source_id": "A",
+        "refkind": "thread_function_index",
+        "start_ns": 100000000,
+        "end_ns": 120000000,
+        "main_thread_key": "10",
+        "event_count": 2,
+        "truncated": false,
+        "status": "complete",
+        "tracks": [
+          {
+            "source_id": "A",
+            "refkind": "thread_function_index",
+            "thread_id": 10,
+            "thread_key": "10",
+            "kind": "slice",
+            "thread_role": "main",
+            "thread_name": "app",
+            "events": [
+              {
+                "id": "function:10:7",
+                "name": "doFrame",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 7,
+                "source_row_id": null,
+                "original_start_ns": 95000000,
+                "original_end_ns": 125000000,
+                "depth": 0,
+                "parent_event_id": null,
+                "closed": true,
+                "clipped": true,
+                "open_end": false,
+                "start_ms": 0.0,
+                "end_ms": 20.0,
+                "duration_ms": 30.0
+              },
+              {
+                "id": "function:10:8",
+                "name": "measure",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 8,
+                "source_row_id": null,
+                "depth": 1,
+                "parent_event_id": "function:10:7",
+                "closed": true,
+                "clipped": false,
+                "open_end": false,
+                "start_ms": 2.0,
+                "end_ms": 10.0,
+                "duration_ms": 8.0
+              }
+            ]
+          },
+          {
+            "source_id": "B",
+            "refkind": "thread_function_index",
+            "thread_id": 10,
+            "thread_key": "10",
+            "kind": "slice",
+            "thread_role": "main",
+            "thread_name": "app",
+            "events": [
+              {
+                "id": "function:10:7",
+                "name": "doFrame",
+                "source_id": "B",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 7,
+                "source_row_id": null,
+                "original_start_ns": 95000000,
+                "original_end_ns": 125000000,
+                "depth": 0,
+                "parent_event_id": null,
+                "closed": true,
+                "clipped": true,
+                "open_end": false,
+                "start_ms": 0.0,
+                "end_ms": 20.0,
+                "duration_ms": 30.0
+              },
+              {
+                "id": "function:10:8",
+                "name": "measure",
+                "source_id": "B",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 8,
+                "source_row_id": null,
+                "depth": 1,
+                "parent_event_id": "function:10:7",
+                "closed": true,
+                "clipped": false,
+                "open_end": false,
+                "start_ms": 2.0,
+                "end_ms": 10.0,
+                "duration_ms": 8.0
+              }
+            ]
+          }
+        ],
+        "relations": [],
+        "schema_version": "1.0",
+        "title": "所选原始 Trace 区间",
+        "source_kind": "fence_window_cohort",
+        "duration_ms": 20.0,
+        "missing_tracks": [
+          "state"
+        ],
+        "evidence_events": [
+          {
+            "id": "function:10:8",
+            "source_id": "A",
+            "thread_id": 10,
+            "refkind": "thread_function_index",
+            "rank": 2,
+            "label": "second saved cause",
+            "ranges": [
+              {
+                "start_ms": 2.0,
+                "end_ms": 5.0
+              }
+            ]
+          },
+          {
+            "id": "function:10:8",
+            "source_id": "A",
+            "thread_id": 10,
+            "refkind": "thread_function_index",
+            "rank": 4,
+            "label": "fourth saved cause",
+            "ranges": [
+              {
+                "start_ms": 6.0,
+                "end_ms": 10.0
+              }
+            ]
+          }
+        ],
+        "evidence_causes": [
+          {
+            "rank": 2,
+            "title": "second saved cause"
+          },
+          {
+            "rank": 4,
+            "title": "fourth saved cause"
+          }
+        ]
+      }
+    }
+  },
+  "unlocated": {
+    "trace_evidence": {
+      "target": {
+        "schema": "native-frame-trace-window/1",
+        "context_kind": "requested_window_raw_facts",
+        "source_id": "A",
+        "refkind": "thread_function_index",
+        "start_ns": 100000000,
+        "end_ns": 120000000,
+        "main_thread_key": "10",
+        "event_count": 2,
+        "truncated": false,
+        "status": "complete",
+        "tracks": [
+          {
+            "source_id": "A",
+            "refkind": "thread_function_index",
+            "thread_id": 10,
+            "thread_key": "10",
+            "kind": "slice",
+            "thread_role": "main",
+            "thread_name": "app",
+            "events": [
+              {
+                "id": "function:10:7",
+                "name": "doFrame",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 7,
+                "source_row_id": null,
+                "original_start_ns": 95000000,
+                "original_end_ns": 125000000,
+                "depth": 0,
+                "parent_event_id": null,
+                "closed": true,
+                "clipped": true,
+                "open_end": false,
+                "start_ms": 0.0,
+                "end_ms": 20.0,
+                "duration_ms": 30.0
+              },
+              {
+                "id": "function:10:8",
+                "name": "measure",
+                "source_id": "A",
+                "thread_id": 10,
+                "refkind": "thread_function_index",
+                "source_call_index": 8,
+                "source_row_id": null,
+                "depth": 1,
+                "parent_event_id": "function:10:7",
+                "closed": true,
+                "clipped": false,
+                "open_end": false,
+                "start_ms": 2.0,
+                "end_ms": 10.0,
+                "duration_ms": 8.0
+              }
+            ]
+          }
+        ],
+        "relations": [],
+        "schema_version": "1.0",
+        "title": "所选原始 Trace 区间",
+        "source_kind": "fence_window_cohort",
+        "duration_ms": 20.0,
+        "missing_tracks": [
+          "state"
+        ],
+        "evidence_causes": [
+          {
+            "rank": 3,
+            "title": "unlocated saved cause",
+            "unlocated": true,
+            "ranges": [
+              {
+                "start_ms": 3.0,
+                "end_ms": 4.0,
+                "thread_id": 10,
+                "source_id": "A"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "wake": {
+    "trace_evidence": {
+      "target": {
+        "source_id": "A",
+        "context_kind": "requested_window_raw_facts",
+        "source_kind": "fence_window_cohort",
+        "start_ns": 100000000,
+        "end_ns": 120000000,
+        "duration_ms": 20,
+        "main_thread_key": "1",
+        "tracks": [
+          {
+            "source_id": "A",
+            "thread_key": "1",
+            "thread_id": 1,
+            "kind": "state",
+            "events": [
+              {
+                "source_id": "A",
+                "id": "state:1:0",
+                "name": "Sleep",
+                "start_ms": 0,
+                "end_ms": 10,
+                "depth": 0
+              },
+              {
+                "source_id": "A",
+                "id": "state:1:1",
+                "name": "Running",
+                "start_ms": 10,
+                "end_ms": 20,
+                "depth": 0
+              }
+            ]
+          },
+          {
+            "source_id": "A",
+            "thread_key": "2",
+            "thread_id": 2,
+            "kind": "state",
+            "events": [
+              {
+                "source_id": "A",
+                "id": "state:2:0",
+                "name": "Sleep",
+                "start_ms": 0,
+                "end_ms": 7,
+                "depth": 0
+              },
+              {
+                "source_id": "A",
+                "id": "state:2:1",
+                "name": "Running",
+                "start_ms": 7,
+                "end_ms": 20,
+                "depth": 0
+              }
+            ]
+          },
+          {
+            "source_id": "A",
+            "thread_key": "3",
+            "thread_id": 3,
+            "kind": "state",
+            "events": [
+              {
+                "source_id": "A",
+                "id": "state:3:0",
+                "name": "Running",
+                "start_ms": 0,
+                "end_ms": 20,
+                "depth": 0
+              }
+            ]
+          },
+          {
+            "source_id": "A",
+            "thread_key": "4",
+            "thread_id": 4,
+            "kind": "state",
+            "events": [
+              {
+                "source_id": "A",
+                "id": "state:4:0",
+                "name": "Running",
+                "start_ms": 0,
+                "end_ms": 20,
+                "depth": 0
+              }
+            ]
+          }
+        ],
+        "relations": [
+          {
+            "id": "a",
+            "source_id": "A",
+            "kind": "wakeup",
+            "source_thread": "2",
+            "target_thread": "1",
+            "source_ms": 10,
+            "target_ms": 10,
+            "source_lines": [
+              11
+            ],
+            "source_event_id": "state:2:1",
+            "target_event_id": "state:1:0",
+            "source_anchor_status": "observed",
+            "target_anchor_status": "observed"
+          },
+          {
+            "id": "b",
+            "source_id": "A",
+            "kind": "wakeup",
+            "source_thread": "3",
+            "target_thread": "2",
+            "source_ms": 7,
+            "target_ms": 7,
+            "source_lines": [
+              22
+            ],
+            "source_event_id": "state:3:0",
+            "target_event_id": "state:2:0",
+            "source_anchor_status": "observed",
+            "target_anchor_status": "observed"
+          },
+          {
+            "id": "noise",
+            "source_id": "A",
+            "kind": "wakeup",
+            "source_thread": "4",
+            "target_thread": "1",
+            "source_ms": 10,
+            "target_ms": 10,
+            "source_lines": [
+              33
+            ],
+            "source_event_id": "state:4:0",
+            "target_event_id": "state:1:0",
+            "source_anchor_status": "observed",
+            "target_anchor_status": "observed"
+          }
+        ],
+        "evidence_relation_marks": [
+          {
+            "id": "a",
+            "source_id": "A",
+            "kind": "wakeup",
+            "source_thread": "2",
+            "target_thread": "1",
+            "rank": 3,
+            "label": "saved wake root"
+          },
+          {
+            "id": "b",
+            "source_id": "A",
+            "kind": "wakeup",
+            "source_thread": "3",
+            "target_thread": "2",
+            "rank": 3,
+            "label": "saved wake root"
+          }
+        ],
+        "evidence_relations": [
+          "a",
+          "b"
+        ],
+        "evidence_causes": [
+          {
+            "rank": 3,
+            "title": "saved wake root"
+          }
+        ]
+      }
+    }
+  }
+}

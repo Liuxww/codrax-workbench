@@ -309,13 +309,13 @@ Value running_clue(const ScopeEvidence& evidence,const PerfsageFrameOutput& outp
         const PerfsageRunningResult* running,const PerfsageFrameNode& node,const Value& policy) {
     if(!output.running_clue[0]||!running||!running->functions||!running->functions->selection||
             !running->functions->groups||!running->functions->order)return Value();
-    static const char* families[]={"","media_codec","graphics_api","graphics_buffer","image_decode","native_audio","trace_marker"};
-    static const char* labels[]={"","音视频编解码","GPU／图形接口","图形缓冲区／分配","图像解码","音频处理","特殊点位"};
+    static const char* families[]={"","media_codec","graphics_api","graphics_buffer","image_decode","native_audio","trace_marker","texture_upload"};
+    static const char* labels[]={"","音视频编解码","GPU／图形接口","图形缓冲区／分配","图像解码","音频处理","特殊点位","纹理上传"};
     const auto& functions=*running->functions;const auto position=functions.selection[0];
     if(position<0||std::size_t(position)>=evidence.names.size)return Value();
     const auto index=functions.order[position];if(index<0||std::size_t(index)>=evidence.names.size)return Value();
     const auto* row=functions.groups+std::size_t(index)*6;const auto family=output.running_clue[0];
-    if(family<1||family>6)return Value();
+    if(family<1||family>7)return Value();
     return Object{{"family",families[family]},{"label",labels[family]},
         {"marker",evidence.names.data[index]},{"calls",row[0]},
         {"source_ids",source_ids_for_name(evidence,functions.order[std::size_t(position)])},
@@ -354,9 +354,9 @@ Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResul
     std::vector<I> output(4+count);const auto status=perfsage_running_mechanism(amounts.data(),names.data(),
         sizes.data(),count,node.running?node.running->observed_running:0,minimum,output.data());
     if(status)throw std::runtime_error("native Running mechanism projection failed: "+std::to_string(status));
-    static const char* ids[]={"","media_codec","graphics_api_work","graphics_buffer_work","image_decode","audio_processing"};
-    static const char* titles[]={"","音视频编解码执行耗时","图形接口执行耗时","图形缓冲区处理耗时","图片解码","音频处理耗时"};
-    if(output[0]<1||output[0]>5)return Value();
+    static const char* ids[]={"","media_codec","graphics_api_work","graphics_buffer_work","image_decode","audio_processing","","texture_upload"};
+    static const char* titles[]={"","音视频编解码执行耗时","图形接口执行耗时","图形缓冲区处理耗时","图片解码","音频处理耗时","","纹理上传耗时"};
+    if(output[0]<1||output[0]>7||output[0]==6)return Value();
     const I representative=output[3];if(representative<0||std::size_t(representative)>=count)return Value();
     Array members;I total=0;
     for(I i=0;i<output[2];++i) {

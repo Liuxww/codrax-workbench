@@ -118,6 +118,8 @@ PERFSAGE_KERNEL int perfsage_blocked_leaves_many(const int64_t*,size_t,const int
     const int64_t*,const int64_t*,const int64_t*,size_t,int64_t*);
 // Low-coverage names are investigative clues, never quantified attribution.
 // Output: family (0 means none), exclusive covered Running, unexplained Running.
+// Running clue family: 1 media,2 graphics API,3 buffer,4 image,5 audio,
+// 6 generic marker (never aggregate root),7 texture upload CPU Running.
 PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t*,size_t,int64_t,int64_t,
     int64_t,const char*,size_t,int64_t*);
 // One explicit mechanism over all exclusive leaves. Output: family, amount,

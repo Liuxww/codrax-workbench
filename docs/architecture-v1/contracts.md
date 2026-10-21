@@ -1,5 +1,50 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-21 已保存整窗进度结论的报告优先级
+
+Fence 报告消费既有 native_window_conclusion。该明确的整窗字段若保存 supported、
+mechanism=window_presentation、causal_claim=false 的进度观察，原生整窗主结论
+（例如应用未送显、前序帧未送显、应用未绘制）保持报告列表首条，不因短帧解释具有
+数毫秒 impact 而降为次级。Python 不从状态、空白时长或名称重新判断未送显，不改变
+内核分类、物理呈现声明或原始逐帧首因。只有已保存该原生窗口角色时，内部显示字段
+window_evidence.conclusion_order 为 native_window_conclusion_before_frame_details。
+
+整窗主条固定后，次级逐帧解释继续按既有测量影响排序，保名称、状态、原影响与范围，
+不将某短帧负载变为全窗口主问题；总览按最终首条的既有口径统计，不重算分母。
+普通帧、真实长帧明确根因以及未保存整窗进度结论的旧结果沿原排序路径。已经提交
+Buffer 但物理呈现未知的结果不因此变成“应用未送显”。本片只修报告投影，不修改
+C++ 规则、查询、预算、缓存、分析 JSON 或冻结分析基线。
+
+## 2026-10-21 guest／AOSP 空帧选择的明确提示
+
+既有平台准入保持：guest 选择 AOSP doFrame，OH 主帧不替代 AOSP 应用帧。
+若显式 guest／aosp／android 窗口的 frame_decision.kind=no_frame，且没有已准入
+独立 producer 或已支持根因，原生保存 native_window_conclusion=未找到应用帧，
+status=insufficient、causal_claim=false、presentation_claim=false；Python只投影。
+若已有同源应用上下文内其他线程的正向独立提交现象，则优先保存本窗业务名称
+应用未送显，保留具体 producer／成员／原始 proof 和物理呈现未确认边界，不能被
+未找到应用帧或通用原因待确认遮盖。没有新增找帧算法、查询、预算、阈值或缓存身份。
+
+short_frames 仍只描述候选应用／已证流水线耗时未超过既有阈值，不等于观测窗口持续
+绘制或持续送显。原生已有应用未绘制／未送显／前序帧未送显，沿独立报告投影片保持
+整窗首条；逐帧根因名称、顺序与影响不改。所有帧有提交但有长尾空白的已保存“应用
+已提交Buffer，送显状态待确认”不升级为未送显；本片不新增最大空段／连续性推断。
+
+## 2026-10-21 Fence 本窗主应用进度与独立 producer
+
+仅在原窗口结论为原因待确认、没有已支持根因时，若所选主应用代表帧已在本窗起点
+之前结束（end 等于 start 也不与半开窗口重叠），且不存在本窗重叠的主应用候选帧，
+允许用已有同源应用 PID／主线程上下文与窗内其他线程的已确认独立提交替代兜底名称。
+独立提交须具有既有 supported 唯一提交统计及当前 Fence 批次关联；只有 Buffer 调用、
+跨 source 同 TID、未确认应用归属或当前 UI 帧重叠均不准入。
+
+该窗口现象名称为“应用未送显”，mechanism 为既有 window_presentation；
+conclusion_scope 为 selected_application_no_in_window_ui_frame_with_independent_submission。
+这是本窗所选主应用 UI 提交进度的业务名称，不是逐 Buffer 物理呈现或全部应用内容缺失
+的断言：causal_claim=false、presentation_claim=false、visual_jank_disposition=unresolved。
+reason 保留具体独立 producer 线程说明，原 content_submission_summaries、成员与原始
+proof 不变。原有明确根因、普通帧和启动结论保持；Python 只消费原生保存结果。
+
 ## 2026-10-21 Fence流水线与独立提交的类型边界
 
 bounded Fence的observed_content_paths可同时保存原始应用／渲染流水线路径与独立producer
@@ -4264,3 +4309,133 @@ The C ABI stays ABI 1 and always fixes the cap to INT_MAX. A C++-only cap parame
 on that same boundary exists for small, safe behavior tests; it is neither a new
 exported C API nor a request/environment setting. There is no native output-file
 transport in this change. File receipt input is not an output transport substitute.
+
+### Running texture upload classification (2026-10-21)
+
+The existing sparse Running C ABI preserves family codes 1 media, 2 graphics API,
+3 graphics buffer, 4 image decoding, 5 audio, and 6 generic marker. It appends code
+7 for known texture-upload API/marker names: glTexImage2D, glTexSubImage2D,
+texImage, texSubImage, Texture upload, texture_upload and HardwareBitmapUploader.
+Matching remains case-insensitive with existing identifier boundaries. Code 7
+can only match before the first parenthesized/bracketed/braced argument segment;
+another API's parameter containing texture_upload is not an upload witness.
+Generic GL draw/Vulkan calls keep family 2. Family 6 remains a non-causal marker
+and is explicitly excluded when aggregating known measured Running work.
+
+Native aggregation uses eight indexed totals, skips slot 6, and appends 7 after
+the previous 1..5 order. Existing ties, admission threshold, exclusivity, signed
+paired deltas, input validation and unknown Running allocation are unchanged.
+The output buffer and C ABI signatures do not change. Native and Python projection
+maps both expose texture_upload / 纹理上传耗时; sparse clue remains a candidate,
+with causal_claim=false and no inferred impact. A supported aggregate accounts
+only for observed exclusive CPU Running (or its measured paired delta), not GPU
+execution, DMA transfer, submission completion or unrecorded work. Original Trace
+function names/IDs/bounds and primary function-load ordering remain intact.
+
+Tests cover sparse and aggregate real C ABI, complete-unit native projection,
+generic family 6 exclusion, old draw/Vulkan classifications, embedded parameter
+negatives and signed paired input. Intentional business-label correction:
+Texture upload(98) was graphics_api; it is now texture_upload. Frozen analysis
+goldens are not regenerated, and no cache version or query scope is changed.
+
+### Conclusion title numeric-data presentation (2026-10-21)
+
+The common native conclusion display projection removes digits and adjacent
+numeric parameter separators from final user-facing titles. Declared volatile
+marker metadata is removed first. Raw function/thread names, original hypotheses,
+mechanism and object signatures, admission, ordering, frame counts and measured
+durations remain intact in saved details. Root-category titles use the same
+presentation helper; numeric text removal does not merge distinct API identities.
+This is an intentional title-format change, not a Trace or root-decision rewrite.
+Official native grouping checks cover dynamic IDs, numeric worker names, raw
+evidence preservation and repeated projection; frozen goldens are not regenerated.
+
+
+#### Display-number cleanup completion
+
+The final native title producer strips complete numeric parameter segments with
+an iterative balanced-delimiter scan, then consumes numeric/exponent/unit tokens
+once from each recognized number start. Known metadata key/value fragments are
+removed only from display text. No new whole-number regex search/backtracking is
+introduced; the final adjacent numeric/punctuation run is appended or skipped
+once, including a no-digit 10k delimiter run. Existing raw-function metadata
+normalization is unchanged. Non-numeric meaningful parentheses are retained.
+Counts/durations/Hz and their empty parameter shells never become native title
+text; original summary/reason/name/count/impact/signature/group identity stay raw.
+
+The final native window conclusion also receives the existing
+native-root-cause-display/1 envelope, including native_content_submission summary.
+Python's common hypothesis-title projection honors a valid matching saved display
+**after** impact_admission rejection and before source-specific window/codrax
+summary fallback. Without native saved metadata, old source-specific behavior
+remains explicitly compatible. Python does not generate or clean business titles.
+The saved supported non-causal `native_content_submission/window_presentation`
+packet also retains its native summary when older packets lack a display envelope;
+its producer source must not cause the already selected window observation to be
+relabeled unknown. Impact-admission downgrades still take precedence.
+This is a display correction, not a changed root, status, ordering or grouping.
+The old formal grouping cause/features remain audit identities; new native cause
+category titles and ordinary/window hypothesis displays share the cleanup entry.
+
+Official native tests cover raw preservation, numeric units/parameters, blocked
+worker name, ordinary/window summary, no-digit idempotence and 10k numeric and
+bracket runs, with elapsed time recorded. The unified native build executes these
+checks; Python behavior tests verify metadata priority and admission safety.
+
+### Fence 完整主帧目录的绘制空白观察（2026-10-21）
+
+`frame_decision.application_drawing_observation` 为 C++ planner 的窄观察收据，schema 为
+`window-application-drawing/1`。仅在所选 source 与 main 进程身份明确、functions 事实族
+`status=available/available_empty` 且 `complete=true`、事实覆盖完整原始半开窗口、全 source 帧目录
+扫描完成、对应线程不存在未闭合／无效／缺帧号的帧候选时，才声明 `complete=true`。
+全 source `frame_refs` 由 `collect_frames` 按 `(start,tid,end,source_call)` 稳定排序；
+planner 复用原有遍历，在同 main 原始帧区间的半开并集上求最大空白，只保存计数、最大空白
+边界和原有 `threshold_ns`。不复制帧树、不新增 Trace 查询、不以 Fence 关联后的 candidate_frames
+或 cap80 的预览切片推导缺失；预览截断不改变全目录事实。窗口内无任何有效帧、身份不明、
+事实族缺失／unknown／partial、覆盖不足等均保存 insufficient，不输出无帧证明。
+当前对同线程窗外未闭合帧也保守拒绝 absence 观察，不能称该窗口已完整。
+
+现有 `应用未送显`、`前序帧未送显`、`应用未绘制` 与明确 long-frame 根因优先。
+仅 short_frames 且原生没有上述整窗主结论时，已证明最大空白严格大于原阈值，保存
+`source=window_observation, mechanism=window_presentation, status=supported, reason_code=drawing_gap_observed`
+与标题 `应用长时间未绘制`。它只描述 UI 绘制帧观察，不是逐 Buffer 呈现或磁盘／锁机制结论；
+`causal_claim=false,presentation_claim=false,visual_jank_disposition=unresolved`。
+原 `kind=short_frames`、逐帧第一根因与提交分类仍原样保存；Python 仅投影已保存整窗优先级。
+用户说明只给简短业务事实，技术门禁保留结构字段和契约，不堆到卡片中。
+
+`frame_decision.frame_platform` 保存 planner 已解析的实际平台；来源可为窗口行、
+source 或任务配置。原生窗口结论直接消费该值，不能只检查 Excel 行是否重复填写平台。
+明确 guest／AOSP 的选择仅匹配其 doFrame 帧；只有 OH 帧时保持空候选并显示
+`未找到应用帧`，不把 OH 帧当作所选应用帧。已有可靠独立送显事实仍优先保存。
+
+### Saved Trace cause-number correspondence (2026-10-21)
+
+The original bounded calls/states remain the only timeline. The raw-window report
+route projects final analysis_results rank/title into evidence_causes and retains
+every evidence_events reference, including different ranks and ranges on one call.
+Source/thread/refkind plus the saved call ID define marker identity; an ambiguous
+legacy bare ID must not select multiple identity domains. Neither names nor time
+proximity identify a new event. Explicit saved cause intervals may restrict an
+already ID-bound call; an absent call remains an unlocated range overlay/legend,
+never another function slice. No analysis conclusion, root order or count changes.
+
+Existing supported root-to-recorded-wake projection is shared to resolve per-rank
+evidence_relation_marks against original same-source/kind/thread/ID or source-line
+proofs. A selected union edge alone does not grant it to every root. No new query,
+relationship, causal decision or budget is introduced. Missing rank proof retains
+the selected original relation without an invented root number. Numeric badges
+and matching legend colors refer to original rectangles or proved edges, including
+multiple roots on the same event. Scope/title metadata is display only. Input
+immutability, composition origins, clip bounds and ordinary/startup views remain.
+
+
+Per-detail trace_event_refs / trace_relation_refs preserve only the original
+source/thread/refkind/event ID or exact recorded edge identity across the existing
+conclusion merger and final rank ordering; no finding, graph or query is copied
+into these fields. The existing detail merger unions references, without changing
+its native grouping plan. Saved producer call/graph budgets bound references;
+public final conclusions retain the existing five-row limit. References do not
+become new evidence or relax missing identity. A saved window_observation /
+window_presentation start_ns/end_ns may be numbered as an observation-range
+overlay on the existing application track. It is never a fabricated function or
+presentation/causal claim. Other absent-call evidence stays explicitly unlocated.

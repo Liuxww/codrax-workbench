@@ -78,10 +78,11 @@ constexpr NativeClue native_clues[]={
     {"oh_audiodecoder_",1,true},{"oh_audioencoder_",1,true},
     {"eglswapbuffers",2},{"eglswapbufferswithdamagekhr",2},
     {"eglcreatecontext",2},{"eglmakecurrent",2},{"glfinish",2},{"glflush",2},
-    {"gldrawarrays",2},{"gldrawelements",2},{"glteximage2d",2},{"gltexsubimage2d",2},
+    {"gldrawarrays",2},{"gldrawelements",2},
     {"vkqueuesubmit",2},{"vkqueuesubmit2",2},{"vkqueuepresentkhr",2},
     {"vkwaitforfences",2},{"vkdevicewaitidle",2},
-    {"texture upload",2},{"texture_upload",2},{"hardwarebitmapuploader",2},
+    {"glteximage2d",7},{"gltexsubimage2d",7},{"teximage",7},{"texsubimage",7},
+    {"texture upload",7},{"texture_upload",7},{"hardwarebitmapuploader",7},
     {"dequeuebuffer",3},{"queuebuffer",3},{"requestbuffer",3},{"flushbuffer",3},
     {"graphicbuffer",3},{"gralloc",3},{"ahardwarebuffer_",3,true},
     {"oh_nativewindow_",3,true},
@@ -111,10 +112,13 @@ PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t* running,size_t c
             explanatory==0 || explanatory>=minimum) return 0;
     std::string lowered(name?name:"",length);
     for (auto& c:lowered) if (c>='A'&&c<='Z') c=static_cast<char>(c-'A'+'a');
+    // Texture labels in another API's argument text are not upload calls.
+    const auto arguments=lowered.find_first_of("([{");
     for (const auto& clue:native_clues) {
         size_t position=0;
         while ((position=lowered.find(clue.token,position))!=std::string::npos) {
             const auto end=position+clue.token.size();
+            if(clue.family==7&&arguments!=std::string::npos&&end>arguments){++position;continue;}
             if ((position==0 || !identifier(static_cast<unsigned char>(lowered[position-1]))) &&
                     (clue.prefix || end==lowered.size() || !identifier(static_cast<unsigned char>(lowered[end])))) {
                 output[0]=clue.family;return 0;
@@ -141,7 +145,7 @@ PERFSAGE_KERNEL int perfsage_running_mechanism(const int64_t* amounts,const char
     const size_t* sizes,size_t count,int64_t observed,int64_t minimum,int64_t* output) try {
     if (!output || (count&&(!amounts||!names||!sizes)) || observed<0 || minimum<1) return 2;
     std::fill(output,output+4+count,0);
-    std::array<int64_t,6> totals{};
+    std::array<int64_t,8> totals{};
     std::vector<int64_t> families(count,0);
     for(size_t i=0;i<count;++i) {
         if(amounts[i]<-9007199254740991LL || amounts[i]>9007199254740991LL) return 2;
@@ -150,13 +154,13 @@ PERFSAGE_KERNEL int perfsage_running_mechanism(const int64_t* amounts,const char
         if(perfsage_sparse_running_clue(amounts+i,1,std::max<int64_t>(1000000,std::max(observed,amounts[i])),
             amounts[i],std::numeric_limits<int64_t>::max(),names[i],sizes[i],clue)) return 2;
         const auto family=clue[0];
-        if(family<1 || family>5) continue;
+        if(family<1 || family>7 || family==6) continue;
         if(totals[family]>9007199254740991LL-amounts[i]) return 2;
         totals[family]+=amounts[i];families[i]=family;
     }
     int64_t best=0;
-    for(int64_t family=1;family<=5;++family)
-        if(totals[family]>=minimum && totals[family]>totals[best]) best=family;
+    for(int64_t family=1;family<=7;++family)
+        if(family!=6 && totals[family]>=minimum && totals[family]>totals[best]) best=family;
     if(!best) return 0;
     output[0]=best;output[1]=totals[best];output[3]=-1;
     for(size_t i=0;i<count;++i) if(families[i]==best) {

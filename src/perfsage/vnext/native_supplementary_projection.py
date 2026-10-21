@@ -5,11 +5,12 @@ from ..analysis.model_candidates import is_llm_candidate
 
 
 def _title(verdict):
-    from ..analysis.results import _hypothesis_title
+    from ..analysis.results import _hypothesis_title,_native_display_title
     from ..analysis.mechanisms import mechanism_label
     from ..analysis.explanations import FUNCTION_RULES
     from ..analysis.public_mechanisms import baseline
     mechanism=verdict.get('mechanism') or verdict.get('root_cause_id')
+    if _native_display_title(verdict):return _hypothesis_title(verdict)
     title=verdict.get('root_cause') or mechanism_label(mechanism)
     if title:return title
     for identity,label,*_ in FUNCTION_RULES:
@@ -72,7 +73,9 @@ def append_native_supplementary(existing,finding):
 def append_content_submission_summaries(existing,finding):
     """Publish native range summaries without recounting paths or judging display."""
     output=list(existing)
+    from ..analysis.results import _native_display_title,_hypothesis_title
     for summary in finding.get('content_submission_summaries') or []:
+        if _native_display_title(summary):summary=dict(summary,root_cause=_hypothesis_title(summary))
         output.append(dict(summary,rank=len(output)+1,high_load_threads=[],priority_competitors=[]))
     return output
 

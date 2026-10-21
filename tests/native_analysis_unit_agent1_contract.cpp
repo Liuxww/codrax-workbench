@@ -216,6 +216,63 @@ SourceSet load_one(const std::filesystem::path& path,const std::string& format,c
     std::uint32_t flag=0;return load_sources(descriptors_for(path,format,source_id,platform),Array{asset},parser,ControlView{&flag});
 }
 
+
+void test_drawing_observation_requires_complete_function_facts() {
+    const Value valid_family=Object{{"status","available"},{"complete",true},
+        {"coverage_start_ns",I(1000000000)},{"coverage_end_ns",I(1201000000)}};
+    const auto run=[&](const Value& coverage,const std::string& marker=std::string(),bool closed=true) {
+        auto store=std::make_shared<facts::Store>();
+        store->first=1000000000;store->last=1201000000;
+        store->names[100]="com.demo.app";store->processes[100]=100;
+        store->metadata=Object{{"fact_family_coverage",coverage}};
+        for(I n=0;n<3;++n) {
+            const I start=1010000000+n*15000000;
+            store->functions[100].push_back(facts::Function{start,start+5000000,n*2+1,n*2+2,
+                100,0,100,-1,"Choreographer#doFrame "+std::to_string(n+1),{},false,true});
+        }
+        if(!marker.empty())store->functions[100].push_back(facts::Function{
+            1100000000,1101000000,10,11,100,0,100,-1,marker,{},false,closed});
+        SourceEntry source;source.owner=store;source.store=store.get();
+        source.descriptor=Object{{"source_id","drawing-source"},{"side","target"},{"platform","guest"}};
+        SourceSet sources;sources.entries.push_back(source);
+        const Value row=Object{{"row",2},{"source_id","drawing-source"},{"thread_id",100},
+            {"platform","guest"},{"start_ns",I(1010000000)},{"end_ns",I(1190000000)}};
+        const auto plan=plan_scopes(sources,Object{{"kind","fence-gap"},{"rows",Array{row}}},
+            default_range_policy(),ControlView{});
+        for(const auto& resolution:plan.external_frame_resolution.items()) {
+            const auto& decision=resolution.at("frame_decision");
+            if(std::holds_alternative<Object>(decision.data))return decision.at("application_drawing_observation");
+        }
+        throw std::runtime_error("drawing scope must preserve a frame decision");
+    };
+    const auto valid=run(Object{{"families",Object{{"functions",valid_family}}}});
+    assert(std::get<bool>(valid.at("complete").data));
+    assert(valid.at("frame_count").integer()==3&&valid.at("max_gap_ns").integer()==145000000);
+    for(const auto& marker:{std::string("CHOREOGRAPHER#DOFRAME 500"),std::string("Choreographer#doFrame")}) {
+        const auto missing=run(Object{{"families",Object{{"functions",valid_family}}}},marker,
+            marker=="Choreographer#doFrame");
+        assert(!std::get<bool>(missing.at("complete").data)&&missing.at("max_gap_ns").null());
+    }
+    // Provider-contract variants: no physical JSON corruption or fabricated
+    // causal evidence. Missing/unknown coverage must never become absence.
+    const Array incomplete{
+        Value(),Object{},Object{{"families",Value()}},Object{{"families",Object{}}},
+        Object{{"families",Object{{"functions",Value()}}}},
+        Object{{"families",Object{{"functions",Object{{"status","unknown"}}}}}},
+        Object{{"families",Object{{"functions",Object{{"complete",false}}}}}},
+        Object{{"families",Object{{"functions",Object{{"status","unknown"},{"complete",true},
+            {"coverage_start_ns",I(1000000000)},{"coverage_end_ns",I(1201000000)}}}}}},
+        Object{{"families",Object{{"functions",Object{{"complete",true},
+            {"coverage_start_ns",I(1020000000)},{"coverage_end_ns",I(1190000000)}}}}}}
+    };
+    for(const auto& coverage:incomplete) {
+        const auto observed=run(coverage);
+        assert(!std::get<bool>(observed.at("complete").data));
+        assert(observed.at("status").text()=="insufficient"&&observed.at("max_gap_ns").null());
+    }
+}
+
+
 void test_native_text_and_scope_semantics(const std::filesystem::path& dir){
     const auto trace=dir/"agent1.ftrace";
     const std::string content=
@@ -963,6 +1020,7 @@ int main(){
     const auto dir=std::filesystem::temp_directory_path()/"perfsage-native-agent1-contract";
     std::filesystem::remove_all(dir);std::filesystem::create_directories(dir);
     try {
+        test_drawing_observation_requires_complete_function_facts();
         test_native_text_and_scope_semantics(dir);
         test_harmony_frame_identity_and_startup(dir);
         test_harmony_startup_present_fence_boundary();

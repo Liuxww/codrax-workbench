@@ -93,6 +93,7 @@ class ReportProjector <<service>> {
   +window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count
   +native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization
   +Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation
+  +Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only
 }
 class PreparedReportFrames <<resource>> {
   +source_identity: ArtifactGeneration?

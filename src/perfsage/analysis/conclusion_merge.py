@@ -168,7 +168,8 @@ def plan(causes):
 
 def _merge_details(first,extra):
     merged=dict(first)
-    for key in ('trace_markers','baseline_trace_markers','semantic_tracks','evidence_refs'):
+    for key in ('trace_markers','baseline_trace_markers','semantic_tracks','evidence_refs',
+                'trace_event_refs','trace_relation_refs'):
         values=list(first.get(key) or [])
         for value in extra.get(key) or []:
             if value not in values:values.append(value)

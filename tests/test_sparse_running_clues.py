@@ -18,7 +18,7 @@ def top(name,running=40_000):
     ('MediaCodec::configure#native','media_codec'),('H:OH_VideoDecoder_PushInputBuffer','media_codec'),
     ('OMXNodeInstance::emptyBuffer','media_codec'),('C2SoftAvcDec::process','media_codec'),
     ('CCodec::queue','media_codec'),('eglSwapBuffers','graphics_api'),
-    ('H:vkQueueSubmit2','graphics_api'),('Texture upload(98)','graphics_api'),
+    ('H:vkQueueSubmit2','graphics_api'),('Texture upload(98)','texture_upload'),
     ('dequeueBuffer - SurfaceView','graphics_buffer'),('OH_NativeWindow_NativeWindowRequestBuffer','graphics_buffer'),
     ('AHardwareBuffer_allocate','graphics_buffer'),('doDecode','image_decode'),
     ('SkCodec::getPixels','image_decode'),('OH_ImageDecoder_DecodeToPixelmap','image_decode'),
