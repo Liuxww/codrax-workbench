@@ -30,14 +30,4 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
         gap_collection_status=gap_collection_status)
     from .root_cause_report import attach_to_report as attach_root_causes
     attach_root_causes(data,result,frame_items=frame_items)
-    pruning=result.get('analysis_pruning') or {}
-    messages=[]
-    if pruning.get('targets_detection_unconfirmed'):
-        messages.append('%d 份目标 Trace 的检测证据不足，不能据此判定无丢帧。'%pruning['targets_detection_unconfirmed'])
-    def shell_transform(html):
-        if messages:
-            import re
-            note='<aside role="note" style="margin:64px 24px 12px;padding:12px 16px;border-radius:12px;background:#eff6ff;color:#334155">'+' '.join(messages)+'</aside>'
-            html=re.sub(r'(<body\b[^>]*>)',lambda match:match.group(1)+note,html,count=1)
-        return transform(html) if transform is not None else html
-    yield from ReportRenderer().chunks(data,report_title='codrax分析报告',transform=shell_transform,lazy_evidence=True,scratch_dir=scratch_dir)
+    yield from ReportRenderer().chunks(data,report_title='codrax分析报告',transform=transform,lazy_evidence=True,scratch_dir=scratch_dir)
