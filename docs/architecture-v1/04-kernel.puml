@@ -55,7 +55,7 @@ class KernelSession <<C++>> {
   +source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots
   +reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata-only receipt_index (native-analysis-unit-receipt-metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication
   +reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial
-  +verified receipt reads: cooperative read/hash/UTF8/parse; ordered values/errors; join before ABI returns; global merge stays ordered
+  +verified receipt reads: cooperative read/hash/UTF8/parse; restore native-checkpoint-shared-fields/1 aliases before consumers; ordered values/errors; join before ABI returns; global merge stays ordered
   +plan_comparisons(fence-gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population
   +validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests
   +reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference

@@ -4648,6 +4648,28 @@ validation_hypotheses 为空，analysis_depth 为 window；不将未执行规则
 结论。候选列表与预览上下文不因结论分流删除。普通帧和启动规则、source 身份、范围、
 预算、取消恢复与缓存版本保持；复用既有窄测量／预览路径，无新增 ABI 或类关系。
 
+### 完成结果的共享字段存储与来源级事实保留（2026-10-21）
+
+单元业务 ABI 仍返回完整 analysis／receipt／continuation。Python 持久化可使用顶层
+checkpoint_codec={schema:native-checkpoint-shared-fields/1,receipt_payload_from_analysis:[keys]}，
+只把 receipt.payload 中与 analysis 同名、同类型、内容完全一致且至少 512 UTF-8 字节的
+对象／数组省去一份。数值类型及浮点符号零不混同，非重复字段、未知业务扩展及恢复状态
+原样保留。摘要／长度覆盖实际存储字节，不将旧文件哈希当作新文件哈希。
+
+Python _load_outcome 和 C++ read_verified_receipt 在校验实际文件 SHA／长度之后，
+还原独立的完整 payload 字段，再交付原有恢复／归约／取证消费者；不修改业务结果的
+字段、顺序语义或预算。旧无编码文件原样读取；未知版本、额外编码字段、重复／缺失／
+非字符串字段引用、与已有 payload 冲突或引用非容器均拒绝，无默认静默回退。
+编码只用于磁盘，首次回调、重放回调和内核调用均使用完整对象。旧程序不支持新编码，
+部署必须同时更新 Python 与原生库；不就地改写已有结果及其历史 SHA 引用。
+
+完成清理只在既有发布及任务终态证明成立、无 native-continuation-pending.json 时进行。
+native-execution.lock 非阻塞取得，忙时跳过并由原有清理重试；不得在已持有工作台
+publication gate 时等待反向取得 native gate。默认 gate 调用仍为原有 120 秒等待。
+有效 order／manifest 覆盖且无续查资格的来源目录可回收；有资格单元的所有来源（含基线）、
+未知／未覆盖目录、外部保护资产及旧／无效清单均保守保留。路径与链接拒绝、累计回收
+审计及失败重试保持。完整单元检查点、最终结果、报告证据、原始来源及共享数据集不删除。
+
 ### Fence 总览首条计数与缩略图简化（2026-10-21）
 
 Fence 总览只消费每个分析区间最终展示的第一条结论，不区分长帧、短帧或未明确结论；

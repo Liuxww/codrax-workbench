@@ -129,6 +129,7 @@ class PublicationService <<service>> {
   +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
   +workbench.trace_links: project prefix + download URL for online/download reports
   +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
+  +checkpoint_codec: store identical large analysis/receipt.payload fields once; Python recovery and C++ verified readers restore full business objects
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef
@@ -151,6 +152,7 @@ class RetentionService <<service>> {
   +sweep-local protected Path ancestors; same-connection data_version invalidation; no open SQL transaction over filesystem work
   +one existing-work directory enumeration; per-run publication/ownership and final shared atomic-detach proofs unchanged
   +workbench.run_storage.inspect_run: read-only file metadata plus bounded retention/order summaries; no Trace/checkpoint body reads or deletion
+  +native facts retention: nonblocking execution gate; keep every source of continuable units and unknown layouts; reclaim only covered completed sources
 }
 interface TaskRepository <<interface>> {
   +create_idempotent(key, request_ref): TaskRef

@@ -118,22 +118,41 @@ def existing_working_targets(root):
 
 
 def clean_completed_run(run, status, *, protected_paths=()):
+    """Serialize cleanup against native execution/continuation before selecting facts."""
+    root=Path(run).absolute()
+    if root.resolve()!=root or root.is_symlink() or str(status).lower() not in ('succeeded','completed','pass'):return None
+    if not root.is_dir():return None
+    lock=root/'native-execution.lock'
+    if lock.is_symlink() or lock.resolve()!=lock.absolute():return None
+    from .vnext.task_publication import PublicationGate
+    try:
+        # Workbench may already own its publication gate. Never wait for an
+        # executor which owns native-execution and needs that gate to publish.
+        with PublicationGate(root.parent,root.name,filename='native-execution.lock').hold(timeout_seconds=0):
+            return _clean_completed_run(root,status,protected_paths=protected_paths)
+    except TimeoutError:
+        LOG.warning('stage=result_retention status=execution_busy root=%s',root)
+        return None
+
+
+def _clean_completed_run(run, status, *, protected_paths=()):
     """No external inputs, shared caches, reports or metadata are deleted."""
     root=Path(run).absolute()
     if root.resolve()!=root or root.is_symlink():return None
     if str(status).lower() not in ('succeeded','completed','pass'):return None
     if not _confirmed_completed(root):return None
+    if (root/'native-continuation-pending.json').exists():return None
     if not report_path(root).is_file() or not any(
             (root/name).is_file() for name in ('analysis.json','result.json')):
         return None
     protected=protected_index(protected_paths)
     additional=[]
+    saved=None;value={}
     order=root/'native-unit-order.json'
     if order.is_file():
         try:
             saved=json.loads(order.read_text(encoding='utf-8'))
-            if any(row.get('continuation_observation_ids') for row in saved.get('receipts',[])):
-                additional.append(root/'native-facts')
+            if not isinstance(saved,dict) or not isinstance(saved.get('receipts'),list):return None
         except (OSError,ValueError,TypeError,AttributeError):
             # An unreadable recovery inventory is not proof that facts are disposable.
             return None
@@ -146,6 +165,15 @@ def clean_completed_run(run, status, *, protected_paths=()):
         except (OSError,ValueError,TypeError,AttributeError):return None
     extra=protected_index(additional)
     targets=[target for target in existing_working_targets(root) if not protected.blocks(target) and not extra.blocks(target)]
+    facts=root/'native-facts'
+    if facts in targets and saved is not None:
+        targets.remove(facts)
+        from .native_fact_retention import cleanup_sources
+        disposable=cleanup_sources(saved,value)
+        if disposable is not None:
+            # Existing path/link validation applies separately to each owned
+            # source directory. Unknown children are never inferred unused.
+            targets.extend(facts/identity for identity in sorted(disposable))
     previous_path=root/'result-retention.json'
     previous={}
     if previous_path.is_file():
@@ -169,7 +197,7 @@ def clean_completed_run(run, status, *, protected_paths=()):
                 else:
                     size=path.stat().st_size
                     path.unlink();removed_bytes+=size
-            removed.append(target.name)
+            removed.append(str(target.relative_to(root)).replace('\\','/'))
         except (OSError,ValueError) as exc:
             errors.append(dict(name=target.name,error_type=type(exc).__name__))
             LOG.warning('stage=result_retention status=cleanup_pending path=%s error=%s',target,exc)

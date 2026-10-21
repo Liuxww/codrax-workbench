@@ -14,7 +14,7 @@ class PublicationGate:
         self.state=local()
 
     @contextmanager
-    def hold(self):
+    def hold(self,*,timeout_seconds=120):
         with self.mutex:
             if getattr(self.state,'active',False):
                 yield
@@ -22,7 +22,7 @@ class PublicationGate:
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with self.path.open('a+b') as stream:
                 if self.path.stat().st_size==0:stream.write(b'0');stream.flush()
-                deadline=monotonic()+120
+                deadline=monotonic()+timeout_seconds
                 while True:
                     try:
                         stream.seek(0)

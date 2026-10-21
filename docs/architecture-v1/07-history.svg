@@ -357,18 +357,19 @@
 <!-- PublicationService -->
 <g id="node16" class="node">
 <title>PublicationService</title>
-<polygon fill="#f3f4f6" stroke="none" points="156.04,-2215.4 156.04,-2256.4 1036.34,-2256.4 1036.34,-2215.4 156.04,-2215.4"/>
-<text xml:space="preserve" text-anchor="start" x="568.21" y="-2239.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="540.2" y="-2225.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">PublicationService</text>
-<text xml:space="preserve" text-anchor="start" x="164.04" y="-2195.4" font-family="Consolas" font-size="12.00">+commit(completion, lease, request_revision): ResultSetRef</text>
-<text xml:space="preserve" text-anchor="start" x="164.04" y="-2165" font-family="Consolas" font-size="12.00">+finalize_if_current(task, request_revision): ArtifactRefs</text>
-<text xml:space="preserve" text-anchor="start" x="164.04" y="-2134.6" font-family="Consolas" font-size="12.00">+export_review(result_ref, privacy_scope): ArtifactRef</text>
-<text xml:space="preserve" text-anchor="start" x="164.04" y="-2104.2" font-family="Consolas" font-size="12.00">+runtime commit(lease, request_revision, artifacts): verify IO before SQL</text>
-<text xml:space="preserve" text-anchor="start" x="164.04" y="-2073.8" font-family="Consolas" font-size="12.00">+workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction</text>
-<text xml:space="preserve" text-anchor="start" x="164.04" y="-2043.4" font-family="Consolas" font-size="12.00">+workbench.trace_links: project prefix + download URL for online/download reports</text>
-<text xml:space="preserve" text-anchor="start" x="164.04" y="-2013" font-family="Consolas" font-size="12.00">+native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution&#45;only diagnostics</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="155.04,-2215.4 155.04,-2215.4 1037.34,-2215.4 1037.34,-2215.4 155.04,-2215.4"/>
-<polygon fill="none" stroke="#9ca3af" points="155.04,-2001.6 155.04,-2257.4 1037.34,-2257.4 1037.34,-2001.6 155.04,-2001.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="96.67,-2230.6 96.67,-2271.6 1095.72,-2271.6 1095.72,-2230.6 96.67,-2230.6"/>
+<text xml:space="preserve" text-anchor="start" x="568.21" y="-2254.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="540.2" y="-2241" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">PublicationService</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-2210.6" font-family="Consolas" font-size="12.00">+commit(completion, lease, request_revision): ResultSetRef</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-2180.2" font-family="Consolas" font-size="12.00">+finalize_if_current(task, request_revision): ArtifactRefs</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-2149.8" font-family="Consolas" font-size="12.00">+export_review(result_ref, privacy_scope): ArtifactRef</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-2119.4" font-family="Consolas" font-size="12.00">+runtime commit(lease, request_revision, artifacts): verify IO before SQL</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-2089" font-family="Consolas" font-size="12.00">+workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-2058.6" font-family="Consolas" font-size="12.00">+workbench.trace_links: project prefix + download URL for online/download reports</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-2028.2" font-family="Consolas" font-size="12.00">+native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution&#45;only diagnostics</text>
+<text xml:space="preserve" text-anchor="start" x="104.67" y="-1997.8" font-family="Consolas" font-size="12.00">+checkpoint_codec: store identical large analysis/receipt.payload fields once; Python recovery and C++ verified readers restore full business objects</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="95.67,-2230.6 95.67,-2230.6 1096.72,-2230.6 1096.72,-2230.6 95.67,-2230.6"/>
+<polygon fill="none" stroke="#9ca3af" points="95.67,-1986.4 95.67,-2272.6 1096.72,-2272.6 1096.72,-1986.4 95.67,-1986.4"/>
 </g>
 <!-- FrameExplanationPipeline -->
 <g id="node17" class="node">
@@ -383,8 +384,8 @@
 <!-- PublicationService&#45;&gt;FrameExplanationPipeline -->
 <g id="edge17" class="edge">
 <title>PublicationService&#45;&gt;FrameExplanationPipeline</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1037.19,-2129.5C1302.61,-2129.5 1633.34,-2129.5 1866.38,-2129.5"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1866.16,-2132.3 1874.15,-2129.5 1866.15,-2126.7 1866.16,-2132.3"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1096.68,-2129.5C1350.63,-2129.5 1650.34,-2129.5 1866.24,-2129.5"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1865.98,-2132.3 1873.98,-2129.5 1865.98,-2126.7 1865.98,-2132.3"/>
 <text xml:space="preserve" text-anchor="middle" x="1352.45" y="-2132.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">prepare supplementary decisions</text>
 </g>
 <!-- PhaseWorkReferences -->

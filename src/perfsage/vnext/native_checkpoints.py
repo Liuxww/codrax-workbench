@@ -7,6 +7,7 @@ from perfsage import native_unit
 from perfsage.json_stream import utf8_chunks
 from perfsage.report_recovery import atomic_json, staged_binary
 from .execution_control import check_cancelled as _check
+from .checkpoint_codec import encode as encode_checkpoint, decode as decode_checkpoint
 
 def _encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
@@ -78,7 +79,7 @@ def _save_outcome(root, request, outcome, guard, cancelled):
     if not isinstance(analysis, dict) or not isinstance(_execution_status(analysis), str):
         raise native_unit.NativeUnitRejected('native unit omitted its business result/status')
     destination=root/(request['unit_identity']+'.json')
-    with _spooled(durable_outcome(outcome),cancelled,destination) as (commit,digest,size):
+    with _spooled(encode_checkpoint(durable_outcome(outcome),cancelled),cancelled,destination) as (commit,digest,size):
         sources=analysis.get('sources')
         reusable=(all(row.get('status')=='observed' or row.get('analysis_skipped') for row in sources)
                   if isinstance(sources, list) and sources else
@@ -130,6 +131,7 @@ def _load_outcome(reference):
     except (UnicodeError,ValueError) as exc:
         raise native_unit.NativeUnitRejected('native checkpoint contains invalid UTF-8/JSON') from exc
     if not isinstance(value,dict):raise native_unit.NativeUnitRejected('native checkpoint is not an outcome object')
+    value=decode_checkpoint(value)
     receipt=value.get('receipt') or {}
     if not isinstance(receipt,dict):
         raise native_unit.NativeUnitRejected('native checkpoint receipt is not an object')

@@ -12,6 +12,7 @@
 #include <limits>
 #include <locale>
 #include <sstream>
+#include <set>
 #include <stdexcept>
 
 namespace perfsage::unit {
@@ -281,6 +282,36 @@ std::string stable_integer_identity(std::string_view prefix,const facts::Value& 
     return stable_identity(prefix,value);
 }
 namespace {
+facts::Value restore_checkpoint(facts::Value value,const ControlView* control){
+    auto* fields=std::get_if<facts::Object>(&value.data);
+    if(!fields)return value;
+    const auto codec=fields->find("checkpoint_codec");
+    if(codec==fields->end())return value;
+    const auto* table=std::get_if<facts::Object>(&codec->second.data);
+    const auto* keys=std::get_if<facts::Array>(&codec->second.at("receipt_payload_from_analysis").data);
+    auto analysis=fields->find("analysis"),receipt=fields->find("receipt");
+    auto* business=analysis==fields->end()?nullptr:std::get_if<facts::Object>(&analysis->second.data);
+    auto* receipt_fields=receipt==fields->end()?nullptr:std::get_if<facts::Object>(&receipt->second.data);
+    auto* payload=receipt_fields&&receipt_fields->count("payload")?
+        std::get_if<facts::Object>(&receipt_fields->at("payload").data):nullptr;
+    if(!table||table->size()!=2||codec->second.at("schema").text()!="native-checkpoint-shared-fields/1"||
+            value.at("schema").text()!="native-analysis-unit-result/1"||!keys||keys->empty()||!business||!payload)
+        throw std::invalid_argument("native checkpoint shared-field codec is invalid");
+    std::set<std::string> seen;
+    for(const auto& key:*keys){
+        receipt_poll(control);
+        const auto* name=std::get_if<std::string>(&key.data);
+        if(!name||name->empty()||!seen.insert(*name).second||payload->count(*name)||!business->count(*name))
+            throw std::invalid_argument("native checkpoint shared-field reference is invalid");
+        const auto& source=business->at(*name);
+        if(!std::holds_alternative<facts::Object>(source.data)&&!std::holds_alternative<facts::Array>(source.data))
+            throw std::invalid_argument("native checkpoint shared-field reference is invalid");
+        payload->emplace(*name,source);
+    }
+    fields->erase(codec);
+    receipt_poll(control);
+    return value;
+}
 facts::Value read_receipt(const facts::Value& reference,const ControlView* control){
     receipt_poll(control);
     if(!std::holds_alternative<facts::Object>(reference.data))throw std::invalid_argument("invalid receipt reference");
@@ -307,7 +338,7 @@ facts::Value read_receipt(const facts::Value& reference,const ControlView* contr
         receipt_poll(control);sha.update(std::string_view(raw).substr(offset,std::min<std::size_t>(65536,raw.size()-offset)));
     } else sha.update(raw);
     if(sha.finish()!=digest)throw std::invalid_argument("native receipt integrity check failed");
-    if(!control)return parse_json(raw);
+    if(!control)return restore_checkpoint(parse_json(raw),nullptr);
     // Validate complete UTF-8 before JSON, keeping the old error priority.
     // Chunks end at code-point boundaries; no second whole-file copy per reader.
     for(std::size_t begin=0;begin<raw.size();) {
@@ -318,7 +349,7 @@ facts::Value read_receipt(const facts::Value& reference,const ControlView* contr
             throw std::invalid_argument("native unit JSON must be UTF-8");
         begin=end;
     }
-    return Parser(raw,control).parse();
+    return restore_checkpoint(Parser(raw,control).parse(),control);
 }
 }
 facts::Value read_verified_receipt(const facts::Value& reference){
