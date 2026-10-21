@@ -1909,3 +1909,9 @@ saved wake chain and nonzero original coordinates. Frozen analysis goldens stay.
 旧逐 case `version_release_pending` 在下一获取时按同一 dataset 文件门禁恢复：文件存在须在 SQL writer 外通过既有稳定文件指纹/SHA 校验，再短 CAS 检查 request/manifest/asset、当前 attempt/cancel 后清待删标记并恢复 availability；文件已被旧进程删除则只收尾该失效引用，按既有观察 hash 下载重建，不继续 unlink。损坏、改源、取消、过期 attempt 均明确拒绝且不误删或标为可用。普通 case 完成不取得 SQLite 连接；JSON、哈希、传输和文件删除不在 SQL 写锁内。此为输入生命周期业务修正，不改变分析结论、范围、首因统计、native/cache/ABI。
 
 Cleanup candidate selection first filters for the version_abandoned key in SQL, then decodes each selected request once. Key presence is not deletion authority: exact boolean true, actual version_groups and non-released status remain required. Stable ordering and the existing eight-dataset batch bound are preserved; ordinary retained inventories do not undergo Python JSON decoding on each cleanup tick.
+
+## 2026-10-21 Trace 打开链接配置
+
+下载来源映射和部署 URL 前缀属于 Python 接入／报告发布职责，不规划进入 C++。
+新增 workbench.trace_links 共用投影，版本下载与链接投影共用 path_download_url，
+覆盖 Excel 窗口、下载直链、ZIP 和版本 source plan。未恢复暂停迁移，冻结分析输出不变。

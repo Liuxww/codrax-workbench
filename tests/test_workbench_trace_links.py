@@ -1,0 +1,96 @@
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from test_workbench_app import service
+from test_workbench_artifacts import registered
+from test_workbench_deployment import config
+from perfsage.workbench.artifacts import publish_job
+from perfsage.workbench.contracts import WorkbenchError
+from perfsage.workbench.deployment import load_deployment
+from perfsage.workbench.storage import encode
+from perfsage.workbench.trace_links import report_projection,save_download_links,save_window_download_links
+from perfsage.workbench.version_path_downloads import path_download_url
+
+
+PREFIX='https://viewer.example/#!/?url='
+
+
+@pytest.mark.parametrize('prefix',['',PREFIX,'http://viewer.example/open?trace='])
+def test_deployment_accepts_optional_viewer_prefix(tmp_path,prefix):
+    assert load_deployment(config(tmp_path,trace_open_url_prefix=prefix),8765)['trace_open_url_prefix']==prefix
+    assert 'trace_open_url_prefix' not in load_deployment(config(tmp_path),8765)
+
+
+@pytest.mark.parametrize('prefix',[None,False,{},'javascript:alert(1)','file:///trace','https://','https://viewer.example/ bad','https://user:pass@viewer.example','https://[bad'])
+def test_invalid_prefix_fails_at_startup(tmp_path,prefix):
+    with pytest.raises(WorkbenchError) as error:
+        load_deployment(config(tmp_path,trace_open_url_prefix=prefix),8765)
+    assert error.value.code=='invalid_trace_open_url_prefix'
+
+
+def test_download_provenance_covers_version_plan_links_zip_and_baseline(service,tmp_path):
+    store,_=registered(service)
+    app,_,_,project,_=service
+    with store.db() as db:creator=db.execute("SELECT creator FROM jobs WHERE id='job'").fetchone()[0]
+    item=dict(id='v',kind='trace',file_path='capture/case/a b.sys')
+    key=encode(['selection','v'])
+    direct=dict(base_url='https://files.example/root/')
+    frozen=dict(download_links=[dict(url='https://files.example/one.sys?token=x&part=2'),dict(url='https://files.example/archive.zip')],
+        link_completed={'0':'one','1':'archive'},version_completed={key:'version'},
+        version_groups=[dict(selection_id='selection',items=[item])])
+    entries=[dict(asset_id='one',path=str(tmp_path/'one.sys'),name='one.sys'),
+             dict(asset_id='version',path=str(tmp_path/'baseline.sys'),name='a b.sys'),
+             dict(asset_id='asset-'+hashlib.sha256(b'archive\0folder/member.sys').hexdigest()[:32],
+                  path=str(tmp_path/'member.sys'),name='folder/member.sys')]
+    planned=[dict(path=str(tmp_path/'planned.sys'),acquisition_ref=encode(['data',key]))]
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                   ('data',project['id'],creator,'ready',encode(frozen),time.time()))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('version-provider',?)",(encode(dict(download=direct)),))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(PREFIX),))
+    save_download_links(store,dict(id='job',project_id=project['id']),dict(dataset_ids=['data']),entries,planned)
+    _,project_links=report_projection(store,'job')
+    version_url=path_download_url(direct,item['file_path'])
+    payload=dict(trace_url=Path(entries[0]['path']).as_uri(),baseline_match=dict(trace_url=Path(entries[1]['path']).as_uri()),
+                 items=[dict(trace_url=Path(planned[0]['path']).as_uri()),dict(trace_url=Path(entries[2]['path']).as_uri()),
+                        dict(trace_url='https://files.example/excel.sys?x=1&y=2'),dict(trace_url='file:///local.sys')],
+                 root_cause='unchanged',count=4)
+    result=project_links(payload)
+    assert result['trace_url']==PREFIX+frozen['download_links'][0]['url']
+    assert result['baseline_match']['trace_url']==PREFIX+version_url
+    assert result['items'][0]['trace_url']==PREFIX+version_url
+    assert result['items'][1]['trace_url']==PREFIX+'https://files.example/archive.zip'
+    assert result['items'][2]['trace_url']==PREFIX+'https://files.example/excel.sys?x=1&y=2'
+    assert result['items'][3]==payload['items'][3]
+    assert result['root_cause']=='unchanged' and result['count']==4
+    assert payload['trace_url'].startswith('file:')
+    save_window_download_links(store,'job',[dict(trace='https://files.example/excel.sys?raw=1',trace_url='https://old-viewer.example/open')])
+    assert report_projection(store,'job')[1](dict(trace_url='https://old-viewer.example/open'))['trace_url']==PREFIX+'https://files.example/excel.sys?raw=1'
+    with store.db(write=True) as db:db.execute("DELETE FROM settings WHERE key='trace-open-url-prefix'")
+    assert report_projection(store,'job')[1](payload)==payload
+
+
+def test_online_and_download_html_share_the_link_projection(service,monkeypatch):
+    store,result=registered(service);publish_job(store,'job',result,attempt=1)
+    from perfsage.vnext import report,frame_explanation_assets
+    monkeypatch.setattr(frame_explanation_assets,'prepare',lambda source:None)
+    observed=[]
+    def render(source,*,projection,**kwargs):
+        data=projection(dict(trace_url='https://files.example/excel.sys?a=1&b=2',local_trace='F:/private/file.sys'))
+        observed.append(data)
+        yield '<html>'+data['trace_url']+'</html>'
+    monkeypatch.setattr(report,'render_saved_chunks',render)
+    with store.db(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(PREFIX),))
+        artifact=db.execute("SELECT id FROM artifacts WHERE name='report.html'").fetchone()[0]
+    client=service[1];url='/api/workbench/v1/artifacts/'+artifact
+    online=client.get(url+'/online');download=client.get(url+'/download')
+    assert online.status_code==download.status_code==200
+    assert online.text==download.text=='<html>'+PREFIX+'https://files.example/excel.sys?a=1&b=2</html>'
+    assert 'attachment' in download.headers['content-disposition']
+    assert 'sandbox allow-scripts' in online.headers['content-security-policy']
+    assert all(row['local_trace']=='' for row in observed)

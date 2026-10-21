@@ -4450,3 +4450,14 @@ presentation/causal claim. Other absent-call evidence stays explicitly unlocated
 旧逐 case `version_release_pending` 在下一获取时按同一 dataset 文件门禁恢复：文件存在须在 SQL writer 外通过既有稳定文件指纹/SHA 校验，再短 CAS 检查 request/manifest/asset、当前 attempt/cancel 后清待删标记并恢复 availability；文件已被旧进程删除则只收尾该失效引用，按既有观察 hash 下载重建，不继续 unlink。损坏、改源、取消、过期 attempt 均明确拒绝且不误删或标为可用。普通 case 完成不取得 SQLite 连接；JSON、哈希、传输和文件删除不在 SQL 写锁内。此为输入生命周期业务修正，不改变分析结论、范围、首因统计、native/cache/ABI。
 
 Cleanup candidate selection first filters for the version_abandoned key in SQL, then decodes each selected request once. Key presence is not deletion authority: exact boolean true, actual version_groups and non-released status remain required. Stable ordering and the existing eight-dataset batch bound are preserved; ordinary retained inventories do not undergo Python JSON decoding on each cleanup tick.
+
+## 2026-10-21 下载来源的 Trace 查看链接
+
+部署字段 `trace_open_url_prefix` 为可选 HTTP(S) URL 前缀，默认空字符串。报告发布层
+按原字符串拼接 `prefix + download_url`，不追加分隔符、不对整个下载 URL 再编码。
+下载地址仍由既有接入校验；版本路径链接共用实际下载的 URL 构造函数。
+workbench.trace_links 在提交时保存按输入路径／file URI 对应的下载地址小映射，
+覆盖直链、ZIP 成员与按版本 source plan；Excel 已保存的 HTTP(S) trace_url 走同一投影。
+映射在版本文件释放后仍可用于报告查看，不依赖文件名猜测或重读 Trace。
+在线和下载 HTML 共用链接投影；配置为空时保留既有行为。仅变更报告导航，
+不修改内核、根因、优先级、统计、缓存版本或实际下载地址。

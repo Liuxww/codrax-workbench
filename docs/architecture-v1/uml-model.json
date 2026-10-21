@@ -290,7 +290,8 @@
         "finalize_if_current(task, request_revision): ArtifactRefs",
         "export_review(result_ref, privacy_scope): ArtifactRef",
         "runtime commit(lease, request_revision, artifacts): verify IO before SQL",
-        "workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction"
+        "workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction",
+        "workbench.trace_links: project prefix + download URL for online/download reports"
       ]
     },
     "ArtifactRepository": {

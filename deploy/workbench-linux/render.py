@@ -21,7 +21,7 @@ def deployment_config(server_ip, public_port, *, allow_company_ip=False):
     host = ip if public_port == 80 else ip + ':' + str(public_port)
     configuration = dict(schema='workbench-deployment/1', allowed_hosts=[host],
                          allowed_origins=['http://' + host], secure_cookies=False,
-                         allow_intranet_http=True, assistant_model=dict(enabled=False), shared_directories=[], limits=dict(max_upload_bytes=1024**3,
+                         allow_intranet_http=True, trace_open_url_prefix='', assistant_model=dict(enabled=False), shared_directories=[], limits=dict(max_upload_bytes=1024**3,
                          max_project_bytes=2*1024**3,max_tasks=1,workers=2,stop_grace_seconds=15))
     if allow_company_ip:configuration['allow_company_http']=True
     return configuration
