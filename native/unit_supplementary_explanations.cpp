@@ -161,6 +161,8 @@ struct Slice {
   I start = 0, end = 0, tid = 0, wait = 0;
   std::vector<Span> running{};
   std::vector<Span> waiting{};
+  std::string source_id{},original_name{};
+  V function_ref{};
 };
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
@@ -195,6 +197,14 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
     out.push_back({name, a, b, integer(row, "thread_id", tid),
                    integer(states, "sleep") + integer(states, "io") +
                        integer(states, "d"),{}});
+    auto& saved=out.back();saved.source_id=text(finding,"source_id");
+    if(saved.source_id.empty())saved.source_id=text(f(f(finding,"scope_identity"),"observation"),"source_id");
+    saved.original_name=text(row,"name");
+    if(!f(row,"id").null()&&!saved.source_id.empty())saved.function_ref=O{
+        {"schema","native-work-function-ref/1"},{"source_id",saved.source_id},{"thread_id",saved.tid},
+        {"field","native_frame_work_facts.functions"},{"id",f(row,"id")},
+        {"parent_id",f(row,"parent_id")},{"source_lines",f(row,"source_lines")},
+        {"start_ns",f(row,"start_ns")},{"end_ns",f(row,"end_ns")}};
     for(const auto& interval:rows(f(f(row,"state_intervals_ns"),"running")))
       if(rows(interval).size()==2) {
         const I x=std::max(a,interval.items()[0].integer()),y=std::min(b,interval.items()[1].integer());
@@ -234,6 +244,8 @@ A markers(const std::vector<Slice> &value, std::size_t limit = 16) {
       break;
     out.emplace_back(O{{"thread_id", row.tid},
                        {"name", row.name},
+                       {"source_id",row.source_id},{"original_name",row.original_name},
+                       {"source_function_ref",row.function_ref},
                        {"start_ns", row.start},
                        {"end_ns", row.end}});
   }
@@ -245,6 +257,7 @@ struct Candidate {
   std::string marker;
   A marks;
   A contribution_intervals;
+  A component_observations{};
   std::string direction{},verification{},measurement{};
 };
 void annotate_work(V& cause,const Candidate& row) {
@@ -702,17 +715,15 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                 nodes.end())
           nodes.push_back(match[1].str());
       }
-      std::string title =
-          nodes.empty()
-              ? "脏节点刷新触发长时间布局"
-              : nodes[0] +
-                    (nodes.size() > 1
-                         ? " 等 " + std::to_string(nodes.size()) + " 个节点"
-                         : "") +
-                    " 脏节点刷新触发长时间布局";
+      const std::string title="脏节点刷新触发长时间布局";
       std::string detail =
           std::to_string(dirty.size()) + " 次实际组件更新/标脏；布局实际Running " +
           fixed(double(layout_work) / 1e6) + " ms（排除等待）";
+      if(!nodes.empty()) {
+        detail+="；不同组件标记名 "+std::to_string(nodes.size())+" 个：";
+        for(std::size_t i=0;i<nodes.size();++i){if(i)detail+="、";detail+=nodes[i];}
+        detail+="（不是节点实例数量）";
+      }
       if (!custom.empty())
         detail += "；自定义组件构建 " + std::to_string(custom.size()) +
                   " 次、" + fixed(double(wall(custom)) / 1e6) +
@@ -727,6 +738,15 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                 "ui_layout", false, detail, &marks);
       out.back().impact = out.back().measured = layout_work;
       out.back().contribution_intervals = span_rows(layout_running);
+      const std::regex marker_id(R"(\bid:([^,\s\]]+))");
+      for(const auto& row:dirty) {
+        std::smatch match,id;if(!std::regex_search(row.name,match,node))continue;
+        const bool has_id=std::regex_search(row.name,id,marker_id);
+        out.back().component_observations.emplace_back(O{{"name",match[1].str()},
+            {"marker_instance_id",has_id?V(id[1].str()):V()},{"identity_scope","recorded_marker_local_id"},
+            {"source_id",row.source_id},{"thread_id",row.tid},{"start_ns",row.start},{"end_ns",row.end},
+            {"source_function_ref",row.function_ref}});
+      }
     }
     for (const auto &definition :
          std::vector<std::tuple<std::string, std::string, std::string>>{
@@ -2440,6 +2460,7 @@ A mechanism_causes(const V &finding, const V *baseline,
     if (!row.contribution_intervals.empty())
       out.back()["investigation_detail"] =
           O{{"intervals", row.contribution_intervals}};
+    if(!row.component_observations.empty())out.back()["investigation_detail"]["component_observations"]=row.component_observations;
     annotate_work(out.back(),row);
     if (out.size() == 2)
       break;
@@ -3523,6 +3544,7 @@ A investigated_causes(const V &finding, const V &policy,
       if (!row.contribution_intervals.empty())
         out.back()["investigation_detail"] =
             O{{"intervals", row.contribution_intervals}};
+      if(!row.component_observations.empty())out.back()["investigation_detail"]["component_observations"]=row.component_observations;
       annotate_work(out.back(),row);
     }
   if (depth <

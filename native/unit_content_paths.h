@@ -63,6 +63,13 @@ private:
         std::map<std::string,I>& rejected,const ControlView&,std::string* failure) const;
     std::shared_ptr<const Data> data_;
 };
+// Collect only native saved call references in the containing source; no name/time lookup.
+Value collect_content_preview_seeds(const facts::Store&,const Value& native_paths,
+    const std::string& source_id,I start_ns,I end_ns,std::size_t per_thread_limit,
+    WindowPreviewSeeds&,const ControlView&,I display_lower_ns=-1);
+// Shared hard lower bound for proven preview prefix seeds; analysis range is unchanged.
+I bounded_window_preview_limit(I refresh_period_ns) noexcept;
+I bounded_window_preview_lower(const facts::Store&,I start_ns,I refresh_period_ns) noexcept;
 // Aggregate native submission witnesses in [start,end), not displayed frames
 // or jank counts. A Fence batch association alone cannot establish no drops.
 Value summarize_content_submissions(const Value& paths,I start_ns,I end_ns,const ControlView&);

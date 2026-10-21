@@ -1239,3 +1239,14 @@ button,input,select{font:inherit}
 @media(max-width:800px){.root-evidence-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.root-problem-dossier>header,.root-evidence-toolbar{align-items:flex-start;flex-direction:column}.root-scope-select{align-items:flex-start;flex-direction:column}}
 .frame-actionable-advice{border-left:3px solid #a4b5c8;background:#f8fafc;padding:12px 16px;margin:10px 0;font-size:13px;line-height:1.7}
 .frame-actionable-advice p{margin:6px 0;overflow-wrap:anywhere}.frame-actionable-advice small{color:#64748b}
+
+/* Native cause categories: independent, cause-bound facts; saved rows remain paged. */
+.root-category-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.root-category-grid>section{min-width:0;padding:12px;border:1px solid #e5eaf0;border-radius:6px}
+.root-category-grid h3{font-size:14px;margin:0 0 10px}
+.root-category-grid .data-table{width:100%;min-width:0}
+.root-category-phenomenon,.root-category-advice{grid-column:1/-1}
+.root-bound-proposal+ .root-bound-proposal{border-top:1px solid #e5eaf0;padding-top:12px;margin-top:12px}
+@media(max-width:800px){.root-category-grid{grid-template-columns:minmax(0,1fr)}}
+.lens-tables>.system-details{margin:0;padding:0;border:0}
+.system-details>summary{padding:10px 14px 14px}

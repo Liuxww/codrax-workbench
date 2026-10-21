@@ -366,5 +366,56 @@ void bounded_preview_seed_identity_and_cancellation() {
     cancelled=0;index.window_preview_seeds(100,decision,95,241,80,stopped,control);
     require(stopped.calls_by_thread==seeds.calls_by_thread,"cancel recovery must retain exact seed identity");
 }
-int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();bounded_preview_seed_identity_and_cancellation();
+void content_preview_refs_are_source_owned_and_bounded() {
+    auto s=fixture();s.functions[102][1].parent=0;
+    ContentPathIndex index(s,{});const auto validation=index.observe(100,150,180,{});
+    const auto& paths=validation.at("paths");require(paths.items().size()==1,"one real producer in half-open scope");
+    const auto& producer=paths.items()[0].at("producer");
+    require(producer.at("source_call_index").integer(-1)==1&&producer.at("source_line").integer()==153,
+        "thread Store position must not become the ftrace source line");
+    WindowPreviewSeeds seeds;seeds.roles_by_thread[100]="main";
+    const auto audit=collect_content_preview_seeds(s,paths,"A",150,180,80,seeds,{});
+    require(seeds.calls_by_thread.at(102)==std::vector<I>({1,0}),"producer and actual callback are pinned by original identity");
+    require(seeds.roles_by_thread.at(100)=="main"&&audit.at("unavailable_proof_count").integer()==0,
+        "existing core roles remain intact");
+    WindowPreviewSeeds outside;collect_content_preview_seeds(s,paths,"A",154,180,80,outside,{});
+    require(outside.calls_by_thread.empty(),"earlier producer must not count merely because callback overlaps window");
+    auto foreign=paths;foreign.items()[0]["source_id"]="B";
+    WindowPreviewSeeds rejected;const auto mismatch=collect_content_preview_seeds(s,foreign,"A",150,180,80,rejected,{});
+    require(rejected.calls_by_thread.empty()&&mismatch.at("unavailable_proof_count").integer()==1,
+        "same thread and call index from another source cannot bind");
+    WindowPreviewSeeds capped;for(I tid=1;tid<=8;++tid)capped.roles_by_thread[tid]="core";
+    const auto cap=collect_content_preview_seeds(s,paths,"A",150,180,80,capped,{});
+    require(capped.threads_truncated&&capped.calls_by_thread.empty()&&cap.at("omitted_proof_count").integer()>0,
+        "eight-thread cap is explicit without silently adding another producer");
+    WindowPreviewSeeds one;collect_content_preview_seeds(s,paths,"A",150,180,1,one,{});
+    require(one.calls_by_thread.at(102).size()==1&&one.calls_truncated.at(102),"per-thread pin cap is explicit");
+    s.metadata["source_ref_kind"]="sqlite_row_id";ContentPathIndex sql(s,{});
+    const auto sqlpaths=sql.observe(100,150,180,{}).at("paths");
+    require(sqlpaths.items()[0].at("producer").at("source_row_id").integer()==153&&
+        sqlpaths.items()[0].at("producer").at("source_call_index").integer()==1,"SQLite rowid and Store index remain distinct");
+    WindowPreviewSeeds sqlseeds;collect_content_preview_seeds(s,sqlpaths,"SQL",150,180,80,sqlseeds,{});
+    require(sqlseeds.calls_by_thread.at(102).size()==2,"SQLite proof resolves through exact saved position");
+    std::uint32_t cancelled=1;ControlView control;control.cancelled=&cancelled;WindowPreviewSeeds stopped;
+    bool cancelled_seen=false;try{collect_content_preview_seeds(s,sqlpaths,"SQL",150,180,80,stopped,control);}
+    catch(const std::runtime_error&){cancelled_seen=true;}
+    require(cancelled_seen&&stopped.calls_by_thread.empty(),"pre-cancel does not publish partial pins");
+    cancelled=0;collect_content_preview_seeds(s,sqlpaths,"SQL",150,180,80,stopped,control);
+    require(stopped.calls_by_thread==sqlseeds.calls_by_thread,"cancel recovery preserves exact seed identities");
+    auto prior_store=fixture();prior_store.first=90;
+    ContentPathIndex prior_index(prior_store,{});
+    const auto links=prior_index.reverse_fence(210,251,150,"com.example.app",{});
+    const Value prior_paths=Array{links.back().evidence};
+    WindowPreviewSeeds strict,prior;
+    collect_content_preview_seeds(prior_store,prior_paths,"A",210,251,80,strict,{});
+    require(strict.calls_by_thread.empty(),"window counts/default seeds cannot include a prior submission");
+    collect_content_preview_seeds(prior_store,prior_paths,"A",210,251,80,prior,{},150);
+    require(prior.calls_by_thread.count(102)==1,"proven in-window Fence batch can seed bounded prior callback/producer context");
+    auto incomplete=prior_paths;std::get<Object>(incomplete.items()[0].data).erase("buffer_sequence");
+    WindowPreviewSeeds unknown;collect_content_preview_seeds(prior_store,incomplete,"A",210,251,80,unknown,{},150);
+    require(unknown.calls_by_thread.empty(),"missing queue/sequence cannot authorize prior preview context");
+    require(bounded_window_preview_lower(prior_store,1000000000,100000000)==900000000,
+        "preview prefix shares the existing 100ms hard bound");
+}
+int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();bounded_preview_seed_identity_and_cancellation();content_preview_refs_are_source_owned_and_bounded();
     std::cout<<"content paths: dual producer, Binder, identity, bounds, missing evidence, interval limits and cancellation passed\n";}

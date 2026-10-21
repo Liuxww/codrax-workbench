@@ -302,6 +302,18 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
             wanted.update(identity for identity in members[:MAX_SAMPLES] if identity in findings)
     ungrouped = [identity for identity in findings if identity not in grouped]
     wanted.update(ungrouped[:MAX_SAMPLES])
+    # Native representative references are already selected by the producer.
+    # Keep only these additional frame summaries; no new grouping or selection.
+    directory = _dict(result.get('root_cause_categories'))
+    if directory.get('schema') == 'native-root-cause-categories/1':
+        for category in _rows(directory.get('categories'))[:MAX_CASES]:
+            members = _rows(_dict(category).get('members'))
+            for app in _rows(_dict(category).get('application_distribution')):
+                for position in _rows(_dict(app).get('representative_member_indices'))[:MAX_SAMPLES]:
+                    if type(position) is int and 0 <= position < len(members):
+                        identity = _dict(members[position]).get('observation_id')
+                        if identity in findings and len(wanted) < MAX_SAMPLE_DETAILS:
+                            wanted.add(identity)
     compact = frame_items.iter_summaries if hasattr(frame_items, 'iter_summaries') else lambda: iter(frame_items)
     frames = {}
     rich_frames = {row.get('frame_key'): row for row in _rows(result.get('_report_frame_evidence'))}
@@ -391,7 +403,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
             samples_omitted=max(0, len(members)-MAX_SAMPLES)))
     coverage = _dict(result.get('coverage'))
     attribution = _dict(result.get('impact_attribution'))
-    return dict(schema=SCHEMA, cases=cases, cases_omitted=max(0, len(groups)-MAX_CASES),
+    view = dict(schema=SCHEMA, cases=cases, cases_omitted=max(0, len(groups)-MAX_CASES),
         samples={identity: sample(identity) for identity in findings if identity in wanted},
         scope_views={level: list(views.values()) for level, views in scope_views.items()},
         scope_omitted_observations=scope_omitted,
@@ -405,6 +417,14 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
             signature_catalogue_complete=validation.get('signature_catalogue_complete')),
         ungrouped=dict(count=len(ungrouped), sample_ids=ungrouped[:MAX_SAMPLES],
             samples_omitted=max(0, len(ungrouped)-MAX_SAMPLES)))
+    from .root_category_projection import project_categories
+    categories = project_categories(result, frames, max_cases=MAX_CASES, max_samples=MAX_SAMPLES)
+    if categories is not None:
+        view['cases'] = categories['cases']
+        view['cases_omitted'] = categories['cases_omitted']
+        view['samples'].update(categories['samples'])
+        view['category_schema'] = categories['schema']
+    return view
 
 
 def attach_to_report(report, result, *, frame_items=()):

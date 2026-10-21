@@ -1973,15 +1973,23 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     decision["fence_markers"]=Value(markers);
     if(!content_link_diagnostics.null())decision["content_link_diagnostics"]=content_link_diagnostics;
     if(!content_paths.empty())decision["content_paths"]=Value(content_paths);
-    if(content_indices&&!bounded_fence) {
+    std::map<I,Value> observed_content_by_pid;
+    if(content_indices) {
         auto& index=(*content_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         std::set<I> pids;
+        if(application_tid>0)if(const auto* owner=store.process_id(application_tid)) {
+            pids.insert(*owner);
+            if(*owner>0)decision["content_observation_context"]=Object{
+                {"source_id",sources.entries[*source].descriptor.at("source_id")},
+                {"application_thread_id",application_tid},{"application_process_id",*owner},
+                {"start_ns",start},{"end_ns",end},{"basis","native_selected_application_process"}};
+        }
         for(const auto& frame:frames)if(const auto* owner=store.process_id(frame.at("thread_id").integer(-1)))pids.insert(*owner);
         for(const auto& path:content_paths)if(path.at("process_id").integer(-1)>0)pids.insert(path.at("process_id").integer());
         Array submissions=content_paths;
         for(const auto pid:pids) {
-            const auto observed=index->observe(pid,start,end,control);
+            auto& observed=observed_content_by_pid[pid];observed=index->observe(pid,start,end,control);
             for(const auto& path:observed.at("paths").items())submissions.push_back(path);
         }
         decision["content_submission_summaries"]=perfsage::unit::summarize_content_submissions(Value(submissions),start,end,control);
@@ -1999,7 +2007,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 if(const auto* owner=store.process_id(frame.at("thread_id").integer(-1)))pids.insert(*owner);
             bool independent=false;
             for(const auto pid:pids) {
-                const auto observed=paths->observe(pid,start,end,control);
+                const auto cached=observed_content_by_pid.find(pid);
+                const auto observed=cached!=observed_content_by_pid.end()?cached->second:paths->observe(pid,start,end,control);
                 independent|=!observed.at("paths").items().empty();
                 if(!observed.at("paths").items().empty())decision["content_path_validation"]=observed;
             }
@@ -2021,8 +2030,12 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         const auto key=std::make_pair(*source,row.at("row").integer(-1));
         const auto seeds=plan.window_preview_seeds.find(key);
         const auto index=content_indices->find(*source);
-        if(seeds!=plan.window_preview_seeds.end()&&index!=content_indices->end()&&index->second)
+        if(seeds!=plan.window_preview_seeds.end()&&index!=content_indices->end()&&index->second) {
             index->second->window_preview_seeds(application_tid,decision,start,end,80,seeds->second,control);
+            decision["content_preview_audit"]=collect_content_preview_seeds(store,decision.at("observed_content_paths"),
+                text(sources.entries[*source].descriptor.at("source_id")),start,end,80,seeds->second,control,
+                perfsage::unit::bounded_window_preview_lower(store,start,decision.at("refresh_period_ns").integer(0)));
+        }
     }
     for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].observation["frame_decision"]=decision;
     if(!submission.null())for(std::size_t i=begin;i<plan.scopes.size();++i)

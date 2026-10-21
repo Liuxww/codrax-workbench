@@ -70,16 +70,17 @@
       (sample.frame_key ? `<button type="button" class="pager-btn" data-sce-frame="${esc(sample.frame_key)}">查看这帧</button>` : '')+`</header>`+
       `<p class="root-evidence-location">${esc(location || '范围归属未记录')} · ${sample.baseline_matched===true?'已有基线帧匹配（不等于因果成立）':sample.baseline_matched===false?'无可信逐帧配对':'未记录逐帧配对'}</p>`+
       `<div class="root-object-list">${objects.length ? objects.map(object=>`<span><small>${esc(object.kind)}</small><strong>${esc(object.name)}</strong>${object.thread_id!=null?`<small>TID ${esc(object.thread_id)}</small>`:''}</span>`).join('') : note('具体责任对象未记录，不能从线程名或父函数猜测。')}</div>`+
-      `<div class="root-cause-chain">${causes.length ? causes.map((cause,index)=>`<section><div><span class="root-check-status ${esc(cause.status)}">${esc(word(cause.status))}</span> <strong>${esc(title(cause.title))}</strong></div><p>${esc(cause.evidence || '未保存具体解释依据。')}</p><small>${index===0?'原首条结论':'追加解释'} · ${esc(mechanismName(cause.mechanism))} · 保存影响 ${esc(ms(cause.impact_duration_ns))}</small></section>`).join('') : note('该样本没有保存根因结论，仍需继续调查。')}</div>`+
+      `<div class="root-cause-chain">${causes.length ? causes.map((cause,index)=>`<section><div><span class="root-check-status ${esc(cause.status)}">${esc(word(cause.status))}</span> <strong>${esc(title(cause.title))}</strong></div><p>${esc(cause.evidence || '未保存具体解释依据。')}</p><small>${sample.category_member?'当前类别对应原因':index===0?'原首条结论':'追加解释'} · ${esc(sample.category_member?(mechanisms[cause.mechanism]||'已保存的独立原因'):mechanismName(cause.mechanism))} · ${sample.category_member?'影响时长':'保存影响'} ${esc(ms(cause.impact_duration_ns))}</small></section>`).join('') : note('该样本没有保存根因结论，仍需继续调查。')}</div>`+
+      (sample.category_member&&rows(sample.cause_intervals).length?`<details class="root-sample-extra"><summary>该原因已保存的时间范围</summary><p>当前Trace · TID ${esc(sample.root_thread_id)} · 半开区间</p>${table(['开始时间','结束时间'],sample.cause_intervals.map(row=>[ms(row.start_ns),ms(row.end_ns)]))}${sample.cause_intervals_omitted?note('其余保存区间请查看帧详情。'):''}</details>`:'')+
       (rows(sample.dependencies).length?`<details class="root-sample-extra" open><summary>已保存的阻塞链取证范围</summary>${rows(sample.dependencies).map(row=>dependencyMarkup(row,sources)).join('')}</details>`:'')+
       (sample.causes_omitted ? note(`另有 ${sample.causes_omitted} 条解释未在此展开，请查看帧详情。`) : '')+
-      `<details class="root-sample-extra"><summary>逐机制检查与排除边界${checks.length ? `（展示 ${checks.length} 条）` : '（未记录）'}</summary>`+
+      (sample.category_member?'':`<details class="root-sample-extra"><summary>逐机制检查与排除边界${checks.length ? `（展示 ${checks.length} 条）` : '（未记录）'}</summary>`+
       note('有反证只针对所列样本与具体机制；不适用不等于反证，未列出也不代表已经检查。不同机制可以并存。')+
       (checks.length ? table(['具体机制','检查结果','检查依据','检查范围','保存覆盖','保存影响'],checks.map(check=>[
         mechanismName(check.mechanism),check.status_label,check.reason,scopeText(check.scope,sources),
         coverageText(Object.keys(check.coverage||{}).length?check.coverage:check.scope?.coverage),ms(check.impact_duration_ns)])) :
         note('未保存逐机制检查记录，不能声称已排除其他机制。'))+
-      (sample.checks_omitted ? note(`另有 ${sample.checks_omitted} 条已保存检查未在此展开。`) : '')+`</details>`+
+      (sample.checks_omitted ? note(`另有 ${sample.checks_omitted} 条已保存检查未在此展开。`) : '')+`</details>`)+
       (distinct.length ? `<section class="root-next-evidence"><strong>其余机制检查与缺口</strong>`+
         note('以下限制只对应各条记录的机制与范围，不撤销上方已支持的样本结论。')+
         `<ul>${distinct.map(gap=>`<li><strong>${esc(mechanismName(gap.mechanism))} · ${esc(gap.reason)}</strong>：${esc(gap.next_step)}`+
@@ -102,7 +103,38 @@
     return sampleMarkup(samples[0])+(samples.length>1?`<details class="root-more-samples"><summary>展开其他 ${samples.length-1} 个样本</summary>${samples.slice(1).map(sampleMarkup).join('')}</details>`:'');
   }
 
+  function categoryApplications(item, page=0) {
+    const applications=rows(item.application_distribution),size=20;
+    const pages=Math.max(1,Math.ceil(applications.length/size));
+    page=Math.max(0,Math.min(page,pages-1));
+    return (applications.length?table(['应用','关联目标观测','Trace来源'],applications.slice(page*size,page*size+size).map(row=>[
+      row.app_name || '应用未记录',number(row.observation_count),number(row.source_count)])):note('未保存可明确归属的应用分布。'))+
+      (pages>1?`<div class="pager"><button type="button" class="pager-btn" data-root-app-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>第 ${page+1} / ${pages} 页 · 共 ${applications.length} 个应用</span><button type="button" class="pager-btn" data-root-app-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'');
+  }
+  function proposalMarkup(proposal) {
+    return `<section class="root-bound-proposal"><strong>${esc(proposal.title || '已保存的处理方向')}</strong>`+
+      note(proposal.presentation_note || '候选处理方向；实施条件与收益尚需验证。')+
+      (proposal.application?`<small>对应应用：${esc(proposal.application)}</small>`:'')+
+      [proposal.goal,proposal.strategy].filter(Boolean).map(value=>`<p>${esc(value)}</p>`).join('')+
+      (rows(proposal.verification_plan).length?`<p>验证：${rows(proposal.verification_plan).map(esc).join('；')}</p>`:'')+
+      (rows(proposal.risks).length?`<p>风险：${rows(proposal.risks).map(esc).join('；')}</p>`:'')+
+      note(proposal.benefit_verified===true?'保存记录包含收益验证；具体结果请查看对应帧详情。':'尚未验证优化收益。')+`</section>`;
+  }
+  function categoryMarkup(item, data) {
+    return `<article class="root-problem-dossier" data-native-root-category="${esc(item.id)}"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>${esc(number(item.member_count))} 个关联目标观测</strong></header>`+
+      `<p>${esc(mechanisms[item.mechanism]||'已保存的独立原因')} · ${esc(number(item.source_count))} 个Trace来源</p>`+
+      note('同类机制与具体对象合并展示；跨应用出现不等于由同一处代码缺陷造成。一个观测可关联多个独立原因。')+
+      `<div class="root-category-grid"><section><h3>应用分布</h3><div data-root-category-apps="${item.category_index}">${categoryApplications(item)}</div></section>`+
+      `<section><h3>影响范围</h3><p>关联 ${esc(number(item.member_count))} 个目标观测 · ${esc(number(item.source_count))} 个Trace来源</p>`+
+      (Number.isFinite(item.contribution_union_ns)&&item.contribution_union_status==='saved_exact_intervals'?`<p>影响时长 ${esc(ms(item.contribution_union_ns))}（按保存的来源和线程区间去重）</p>`:note('该类别的去重影响时长尚未单独完整量化。'))+`</section>`+
+      `<section class="root-category-phenomenon"><h3>问题现象</h3>${samplesMarkup(item.sample_ids,data)}`+
+      (item.binding_incomplete?note('部分保存证据暂未完整读取；仅展示可明确对应此原因的内容。'):'')+
+      (item.samples_omitted?note('此处展示已保存代表记录，其余对应原因保留在帧详情中；不从代表样本推算总体。'):'')+`</section>`+
+      (rows(item.proposals).length?`<section class="root-category-advice"><h3>优化建议</h3>${rows(item.proposals).map(proposalMarkup).join('')}</section>`:'')+`</div></article>`;
+  }
+
   function caseMarkup(item, data) {
+    if(item.native_category)return categoryMarkup(item,data);
     return `<article class="root-problem-dossier"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>${esc(number(item.member_count))} 个关联目标观测</strong></header>`+
       `<p class="root-evidence-location">${esc(mechanismName(item.mechanism))} · ${esc(item.validation_status==='single_source'?'当前仅单来源证据，复现范围有限':word(item.validation_status))}</p>`+
       (item.evidence ? `<p>${esc(item.evidence)}</p>` : '')+
@@ -143,7 +175,7 @@
       document.getElementById('rootEvidenceSummary').innerHTML = summaryMarkup(data.summary || {});
       const render = () => {
         const query = (search?.value || '').trim().toLocaleLowerCase();
-        const filtered = all.filter(item=>!query || JSON.stringify([item.title,item.mechanism,rows(item.sample_ids).map(id=>{
+        const filtered = all.filter(item=>!query || JSON.stringify([item.title,item.mechanism,rows(item.application_distribution).map(row=>row.app_name),rows(item.sample_ids).map(id=>{
           const row=data.samples?.[id]||{};return [row.app_name,row.test_scene_name,row.operation,row.objects];
         })]).toLocaleLowerCase().includes(query));
         const pages = Math.max(1, Math.ceil(filtered.length/8));
@@ -156,6 +188,15 @@
           pager.querySelector('[data-root-next]')?.addEventListener('click',()=>{page++;render();});
         }
       };
+      if(host._rootApplicationPager)host.removeEventListener?.('click',host._rootApplicationPager);
+      host._rootApplicationPager=event=>{
+        const button=event.target.closest?.('[data-root-app-page]');
+        const container=button?.closest('[data-root-category-apps]');
+        if(!container||button.disabled)return;
+        const item=all.find(row=>row.native_category&&String(row.category_index)===container.dataset.rootCategoryApps);
+        if(item)container.innerHTML=categoryApplications(item,Number(button.dataset.rootAppPage));
+      };
+      host.addEventListener?.('click',host._rootApplicationPager);
       search?.addEventListener('input',()=>{page=0;render();});
       render();
       const ungrouped=document.getElementById('rootEvidenceUngrouped');
@@ -176,7 +217,7 @@
       select.addEventListener('change',render);render();
     });
   }
-  globalThis.CodraxRootCauseEvidence = Object.freeze({mount,mountApplications,sampleMarkup,caseMarkup,summaryMarkup});
+  globalThis.CodraxRootCauseEvidence = Object.freeze({mount,mountApplications,sampleMarkup,caseMarkup,summaryMarkup,categoryApplications});
   const init=()=>mount(document,typeof REPORT_DATA==='object'?REPORT_DATA.root_cause_evidence:null);
   if(typeof document!=='undefined'){
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();

@@ -111,6 +111,7 @@ int main() {
             {"continuation",facts::Object{}},{"continuation_request",Value()}}}};
     auto investigated=investigate_scopes(sources,plan,measured_scopes,comparisons,*query,analysis_policy,budget,control);
     assert(investigated.findings.items().size()==1);
+    assert(std::holds_alternative<facts::Object>(investigated.findings.items()[0].data));
     assert(investigated.decisions.items().size()>=1);
     assert(investigated.diagnostics.at("status").text()=="complete");
     assert(!investigated.explanation_receipts.items().empty());

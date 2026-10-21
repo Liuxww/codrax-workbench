@@ -11,6 +11,11 @@ def _hypothesis_title(hypothesis):
         return hypothesis.get('summary') or '原因待确认'
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'
+    saved_display=hypothesis.get('root_cause_display') or {}
+    if (isinstance(saved_display,dict) and saved_display.get('schema')=='native-root-cause-display/1' and
+            saved_display.get('mechanism')==(hypothesis.get('mechanism') or hypothesis.get('root_cause_id')) and
+            isinstance(saved_display.get('title'),str) and saved_display['title']):
+        return saved_display['title']
     detail=hypothesis.get('sleep_detail') or {}
     if (hypothesis.get('mechanism')=='synchronous_wait' and
             detail.get('blocker_thread_name') and detail.get('contribution_ns',0)>0):

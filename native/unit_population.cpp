@@ -1959,6 +1959,84 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 {"reason","所选应用帧及同进程逐帧 RenderThread 调用中的绘制／提交进度；不证明全部目标内容供给或真实送显"},
                 {"conclusion_scope","observed_candidate_application_frames"},{"causal_claim",false}};
         }
+        // A positive local submission observation is a display classification,
+        // not a fabricated frame match, first cause or buffer presentation claim.
+        const bool prior_submission_domain=short_observation&&progress_observed&&!supported_window&&
+            (str(window.submission,"submission_classification")=="application_not_submitted"||
+             str(window.submission,"submission_classification")=="application_not_drawn");
+        if((str(frame_decision,"kind")=="no_frame"||prior_submission_domain)&&!supported_window) {
+            const auto* context=get(frame_decision,"content_observation_context");
+            const auto source_id=context?str(*context,"source_id"):std::string();
+            const I pid=context?int_at(*context,"application_process_id").value_or(-1):-1;
+            const I main=context?int_at(*context,"application_thread_id").value_or(-1):-1;
+            const I start=context?int_at(*context,"start_ns").value_or(-1):-1;
+            const I end=context?int_at(*context,"end_ns").value_or(-1):-1;
+            A members;std::set<I> threads;I eligible_members=0;bool members_truncated=false;
+            const bool context_known=!source_id.empty()&&source_id==str(window.window,"source_id")&&pid>0&&main>0&&end>start&&
+                str(*context,"basis")=="native_selected_application_process";
+            if(context_known&&!prior_submission_domain)
+                if(const auto* summaries=array(get(frame_decision,"content_submission_summaries")))for(const auto& summary:*summaries) {
+                    const I tid=int_at(summary,"thread_id").value_or(-1);
+                    if(tid<=0||tid==main||int_at(summary,"process_id").value_or(-1)!=pid||
+                       int_at(summary,"start_ns").value_or(-1)!=start||int_at(summary,"end_ns").value_or(-1)!=end||
+                       int_at(summary,"submitted_frame_count").value_or(0)<=0||str(summary,"status")!="supported"||
+                       str(summary,"count_basis")!="unique_producer_submission_in_half_open_range")continue;
+                    threads.insert(tid);++eligible_members;
+                    if(members.size()>=80){members_truncated=true;continue;}
+                    members.emplace_back(O{{"source_id",source_id},{"thread_id",tid},
+                        {"thread_name",copy(get(summary,"thread_name"))},{"process_id",pid},
+                        {"submitted_frame_count",copy(get(summary,"submitted_frame_count"))},
+                        {"count_basis",copy(get(summary,"count_basis"))},{"path",copy(get(summary,"path"))}});
+                }
+            if(context_known&&prior_submission_domain)if(const auto* paths=array(get(frame_decision,"content_paths"))) {
+                std::set<std::pair<I,I>> seen;
+                for(const auto& path:*paths) {
+                    const auto* producer=get(path,"producer");const auto* fence=get(path,"present_fence");
+                    if(!producer||!fence)continue;
+                    const I tid=int_at(*producer,"thread_id").value_or(-1),call=int_at(*producer,"source_call_index").value_or(-1);
+                    const I a=int_at(*producer,"start_ns").value_or(-1),b=int_at(*producer,"end_ns").value_or(-1);
+                    const auto kind=str(path,"path"),refkind=str(*producer,"refkind");
+                    const auto* closed=get(*fence,"closed");
+                    if(tid<=0||tid==main||call<0||a<0||b<=a||b>start||int_at(path,"process_id").value_or(-1)!=pid||
+                       (kind!="surfaceview_blast"&&kind!="native_egl"&&kind!="renderthread_self_driven")||
+                       str(path,"association")!="binder_queue_sequence_cycle_batch"||str(path,"submission_witness")!="consumer_acquired"||
+                       int_at(path,"queue_id").value_or(-1)<0||int_at(path,"buffer_sequence").value_or(-1)<0||
+                       str(*producer,"source_context")!="containing_native_source"||
+                       (refkind!="thread_function_index"&&refkind!="sqlite_row_id")||
+                       (!str(path,"source_id").empty()&&str(path,"source_id")!=source_id)||
+                       (!str(*producer,"source_id").empty()&&str(*producer,"source_id")!=source_id)||
+                       int_at(*fence,"start_ns").value_or(end)>=end||int_at(*fence,"end_ns").value_or(-1)<=start||
+                       !closed||!std::holds_alternative<bool>(closed->data)||!std::get<bool>(closed->data)||
+                       !seen.insert({tid,call}).second)continue;
+                    threads.insert(tid);++eligible_members;
+                    if(members.size()>=80){members_truncated=true;continue;}
+                    members.emplace_back(O{{"source_id",source_id},{"thread_id",tid},{"process_id",pid},
+                        {"thread_name",copy(get(path,"thread_name"))},{"path",kind},{"submitted_frame_count",I(0)},
+                        {"linked_prior_submission_count",I(1)},{"submit_start_ns",a},{"submit_end_ns",b},
+                        {"count_basis","unique_source_thread_producer_call_linked_to_in_window_fence_batch"},
+                        {"queue_id",copy(get(path,"queue_id"))},{"buffer_sequence",copy(get(path,"buffer_sequence"))},
+                        {"producer_ref",*producer},{"present_fence_ref",*fence}});
+                }
+            }
+            if(!members.empty()) {
+                std::string thread_name=threads.size()==1?str(members.front(),"thread_name"):std::string();
+                if(thread_name.empty()&&threads.size()==1)thread_name="TID "+std::to_string(*threads.begin());
+                const auto title=std::string("\u5e94\u7528\u5b50\u7ebf\u7a0b")+thread_name+(prior_submission_domain?
+                    "\u7a97\u524d\u72ec\u7acb\u63d0\u4ea4 Buffer\uff08\u5173\u8054\u672c\u7a97 Fence \u6279\u6b21\uff09":"\u72ec\u7acb\u63d0\u4ea4 Buffer");
+                const std::string reason=prior_submission_domain?
+                    "\u540c\u4e00\u5e94\u7528\u5b50\u7ebf\u7a0b\u7684\u7a97\u524d\u63d0\u4ea4\u5df2\u901a\u8fc7 queue/sequence \u5173\u8054\u672c\u7a97 Fence \u5408\u6210\u6279\u6b21\uff1b\u7a97\u5185\u63d0\u4ea4\u8ba1\u6570\u4ecd\u4e3a0\uff0c\u9010 Buffer \u5448\u73b0\u4ecd\u672a\u786e\u8ba4":
+                    "\u672c\u65f6\u95f4\u7a97\u5185\u5df2\u89c2\u5bdf\u5230\u6240\u9009\u5e94\u7528\u5b50\u7ebf\u7a0b\u7684\u72ec\u7acb Buffer \u63d0\u4ea4\uff1b\u672a\u5339\u914d Fence \u5173\u8054\u5e94\u7528\u5e27\uff0c\u9010 Buffer \u5448\u73b0\u4ecd\u672a\u786e\u8ba4";
+                content_primary=O{{"source","native_content_submission"},{"root_cause_id","content_submission_observed"},
+                    {"mechanism","content_submission_observed"},{"status","supported"},{"summary",title},
+                    {"reason",reason},
+                    {"conclusion_scope",prior_submission_domain?"selected_application_prior_submission_linked_to_requested_fence_batch":
+                        "selected_application_independent_submission_in_requested_window"},
+                    {"source_id",source_id},{"start_ns",start},{"end_ns",end},{"members",std::move(members)},
+                    {"member_budget",I(80)},{"eligible_member_count",eligible_members},{"members_truncated",members_truncated},
+                    {"causal_claim",false},{"presentation_claim",false},{"visual_jank_disposition","unresolved"}};
+                conclusion=title;
+            }
+        }
         if(str(frame_decision,"kind")=="long_frame") {
             for(const auto& detail:details) {
                 const auto* primary=get(detail,"primary_conclusion");

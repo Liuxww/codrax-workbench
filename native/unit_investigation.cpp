@@ -2,6 +2,7 @@
 #include "priority_semantics.h"
 #include "unit_comparison_frame_work.h"
 #include "unit_grouping.h"
+#include "unit_content_paths.h"
 #include "unit_json.h"
 #include "unit_business.h"
 #include "unit_finding_projection.h"
@@ -1069,13 +1070,90 @@ Array exact_state_timeline(const facts::Store& store,const ScopeDescriptor& scop
     return rows;
 }
 
+// Display-only source columns for a content thread. No mechanism query or root is run.
+void append_content_preview_participant(const SourceEntry& source,const ScopeDescriptor& window,
+        I tid,const std::string& role,const std::vector<I>& pins,UnitQueryPort& query,
+        Array& tracks,std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>>& participants,
+        const ControlView& control) {
+    const auto& store=*source.store;const auto& functions=store.function_rows(tid);
+    ScopeDescriptor local;local.ordinal=window.ordinal;local.source_index=window.source_index;
+    local.tid=tid;local.start_ns=window.start_ns;local.end_ns=window.end_ns;
+    const auto context=perfsage::trace_preview_calls(query.thread_handle(window.source_index,tid),
+        window.start_ns,window.end_ns,81,control.cancelled);
+    std::set<I> selected;bool truncated=false,ancestor_gap=false;
+    const auto pin=[&](I index,bool required) {
+        std::set<I> chain,seen;I current=index;
+        while(current>=0&&std::size_t(current)<functions.size()&&seen.insert(current).second) {
+            check_cancel(control);const auto& fn=functions[std::size_t(current)];
+            if(fn.start<window.end_ns&&fn.end>window.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
+            current=fn.parent;if(seen.size()>=128&&current>=0){ancestor_gap=true;break;}
+        }
+        auto combined=selected;combined.insert(chain.begin(),chain.end());
+        if(combined.size()>80){truncated=true;ancestor_gap|=required;return;}selected=std::move(combined);
+    };
+    for(const I index:pins)pin(index,true);
+    for(const I index:context)pin(index,false);
+    truncated|=context.size()>80;
+    auto columns=std::make_shared<std::vector<I>>();columns->reserve(selected.size()*2);
+    for(const I index:selected)columns->insert(columns->end(),{I(0),index});
+    auto evidence=std::make_shared<ScopeEvidence>();evidence->scope=local;evidence->lifetime=columns;
+    evidence->metadata=Object{{"coverage",Object{{"complete",false}}}};
+    evidence->source_calls={columns->data(),columns->size()};
+    const auto& states=store.state_rows(tid);
+    const auto first=std::lower_bound(states.begin(),states.end(),window.start_ns,[](const facts::State& state,I time){return state.end<=time;});
+    const auto last=std::lower_bound(first,states.end(),window.end_ns,[](const facts::State& state,I time){return state.start<time;});
+    const auto count=std::size_t(last-first);Array rows;I known=0;
+    for(std::size_t n=0;n<std::min<std::size_t>(180,count);++n) {
+        check_cancel(control);const auto index=count<=180?n:n*(count-1)/179;const auto& state=first[index];
+        if(state.kind<1||state.kind>5)continue;
+        const I a=std::max(window.start_ns,state.start),b=std::min(window.end_ns,state.end);if(b<=a)continue;known+=b-a;
+        static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
+        rows.emplace_back(Object{{"id","state:"+std::to_string(tid)+":"+std::to_string(std::size_t(first-states.begin())+index)},
+            {"state",labels[state.kind]},{"start_ns",a},{"end_ns",b},{"source_state_index",I(std::size_t(first-states.begin())+index)}});
+    }
+    tracks.emplace_back(Object{{"thread_id",tid},{"thread_role",role},{"states",std::move(rows)},
+        {"calls_truncated",truncated},{"ancestor_gap",ancestor_gap},{"states_truncated",count>180},
+        {"coverage",Object{{"complete",known==window.end_ns-window.start_ns&&count<=180}}}});
+    participants.emplace_back(std::move(local),std::move(evidence));
+}
+Value append_saved_content_preview_participants(const SourceEntry& source,const ScopeDescriptor& scope,
+        ScopeQueryPort& query,Array& tracks,
+        std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>>& preview_participants,
+        WindowPreviewSeeds& content_seeds,const ControlView& control) {
+    Value content_preview_audit;const auto* store=source.store;
+    const auto& content_paths=member(member(scope.observation,"content_path_validation"),"paths");
+        if(!value_array(content_paths).empty())if(auto* native=dynamic_cast<UnitQueryPort*>(&query)) {
+            for(const auto& part:preview_participants)content_seeds.roles_by_thread[part.first.tid]=part.first.tid==scope.tid?"main":"render";
+            content_preview_audit=collect_content_preview_seeds(*store,content_paths,
+                value_text(source.descriptor.at("source_id")),scope.start_ns,scope.end_ns,80,content_seeds,control);
+            for(const auto& role:content_seeds.roles_by_thread) {
+                if(std::any_of(preview_participants.begin(),preview_participants.end(),[&](const auto& part){return part.first.tid==role.first;}))continue;
+                const auto found=content_seeds.calls_by_thread.find(role.first);
+                if(found!=content_seeds.calls_by_thread.end())append_content_preview_participant(source,scope,role.first,role.second,
+                    found->second,*native,tracks,preview_participants,control);
+            }
+        }
+    return content_preview_audit;
+}
+
+void qualify_preview_source(Value& preview,const std::string& source) {
+    preview["source_id"]=source;
+    for(auto& track:preview["tracks"].items()) {
+        track["source_id"]=source;
+        for(auto& event:track["events"].items()){event["source_id"]=source;event["thread_id"]=track.at("thread_id");}
+    }
+    for(const char* field:{"relations","selection_events"})
+        if(auto* value=std::get_if<Array>(&preview[field].data))for(auto& row:*value)row["source_id"]=source;
+}
+
 // Extract bounded facts with intact source IDs and nesting. Python owns the
 // report's relative time units, labels and track/event display envelope.
 Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const Array& native_tracks,
         const std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>>& participants,
         const Value& dependency_graph,const ControlView& control,
-        std::size_t visible_thread_limit=std::numeric_limits<std::size_t>::max()) {
-    Array tracks,relations;I observed=0,emitted=0,relation_count=0,unavailable_relations=0;
+        std::size_t visible_thread_limit=std::numeric_limits<std::size_t>::max(),
+        const WindowPreviewSeeds* content_seeds=nullptr) {
+    Array tracks,relations,content_marks;I observed=0,emitted=0,relation_count=0,unavailable_relations=0;
     bool truncated=false,coverage_complete=true;std::set<I> visible,base_threads;
     std::set<std::string> seen_relations;
     for(const auto& part:participants){visible.insert(part.first.tid);base_threads.insert(part.first.tid);}
@@ -1085,6 +1163,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             std::to_string(wake.stamp)+":"+std::to_string(wake.line);
         if(!seen_relations.insert(id).second)return;
         ++relation_count;if(relations.size()>=64)return;
+        if(!visible.count(tid)&&visible.size()>=visible_thread_limit){truncated=true;++unavailable_relations;return;}
         visible.insert(tid);
         if(visible.count(wake.waker)||visible.size()<visible_thread_limit)visible.insert(wake.waker);
         else {truncated=true;++unavailable_relations;}
@@ -1210,6 +1289,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         const auto* recorded_name=store.thread_name(local.tid);
         const auto name=recorded_name?*recorded_name:key;
         const auto& raw=native_tracks[part];
+        if(content_seeds)truncated|=value_bool(member(raw,"calls_truncated"))||value_bool(member(raw,"states_truncated"))||value_bool(member(raw,"ancestor_gap"));
         state_track(raw,local.tid,I(value_array(raw.at("states")).size()));
         const auto& functions=store.function_rows(local.tid);
         std::set<I> candidates;
@@ -1222,8 +1302,23 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                             !perfsage::non_stack_marker(fn.name,fn.asynchronous))candidates.insert(call);
                 }
             }
+        std::set<I> pinned;bool pinned_gap=false;
+        if(content_seeds) {
+            const auto found=content_seeds->calls_by_thread.find(local.tid);
+            if(found!=content_seeds->calls_by_thread.end())for(const I seed:found->second) {
+                I index=seed;std::set<I> seen;
+                while(index>=0&&std::size_t(index)<functions.size()&&seen.insert(index).second) {
+                    const auto& fn=functions[std::size_t(index)];
+                    if(fn.start<scope.end_ns&&fn.end>scope.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
+                        candidates.insert(index);pinned.insert(index);
+                    }
+                    index=fn.parent;if(seen.size()>=128&&index>=0){pinned_gap=true;break;}
+                }
+            }
+        }
         observed+=I(candidates.size());std::vector<I> ranked(candidates.begin(),candidates.end());
         std::stable_sort(ranked.begin(),ranked.end(),[&](I a,I b){
+            if(pinned.count(a)!=pinned.count(b))return bool(pinned.count(a));
             const auto& x=functions[std::size_t(a)];const auto& y=functions[std::size_t(b)];
             const auto dx=std::min(scope.end_ns,x.end)-std::max(scope.start_ns,x.start);
             const auto dy=std::min(scope.end_ns,y.end)-std::max(scope.start_ns,y.start);
@@ -1253,13 +1348,36 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 {"clipped",fn.start<scope.start_ns||fn.end>scope.end_ns},
                 {"parent_event_id",selected.count(fn.parent)?Value(event_id(fn.parent)):Value()}});
         }
+        if(content_seeds)for(auto& event:slices) {
+            const auto id=value_text(event.at("id"));const auto at=id.rfind(':');if(at==std::string::npos)continue;
+            const I identity=std::stoll(id.substr(at+1));
+            for(const I index:selected) {
+                const auto& fn=functions[std::size_t(index)];
+                const bool sql=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id";
+                if((sql?fn.line:index)!=identity)continue;
+                event["refkind"]=sql?"sqlite_row_id":"thread_function_index";event["source_call_index"]=index;
+                event["source_row_id"]=sql?Value(fn.line):Value();event["source_line"]=fn.line;
+                event["original_start_ns"]=fn.start;event["original_end_ns"]=fn.end;event["closed"]=fn.closed;
+                event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
+                if(pinned.count(index))content_marks.emplace_back(Object{{"id",id},{"thread_id",local.tid},
+                    {"refkind",event.at("refkind")},{"purpose","content_submission_observation"}});
+                break;
+            }
+        }
         truncated|=candidates.size()>selected.size();emitted+=I(slices.size());
         if(!slices.empty()) {
             std::stable_sort(slices.begin(),slices.end(),[](const Value& a,const Value& b){
                 return value_int(a.at("start_ns"),0)<value_int(b.at("start_ns"),0);
             });
-            tracks.emplace_back(Object{{"thread_key",key},{"thread_name",name},{"kind","slice"},
-                {"thread_id",local.tid},{"thread_role",raw.at("thread_role")},{"events",std::move(slices)}});
+            Value track=Object{{"thread_key",key},{"thread_name",name},{"kind","slice"},
+                {"thread_id",local.tid},{"thread_role",raw.at("thread_role")},{"events",std::move(slices)}};
+            if(content_seeds) {
+                track["call_budget"]=80;track["pinned_call_count"]=I(pinned.size());
+                track["calls_truncated"]=candidates.size()>selected.size()||value_bool(member(raw,"calls_truncated"));
+                track["ancestor_gap"]=pinned_gap||!std::includes(selected.begin(),selected.end(),pinned.begin(),pinned.end())||value_bool(member(raw,"ancestor_gap"));
+                track["selection_policy"]="recorded_content_calls_and_ancestors_then_bounded_context";
+            }
+            tracks.push_back(std::move(track));
             visible.insert(local.tid);
         }
     }
@@ -1324,12 +1442,14 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     for(const auto& relation:relations)
         coverage_complete&=value_text(relation.at("target_anchor_status"))=="observed";
     coverage_complete&=unavailable_relations==0&&!value_bool(member(dependency_graph,"truncated"),false);
-    return Object{{"schema","native-frame-preview-facts/1"},
+    Value result=Object{{"schema","native-frame-preview-facts/1"},
         {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
         {"main_thread_key",std::to_string(scope.tid)},{"tracks",std::move(tracks)},
         {"event_count",emitted},{"observed_event_count",observed},{"truncated",truncated},
         {"relations",std::move(relations)},{"relations_truncated",relation_count>64},
         {"coverage_complete",coverage_complete},{"unavailable_relation_count",unavailable_relations}};
+    if(content_seeds)result["selection_events"]=std::move(content_marks);
+    return result;
 }
 
 ProjectedFrame project_absolute_frame(const ScopeDescriptor& scope,const ScopeEvidence& evidence,
@@ -1458,12 +1578,100 @@ bool candidate_is_llm(const Value& hypothesis) {
     return value_text(member(hypothesis,"source"))=="llm"||
         value_text(member(hypothesis,"mechanism"))=="llm_candidate";
 }
+// Bind a saved wait contribution to a saved original call. This is identity
+// projection after the decision, not a second wait/root or function-load rule.
+Value dependency_subject(const Value& finding,const Value& detail,const ControlView& control) {
+    const auto source=value_text(member(finding,"source_id"));const I tid=value_int(member(finding,"thread_id"),-1);
+    const auto& raw=member(finding,"native_frame_work_facts");
+    auto name=value_text(member(finding,"thread_name"));if(name.empty())name=value_text(member(raw,"thread_name"));
+    Value subject=Object{{"schema","native-blocked-subject/1"},{"kind","thread"},
+        {"source_id",source},{"thread_id",tid},{"name",name},{"call_ref",Value()},
+        {"binding_status","thread_only"},{"wait_scope_refs",Array{}},{"gaps",Array{}}};
+    if(source.empty()||tid<=0){subject["binding_status"]="unavailable";subject["gaps"].push("blocked_subject_identity_missing");return subject;}
+    const I blocker=value_int(member(detail,"blocker_thread_id"),-1);
+    const auto& investigation=member(finding,"sleep_investigation");
+    const Value* record=&member(investigation,"top_blocker");
+    if(value_int(member(*record,"thread_id"),-1)!=blocker) {
+        record=nullptr;for(const auto& row:value_array(member(investigation,"blocker_ranking")))
+            if(value_int(member(row,"thread_id"),-1)==blocker){record=&row;break;}
+    }
+    if(!record){subject["gaps"].push("blocked_wait_scopes_unavailable");return subject;}
+    const auto& spans=value_array(member(*record,"segment_contributions"));
+    if(spans.empty()){subject["gaps"].push("blocked_wait_scopes_unavailable");return subject;}
+    struct SubjectCall {I id,start,end,parent;const Value* fact;};
+    std::vector<SubjectCall> calls;
+    for(const auto& fn:value_array(member(raw,"functions"))) {
+        check_cancel(control);const I id=value_int(member(fn,"id"),-1);
+        if(id>=0&&value_int(member(fn,"thread_id"),-1)==tid)calls.push_back({id,value_int(member(fn,"start_ns"),-1),
+            value_int(member(fn,"end_ns"),-1),value_int(member(fn,"parent_id"),-1),&fn});
+    }
+    std::sort(calls.begin(),calls.end(),[](const auto& a,const auto& b){return a.id<b.id;});
+    if(std::adjacent_find(calls.begin(),calls.end(),[](const auto& a,const auto& b){return a.id==b.id;})!=calls.end()) {
+        subject["gaps"].push("blocked_subject_call_identity_ambiguous");return subject;
+    }
+    const auto find_call=[&](I id)->const SubjectCall* {
+        const auto at=std::lower_bound(calls.begin(),calls.end(),id,[](const auto& call,I key){return call.id<key;});
+        return at!=calls.end()&&at->id==id?&*at:nullptr;
+    };
+    std::vector<std::size_t> by_start;by_start.reserve(calls.size());
+    for(std::size_t i=0;i<calls.size();++i)by_start.push_back(i);
+    std::sort(by_start.begin(),by_start.end(),[&](auto a,auto b){return std::make_pair(calls[a].start,calls[a].id)<std::make_pair(calls[b].start,calls[b].id);});
+    std::vector<I> prefix_end;prefix_end.reserve(calls.size());I maximum=-1;
+    for(const auto index:by_start){maximum=std::max(maximum,calls[index].end);prefix_end.push_back(maximum);}
+    check_cancel(control);
+    I selected=-1;bool mixed=false;
+    for(const auto& span:spans) {
+        check_cancel(control);const I a=value_int(member(span,"start_ns"),-1),b=value_int(member(span,"end_ns"),-1);
+        if(!valid_span(a,b)){subject["gaps"].push("blocked_wait_scope_invalid");return subject;}
+        subject["wait_scope_refs"].push(Object{{"start_ns",a},{"end_ns",b},{"contribution_ns",member(span,"contribution_ns")}});
+        std::set<I> candidates;
+        auto position=std::size_t(std::lower_bound(prefix_end.begin(),prefix_end.end(),b)-prefix_end.begin());
+        for(;position<by_start.size()&&calls[by_start[position]].start<=a;++position) {
+            if((position&255u)==0)check_cancel(control);
+            const auto& item=calls[by_start[position]];const auto& fn=*item.fact;
+            if(!value_bool(member(fn,"marker_complete"))||value_bool(member(fn,"is_async"))||value_bool(member(fn,"async_marker"))||
+                value_int(member(fn,"start_ns"),b)>a||value_int(member(fn,"end_ns"),a)<b)continue;
+            if(!value_text(member(fn,"source_id")).empty()&&value_text(member(fn,"source_id"))!=source)continue;
+            I cursor=a;
+            const auto& sleep_rows=value_array(member(member(fn,"state_intervals_ns"),"sleep"));
+            auto sleep_at=std::lower_bound(sleep_rows.begin(),sleep_rows.end(),a,[](const Value& row,I stamp){
+                const auto& pair=value_array(row);return pair.size()==2&&value_int(pair[1],-1)<=stamp;});
+            for(;sleep_at!=sleep_rows.end();++sleep_at) {
+                const auto& sleep=*sleep_at;
+                const auto& pair=value_array(sleep);if(pair.size()!=2)continue;
+                const I x=value_int(pair[0],-1),y=value_int(pair[1],-1);
+                if(y<=cursor)continue;if(x>cursor)break;cursor=std::max(cursor,y);if(cursor>=b)break;
+            }
+            if(cursor>=b)candidates.insert(item.id);
+        }
+        I inner=-1;std::size_t matching=0;
+        for(const I id:candidates) {
+            std::set<I> ancestors;I parent=find_call(id)->parent;
+            while(parent>=0&&ancestors.size()<128&&ancestors.insert(parent).second) {
+                const auto* found=find_call(parent);if(!found)break;parent=found->parent;
+            }
+            if(std::all_of(candidates.begin(),candidates.end(),[&](I other){return other==id||ancestors.count(other);})) {
+                inner=id;++matching;
+            }
+        }
+        if(matching!=1)inner=-1;
+        if(inner<0){mixed=true;continue;}
+        if(selected<0)selected=inner;else if(selected!=inner)mixed=true;
+    }
+    if(mixed||selected<0){subject["binding_status"]=mixed?"mixed_calls":"thread_only";subject["gaps"].push("blocked_subject_not_uniquely_bound");return subject;}
+    const auto& fn=*find_call(selected)->fact;subject["kind"]="function";subject["name"]=member(fn,"name");subject["binding_status"]="observed_unique";
+    subject["call_ref"]=Object{{"schema","native-work-function-ref/1"},{"source_id",source},{"thread_id",tid},
+        {"field","native_frame_work_facts.functions"},{"id",selected},{"parent_id",member(fn,"parent_id")},
+        {"source_lines",member(fn,"source_lines")},{"start_ns",member(fn,"start_ns")},{"end_ns",member(fn,"end_ns")}};
+    return subject;
+}
 std::optional<std::string> candidate_signature(const Value& hypothesis,const Value** impact_root=nullptr) {
     auto signature=grouping::concrete_signature(hypothesis);
     if(signature.null())return {};
     if(impact_root) {
         const Value* root=&hypothesis;
-        while(value_text(root->at("mechanism"))=="sleep_dependency")
+        std::size_t depth=0;
+        while(value_text(root->at("mechanism"))=="sleep_dependency"&&depth++<8)
             root=&root->at("sleep_detail").at("root_cause");
         *impact_root=root;
     }
@@ -1808,7 +2016,7 @@ void refresh_fence_window_contributions(InvestigationResults& investigation,cons
 }
 
 static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescriptor& scope,
-        const ScopeEvidence& measured,const Value& comparison,const ControlView& control) {
+        const ScopeEvidence& measured,const Value& comparison,ScopeQueryPort& query,const ControlView& control) {
     const auto& wrapped=member(scope.observation,"metric");
     const auto& metric=std::holds_alternative<Object>(wrapped.data)?wrapped:scope.observation;
     const auto observation=member(scope.observation,"observation_id").null()?
@@ -1862,7 +2070,16 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
     finding["frame_timeline"]=Object{{"status",scope.frame_links.empty()?"scope_only":"frame_linked"},
         {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},{"frame_links",links}};
     std::shared_ptr<const ScopeEvidence> borrowed(&measured,[](const ScopeEvidence*){});
-    finding["frame_trace_window"]=frame_preview(*source.store,scope,tracks,{{scope,borrowed}},Value(),control);
+    std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>> participants{{scope,borrowed}};
+    WindowPreviewSeeds content_seeds;
+    const auto content_audit=append_saved_content_preview_participants(source,scope,query,tracks,participants,content_seeds,control);
+    finding["frame_trace_window"]=frame_preview(*source.store,scope,tracks,participants,Value(),control,
+        content_audit.null()?std::numeric_limits<std::size_t>::max():8,content_audit.null()?nullptr:&content_seeds);
+    if(!content_audit.null()) {
+        auto& preview=finding["frame_trace_window"];qualify_preview_source(preview,value_text(source.descriptor.at("source_id")));
+        preview["content_preview_audit"]=content_audit;preview["threads_truncated"]=content_seeds.threads_truncated;
+        preview["truncated"]=content_seeds.threads_truncated||value_bool(preview.at("truncated"));
+    }
     finding["frame_trace_window"]["status"]=value_bool(member(member(measured.metadata,"coverage"),"complete"),false)&&
         value_bool(finding["frame_trace_window"].at("coverage_complete"),false)&&
         !value_bool(finding["frame_trace_window"].at("truncated"),false)&&
@@ -1945,7 +2162,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         if(planner_measurement_only) {
             Value paired=Value::object();
             for(const auto& item:comparison.items)if(item.target_scope==i){paired=item.comparison;break;}
-            findings.push_back(shallow_scope_finding(source,scope,*measured,paired,control));
+            findings.push_back(shallow_scope_finding(source,scope,*measured,paired,query,control));
             continue;
         }
         auto joint=query_joint_frame_evidence(source,scope,*measured,query,control,effective_profile);
@@ -2776,6 +2993,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         const auto profile=value_text(measured->metadata.at("profile"));
         const auto investigation_profile=effective_profile.empty()?profile:effective_profile;
         const bool deep_profile=investigation_profile=="all"||investigation_profile=="deep";
+        WindowPreviewSeeds content_seeds;
+        const auto content_preview_audit=append_saved_content_preview_participants(source,scope,query,tracks,
+            preview_participants,content_seeds,control);
         const auto& function_status=measured->metadata.at("fact_family_status").at("function_calls");
         const bool trace_window_complete=value_bool(measured->metadata.at("coverage").at("complete"),false)&&
             value_text(function_status)=="queried"&&
@@ -2848,7 +3068,13 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},{"frame_links",frame_links},
             {"responsibility",projected.finding.at("frame_responsibility")}};
         projected.finding["frame_trace_window"]=frame_preview(*source.store,scope,tracks,preview_participants,
-            projected.finding.at("wakeup_source_graph"),control);
+            projected.finding.at("wakeup_source_graph"),control,content_preview_audit.null()?std::numeric_limits<std::size_t>::max():8,
+            content_preview_audit.null()?nullptr:&content_seeds);
+        if(!content_preview_audit.null()) {
+            auto& preview=projected.finding["frame_trace_window"];qualify_preview_source(preview,value_text(source.descriptor.at("source_id")));
+            preview["content_preview_audit"]=content_preview_audit;preview["threads_truncated"]=content_seeds.threads_truncated;
+            preview["truncated"]=value_bool(preview.at("truncated"))||content_seeds.threads_truncated;
+        }
         projected.finding["frame_trace_window"]["status"]=trace_window_complete&&
             value_bool(projected.finding["frame_trace_window"].at("coverage_complete"),false)&&
             !value_bool(projected.finding["frame_trace_window"].at("truncated"),false)&&
@@ -2921,8 +3147,21 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 static_cast<std::uint64_t>(kMaxExact)))}};
         const auto observation_id=value_text(scope.observation.at("observation_id"));
         Array decision_ids;
+        std::map<I,Value> blocked_subjects;
         for(auto& decision:frame_decisions) {
             if(!std::holds_alternative<Object>(decision.data))continue;
+            const auto mechanism=value_text(decision.at("mechanism"));
+            if((mechanism=="sleep_dependency"||mechanism=="synchronous_wait")&&
+                value_int(decision.at("thread_id"),scope.tid)==scope.tid) {
+                auto& detail=decision["sleep_detail"];const I blocker=value_int(member(detail,"blocker_thread_id"),-1);
+                if(blocker>0) {
+                    auto found=blocked_subjects.find(blocker);
+                    if(found==blocked_subjects.end())found=blocked_subjects.emplace(blocker,dependency_subject(projected.finding,detail,control)).first;
+                    detail["blocked_subject"]=found->second;
+                    if(value_text(found->second.at("kind"))=="function")detail["blocked_function"]=found->second.at("name");
+                }
+            }
+            grouping::project_cause_display(decision);
             const auto mechanism_id=value_text(decision.at("root_cause_id"));
             const auto signature=decision.at("signature_key");
             const Value identity=Array{descriptor.at("source_id"),Value(observation_id),
@@ -2969,6 +3208,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         projected.finding["continuation"]=candidate_continuation(projected.finding);
         projected.finding["frame_local_conclusion"]=frame_local_conclusion(source,scope,*measured,
             absolute_projection,projected.finding,analysis_policy,node.guard!=0||lifecycle_ambiguous);
+        grouping::project_conclusion_display(projected.finding);
         for(const auto* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"})
             if(!member(scope.observation,key).null())projected.finding[key]=member(scope.observation,key);
         findings.push_back(std::move(projected.finding));
@@ -3732,8 +3972,8 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         // A display-only prefix is justified by saved key calls/boundaries,
         // never by an arbitrary open envelope or a second frame selection.
         const I period=value_int(decision.at("refresh_period_ns"),0);
-        const I prefix_limit=period>0?(period>100000000/3?I(100000000):period*3):I(0);
-        const I lower=std::max(store.first,start-std::min(start,prefix_limit));
+        const I prefix_limit=bounded_window_preview_limit(period);
+        const I lower=bounded_window_preview_lower(store,start,period);
         I display_start=start;
         const auto earlier=[&](I a,I b) {
             if(a>=0&&b>a&&a<start&&b>lower)display_start=std::min(display_start,std::max(lower,a));
@@ -3785,7 +4025,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                     boundary=="start_composition"||boundary=="end_composition";
                 admit(value_int(part.at("thread_id"),-1),"context",essential);
             }
-        if(seeds)for(const auto& role:seeds->roles_by_thread)admit(role.first,role.second.c_str());
+        if(seeds)for(const auto& role:seeds->roles_by_thread)admit(role.first,role.second.c_str(),role.second=="content_producer");
         Array edges;I observed_relations=0;
         // Only directly recorded wake rows of admitted threads. No recursive
         // wake search, new causal inference or additional investigation budget.
@@ -3818,7 +4058,8 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         std::map<I,std::size_t> pinned_calls;
         std::map<std::pair<I,std::string>,const facts::State*> original_states;
         for(const auto& thread:tids) {
-            check_cancel(control);const I tid=thread.first;ScopeDescriptor local=window;local.tid=tid;
+            check_cancel(control);const I tid=thread.first;ScopeDescriptor local;local.ordinal=window.ordinal;local.source_index=window.source_index;
+    local.tid=tid;local.start_ns=window.start_ns;local.end_ns=window.end_ns;
             // Reuse the source generation's immutable interval index. Selection
             // is capped before numeric query packets or measured groups exist.
             const auto context=perfsage::trace_preview_calls(native->thread_handle(window.source_index,tid),display_start,end,81,control.cancelled);
@@ -3827,7 +4068,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 std::set<I> chain,ancestry;I current=index;
                 while(current>=0&&std::size_t(current)<functions.size()&&ancestry.insert(current).second) {
                     check_cancel(control);const auto& fn=functions[std::size_t(current)];
-                    if(fn.closed&&fn.start<end&&fn.end>display_start&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
+                    if(fn.start<end&&fn.end>display_start&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
                     current=fn.parent;if(ancestry.size()>=128&&current>=0){thread_parent_gaps[tid]=true;break;}
                 }
                 std::set<I> combined=selected_calls;combined.insert(chain.begin(),chain.end());
@@ -3885,6 +4126,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         Value graph=Object{{"edges",std::move(edges)},{"truncated",observed_relations>64}};
         Value preview=frame_preview(store,window,tracks,participants,graph,control,8);
         preview["source_id"]=source_id;preview["refkind"]=refkind;
+        if(!decision.at("content_preview_audit").null())preview["content_preview_audit"]=decision.at("content_preview_audit");
         preview["context_kind"]="requested_window_raw_facts";preview["presentation_claim"]=false;
         preview["analysis_range"]=Object{{"start_ns",start},{"end_ns",end},{"interval","half_open"},
             {"unit","ns"},{"coordinate_system","source_native_trace_time"},{"source_id",source_id}};

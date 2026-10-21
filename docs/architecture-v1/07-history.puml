@@ -91,6 +91,7 @@ class ReportProjector <<service>> {
   +raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range
   +application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation
   +window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count
+  +native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization
 }
 class PreparedReportFrames <<resource>> {
   +source_identity: ArtifactGeneration?

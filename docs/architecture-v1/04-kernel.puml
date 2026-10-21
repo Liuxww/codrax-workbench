@@ -132,6 +132,9 @@ class ContentPathIndex <<C++>> {
   +flush_candidates(queue, sequence, start, end, limit, control): exact source-wide flush count plus bounded earliest rows; a submit candidate proof, never a window-local uniqueness or display verdict
   +commit_facts(start, end, limit, control): lazy start+max-end interval index over collected CommitLayers; batch/vsync/now/size/Names/zorder, scan receipt rows_examined/index_rows; names are candidates, layer_identity_complete stays false; truncation or missing fields never prove a layer unchanged
   +window_preview_seeds(app, decision, half-open range, limit, control): reuse semantic start/prefix-end rows; same-process renderer and proven boundary identities; temporal observation only
+  +collect_content_preview_seeds(Store, native_paths, source, requested range, 80, seeds, control): source-owned original calls; display only; 8 threads and explicit gaps
+  +no_frame display classification: same-source selected app PID + requested-window positive submissions; narrow members, no causal or presentation claim
+  +bounded_window_preview_lower(Store, start, existing period): shared <=100ms prefix; prior seeds require saved exact in-window queue/sequence/Fence batch
 }
 class BufferDependencyIndex <<C++>> {
   +buffer_dependency_candidate(ScopeEvidence): typed wait admission
@@ -151,6 +154,7 @@ class OptimizationAdvisor <<C++>> {
   +optimization_portfolio(analysis, control): unique opportunity references, no gain sums or cross-scope causality
   +source-verified enablement + caller-attested build/run contract; missing facts retain level 1
   +typed opportunity admission: G00 design, U-OPPORTUNITY pending; no fake diagnosis
+  +supported nested root + complete saved blocker interval-union: conditional recipe scope; parent scope separate; no gain or code readiness promotion
 }
 class OptimizationKnowledge <<C++>> {
   +reviewed_recipes(): bounded const Recipe range
@@ -199,6 +203,7 @@ class DependencyInvestigator <<C++>> {
   +locate_blocked_calls(scope, intervals): BlockedCallPositions
   +DependencyFactPlan: nodes, requests, request_ranges, remaining_budget
   +bind parent kernel priority_relation witness; preserve child local verdict and per-waiter context
+  +bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
@@ -228,6 +233,9 @@ class StatisticsProjector <<C++>> {
   +measure_pair_differences(raw_summaries): PairMeasurementBatch
   +borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch
   +measure_competitors(scopes, resources): ResourceMeasurementBatch
+  +project_root_cause_categories(final supported causes): narrow cause refs; source+observation union and per-app counts; original groups retained
+  +shared canonical cause identity: strip timestamp/vsyncID/instanceID only; bounded nested root depth8
+  +cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved
 }
 class AnalysisBatch <<value>> {
   +scope_requests: ScopeRequests
@@ -317,6 +325,8 @@ class NativeUnitOutcome <<value>> {
   +diagnostics.additional_scope_request_counts: actual measured requests by purpose
   +optional analysis.opportunity_validation: opportunity-validation/1 [O05-R3 approved design; integration pending; absent=not_recorded; no durable budget grant]
   +WAIT-HOST-R2 design: explicit empty native owner outslot valid; no-slot refuses optional attachment; owner outlives native tree/ref/text [integration pending]
+  +root_cause_display / blocked_subject: native names with original call refs; raw facts retained
+  +root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies
 }
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts

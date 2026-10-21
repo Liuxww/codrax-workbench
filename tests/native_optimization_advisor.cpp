@@ -28,7 +28,43 @@ Value run(Value value,const ControlView& c={}) {
     return std::move(values.items()[0]);
 }
 const Array& proposals(const Value& f){return f.at("native_optimization_proposals").items();}
+
+Value nested_cookie() {
+    auto value=finding("sleep_dependency");
+    value["primary_conclusion"]["sleep_detail"]=Object{{"blocker_thread_id",200},
+        {"blocker_thread_name","CookieMonsterCl"},{"blocked_function","H:ExecuteJS"},
+        {"root_cause",Object{{"mechanism","cpu_scheduling_delay"},{"root_cause_id","cpu_scheduling_delay"},
+            {"status","supported"},{"impact_duration_ns",I(26209000)}}}};
+    value["sleep_investigation"]=Object{{"top_blocker",Object{{"thread_id",200},
+        {"intervals",Array{Object{{"start_ns",I(10000000)},{"end_ns",I(20000000)}},
+            Object{{"start_ns",I(60000000)},{"end_ns",I(82852000)}}}},
+        {"result",Object{{"thread_id",200},{"start_ns",I(10000000)},{"end_ns",I(82852000)},
+            {"thread_identity",Object{{"thread_id",200},{"name","CookieMonsterCl"}}},
+            {"query_coverage",Object{{"requested_ns",I(32852000)},{"unknown_ns",I(0)},{"complete",true}}}}}}}};
+    return value;
+}
+void nested_scope_advice() {
+    const auto result=run(nested_cookie());assert(proposals(result).size()==1);
+    const auto& proposal=proposals(result).front();
+    assert(proposal.at("research_level").integer()==1);
+    assert(!std::get<bool>(proposal.at("code_change_approved").data));
+    assert(proposal.at("expected_effect").at("estimated_gain_ns").null());
+    const auto& scopes=proposal.at("scope_refs").items();assert(scopes.size()==1);
+    assert(scopes[0].at("thread_id").integer()==200);
+    assert(scopes[0].at("requested_ns").integer()==32852000);
+    assert(scopes[0].at("bounds_semantics").text()=="bounding_only_not_contiguous_query");
+    assert(proposal.at("parent_scope_ref").at("thread_id").integer()==100);
+    auto partial=nested_cookie();partial["sleep_investigation"]["top_blocker"]["result"]["query_coverage"]["complete"]=false;
+    auto rejected=run(partial);assert(proposals(rejected).empty());
+    assert(!rejected.at("native_optimization_audit").at("gaps").items().empty());
+    auto wrong=nested_cookie();wrong["sleep_investigation"]["top_blocker"]["result"]["thread_id"]=201;
+    assert(proposals(run(wrong)).empty());
+    auto unsupported=nested_cookie();unsupported["primary_conclusion"]["sleep_detail"]["root_cause"]["status"]="insufficient";
+    assert(proposals(run(unsupported)).empty());
+}
+
 int main() {
+    nested_scope_advice();
     const auto recipes=optimization::reviewed_recipes();assert(recipes.size>=15);
     std::set<std::string> ids;
     for(std::size_t i=0;i<recipes.size;++i) {

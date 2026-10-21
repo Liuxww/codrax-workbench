@@ -2,6 +2,7 @@
 #include "unit_fragments.h"
 #include "unit_operations.h"
 #include "unit_json.h"
+#include "unit_cause_identity.h"
 #include <regex>
 #include <sstream>
 #include <iomanip>
@@ -32,16 +33,27 @@ std::string python_repr(const V& value) {
     return value.json();
 }
 std::string python_str(const V& value) {return std::holds_alternative<std::string>(value.data)?value.text():python_repr(value);}
-std::string label(const V& hypothesis) {
+std::string label_at(const V& hypothesis,std::size_t depth) {
     const auto mechanism=str(hypothesis,"mechanism");
-    if(mechanism=="sleep_dependency") {const auto cause=str(field(hypothesis,"sleep_detail"),"cause");return cause.empty()?"原因待确认":cause;}
+    if(depth>8)return "原因待确认";
+    if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait") {
+        const auto& detail=field(hypothesis,"sleep_detail");auto subject=cause_identity::subject_name(detail);
+        const auto blocker=str(detail,"blocker_thread_name");
+        if(subject.empty())subject="线程";
+        if(!blocker.empty()) {
+            const auto& nested=field(detail,"root_cause");
+            const auto reason=mechanism=="sleep_dependency"&&str(nested,"status")=="supported"?label_at(nested,depth+1):"阻塞线程根因待确认";
+            return subject+"被"+blocker+"阻塞，"+reason;
+        }
+        const auto cause=str(detail,"cause");return cause.empty()?"原因待确认":cause;
+    }
     static const std::map<std::string,std::string> labels{{"cpu_supply","供给不足"},{"priority_insufficiency","优先级不足"},
         {"priority_inversion","优先级反转"},{"cpu_scheduling_delay","CPU调度延迟"},
         {"network_dns","DNS解析耗时"},{"network_connect","网络连接建立耗时"},{"network_tls","TLS握手耗时"},
         {"network_response_wait","网络响应等待"},{"network_transfer","网络响应接收耗时"},
         {"network_processing","网络响应处理耗时"},{"network_wait","网络等待阻塞关键路径"}};
     if(const auto found=labels.find(mechanism);found!=labels.end())return found->second;
-    if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");return (name.empty()?"线程":name)+"高负载";}
+    if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=cause_identity::function_name(name);return (name.empty()?"线程":name)+"高负载";}
     if(mechanism=="lock_contention") {auto caller=str(field(hypothesis,"wait_detail"),"caller");return (caller.empty()?"线程":caller)+"锁竞争";}
     if(mechanism=="io_blocking") {
         const auto& detail=field(hypothesis,"io_detail");auto thread=canonical_thread(str(detail,"thread_name"));
@@ -50,6 +62,15 @@ std::string label(const V& hypothesis) {
         return thread+"IO阻塞";
     }
     return "原因待确认";
+}
+std::string label(const V& hypothesis) {return label_at(hypothesis,0);}
+// Freeze the pre-existing adaptive group key while correcting its displayed
+// name. The additional cause-category directory owns the new presentation key.
+std::string frozen_feature_label(const V& hypothesis) {
+    const auto mechanism=str(hypothesis,"mechanism");
+    if(mechanism=="sleep_dependency") {const auto value=str(field(hypothesis,"sleep_detail"),"cause");return value.empty()?"原因待确认":value;}
+    if(mechanism=="function_load") {auto value=str(hypothesis,"function");if(value.empty())value=str(field(hypothesis,"function_detail"),"name");return (value.empty()?"线程":value)+"高负载";}
+    return label(hypothesis);
 }
 using Features=std::map<std::string,V>;
 Features features(const V& finding,const V& hypothesis) {
@@ -79,7 +100,7 @@ Features features(const V& finding,const V& hypothesis) {
             const auto amount=num_at(states,name).value_or(0);seen.insert(name);if(amount>maximum){maximum=amount;dominant=name;}}
         for(const auto& [name,value]:*values)if(!seen.count(name)) {const auto amount=number(&value).value_or(0);if(amount>maximum){maximum=amount;dominant=name;}}
     }
-    return {{"conclusion",canonical_name(label(hypothesis))},{"specialist_cause",canonical_name(cause)},
+    return {{"conclusion",canonical_name(frozen_feature_label(hypothesis))},{"specialist_cause",canonical_name(cause)},
         {"normalized_top_function",canonical_name(function)},{"platform",canonical_name(first_string(scope,{"platform"}).empty()?str(finding,"platform"):str(scope,"platform"))},
         {"process_role",canonical_name(first_string(scope,{"process_role","thread_role"}))},
         {"phase",canonical_name(first_string(scope,{"phase","startup_phase"}))},{"call_structure",V(std::move(structure))},
@@ -223,15 +244,201 @@ std::string canonical_thread(const std::string& value) {
     for(const auto& rule:rules)if(std::regex_match(name,rule.first))return std::regex_replace(name,rule.first,rule.second);
     return name;
 }
-V concrete_signature(const V& hypothesis) {
+namespace {
+V signature_at(const V& hypothesis,std::size_t depth) {
+    if(depth>8)return V();
     if(model(hypothesis)||str(hypothesis,"status")!="supported")return V();
     const auto mechanism=str(hypothesis,"mechanism");
-    if(mechanism=="sleep_dependency") {const auto& detail=field(hypothesis,"sleep_detail");const auto nested=concrete_signature(field(detail,"root_cause"));
-        if(nested.null())return V();return A{mechanism,canonical_name(str(detail,"blocked_function")),canonical_thread(str(detail,"blocker_thread_name")),nested};}
-    if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=canonical_name(name);return name.empty()?V():V(A{mechanism,name});}
+    if(mechanism=="sleep_dependency") {const auto& detail=field(hypothesis,"sleep_detail");const auto nested=signature_at(field(detail,"root_cause"),depth+1);
+        if(nested.null())return V();return A{mechanism,cause_identity::function_key(cause_identity::subject_name(detail)),canonical_thread(str(detail,"blocker_thread_name")),nested};}
+    if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=cause_identity::function_key(name);return name.empty()?V():V(A{mechanism,name});}
     if(mechanism=="lock_contention") {const auto caller=canonical_caller(str(field(hypothesis,"wait_detail"),"caller"));return caller.empty()?V():V(A{mechanism,caller});}
     if(mechanism=="io_blocking") {const auto& detail=field(hypothesis,"io_detail");const auto thread=canonical_thread(str(detail,"thread_name")),file=str(detail,"file");return thread.empty()&&file.empty()?V():V(A{mechanism,thread,file});}
-    return mechanism=="cpu_supply"||mechanism=="priority_insufficiency"?V(A{mechanism}):V();
+    return mechanism=="cpu_supply"||mechanism=="priority_insufficiency"||
+        mechanism=="cpu_scheduling_delay"||mechanism=="priority_inversion"?V(A{mechanism}):V();
+}
+void display_at(V& cause,std::size_t depth) {
+    if(depth>8||!object(&cause))return;
+    auto title=label_at(cause,depth);const auto mechanism=cause_identity::mechanism(cause);
+    if(mechanism=="harmony_dirty_layout")title="脏节点刷新触发长时间布局";
+    else if(title=="原因待确认"&&!str(cause,"root_cause").empty())title=str(cause,"root_cause");
+    if(title=="原因待确认"&&str(cause,"root_cause").empty())return;
+    if(!title.empty())cause["root_cause_display"]=O{{"schema","native-root-cause-display/1"},
+        {"title",title},{"mechanism",mechanism},{"raw_function_name_preserved",true}};
+    if(auto* detail=get(cause,"sleep_detail"))if(auto* nested=get(*detail,"root_cause"))display_at(*nested,depth+1);
+}
+}
+V concrete_signature(const V& hypothesis) {return signature_at(hypothesis,0);}
+std::string display_title(const V& hypothesis) {return label(hypothesis);}
+void project_cause_display(V& cause) {display_at(cause,0);}
+void project_conclusion_display(V& finding) {
+    if(auto* primary=get(finding,"primary_conclusion"))display_at(*primary,0);
+    for(const char* family:{"hypotheses","native_frame_explanations"})
+        if(auto* values=get(finding,family))if(auto* list=std::get_if<A>(&values->data))for(auto& cause:*list)display_at(cause,0);
+    if(auto* local=get(finding,"frame_local_conclusion"))if(auto* cause=get(*local,"conclusion"))display_at(*cause,0);
+}
+namespace {
+// A presentation directory over admitted causes. Diagnostic/validation groups
+// and their original accounting are deliberately left intact.
+V root_categories(const std::vector<const V*>& selected,const A& original_groups) {
+    struct App {std::set<std::string> observations,sources;std::vector<I> samples;};
+    struct Category {
+        std::string mechanism,title;V signature;A members;
+        std::set<std::string> member_keys,observations,sources,groups;
+        std::map<std::string,App> apps;
+        std::map<std::pair<std::string,I>,std::vector<std::pair<I,I>>> intervals;
+        bool exact=true;
+    };
+    std::map<std::string,std::vector<std::string>> groups_by_hypothesis;
+    std::map<std::string,V> saved_group_counts;
+    for(const auto& group:original_groups) {
+        saved_group_counts.emplace(str(group,"id"),field(group,"affected_metric_count"));
+        for(const auto& ref:rows(field(group,"hypothesis_refs")))groups_by_hypothesis[string(&ref)].push_back(str(group,"id"));
+    }
+    std::vector<Category> categories;std::map<std::string,std::size_t> positions;A unresolved;
+    for(const auto* finding:selected) {
+        const auto source=str(*finding,"source_id"),observation=str(*finding,"observation_id");
+        auto application=str(field(*finding,"scope"),"application");
+        if(application.empty())application=str(field(*finding,"scope"),"application_name");
+        const auto add=[&](const V& cause,const char* family,std::size_t index,bool explanation) {
+            if(model(cause)||str(cause,"source")=="codrax"||str(cause,"source")=="model")return;
+            const auto admission=str(cause,"impact_admission");
+            if(admission=="below_threshold"||admission=="not_quantified")return;
+            const auto outer_mechanism=cause_identity::mechanism(cause);
+            auto mechanism=outer_mechanism;const V* root=&cause;std::string cause_path,root_object;
+            I root_tid=int_at(cause,"root_cause_thread_id").value_or(int_at(cause,"thread_id").value_or(int_at(*finding,"thread_id").value_or(-1)));
+            if(!explanation&&outer_mechanism=="sleep_dependency") {
+                const auto path=cause_identity::supported_root(cause);
+                if(path.root&&path.size>1) {
+                    root=path.root;mechanism=cause_identity::mechanism(*root);
+                    for(std::size_t level=0;level+1<path.size;++level) {
+                        const auto& detail=field(*path.nodes[level],"sleep_detail");
+                        root_tid=int_at(detail,"blocker_thread_id").value_or(-1);
+                        root_object=canonical_thread(str(detail,"blocker_thread_name"));
+                        cause_path+=(cause_path.empty()?"":"/")+std::string("sleep_detail/root_cause");
+                    }
+                }
+            }
+            const bool supported=str(cause,"status")=="supported";
+            const bool admitted=explanation&&str(cause,"impact_admission")=="admitted"&&
+                !rows(field(field(cause,"investigation_detail"),"intervals")).empty()&&
+                str(cause,"source")!="window_observation"&&str(cause,"causal_status")!="not_established";
+            V ref=O{{"field",family},{"index",I(index)},{"id",field(cause,"id")},
+                {"signature_key",field(cause,"signature_key")},{"mechanism",mechanism},{"path",cause_path},
+                {"role",explanation?"independent_native_explanation":
+                    !field(cause,"id").null()&&field(cause,"id").json()==field(field(*finding,"primary_conclusion"),"id").json()?"primary_hypothesis":"core_hypothesis"}};
+            if(source.empty()||observation.empty()||root_tid<=0||(!supported&&!admitted)||mechanism.empty()||mechanism=="unknown") {
+                unresolved.emplace_back(O{{"source_id",source},{"observation_id",observation},{"cause_ref",std::move(ref)}});return;
+            }
+            V signature=concrete_signature(*root);
+            if(explanation&&admitted) {
+                if(mechanism=="harmony_dirty_layout")signature=A{mechanism};
+                else {
+                    const auto object=cause_identity::function_key(str(cause,"root_cause"));
+                    if(object.empty())signature=V();else signature=A{mechanism,object};
+                }
+            }
+            if(signature.null()) {
+                unresolved.emplace_back(O{{"source_id",source},{"observation_id",observation},{"cause_ref",std::move(ref)},
+                    {"reason","concrete_cause_object_unavailable"}});return;
+            }
+            // Plain scheduling roots concern the recorded task object; do not
+            // merge different known threads merely under a generic label.
+            if(!explanation&&mechanism!="function_load"&&mechanism!="sleep_dependency"&&
+                    (mechanism=="cpu_supply"||mechanism=="priority_insufficiency"||
+                     mechanism=="priority_inversion"||mechanism=="cpu_scheduling_delay")) {
+                const auto object=root_object.empty()?canonical_thread(str(*finding,"thread_name")):root_object;
+                if(object.empty()||root_tid<=0){unresolved.emplace_back(O{{"source_id",source},{"observation_id",observation},{"cause_ref",std::move(ref)}});return;}
+                signature=A{signature,object};root_object=object;
+            }
+            if(!cause_path.empty()&&(root_tid<=0||root_object.empty())) {
+                unresolved.emplace_back(O{{"source_id",source},{"observation_id",observation},{"cause_ref",std::move(ref)},
+                    {"reason","supported_root_thread_identity_unavailable"}});return;
+            }
+            if(mechanism=="lock_contention") {
+                const auto& detail=field(*root,"wait_detail");
+                for(const char* key:{"lock_id","lock_address","address"})if(!field(detail,key).null()) {
+                    signature=A{signature,key,field(detail,key),source};break;
+                }
+            }
+            const auto key=signature.json();auto found=positions.find(key);
+            if(found==positions.end()) {
+                Category category;category.mechanism=mechanism;category.signature=signature;
+                category.title=mechanism=="harmony_dirty_layout"?"脏节点刷新触发长时间布局":
+                    explanation?str(cause,"root_cause"):
+                    !root_object.empty()&&(mechanism=="cpu_supply"||mechanism=="priority_insufficiency"||mechanism=="priority_inversion"||mechanism=="cpu_scheduling_delay")?root_object+display_title(*root):display_title(*root);
+                found=positions.emplace(key,categories.size()).first;categories.push_back(std::move(category));
+            }
+            auto& category=categories[found->second];
+            const auto member_key=source+'\0'+observation+'\0'+family+'/'+std::to_string(index);
+            if(!category.member_keys.insert(member_key).second)return;
+            const I tid=root_tid;
+            const auto amount=field(*root,"impact_duration_ns");
+            V member=O{{"source_id",source},{"observation_id",observation},{"thread_id",tid},
+                {"cause_ref",std::move(ref)},{"impact_duration_ns",amount},{"saved_metric_id",field(*finding,"metric_id")},
+                {"saved_metric_count",field(*finding,"count")},{"application",application}};
+            const I position=I(category.members.size());category.members.push_back(std::move(member));
+            category.observations.insert(source+'\0'+observation);category.sources.insert(source);
+            const auto app_key=application.empty()?"__unknown_source__/"+source:application;
+            auto& app=category.apps[app_key];app.observations.insert(source+'\0'+observation);app.sources.insert(source);
+            if(app.samples.size()<3)app.samples.push_back(position);
+            if(!explanation) {
+                const auto hypothesis_ref=stable_integer_identity("hypothesis",A{observation,field(cause,"mechanism"),field(cause,"cause"),field(cause,"function")});
+                const auto linked=groups_by_hypothesis.find(hypothesis_ref);
+                if(linked!=groups_by_hypothesis.end())category.groups.insert(linked->second.begin(),linked->second.end());
+            }
+            const auto& exact=rows(field(field(*root,"investigation_detail"),"intervals"));
+            if(exact.empty()||tid<=0)category.exact=false;
+            else for(const auto& interval:exact) {
+                const I a=int_at(interval,"start_ns").value_or(-1),b=int_at(interval,"end_ns").value_or(-1);
+                if(a<0||b<=a){category.exact=false;continue;}
+                category.intervals[{source,tid}].emplace_back(a,b);
+            }
+        };
+        const auto& hypotheses=rows(field(*finding,"hypotheses"));
+        for(std::size_t index=0;index<hypotheses.size();++index)add(hypotheses[index],"hypotheses",index,false);
+        const auto& explanations=rows(field(*finding,"native_frame_explanations"));
+        for(std::size_t index=0;index<explanations.size();++index)add(explanations[index],"native_frame_explanations",index,true);
+    }
+    A output;
+    for(auto& category:categories) {
+        I union_ns=0;
+        const auto add_union=[&](I amount) {
+            constexpr I maximum=9007199254740991LL;
+            if(amount<0||amount>maximum-union_ns){category.exact=false;return;}
+            union_ns+=amount;
+        };
+        if(category.exact)for(auto& partition:category.intervals) {
+            auto& spans=partition.second;std::sort(spans.begin(),spans.end());I first=-1,last=-1;
+            for(const auto& span:spans) {
+                if(first<0){first=span.first;last=span.second;}
+                else if(span.first<=last)last=std::max(last,span.second);
+                else{add_union(last-first);first=span.first;last=span.second;}
+            }
+            if(first>=0)add_union(last-first);
+        }
+        A apps;
+        for(const auto& entry:category.apps) {
+            A samples;for(const I value:entry.second.samples)samples.emplace_back(value);
+            apps.emplace_back(O{{"application",entry.first.rfind("__unknown_source__/",0)==0?V():V(entry.first)},
+                {"observation_count",I(entry.second.observations.size())},{"source_count",I(entry.second.sources.size())},
+                {"representative_member_indices",std::move(samples)}});
+        }
+        A metric_refs;for(const auto& id:category.groups)metric_refs.emplace_back(O{{"group_id",id},{"saved_affected_metric_count",saved_group_counts.at(id)}});
+        output.emplace_back(O{{"id",stable_integer_identity("root-category",category.signature)},
+            {"mechanism",category.mechanism},{"object_signature",category.signature},{"title",category.title},
+            {"members",std::move(category.members)},{"observation_count",I(category.observations.size())},
+            {"source_count",I(category.sources.size())},{"application_distribution",std::move(apps)},
+            {"original_group_metric_counts",std::move(metric_refs)},
+            {"contribution_union_ns",category.exact?V(union_ns):V()},
+            {"contribution_union_status",category.exact?"saved_exact_intervals":"exact_cause_intervals_not_recorded"},
+            {"count_basis","target_source_observation_id_union_not_function_calls"},
+            {"category_kind","shared_mechanism_object_not_shared_code_defect"},{"cross_application_causal_claim",false},
+            {"estimated_gain_ns",V()}});
+    }
+    return O{{"schema","native-root-cause-categories/1"},{"categories",std::move(output)},
+        {"unresolved_cause_refs",std::move(unresolved)},{"original_groups_preserved",true}};
+}
 }
 void project_business_groups(V& analysis,const V& config) {
     const auto& findings=rows(field(analysis,"findings"));std::vector<const V*> all,selected;
@@ -262,6 +469,7 @@ void project_business_groups(V& analysis,const V& config) {
     // Internal measurement rows remain available to the kernel/reducer. They
     // are a different contract from the legacy business dimension fold.
     if(!get(analysis,"native_scope_measurements"))analysis["native_scope_measurements"]=field(analysis,"scope_views");
+    analysis["root_cause_categories"]=root_categories(selected,groups);
     analysis["groups"]=V(std::move(groups));analysis["formal_groups"]=V(std::move(formal_groups));analysis["scope_views"]=V(std::move(views));
     const auto budget=int_at(field(config,"budgets"),"max_group_candidates").value_or(10000);
     if(budget<1)throw std::invalid_argument("max_group_candidates must be positive");

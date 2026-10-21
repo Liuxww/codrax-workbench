@@ -3955,3 +3955,148 @@ workspace/tasks页可见、generation、detailRevision和detailJob；poll只刷�
 迟到报告结果仅更新原会话；用户切换时不将结果注入新会话，旧快照由原report_job_id
 恢复。流式/非流式连续三轮没有再次返回report_job_id时，保留此前锚点；注销清除两类
 状态并阻止旧generation响应。实际删除被关联任务可解除其锚点；无新后台资源或权限。
+
+## Native blocked subjects and cause display directory (2026-10-21)
+
+This is an authorized display/name correction, not a new root decision or Trace
+query. At final finding composition C++ binds saved wait contribution intervals
+to saved same-source/thread original calls, parents and measured Sleep intervals.
+`sleep_detail.blocked_subject` (`native-blocked-subject/1`) is a function only
+when every saved wait contribution uniquely selects the same deepest call. Mixed
+calling contexts or missing identities retain the real thread plus explicit gaps.
+It never substitutes a Running top_function for the blocked function.
+`native-work-function-ref/1` saves source_id/thread_id/field/id/parent_id/
+source_lines/start_ns/end_ns. The id belongs to that saved work-facts field, not
+a preview ordinal or a SQLite rowid. Dependency roots are bounded to depth8;
+recorded call ancestor traversal is bounded to128 and uses the existing control.
+
+`root_cause_display` (`native-root-cause-display/1`) supplies the native title
+and mechanism. Python projects only a recognized schema with the same mechanism
+after its existing admission/observation/model guards. Shared canonical identity
+strips only declared volatile [timestamp:...]/[vsyncID:...]/[instanceID:...]
+metadata. Semantic digits in HTTP2/L2 and all raw Trace names/IDs/bounds remain.
+Supported nested CPU/priority causes use a common bounded signature; unsupported
+nested causes retain an unresolved title and do not become supported diagnoses.
+
+`analysis.root_cause_categories` (`native-root-cause-categories/1`) is an additive
+display directory. The key is the mechanism plus a normalized supported cause
+object, and can cover several applications without claiming the same code defect.
+Each member contains only source_id, observation_id, thread_id, application, a
+precise cause_ref {field,index,id,signature_key,mechanism,role}, and the saved
+cause impact/metric refs. It never embeds a full finding/hypothesis/scope/Trace.
+The field is hypotheses or native_frame_explanations. Consumers resolve only
+that cause; they must not insert all frame causes beneath each category. A frame
+can support more than one independently admitted cause.
+
+Only supported native hypotheses or admitted independent native explanations
+with saved contribution intervals enter categories. Unknowns, observations,
+model candidates and below-threshold causes are not promoted. observation_count
+is the source+target observation-ID union, including per-application subcounts;
+representative_member_indices are capped at3 per application. The count basis is
+`target_source_observation_id_union_not_function_calls`. Original group metric
+counts remain separate in original_group_metric_counts. contribution_union_ns
+is the source/thread-partitioned union of exact same-cause saved intervals only;
+otherwise it is null, without whole-frame or marker-wall-time fallback. No gain
+is estimated. Original finding order/status, metric counts and impact amounts
+remain. Legacy adaptive grouping feature keys retain their compatibility labels;
+the additive directory owns the new presentation grouping.
+
+The harmony_dirty_layout title omits component names/counts. Actual names, local
+marker IDs and source_function_ref stay in investigation_detail.component_observations.
+Distinct marker names do not establish distinct node instances, and FlushLayoutTask
+wall time does not identify or measure individual nodes.
+
+Existing offline recipes can follow at most8 supported dependency roots, but
+only with a real blocker identity, complete saved child coverage, and saved
+disjoint interval union equal to requested_ns. native-diagnosis-scope/1 carries
+that dependency_interval_union by field reference. start/end are bounding-only;
+parent_scope_ref is separate. Missing identity/coverage is logged as an audit gap.
+The parent128ms cannot replace Cookie's exact32.852ms union. Scheduling/priority
+semantic adapters remain unimplemented and conditional/research_level1: no code
+readiness, automatic change, measured benefit, or duplicate causal accounting.
+
+The display directory resolves a supported dependency to its terminal root.
+The category mechanism/object belong to that root, not to the blocked caller.
+cause_ref.path is empty for a direct cause, otherwise the explicit bounded
+slash path sleep_detail/root_cause repeated for each supported dependency.
+field/index/id still locate the outer saved cause; the consumer follows path
+to the exact supported root. Per-frame full blocked-function titles and formal
+legacy groups are preserved. Known different lock IDs/addresses remain distinct
+and source-scoped; categories never claim runtime identity across sources.
+All newly attached nested recipe scopes remain conditional until an adapter
+explicitly consumes the saved disjoint union; parent-scope adapters cannot
+authorize a ready change for a child union.
+
+### Native category report consumption (2026-10-21)
+
+The report consumes `native-root-cause-categories/1` without recomputing category
+identity, object signatures, membership, impact unions or the original root order.
+A member resolves by its exact `(source_id, observation_id)`, cause field/index,
+saved id/signature, role and bounded explicit `sleep_detail/root_cause` path.
+Duplicate identities, mismatches or unavailable saved references produce a local
+presentation gap and compact diagnostic counters; no title/time/name fallback.
+Each category contains only its own referenced cause chain and proposals whose
+saved `diagnosis_refs` select that exact cause path. Native application/count
+rows and interval-union status are retained; representative members are selected
+by the native directory, never used to estimate totals. Public durations are ms;
+conditional proposals remain unimplemented and unverified unless explicitly saved.
+Legacy receipts without this directory preserve the existing report. Window
+receipts with synthetic window IDs must not inherit a directory in another scope
+identity domain; explicit native scope-to-window membership is still required.
+
+### Recorded content participants in native previews (2026-10-21)
+
+ContentPathIndex proof objects retain their original fields and append source_call_index
+(the Store thread-local position), refkind (thread_function_index or sqlite_row_id),
+source_row_id (SQLite only), original bounds, parent position and closed/open status.
+source_context=containing_native_source explicitly delegates the source namespace to
+the owning native SourceEntry; a declared conflicting source is rejected. A SQLite
+row ID or ftrace line is never silently substituted for a Store position.
+
+collect_content_preview_seeds validates those saved positions against the borrowed
+Store and selects only producer starts in the original requested half-open analysis
+range. It does not discover a new causal/presentation association. The ordinary
+jank preview consumes its existing content_path_validation once; Fence windows reuse
+the same ContentPathIndex.observe result for their selected, proven application PID,
+even when no associated application frame was selected. no_frame remains an association
+result and is not evidence that the whole application submitted or presented nothing.
+
+Display participants use the existing 8-thread, 80-call/thread, 180-state/thread and
+64-wake-edge bounds. Original producer/callback calls and bounded ancestors precede
+optional context; omissions, identity gaps and truncation remain explicit. Display-only
+participants never run additional root queries or change frame selection, first cause,
+impact/count statistics, query budgets or cache versions. Existing real wake facts are
+preserved; no synthetic Buffer/function/edge is emitted. content_preview_audit records
+source/range, admitted threads and omitted/unavailable proof counts. A one-submission
+window does not inherit earlier submissions from a larger scope; presentation_claim
+remains false without its existing independent presentation proof. Python projects
+these original facts and marks saved call positions within the same source/thread/refkind.
+
+
+A separately authorized display change applies only to no_frame windows: a native
+content_observation_context binds source, selected application thread/PID and original
+analysis bounds. A positive independent-submission summary from that same PID and
+range can set native_window_conclusion and the window display conclusion to the real
+subthread's independent Buffer submission. Its mechanism is content_submission_observed,
+causal_claim=false and presentation_claim=false; members carry only narrow source/tid,
+path and unique-producer counts. Missing/foreign/out-of-window submissions stay unknown.
+No frame candidate, short-frame first cause, formal root group or impact/count metric is
+reclassified by this observation. Shallow/deep investigation identity remains unchanged:
+already saved submission proofs can both be displayed without promoting root queries.
+
+A short-window progress negative may also be replaced by an independently observed
+prior submission only when the existing native same-application source/PID, queue,
+sequence and closed in-window Fence-batch association is explicit and no supported
+specific root is overwritten. Its scope is
+selected_application_prior_submission_linked_to_requested_fence_batch: title says
+prior submission linked to this Fence batch, members preserve original submit times
+and real producer/Fence refs, window submission count stays zero, and presentation
+remains unconfirmed. Missing sequence/batch/owner proof cannot authorize this branch.
+The same proven prior calls may seed the existing hard-clamped display prefix;
+bounded_window_preview_lower is shared by seed admission and the one raw query.
+Shallow and deep ordinary previews share one display participant composition helper;
+this never promotes investigation depth or reruns the root engine.
+
+Display-classification members are narrow and capped at 80; eligible_member_count and
+members_truncated distinguish the saved sample from the complete eligible count.
+No full finding, scope or Trace array is copied into these members.

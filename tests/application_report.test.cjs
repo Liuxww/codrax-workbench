@@ -15,6 +15,9 @@ const row={scope:'application',scope_key:['A'],lens:'frame_func_info',availabili
  comparison_rows:Array.from({length:105},(_,i)=>({item:`call-${i}`,target_value:i+1,baseline_value:null,delta:null})),changes:[]};
 const before=JSON.stringify(row);
 let markup=ctx.lensTables([row],'facts',false,{appName:'A'});
+assert(markup.includes('<details class="application-data system-details" open>'));
+assert(markup.includes('<summary>系统指标明细</summary><div class="lens-table-stack">'));
+assert(!markup.includes('展开系统指标明细'));
 assert(!markup.includes('<th>范围</th>')&&!markup.includes('基线')&&!markup.includes('<th>差值</th>'));
 assert(markup.includes('共 105 项')&&markup.includes('第 1 / 6 页'));
 assert.equal((markup.match(/<tbody>[\s\S]*?<\/tbody>/)||[''])[0].match(/<tr>/g).length,20);

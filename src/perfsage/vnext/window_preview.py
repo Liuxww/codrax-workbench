@@ -87,14 +87,18 @@ def project_window_preview(row,current):
     milestones=view.setdefault('milestones',[])
     for path,role,proof in proofs:
         label=proof.get('name') or role
-        if raw and view.get('source_id') and row['window'].get('source_id')==view['source_id']:
+        if (raw and view.get('source_id') and row['window'].get('source_id')==view['source_id']
+                and proof.get('source_id') in (None,'',view['source_id'])):
             # Native ftrace source_line is a recorded call's begin-line identity,
             # independent of its clipped display bounds or role label.
             matches=[event for track in view['tracks'] if track.get('kind')=='slice'
                 and str(track.get('thread_id'))==str(proof['thread_id'])
                 for event in track.get('events') or []
-                if event.get('source_id')==view['source_id'] and event.get('refkind')=='thread_function_index'
-                and proof.get('source_line') is not None and event.get('source_line')==proof['source_line']]
+                if event.get('source_id')==view['source_id'] and
+                ((proof.get('source_call_index') is not None and proof.get('refkind')==event.get('refkind') and
+                  event.get('source_call_index')==proof['source_call_index']) or
+                 (proof.get('source_call_index') is None and event.get('refkind')=='thread_function_index' and
+                  proof.get('source_line') is not None and event.get('source_line')==proof['source_line']))]
             if len(matches)==1:
                 event=matches[0]
                 marker=dict(id=event['id'],source_id=view['source_id'],thread_id=proof['thread_id'],

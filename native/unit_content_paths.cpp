@@ -66,8 +66,22 @@ std::string surface(const Function& f) {
     const auto first=pos+6;const auto last=name.find(" queueId:",first);
     return std::string(name.substr(first,last==std::string_view::npos?last:last-first));
 }
-Value proof(const Function& f) {return Object{{"thread_id",f.tid},{"start_ns",f.start},
-    {"end_ns",f.end},{"source_line",f.line},{"name",f.name}};}
+Value content_proof(const Function& f,const facts::Store& store) {
+    Value value=Object{{"thread_id",f.tid},{"start_ns",f.start},{"end_ns",f.end},
+        {"source_line",f.line},{"name",f.name},{"source_context","containing_native_source"},
+        {"closed",f.closed},{"open_end",!f.closed},{"original_start_ns",f.start},{"original_end_ns",f.end}};
+    const auto& rows=store.function_rows(f.tid);
+    const auto first=reinterpret_cast<std::uintptr_t>(rows.data()),position=reinterpret_cast<std::uintptr_t>(&f);
+    const bool valid=!rows.empty()&&position>=first&&(position-first)%sizeof(Function)==0&&
+        (position-first)/sizeof(Function)<rows.size();
+    const auto index=valid?I((position-first)/sizeof(Function)):I(-1);
+    const auto kind=field(store.metadata,"source_ref_kind").text()=="sqlite_row_id"?"sqlite_row_id":"thread_function_index";
+    value["refkind"]=kind;value["source_call_index"]=index>=0?Value(index):Value();
+    value["source_row_id"]=std::string(kind)=="sqlite_row_id"?Value(f.line):Value();
+    value["original_parent_call_index"]=f.parent>=0?Value(f.parent):Value();
+    value["identity_status"]=index>=0?"recorded_function":"call_position_unavailable";
+    return value;
+}
 Value integer_or_null(I value) {return value>=0?Value(value):Value();}
 struct Pair {I sender,receiver,start,received,end=-1;};
 struct Flush {const Function* call;I queue,sequence;std::string name;};
@@ -97,6 +111,7 @@ struct CommitWindowIndex {
 }
 struct ContentPathIndex::Data {
     const facts::Store* store;
+    Value proof(const Function& f) const {return content_proof(f,*store);}
     std::map<I,FunctionIndex> producers,draws,callbacks,egl_swaps,compositions,commits,rs_renders,rs_mains;
     std::map<std::pair<I,std::string>,std::vector<const Function*>> node_draws;
     std::map<std::pair<I,I>,std::vector<const Function*>> application_ids;
@@ -490,7 +505,7 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
 }
 
 Value ContentPathIndex::request_vsync_paths(I start,I end,const ControlView& control) const {
-    Array paths;
+    const auto& d=*data_;Array paths;
     auto cursor=std::lower_bound(data_->vsync_requests.begin(),data_->vsync_requests.end(),start,
         [](const auto* request,I stamp){return request->start<stamp;});
     for(;cursor!=data_->vsync_requests.end()&&(*cursor)->start<end;++cursor) {
@@ -514,8 +529,8 @@ Value ContentPathIndex::request_vsync_paths(I start,I end,const ControlView& con
                 {"presentation_claim",false}});
         }
         paths.emplace_back(Object{{"association","renderthread_ipc_request_next_vsync"},
-            {"application_frame",origin.evidence.at("application_frame")},{"render",proof(*draw)},
-            {"request",proof(*request)},{"edges",std::move(edges)},
+            {"application_frame",origin.evidence.at("application_frame")},{"render",d.proof(*draw)},
+            {"request",d.proof(*request)},{"edges",std::move(edges)},
             {"pipeline_stages",std::move(stages)},
             {"presentation_claim",false}});
     }
@@ -550,10 +565,10 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
     }
     if(!stream)return finish("unavailable","fence_start_boundaries_not_observed");
     boundary=Object{{"start_ns",first->start},{"end_ns",last->end},{"basis","strict_predecessor_fence_start_to_last_end"},
-        {"half_open",true},{"start_fence",proof(*first)},{"end_fence",proof(*last)}};
+        {"half_open",true},{"start_fence",d.proof(*first)},{"end_fence",d.proof(*last)}};
     for(const auto& entry:std::vector<std::pair<const Function*,const char*>>{{first,"start"},{last,"end"}}) {
         if(first==last&&std::string(entry.second)=="end")continue;
-        auto p=proof(*entry.first);p["boundary_role"]=first==last?"start_end":entry.second;p["thread_role"]="present";
+        auto p=d.proof(*entry.first);p["boundary_role"]=first==last?"start_end":entry.second;p["thread_role"]="present";
         markers.push_back(std::move(p));
     }
     struct Cycle {const Function* wait;const Function* composition;const Function* commit;};
@@ -563,17 +578,17 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
     for(;cycle_cursor!=stream->end()&&(*cycle_cursor)->start<=last->start;++cycle_cursor) {
         check(control);const auto* wait=*cycle_cursor;
         std::string reason;const auto cycle=d.cycle(*wait,0,std::max(wait->end,wait->start+1),rejected,&reason);
-        if(!cycle.first||!cycle.second) {gaps.emplace_back(Object{{"reason",reason},{"fence",proof(*wait)}});continue;}
+        if(!cycle.first||!cycle.second) {gaps.emplace_back(Object{{"reason",reason},{"fence",d.proof(*wait)}});continue;}
         cycles.push_back({wait,cycle.first,cycle.second});
         if(wait==first||wait==last) {
-            auto p=proof(*cycle.first);p["boundary_role"]=first==last?"start_end_composition":wait==first?"start_composition":"end_composition";
+            auto p=d.proof(*cycle.first);p["boundary_role"]=first==last?"start_end_composition":wait==first?"start_composition":"end_composition";
             markers.push_back(std::move(p));
         }
     }
     if(cycles.empty())return finish("resolved","fence_composition_identity_unresolved");
     I earliest=start;for(const auto& frame:frames.items())earliest=std::min(earliest,field(frame,"start_ns").integer(start));
     const auto requests=request_vsync_paths(earliest,end,control);
-    auto stage=[&](const Function& call,const char* role) {auto p=proof(call);p["role"]=role;
+    auto stage=[&](const Function& call,const char* role) {auto p=d.proof(call);p["role"]=role;
         p["process_id"]=d.pid(call.tid);p["association"]="matched_fence_frame";p["presentation_claim"]=false;return p;};
     for(const auto& frame:frames.items()) {
         check(control);const I tid=field(frame,"thread_id").integer(),a=field(frame,"start_ns").integer(),b=field(frame,"end_ns").integer();
@@ -654,12 +669,12 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
         stages.push_back(stage(*selected->composition,"composition"));
         Value path=Object{{"association","fence_frame_pipeline"},{"application_frame",frame},
             {"matching_method",request_path?"request_next_rs_vsync":"first_composition_after_draw_end"},
-            {"pipeline_stages",std::move(stages)},{"composition",proof(*selected->composition)},
-            {"present_fence",proof(*selected->wait)},{"presentation_claim",false}};
+            {"pipeline_stages",std::move(stages)},{"composition",d.proof(*selected->composition)},
+            {"present_fence",d.proof(*selected->wait)},{"presentation_claim",false}};
         if(request_path){path["request"]=field(*request_path,"request");path["edges"]=field(*request_path,"edges");}
-        if(rs_main)path["rs_main"]=proof(*rs_main);
-        if(rs_render)path["rs_render"]=proof(*rs_render);
-        if(draw)path["render"]=proof(*draw);
+        if(rs_main)path["rs_main"]=d.proof(*rs_main);
+        if(rs_render)path["rs_render"]=d.proof(*rs_render);
+        if(draw)path["render"]=d.proof(*draw);
         paths.push_back(std::move(path));
     }
     return finish("resolved",paths.empty()?"no_application_frame_in_fence_bracket":"matched_fence_frame_pipelines");
@@ -718,19 +733,19 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
             (!app||*app!=application)&&!exact_package){++rejected["application_identity_not_confirmed"];continue;}
         if(!seen.emplace(linked.tid,linked.start_ns,linked.end_ns,selected->queue,
             selected->sequence,selected->call->start).second)continue;
-        linked.evidence["flush"]=proof(*selected->call);linked.evidence["acquire"]=proof(*acquisition.call);
-        if(acquisition.queue_call)linked.evidence["acquire_queue"]=proof(*acquisition.queue_call);
+        linked.evidence["flush"]=d.proof(*selected->call);linked.evidence["acquire"]=d.proof(*acquisition.call);
+        if(acquisition.queue_call)linked.evidence["acquire_queue"]=d.proof(*acquisition.queue_call);
         linked.evidence["queue_id"]=selected->queue;linked.evidence["buffer_sequence"]=selected->sequence;
         linked.evidence["submission_generation_ns"]=selected->call->start;
-        linked.evidence["composition"]=proof(*composition);linked.evidence["commit"]=proof(*commit);
+        linked.evidence["composition"]=d.proof(*composition);linked.evidence["commit"]=d.proof(*commit);
         linked.evidence["composition_context"]=has(*composition,"CommitLayers ")?"commit_layers_scope":"process_composer_scope";
-        linked.evidence["present_fence"]=proof(wait);linked.evidence["surface_name"]=selected->name;
+        linked.evidence["present_fence"]=d.proof(wait);linked.evidence["surface_name"]=selected->name;
         linked.evidence["association"]="binder_queue_sequence_cycle_batch";
         linked.evidence["application_identity_basis"]=confirmed_process?"selected_frame_recorded_process":"recorded_package_or_process_name";
         linked.evidence["submission_witness"]="consumer_acquired";
         if(!acquisition.node.empty()) {
             linked.evidence["consumer_node"]=Object{{"node_id",acquisition.node},{"parent_node_id",acquisition.parent},
-                {"source",proof(*acquisition.call)},{"status","acquired_node_observed"}};
+                {"source",d.proof(*acquisition.call)},{"status","acquired_node_observed"}};
             const auto group=d.node_draws.find({d.pid(acquisition.call->tid),acquisition.node});
             Array work;
             if(group!=d.node_draws.end())for(auto cursor=std::lower_bound(group->second.begin(),group->second.end(),acquisition.call->start,
@@ -744,7 +759,7 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
                     return std::regex_search(name.begin(),name.end(),m,vsync)?m[1].str():std::string();
                 };
                 if(identity(*render).empty()||identity(*render)!=identity(*commit))continue;
-                work.push_back(proof(*draw));
+                work.push_back(d.proof(*draw));
             }
             if(!work.empty())linked.evidence["consumer_node"]["render_work"]=std::move(work);
         }
@@ -791,14 +806,14 @@ Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const
     if(start<0||end<=start||lookback<0){failure="invalid_analysis_range";return finish();}
     const auto& d=*data_;const I lower=start>lookback?start-lookback:0;
     const auto* wait=d.selected_wait(start,end,&failure);if(!wait)return finish();
-    wait_proof=proof(*wait);
+    wait_proof=d.proof(*wait);
     if(const auto* name=d.store->thread_name(wait->tid))wait_proof["thread_name"]=*name;
     std::map<std::string,I> rejected;
     const auto context=d.cycle(*wait,lower,end,rejected,&failure);
     const auto* composition=context.first;const auto* commit=context.second;
     if(!composition||!commit)return finish();
     auto add=[&](const Function& call,const char* role,const char* association) {
-        auto stage=proof(call);stage["role"]=role;stage["association"]=association;
+        auto stage=d.proof(call);stage["role"]=role;stage["association"]=association;
         stage["process_id"]=d.pid(call.tid);stage["presentation_claim"]=false;
         stages.push_back(std::move(stage));
     };
@@ -867,6 +882,64 @@ void ContentPathIndex::window_preview_seeds(I application_tid,const Value& decis
         check(control);if(d.pid(group.first)==application_pid)collect(group.second,group.first,"render");
     }
     check(control);
+}
+
+I bounded_window_preview_limit(I period) noexcept {
+    return period>0?(period>100000000/3?I(100000000):period*3):I(0);
+}
+I bounded_window_preview_lower(const facts::Store& store,I start,I period) noexcept {
+    return std::max(store.first,start-std::min(start,bounded_window_preview_limit(period)));
+}
+
+Value collect_content_preview_seeds(const facts::Store& store,const Value& paths,
+        const std::string& source,I start,I end,std::size_t limit,WindowPreviewSeeds& out,
+        const ControlView& control,I display_lower_ns) {
+    check(control);Array gaps;I missing=0,omitted=0;
+    const auto gap=[&](I tid,const char* reason){++missing;if(gaps.size()<16)gaps.emplace_back(Object{{"thread_id",tid},{"reason",reason}});};
+    const auto kind=field(store.metadata,"source_ref_kind").text()=="sqlite_row_id"?"sqlite_row_id":"thread_function_index";
+    if(source.empty()||start<0||end<=start||!limit)return Object{{"status","unavailable"},{"reason","preview_source_or_range_invalid"}};
+    const auto* path_rows=std::get_if<Array>(&paths.data);
+    if(path_rows)for(const auto& path:*path_rows) {
+        check(control);const auto declared=field(path,"source_id").text();
+        if(!declared.empty()&&declared!=source){gap(-1,"content_source_mismatch");continue;}
+        const auto& producer=field(path,"producer");
+        const I submitted=field(producer,"start_ns").integer(-1);
+        const auto& fence=field(path,"present_fence");
+        const bool prior_linked=display_lower_ns>=0&&display_lower_ns<=start&&submitted<start&&
+            field(producer,"end_ns").integer(-1)<=start&&field(producer,"end_ns").integer(-1)>display_lower_ns&&
+            field(path,"association").text()=="binder_queue_sequence_cycle_batch"&&
+            field(path,"submission_witness").text()=="consumer_acquired"&&
+            field(path,"queue_id").integer(-1)>=0&&field(path,"buffer_sequence").integer(-1)>=0&&
+            field(fence,"start_ns").integer(end)<end&&field(fence,"end_ns").integer(-1)>start&&
+            std::get_if<bool>(&field(fence,"closed").data)&&std::get<bool>(field(fence,"closed").data);
+        if(submitted<0||submitted>=end||(submitted<start&&!prior_linked))continue;
+        const I visible_start=prior_linked?display_lower_ns:start;
+        for(const auto* role:{"producer","task","flush","acquire","acquire_queue","composition","commit","present_fence","render"}) {
+            const auto& proof=field(path,role);if(proof.null())continue;
+            const I tid=field(proof,"thread_id").integer(-1),index=field(proof,"source_call_index").integer(-1);
+            if(!field(proof,"source_id").text().empty()&&field(proof,"source_id").text()!=source){gap(tid,"content_call_source_mismatch");continue;}
+            if(field(proof,"source_context").text()!="containing_native_source"||field(proof,"refkind").text()!=kind||tid<=0||index<0) {gap(tid,"content_call_identity_unavailable");continue;}
+            const auto& calls=store.function_rows(tid);
+            if(std::size_t(index)>=calls.size()){gap(tid,"content_call_index_unavailable");continue;}
+            const auto& fn=calls[std::size_t(index)];
+            if(fn.tid!=tid||fn.line!=field(proof,"source_line").integer(-1)||
+                fn.start!=field(proof,"start_ns").integer(-1)||fn.end!=field(proof,"end_ns").integer(-1)) {gap(tid,"content_call_identity_conflict");continue;}
+            if(fn.start>=end||fn.end<=visible_start)continue;
+            if(!out.roles_by_thread.count(tid)&&out.roles_by_thread.size()>=8){out.threads_truncated=true;++omitted;continue;}
+            auto& selected=out.calls_by_thread[tid];
+            if(std::find(selected.begin(),selected.end(),index)!=selected.end())continue;
+            if(selected.size()>=limit){out.calls_truncated[tid]=true;++omitted;continue;}
+            selected.push_back(index);
+            const std::string name=role;
+            if(!out.roles_by_thread.count(tid))out.roles_by_thread[tid]=name=="producer"||name=="task"?"content_producer":
+                name=="composition"||name=="commit"?"composition":name=="present_fence"?"present":"content_submission";
+        }
+    }
+    Array threads;for(const auto& thread:out.roles_by_thread)threads.emplace_back(thread.first);
+    return Object{{"schema","native-content-preview-seeds/1"},{"status",missing||omitted?"partial":"observed"},
+        {"source_id",source},{"start_ns",start},{"end_ns",end},{"thread_budget",8},{"call_budget",I(limit)},
+        {"selected_thread_ids",std::move(threads)},{"unavailable_proof_count",missing},{"omitted_proof_count",omitted},
+        {"gaps",std::move(gaps)},{"presentation_claim",false}};
 }
 
 Value ContentPathIndex::queue_generations(I start,I end,std::size_t limit,const ControlView& control) const {
@@ -1195,10 +1268,11 @@ Value summarize_content_submissions(const Value& paths,I start,I end,const Contr
             {"status","supported"},{"source","native_content_submission"},{"supplementary",true},
             {"causal_claim",false},{"presentation_claim",false},{"visual_jank_disposition","unresolved"},
             {"thread_id",std::get<1>(entry.first)},{"process_id",std::get<0>(entry.first)},
+            {"thread_name",group.sample.at("thread_name")},
             {"path",std::get<2>(entry.first)},{"start_ns",start},{"end_ns",end},
             {"submitted_frame_count",count},{"fence_linked_frame_count",linked},
             {"count_basis","unique_producer_submission_in_half_open_range"},
-            {"evidence","观测范围内提交 "+std::to_string(count)+" 帧（按独立 Buffer 提交调用去重）；其中 "+
+            {"evidence","本分析范围内观察到 "+std::to_string(count)+" 次独立 Buffer 提交（按真实提交调用去重）；其中 "+
                 std::to_string(linked)+" 帧已关联 PresentFence 合成批次。逐 Buffer 及时呈现尚未完整验证，不据此排除丢帧。"}});
     }
     return out;

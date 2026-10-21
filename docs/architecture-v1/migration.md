@@ -1639,3 +1639,66 @@ app_name目录不靠显示label猜绑定，旧未知平台保留原显示。冻�
 上下文。开关助手不再通过closeJobDetail清掉报告引用，数据只读请求不再隐式弹详情。
 generation/revision及可见页守卫保留，poll不重开手动关闭的层；真实生产handlers的
 流式/非流式三轮、晚响应、切会话、快照恢复与注销行为均核验，另做生产HTML浏览器QA。
+
+2026-10-21: Native cause identity/display slice. C++ binds saved wait segments to
+saved original calls and records blocked_subject; canonical metadata stripping
+and supported nested signatures share a bounded helper. An additive narrow
+root_cause_categories directory groups same mechanism/object across applications
+with exact cause refs and observation-union app counts. Existing verdict order,
+impact/metric accounting remain; independently admitted supplemental causes remain
+parallel. Dirty-component names/local IDs belong to details. Existing recipes
+follow complete saved blocker unions and retain conditional readiness. Python
+only consumes native title/schema and refs, without call reconstruction or title
+deduplication. Actual native ABI and official smoke tests must cover saved-call
+binding, missing/mixed identities, cross-app cause isolation, volatile IDs versus
+semantic digits, nested recipes, cancellation and unknown fallback. Frozen golden
+files are not regenerated; intentional display changes are verified separately.
+
+The display directory resolves a supported dependency to its terminal root.
+The category mechanism/object belong to that root, not to the blocked caller.
+cause_ref.path is empty for a direct cause, otherwise the explicit bounded
+slash path sleep_detail/root_cause repeated for each supported dependency.
+field/index/id still locate the outer saved cause; the consumer follows path
+to the exact supported root. Per-frame full blocked-function titles and formal
+legacy groups are preserved. Known different lock IDs/addresses remain distinct
+and source-scoped; categories never claim runtime identity across sources.
+All newly attached nested recipe scopes remain conditional until an adapter
+explicitly consumes the saved disjoint union; parent-scope adapters cannot
+authorize a ready change for a child union.
+
+#### Root category consumer, 2026-10-21
+
+Pure report projection now joins the native category directory to exact saved
+causes and renders one cause-bound card with application distribution, phenomenon,
+impact range and available conditional advice. Original findings/groups/statistics
+remain unchanged. A real tiny two-application execute → durable receipt → reduce
+→ indexed ResultReader → report path verifies the join; negative contracts cover
+source isolation, missing refs, nested cause paths and unrelated same-frame advice.
+This does not migrate grouping into Python. Old directories remain compatible;
+synthetic window identities await explicit native membership rather than heuristic
+joins. New directory results require the matching native producer stage.
+
+### Video content preview participants (2026-10-21)
+
+The production native path now consumes already observed ContentPathIndex proofs as
+display participants in both ordinary jank and requested Fence raw previews. The
+application-frame association, root engine and presentation gates are unchanged.
+Fence no-frame windows may append an independent observed-submission summary; it is
+not an application-wide presented/not-presented verdict. Exact Store positions, source
+namespace and original parent/open/clip bounds are carried across the native/Python
+boundary; Python does not reparse Trace or reconstruct a stack. Existing preview caps,
+source identity and cancellation/recovery apply. Behavioral validation covers an actual
+one-submission 34ms window, the ordinary four-submission 128ms scope, foreign-source
+proof rejection, SQLite rowid/index separation and explicit cap omissions.
+
+The no_frame positive-submission display classification is an intentional business
+change requested by the user: the top window text names the observed application
+subthread's Buffer submission instead of a generic unknown. It does not claim actual
+presentation or a causal explanation for the Fence gap. Negative, foreign-process and
+short-frame behavior remains unchanged.
+
+The retained short-frame regression fixture exposed an existing app-wide negative
+summary despite a saved exact independent queue/sequence/Fence batch chain. This is
+an intentional display correction, not a frame-boundary change: a prior submission
+is labeled as prior, in-window count remains zero and specific supported first causes
+retain priority. Source ownership, sequence and original time references are required.

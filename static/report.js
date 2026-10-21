@@ -1750,7 +1750,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const table=context.appName?lensPagedTable(headers,tableRows,render):`<div class="matrix-wrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${tableRows.map(render).join('')}</tbody></table></div>`;
       return `<article class="lens-perspective-table"><h4>${esc(lensLabel(lens))}</h4>${table}</article>`;
     }).join('');
-    return tables?`<section class="lens-tables"><div class="priority-chart-heading"><h3>${esc(title)}</h3></div>${context.appName?`<details class="application-data"><summary>展开系统指标明细</summary>${tables}</details>`:tables}</section>`:'';
+    return tables?`<section class="lens-tables"><div class="priority-chart-heading"><h3>${esc(title)}</h3></div>${context.appName?`<details class="application-data system-details" open><summary>系统指标明细</summary><div class="lens-table-stack">${tables}</div></details>`:tables}</section>`:'';
   }
   function lensCard(item){
     const baseline=lensBaselineAvailable(item),target=Number(item.target_coverage?.available_count)>0;

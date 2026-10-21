@@ -5,6 +5,7 @@
 #include "hitrace_name.h"
 #include "marker_semantics.h"
 #include "unit_conclusion_impact.h"
+#include "unit_cause_identity.h"
 #include "public_mechanisms.h"
 #include <algorithm>
 #include <cmath>
@@ -58,7 +59,44 @@ bool eligible(const Value& row,I minimum) {
         at(row,"impact_kind").text()!="estimated"&&at(row,"impact_kind").text()!="upper_bound"&&
         impact(row)>=minimum;
 }
-struct Diagnosis {std::string id;I amount=0,thread_id=-1;std::string scope;Array refs;};
+struct Diagnosis {std::string id;I amount=0,thread_id=-1;std::string scope;Array refs;Value bound_scope;};
+Value dependency_scope(const Value& finding,const cause_identity::RootPath& path) {
+    const auto source=at(finding,"source_id").text(),observation=at(finding,"observation_id").text();
+    if(source.empty()||observation.empty()||!path.root||path.size<2)return Value();
+    const Value* context=&finding;std::string context_path;
+    const Value* record=nullptr;std::string record_path;
+    for(std::size_t depth=0;depth+1<path.size;++depth) {
+        const I tid=at(at(*path.nodes[depth],"sleep_detail"),"blocker_thread_id").integer(-1);
+        if(tid<=0)return Value();
+        const auto& investigation=at(*context,"sleep_investigation");
+        record=&at(investigation,"top_blocker");record_path=context_path+"sleep_investigation/top_blocker";
+        if(at(*record,"thread_id").integer(-1)!=tid) {
+            record=nullptr;const auto& rankings=rows(at(investigation,"blocker_ranking"));
+            for(std::size_t i=0;i<rankings.size();++i)if(at(rankings[i],"thread_id").integer(-1)==tid) {
+                record=&rankings[i];record_path=context_path+"sleep_investigation/blocker_ranking/"+std::to_string(i);break;
+            }
+        }
+        if(!record)return Value();context=&at(*record,"result");
+        if(at(*context,"thread_id").integer(-1)!=tid)return Value();
+        context_path=record_path+"/result/";
+    }
+    const auto& coverage=at(*context,"query_coverage");
+    if(!yes(at(coverage,"complete"))||at(coverage,"unknown_ns").integer(-1)!=0||
+        at(coverage,"requested_ns").integer()<=0||rows(at(*record,"intervals")).empty())return Value();
+    I measured=0,last=-1;
+    for(const auto& span:rows(at(*record,"intervals"))) {
+        const I a=at(span,"start_ns").integer(-1),b=at(span,"end_ns").integer(-1);
+        if(a<0||b<=a||a<last||b-a>9007199254740991LL-measured)return Value();
+        measured+=b-a;last=b;
+    }
+    if(measured!=at(coverage,"requested_ns").integer(-1))return Value();
+    return Object{{"schema","native-diagnosis-scope/1"},{"kind","dependency_interval_union"},
+        {"source_id",source},{"observation_id",observation},{"thread_id",at(*context,"thread_id")},
+        {"start_ns",at(*context,"start_ns")},{"end_ns",at(*context,"end_ns")},
+        {"bounds_semantics","bounding_only_not_contiguous_query"},{"requested_ns",at(coverage,"requested_ns")},
+        {"unknown_ns",I(0)},{"complete",true},{"interval_ref",record_path+"/intervals"},
+        {"thread_identity_ref",context_path+"thread_identity"},{"parent_observation_ref","observation"}};
+}
 struct Evidence {
     std::vector<const Value*> functions;
     bool same_queue_release=false;
@@ -142,8 +180,10 @@ Value scope_ref(const Value& finding) {
 }
 Value proposal(const Recipe& recipe,const Diagnosis& diagnosis,const Value& finding,Array proof,const SolutionEvidence& solution) {
     const auto knowledge=std::string(optimization::knowledge_revision);
-    const auto scope=scope_ref(finding);
-    const auto id=stable_identity("repair-proposal",Array{knowledge,at(finding,"source_id"),at(finding,"observation_id"),diagnosis.id,recipe.identity,solution.digest});
+    const auto scope=diagnosis.bound_scope.null()?scope_ref(finding):diagnosis.bound_scope;
+    Array identity{knowledge,at(finding,"source_id"),at(finding,"observation_id"),diagnosis.id,recipe.identity,solution.digest};
+    if(!diagnosis.bound_scope.null())identity.emplace_back(Array{Value(diagnosis.thread_id),at(diagnosis.bound_scope,"interval_ref")});
+    const auto id=stable_identity("repair-proposal",identity);
     Value location=Object{{"url",recipe.reference},{"symbol",recipe.change_target},
         {"role","upstream_reference"},{"applicability","upstream_reference_not_device_change_location"}};
     const std::string url=recipe.reference;const auto commit=url.find("/+/"),line=url.rfind('#');
@@ -184,6 +224,7 @@ Value proposal(const Recipe& recipe,const Diagnosis& diagnosis,const Value& find
         {"code_change_approved",false},{"device_source_location_verified",false},
         {"source_content_verified",false}};
     result["solution_evidence_reason"]=solution.reason;
+    if(!diagnosis.bound_scope.null())result["parent_scope_ref"]=scope_ref(finding);
     result["presentation"]=Object{{"status","条件待核实"},{"note","方案条件尚未全部确认，未实施修改，也未验证优化收益。"}};
     if(solution.ready) {
         // The admitted capture adapter changes a system property in the actual
@@ -222,20 +263,33 @@ void advise(Value& finding,const ControlView& c,OptimizationEvidence& external) 
     if(a<0||b<=a) {audit["reason"]="invalid_scope";finding["native_optimization_proposals"]=std::move(proposals);
         finding["native_optimization_audit"]=std::move(audit);return;}
     const I minimum=perfsage::unit::scoped_impact_threshold(finding);
-    std::vector<Diagnosis> diagnoses;std::map<std::string,std::size_t> positions;
+    std::vector<Diagnosis> diagnoses;std::map<std::string,std::size_t> positions;Array binding_gaps;
     const auto add=[&](const Value& cause,const std::string& ref) {
         if(!eligible(cause,minimum))return;
-        const auto id=canonical(cause);
-        if(id.empty()||id=="unknown"||id=="excluded_by_constraint"||excluded(finding,id)||perfsage_public_mechanism_role(id.c_str())==1)return;
-        const auto [it,inserted]=positions.emplace(id,diagnoses.size());
-        if(inserted)diagnoses.push_back(Diagnosis{id,0,-1,{}, {}});
-        auto& d=diagnoses[it->second];const auto measured=impact(cause);
-        if(measured>d.amount) {
-            d.amount=measured;d.thread_id=at(cause,"root_cause_thread_id").integer(
-                at(cause,"thread_id").integer(at(finding,"thread_id").integer(-1)));
-            d.scope=at(cause,"root_cause_scope").text();
+        const auto path=cause_identity::supported_root(cause);
+        const Value* admitted=&cause;Value scope;std::string actual_ref=ref;
+        if(path.root&&path.size>1) {
+            scope=dependency_scope(finding,path);if(scope.null()) {
+                binding_gaps.emplace_back(Object{{"cause_ref",ref},{"reason","supported_dependency_scope_identity_or_coverage_unavailable"}});return;
+            }
+            admitted=path.root;
+            if(!eligible(*admitted,0)||impact(*admitted)<=0)return;
+            for(std::size_t level=1;level<path.size;++level)actual_ref+="/sleep_detail/root_cause";
         }
-        d.refs.emplace_back(ref);
+        const auto id=canonical(*admitted);
+        if(id.empty()||id=="unknown"||id=="excluded_by_constraint"||excluded(finding,id)||perfsage_public_mechanism_role(id.c_str())==1)return;
+        const I tid=scope.null()?at(*admitted,"root_cause_thread_id").integer(
+                at(*admitted,"thread_id").integer(at(finding,"thread_id").integer(-1))):at(scope,"thread_id").integer(-1);
+        if(tid<=0)return;
+        const auto identity=id+'\0'+std::to_string(tid)+'\0'+at(scope,"interval_ref").text();
+        const auto [it,inserted]=positions.emplace(identity,diagnoses.size());
+        if(inserted)diagnoses.push_back(Diagnosis{id,0,-1,{}, {},Value()});
+        auto& d=diagnoses[it->second];I measured=std::min(impact(cause),impact(*admitted));
+        if(!scope.null())measured=std::min(measured,at(scope,"requested_ns").integer());
+        if(measured>d.amount) {
+            d.amount=measured;d.thread_id=tid;d.scope=at(*admitted,"root_cause_scope").text();d.bound_scope=std::move(scope);
+        }
+        d.refs.emplace_back(actual_ref);
     };
     add(at(finding,"primary_conclusion"),"primary_conclusion");
     for(const char* family:{"hypotheses","native_frame_explanations"}) {
@@ -244,7 +298,7 @@ void advise(Value& finding,const ControlView& c,OptimizationEvidence& external) 
         }
     }
     Evidence evidence;bool evidence_ready=false;const auto catalog=optimization::reviewed_recipes();
-    Array gaps;std::set<std::string> covered;I rejected=0,ready=0;
+    Array gaps=std::move(binding_gaps);std::set<std::string> covered;I rejected=0,ready=0;
     for(const auto& diagnosis:diagnoses)for(std::size_t i=0;i<catalog.size;++i) {
         poll(c);const auto& recipe=catalog.data[i];if(!includes(recipe.mechanisms,diagnosis.id))continue;
         covered.insert(diagnosis.id);Array refs;
@@ -255,7 +309,9 @@ void advise(Value& finding,const ControlView& c,OptimizationEvidence& external) 
         }
         if(!gate(recipe,evidence,diagnosis.thread_id,refs)){++rejected;gaps.emplace_back(Object{{"recipe_id",recipe.identity},
             {"root_cause_id",diagnosis.id},{"reason","pattern_specific_witness_missing"}});continue;}
-        auto solution=external.resolve(recipe.identity,finding,diagnosis.thread_id,Value(refs),c);
+        SolutionEvidence solution;
+        if(!diagnosis.bound_scope.null())solution.reason="nested_dependency_scope_adapter_not_implemented";
+        else solution=external.resolve(recipe.identity,finding,diagnosis.thread_id,Value(refs),c);
         if(solution.ready)++ready;
         else gaps.emplace_back(Object{{"recipe_id",recipe.identity},{"root_cause_id",diagnosis.id},{"reason",solution.reason}});
         proposals.push_back(proposal(recipe,diagnosis,finding,std::move(refs),solution));
