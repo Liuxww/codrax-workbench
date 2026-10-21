@@ -100,7 +100,7 @@ def test_slow_sweep_cools_down_from_completion_even_on_failure(store,monkeypatch
 def test_shutdown_between_plans_does_not_start_another_cleanup(store,monkeypatch):
     run=published(store);plan=result_cleanup_plan.completed_run_plans(store)[0]
     stopping=[False];calls=[]
-    monkeypatch.setattr(result_cleanup,'completed_run_plans',lambda store,job_id=None:[plan,plan] if job_id is None else [plan])
+    monkeypatch.setattr(result_cleanup,'completed_run_plans',lambda store,job_id=None,**kwargs:[plan,plan] if job_id is None else [plan])
     def clean(*args,**kwargs):calls.append(args[0]);stopping[0]=True
     monkeypatch.setattr(result_cleanup,'clean_completed_run',clean)
     monkeypatch.setattr(result_cleanup,'_detach_verified_shared',lambda *args:(_ for _ in ()).throw(AssertionError('stopping')))

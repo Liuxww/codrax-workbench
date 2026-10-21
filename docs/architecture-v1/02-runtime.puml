@@ -144,6 +144,8 @@ class RetentionService <<service>> {
   +node release(lease): explicit boolean storage proof after process-tree stop
   +managed create/reuse(preparation owner): immutable source ref
   +bind sealed unit pins; collect after commits and all stop proofs
+  +sweep-local protected Path ancestors; same-connection data_version invalidation; no open SQL transaction over filesystem work
+  +one existing-work directory enumeration; per-run publication/ownership and final shared atomic-detach proofs unchanged
 }
 interface TaskRepository <<interface>> {
   +create_idempotent(key, request_ref): TaskRef

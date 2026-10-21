@@ -11,7 +11,7 @@ from uuid import uuid4
 from ..result_retention import clean_completed_run,_owned_files
 from ..vnext.task_publication import PublicationGate
 from .deletion_safety import safe_target
-from .result_cleanup_plan import completed_run_plans,shared_cache_plan
+from .result_cleanup_plan import completed_run_plans,shared_cache_plan,ProtectedPathSnapshot
 from .storage import audit
 from .worker import execution_workspace
 
@@ -41,7 +41,7 @@ def _catalog_snapshot(db,project):
         ('SELECT id,path,state FROM artifacts ORDER BY id',())))
 
 
-def _detach_verified_shared(store,plan):
+def _detach_verified_shared(store,plan,protected_snapshot=None):
     candidate=shared_cache_plan(store,plan)
     if not candidate:return
     parent=candidate['parent']
@@ -54,7 +54,7 @@ def _detach_verified_shared(store,plan):
             catalog=stack.enter_context(closing(sqlite3.connect(str(path),timeout=.1)))
             catalog.execute('BEGIN IMMEDIATE')
         with store.db() as db:snapshot=_catalog_snapshot(db,plan['project_id'])
-        current=next((item for item in completed_run_plans(store,plan['job_id']) if item['run']==plan['run']),None)
+        current=next((item for item in completed_run_plans(store,plan['job_id'],protected_snapshot=protected_snapshot) if item['run']==plan['run']),None)
         if not current:return
         verified=shared_cache_plan(store,current)
         if not verified:return
@@ -78,21 +78,26 @@ def cleanup_completed(store,*,stopped=None):
     if stopped and stopped():return
     _remove_detached(store)
     plans=completed_run_plans(store)
-    for plan in plans:
-        if stopped and stopped():break
-        try:
-            gate=PublicationGate(execution_workspace(store,plan),plan['run_id'])
-            with gate.hold():
-                # Re-read state/protected assets so a stale read-only plan cannot
-                # remove work claimed by a resumed owner or a new input.
-                current=next((item for item in completed_run_plans(store,plan['job_id']) if item['run']==plan['run']),None)
-                if not current:continue
-                clean_completed_run(current['run'],'completed',protected_paths=current['protected'])
-            if not stopped or not stopped():_detach_verified_shared(store,current)
-        except Exception:
-            # A filesystem/ownership problem is retryable maintenance, never a
-            # failed or downgraded analysis result.
-            LOG.exception('stage=result_retention status=cleanup_pending job=%s',plan['job_id'])
+    if not plans:return
+    # This connection never writes or BEGINs a read transaction. Each completed
+    # SELECT releases its read snapshot before any filesystem work or gate wait.
+    with store.db() as proof_db:
+        protected=ProtectedPathSnapshot(proof_db)
+        for plan in plans:
+            if stopped and stopped():break
+            try:
+                gate=PublicationGate(execution_workspace(store,plan),plan['run_id'])
+                with gate.hold():
+                    # State is still reread for every run. Reuse the global alias
+                    # index only while this connection observes no service commit.
+                    current=next((item for item in completed_run_plans(store,plan['job_id'],protected_snapshot=protected) if item['run']==plan['run']),None)
+                    if not current:continue
+                    clean_completed_run(current['run'],'completed',protected_paths=current['protected'])
+                if not stopped or not stopped():_detach_verified_shared(store,current,protected)
+            except Exception:
+                # A filesystem/ownership problem is retryable maintenance, never a
+                # failed or downgraded analysis result.
+                LOG.exception('stage=result_retention status=cleanup_pending job=%s',plan['job_id'])
 
 
 class ResultCleanup:

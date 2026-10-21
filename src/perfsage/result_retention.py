@@ -1,8 +1,10 @@
 """Release task-owned working data only after durable result publication."""
 import json
 import logging
+import os
 import sqlite3
 from contextlib import closing
+from fnmatch import fnmatch
 from pathlib import Path
 from .report_recovery import atomic_text
 from .output_branding import report_path
@@ -14,6 +16,19 @@ WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-dow
                   'compact-indices','official-traces','native-facts','native-tool-checkpoints','tmp','temp')
 WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite',
             'io-conversion-cache.sqlite','startup-checkpoints.json')
+
+
+class ProtectedPaths:
+    """An immutable lexical ancestor index with the existing Path semantics."""
+    def __init__(self,paths):
+        self.paths=tuple(Path(path).absolute() for path in paths)
+        self.ancestors=frozenset(parent for path in self.paths for parent in (path,*path.parents))
+    def __iter__(self):return iter(self.paths)
+    def blocks(self,target):return target in self.ancestors
+
+
+def protected_index(paths):
+    return paths if isinstance(paths,ProtectedPaths) else ProtectedPaths(paths)
 
 
 def cache_home(run, manifest=None):
@@ -87,6 +102,21 @@ def working_targets(root):
     return list(dict.fromkeys(targets))
 
 
+def existing_working_targets(root):
+    """One bounded directory enumeration; newly created work is never cached."""
+    root=Path(root)
+    try:
+        with os.scandir(root) as stream:entries={os.path.normcase(item.name):item for item in stream}
+    except FileNotFoundError:return []
+    names=[name for name in WORK_DIRECTORIES+WORK_FILES if os.path.normcase(name) in entries]
+    names.extend(item.name for item in entries.values() if fnmatch(item.name,'checkpoint-*.json'))
+    for suffix in ('.part','.tmp'):
+        names.extend(item.name for item in entries.values() if fnmatch(item.name,'*'+suffix) and not item.is_dir())
+    names.extend(name+suffix for name in WORK_FILES if name.endswith('.sqlite')
+                 for suffix in ('-wal','-shm','-journal','.artifacts','.leases') if os.path.normcase(name+suffix) in entries)
+    return [root/name for name in dict.fromkeys(names)]
+
+
 def clean_completed_run(run, status, *, protected_paths=()):
     """No external inputs, shared caches, reports or metadata are deleted."""
     root=Path(run).absolute()
@@ -96,13 +126,14 @@ def clean_completed_run(run, status, *, protected_paths=()):
     if not report_path(root).is_file() or not any(
             (root/name).is_file() for name in ('analysis.json','result.json')):
         return None
-    protected=[Path(path).absolute() for path in protected_paths]
+    protected=protected_index(protected_paths)
+    additional=[]
     order=root/'native-unit-order.json'
     if order.is_file():
         try:
             saved=json.loads(order.read_text(encoding='utf-8'))
             if any(row.get('continuation_observation_ids') for row in saved.get('receipts',[])):
-                protected.append(root/'native-facts')
+                additional.append(root/'native-facts')
         except (OSError,ValueError,TypeError,AttributeError):
             # An unreadable recovery inventory is not proof that facts are disposable.
             return None
@@ -110,10 +141,11 @@ def clean_completed_run(run, status, *, protected_paths=()):
     if manifest.is_file():
         try:
             value=json.loads(manifest.read_text(encoding='utf-8'))
-            protected.extend(Path(source.get('original_path') or source['path']).absolute()
+            additional.extend(Path(source.get('original_path') or source['path']).absolute()
                              for source in value.get('sources',[]) if isinstance(source,dict) and source.get('path'))
         except (OSError,ValueError,TypeError,AttributeError):return None
-    targets=[target for target in working_targets(root) if not any(target==path or target in path.parents for path in protected)]
+    extra=protected_index(additional)
+    targets=[target for target in existing_working_targets(root) if not protected.blocks(target) and not extra.blocks(target)]
     previous_path=root/'result-retention.json'
     previous={}
     if previous_path.is_file():

@@ -4100,3 +4100,23 @@ this never promotes investigation depth or reruns the root engine.
 Display-classification members are narrow and capped at 80; eligible_member_count and
 members_truncated distinguish the saved sample from the complete eligible count.
 No full finding, scope or Trace array is copied into these members.
+# 2026-10-21 Result cleanup sweep cost and fresh protection proofs
+
+Retention remains Python runtime/storage orchestration. A sweep may reuse only a
+lexical `Path` ancestor index of registered asset/artifact paths, scoped to one
+read-only connection and invalidated by that connection's `PRAGMA data_version`.
+Versions from different connections are never compared; a new sweep/connection
+starts empty. Reads drain every cursor and hold no transaction across filesystem
+work. An explicitly active transaction is rejected; changes during index loading
+retry at most three times and otherwise defer cleanup. Any service commit forces
+fresh alias loading. Per-run owner/completion/result proof, PublicationGate,
+linked-path checks, continuation protection and saved manifest inputs remain.
+
+Existing recognized work names can be discovered by one `scandir`, retaining
+platform case/glob semantics and original target order. The result is not cached
+between sweeps: newly recreated work remains discoverable. Protection matches
+the former `target == path or target in path.parents`, not string prefix matching.
+Shared-cache cleanup still acquires the engine catalog locks, rereads the current
+plan, compares the SQL catalog snapshot under the service writer and atomically
+detaches before deleting outside that writer. No safety check or durable result,
+input or continuation artifact is removed to obtain a performance gain.

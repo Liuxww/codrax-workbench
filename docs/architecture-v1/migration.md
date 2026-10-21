@@ -1702,3 +1702,14 @@ summary despite a saved exact independent queue/sequence/Fence batch chain. This
 an intentional display correction, not a frame-boundary change: a prior submission
 is labeled as prior, in-window count remains zero and specific supported first causes
 retain priority. Source ownership, sequence and original time references are required.
+# 2026-10-21 Bounded result-cleanup sweep work
+
+Replace repeated target-by-all-protected-path parent-chain scans with an immutable
+ancestor index and reuse it only within a same-connection data_version proof.
+Service completion/owner gates still reread per run; shared final detach retains
+catalog admission and atomic SQL snapshot verification. Directory enumeration
+replaces fixed-name stat/glob fanout on idle results. No native responsibility or
+analysis output changes. Synthetic scale tests cover cold/idle sweeps, equivalent
+target ordering, recreated work, fresh registration, resume, mid-read commits and
+bounded continuously-changing catalogs; the original shared-race/failure tests
+remain required.
