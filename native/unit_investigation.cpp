@@ -4338,6 +4338,27 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                     boundary=="start_composition"||boundary=="end_composition";
                 admit(value_int(part.at("thread_id"),-1),"context",essential);
             }
+        // An unbounded/short Fence cycle may retain its exact present wait
+        // only in the stage-resolution proof. It remains a fixed display role
+        // even when no independent composition investigation was admitted.
+        I present_tid=-1,present_call=-1;
+        const auto& present=member(member(decision,"pipeline_stage_resolution"),"present_fence_wait");
+        const auto declared_source=value_text(member(present,"source_id"));
+        const bool same_present_source=declared_source==source_id||
+            (declared_source.empty()&&value_text(member(present,"source_context"))=="containing_native_source");
+        const I saved_tid=value_int(member(present,"thread_id"),-1),saved_call=value_int(member(present,"source_call_index"),-1);
+        if(same_present_source&&value_text(member(present,"refkind"))==refkind&&saved_tid>0&&saved_call>=0) {
+            const auto& calls=store.function_rows(saved_tid);
+            if(std::size_t(saved_call)<calls.size()) {
+                const auto& fn=calls[std::size_t(saved_call)];
+                const bool row_identity=refkind!="sqlite_row_id"||value_int(member(present,"source_row_id"),-1)==fn.line;
+                if(fn.tid==saved_tid&&row_identity&&fn.line==value_int(member(present,"source_line"),-1)&&
+                    fn.start==value_int(member(present,"start_ns"),-1)&&fn.end==value_int(member(present,"end_ns"),-1)&&
+                    fn.closed&&value_bool(member(present,"closed"))&&fn.start<end&&fn.end>display_start) {
+                    present_tid=saved_tid;present_call=saved_call;admit(present_tid,"present",true);
+                }
+            }
+        }
         if(seeds)for(const auto& role:seeds->roles_by_thread)admit(role.first,role.second.c_str(),role.second=="content_producer");
         Array edges;I observed_relations=0,outside_display_relations=0,unavailable_path_relations=0;
         std::set<std::string> selected_relations;std::set<I> excluded_causal;
@@ -4415,6 +4436,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 if(combined.size()>80){if(required)thread_parent_gaps[tid]=true;thread_calls_truncated[tid]=true;return;}
                 selected_calls=std::move(combined);
             };
+            if(tid==present_tid&&present_call>=0)pin(present_call,true);
             if(seeds) {
                 const auto found=seeds->calls_by_thread.find(tid);
                 if(found!=seeds->calls_by_thread.end())for(const I index:found->second)pin(index,true);

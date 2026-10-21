@@ -1,5 +1,19 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-21 Fence 固定 PresentFence 预览来源补齐
+
+窗口固定 PresentFence 除已有 pipeline_stages／fence_markers 外，也读取同一 decision.pipeline_stage_resolution.present_fence_wait。必须以显式相同 source_id 或 containing_native_source 证明绑定当前源，并以 refkind、tid、Store source_call_index、source_line、原始 start_ns/end_ns、closed 和 SQLite rowid（适用时）逐项验证原 Function。仅物化与既有显示范围相交的真实等待及祖先，在原8线程／80调用预算内 pin；不扩显示范围、不补造调用或唤醒、不创建调查 scope、不改变根因及 CompThread 调查准入。
+
+## 2026-10-21 Fence 独立合成阶段调查准入
+
+Fence 窗口的独立 CompThread 阶段只有在当前选择为 `long_frame`，且已关联到同一 source 的精确所选应用帧 parent 时才准入共用根因分析。合成角色来自已有 pipeline stage／composition／commit 证明，不按线程名称推测，不借其他应用帧或未绑定的窗级合成片段。
+
+比较采用既有 `FramePipelineWork.ranges` 的阶段墙钟区间：同物理 tid 的嵌套、重叠区间已求并集，只累计其不相交段，不比较 CPU Running，不把不同线程时长相加。合成线程时长必须严格大于该应用主帧原始完整时长，并严格大于同一 parent 已关联的每个有效渲染线程时长（render／render_thread／rs_render）。相等不准入；缺少可核应用帧不准入；没有已关联渲染线程时只比较主帧，不把缺失的渲染线程宣称为0。若同物理 tid 同时具有已证明渲染与合成角色，比较仍保留渲染项，成本相等不能准入独立合成调查。
+
+`selected_pipeline.ranges` 和 `append_stage` 两个独立 stage 入口委托同一准入条件。短帧、无父帧和不满足耗时条件的 CompThread 不创建独立调查 scope，但保存的 `pipeline_stages`、原始 composition／commit 证明、Fence marker 及固定合成线程预览不删除。主线程已有真实 sleep／阻塞依赖即使经过合成线程，仍由原共用根因规则分析，不受独立 stage 门禁改写。普通帧和启动入口不变。
+
+本规则是用户指定的分析准入业务变化，可能减少独立合成结论；原始主帧首因名称、顺序及其他阶段规则保持。提交不声明硬件实际呈现，`presentation_claim=false` 不变。冻结基线不重生，真实原生调用和预览保留行为需使用匹配新库验证。
+
 ## 2026-10-21 预览只物化已发布结论的依赖路径
 
 C++ 预览在最终 `primary_conclusion`／`hypotheses` 确定后，按其已保存 `sleep_detail.blocker_thread_id` 和嵌套根因选择对应调查分段的实际唤醒路径。主结论即使原因未完全确认，仍可显示已记录的阻塞路径；次级只取实际发布且 supported 的解释，不取 validation 或其他 blocker_ranking 候选。路径只在同源、同调查段的已保存图中选择，以 source_lines 对应原 Store 唤醒；不按线程名称、近邻时间或所有唤醒连通图推断因果，不新增调查或改变原根因顺序。

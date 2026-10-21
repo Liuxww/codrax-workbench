@@ -64,7 +64,9 @@ def test_guest_without_request_uses_first_composition_after_draw_end(tmp_path):
     assert decision['fence_boundary']['start_ns']==1050000000
     assert decision['fence_boundary']['end_ns']==1153000000
     assert {stage['role'] for stage in decision['pipeline_stages']}=={'application','render','composition'}
-    expected={100:(1055000000,1105000000),101:(1060000000,1090000000),302:(1120000000,1140000000)}
+    # The 20ms composition remains a saved stage/preview, but is not slower
+    # than this frame's 50ms main work, so it receives no separate investigation.
+    expected={100:(1055000000,1105000000),101:(1060000000,1090000000)}
     assert {detail['thread_id'] for detail in window['details']}==set(expected)
     for detail in window['details']:assert (detail['start_ns'],detail['end_ns'])==expected[detail['thread_id']]
     assert all((scope['start_ns'],scope['end_ns'])==expected[scope['thread_id']] for scope in analysis['scope_findings'])
@@ -127,7 +129,7 @@ def test_ipc_request_next_rs_frame_wins_over_earlier_temporal_composition(tmp_pa
     assert path['rs_render']['start_ns']==1086000000
     assert path['composition']['start_ns']==1120000000
     assert path['edges'] and path['presentation_claim'] is False
-    assert {detail['thread_id'] for detail in window['details']}=={100,101,302}
+    assert {detail['thread_id'] for detail in window['details']}=={100,101}
     assert all(detail['start_ns']!=1095000000 for detail in window['details'])
 
 
@@ -146,6 +148,6 @@ def test_harmony_uses_application_and_three_rs_threads_in_exact_bounds(tmp_path)
     decision=window['frame_decision']
     assert {stage['role'] for stage in decision['pipeline_stages']}=={'application','rs_main','rs_render','composition'}
     assert decision['pipeline_selection']['stage_mask']==29
-    expected={100:(1055000000,1105000000),300:(1080000000,1085000000),304:(1086000000,1089000000),302:(1120000000,1140000000)}
+    expected={100:(1055000000,1105000000),300:(1080000000,1085000000),304:(1086000000,1089000000)}
     assert {detail['thread_id'] for detail in window['details']}==set(expected)
     for detail in window['details']:assert (detail['start_ns'],detail['end_ns'])==expected[detail['thread_id']]

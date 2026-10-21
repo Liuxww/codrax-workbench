@@ -31,7 +31,7 @@ def execute(tmp_path,path,platform,start,end):
 
 
 @pytest.mark.parametrize('scale',[1,.3])
-def test_guest_composition_is_investigated_for_fixed_long_and_short_main(tmp_path,scale):
+def test_guest_composition_is_not_investigated_for_short_or_unlinked_long_main(tmp_path,scale):
     path=guest_fence_trace(tmp_path/'guest.ftrace')
     if scale!=1:
         text=re.sub(r'(\d+\.\d+):',lambda m:'%.9f:'%(1+(float(m[1])-1)*scale),path.read_text('utf8'))
@@ -44,13 +44,15 @@ def test_guest_composition_is_investigated_for_fixed_long_and_short_main(tmp_pat
     # observed Fence batch unless it is linked to that application frame.
     expected={'application','render'} if scale==1 else {'application','render','composition'}
     assert {r['role'] for r in decision['pipeline_stages']}==expected
-    assert len([d for d in window['details'] if d['thread_id']==302])==(0 if scale==1 else 1)
-    assert any(d['thread_id']==302 and d['analysis_purpose']=='fence_pipeline_stage' for d in analysis['scope_findings'])==(scale!=1)
+    assert not any(d['thread_id']==302 for d in window['details'])
+    assert not any(d['thread_id']==302 and d['analysis_purpose']=='fence_pipeline_stage' for d in analysis['scope_findings'])
     before=deepcopy(window)
     payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
     assert len(payload['frame']['items'])==1
     assert payload['frame']['overview']['target_frame_count']==1
     assert 'application_frame_evidence' not in payload['frame']['items'][0]['target']
+    assert any(track['thread_key']=='302' and track['kind']=='slice'
+               for track in payload['frame']['items'][0]['trace_evidence']['target']['tracks'])
     assert window==before
 
 
@@ -109,17 +111,27 @@ def test_unmatched_fence_does_not_pick_nearest_rs_threads(tmp_path):
 def test_harmony_four_stages_form_one_pipeline_and_one_report(tmp_path):
     analysis,window=execute(tmp_path,harmony_trace(tmp_path/'oh.ftrace'),'harmony',1045,1066)
     decision=window['frame_decision'];stages=decision['pipeline_stages']
+    # The independently saved wait witness must enter the authoritative raw
+    # preview before report projection; the consumer cannot invent a missing tid.
+    assert decision['pipeline_stage_resolution']['present_fence_wait']['thread_id']==303
+    native_raw=analysis['window_calculations'][0]['raw_trace_window']
+    assert 303 in native_raw['preview_selection']['fixed_thread_ids']
+    assert any(int(t['thread_id'])==303 for t in native_raw['tracks'])
     assert {r['role'] for r in stages}=={'application','rs_main','rs_render','composition'}
-    assert decision['pipeline_selection']['duration_ns']==52000000
-    assert decision['pipeline_selection']['stage_mask']==29
-    assert decision['representative']['duration_ns']==4000000
-    assert {d['thread_id'] for d in window['details']}=={100,300,301,302}
+    # Restored main-only classification does not turn this 4ms application
+    # frame into a long frame using the observed 52ms RS pipeline.
+    assert decision['kind']=='short_frames' and not decision.get('pipeline_selection')
+    assert decision['candidate_frames'][0]['duration_ns']==4000000
+    assert {(s['role'],s['start_ns'],s['end_ns']) for s in stages}=={
+        ('application',1000000000,1004000000),('rs_main',1010000000,1020000000),
+        ('rs_render',1021000000,1045000000),('composition',1046000000,1060000000)}
+    assert {d['thread_id'] for d in window['details']}=={100,300,301}
     renderer=next(d for d in window['details'] if d['thread_id']==301)
     assert renderer['primary_conclusion']['status']=='supported'
     payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
     assert len(payload['frame']['items'])==1
     target=payload['frame']['items'][0]['target']
-    assert target['frame_duration_ms']==4
+    assert target['frame_duration_ms']==21  # displayed [1045,1066) window, not an invented 52ms frame
     assert target['pipeline_stages']==stages
     assert any(c.get('state_hypothesis',{}).get('thread_id')==301 or c.get('thread_id')==301 for c in target['analysis_results'])
     from perfsage.analysis.impact import measured_impact_order
@@ -142,7 +154,7 @@ def test_unlinked_application_does_not_inherit_rs_work_for_long_admission(tmp_pa
     _,window=execute(tmp_path,harmony_trace(tmp_path/'wrong-tx.ftrace',transaction=False),'harmony',1045,1066)
     assert window['frame_decision']['kind']=='short_frames'
     assert not window['frame_decision'].get('pipeline_selection')
-    assert {d['thread_id'] for d in window['details']}=={100,300,301,302}
+    assert {d['thread_id'] for d in window['details']}=={100,300,301}
     assert window['frame_decision']['pipeline_stage_resolution']['application_association']=='unresolved'
 
 
@@ -153,10 +165,11 @@ def test_wrong_process_cycle_and_ambiguity_do_not_add_rs_renderer(tmp_path,optio
     assert 'rs_render' not in {s['role'] for s in decision['pipeline_stages']}
     assert any(g['role']=='rs_render' for g in decision['pipeline_stage_resolution']['gaps'])
     assert 301 not in {d['thread_id'] for d in window['details']}
-    # Harmony keeps its existing one-refresh-period threshold. The known
-    # remaining 28ms still qualifies; no absent renderer duration is invented.
-    assert decision['pipeline_selection']['duration_ns']==28000000
-    assert decision['pipeline_selection']['stage_mask']==13
+    assert decision['kind']=='short_frames' and not decision.get('pipeline_selection')
+    assert decision['candidate_frames'][0]['duration_ns']==4000000
+    assert {(stage['role'],stage['start_ns'],stage['end_ns']) for stage in decision['pipeline_stages']}=={
+        ('application',1000000000,1004000000),('rs_main',1010000000,1020000000),
+        ('composition',1046000000,1060000000)}
 
 
 def test_missing_rs_main_keeps_known_stages_and_gap(tmp_path):

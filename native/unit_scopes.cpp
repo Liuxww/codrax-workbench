@@ -2051,6 +2051,69 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         costs.reserve(frames.size());
         for(const auto& frame:frames)costs.push_back(index->pipeline_work(frame,Value(pipeline_paths),control));
     }
+    const auto same_frame=[](const Value& left,const Value& right) {
+        return object(left)&&object(right)&&left.at("thread_id").integer(-1)>0&&
+            left.at("thread_id").integer(-1)==right.at("thread_id").integer(-2)&&
+            left.at("start_ns").integer(-1)==right.at("start_ns").integer(-2)&&
+            left.at("end_ns").integer(-1)==right.at("end_ns").integer(-2);
+    };
+    const auto pipeline_role=[&](const Value& frame,const perfsage::unit::ThreadRange& range) {
+        std::string role=range.tid==frame.at("thread_id").integer(-1)?"application":"render";bool composition=false;
+        for(const auto& path:pipeline_paths) {
+            if(!same_frame(path.at("application_frame"),frame))continue;
+            if(const auto* stages=array(path.at("pipeline_stages")))for(const auto& stage:*stages)
+                if(stage.at("thread_id").integer(-1)==range.tid&&!text(stage.at("role")).empty()) {
+                    role=text(stage.at("role"));
+                    composition|=role=="composition"||role=="aosp_composition"||role=="rs_composition"||role=="commit";
+                }
+            // The existing proven role identity, including commit nested in
+            // composition, owns this thread. Never infer it from a name.
+            for(const auto* field:{"composition","commit"})
+                if(object(path.at(field))&&path.at(field).at("thread_id").integer(-1)==range.tid)composition=true;
+        }
+        return composition?std::string("composition"):role;
+    };
+    const auto comp_role=[](const std::string& role) {
+        return role=="composition"||role=="aosp_composition"||role=="rs_composition"||role=="commit";
+    };
+    // pipeline_work already unions overlapping intervals per physical thread.
+    // Sum its disjoint pieces once, without counting nested commit twice.
+    std::map<I,I> selected_wall;I selected_render_max=0;bool selected_wall_valid=true;
+    if(indices[0]>=0&&std::size_t(indices[0])<costs.size()) {
+        const auto& frame=frames[std::size_t(indices[0])];
+        for(const auto& range:costs[std::size_t(indices[0])].ranges) {
+            check_cancelled(control);
+            if(range.tid<=0||range.start_ns<0||range.end_ns<=range.start_ns){selected_wall_valid=false;break;}
+            const I duration=range.end_ns-range.start_ns;
+            auto& total=selected_wall[range.tid];
+            if(duration>(std::numeric_limits<I>::max)()-total){selected_wall_valid=false;break;}
+            total+=duration;
+        }
+        if(selected_wall_valid)for(const auto& range:costs[std::size_t(indices[0])].ranges) {
+            const auto role=pipeline_role(frame,range);
+            bool renderer=role=="render"||role=="render_thread"||role=="rs_render";
+            // A physical thread with both proven roles must not lose its
+            // renderer comparison just because composition has role priority.
+            for(const auto& path:pipeline_paths)if(same_frame(path.at("application_frame"),frame)) {
+                if(object(path.at("render"))&&path.at("render").at("thread_id").integer(-1)==range.tid)renderer=true;
+                if(const auto* stages=array(path.at("pipeline_stages")))for(const auto& stage:*stages) {
+                    const auto saved_role=text(stage.at("role"));
+                    if(stage.at("thread_id").integer(-1)==range.tid&&
+                        (saved_role=="render"||saved_role=="render_thread"||saved_role=="rs_render"))renderer=true;
+                }
+            }
+            if(renderer)selected_render_max=std::max(selected_render_max,selected_wall.at(range.tid));
+        }
+    }
+    const auto admit_pipeline_stage=[&](const std::string& role,const Value& parent,I tid) {
+        if(!comp_role(role))return true;
+        if(indices[0]<0||std::size_t(indices[0])>=frames.size()||!selected_wall_valid)return false;
+        const auto& selected=frames[std::size_t(indices[0])];
+        if(!same_frame(parent,selected))return false;
+        const I a=selected.at("start_ns").integer(-1),b=selected.at("end_ns").integer(-1);
+        const auto found=selected_wall.find(tid);
+        return a>=0&&b>a&&found!=selected_wall.end()&&found->second>b-a&&found->second>selected_render_max;
+    };
     std::set<std::tuple<I,I,I>> associated_frames;
     if(matched_fence_pipeline)for(const auto& path:fence_match.at("paths").items()) {
         const auto& app=path.at("application_frame");
@@ -2165,6 +2228,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                         if(object(point))composition_stage|=point.at("thread_id").integer(-1)==range.tid;
                     }
                 }
+                const auto role=pipeline_role(frame,range);
+                if(!admit_pipeline_stage(role,frame,range.tid))continue;
                 if(range.tid==frame.at("thread_id").integer()||
                     (!composition_stage&&range.start_ns>=frame.at("start_ns").integer()&&range.end_ns<=frame.at("end_ns").integer()))continue;
                 const bool existing=std::any_of(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),[&](const auto& scope){
@@ -2186,7 +2251,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         stage["presentation_claim"]=false;
         auto existing=std::find_if(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),
             [&](const auto& scope){return scope.tid==tid&&scope.start_ns==a&&scope.end_ns==b;});
-        if(existing==plan.scopes.end()&&!covered) {
+        if(existing==plan.scopes.end()&&!covered&&admit_pipeline_stage(text(stage.at("role")),parent,tid)) {
             Value observation=Object{{"window",row},{"pipeline_stage",stage}};
             if(!parent.null())observation["pipeline_parent_frame"]=parent;
             add_scope(plan,*source,tid,a,b,observation,"fence_pipeline_stage",frame_refs[*source]);
@@ -2199,17 +2264,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     };
     for(std::size_t i=0;i<costs.size();++i)for(const auto& range:costs[i].ranges) {
         if(indices[0]>=0&&i!=std::size_t(indices[0]))continue;
-        const auto& frame=frames[i];std::string role=range.tid==frame.at("thread_id").integer()?"application":"render";
-        for(const auto& path:pipeline_paths) {
-            const auto& app=path.at("application_frame");
-            if(!object(app))continue;
-            if(app.at("thread_id").integer(-1)!=frame.at("thread_id").integer()||
-                app.at("start_ns").integer(-1)!=frame.at("start_ns").integer()||
-                app.at("end_ns").integer(-1)!=frame.at("end_ns").integer())continue;
-            if(const auto* stages=array(path.at("pipeline_stages")))for(const auto& stage:*stages)
-                if(stage.at("thread_id").integer(-1)==range.tid)role=text(stage.at("role"));
-            if(object(path.at("composition"))&&path.at("composition").at("thread_id").integer(-1)==range.tid)role="composition";
-        }
+        const auto& frame=frames[i];const auto role=pipeline_role(frame,range);
         const bool covered=!bounded_fence&&role=="render"&&range.start_ns>=frame.at("start_ns").integer()&&range.end_ns<=frame.at("end_ns").integer();
         append_stage(Object{{"role",role},{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns},
             {"association",role=="render"?"same_process_exact_frame_identity":role=="application"?"selected_application_frame":"linked_application_pipeline"}},frame,covered);

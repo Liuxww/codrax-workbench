@@ -1,5 +1,15 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 固定 PresentFence 预览缺轨修复
+
+真实 OH 短窗可只在 pipeline_stage_resolution.present_fence_wait 保存 PresentFence 证明。原 raw preview 固定角色入口漏读该证明，使303原始轨道在底层即缺失；补齐原生固定角色与精确 Store 调用 pin，Python 不放宽权威名单或补画合成事件。该修复不分析303、不修改普通根因和合成门禁；行为验证须保留已有 PresentFence 原始 slice 断言。
+
+## 2026-10-21 Fence CompThread 独立阶段调查收敛
+
+在已迁移的 C++ ScopePlanner 中按同一所选长帧 parent 复用既有 pipeline wall interval union，只在 CompThread 严格超过应用主帧及所有已关联 render／rs_render 时创建独立 stage scope。两个现有 scope 入口使用共用本地准入，角色身份与渲染比较事实分开保存，避免同 tid 多角色或后续路径覆盖绕过门禁。
+
+不迁入 Python 规则、不重选代表帧、不删原始 pipeline／预览事实、不抹主线程真实阻塞证据，普通帧与启动不变。该规则改变独立合成阶段的分析数量，属于有意业务变化；冻结分析 golden 不重生。原生单 TU 严格语法已检验，完整构建／官方 smoke 及真实 native→payload 行为由统一候选验收，不用旧库结果冒充已完成。
+
 ## 2026-10-21 原生预览因果路径准入与显示 DTO 收敛
 
 在既有 `unit_investigation` 内复用一个窄投影帮助函数消费最终已保存结论。移后 frame_preview 到最终 primary／hypotheses 发布之后；窗口 raw preview 由 analysis_unit 传入既有 InvestigationResults，按真实 source／scope 绑定复用选中关系，移除其全量 wake 扫描。固定线程事实不删，optional 线程先准入再查询／物化，不以 JS 隐藏代替源头控制。

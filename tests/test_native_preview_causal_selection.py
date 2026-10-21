@@ -4,6 +4,7 @@ Runtime requires this feature's matching rebuilt library; collection alone is
 not evidence that a pre-feature DLL implements the new contract.
 """
 import hashlib
+import json
 
 from perfsage import native_unit
 from perfsage.vnext.native_execution import _request
@@ -37,7 +38,7 @@ def trace(path):
     return path
 
 
-def execute(tmp_path,count=1):
+def execute(tmp_path,count=1,include_manifest=False):
     path=trace(tmp_path/'causal.ftrace');sources=[]
     for index in range(count):
         sources.append(_source('causal-%d'%index,path,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
@@ -45,7 +46,8 @@ def execute(tmp_path,count=1):
     manifest=dict(run_id='causal-preview',config=config,sources=sources,metrics=[],local_scopes=[],comparison_context={})
     request=_request(manifest,'causal-preview','causal-preview',native_unit.implementation_identity())
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/source['source_id'])) for source in sources]
-    return native_unit.execute(request)['analysis']
+    analysis=native_unit.execute(request)['analysis']
+    return (analysis,manifest) if include_manifest else analysis
 
 
 def objects(value):
@@ -56,8 +58,8 @@ def objects(value):
         for child in value:yield from objects(child)
 
 
-def test_final_root_chain_drops_unselected_other_blocker_from_native_response(tmp_path):
-    analysis=execute(tmp_path)
+def test_final_root_chain_drops_unselected_other_blocker_from_native_response(tmp_path,monkeypatch):
+    analysis,manifest=execute(tmp_path,include_manifest=True)
     finding=next(row for row in analysis['findings'] if row.get('thread_id')==100)
     primary=finding['primary_conclusion']
     assert primary['mechanism']=='sleep_dependency'
@@ -81,16 +83,25 @@ def test_final_root_chain_drops_unselected_other_blocker_from_native_response(tm
     for saved in previews:
         assert 300 not in {int(track['thread_key']) for track in saved.get('tracks',[])}
         assert all(300 not in (int(edge['source_thread']),int(edge['target_thread'])) for edge in saved.get('relations',[]))
-    # Canonical recovery facts may still contain the investigated alternative;
-    # the display copy (including native_frame_work_facts.sleep_investigation)
-    # must not transport that unselected candidate graph/ranking to the report.
+    # Canonical recovery facts retain the investigated alternative. The actual
+    # public report boundary, not the private C++ display_evidence member,
+    # must omit its original preview calls/track/graph copies.
     assert any(node.get('waker_tid')==300 for node in objects(finding))
-    displayed=[row for row in analysis['display_evidence']['scope_findings']
-               if row.get('source_id')==finding['source_id'] and row.get('observation_id')==finding['observation_id']]
+    from perfsage.vnext.native_result_projection import trace_result
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from perfsage.reporting import ReportRenderer
+    def forbidden(*args,**kwargs):raise AssertionError('report must use saved native facts')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    payload=adapt(trace_result(analysis,manifest))
+    displayed=[item['trace_evidence'] for item in payload['frame']['items'] if item.get('trace_evidence')]
     assert displayed
     for node in objects(displayed):
         assert not any(str(node.get(key))=='300' for key in
                        ('thread_id','waker_tid','wakee_tid','source_thread','target_thread','blocker_thread_id'))
+    assert 'otherWork' not in json.dumps(displayed)
+    html=ReportRenderer().render(payload,report_title='Controlled causal preview')
+    assert 'otherWork' not in html
+    assert 'rootCompute' in html and 'thread-300' not in html
 
 
 def test_same_thread_numbers_in_two_sources_keep_independent_contracts(tmp_path):
