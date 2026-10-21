@@ -1460,6 +1460,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const top=[...values].sort((a,b)=>b.rows.reduce((n,p)=>n+delta(p),0)-a.rows.reduce((n,p)=>n+delta(p),0))[0];
       return `<h3>${esc(label)}</h3><p>${trials.length} 次配对执行；${top?`丢帧增量最大的操作为第${esc(top.ord)}步“${esc(top.rows[0].target.operation_name)}”，差值 ${top.rows.reduce((n,p)=>n+delta(p),0)} 帧。`:''}</p><figure class="app-focus-chart"><figcaption>按操作顺序查看丢帧变化（左侧优化，右侧劣化）</figcaption>${chart}</figure>${heat}${globalThis.PerfSageOperationEvidence.renderTrials(rows)}<h4>实际原因与处理办法</h4>${recommendations(rows,false)}<h4>规律与排查证据</h4>${evidence(rows,false)}<details class="application-data"><summary>每次执行的数据详情</summary>${dataTable(rows)}</details>`;
     });
+    if(REPORT_DATA.unified_scope_previews?.pages?.operation){
+      const panel=opHost.closest('.panel');if(panel)panel.hidden=true;
+      return;
+    }
     setup(opHost,'操作与执行',pairs.map(p=>({app:p.target.app_name,label:`${p.target.test_scene_name} / 第${p.target.operation_ordinal}步 ${p.target.operation_name} / ${p.target.trial_id}`,rows:[p]})),({rows,label})=>{
       const p=rows[0],sides=[p.target,p.baseline];
       const runs=sides.map((s,i)=>`${i?'基线':'目标'}最长连续超16.67ms：${Math.max(0,...(s.consecutive_overrun_runs||[]).map(r=>r.length))} 帧`).join('；');

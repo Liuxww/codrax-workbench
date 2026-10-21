@@ -5,6 +5,14 @@ from collections import defaultdict
 from html import escape
 
 
+def _display_ordinal(value):
+    """Unify canonical numeric step spellings only in display grouping."""
+    if isinstance(value,str) and len(value)<=16 and value.isascii() and value.isdecimal():
+        number=int(value)
+        if str(number)==value:return number
+    return value
+
+
 def _coverage(rows,sources):
     """Separate saved observed counts from unavailable operation records."""
     known=[];limits=[]
@@ -78,11 +86,11 @@ def previews(result, *, frame_items=()):
         apps=source_apps.get(row['source_id'],set())
         return (scope.get('application_name') or scope.get('application') or
             applications.get((row['source_id'],row.get('thread_id'))) or (next(iter(apps)) if len(apps)==1 else '应用未确认'),
-            scope['test_case_name'],scope.get('operation_index'),scope['operation_name'])
+            scope['test_case_name'],_display_ordinal(scope.get('operation_index')),scope['operation_name'])
     findings={row['observation_id']:row for row in result.get('findings',[]) if row.get('observation_id')}
     frame_groups=defaultdict(dict)
     for frame in frame_items.iter_summaries() if hasattr(frame_items,'iter_summaries') else frame_items:
-        key=(frame.get('app_name') or '应用未确认',frame.get('test_scene_name'),frame.get('operation_ordinal'),frame.get('atom_scene_operation'))
+        key=(frame.get('app_name') or '应用未确认',frame.get('test_scene_name'),_display_ordinal(frame.get('operation_ordinal')),frame.get('atom_scene_operation'))
         frame_groups[key][frame['frame_key']]={'frame_key':frame['frame_key'],
             'target':{'analysis_results':frame.get('target',{}).get('analysis_results',[])}}
     for row in payload['rows']:
@@ -94,6 +102,21 @@ def previews(result, *, frame_items=()):
         key=group_key(row)
         if key is None:continue
         groups.setdefault(key,[]);cover_groups[key].append(row)
+    # Display only operations with saved target-side faults. Coverage counts
+    # remain authoritative when bounded frame details omit those observations.
+    problem_executions=defaultdict(set)
+    for key,members in groups.items():
+        for row in members:
+            if row.get('side')=='target' and row.get('is_jank') is True:
+                problem_executions[key].add(str(row['scope']['test_case_execution_id']))
+        for row in cover_groups[key]:
+            source=sources.get(row.get('source_id')) or {}
+            count=row.get('anomaly_frames')
+            if (row.get('side')=='target' and (source.get('side') or source.get('role'))=='target'
+                    and row.get('status') in ('observed','truncated')
+                    and type(count) is int and count>0):
+                problem_executions[key].add(str(row['scope']['test_case_execution_id']))
+    groups={key:members for key,members in groups.items() if problem_executions[key]}
     if not groups:return None
     text=lambda value:escape(str(value),quote=True)
     apps=sorted({key[0] for key in groups})
@@ -101,7 +124,7 @@ def previews(result, *, frame_items=()):
     body+=''.join('<option value="%s">%s</option>'%(text(app),text(app)) for app in apps)
     body+='</select></label><label>用例 <select id="case-filter"></select></label><span id="filter-status"></span></div>'
     body+='<div class="frame-timeline scope-comparison">'
-    body+='<section class="overview"><h2>操作帧耗时对比</h2><p>同应用、用例、执行 ID 和操作的帧汇总展示。目标与基线分别按操作起点对齐，Trace 来源按需查看。</p>'
+    body+='<section class="overview"><h2>操作帧耗时对比</h2><p>仅展示存在目标丢帧的操作及执行记录。同应用、用例、执行 ID 和操作的帧汇总展示。目标与基线分别按操作起点对齐，Trace 来源按需查看。</p>'
     body+='<details class="operation-sources"><summary>数据覆盖与标记说明</summary><p>图中时间对齐不代表已确认逐帧对应。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认；非帧耗时模式下未关联故障的帧不能判为正常。</p>'
     body+='<p>未关联帧 %d；超过展示上限省略 %d。按来源和操作分配展示名额；展示帧数不是完整影响统计。无数据不能解释为正常。</p></details></section>'%(payload['unscoped'],payload['omitted'])
     for (app,case,ordinal,operation),members in sorted(groups.items(),key=lambda pair:str(pair[0])):
@@ -109,7 +132,7 @@ def previews(result, *, frame_items=()):
         body+=_focus(frame_groups.get((app,case,ordinal,operation),{}).values(),findings)
         for finding in payload.get('behavior_findings',[]):
             s=finding['scope']
-            if s.get('test_case_name')==case and s.get('operation_index')==ordinal and s.get('operation_name')==operation and (s.get('application_name') or s.get('application') or '应用未确认')==app:
+            if s.get('test_case_name')==case and _display_ordinal(s.get('operation_index'))==ordinal and s.get('operation_name')==operation and (s.get('application_name') or s.get('application') or '应用未确认')==app and str(s.get('test_case_execution_id')) in problem_executions[(app,case,ordinal,operation)]:
                 execution=s.get('test_case_execution_id')
                 body+='<section class="operation-finding"><h4>%s</h4><p>执行 %s：目标 %d 帧 / 基线 %d 帧；其中接近或超过 33.3 ms 的帧：目标 %d / 基线 %d。该行为在这些帧内占用至少 1 ms 且占帧耗时至少 10%%；这是新增绘制负担的线索，不等同于已确认触发原因。</p></section>'%(
                     text(finding['title']),text(execution),finding['target_frame_count'],finding['baseline_frame_count'],finding['target_risk_count'],finding['baseline_risk_count'])
@@ -118,6 +141,7 @@ def previews(result, *, frame_items=()):
         for row in cover_groups[(app,case,ordinal,operation)]:
             executions.setdefault(str(row['scope']['test_case_execution_id']),{'target':[],'baseline':[]})
         for execution,sides in sorted(executions.items()):
+            if execution not in problem_executions[(app,case,ordinal,operation)]:continue
             from .frame_comparison_scope import operation_origins
             mapped={}
             for side,frames in sides.items():

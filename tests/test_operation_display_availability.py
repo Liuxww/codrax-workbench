@@ -62,26 +62,22 @@ def test_saved_full_baseline_still_shows_real_display_count():
     ({'status':'source_unresolved'},'操作来源尚未关联'),
     ({'status':'observed','matched':False},'操作覆盖状态暂未确认'),
 ])
-def test_unavailable_coverage_retains_operation_without_claiming_zero(change,reason):
+def test_unavailable_coverage_without_saved_target_fault_is_not_displayed(change,reason):
     value=saved_result();value['operation_frame_observations']['rows']=[]
     cover=value['operation_frame_observations']['coverage'][0]
     cover.update(matched=0,omitted=0);cover.update(change)
     if change.get('status','missing') is None:cover.pop('status')
-    before=deepcopy(value);output=previews(value);page=output['pages']['operation']
-    assert '<article data-app="demo"' in page
-    assert reason in page and '匹配帧数尚未确认' in page
-    assert '已匹配 0 帧' not in page and '已保存匹配 0 帧' not in page
-    assert '暂无已关联的可展示帧' not in page
-    assert value==before and previews(value)==output
+    before=deepcopy(value)
+    assert previews(value) is None
+    assert value==before  # Hidden is not a native claim of normality or zero coverage.
 
 
-def test_observed_registered_zero_preserves_real_zero_count():
+def test_observed_registered_zero_without_target_fault_is_not_displayed():
     value=saved_result();value['operation_frame_observations']['rows']=[]
     value['operation_frame_observations']['coverage'][0].update(matched=0)
-    before=deepcopy(value);page=previews(value)['pages']['operation']
-    assert '暂无已关联的可展示帧' in page
-    assert '已匹配 0 帧，展示 0 帧，省略 0 帧' in page
-    assert '匹配帧数尚未确认' not in page and value==before
+    before=deepcopy(value)
+    assert previews(value) is None
+    assert value==before
 
 
 def test_truncated_saved_counts_and_omissions_remain_visible():
