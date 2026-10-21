@@ -4,6 +4,27 @@ from collections import defaultdict
 
 from html import escape
 
+
+def _coverage(rows,sources):
+    """Separate saved observed counts from unavailable operation records."""
+    known=[];limits=[]
+    for row in rows:
+        source=sources.get(row.get('source_id'))
+        status=row.get('status')
+        if not source or (source.get('side') or source.get('role'))!=row.get('side'):
+            reason='操作来源尚未关联'
+        elif status in ('observed','truncated') and all(
+                type(row.get(field)) is int and row[field]>=0 for field in ('matched','omitted')):
+            known.append(row)
+            continue
+        else:
+            reason={'source_unresolved':'操作来源尚未关联',
+                    'clock_or_bounds_unavailable':'操作时间范围暂未确认',
+                    'invalid_interval':'操作时间范围无效'}.get(status,'操作覆盖状态暂未确认')
+        if reason not in limits:limits.append(reason)
+    return known,limits
+
+
 def _focus(frames,findings):
     """Summarize displayed frame conclusions using local observation identities."""
     buckets={}
@@ -113,10 +134,11 @@ def previews(result, *, frame_items=()):
             labels=[]
             for side,label in (('target','目标'),('baseline','基线')):
                 values=[row for row in covered if row['side']==side]
+                known,limits=_coverage(values,sources)
                 if mapped[side]: message='展示 %d 帧'%len(mapped[side])
                 elif values:
-                    message=('已匹配但暂无可展示帧' if any(row.get('matched',0)>0 for row in values) else
-                        '操作范围内暂无可展示帧' if any(row.get('status')=='observed' for row in values) else
+                    message=('已匹配但暂无可展示帧' if any(row['matched']>0 for row in known) else
+                        '暂无已关联的可展示帧' if known and not limits else
                         '操作范围或来源暂不可用')
                 else: message='缺少该操作记录' if side in source_sides else '未提供此侧数据'
                 labels.append(label+' '+message)
@@ -124,9 +146,17 @@ def previews(result, *, frame_items=()):
             for side,label in (('target','目标'),('baseline','基线')):
                 values=[row for row in covered if row['side']==side]
                 if values:
-                    matched=sum(row['matched'] for row in values);omitted=sum(row['omitted'] for row in values)
-                    body+='<p class="operation-coverage">%s：已匹配 %d 帧，展示 %d 帧，省略 %d 帧。%s</p>'%(
-                        label,matched,len(sides[side]),omitted,'未保留可展示帧，不能判断正常。' if not sides[side] else '')
+                    known,limits=_coverage(values,sources)
+                    if known:
+                        matched=sum(row['matched'] for row in known);omitted=sum(row['omitted'] for row in known)
+                        prefix='已保存匹配' if limits or any(row['status']=='truncated' for row in known) else '已匹配'
+                        message='%s %d 帧，展示 %d 帧，省略 %d 帧。'%(prefix,matched,len(sides[side]),omitted)
+                    else:message='展示 %d 帧。'%len(sides[side])
+                    if limits:
+                        message+=('部分操作记录的关联尚未完成；' if known else '')+'；'.join(limits)+(
+                            '，匹配总数尚未确认。' if known else '，匹配帧数尚未确认。')
+                    if not sides[side]:message+='未保留可展示帧，不能判断正常。'
+                    body+='<p class="operation-coverage">%s：%s</p>'%(label,escape(message))
             body+=_overview(model,execution)
             body+='<details class="operation-sources"><summary>查看来源片段</summary>'
             for side,frames in sides.items():

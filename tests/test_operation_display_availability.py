@@ -26,7 +26,7 @@ def saved_result(*, baseline_source=False, baseline_status=None, baseline_matche
 @pytest.mark.parametrize('arguments, message',[
     ({},'基线 未提供此侧数据'),
     ({'baseline_source':True},'基线 缺少该操作记录'),
-    ({'baseline_source':True,'baseline_status':'observed'},'基线 操作范围内暂无可展示帧'),
+    ({'baseline_source':True,'baseline_status':'observed'},'基线 暂无已关联的可展示帧'),
     ({'baseline_source':True,'baseline_status':'clock_or_bounds_unavailable'},'基线 操作范围或来源暂不可用'),
     ({'baseline_source':True,'baseline_status':'observed','baseline_matched':12},'基线 已匹配但暂无可展示帧'),
 ])
@@ -51,3 +51,52 @@ def test_saved_full_baseline_still_shows_real_display_count():
     page=previews(value)['pages']['operation']
     assert '基线 展示 1 帧' in page
     assert '未提供此侧数据' not in page
+
+
+@pytest.mark.parametrize('change, reason',[
+    ({'source_id':'','status':'source_unresolved'},'操作来源尚未关联'),
+    ({'source_id':'not-registered','status':'observed'},'操作来源尚未关联'),
+    ({'status':None},'操作覆盖状态暂未确认'),
+    ({'status':'clock_or_bounds_unavailable'},'操作时间范围暂未确认'),
+    ({'status':'invalid_interval'},'操作时间范围无效'),
+    ({'status':'source_unresolved'},'操作来源尚未关联'),
+    ({'status':'observed','matched':False},'操作覆盖状态暂未确认'),
+])
+def test_unavailable_coverage_retains_operation_without_claiming_zero(change,reason):
+    value=saved_result();value['operation_frame_observations']['rows']=[]
+    cover=value['operation_frame_observations']['coverage'][0]
+    cover.update(matched=0,omitted=0);cover.update(change)
+    if change.get('status','missing') is None:cover.pop('status')
+    before=deepcopy(value);output=previews(value);page=output['pages']['operation']
+    assert '<article data-app="demo"' in page
+    assert reason in page and '匹配帧数尚未确认' in page
+    assert '已匹配 0 帧' not in page and '已保存匹配 0 帧' not in page
+    assert '暂无已关联的可展示帧' not in page
+    assert value==before and previews(value)==output
+
+
+def test_observed_registered_zero_preserves_real_zero_count():
+    value=saved_result();value['operation_frame_observations']['rows']=[]
+    value['operation_frame_observations']['coverage'][0].update(matched=0)
+    before=deepcopy(value);page=previews(value)['pages']['operation']
+    assert '暂无已关联的可展示帧' in page
+    assert '已匹配 0 帧，展示 0 帧，省略 0 帧' in page
+    assert '匹配帧数尚未确认' not in page and value==before
+
+
+def test_truncated_saved_counts_and_omissions_remain_visible():
+    value=saved_result()
+    value['operation_frame_observations']['coverage'][0].update(status='truncated',matched=12,omitted=11)
+    before=deepcopy(value);page=previews(value)['pages']['operation']
+    assert '已保存匹配 12 帧，展示 1 帧，省略 11 帧' in page
+    assert value==before
+
+
+def test_known_fragment_does_not_turn_unbound_fragment_into_zero():
+    value=saved_result();cover=value['operation_frame_observations']['coverage'][0]
+    value['operation_frame_observations']['coverage'].append(dict(cover,source_id='',status='source_unresolved',matched=0))
+    before=deepcopy(value);page=previews(value)['pages']['operation']
+    assert '已保存匹配 1 帧，展示 1 帧，省略 0 帧' in page
+    assert '部分操作记录的关联尚未完成' in page
+    assert '操作来源尚未关联，匹配总数尚未确认' in page
+    assert value==before
