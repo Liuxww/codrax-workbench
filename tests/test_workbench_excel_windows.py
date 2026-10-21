@@ -110,6 +110,8 @@ def test_excel_rejects_non_http_viewer_url(tmp_path):
 
 @pytest.mark.parametrize('kind', ['fence-gap', 'startup'])
 def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypatch, kind):
+    from perfsage.workbench import trace_links
+    monkeypatch.setattr(trace_links,'save_download_links',lambda *args:None)
     path = tmp_path / 'uploaded.xlsx'
     filled_template(path, [
         ['one.ftrace', 'demo', 1234567.25, 1234667.25, 'music', 'play','https://example.invalid/view/one'],

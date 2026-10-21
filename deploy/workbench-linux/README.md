@@ -108,3 +108,18 @@ root只负责运维，分析/Codrax以perfsage账号运行，需要该账号可�
 旧 /opt /var 部署仅通过 deploy/workbench-linux/migrate.py 明确迁移至项目内runtime，不属于另一套启动方式。
 迁移保留旧文件，恢复后需重新登录、核对授权目录及历史检查点。已有数据不得重新初始化替代迁移。
 当前回归为本地模拟和渲染检查，真实Linux服务、账号权限及防火墙仍需现场验收。
+
+
+Trace 查看链接可在 `runtime/config/deployment.json` 配置：
+
+```json
+"trace_open_url_prefix": "https://viewer.example/#!/?url="
+```
+
+重启服务后，下载来源报告中的“打开 Trace”使用 `URL 前缀 + 原始下载链接`。
+例如下载地址为 `https://files.example/a.sys`，则打开
+`https://viewer.example/#!/?url=https://files.example/a.sys`。
+包括按版本获取、直链下载和 Excel 窗口中的 HTTP(S) Trace 链接，目标和基线均适用。
+前缀须自行包含需要的 `?url=` 等分隔符；下载 URL 原样追加，不做整体 URL 编码。
+空字符串或省略配置保留现有行为；此配置不改变实际下载请求。在线与下载 HTML 同步生效。
+按版本获取的下载来源映射从新提交的分析任务开始保存；旧版本报告若没有该映射，需重新提交分析。

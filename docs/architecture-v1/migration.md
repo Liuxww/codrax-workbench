@@ -1382,3 +1382,9 @@ Python 不实现回退或补造启动结果。实际 ABI 与报告发布测试�
 每次 SQLite 等待不超过 100 毫秒；版本传输将取消检查传入 UploadSink.finish，
 等待时保留已下载字节，不重放事务体或重新传输。补充长事务和超限诊断。
 不新增 C++ 职责、ABI、数据库 schema 或分析缓存修订；契约与 UploadSink UML 同步。
+
+## 2026-10-21 Trace 打开链接配置
+
+下载来源映射和部署 URL 前缀属于 Python 接入／报告发布职责，不规划进入 C++。
+新增 workbench.trace_links 共用投影，版本下载与链接投影共用 path_download_url，
+覆盖 Excel 窗口、下载直链、ZIP 和版本 source plan。未恢复暂停迁移，冻结分析输出不变。

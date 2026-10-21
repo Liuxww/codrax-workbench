@@ -6108,3 +6108,12 @@ WAL 配置和 BEGIN，每次驱动等待至多 100 毫秒；版本源等待期�
 （outputs/storage-contention-final.log），版本传输只执行一次且资产、版本完成映射一致。
 01-application／02-runtime UML 均校验通过。未部署到用户测试机；现场持续持锁超过
 30 秒仍须依据新增 long_transaction／lock_timeout 日志定位，不能宣称已消除所有长期持锁。
+
+## 2026-10-21 下载 Trace 查看链接前缀
+
+- 配置新增 `trace_open_url_prefix`，默认空；职责归 Python 接入／发布，不涉及 C++ 计算迁移。
+- `workbench.trace_links` 保存小型来源映射并共用报告链接投影；版本 URL 复用实际下载构造，
+  Excel 的独立 viewer 字段按原始下载 URL 映射。在线及下载 HTML 使用同一投影。
+- 只追加导航能力，不变更原根因、统计、缓存版本、下载请求或真实 Trace；保留已有未提交修改。
+- 新增链接行为／架构模型测试 34 项通过，Excel 回归 12 项通过；组合回归其余 117 项通过。
+  两项 Excel 纯装配测试补齐来源持久化组件隔离后复验通过；未打开报告。

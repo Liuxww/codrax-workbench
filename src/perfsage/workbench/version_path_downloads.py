@@ -80,8 +80,12 @@ def validate_download(value):
     return result
 
 
+def path_download_url(settings,path):
+    return settings['base_url'].rstrip('/')+'/'+quote(unquote(logical_path(path)),safe='/')
+
+
 def download_path(settings,path,sink,cancelled,seconds,expected_size=0,expected_sha256=None):
-    url=settings['base_url'].rstrip('/')+'/'+quote(unquote(logical_path(path)),safe='/')
+    url=path_download_url(settings,path)
     return download_url(url,sink,cancelled,seconds,expected_size,expected_sha256,settings.get('api_key',''))
 
 

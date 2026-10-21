@@ -3477,3 +3477,14 @@ SQLite 每次最多等待 100 毫秒，仅 SQLITE_BUSY／SQLITE_LOCKED（含扩�
 不视为成功或某个 Trace 无问题。写锁占有超过 1 秒记录 long_transaction 的耗时与调用位置；
 锁等待超限记录 lock_timeout。日志用于定位持锁方，不代表已确认特定线上持锁来源。
 该变更属于 Python 输入发布及服务元数据持久化，不迁入 C++，不改变分析规则、预算或缓存身份。
+
+## 2026-10-21 下载来源的 Trace 查看链接
+
+部署字段 `trace_open_url_prefix` 为可选 HTTP(S) URL 前缀，默认空字符串。报告发布层
+按原字符串拼接 `prefix + download_url`，不追加分隔符、不对整个下载 URL 再编码。
+下载地址仍由既有接入校验；版本路径链接共用实际下载的 URL 构造函数。
+workbench.trace_links 在提交时保存按输入路径／file URI 对应的下载地址小映射，
+覆盖直链、ZIP 成员与按版本 source plan；Excel 已保存的 HTTP(S) trace_url 走同一投影。
+映射在版本文件释放后仍可用于报告查看，不依赖文件名猜测或重读 Trace。
+在线和下载 HTML 共用链接投影；配置为空时保留既有行为。仅变更报告导航，
+不修改内核、根因、优先级、统计、缓存版本或实际下载地址。

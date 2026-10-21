@@ -1,0 +1,103 @@
+"""Download provenance and viewer links for report publication only."""
+import hashlib
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .contracts import WorkbenchError
+from .storage import encode
+
+
+def validate_prefix(value):
+    if value == '':return value
+    try:
+        if not isinstance(value,str) or any(c.isspace() or ord(c)<32 for c in value):raise ValueError()
+        parsed=urlsplit(value);parsed.port
+        if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username or parsed.password:raise ValueError()
+    except (TypeError,ValueError):raise WorkbenchError('invalid_trace_open_url_prefix') from None
+    return value
+
+
+def save_download_links(store,job,request,entries,planned_sources=None):
+    """Save small URL references before version residency cleanup releases files."""
+    links={}
+    with store.db() as db:
+        provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+        direct=(json.loads(provider[0]).get('download') or {}) if provider else {}
+        for dataset_id in request['dataset_ids']:
+            data=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',(dataset_id,job['project_id'])).fetchone()
+            if not data:continue
+            frozen=json.loads(data[0]);assets={};archives={}
+            for key,asset in frozen.get('link_completed',{}).items():
+                link=frozen['download_links'][int(key)]
+                assets[asset]=link['url']
+                if (link.get('name') or urlsplit(link['url']).path).lower().endswith('.zip'):
+                    archives[asset]=link['url']
+            versions={};version_archives=set()
+            if direct:
+                from .version_path_downloads import path_download_url
+                for group in frozen.get('version_groups',[]):
+                    for item in group['items']:
+                        if item.get('file_path') and item['kind']=='trace':
+                            key=encode([group['selection_id'],item['id']])
+                            versions[key]=path_download_url(direct,item['file_path'])
+                            if item['file_path'].lower().endswith('.zip'):version_archives.add(key)
+                for key,asset in frozen.get('version_completed',{}).items():
+                    if key in versions:
+                        assets[asset]=versions[key]
+                        if key in version_archives:archives[asset]=versions[key]
+            for entry in entries:
+                asset=entry.get('asset_id')
+                if asset in assets:links[entry['path']]=assets[asset]
+                else:
+                    for parent,url in archives.items():
+                        member='asset-'+hashlib.sha256((parent+'\0'+entry.get('name','')).encode()).hexdigest()[:32]
+                        if asset==member:
+                            links[entry['path']]=url
+                            break
+            for source in planned_sources or []:
+                ref=json.loads(source['acquisition_ref']) if source.get('acquisition_ref') else None
+                if ref and ref[0]==dataset_id and ref[1] in versions:links[source['path']]=versions[ref[1]]
+    # Rendered frame links use file URIs; saved findings use filesystem paths.
+    links.update({Path(path).resolve().as_uri():url for path,url in list(links.items())})
+    with store.db(write=True) as db:
+        db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('trace-download-links:'+job['id'],encode(links)))
+
+
+def report_projection(store,job_id):
+    with store.db() as db:
+        prefix=db.execute("SELECT value FROM settings WHERE key='trace-open-url-prefix'").fetchone()
+        saved=db.execute('SELECT value FROM settings WHERE key=?',('trace-download-links:'+job_id,)).fetchone()
+    prefix=json.loads(prefix[0]) if prefix else ''
+    if not prefix:return '',lambda value:value
+    links=json.loads(saved[0]) if saved else {}
+    def project(value):
+        if isinstance(value,list):return [project(item) for item in value]
+        if not isinstance(value,dict):return value
+        result={key:project(item) for key,item in value.items()}
+        if prefix:
+            for key in ('trace_url','baseline_trace_url','base_trace_url'):
+                original=value.get(key)
+                if not isinstance(original,str):continue
+                download=links.get(original)
+                if download is None and original.startswith(('http://','https://')):download=original
+                if download:result[key]=prefix+download
+        return result
+    return prefix,project
+
+
+def save_window_download_links(store,job_id,rows):
+    """Excel may supply a separate viewer URL; the download remains trace."""
+    additions={}
+    for row in rows:
+        location=row.get('trace','')
+        if location.startswith(('http://','https://')):
+            additions[location]=location
+            if row.get('trace_url'):additions[row['trace_url']]=location
+    if not additions:return
+    key='trace-download-links:'+job_id
+    with store.db(write=True) as db:
+        saved=db.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
+        links=json.loads(saved[0]) if saved else {}
+        links.update(additions)
+        db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(key,encode(links)))

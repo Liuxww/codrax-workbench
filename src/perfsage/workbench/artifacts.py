@@ -176,11 +176,14 @@ def artifact_response(store,row,operation,load_id=None):
     path=_controlled(store,row['project_id'],row['path'])
     if not path.is_file() or _digest(path)!=row['sha256']:
         raise WorkbenchError('artifact_changed',409)
-    if operation=='download':
+    from .trace_links import report_projection
+    prefix,link_projection=report_projection(store,row['job_id'])
+    def projection(value):return _project(link_projection(value))
+    if operation=='download' and not (prefix and row['media_type']=='text/html'):
         from ..output_branding import public_output_name
         if row['media_type']=='application/json':
             from ..vnext.result_store import read_result
-            return JSONResponse(_project(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
+            return JSONResponse(projection(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
         return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     # Shared offline renderer remains the sole report projection. Online mode
@@ -204,15 +207,18 @@ def artifact_response(store,row,operation,load_id=None):
         except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
             gap_collection_status=dict(status='unavailable',coverage='unknown',
                 reason='gap_collection_status_unavailable',error=type(exc).__name__)
-        html=''.join(render_saved_chunks(source,projection=_project,
+        html=''.join(render_saved_chunks(source,projection=projection,
             gap_collection_status=gap_collection_status))
     else:
         from ..vnext.result_store import read_result
-        data=_project(read_result(source))
+        data=projection(read_result(source))
         if kind=='fence-gap':
             from ..vnext.window_report import render_fence_window_report as render
             html=render(data)
         else:
             from ..startup_report import render_startup_report
             html=render_startup_report(data)
+    if operation=='download':
+        from ..output_branding import public_output_name
+        return HTMLResponse(html,headers={'Content-Disposition':'attachment; filename="'+public_output_name(row['name'])+'"','Cache-Control':'private, no-store'})
     return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})

@@ -169,6 +169,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     workspace=execution_workspace(store,job)
     entries=(frozen_inputs(store,job,request,auxiliary_only=True) if planned_sources is not None
              else frozen_inputs(store,job,request))
+    from .trace_links import save_download_links
+    save_download_links(store,job,request,entries,planned_sources)
     sides=({source.get('side') for source in planned_sources} if planned_sources is not None
            else {entry.get('side') for entry in entries if entry.get('kind')=='trace'})
     if request.get('frame_platform_by_side') and not {'target','baseline'}.issubset(sides):
@@ -319,6 +321,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
                         raise ValueError('window_reference_ambiguous_or_unregistered')
                     unresolved.append(len(rows));rows.append(dict(window))
         if unresolved:
+            from .trace_links import save_window_download_links
+            save_window_download_links(store,job['id'],[rows[index] for index in unresolved])
             from ..vnext.window_inputs import acquire_traces
             from .contracts import LIMITS
             with store.db() as db:
