@@ -74,8 +74,9 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
         // already calculated kernel witness additionally knows the waiter's
         // priority; never lose that context while binding a local child copy.
         const auto& relation=blocker.at("priority_relation");
-        const I priority_branch=relation.at("kernel_branch").integer();
-        if(relation.at("applied").integer()&&(priority_branch==1||priority_branch==2)) {
+        const bool has_priority_relation=std::holds_alternative<Object>(relation.data);
+        const I priority_branch=has_priority_relation?relation.at("kernel_branch").integer():I(0);
+        if(has_priority_relation&&relation.at("applied").integer()&&(priority_branch==1||priority_branch==2)) {
             root["local_mechanism"]=root.at("mechanism");
             const char* mechanism=priority_branch==1?"priority_inversion":"cpu_scheduling_delay";
             root["mechanism"]=mechanism;root["root_cause_id"]=mechanism;
@@ -95,7 +96,8 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
                 detail.at("blocker_thread_id").integer(-1)!=blocker.at("thread_id").integer())
             detail["root_cause"]=std::move(root);
         detail["blocker_thread_id"]=blocker.at("thread_id");detail["blocker_thread_name"]=blocker.at("thread_name");
-        if(std::holds_alternative<Object>(worker.at("blocker_state_observation").data))
+        if(std::holds_alternative<Object>(worker.data)&&
+                std::holds_alternative<Object>(worker.at("blocker_state_observation").data))
             detail["blocker_state_observation"]=worker.at("blocker_state_observation");
         detail["observed_dependency_contribution_ns"]=observed;
         detail["contribution_ns"]=impact>=0?std::min(impact,observed):observed;

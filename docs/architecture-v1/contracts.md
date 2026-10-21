@@ -3804,6 +3804,12 @@ DOWN 后 200ms 内 1–3 次 MOVE 且无 UP 分别归类。操作名称不参与
 追加，不把补充 finding 混入原帧计数、首因或空档贡献统计。共享预算与取消继续生效。
 按相关线程一次建立紧凑目录索引，避免对每窗口全帧扫描。
 
+内核 scope／帧前补充路径遇到 std::bad_variant_access 时仍拒绝本次原生单元，
+只在内部错误中追加 flow/substage/source_index/tid/ordinal/purpose/observation_id，
+帧前组合点可附 window_row。原始异常 what 保留；不记录 Trace 内容、路径或函数名，
+不增加报告字段，不把失败或部分输出发布为成功。取消、bad_alloc 和其他错误按原路径传播。
+诊断仅更新常量阶段标记，不新增事实查询、完整 JSON 或正常输出的统计／根因变化。
+
 窗口覆盖诊断区分 expected_scopes 为空（window_scope_unavailable）与来源或观察 ID 任一
 缺失（window_scope_identity_incomplete）。身份取绑定后原始 observation 和显式验证过的
 来源绑定；冲突报错，不以行号、路径或随机 ID 猜补。有效帧探针的首次、恢复和 reduce
@@ -4202,3 +4208,17 @@ Shared-cache cleanup still acquires the engine catalog locks, rereads the curren
 plan, compares the SQL catalog snapshot under the service writer and atomically
 detaches before deleting outside that writer. No safety check or durable result,
 input or continuation artifact is removed to obtain a performance gain.
+
+
+### Optional dependency priority witness safety (2026-10-21)
+
+Saved dependency records may omit parent priority_relation when the prepared frame
+has no auxiliary priority witness, the child is unavailable, or the existing
+parent wait-kernel branch is not applicable. Binding must not dereference that
+optional value as an object. Only an explicit applied native priority relation
+may replace the local child mechanism. Missing worker result or blocker-state
+observation likewise remains optional. Original root/hypothesis order, known local
+child cause, contribution and impact remain unchanged; no default priority policy
+or causal witness is fabricated. The common public analyze_dependencies path is
+tested with a real Sleep query and saved sleep_dependency projection without an
+auxiliary witness, plus unavailable child. Frozen baselines are not regenerated.

@@ -87,6 +87,45 @@ DependencyResult analyze(const Store& store,DependencyRequest request,Dependency
     return perfsage::analysis::analyze_dependencies(store,request,budget,std::move(root),builder);
 }
 
+void test_saved_sleep_hypothesis_without_optional_priority_relation() {
+    auto store=base_store();
+    const auto root_frame=[]() {
+        auto root=prepare_frame({{0,0,1000000,0,0}},1);
+        // PreparedDependencyFrame does not require a priority auxiliary witness.
+        // Keep a normal saved Sleep decision so actual records reach binding.
+        assert(root.node.auxiliary==nullptr);
+        root.project=[](const DependencyNodeFacts&,const PerfsageFrameOutput&) {
+            Value primary=Value::Object{{"mechanism","sleep_dependency"},{"status","supported"},
+                {"impact_duration_ns",1000000},{"sleep_detail",Value::Object{{"blocked_function","postAndWait"}}}};
+            return Value(Value::Object{{"thread_id",1},{"primary_conclusion",primary},
+                {"hypotheses",Value::Array{primary}}});
+        };
+        return root;
+    };
+    const auto builder=[](const DependencyNodeFacts& facts) {
+        auto child=prepare_frame(facts.frame_states_ns,facts.thread_id);
+        child.project=[](const DependencyNodeFacts& facts,const PerfsageFrameOutput&) {
+            Value primary=Value::Object{{"mechanism","function_load"},{"status","supported"},
+                {"function","existing-work"},{"impact_duration_ns",1000000}};
+            return Value(Value::Object{{"thread_id",facts.thread_id},{"primary_conclusion",primary},
+                {"hypotheses",Value::Array{primary}}});
+        };
+        return child;
+    };
+    const auto result=perfsage::analysis::analyze_dependencies(store,request_for(),budget_for(),root_frame(),builder);
+    assert(result.investigation.at("top_blocker").at("priority_relation").null());
+    const auto& detail=result.primary_conclusion.at("primary_conclusion").at("sleep_detail");
+    assert(detail.at("root_cause").at("mechanism").text()=="function_load");
+    assert(detail.at("root_cause").at("function").text()=="existing-work");
+    assert(detail.at("contribution_ns").integer()==1000000);
+    assert(result.primary_conclusion.at("primary_conclusion").at("impact_duration_ns").integer()==1000000);
+    const auto missing=perfsage::analysis::analyze_dependencies(store,request_for(),budget_for(),root_frame(),{});
+    const auto& unresolved=missing.primary_conclusion.at("primary_conclusion").at("sleep_detail");
+    assert(unresolved.at("root_cause").at("mechanism").text()=="unknown");
+    assert(unresolved.at("root_cause").at("status").text()=="insufficient");
+    assert(missing.investigation.at("top_blocker").at("priority_relation").null());
+}
+
 void test_single_dependency() {
     auto store=base_store();I remaining=4;auto budget=budget_for(&remaining);
     const auto result=analyze(store,request_for(),budget);
@@ -519,6 +558,7 @@ void test_buffer_lifecycle_cancellation() {
 
 int main() {
     try {
+        test_saved_sleep_hypothesis_without_optional_priority_relation();
         test_single_dependency();test_recursive_cycle_and_sleep_accounting();
         test_unknown_and_budget_termination();test_depth_budget_termination();
         test_missing_child_builder_preserves_unknown();test_cancellation_and_frame_handoff();

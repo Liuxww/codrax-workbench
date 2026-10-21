@@ -10,8 +10,19 @@ using facts::Array;using facts::Object;
 struct RecordingQuery:ScopeQueryPort {
     std::unique_ptr<ScopeQueryPort> delegate;
     std::vector<ScopeRequest> requests;
+    std::string corrupt;
     std::shared_ptr<const ScopeEvidence> query(const ScopeRequest& request) override {
-        requests.push_back(request);return delegate->query(request);
+        requests.push_back(request);auto result=delegate->query(request);
+        const auto id=request.identity.at("observation_id").text();
+        if(result&&((corrupt=="family"&&id=="original:pre_frame")||
+                (corrupt=="context"&&id=="original:pre_frame_context"))) {
+            // Negative provider-contract injection: reject a wrong typed
+            // field, never replace it with fabricated measurements.
+            auto invalid=std::make_shared<ScopeEvidence>(*result);
+            invalid->metadata[corrupt=="family"?"fact_family_status":"coverage"]=Array{};
+            return invalid;
+        }
+        return result;
     }
 };
 
@@ -54,6 +65,33 @@ int main() {
     assert(analysis.at("trace_evidence").at("frame_trace_window").at("end_ns").integer()==250000000);
     assert(query.requests.size()>=2);
     assert(query.requests[0].ranges[0].start_ns==110000000&&query.requests[0].ranges[0].end_ns==150000000);
+    for(const auto* mode:{"family","context"}) {
+        RecordingQuery invalid;invalid.corrupt=mode;
+        invalid.delegate=make_scope_queries(sources,policy,budget,control);
+        InvestigationResults failed;failed.findings=Array{Object{{"original_primary","unchanged"}}};
+        bool rejected=false;
+        try {append_window_pre_frame_analyses(sources,plan,invalid,policy,budget,control,failed);}
+        catch(const std::runtime_error& error) {
+            const std::string message=error.what();
+            rejected=message.find("native scope value type mismatch:")!=std::string::npos&&
+                message.find("source_index=0 tid=10 ordinal=0")!=std::string::npos&&
+                message.find("original=")!=std::string::npos;
+            if(invalid.corrupt=="family")rejected=rejected&&
+                message.find("flow=investigate_scopes")!=std::string::npos&&
+                message.find("purpose=pre_frame observation_id=original:pre_frame")!=std::string::npos;
+            else rejected=rejected&&message.find("flow=window_pre_frame_analysis substage=frame_preview")!=std::string::npos&&
+                message.find("window_row=2")!=std::string::npos;
+        }
+        assert(rejected&&failed.findings.json()==original&&
+            failed.analysis_fields.at("window_pre_frame_analyses").null());
+    }
+    cancelled=1;bool cancelled_rejected=false;
+    try {InvestigationResults failed;append_window_pre_frame_analyses(sources,plan,query,policy,budget,control,failed);}
+    catch(const std::runtime_error& error) {
+        const std::string message=error.what();cancelled_rejected=message.find("cancelled")!=std::string::npos&&
+            message.find("value type mismatch")==std::string::npos;
+    }
+    assert(cancelled_rejected);cancelled=0;
     const auto count=query.requests.size();
     plan.scopes[0].start_ns=110000000;
     InvestigationResults covered;

@@ -1748,3 +1748,17 @@ analysis output changes. Synthetic scale tests cover cold/idle sweeps, equivalen
 target ordering, recreated work, fresh registration, resume, mid-read commits and
 bounded continuously-changing catalogs; the original shared-race/failure tests
 remain required.
+
+
+### Optional dependency priority witness safety (2026-10-21)
+
+Saved dependency records may omit parent priority_relation when the prepared frame
+has no auxiliary priority witness, the child is unavailable, or the existing
+parent wait-kernel branch is not applicable. Binding must not dereference that
+optional value as an object. Only an explicit applied native priority relation
+may replace the local child mechanism. Missing worker result or blocker-state
+observation likewise remains optional. Original root/hypothesis order, known local
+child cause, contribution and impact remain unchanged; no default priority policy
+or causal witness is fabricated. The common public analyze_dependencies path is
+tested with a real Sleep query and saved sleep_dependency projection without an
+auxiliary witness, plus unavailable child. Frozen baselines are not regenerated.
