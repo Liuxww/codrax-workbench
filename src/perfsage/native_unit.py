@@ -1,6 +1,7 @@
 """Coarse native execution boundary; no Python fact/rule callbacks."""
 import ctypes
 import json
+import sys
 from threading import Thread
 
 
@@ -18,6 +19,23 @@ class NativeUnitRejected(ValueError):
 
 class _Result(ctypes.Structure):
     _fields_ = [('data', ctypes.c_void_p), ('size', ctypes.c_size_t), ('owner', ctypes.c_void_p)]
+
+
+# ctypes.string_at has used a signed C int/long length on supported Python
+# builds, even when size_t and Py_ssize_t are 64-bit.  Keep the ABI transport
+# within the common safe bound; a large native document is not copied in parts.
+_MAX_RESULT_BYTES = min(sys.maxsize, (1 << (ctypes.sizeof(ctypes.c_int) * 8 - 1)) - 1)
+
+
+def _validate_result(result):
+    if not result.data or not result.owner:
+        raise NativeUnitRejected('native unit returned invalid result ownership: data and owner are required')
+    size = result.size
+    if not 0 < size <= _MAX_RESULT_BYTES:
+        raise NativeUnitRejected(
+            'native unit result transport size rejected: %s bytes; safe range is 1..%s bytes' %
+            (size, _MAX_RESULT_BYTES))
+    return size
 
 
 def available_library():
@@ -109,13 +127,16 @@ def _invoke(request, operation, cancelled, progress=None):
         code=completed['code']
         if flag.value or code == 5: raise NativeUnitCancelled('analysis cancelled during native execution')
         if code == 4: raise MemoryError('native unit allocation failed')
-        if not result.data:raise NativeUnitRejected('native unit returned an empty result')
+        size = _validate_result(result)
         if progress is not None and not code:
             progress(dict(latest_progress,phase='result_decoding'))
         # The call has returned: copy the transport bytes, then release the
         # native JSON allocation before building the much larger Python tree.
         # Keep cancellation/error cleanup single-owner even if decoding fails.
-        raw = ctypes.string_at(result.data, result.size)
+        try:
+            raw = ctypes.string_at(result.data, size)
+        except (OverflowError, SystemError) as exc:
+            raise NativeUnitRejected('native unit result transport copy rejected') from exc
         if result.owner:
             owner=result.owner;result.owner=None;release(owner)
         try:
@@ -138,7 +159,8 @@ def _invoke(request, operation, cancelled, progress=None):
         while worker.is_alive():
             try:worker.join(.1)
             except KeyboardInterrupt:flag.value=1
-        if result.owner: release(result.owner)
+        if result.owner:
+            owner=result.owner;result.owner=None;release(owner)
 
 
 def execute(request, *, cancelled=lambda: False):

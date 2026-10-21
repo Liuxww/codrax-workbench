@@ -4222,3 +4222,18 @@ child cause, contribution and impact remain unchanged; no default priority polic
 or causal witness is fabricated. The common public analyze_dependencies path is
 tested with a real Sleep query and saved sleep_dependency projection without an
 auxiliary witness, plus unavailable child. Frozen baselines are not regenerated.
+
+### Native ABI JSON result copy bounds (2026-10-21)
+
+ABI 1 retains its data/size_t/owner descriptor. Before copying returned JSON,
+the Python binding requires non-null data and owner and 1 <= size <=
+min(PY_SSIZE_T_MAX, signed C int maximum). The conservative C-int bound protects
+ctypes string_at implementations whose length argument is narrower than size_t
+even in a 64-bit Python process. Invalid ownership, zero and oversized results
+are explicitly rejected before any pointer read; no chunked-copy bypass is used.
+After the synchronous call exits, the native owner is released exactly once on
+copy, decode, cancellation and error paths. Allocation failure remains MemoryError.
+This boundary check does not reduce an oversized tree or prove memory corruption.
+Producer-side JSON encoding and result-growth controls remain separate from pointer
+validation. No analysis rule, result schema, selection, budget or cache identity
+is changed here.

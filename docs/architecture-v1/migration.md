@@ -1762,3 +1762,12 @@ child cause, contribution and impact remain unchanged; no default priority polic
 or causal witness is fabricated. The common public analyze_dependencies path is
 tested with a real Sleep query and saved sleep_dependency projection without an
 auxiliary witness, plus unavailable child. Frozen baselines are not regenerated.
+
+### ABI result-copy safety gate (2026-10-21)
+
+The Python transport now validates ownership and the common signed-C-int result
+length before ctypes copying, with exactly-once native release. Controlled
+invalid-descriptor tests never allocate or dereference GiB buffers; legal small
+results exercise the real copy/JSON path and the existing native reduce API.
+Oversize rejection is a safety gate, not a claim to solve upstream result growth.
+The ABI, kernel, frozen analysis baselines and default fallback remain unchanged.
