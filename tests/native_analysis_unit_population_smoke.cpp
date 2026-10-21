@@ -1,6 +1,7 @@
 #include "analysis_unit_contract.h"
 #include "unit_operations_detail.h"
 #include "unit_json.h"
+#include "native_result_transport.h"
 
 #include <cassert>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <cstring>
 
 using namespace perfsage::unit;
 using perfsage::facts::Array;
@@ -419,5 +421,65 @@ int main() {
         .at("target_execution_count").integer()==2);
     assert(rebased_inventory.at("cross_execution_views").items().front()
         .at("target_frame_count").integer()==2);
+    // Actual ABI reduce publication, cancellation at output_encoding, then recovery.
+    const auto abi_request=Value(Object{{"schema","native-analysis-unit-reduce/1"},
+        {"receipts",Array{first,second}},{"frozen_input",Object{}}}).json();
+    PerfsageAnalysisUnitResult abi_result{};
+    assert(perfsage_reduce_analysis_units(abi_request.data(),abi_request.size(),&cancelled,&abi_result)==0);
+    assert(abi_result.owner&&abi_result.data&&abi_result.size>0);
+    const std::string abi_text(abi_result.data,abi_result.size);
+    perfsage_analysis_unit_result_free(abi_result.owner);abi_result={nullptr,0,nullptr};
+    assert(parse_json(abi_text).at("unit_count").integer()==2);
+    struct EncodingCancellation {std::uint32_t* flag;bool encoding=false,completed=false;};
+    EncodingCancellation encoding{&cancelled};
+    const auto observer=[](void* context,const char* phase,std::uint64_t,std::uint64_t,
+            std::uint64_t,std::uint64_t,std::uint64_t) noexcept {
+        auto& event=*static_cast<EncodingCancellation*>(context);
+        if(std::strcmp(phase,"output_encoding")==0){event.encoding=true;*event.flag=1;}
+        if(std::strcmp(phase,"native_completed")==0)event.completed=true;
+    };
+    assert(perfsage_reduce_analysis_units_observed(abi_request.data(),abi_request.size(),&cancelled,
+        &abi_result,observer,&encoding)==5);
+    assert(encoding.encoding&&!encoding.completed);
+    assert(abi_result.owner&&parse_json(std::string(abi_result.data,abi_result.size))
+        .at("error_code").text()=="cancelled");
+    perfsage_analysis_unit_result_free(abi_result.owner);abi_result={nullptr,0,nullptr};
+    cancelled=0;
+    EncodingCancellation overflow{&cancelled};
+    // Same actual boundary and reducer, smaller cap only through this C++ seam.
+    assert(bounded_analysis_unit_boundary(abi_request.data(),abi_request.size(),&cancelled,
+        &abi_result,true,1,observer,&overflow)==5); // callback cancellation wins.
+    assert(overflow.encoding&&!overflow.completed);
+    assert(abi_result.owner&&parse_json(std::string(abi_result.data,abi_result.size))
+        .at("error_code").text()=="cancelled");
+    perfsage_analysis_unit_result_free(abi_result.owner);abi_result={nullptr,0,nullptr};
+    cancelled=0;
+    const auto status_observer=[](void* context,const char* phase,std::uint64_t,std::uint64_t,
+            std::uint64_t,std::uint64_t,std::uint64_t) noexcept {
+        auto& event=*static_cast<EncodingCancellation*>(context);
+        if(std::strcmp(phase,"output_encoding")==0)event.encoding=true;
+        if(std::strcmp(phase,"native_completed")==0)event.completed=true;
+    };
+    EncodingCancellation rejected{&cancelled};
+    assert(bounded_analysis_unit_boundary(abi_request.data(),abi_request.size(),&cancelled,
+        &abi_result,true,1,status_observer,&rejected)==2);
+    assert(rejected.encoding&&!rejected.completed);
+    assert(abi_result.owner&&abi_result.size<1024);
+    const auto too_large=parse_json(std::string(abi_result.data,abi_result.size));
+    assert(too_large.at("error_code").text()=="native_result_too_large");
+    assert(too_large.at("limit_bytes").integer()==1);
+    perfsage_analysis_unit_result_free(abi_result.owner);abi_result={nullptr,0,nullptr};
+    assert(bounded_analysis_unit_boundary(abi_request.data(),abi_request.size(),&cancelled,
+        &abi_result,true,1)==2); // ordinary reduce uses the same bounded publisher.
+    assert(abi_result.owner&&parse_json(std::string(abi_result.data,abi_result.size))
+        .at("error_code").text()=="native_result_too_large");
+    perfsage_analysis_unit_result_free(abi_result.owner);abi_result={nullptr,0,nullptr};
+    assert(bounded_analysis_unit_boundary(abi_request.data(),abi_request.size(),&cancelled,
+        &abi_result,true,abi_text.size())==0);
+    assert(std::string(abi_result.data,abi_result.size)==abi_text);
+    perfsage_analysis_unit_result_free(abi_result.owner);abi_result={nullptr,0,nullptr};
+    assert(perfsage_reduce_analysis_units(abi_request.data(),abi_request.size(),&cancelled,&abi_result)==0);
+    assert(std::string(abi_result.data,abi_result.size)==abi_text);
+    perfsage_analysis_unit_result_free(abi_result.owner);
     std::cout<<"native operation-comparison-population smoke tests passed\n";
 }

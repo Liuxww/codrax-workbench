@@ -1,5 +1,6 @@
 #include "unit_cross_frame_opportunities.h"
 #include "analysis_unit_contract.h"
+#include "native_result_transport.h"
 #include "unit_json.h"
 #include "unit_completion.h"
 #include "unit_finding_projection.h"
@@ -861,11 +862,19 @@ Value execute_unit(const Value& request,const ControlView& input_control){
 
 namespace {
 struct Output {std::string text;};
-int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
-        PerfsageAnalysisUnitResult* result,bool reduce,
-        PerfsageReduceProgressCallback observer=nullptr,void* observer_context=nullptr) noexcept {
+} // namespace
+int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
+        PerfsageAnalysisUnitResult* result,bool reduce,std::size_t limit,
+        ResultProgressObserver observer,void* observer_context) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
-    const auto publish=[&](Value value){auto owner=std::make_unique<Output>();owner->text=value.json();
+    const auto publish=[&](Value value,bool observe_cancellation=true){
+        auto owner=std::make_unique<Output>();
+        const auto* stop=observe_cancellation?cancelled:nullptr;
+        owner->text=facts::bounded_result_json(value,stop,
+            observe_cancellation?limit:facts::result_transport_limit);
+        facts::check_result_append(0,owner->text.size(),facts::result_transport_limit);
+        const volatile std::uint32_t* stop_flag=stop;
+        if(stop_flag&&*stop_flag)throw facts::ResultEncodingCancelled();
         result->data=owner->text.data();result->size=owner->text.size();result->owner=owner.release();};
     try {
         if(!bytes||!size)throw std::invalid_argument("empty native unit request");
@@ -886,28 +895,39 @@ int boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
             if(control.progress)control.progress->enter("native_completed");
         }else publish(execute_unit(request,control));
         return 0;
-    }catch(const Cancelled& error){try{publish(Object{{"error_code","cancelled"},{"error",error.what()}});}catch(...){}return 5;}
+    }catch(const Cancelled& error){try{publish(Object{{"error_code","cancelled"},{"error",error.what()}},false);}catch(...){}return 5;}
+    catch(const facts::ResultEncodingCancelled& error){
+        try{publish(Object{{"error_code","cancelled"},{"error",error.what()}},false);}catch(...){}return 5;
+    }
+    catch(const facts::ResultTooLarge& error){
+        const bool stopped=cancelled&&*cancelled;
+        try{publish(Object{{"error_code",stopped?"cancelled":"native_result_too_large"},
+            {"error",error.what()},{"limit_bytes",I(std::min(limit,facts::result_transport_limit))}},false);}catch(...){}
+        return stopped?5:2;
+    }
     catch(const std::bad_alloc&){return 4;}
     catch(const std::exception& error){
         const bool stopped=cancelled&&*cancelled;
-        try{publish(Object{{"error_code",stopped?"cancelled":"native_unit_rejected"},{"error",error.what()}});}catch(...){}
+        try{publish(Object{{"error_code",stopped?"cancelled":"native_unit_rejected"},{"error",error.what()}},false);}catch(...){}
         return stopped?5:2;
     }
     catch(...){return 4;}
-}
 }
 } // namespace perfsage::unit
 
 PERFSAGE_KERNEL int perfsage_analysis_unit_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
-    return perfsage::unit::boundary(bytes,size,cancelled,result,false);
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_transport_limit);
 }
 PERFSAGE_KERNEL int perfsage_reduce_analysis_units(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
-    return perfsage::unit::boundary(bytes,size,cancelled,result,true);
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,true,
+        perfsage::facts::result_transport_limit);
 }
 PERFSAGE_KERNEL int perfsage_reduce_analysis_units_observed(const char* bytes,std::size_t size,
         const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,
         PerfsageReduceProgressCallback observer,void* context){
-    return perfsage::unit::boundary(bytes,size,cancelled,result,true,observer,context);
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,true,
+        perfsage::facts::result_transport_limit,observer,context);
 }
 PERFSAGE_KERNEL void perfsage_analysis_unit_result_free(void* owner){delete static_cast<perfsage::unit::Output*>(owner);}

@@ -4237,3 +4237,30 @@ This boundary check does not reduce an oversized tree or prove memory corruption
 Producer-side JSON encoding and result-growth controls remain separate from pointer
 validation. No analysis rule, result schema, selection, budget or cache identity
 is changed here.
+
+### Native ABI-1 result encoding bound (2026-10-21)
+
+Execute, tools/fragment plans, ordinary reduce and observed reduce publish through
+one native boundary. Its JSON result byte count is at most INT_MAX (2,147,483,647),
+even though the ABI retains size_t. This is a cross-language transport bound, not
+proof that a larger native tree is corrupt. It does not bound the already-built
+Value tree, string allocator capacity, or total process memory.
+
+Value::json and bounded_result_json use the same canonical codec and preserve
+existing bytes, key order, float formatting, UTF-8 and escaping. The bounded sink
+checks additional bytes against remaining capacity before every append, avoiding
+size addition overflow, a whole counting pass, and a completed multi-GiB output
+string before rejection. Cancellation is checked before encoding, at value/chunk
+boundaries and every 4096 string scan bytes; it remains status 5. No fact module
+imports business ControlView or accepts a new runtime cap configuration.
+
+No partial result owner is released to a caller. Output over the transport limit
+returns status 2 and a small native_result_too_large error with limit_bytes; memory
+allocation failure retains status 4. A stopped flag wins over size rejection.
+Errors are encoded without the stopped flag so the existing small cancellation
+packet can still be released normally. Observed reduce enters output_encoding
+before publication and enters native_completed only after successful publication.
+The C ABI stays ABI 1 and always fixes the cap to INT_MAX. A C++-only cap parameter
+on that same boundary exists for small, safe behavior tests; it is neither a new
+exported C API nor a request/environment setting. There is no native output-file
+transport in this change. File receipt input is not an output transport substitute.

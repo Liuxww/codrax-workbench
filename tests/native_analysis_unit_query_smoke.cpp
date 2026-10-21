@@ -2,6 +2,8 @@
 #include "analysis_evidence.h"
 #include "unit_investigation.h"
 #include "trace_engine.h"
+#include "native_result_transport.h"
+#include <limits>
 
 #include <cassert>
 #include <cstdint>
@@ -19,7 +21,53 @@ using namespace perfsage;
 using namespace perfsage::unit;
 using I=std::int64_t;
 
+
+namespace {
+void result_transport_codec_cases() {
+    using namespace perfsage::facts;
+    // Frozen pre-change encoding: ordering, escaping, UTF-8, integer and float forms.
+    const Value sample=Object{{"bytes",std::string("A\0\t\n\\\"",6)},
+        {"numbers",Array{Value(),true,false,I(-123),1.0,-0.0,1e30,
+            IdentityInteger{"18446744073709551615"}}},
+        {"utf8",std::string("\xe4\xb8\xad\xe6\x96\x87")}};
+    const std::string oracle=R"json({"bytes":"A\u0000\u0009\u000a\\\"","numbers":[null,true,false,-123,1.0,-0.0,1e+30,18446744073709551615],"utf8":"中文"})json";
+    assert(sample.json()==oracle);
+    assert(bounded_result_json(sample)==oracle);
+    assert(bounded_result_json(sample,nullptr,oracle.size())==oracle);
+    for(const std::size_t cap:{std::size_t(0),std::size_t(1),oracle.size()-1}) {
+        bool rejected=false;try{(void)bounded_result_json(sample,nullptr,cap);}
+        catch(const ResultTooLarge&){rejected=true;}assert(rejected);
+    }
+    std::string controls;for(int c=0;c<32;++c)controls.push_back(char(c));
+    Value escaped=controls;
+    assert(bounded_result_json(escaped,nullptr,escaped.json().size())==escaped.json());
+    bool escaped_rejected=false;
+    try{(void)bounded_result_json(escaped,nullptr,controls.size()+2);}
+    catch(const ResultTooLarge&){escaped_rejected=true;}assert(escaped_rejected);
+    // Arithmetic-only counterexample never reads a giant span or allocates GiB.
+    bool oversized_span=false;
+    try{check_result_append(0,result_transport_limit+1,result_transport_limit);}
+    catch(const ResultTooLarge&){oversized_span=true;}assert(oversized_span);
+    bool wrapped_span=false;
+    try{check_result_append(1,std::numeric_limits<std::size_t>::max(),result_transport_limit);}
+    catch(const ResultTooLarge&){wrapped_span=true;}assert(wrapped_span);
+    check_result_append(result_transport_limit,0,result_transport_limit);
+    std::uint32_t cancelled=1;bool stopped=false;
+    try{(void)bounded_result_json(sample,&cancelled,1);}
+    catch(const ResultEncodingCancelled&){stopped=true;}assert(stopped);
+    cancelled=0;assert(bounded_result_json(sample,&cancelled)==oracle);
+    for(const double value:{std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}) {
+        bool rejected=false;try{(void)bounded_result_json(Value(value));}
+        catch(const std::runtime_error&){rejected=true;}assert(rejected);
+    }
+    Value nested=Array{sample,Object{{"escaped-key\n",Array{sample,sample}}}};
+    assert(bounded_result_json(nested)==nested.json());
+}
+}
+
 int main() {
+    result_transport_codec_cases();
     try {
     auto store=std::make_shared<facts::Store>();
     store->names[10]="app.main";store->processes[10]=100;

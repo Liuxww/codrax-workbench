@@ -1,4 +1,5 @@
 #include "fact_store.h"
+#include "native_result_transport.h"
 #include "native_io_path.h"
 #include "trace_engine.h"
 #include "state_source.h"
@@ -79,34 +80,72 @@ static const char* state_name(int kind){
     static const char* names[]={"unknown","running","runnable","sleep","d","io"};
     return kind>=0&&kind<=5?names[kind]:names[0];
 }
-static void quote(std::string& out,const std::string& value){
-    constexpr char hex[]="0123456789abcdef";out+='"';
-    for(unsigned char c:value){
-        if(c=='"'||c=='\\'){out+='\\';out+=char(c);}
-        else if(c<32){out+="\\u00";out+=hex[c>>4];out+=hex[c&15];}
-        else out+=char(c);
-    }out+='"';
+namespace {
+struct JsonStringSink {
+    std::string text;
+    void checkpoint()const noexcept{}
+    void ensure(std::size_t)const noexcept{}
+    void append(const char* bytes,std::size_t size){text.append(bytes,size);}
+    void append(const std::string& value){append(value.data(),value.size());}
+    void put(char value){text.push_back(value);}
+};
+struct ResultStringSink {
+    std::string text;
+    const std::uint32_t* cancelled;
+    std::size_t limit;
+    void checkpoint()const {
+        const volatile std::uint32_t* flag=cancelled;
+        if(flag&&*flag)throw ResultEncodingCancelled();
+    }
+    void ensure(std::size_t size)const {
+        checkpoint();check_result_append(text.size(),size,limit);
+    }
+    void append(const char* bytes,std::size_t size){ensure(size);text.append(bytes,size);}
+    void append(const std::string& value){append(value.data(),value.size());}
+    void put(char value){ensure(1);text.push_back(value);}
+};
+template<class Sink> void quote(Sink& out,const std::string& value){
+    constexpr char hex[]="0123456789abcdef";out.put('"');
+    // The encoded value cannot be shorter than its raw UTF-8 byte sequence.
+    out.ensure(value.size());std::size_t begin=0;
+    for(std::size_t i=0;i<value.size();++i){
+        if((i&4095u)==0u)out.checkpoint();
+        const auto c=static_cast<unsigned char>(value[i]);
+        if(c=='"'||c=='\\'||c<32){
+            out.append(value.data()+begin,i-begin);
+            if(c=='"'||c=='\\'){const char escaped[]={'\\',char(c)};out.append(escaped,2);}
+            else {const char escaped[]={'\\','u','0','0',hex[c>>4],hex[c&15]};out.append(escaped,6);}
+            begin=i+1;
+        }
+    }
+    out.append(value.data()+begin,value.size()-begin);out.put('"');
 }
-static void json(std::string& out,const Value& v){
-    if(v.null())out+="null";
-    else if(const auto* p=std::get_if<bool>(&v.data))out+=*p?"true":"false";
-    else if(const auto* p=std::get_if<std::int64_t>(&v.data))out+=std::to_string(*p);
+template<class Sink> void json(Sink& out,const Value& v){
+    out.checkpoint();
+    if(v.null())out.append("null",4);
+    else if(const auto* p=std::get_if<bool>(&v.data))out.append(*p?"true":"false",*p?4:5);
+    else if(const auto* p=std::get_if<std::int64_t>(&v.data))out.append(std::to_string(*p));
     else if(const auto* p=std::get_if<std::string>(&v.data))quote(out,*p);
-    else if(const auto* p=std::get_if<IdentityInteger>(&v.data))out+=p->decimal;
+    else if(const auto* p=std::get_if<IdentityInteger>(&v.data))out.append(p->decimal);
     else if(const auto* p=std::get_if<double>(&v.data)){
         if(!std::isfinite(*p))throw std::runtime_error("non-finite number in native fact JSON");
         std::ostringstream stream;stream<<std::setprecision(17)<<*p;
         auto encoded=stream.str();if(encoded.find_first_of(".eE")==std::string::npos)encoded+=".0";
-        out+=encoded;}
+        out.append(encoded);}
     else if(const auto* p=std::get_if<Array>(&v.data)){
-        out+='[';bool first=true;for(const auto& item:*p){if(!first)out+=',';first=false;json(out,item);}out+=']';
+        out.put('[');bool first=true;for(const auto& item:*p){if(!first)out.put(',');first=false;json(out,item);}out.put(']');
     }else{
-        out+='{';bool first=true;for(const auto& item:std::get<Object>(v.data)){
-            if(!first)out+=',';first=false;quote(out,item.first);out+=':';json(out,item.second);
-        }out+='}';
+        out.put('{');bool first=true;for(const auto& item:std::get<Object>(v.data)){
+            if(!first)out.put(',');first=false;quote(out,item.first);out.put(':');json(out,item.second);
+        }out.put('}');
     }
 }
-std::string Value::json()const{std::string out;facts::json(out,*this);return out;}
+} // namespace
+std::string Value::json()const{JsonStringSink out;facts::json(out,*this);return std::move(out.text);}
+std::string bounded_result_json(const Value& value,const std::uint32_t* cancelled,std::size_t limit){
+    ResultStringSink out{{},cancelled,std::min(limit,result_transport_limit)};
+    out.checkpoint();json(out,value);out.checkpoint();return std::move(out.text);
+}
 static void validate_value(const Value&,int);
 
 void CompactRows::append(Value value){

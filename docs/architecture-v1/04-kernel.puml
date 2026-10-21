@@ -330,6 +330,7 @@ class NativeUnitOutcome <<value>> {
   +root_cause_display / blocked_subject: native names with original call refs; raw facts retained
   +root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies
   +Fence root categories: explicit native window/source/scope refs; same admitted cause builder; source-window count union; original saved outcomes retained
+  +ABI-1 bounded result publication: shared Value JSON codec; INT_MAX encoded bytes; cancellation/too_large before owner release; no root/statistical changes
 }
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts

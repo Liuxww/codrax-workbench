@@ -1771,3 +1771,23 @@ invalid-descriptor tests never allocate or dereference GiB buffers; legal small
 results exercise the real copy/JSON path and the existing native reduce API.
 Oversize rejection is a safety gate, not a claim to solve upstream result growth.
 The ABI, kernel, frozen analysis baselines and default fallback remain unchanged.
+
+### ABI result transport safety, 2026-10-21
+
+The native unit/reduce publisher now uses a single-pass bounded sink sharing the
+existing Value JSON codec. Ordinary Value::json remains byte-compatible; the
+boundary rejects encoded output above INT_MAX before an overflowing append and
+checks cancellation while scanning long strings. Python copy-length validation
+is an independent boundary defense, not a reason to accept a multi-GiB buffer.
+No root rules, receipt fields, query budgets, cache identity, result schema or
+ABI version changes. A legitimate oversized result is not labelled corruption.
+
+Acceptance requires official query/population smoke cases covering frozen JSON
+bytes, controls/UTF-8/numbers, exact/small limits, overflow arithmetic without GiB
+allocation, and real ordinary/observed reduce through the same internal boundary.
+Cancellation at output_encoding must return 5, not native_completed, release a
+small error owner safely and recover to the unchanged normal result. Small-limit
+rejection must return 2 with no partial payload. The limit does not solve source
+field duplication or bound the native Value tree; input/output thinning remains
+a separate measured performance task. Local 1/4MiB codec microbenchmarks do not
+establish end-to-end speed or memory savings. Frozen analysis goldens stay intact.
