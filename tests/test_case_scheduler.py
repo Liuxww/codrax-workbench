@@ -96,6 +96,41 @@ def test_mixed_batches_fill_32_slots_without_changing_consumer_order():
     assert released==[0,1,2,3]
 
 
+def test_large_units_share_24_slots_at_the_native_four_worker_limit():
+    planned=jobs(6,size=12);full=Event();allocations={};lock=Lock();released=[]
+    def prepare(job,slots):
+        with lock:
+            allocations[job['id']]=slots
+            if len(allocations)==6:full.set()
+        assert full.wait(5), 'a large unit reserved workers it cannot execute'
+        return job['id']
+    with prepared_batches(planned,24,prepare,released.append,lambda:None,max_job_slots=4) as batches:
+        for job,result in batches:pass
+    assert allocations=={index:4 for index in range(6)}
+    assert released==list(range(6))
+
+
+@pytest.mark.parametrize('limit',[True,False,0,-1,1.5])
+def test_invalid_per_unit_capacity_is_rejected(limit):
+    with pytest.raises(ValueError,match='max_job_slots'):
+        with prepared_batches(jobs(),24,lambda *args:None,lambda *args:None,lambda:None,max_job_slots=limit):pass
+
+
+def test_memory_wait_is_observable_without_changing_order(caplog):
+    import logging
+    checks=[0];released=[]
+    def can_admit():
+        checks[0]+=1
+        return checks[0]>2
+    with caplog.at_level(logging.WARNING):
+        with prepared_batches(jobs(2,size=1),24,lambda job,slots:job['id'],released.append,
+                lambda:None,can_admit=can_admit,max_job_slots=4) as batches:
+            for job,result in batches:pass
+    assert released==[0,1]
+    assert any('status=waiting reason=memory_headroom' in row.message for row in caplog.records)
+    assert any('status=ended reason=memory_headroom' in row.message for row in caplog.records)
+
+
 def test_case_cleanup_does_not_delete_other_active_cache_or_external_inputs(tmp_path):
     run=tmp_path/'run';run.mkdir()
     a=dict(cache_scope='run',_case_cache_namespace='abcd')

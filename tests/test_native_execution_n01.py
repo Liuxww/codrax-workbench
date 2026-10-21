@@ -28,7 +28,7 @@ def _calculation(manifest, fingerprint):
 def _context(tmp_path):
     return SimpleNamespace(run=tmp_path, manifest=dict(run_id='aggregate', config={}),
         analysis_fingerprint='aggregate-fingerprint', publication_guard=nullcontext,
-        started=perf_counter())
+        started=perf_counter(),workers=1)
 
 
 def test_version_aggregate_stages_derived_data_and_publishes_native_result(tmp_path, monkeypatch):
@@ -37,7 +37,7 @@ def test_version_aggregate_stages_derived_data_and_publishes_native_result(tmp_p
     monkeypatch.setattr(native_unit, 'implementation_identity', lambda: implementation)
     parts=[dict(schema='case-checkpoint-receipt/1', unit='case-1', status='partial')]
     captured=[]
-    def reduce(request, *, cancelled):
+    def reduce(request, *, cancelled, progress=None):
         assert not cancelled()
         reference=request['receipts'][0]
         data=Path(reference['path']).read_bytes()

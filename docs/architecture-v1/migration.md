@@ -1,5 +1,15 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 批量回执存储与阶段槽位
+
+本次用户要求排查 4000 份 Trace 的串行／等待和已完成运行目录的大量存储，并停止输出
+无消费者的持久字段。按既有语言门禁，修改限于 Python 调度、存储 IO 与日志：同目录
+暂存后一次原子提交回执；顶层 execution-only diagnostics 不再持久化；原生组合入口
+按既有来源加载四路上限预留单元槽位；保留原生算法、源身份、用例边界及所有预算。
+加入只读目录统计与真实阶段占用／内存和驻留等待日志。完整 analysis、receipt、
+continuation、恢复事实与速度监控均有消费者，未删除或裁剪；不恢复无关 C++ 改造。
+验证与限制见 `docs/trace-batch-storage-audit.md`；合成结果不能代替现场吞吐验收。
+
 ## 2026-10-21 固定 PresentFence 预览缺轨修复
 
 真实 OH 短窗可只在 pipeline_stage_resolution.present_fence_wait 保存 PresentFence 证明。原 raw preview 固定角色入口漏读该证明，使303原始轨道在底层即缺失；补齐原生固定角色与精确 Store 调用 pin，Python 不放宽权威名单或补画合成事件。该修复不分析303、不修改普通根因和合成门禁；行为验证须保留已有 PresentFence 原始 slice 断言。

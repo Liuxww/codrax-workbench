@@ -2,7 +2,11 @@
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from threading import Condition, Thread
+import logging
+from time import monotonic
 from .source_lifecycle import SourceCapacityError
+
+LOG=logging.getLogger('perfsage.vnext')
 
 
 def resident_batch_bytes(sources, byte_capacity):
@@ -17,15 +21,18 @@ def resident_batch_bytes(sources, byte_capacity):
 
 @contextmanager
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
-                     byte_capacity=None, can_admit=lambda: True):
+                     byte_capacity=None, can_admit=lambda: True, max_job_slots=None):
     """Return compute slots on completion; keep raw bytes until ordered release."""
     capacity = max(1, capacity)
+    if max_job_slots is not None and (type(max_job_slots) is not int or max_job_slots<1):
+        raise ValueError('max_job_slots must be a positive integer')
+    job_limit=capacity if max_job_slots is None else min(capacity,max_job_slots)
     if not parallel or capacity == 1:
         def serial():
             for job in jobs:
                 check()
                 resident_batch_bytes(job['batch']['sources'],byte_capacity)
-                result=prepare(job,capacity)
+                result=prepare(job,job_limit)
                 try:
                     check();yield job,result
                 finally:release(result)
@@ -36,6 +43,20 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     pool=ThreadPoolExecutor(max_workers=capacity,thread_name_prefix='case-prepare')
     guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0
     stopped=False;admission_error=None
+    wait_reason=None;wait_started=0.
+
+    def record_wait(reason):
+        nonlocal wait_reason,wait_started
+        if reason==wait_reason:return
+        now=monotonic()
+        if wait_reason is not None:
+            LOG.warning('stage=case_admission_wait status=ended reason=%s elapsed_s=%.6f '
+                'capacity=%d reserved_slots=%d resident_bytes=%d',wait_reason,now-wait_started,
+                capacity,reserved,resident_bytes)
+        wait_reason=reason;wait_started=now
+        if reason is not None:
+            LOG.warning('stage=case_admission_wait status=waiting reason=%s '
+                'capacity=%d reserved_slots=%d resident_bytes=%d',reason,capacity,reserved,resident_bytes)
 
     def coordinate():
         nonlocal cursor,reserved,resident_bytes,admission_error
@@ -46,12 +67,15 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         if future.done():reserved-=active.pop(future)
                     while cursor<len(jobs) and reserved<capacity and not stopped:
                         check()
-                        if not can_admit():break
+                        if not can_admit():
+                            record_wait('memory_headroom');break
                         job=jobs[cursor]
                         weight=resident_batch_bytes(job['batch']['sources'],byte_capacity)
                         if byte_capacity is not None:
-                            if resident_bytes+weight>byte_capacity:break
-                        slots=min(capacity-reserved,max(1,len(job['batch']['sources'])))
+                            if resident_bytes+weight>byte_capacity:
+                                record_wait('resident_storage');break
+                        record_wait(None)
+                        slots=min(capacity-reserved,job_limit,max(1,len(job['batch']['sources'])))
                         future=pool.submit(prepare,job,slots)
                         active[future]=slots;reserved+=slots;resident_bytes+=weight
                         pending.append((job,future,weight));cursor+=1
@@ -61,6 +85,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         except BaseException as exc:
             with guard:
                 admission_error=exc;guard.notify_all()
+        finally:record_wait(None)
 
     owner=Thread(target=coordinate,name='case-admission',daemon=True);owner.start()
     def consume():

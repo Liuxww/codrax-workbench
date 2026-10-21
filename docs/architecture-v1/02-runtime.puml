@@ -102,6 +102,7 @@ class AnalysisWorker <<service>> {
   +population_ref immutable small projection: first publication verifies full receipt; later budget reads do not reopen it
   +candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending
   +coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]
+  +native case admission max_job_slots=4 within lease; unit_phase occupancy and admission wait logs, not CPU utilization
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: int
@@ -127,6 +128,7 @@ class PublicationService <<service>> {
   +runtime commit(lease, request_revision, artifacts): verify IO before SQL
   +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
   +workbench.trace_links: project prefix + download URL for online/download reports
+  +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef
@@ -148,6 +150,7 @@ class RetentionService <<service>> {
   +bind sealed unit pins; collect after commits and all stop proofs
   +sweep-local protected Path ancestors; same-connection data_version invalidation; no open SQL transaction over filesystem work
   +one existing-work directory enumeration; per-run publication/ownership and final shared atomic-detach proofs unchanged
+  +workbench.run_storage.inspect_run: read-only file metadata plus bounded retention/order summaries; no Trace/checkpoint body reads or deletion
 }
 interface TaskRepository <<interface>> {
   +create_idempotent(key, request_ref): TaskRef

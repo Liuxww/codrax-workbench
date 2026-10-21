@@ -2,11 +2,10 @@
 from pathlib import Path
 import hashlib
 import json
-import tempfile
 from contextlib import contextmanager
 from perfsage import native_unit
 from perfsage.json_stream import utf8_chunks
-from perfsage.report_recovery import atomic_json, atomic_binary
+from perfsage.report_recovery import atomic_json, staged_binary
 from .execution_control import check_cancelled as _check
 
 def _encode(value):
@@ -16,29 +15,28 @@ def _encode(value):
 _ENCODER=json.JSONEncoder(ensure_ascii=False,allow_nan=False,separators=(',',':'))
 
 
+def durable_outcome(outcome):
+    """Omit execution-only diagnostics after their log consumer has run.
+
+    Keep analysis, receipts, continuation, identities and unknown extension
+    fields intact. They have reduction/recovery consumers; this is not a
+    report-only field whitelist or a second business decision.
+    """
+    return {key:value for key,value in outcome.items() if key!='diagnostics'}
+
+
 @contextmanager
-def _spooled(value,cancelled):
+def _spooled(value,cancelled,path):
     # Encode once before validating/publishing the continuation, preserving the
     # original validation order. The private disk spool owns the exact hashed
-    # bytes until the publication gate accepts this attempt; no giant str/bytes
-    # pair or partially published outcome survives failure/cancellation.
-    with tempfile.TemporaryFile(mode='w+b') as stream:
+    # bytes until the publication gate accepts this attempt. Prepare beside the
+    # destination so commit needs only an atomic rename, not a second full write.
+    with staged_binary(path) as (stream,commit):
         digest=hashlib.sha256();size=0
         for chunk in utf8_chunks(value,_ENCODER):
             _check(cancelled)
             stream.write(chunk);digest.update(chunk);size+=len(chunk)
-        stream.seek(0)
-        yield stream,digest.hexdigest(),size
-
-
-def _publish_spooled(path,source,cancelled):
-    def write(destination):
-        while True:
-            _check(cancelled)
-            chunk=source.read(65536)
-            if not chunk:break
-            destination.write(chunk)
-    atomic_binary(path,write)
+        yield commit,digest.hexdigest(),size
 
 def _document(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
@@ -79,8 +77,8 @@ def _save_outcome(root, request, outcome, guard, cancelled):
     analysis=outcome.get('analysis')
     if not isinstance(analysis, dict) or not isinstance(_execution_status(analysis), str):
         raise native_unit.NativeUnitRejected('native unit omitted its business result/status')
-    with _spooled(outcome,cancelled) as (stream,digest,size):
-        destination=root/(request['unit_identity']+'.json')
+    destination=root/(request['unit_identity']+'.json')
+    with _spooled(durable_outcome(outcome),cancelled,destination) as (commit,digest,size):
         sources=analysis.get('sources')
         reusable=(all(row.get('status')=='observed' or row.get('analysis_skipped') for row in sources)
                   if isinstance(sources, list) and sources else
@@ -105,7 +103,7 @@ def _save_outcome(root, request, outcome, guard, cancelled):
         with guard():
             _check(cancelled)
             root.mkdir(parents=True, exist_ok=True)
-            _publish_spooled(destination,stream,cancelled)
+            commit()
             atomic_json(destination.with_suffix('.reference.json'), reference, ensure_ascii=False)
         return reference
 
@@ -168,8 +166,8 @@ def stage_derived_receipts(run,receipts,fingerprint,guard,cancelled):
             # Lossless legacy receipt codec adaptation is storage IO only. The
             # native reducer owns matching, validation and all statistical work.
             path=root/('derived-%d.json'%index)
-            with _spooled(part,cancelled) as (stream,digest,size):
-                _publish_spooled(path,stream,cancelled)
+            with _spooled(part,cancelled,path) as (commit,digest,size):
+                _check(cancelled);commit()
                 references.append(dict(schema='native-derived-receipt-reference/1',path=str(path),
                     sha256=digest,bytes=size,
                     codec='case-checkpoint-receipt/1',analysis_fingerprint=fingerprint))

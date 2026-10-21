@@ -118,6 +118,8 @@ class PublicationService <<service>> {
   +export_review(result_ref, privacy_scope): ArtifactRef
   +runtime commit(lease, request_revision, artifacts): verify IO before SQL
   +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
+  +workbench.trace_links: project prefix + download URL for online/download reports
+  +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
 }
 class FrameExplanationPipeline <<module>> {
   +frame_mechanism_results(findings, phase_work_references?): supplementary decisions

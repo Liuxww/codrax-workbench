@@ -14,7 +14,7 @@ from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
-from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, stage_derived_receipts
+from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, stage_derived_receipts, durable_outcome
 from .source_preparation import prepare_sources, release_sources
 from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
@@ -48,6 +48,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=config.get('io_conversion',{}),cancelled=stopped,guard=guard) if
            config.get('codrax',{}).get('enabled') or config.get('io_conversion',{}).get('enabled') else None)
     order={id(job):index for index,job in enumerate(jobs)}
+    from .execution_timing import ExecutionTiming
+    timing=ExecutionTiming(run.name,workers)
     def prepare(job,slots):
         started=perf_counter()
         check();request=job['request']
@@ -60,7 +62,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             # Replay publication/checkpoint callbacks after a crash between the
             # durable native outcome and its outer task callback, without
             # re-running any native analysis or downloading the source again.
-            if on_unit is not None:on_unit(job,_load_outcome(saved))
+            if on_unit is not None:
+                with timing.phase('checkpoint_replay',request['unit_identity'],slots,len(request['manifest']['sources'])):
+                    on_unit(job,durable_outcome(_load_outcome(saved)))
             if tools is not None:tools.skip(order[id(job)])
             return dict(working,reference=saved,committed=True,release_safe=False,
                         stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_unit_checkpoint',
@@ -73,14 +77,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if recovered and {row.get('source_id') for row in recovered}==needed and all(Path(row['path']).is_file() for row in recovered):
             assets,acquired=recovered,[]
         else:
-            assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle)
+            with timing.phase('source_prepare',request['unit_identity'],slots,len(request['manifest']['sources'])):
+                assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle)
         working['sources']=acquired
         request=dict(request,input_assets=assets,execution_slots=slots)
         append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
         LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
             request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),slots)
         try:
-            outcome=native_unit.execute(request,cancelled=stopped)
+            with timing.phase('native_execute',request['unit_identity'],slots,len(request['manifest']['sources'])):
+                outcome=native_unit.execute(request,cancelled=stopped)
         except native_unit.NativeUnitCancelled:
             raise
         except Exception as exc:
@@ -102,7 +108,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     cancelled=stopped,lifecycle=lifecycle)
                 working['sources'].extend(owned)
                 return prepared[0]
-            outcome=tools.run(order[id(job)],outcome,assets,resolve_asset=resolve_tool_asset)
+            with timing.phase('tool_transport',request['unit_identity'],slots,len(request['manifest']['sources'])):
+                outcome=tools.run(order[id(job)],outcome,assets,resolve_asset=resolve_tool_asset)
         elif tools is not None:tools.skip(order[id(job)])
         inventory=outcome.get('analysis',{}).get('operation_frame_observations') or {}
         for alignment in inventory.get('alignment',[]):
@@ -124,16 +131,20 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 LOG.warning('run_id=%s stage=native_sys_decode source=%s mode=%s scanned=%s payload=%s header_only=%s',
                     request['manifest']['run_id'],row.get('source_id'),decoding.get('mode'),
                     decoding.get('records_scanned'),decoding.get('payload_attempts'),decoding.get('header_only_attempts'))
-        reference=_save_outcome(root,request,outcome,guard,stopped)
-        if on_unit is not None:on_unit(job,outcome)
+        with timing.phase('checkpoint_write',request['unit_identity'],slots,len(request['manifest']['sources'])):
+            reference=_save_outcome(root,request,outcome,guard,stopped)
+        if on_unit is not None:on_unit(job,durable_outcome(outcome))
         return dict(working,reference=reference,committed=True,
                     stage_metric=dict(stage=stage,cache_hit=False,
                         cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
                         elapsed_ms=round((perf_counter()-started)*1000,3)),
                     release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
-    with prepared_batches(jobs,workers,prepare,lambda value:release_sources(run,value,lifecycle),check,
+    with timing,prepared_batches(jobs,workers,prepare,lambda value:release_sources(run,value,lifecycle),check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
-            can_admit=can_admit) as completed:
+            # The source-loading contract caps each unit at four workers.
+            # Reserving its full source count left other case units idle even
+            # though the kernel could not use those extra reserved slots.
+            max_job_slots=4,can_admit=can_admit) as completed:
         try:
             for job,working in completed:
                 check();references.append(working['reference'])
