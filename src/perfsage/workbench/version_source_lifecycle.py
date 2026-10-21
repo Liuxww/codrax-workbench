@@ -170,12 +170,12 @@ class VersionSourceLifecycle:
         return [future.result() if future else row for row,future in zip(sources,futures)]
 
     def release(self,sources):
+        # Preserve admitted-reference validation without opening the catalog.
         for source in sources:
             ref=source.get('acquired_ref') or source.get('acquisition_ref')
-            if not ref:continue
-            entry=self.objects[ref];key=encode([entry['group']['selection_id'],entry['item']['id']])
-            from .version_release import release_item
-            release_item(self.store,entry['dataset']['id'],key,self.job)
+            if ref:self.objects[ref]
+        # A checkpoint releases the case working set, not reusable inputs.
+        # Dataset/job admission owns occupancy; explicit release owns deletion.
         with self.lock:
             self.completed+=1
             self.progress('analysis',released_case_batches=self.completed,execution_progress=dict(stage='case_release',finished=self.completed,unit='cases'))

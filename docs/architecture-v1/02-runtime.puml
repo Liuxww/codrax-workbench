@@ -118,6 +118,7 @@ class VersionSourceLifecycle <<service>> {
   +close(): void
   +download_workers: allocated Trace workers (no fixed cap)
   +acquire receives one admitted case source list; ordered results, bounded frozen download pool
+  +release retires case occupancy only; prepared bytes remain reusable until explicit dataset release
 }
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
@@ -184,6 +185,8 @@ class VersionInputRelease <<module>> {
   +release_item(store, dataset_id, key, job): void
   +pending tombstone / unlink outside writer / retryable finalization
   +mark/finalize: outside-writer JSON; raw request+manifest CAS; bounded snapshot retries
+  +retain_pending_item(store, dataset_id, key, job, cancelled): void
+  +verify legacy pending bytes outside SQL writer; short attempt-fenced CAS restores availability; missing bytes re-download
 }
 class ProcessResourceSampler <<module>> {
   +sample_tree(pid, include_cpu=True): ResourceSnapshot
@@ -249,7 +252,6 @@ RetentionService ..> ArtifactStorePort : managed objects only
 ArtifactRepository ..> TaskRecord : valid owner / status
 WorkExecutorPort ..> AnalysisWorker : transport boundary
 VersionSourceLifecycle ..> UploadSink : download stream without SQLite write lock
-VersionSourceLifecycle ..> VersionInputRelease : checkpointed asset release
 ResourceScheduler ..> ProcessTree : observe USS / enforce process count
 ProcessTree ..> ProcessResourceSampler : owned tree observation
 ParserAdmission ..> ProcessResourceSampler : same private-memory metric

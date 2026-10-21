@@ -1,9 +1,8 @@
-"""Per-dataset version inputs: bounded cleanup, no workspace-wide occupancy.
+"""Retained version inputs with explicit, bounded per-dataset deletion.
 
-Version datasets no longer share a global lease. Each dataset owns its own
-cleanup lifecycle, and the scheduler only inspects datasets that were marked
-when a referencing job was created, so the per-tick cost never multiplies by
-the job table.
+Job terminal state releases admission occupancy. Original prepared assets stay
+reusable until an explicit release or dataset deletion request; old automatic
+cleanup marks are not authority to remove bytes.
 """
 import json
 import time
@@ -31,28 +30,27 @@ def retained_datasets(db):
 
 
 def mark_cleanup_due(db, job_id, dataset_ids):
-    """Remember, before the job runs, which datasets its outcome concerns.
-
-    Written inside the job-creation transaction, so a crash between completion
-    and cleanup cannot lose the work: the mark is already durable.
-    """
+    """Keep the registration reusable; job terminal status releases occupancy."""
     for dataset_id in dict.fromkeys(dataset_ids or []):
-        row = db.execute('SELECT request FROM datasets WHERE id=?', (dataset_id,)).fetchone()
-        if not row:
-            continue
-        request = json.loads(row['request'])
-        if not request.get('version_groups') or request.get('deletion'):
-            continue
-        request['version_cleanup'] = dict(request.get('version_cleanup', {}), awaiting_job=job_id)
-        db.execute('UPDATE datasets SET request=? WHERE id=?', (encode(request), dataset_id))
+        row=db.execute('SELECT request FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+        if row and json.loads(row['request']).get('version_groups'):
+            adopt_for_cleanup(db,dataset_id)
 
 
 def adopt_for_cleanup(db, dataset_id):
-    """Reclaim original inputs once the submission that used them finishes."""
-    data = db.execute('SELECT request FROM datasets WHERE id=?', (dataset_id,)).fetchone()
-    request = json.loads(data['request'])
-    request['version_cleanup_policy'] = 'after_completed_analysis'
-    db.execute('UPDATE datasets SET request=? WHERE id=?', (encode(request), dataset_id))
+    """Retain prepared inputs until explicit release, including legacy policy."""
+    data=db.execute('SELECT request FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+    request=json.loads(data['request'])
+    if request.get('deletion') or request.get('version_abandoned'):return
+    request['version_cleanup_policy']='explicit_release'
+    cleanup=request.get('version_cleanup',{})
+    # A historical partial deletion stays unavailable: never silently bless
+    # files whose integrity has not been verified. Explicit release can finish it.
+    if cleanup.get('status') not in ('cleaning','failed','released'):
+        request.pop('version_cleanup',None)
+    replacement=encode(request)
+    if replacement!=data['request']:
+        db.execute('UPDATE datasets SET request=? WHERE id=?',(replacement,dataset_id))
 
 
 def version_datasets(db, kind, request, dataset_id=None):
@@ -121,53 +119,29 @@ def cleanup_finished(store):
 
 
 def _cleanup_candidates(db, limit=CLEANUP_BATCH):
-    """One pass over version datasets; only job-marked ones are eligible.
+    """Only explicit release requests may schedule physical deletion.
 
-    A decided dataset is never cleared from the candidate set, because a later
-    audit (an explicit cancel, say) can change the answer; instead the least
-    recently examined candidates go first, so every dataset keeps its turn and
-    the job table is never scanned per dataset.
+    Legacy awaiting_job/after_completed_analysis marks are not authorization.
+    This also stops retrying historical automatic partial deletions on upgrade.
     """
     ready=[]
-    for data,request in retained_datasets(db):
+    # A key prefilter avoids repeatedly materializing every retained inventory.
+    # LIKE is only a candidate filter, never deletion authorization.
+    for data in db.execute('SELECT id,created,request FROM datasets WHERE request LIKE ?',
+                           ('%"version_abandoned"%',)):
+        request=json.loads(data['request'])
         cleanup=request.get('version_cleanup',{})
-        if not cleanup.get('awaiting_job') and not request.get('version_abandoned') and cleanup.get('status') not in ('cleaning','failed'):
+        if (request.get('version_abandoned') is not True or not request.get('version_groups') or
+                cleanup.get('status')=='released'):
             continue
-        ready.append((cleanup.get('examined_at',0.0),data['created'],data['id'],cleanup.get('awaiting_job')))
-    if not ready:
-        return []
-    job_ids=[job for _,_,_,job in ready if job]
-    finished=set()
-    if job_ids:
-        finished={row['id'] for row in db.execute(
-            "SELECT id FROM jobs WHERE id IN (%s) AND status IN (%s)"%(','.join('?'*len(job_ids)),','.join('?'*len(TERMINAL))),
-            [*job_ids,*TERMINAL])}
+        ready.append((cleanup.get('examined_at',0.0),data['created'],data['id']))
     ready.sort()
-    return [dataset for _,_,dataset,job in ready if job is None or job in finished][:limit]
+    return [item[2] for item in ready[:limit]]
 
 
 def mark_unmarked(store):
-    """One startup pass: adopt datasets whose jobs predate the job marks.
-
-    Runs once per process start, so the per-tick scan never falls back to
-    scanning the job table for every dataset.
-    """
-    with store.db() as db:
-        ids=[data['id'] for data,request in retained_datasets(db)
-             if not request.get('version_cleanup',{}).get('awaiting_job')
-             and request.get('version_cleanup',{}).get('status') not in ('cleaning','failed')]
-    for dataset_id in ids:
-        with store.db(write=True) as db:_mark_from_related_jobs(db,dataset_id)
-
-
-def _mark_from_related_jobs(db,dataset_id):
-    jobs=[job for job in _related_jobs(db,dataset_id) if job['status'] in TERMINAL]
-    if not jobs:
-        return
-    row=db.execute('SELECT request FROM datasets WHERE id=?',(dataset_id,)).fetchone()
-    request=json.loads(row['request'])
-    request['version_cleanup']=dict(request.get('version_cleanup',{}),awaiting_job=jobs[-1]['id'])
-    db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(request),dataset_id))
+    """Compatibility startup hook; retained inputs need no terminal-job scan."""
+    return
 
 
 def _cleanup_finished_dataset(store,dataset_id):
@@ -195,7 +169,7 @@ def _defer_cleanup(store,dataset_id):
 
 
 def _cleanup_dataset(store,dataset_id):
-    """Dispatcher only: reclaim after a confirmed successful analysis or cancellation."""
+    """Delete only explicitly released datasets after all users have stopped."""
     from .processes import process_alive
     keep=False
     with store.db() as db:
@@ -209,18 +183,7 @@ def _cleanup_dataset(store,dataset_id):
             return
         analyses = [job for job in related if job['kind'] == 'analysis']
         last = analyses[-1] if analyses else related[-1] if related else dict(id=None,status='cancelled',kind='prepare')
-        if request.get('version_cleanup_policy') != 'after_completed_analysis' and not abandoned:
-            keep=True  # Legacy retained inputs require an explicit release request.
-        elif last['status'] == 'cancelled' and not abandoned:
-            resumed = db.execute("SELECT COALESCE(MAX(id),0) FROM audit WHERE object_id=? AND action='job.resume'", (last['id'],)).fetchone()[0]
-            started = db.execute('SELECT COALESCE(MAX(started),0) FROM attempts WHERE job_id=?', (last['id'],)).fetchone()[0]
-            if not db.execute("SELECT 1 FROM audit WHERE object_id=? AND action IN ('job.cancel','admin.task_stop') AND id>? AND created>=?",
-                              (last['id'], resumed, started)).fetchone():
-                keep=True  # An old cancellation before a later resume is not a new discard request.
-        elif last['status'] not in ('completed', 'cancelled') and not abandoned:
-            keep=True  # Failure, partial coverage and recovery keep original inputs.
-        elif last['kind'] == 'prepare' and last['status'] != 'cancelled' and not abandoned:
-            keep=True  # Ready inputs waiting for user submission must survive until submission.
+        keep=not abandoned  # Cancellation/completion never implies input deletion.
         if not keep:
             # Commit the tombstone before filesystem changes: a crash must not make
             # partially removed inputs eligible for a new analysis or raw download.

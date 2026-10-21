@@ -278,7 +278,8 @@
         "release(sources): void",
         "close(): void",
         "download_workers: allocated Trace workers (no fixed cap)",
-        "acquire receives one admitted case source list; ordered results, bounded frozen download pool"
+        "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
+        "release retires case occupancy only; prepared bytes remain reusable until explicit dataset release"
       ]
     },
     "PublicationService": {
@@ -1271,7 +1272,9 @@
       "members": [
         "release_item(store, dataset_id, key, job): void",
         "pending tombstone / unlink outside writer / retryable finalization",
-        "mark/finalize: outside-writer JSON; raw request+manifest CAS; bounded snapshot retries"
+        "mark/finalize: outside-writer JSON; raw request+manifest CAS; bounded snapshot retries",
+        "retain_pending_item(store, dataset_id, key, job, cancelled): void",
+        "verify legacy pending bytes outside SQL writer; short attempt-fenced CAS restores availability; missing bytes re-download"
       ]
     },
     "ProcessResourceSampler": {
@@ -2205,12 +2208,6 @@
           "UploadSink",
           "dependency",
           "download stream without SQLite write lock"
-        ],
-        [
-          "VersionSourceLifecycle",
-          "VersionInputRelease",
-          "dependency",
-          "checkpointed asset release"
         ],
         [
           "ResourceScheduler",

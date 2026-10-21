@@ -69,7 +69,7 @@ def test_cleanup_only_examines_job_marked_datasets(store):
     dataset(store,'marked');job(store,'completed',name='j1',dataset_id='marked');marked=asset(store,'a1','marked')
     dataset(store,'unmarked');unmarked=asset(store,'a2','unmarked')
     cleanup_finished(store)
-    assert not marked.exists()
+    assert marked.exists()
     assert unmarked.exists()
     assert cleanup_status(store,'unmarked')=={}
 
@@ -82,7 +82,7 @@ def test_mark_unmarked_adopts_datasets_whose_jobs_predate_the_marks(store):
     cleanup_finished(store);assert path.exists()  # No job mark: not a cleanup candidate.
     mark_unmarked(store)
     cleanup_finished(store)
-    assert not path.exists() and cleanup_status(store)['status']=='released'
+    assert path.exists() and cleanup_status(store)=={}
 
 
 def test_completed_analysis_cleans_only_owned_inputs_and_retains_history(store):
@@ -91,13 +91,13 @@ def test_completed_analysis_cleans_only_owned_inputs_and_retains_history(store):
     ordinary=path.parent/'ordinary.part';ordinary.write_bytes(b'keep')
     orphan=path.parent/(temporary_prefix('v1')+'crashed.part');orphan.write_bytes(b'partial')
     cleanup_finished(store)
-    assert not path.exists() and not orphan.exists() and ordinary.exists() and report.exists()
+    assert path.exists() and orphan.exists() and ordinary.exists() and report.exists()
     with store.db() as db:
-        assert cleanup_status(store)['status']=='released'
-        assert db.execute('SELECT status FROM datasets').fetchone()[0]=='cleaned'
-        assert db.execute('SELECT available FROM assets').fetchone()[0]==0
+        assert cleanup_status(store)=={}
+        assert db.execute('SELECT status FROM datasets').fetchone()[0]=='ready'
+        assert db.execute('SELECT available FROM assets').fetchone()[0]==1
         assert db.execute('SELECT status FROM jobs').fetchone()[0]=='completed'
-        assert db.execute("SELECT COUNT(*) FROM audit WHERE action='version.inputs_cleaned'").fetchone()[0]==1
+        assert db.execute("SELECT COUNT(*) FROM audit WHERE action='version.inputs_cleaned'").fetchone()[0]==0
     cleanup_finished(store)  # Idempotent recovery after cleanup commit.
 
 
@@ -125,7 +125,7 @@ def test_shutdown_cancellation_is_not_explicit_discard(store):
     dataset(store);job(store,'cancelled',kind='prepare');path=asset(store)
     cleanup_finished(store);assert path.exists()
     with store.db(write=True) as db:audit(db,'u1','job.cancel','j1','p1')
-    cleanup_finished(store);assert not path.exists()
+    cleanup_finished(store);assert path.exists()
 
 
 def test_cleanup_waits_for_process_exit(store,monkeypatch):
@@ -134,7 +134,7 @@ def test_cleanup_waits_for_process_exit(store,monkeypatch):
     monkeypatch.setattr('perfsage.workbench.processes.process_alive',lambda *args:True)
     cleanup_finished(store);assert path.exists()
     monkeypatch.setattr('perfsage.workbench.processes.process_alive',lambda *args:False)
-    cleanup_finished(store);assert not path.exists()
+    cleanup_finished(store);assert path.exists()
 
 
 def test_old_cancel_does_not_discard_resumed_task_after_shutdown(store):
@@ -144,11 +144,14 @@ def test_old_cancel_does_not_discard_resumed_task_after_shutdown(store):
         audit(db,'u1','job.resume','j1','p1')
     cleanup_finished(store);assert path.exists()
     with store.db(write=True) as db:audit(db,'u1','job.cancel','j1','p1')
-    cleanup_finished(store);assert not path.exists()
+    cleanup_finished(store);assert path.exists()
 
 
 def test_failed_unlink_keeps_inputs_and_retries_missing_files(store,monkeypatch):
     dataset(store);job(store,'completed');first=asset(store);second=asset(store,'a2')
+    with store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM datasets').fetchone()[0]);request['version_abandoned']=True
+        db.execute('UPDATE datasets SET request=?',(encode(request),))
     original=Path.unlink
     def unlink(path,*args,**kwargs):
         if path==second:raise PermissionError('synthetic busy file')
@@ -166,12 +169,18 @@ def test_escape_path_is_never_deleted(store):
     dataset(store);job(store,'completed');path=asset(store)
     outside=store.root/'outside.ftrace';outside.write_bytes(b'keep')
     with store.db(write=True) as db:db.execute('UPDATE assets SET storage_path=?',(str(outside),))
+    with store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM datasets').fetchone()[0]);request['version_abandoned']=True
+        db.execute('UPDATE datasets SET request=?',(encode(request),))
     cleanup_finished(store);assert outside.exists() and path.exists()
     assert cleanup_status(store)['status']=='failed'
 
 
 def test_crash_mid_cleanup_keeps_persistent_tombstone_until_retry(store,monkeypatch):
     dataset(store);job(store,'completed');first=asset(store);second=asset(store,'a2')
+    with store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM datasets').fetchone()[0]);request['version_abandoned']=True
+        db.execute('UPDATE datasets SET request=?',(encode(request),))
     original=Path.unlink
     def unlink(path,*args,**kwargs):
         if path==second:raise SystemExit('synthetic cleanup crash')
@@ -199,7 +208,11 @@ def test_old_retained_data_requires_explicit_release(store):
 
 
 def test_released_dataset_cannot_be_reanalyzed(store):
-    dataset(store);job(store,'completed');asset(store);cleanup_finished(store)
+    dataset(store);job(store,'completed');asset(store)
+    with store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM datasets').fetchone()[0]);request['version_abandoned']=True
+        db.execute('UPDATE datasets SET request=?',(encode(request),))
+    cleanup_finished(store)
     with store.db(write=True) as db:
         with pytest.raises(WorkbenchError,match='version_data_cleaned'):check_job(db,'analysis',{'dataset_ids':['v1']})
         check_job(db,'analysis',{'dataset_ids':[]})  # Ordinary admission is unaffected.

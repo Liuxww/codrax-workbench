@@ -178,11 +178,11 @@ def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal
         paths=[Path(row[0]) for row in db.execute('SELECT storage_path FROM assets')]
         db.execute("UPDATE jobs SET status='completed' WHERE id=?",(pair.json()['id'],))
     cleanup_finished(app.state.store)
-    assert all(not path.exists() for path in paths)
-    assert client.get('/api/workbench/v1/version-capacity').json()['status']=='idle'
+    assert all(path.exists() for path in paths)
+    assert not client.get('/api/workbench/v1/version-capacity').json()['active']
 
 
-def test_many_version_datasets_coexist_and_each_cleans_after_its_analysis(tmp_path,internal_tool):
+def test_many_version_datasets_coexist_and_cleanup_requires_explicit_release(tmp_path,internal_tool):
     from perfsage.workbench.version_lifecycle import cleanup_finished
     state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
     selected=group(client,headers,base)
@@ -212,6 +212,11 @@ def test_many_version_datasets_coexist_and_each_cleans_after_its_analysis(tmp_pa
     assert reused.status_code==202 and reused.json()['id']==job_id  # Same inputs stay one task.
     assert client.post('/api/workbench/v1/datasets/'+ack['id']+'/release-version',headers=headers,json={}).status_code==409
     with app.state.store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed' WHERE id=?",(job_id,))
+    cleanup_finished(app.state.store)
+    assert all(path.exists() for path in paths)
+    retained={row['dataset_id'] for row in client.get('/api/workbench/v1/version-datasets').json()['datasets']}
+    assert {ack['id'],second.json()['id'],third.json()['id']} <= retained
+    assert client.post('/api/workbench/v1/datasets/'+ack['id']+'/release-version',headers=headers,json={}).status_code==202
     cleanup_finished(app.state.store)
     assert all(not path.exists() for path in paths)
     # Only the analysed dataset was reclaimed; the others keep their inputs.

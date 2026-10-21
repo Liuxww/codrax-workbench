@@ -4439,3 +4439,14 @@ become new evidence or relax missing identity. A saved window_observation /
 window_presentation start_ns/end_ns may be numbered as an observation-range
 overlay on the existing application track. It is never a fabricated function or
 presentation/causal claim. Other absent-call evidence stays explicitly unlocated.
+
+
+### 2026-10-21 版本准备输入显式留存
+
+版本数据集正常完成、取消或失败均不隐含删除已下载 Trace、操作/inode 辅助文件、manifest 或可用资产。`VersionSourceLifecycle.release` 仅完成已有 case working-set 释放与进度；任务终态由既有逐数据集 job 准入解除占用，不增加全局租约。用户可后续选择 B 或重新选择 A，`acquire_item` 仍校验已保存大小及 SHA 后复用，不重复下载。留存字节继续计入真实磁盘配额，容量不足明确失败，不隐式淘汰其他用例输入。
+
+`version_cleanup_policy=explicit_release` 替代 `after_completed_analysis`；旧 awaiting_job、取消审计、旧策略不再授权自动 unlink。scheduler 仅为明确 `version_abandoned=true` 的 release-version 请求安排有界清理；显式 delete-dataset 路径、路径保护、活动 job/进程复核及文件门禁不变。旧自动整数据集清理已部分执行的 cleaning/failed 保持不可用，停止自动重试，不将剩余未验证文件恢复可用；用户可显式释放再准备，已删除字节不能由升级恢复。
+
+旧逐 case `version_release_pending` 在下一获取时按同一 dataset 文件门禁恢复：文件存在须在 SQL writer 外通过既有稳定文件指纹/SHA 校验，再短 CAS 检查 request/manifest/asset、当前 attempt/cancel 后清待删标记并恢复 availability；文件已被旧进程删除则只收尾该失效引用，按既有观察 hash 下载重建，不继续 unlink。损坏、改源、取消、过期 attempt 均明确拒绝且不误删或标为可用。普通 case 完成不取得 SQLite 连接；JSON、哈希、传输和文件删除不在 SQL 写锁内。此为输入生命周期业务修正，不改变分析结论、范围、首因统计、native/cache/ABI。
+
+Cleanup candidate selection first filters for the version_abandoned key in SQL, then decodes each selected request once. Key presence is not deletion authority: exact boolean true, actual version_groups and non-released status remain required. Stable ordering and the existing eight-dataset batch bound are preserved; ordinary retained inventories do not undergo Python JSON decoding on each cleanup tick.

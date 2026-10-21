@@ -1,4 +1,7 @@
-"""Crash-retryable release of checkpointed version inputs, outside SQL writers."""
+"""Legacy release protocol and verified retention recovery outside SQL writers.
+
+Normal case completion does not call the deletion primitive.
+"""
 import json
 from pathlib import Path
 
@@ -38,14 +41,15 @@ def _mark_pending(store,dataset_id,key,job,asset,path):
     raise WorkbenchError('input_changed',409,retryable=True)
 
 
-def _finalize_pending(store,dataset_id,key,asset_id):
+def _finalize_pending(store,dataset_id,key,asset_id,job=None):
     for revision_attempt in range(8):
         with store.db() as db:
             data=db.execute('SELECT request,manifest FROM datasets WHERE id=?',(dataset_id,)).fetchone()
         if not data:raise WorkbenchError('input_changed',409)
         original,original_manifest=data['request'],data['manifest']
         frozen=json.loads(original)
-        if frozen.get('version_release_pending',{}).get(key)!=asset_id:
+        if (frozen.get('version_release_pending',{}).get(key)!=asset_id or
+                frozen.get('version_completed',{}).get(key)!=asset_id):
             raise WorkbenchError('input_changed',409)
         frozen['version_release_pending'].pop(key)
         if not frozen['version_release_pending']:frozen.pop('version_release_pending')
@@ -57,6 +61,10 @@ def _finalize_pending(store,dataset_id,key,asset_id):
             manifest['entries']=[row for row in manifest['entries'] if row.get('asset_id')!=asset_id]
         replacement,manifest_text=encode(frozen),encode(manifest)
         with store.db(write=True) as db:
+            if job is not None:
+                current_job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job['id'],)).fetchone()
+                if not current_job or current_job['attempt']!=job['attempt'] or current_job['cancel_requested']:
+                    raise WorkbenchError('cancelled',409)
             current=db.execute('SELECT request,manifest FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             if not current:raise WorkbenchError('input_changed',409)
             if current['request']!=original or current['manifest']!=original_manifest:continue
@@ -86,3 +94,57 @@ def release_item(store,dataset_id,key,job):
         _mark_pending(store,dataset_id,key,job,asset,path)
         path.unlink(missing_ok=True)
         _finalize_pending(store,dataset_id,key,asset_id)
+
+
+def retain_pending_item(store,dataset_id,key,job,cancelled):
+    """Cancel a legacy per-case deletion without unlinking any bytes.
+
+    Hashing remains outside the SQL writer. A file already removed by the old
+    process is finalized as unavailable and can be downloaded on demand again.
+    """
+    from .inputs import _hash,_fingerprint
+    with PublicationGate(store.root/'dataset-deletions',dataset_id).hold():
+        for revision_attempt in range(8):
+            if cancelled():raise WorkbenchError('cancelled',409)
+            with store.db() as db:
+                data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+                if not data:raise WorkbenchError('input_changed',409)
+                frozen=json.loads(data['request'])
+                if frozen.get('deletion') or frozen.get('version_abandoned'):
+                    raise WorkbenchError('version_data_cleaned',410)
+                asset_id=frozen.get('version_release_pending',{}).get(key)
+                if not asset_id:return
+                asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=?',(asset_id,dataset_id)).fetchone()
+            if not asset or frozen.get('version_completed',{}).get(key)!=asset_id:
+                raise WorkbenchError('input_changed',409)
+            root=(store.project_dir(data['project_id'])/'uploads').absolute()
+            path=Path(asset['storage_path']).absolute()
+            try:relative=path.relative_to(root)
+            except ValueError:raise WorkbenchError('input_changed',409)
+            if path.is_symlink() or asset['root_id']:raise WorkbenchError('path_alias_forbidden',409)
+            exists=path.exists()
+            if exists:
+                resolve_relative(root,str(relative))
+                info=path.stat()
+                if info.st_size!=asset['size'] or _hash(path,_fingerprint(info),cancelled)!=asset['sha256']:
+                    raise WorkbenchError('version_content_changed',409)
+                frozen['version_release_pending'].pop(key)
+                if not frozen['version_release_pending']:frozen.pop('version_release_pending')
+                replacement=encode(frozen)
+            # The old process may already have unlinked; do not resurrect the
+            # missing asset or remove any other acquisition reference.
+            with store.db(write=True) as db:
+                current_job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job['id'],)).fetchone()
+                if not current_job or current_job['attempt']!=job['attempt'] or current_job['cancel_requested']:
+                    raise WorkbenchError('cancelled',409)
+                current=db.execute('SELECT request,manifest FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+                current_asset=db.execute('SELECT * FROM assets WHERE id=?',(asset_id,)).fetchone()
+                if (not current or current['request']!=data['request'] or current['manifest']!=data['manifest'] or
+                        not current_asset or dict(current_asset)!=dict(asset)):
+                    continue
+                if exists:
+                    db.execute('UPDATE datasets SET request=? WHERE id=?',(replacement,dataset_id))
+                    db.execute('UPDATE assets SET available=1 WHERE id=?',(asset_id,))
+            if not exists:_finalize_pending(store,dataset_id,key,asset_id,job)
+            return
+    raise WorkbenchError('input_changed',409,retryable=True)

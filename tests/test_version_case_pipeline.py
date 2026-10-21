@@ -13,7 +13,7 @@ from perfsage.vnext.configuration import load_configuration
 
 
 @pytest.mark.parametrize('same_case,resume,paired',[(False,False,False),(True,False,False),(False,True,False),(True,False,True)])
-def test_real_pipeline_bounds_case_prefetch_parallel_download_and_releases_owned_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired):
+def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepared_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired):
     import test_workbench_version_paths
     payload=TRACE.replace(b'demo-10',b'com.example.app-10').replace(b'|doFrame',b'|Choreographer#doFrame 123').replace(b'1.020001',b'1.080001')
     monkeypatch.setattr(test_workbench_version_paths,'TRACE',payload)
@@ -45,7 +45,8 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_releases_owned
     profile=load_configuration();profile.update(workers=2,backend='python')
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('pipeline-profile','test',json.dumps(profile)))
-    reply=client.post(base+'/jobs',headers=headers,json=dict(dataset_ids=datasets,profile_id='pipeline-profile',
+    roles={value:('target' if index==0 else 'baseline') for index,value in enumerate(datasets)}
+    reply=client.post(base+'/jobs',headers=headers,json=dict(dataset_ids=datasets,dataset_roles=roles,profile_id='pipeline-profile',
         kind='trace',mode='frame_duration',analysis_intensity='low',request_key='execute'))
     assert reply.status_code==202,reply.text
     identity=reply.json()['id']
@@ -76,7 +77,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_releases_owned
         paths=[Path(row['path']) for row in sources]
         original_release(self,sources)
         released.extend(Path(row['path']) for row in sources if row.get('acquired_asset_id'))
-        assert all(not path.exists() for path in paths)
+        assert all(path.exists() for path in paths)
         release.set()
     monkeypatch.setattr(VersionSourceLifecycle,'_acquire',acquire)
     monkeypatch.setattr(VersionSourceLifecycle,'release',cleanup)
@@ -93,7 +94,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_releases_owned
     assert job['status']=='completed',job
     count=4 if paired else 2
     assert peak==2 and len(set(released))==count
-    assert len(assets)==count and all(not row['available'] and not Path(row['storage_path']).exists() for row in assets)
+    assert len(assets)==count and all(row['available'] and Path(row['storage_path']).exists() for row in assets)
     assert len(reports)==1 and Path(reports[0]['path']).is_file()
     analysis=json.loads((Path(reports[0]['path']).parent/'analysis.json').read_text(encoding='utf-8'))
     assert analysis['coverage']['analyzed']==count,analysis['coverage']

@@ -44,66 +44,36 @@ def setup_release(environment):
     return store,job,keys,sources,lifecycle
 
 
-def test_completed_source_release_waits_for_real_second_phase_writer(environment,tmp_path,monkeypatch):
+def test_completed_source_release_retains_inputs_without_writer(environment,tmp_path,monkeypatch):
     store,job,keys,sources,lifecycle=setup_release(environment)
-    path=Path(sources['a']['path'])
-    unlinked,writer_ready,unlock=Event(),Event(),Event()
-    original=Path.unlink
-    def unlink(target,*args,**kwargs):
-        result=original(target,*args,**kwargs)
-        if target==path:
-            unlinked.set()
-            assert writer_ready.wait(3)
-        return result
-    monkeypatch.setattr(Path,'unlink',unlink)
-    def known_holder():
-        assert unlinked.wait(3)
-        with store.db(write=True) as db:
-            db.execute("INSERT INTO settings VALUES('controlled-lock-owner','writer-thread')")
-            writer_ready.set()
-            assert unlock.wait(5)
     run=tmp_path/'run';run.mkdir()
     working=dict(unit_id='unit-a',sources=[sources['a']],manifest={},committed=True,release_safe=True)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        owner=pool.submit(known_holder)
-        waiter=pool.submit(release_sources,run,working,lifecycle)
-        try:
-            assert writer_ready.wait(3)
-            time.sleep(.35)  # Beyond the uncoded-error bug's first 100ms wait.
-            assert not waiter.done(),'release incorrectly abandoned its bounded writer admission'
-            with store.db() as db:
-                pending=json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
-            assert pending['version_release_pending'][keys['a']]=='a'
-            assert pending['version_completed'][keys['a']]=='a'
-        finally:unlock.set()
-        owner.result(timeout=3);waiter.result(timeout=3)
-    assert working['released'] and lifecycle.completed==1 and not path.exists()
+    original=store.db
+    def forbidden(*args,**kwargs):raise AssertionError('case release must not own a catalog connection')
+    monkeypatch.setattr(store,'db',forbidden)
+    release_sources(run,working,lifecycle)
+    assert working['released'] and lifecycle.completed==1
+    monkeypatch.setattr(store,'db',original)
     with store.db() as db:
         row=db.execute("SELECT request,manifest FROM datasets WHERE id='version'").fetchone()
-        assets={item['id']:item['available'] for item in db.execute('SELECT id,available FROM assets')}
-    request=json.loads(row['request']);manifest=json.loads(row['manifest'])
-    assert 'version_release_pending' not in request
-    assert request['version_completed']=={keys['b']:'b'}
-    assert request['version_observed_content'][keys['a']][1]==hashlib.sha256(b'synthetic-a').hexdigest()
-    assert [item['asset_id'] for item in manifest['entries']]==['b']
-    assert assets=={'a':0,'b':1} and Path(sources['b']['path']).exists()
+        assert all(item[0]==1 for item in db.execute('SELECT available FROM assets'))
+    assert json.loads(row['request'])['version_completed']=={keys[name]:name for name in keys}
+    assert len(json.loads(row['manifest'])['entries'])==2
+    assert all(Path(item['path']).exists() for item in sources.values())
 
 
-def test_parallel_source_release_preserves_both_pending_protocols(environment,tmp_path):
+def test_parallel_case_release_retains_shared_prepared_sources(environment,tmp_path):
     store,job,keys,sources,lifecycle=setup_release(environment)
-    run=tmp_path/'run';run.mkdir()
     def release(name):
         working=dict(unit_id='unit-'+name,sources=[sources[name]],manifest={},committed=True,release_safe=True)
-        release_sources(run,working,lifecycle)
+        release_sources(tmp_path,working,lifecycle)
         return working
     with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(release,('a','b')))
     assert all(row['released'] for row in results) and lifecycle.completed==2
     with store.db() as db:
-        row=db.execute("SELECT request,manifest FROM datasets WHERE id='version'").fetchone()
-    request=json.loads(row['request'])
-    assert request['version_completed']=={} and 'version_release_pending' not in request
-    assert set(request['version_observed_content'])==set(keys.values())
-    assert json.loads(row['manifest'])['entries']==[]
+        request=json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
+        assert db.execute('SELECT COUNT(*) FROM assets WHERE available=1').fetchone()[0]==2
+    assert len(request['version_completed'])==2 and 'version_release_pending' not in request
 
 
 @pytest.mark.parametrize('committed,safe',[(False,False),(True,False)])

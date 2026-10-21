@@ -69,7 +69,7 @@ def test_registration_and_queue_do_not_download_analysis_materializes_both_sides
     assert sorted(entry['side'] for entry in fake_engine)==['baseline','target']
     with app.state.store.db() as db:paths=[Path(row[0]) for row in db.execute('SELECT storage_path FROM assets')]
     cleanup_finished(app.state.store)
-    assert all(not path.exists() for path in paths)
+    assert all(path.exists() for path in paths)
 
 
 def test_registration_replay_conflict_and_release_without_any_job(tmp_path,internal_tool):

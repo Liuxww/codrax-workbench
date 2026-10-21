@@ -32,8 +32,8 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
     with store.db() as db:
         frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
     if key in frozen.get('version_release_pending',{}):
-        from .version_release import release_item
-        release_item(store,dataset['id'],key,job)
+        from .version_release import retain_pending_item
+        retain_pending_item(store,dataset['id'],key,job,cancelled)
     with store.db() as db:
         frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
         asset_id=frozen.get('version_completed',{}).get(key)
