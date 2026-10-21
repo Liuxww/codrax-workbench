@@ -285,7 +285,7 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     rows=rows.filter(x=>!frc.value||x.test_scene_name===frc.value);
     setOptions(fro,uniq(rows.map(x=>x.atom_scene_operation)),o);
     rows=rows.filter(x=>!fro.value||x.atom_scene_operation===fro.value);
-    setOptions(frr,uniq(rows.flatMap(x=>[x.target?.root_cause,...getFrameRootCauses(x)])),r);
+    setOptions(frr,uniq(rows.flatMap(x=>[x.target?.root_cause,x.target?.displayed_primary_problem?.label,...getFrameRootCauses(x)])),r);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
@@ -791,7 +791,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(fra.value&&i.app_name!==fra.value)return false;
       if(frc.value&&i.test_scene_name!==frc.value)return false;
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
-      if(frr.value&&!getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value)))return false;
+      if(frr.value&&frr.overviewFirstConclusionRoot===frr.value){
+        const first=i.target?.analysis_results?.[0]?.root_cause||i.target?.displayed_primary_problem?.label;
+        if(!first||causeClusterKey(first)!==causeClusterKey(frr.value))return false;
+      }else if(frr.value&&!getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value)))return false;
       if(frm?.value==="matched"&&!i.baseline_match?.matched)return false;
       if(frm?.value==="unmatched"&&i.baseline_match?.matched)return false;
       if(frb?.value){
@@ -815,7 +818,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     bindTraceOpenButtons(document);
 
   }
-  [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{cascadeFrame();renderFrames()}));
+  [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{if(el===frr)delete frr.overviewFirstConclusionRoot;cascadeFrame();renderFrames()}));
   if(frm)frm.addEventListener("change",renderFrames);
   if(frb)frb.addEventListener("change",renderFrames);
   if(frs)frs.addEventListener("input",renderFrames);
@@ -1049,9 +1052,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     document.querySelectorAll(".core-drill-btn").forEach(btn=>{
       btn.addEventListener("click",()=>{
         const root=btn.dataset.rootCause||"";
+        const firstConclusion=REPORT_DATA?.report_layout?.report_kind==='fence_window'&&
+          REPORT_DATA?.overview?.problem_aggregation_basis==='displayed_first_conclusion';
         // Overview issues describe the whole report, independent of the last
         // frame-page selection. Rebuild all cause choices before drilling down.
         [fra,frc,fro,frr,frm,frb,frs].filter(Boolean).forEach(el=>{el.value="";});
+        if(frr)delete frr.overviewFirstConclusionRoot;
         if(frEvidence)frEvidence.checked=false;
         cascadeFrame();
         const frameTab=document.querySelector('[data-page-target="frame"]');
@@ -1062,7 +1068,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           const exists=[...rootSelect.options].some(o=>o.value===root);
           if(exists){
             rootSelect.value=root;
-            rootSelect.dispatchEvent(new Event("change",{bubbles:true}));
+            if(firstConclusion){rootSelect.overviewFirstConclusionRoot=root;renderFrames();}
+            else rootSelect.dispatchEvent(new Event("change",{bubbles:true}));
           }else{
             const search=document.getElementById("frSearch");
             if(search){

@@ -33,7 +33,7 @@
       <div>
         <div class="panel-kicker">核心问题</div>
         <h2>本批次主要问题</h2>
-        {% if report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<p>每个丢帧只归入影响最大的已确认结论；按影响帧数和已量化时长排序，同一丢帧不会被重复计数。</p>{% endif %}
+        {% if layout.report_kind | default("") == "fence_window" %}<p>统计每个分析区间的首条结论，包含长帧与短帧，共 {{ report_data.overview.version_comparison.target_frame_count | int }} 个区间；每个区间只计一次。</p>{% elif report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<p>每个丢帧只归入影响最大的已确认结论；按影响帧数和已量化时长排序，同一丢帧不会被重复计数。</p>{% endif %}
       </div>
       <div class="core-issue-count">共 <span id="coreIssueCount">0</span> 项</div>
     </div>

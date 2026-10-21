@@ -108,11 +108,15 @@ def displayed_problem(target):
     cause=next(iter(target.get('analysis_results') or []),None)
     if not cause or not cause.get('root_cause'):return None
     identity=cause.get('root_cause_id') or cause.get('mechanism') or 'unknown'
-    label=cause['root_cause'];scope=cause.get('root_cause_scope','unresolved')
+    label=cause['root_cause']
     amount=conclusion_impact_ms(cause)
     estimated=(cause.get('impact_kind') in ('estimated','upper_bound') or is_llm_candidate(cause)
                or identity=='unknown' or is_unresolved_placeholder(label))
-    return dict(key=scope+':'+identity+':'+cause_cluster_key(label),label=label,
+    # A window overview groups its visible conclusions, not the internal
+    # mechanism/scope used to save them. Equal visible heads from short and
+    # long windows belong to the same issue; their detailed identities stay
+    # untouched in each window's analysis_results.
+    return dict(key=cause_cluster_key(label),label=label,
         mechanism=identified_mechanism(identity,cause.get('function') or (cause.get('function_detail') or {}).get('name')),
         impact_ns=None if amount is None or estimated else int(round(amount*1e6)),spans=[],
         exact_attribution=bool(cause.get('trace_markers')) and not estimated,
