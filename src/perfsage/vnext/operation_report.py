@@ -66,6 +66,95 @@ def _focus(frames,findings):
     return html+'</section>'
 
 
+def _operation_count(row, side):
+    if not row or type(row.get(side+'_execution_count')) is not int or row[side+'_execution_count']<=0:return None
+    value=row.get(side+'_anomaly_frames')
+    return value if type(value) is int and value>=0 else None
+
+
+def _distribution_summary(ordered, has_baseline):
+    """Describe saved counts in words; no new metric, attribution or detector."""
+    known=[item for item in ordered if _operation_count(item[2],'target') is not None]
+    if not known:return '当前用例尚未保存可明确归属的操作丢帧统计，不能用时序图展示帧数代替。'
+    label=lambda item:'第%s步“%s”'%(item[0],item[1])
+    parts=[]
+    if has_baseline:
+        increased=[];decreased=[];unchanged=[];unresolved=[];unequal_executions=False
+        for item in ordered:
+            row=item[2];target=_operation_count(row,'target');baseline=_operation_count(row,'baseline')
+            if (target is None or baseline is None or row.get('target_unmeasured_frames')!=0
+                    or row.get('baseline_unmeasured_frames')!=0):
+                unresolved.append(label(item));continue
+            unequal_executions|=row['target_execution_count']!=row['baseline_execution_count']
+            if target>baseline:increased.append('%s由%s帧增至%s帧'%(label(item),baseline,target))
+            elif target<baseline:decreased.append('%s由%s帧降至%s帧'%(label(item),baseline,target))
+            else:unchanged.append('%s（%s帧）'%(label(item),target))
+        changes=[]
+        if increased:changes.append('丢帧增加的操作为'+ '、'.join(increased))
+        if decreased:changes.append('丢帧减少的操作为'+ '、'.join(decreased))
+        if unchanged:changes.append('数量持平的操作为'+ '、'.join(unchanged))
+        if changes:parts.append('与基线相比，'+'；'.join(changes)+'。')
+        else:parts.append('当前没有双侧测量完整的操作，暂不能判断丢帧数量增减。')
+        if unresolved:parts.append('、'.join(unresolved)+'存在未测量或状态待确认的帧，暂不判断完整数量的增减。')
+        if unequal_executions:parts.append('两侧执行次数不同，以上仅为丢帧数量对照，不能直接认定性能劣化或改善。')
+    maximum=_operation_count(known[0][2],'target')
+    leaders=[item for item in known if _operation_count(item[2],'target')==maximum]
+    if maximum==0:parts.append('当前已测量的操作尚未记录到目标丢帧。')
+    elif len(leaders)==len(known) and len(known)>1:
+        parts.append('已测量操作的目标丢帧量相同（各%s帧），未呈现单一集中操作。'%maximum)
+    else:
+        parts.append('当前问题排查应重点关注'+ '、'.join(label(item) for item in leaders)+'，其目标丢帧量最高（%s帧）；结合下方跨帧规律和时序证据进一步定位。'%maximum)
+    if len(known)!=len(ordered):parts.append('部分操作未测量，问题集中范围尚不完整。')
+    if any(item[2].get('target_unmeasured_frames',0) for item in known):
+        parts.append('仍有目标帧状态待确认，当前分布不能视为完整丢帧总量。')
+    return ''.join(parts)
+
+
+def _case_distributions(comparisons, operation_groups, source_operations, has_baseline):
+    """Format existing native operation totals; never count sampled timeline rows."""
+    text=lambda value:escape(str(value),quote=True)
+    registered={(app,case,_display_ordinal(index),name) for app,case,index,name in operation_groups}
+    saved={}
+    for comparison in comparisons:
+        identity=comparison.get('business_identity') or {}
+        case=identity.get('test_case_name');index=identity.get('operation_index');name=identity.get('operation_name')
+        if any(v in (None,'') for v in (case,index,name)):continue
+        apps=set();unresolved=False
+        for execution in comparison.get('executions',[]):
+            sid=execution.get('source_id')
+            if not sid and execution.get('frame_count')==0:continue
+            app=source_operations.get((sid,case,_display_ordinal(index),name))
+            if not app:unresolved=True;break
+            apps.add(app)
+        if unresolved or len(apps)!=1:continue
+        key=(next(iter(apps)),case,_display_ordinal(index),name)
+        if key in registered:
+            # Conflicting/duplicate aggregate ownership is not resolved by addition.
+            saved[key]=None if key in saved else comparison
+    if not any(row is not None for row in saved.values()):return ''
+    cases=defaultdict(list)
+    for app,case,index,name in operation_groups:
+        cases[(app,case)].append((index,name,saved.get((app,case,_display_ordinal(index),name))))
+    count=_operation_count
+    def number(value):return text(value) if value is not None else '未测量'
+    output=''
+    for (app,case),rows in sorted(cases.items()):
+        ordered=sorted(rows,key=lambda row:(count(row[2],'target') is None,-(count(row[2],'target') or 0)))
+        output+='<section data-operation-case-distribution data-distribution-app="%s" data-distribution-case="%s"><h3>%s · 各操作丢帧分布</h3>'%(text(app),text(case),text(case))
+        output+='<div class="table-wrap"><table class="data-table"><thead><tr><th>操作序号</th><th>操作</th><th>目标丢帧</th>'
+        if has_baseline:output+='<th>基线丢帧</th>'
+        output+='<th>待确认帧（目标%s）</th></tr></thead><tbody>'%(' / 基线' if has_baseline else '')
+        for index,name,row in ordered:
+            output+='<tr><td>%s</td><td>%s</td><td>%s</td>'%(text(index),text(name),number(count(row,'target')))
+            if has_baseline:output+='<td>%s</td>'%number(count(row,'baseline'))
+            unknown=[number(row.get(side+'_unmeasured_frames') if count(row,side) is not None else None) for side in (('target','baseline') if has_baseline else ('target',))]
+            output+='<td>%s</td></tr>'%' / '.join(unknown)
+        output+='</tbody></table></div>'
+        summary=_distribution_summary(ordered,has_baseline)
+        output+='<p class="operation-distribution-summary">%s</p><p class="muted">数量来自已保存的原生操作执行汇总，不按时序图抽样计数；待确认帧不当作正常，数量分布不证明根因或收益。</p></section>'%text(summary)
+    return output
+
+
 def previews(result, *, frame_items=()):
     """Reuse existing SVG overview; each capture keeps its own time origin."""
     from ..operation_timeline import STYLE,build_trial,_overview,_detail
@@ -93,15 +182,22 @@ def previews(result, *, frame_items=()):
         key=(frame.get('app_name') or '应用未确认',frame.get('test_scene_name'),_display_ordinal(frame.get('operation_ordinal')),frame.get('atom_scene_operation'))
         frame_groups[key][frame['frame_key']]={'frame_key':frame['frame_key'],
             'target':{'analysis_results':frame.get('target',{}).get('analysis_results',[])}}
+    source_operations={}
+    def register_source(row,key):
+        location=(row['source_id'],key[1],key[2],key[3])
+        previous=source_operations.get(location,key[0])
+        source_operations[location]=key[0] if previous==key[0] else None
     for row in payload['rows']:
         key=group_key(row)
         if key is None:continue # Keep unscoped observations in data, not an invented operation.
         groups[key].append(row)
+        register_source(row,key)
     for row in payload.get('coverage',[]):
         if not (row.get('scope') or {}).get('operation_name'):continue
         key=group_key(row)
         if key is None:continue
         groups.setdefault(key,[]);cover_groups[key].append(row)
+        register_source(row,key)
     # Display only operations with saved target-side faults. Coverage counts
     # remain authoritative when bounded frame details omit those observations.
     problem_executions=defaultdict(set)
@@ -126,7 +222,9 @@ def previews(result, *, frame_items=()):
     body+='<div class="frame-timeline scope-comparison">'
     body+='<section class="overview"><h2>操作帧耗时对比</h2><p>仅展示存在目标丢帧的操作及执行记录。同应用、用例、执行 ID 和操作的帧汇总展示。目标与基线分别按操作起点对齐，Trace 来源按需查看。</p>'
     body+='<details class="operation-sources"><summary>数据覆盖与标记说明</summary><p>图中时间对齐不代表已确认逐帧对应。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认；非帧耗时模式下未关联故障的帧不能判为正常。</p>'
-    body+='<p>未关联帧 %d；超过展示上限省略 %d。按来源和操作分配展示名额；展示帧数不是完整影响统计。无数据不能解释为正常。</p></details></section>'%(payload['unscoped'],payload['omitted'])
+    body+='<p>未关联帧 %d；超过展示上限省略 %d。按来源和操作分配展示名额；展示帧数不是完整影响统计。无数据不能解释为正常。</p></details>'%(payload['unscoped'],payload['omitted'])
+    body+=_case_distributions(result.get('operation_execution_comparisons',[]),groups,source_operations,result.get('analysis_mode')!='single_dataset')
+    body+='</section>'
     for (app,case,ordinal,operation),members in sorted(groups.items(),key=lambda pair:str(pair[0])):
         body+='<article data-app="%s" data-case="%s" data-toc-tail="%s"><h2>%s / %s / 第%s步 %s</h2>'%tuple(text(x) for x in (app,case,operation,app,case,ordinal,operation))
         body+=_focus(frame_groups.get((app,case,ordinal,operation),{}).values(),findings)

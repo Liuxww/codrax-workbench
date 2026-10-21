@@ -1919,10 +1919,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
     const app=root.querySelector('#application-filter'),testcase=root.querySelector('#case-filter');
     const cards=[...root.querySelectorAll('article[data-app]')],charts=[...root.querySelectorAll('[data-ranking-app]')];
+    const operationDistributions=[...root.querySelectorAll('[data-operation-case-distribution]')];
     const refresh=()=>{
       const selectedCase=testcase?.value||'';let visible=0;
       cards.forEach(card=>{card.hidden=!((!app?.value||card.dataset.app===app.value)&&(!selectedCase||card.dataset.case===selectedCase));if(!card.hidden)visible++;});
       charts.forEach(chart=>chart.hidden=chart.dataset.rankingApp!==(app?.value||'')||chart.dataset.rankingCase!==selectedCase);
+      operationDistributions.forEach(section=>section.hidden=Boolean((app?.value&&section.dataset.distributionApp!==app.value)||(selectedCase&&section.dataset.distributionCase!==selectedCase)));
       const status=root.querySelector('#filter-status');if(status)status.textContent=`当前展示 ${visible} 个分析范围`;
       buildDirectory();
     };
@@ -1976,6 +1978,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         let group=null,problems=document.createElement('ul');
         const finishGroup=()=>{if(group)children.append(tocBranch(group.textContent,group.id,'toc-section',problems,false));};
         [...section.querySelectorAll('h3,[data-problem-title]')].forEach((node,childIndex)=>{
+          if(node.closest('[hidden]'))return;
           node.id=node.id||`${section.id}-item-${childIndex}`;
           if(node.hasAttribute('data-problem-title')){
             (group?problems:children).append(tocLink(node.dataset.problemTitle||node.textContent,node.id,'toc-problem'));

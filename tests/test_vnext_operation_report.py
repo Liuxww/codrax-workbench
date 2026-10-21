@@ -51,6 +51,88 @@ def test_local_catalog_aliases_reach_report_scope():
     assert scope['test_scene_name']=='case' and scope['operation_ordinal']==2
 
 
+def test_case_distribution_uses_native_totals_and_sorts_without_sample_counting():
+    from perfsage.vnext.operation_report import _case_distributions
+    groups={('app','case',1,'open'):[],('app','case',2,'scroll'):[],('app','case',3,'later'):[]}
+    locators={('s','case',1,'open'):'app',('s','case',2,'scroll'):'app'}
+    rows=[dict(business_identity=dict(test_case_name='case',operation_index=str(i),operation_name=name),
+               target_execution_count=2,baseline_execution_count=0,target_anomaly_frames=count,
+               baseline_anomaly_frames=0,target_unmeasured_frames=0,baseline_unmeasured_frames=0,
+               executions=[dict(source_id='s',frame_count=1)]) for i,name,count in [(1,'open',12),(2,'scroll',900)]]
+    before=copy.deepcopy(rows)
+    html=_case_distributions(rows,groups,locators,True)
+    assert html.index('<td>scroll</td>')<html.index('<td>open</td>')
+    assert '<td>900</td><td>未测量</td>' in html
+    assert '第2步“scroll”' in html and '目标丢帧量最高（900帧）' in html
+    assert '<td>later</td><td>未测量</td>' in html
+    assert '部分操作未测量，问题集中范围尚不完整' in html
+    assert rows==before
+
+
+def test_case_distribution_rejects_mixed_apps_and_duplicate_aggregate_ownership():
+    from perfsage.vnext.operation_report import _case_distributions
+    groups={('app','case',1,'open'):[],('foreign','case',1,'open'):[]}
+    locators={('s','case',1,'open'):'app',('foreign','case',1,'open'):'foreign'}
+    row=dict(business_identity=dict(test_case_name='case',operation_index='1',operation_name='open'),
+             target_execution_count=1,target_anomaly_frames=12345,executions=[dict(source_id='s',frame_count=1)])
+    mixed=copy.deepcopy(row);mixed['executions'].append(dict(source_id='foreign',frame_count=1))
+    assert '12345' not in _case_distributions([mixed],groups,locators,True)
+    assert '12345' not in _case_distributions([row,row],groups,locators,True)
+
+
+def test_case_distribution_single_side_and_escaping():
+    from perfsage.vnext.operation_report import _case_distributions
+    groups={('app','<case>',1,'<open>'):[]}
+    row=dict(business_identity=dict(test_case_name='<case>',operation_index='1',operation_name='<open>'),
+             target_execution_count=1,target_anomaly_frames=0,target_unmeasured_frames=2,
+             executions=[dict(source_id='s',frame_count=3)])
+    html=_case_distributions([row],groups,{('s','<case>',1,'<open>'):'app'},False)
+    assert '&lt;case&gt;' in html and '&lt;open&gt;' in html and '<open>' not in html
+    assert '基线丢帧' not in html
+    assert '已测量的操作尚未记录到目标丢帧' in html
+    assert '<td>0</td><td>2</td>' in html
+
+
+def test_distribution_summary_compares_increases_decreases_and_unchanged():
+    from perfsage.vnext.operation_report import _distribution_summary
+    def measured(target,baseline):
+        return dict(target_anomaly_frames=target,baseline_anomaly_frames=baseline,
+                    target_execution_count=2,baseline_execution_count=2,
+                    target_unmeasured_frames=0,baseline_unmeasured_frames=0)
+    rows=[(1,'滑动',measured(9,2)),(3,'打开',measured(4,4)),(2,'切换',measured(3,8))]
+    before=copy.deepcopy(rows)
+    text=_distribution_summary(rows,True)
+    assert '第1步“滑动”由2帧增至9帧' in text
+    assert '第2步“切换”由8帧降至3帧' in text
+    assert '数量持平的操作为第3步“打开”（4帧）' in text
+    assert '重点关注第1步“滑动”' in text
+    assert rows==before
+
+
+def test_distribution_summary_keeps_unknowns_and_unequal_executions_explicit():
+    from perfsage.vnext.operation_report import _distribution_summary
+    complete=dict(target_anomaly_frames=5,baseline_anomaly_frames=0,target_execution_count=2,
+                  baseline_execution_count=1,target_unmeasured_frames=0,baseline_unmeasured_frames=0)
+    incomplete=dict(complete,target_anomaly_frames=99,target_unmeasured_frames=1)
+    text=_distribution_summary([(2,'缺证',incomplete),(1,'可比',complete),(3,'未测',None)],True)
+    assert '第1步“可比”由0帧增至5帧' in text
+    assert '第2步“缺证”、第3步“未测”存在未测量或状态待确认的帧' in text
+    assert '第2步“缺证”由0帧增至99帧' not in text
+    assert '两侧执行次数不同' in text and '不能直接认定性能劣化或改善' in text
+
+
+def test_distribution_summary_ties_zero_and_single_side():
+    from perfsage.vnext.operation_report import _distribution_summary
+    row=dict(target_anomaly_frames=3,baseline_anomaly_frames=3,target_execution_count=1,
+             baseline_execution_count=1,target_unmeasured_frames=0,baseline_unmeasured_frames=0)
+    text=_distribution_summary([(1,'甲',row),(2,'乙',row)],True)
+    assert '各3帧' in text and '未呈现单一集中操作' in text
+    zero=dict(row,target_anomaly_frames=0)
+    assert '由3帧降至0帧' in _distribution_summary([(1,'甲',zero)],True)
+    single=_distribution_summary([(1,'甲',row)],False)
+    assert '基线' not in single and '增至' not in single and '降至' not in single
+
+
 def test_engine_preserves_operation_frames_through_report(tmp_path):
     from perfsage.vnext.engine import create_run, analyze_run
     from report_oracle import render
