@@ -544,7 +544,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         append_window_pre_frame_analyses(sources,plan,*queries,root_policy,budget,control,investigation);
         check(control);
         stage="window_raw_preview";
-        append_window_raw_previews(sources,plan,*queries,control);
+        append_window_raw_previews(sources,plan,*queries,investigation,control);
         check(control);
     }
     stage="finding_projection";

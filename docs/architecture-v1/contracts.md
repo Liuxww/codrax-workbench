@@ -1,5 +1,17 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-21 预览只物化已发布结论的依赖路径
+
+C++ 预览在最终 `primary_conclusion`／`hypotheses` 确定后，按其已保存 `sleep_detail.blocker_thread_id` 和嵌套根因选择对应调查分段的实际唤醒路径。主结论即使原因未完全确认，仍可显示已记录的阻塞路径；次级只取实际发布且 supported 的解释，不取 validation 或其他 blocker_ranking 候选。路径只在同源、同调查段的已保存图中选择，以 source_lines 对应原 Store 唤醒；不按线程名称、近邻时间或所有唤醒连通图推断因果，不新增调查或改变原根因顺序。
+
+每个原生 `frame_trace_window`／窗口 `raw_trace_window` 保存 `preview_selection`：`schema=native-preview-selection/1`、`authoritative=true`、`source_id`、整数数组 `fixed_thread_ids`、`causal_thread_ids`、原关系 ID 数组 `relation_ids`。身份均受 source_id 限定，名单反映原显示预算内实际准入。main、RenderThread、已有真实合成／PresentFence／内容生产者及启动固定角色保持原准入；可选线程先由最终路径选择再物化其有界原始状态／调用。无对应路径时保固定线程、0唤醒关系，不重新扫描固定线程的全部 wake。
+
+窗口原始底图只读取该 source＋输入 row 所属实际长帧代表／明确 pipeline_parent_frame 的已选预览，不混另一窗口或前序短帧的图。短帧和附加帧前解释保持各自已选预览，组合层只能按同 source 的权威名单求并集。Python/JS 只执行该保存合同，不重新 BFS、按线程对截断或从无合同补图恢复被排除线程。旧保存图无此合同保持显式兼容。
+
+现有8线程／64关系及每轨调用、状态上限不提高。超额路径记录截断和有界缺口计数，不返回被排除线程原始序列，不画缺线程端点的箭头；真实 wake 在显示窗外时不移动该瞬间或扩时域，可保该已证因果线程在原显示窗内的状态／调用。原始名称、身份、父子、clip/open 语义不变。
+
+完整 Store、canonical findings 的调查图和 continuation 恢复证据不删除。`display_evidence.scope_findings` 改为直接构造窄显示投影：依赖图只携已选关系，sleep/wait 链保状态和所选 blocker 摘要，continuation 保身份、预算和覆盖元数据而不复制原始 token／候选图；组件及 result 显示封套遵同规则。不得先完整复制大型候选树再删除。该投影不是 durable 分析或恢复输入。
+
 ## 2026-10-21 可选雷达丢帧数量阈值
 
 `configuration.jank_detection.radar_frames_gt` 是仅适用于 `jank_event_sync` 的显式可选非负整数，0 合法。输入层把显式值同步到既有 `jank_frames_gt`；两键显式冲突拒绝。C++ 只按点位真实声明的 `jank_frames` 数量严格大于阈值准入，不从持续时间、刷新率或窗口时长推算丢帧数。Python 只校验和装配参数，不重算检测规则。

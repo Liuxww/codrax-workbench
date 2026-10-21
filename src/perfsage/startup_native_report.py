@@ -44,6 +44,11 @@ def _analysis_diagnostics(findings):
 def _response_preview(view,endpoint):
     """Render only saved native endpoint witnesses, without creating arrows."""
     if not view or not endpoint:return view
+    from .vnext.native_preview_projection import native_preview_selection,enforce_preview_selection
+    if native_preview_selection(view) is not None:
+        # Native-selected original calls already carry endpoint provenance.
+        # A saved response proof does not authorize synthetic preview tracks.
+        return enforce_preview_selection(view)
     from copy import deepcopy
     view=deepcopy(view)
     proofs=[('desktop_swap',endpoint)] if endpoint.get('thread_id') is not None else [

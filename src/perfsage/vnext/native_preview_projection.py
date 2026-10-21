@@ -2,6 +2,80 @@
 from copy import deepcopy
 
 
+SELECTION_SCHEMA='native-preview-selection/1'
+
+
+def native_preview_selection(view):
+    """Read native membership, without deriving causal threads or relations."""
+    if not view or view.get('preview_selection') is None:return None
+    selection=view['preview_selection']
+    if (not isinstance(selection,dict) or selection.get('schema')!=SELECTION_SCHEMA or
+            selection.get('authoritative') is not True or not isinstance(selection.get('source_id'),str) or
+            not selection['source_id'] or view.get('source_id') not in (None,'',selection['source_id'])):
+        raise ValueError('invalid native preview selection identity')
+    for field in ('fixed_thread_ids','causal_thread_ids'):
+        if not isinstance(selection.get(field),list) or any(type(tid) is not int or tid<0 for tid in selection[field]):
+            raise ValueError('invalid native preview selection threads')
+    if not isinstance(selection.get('relation_ids'),list) or any(not isinstance(key,str) or not key for key in selection['relation_ids']):
+        raise ValueError('invalid native preview selection relations')
+    return selection
+
+
+def merge_preview_selections(*views,union=False):
+    """Keep final-view authority; union only explicitly displayed entries."""
+    selections=[selection for view in views if (selection:=native_preview_selection(view)) is not None]
+    if not selections:return None
+    if not union:return selections[0]
+    source=selections[0]['source_id']
+    if any(selection['source_id']!=source for selection in selections):
+        raise ValueError('cannot merge native preview selections from different sources')
+    return dict(schema=SELECTION_SCHEMA,source_id=source,authoritative=True,**{
+        field:list(dict.fromkeys(value for selection in selections for value in selection[field]))
+        for field in ('fixed_thread_ids','causal_thread_ids','relation_ids')})
+
+
+def selection_source_matches(view,selection):
+    """Uncontracted saved input must prove its own source before merging."""
+    if selection is None:return True
+    if not view:return False
+    own=native_preview_selection(view)
+    return (own['source_id'] if own is not None else view.get('source_id'))==selection['source_id']
+
+
+def enforce_preview_selection(view):
+    """Project a new native allowlist; old saved views retain their behavior."""
+    selection=native_preview_selection(view)
+    if selection is None:return view
+    source=selection['source_id']
+    allowed={str(tid) for field in ('fixed_thread_ids','causal_thread_ids') for tid in selection[field]}
+    relation_ids=set(selection['relation_ids']);tracks=[];event_ids=set()
+    for track in view.get('tracks') or []:
+        tid=str(track.get('thread_id',track.get('thread_key')))
+        if tid not in allowed or str(track.get('source_id') or source)!=source:continue
+        events=[event for event in track.get('events') or [] if
+            str(event.get('source_id') or source)==source and str(event.get('thread_id',tid))==tid]
+        tracks.append(dict(track,events=events));event_ids.update(str(event.get('id')) for event in events)
+    relations=[edge for edge in view.get('relations') or [] if str(edge.get('id')) in relation_ids and
+        str(edge.get('source_id') or source)==source and
+        str(edge.get('source_thread')) in allowed and str(edge.get('target_thread')) in allowed]
+    result=dict(view,preview_selection=selection,source_id=source,tracks=tracks,relations=relations,
+        relation_display='native_selection_only',event_count=sum(len(track['events']) for track in tracks),
+        evidence_relations=[edge['id'] for edge in relations])
+    for field in ('evidence_events','selection_events'):
+        if field in view:result[field]=[mark for mark in view[field] if str(mark.get('id')) in event_ids and
+            str(mark.get('source_id') or source)==source and
+            (mark.get('thread_id') is None or str(mark['thread_id']) in allowed)]
+    if 'selection_relations' in view:
+        result['selection_relations']=[key for key in view['selection_relations'] if str(key) in relation_ids]
+    if 'evidence_relation_marks' in view:
+        result['evidence_relation_marks']=[mark for mark in view['evidence_relation_marks'] if
+            str(mark.get('id')) in relation_ids and str(mark.get('source_id') or source)==source]
+    if 'thread_order' in view:
+        keys={str(track.get('thread_key')) for track in tracks}
+        result['thread_order']=[key for key in view['thread_order'] if str(key) in keys]
+    return result
+
+
 def _recorded_relation_matches(view,references):
     source=str(view.get('source_id') or '');selected=[];unlocated=0
     for reference in references:
@@ -25,6 +99,7 @@ def _recorded_relation_matches(view,references):
 
 
 def _saved_root_relations(view,finding,hypothesis):
+    if native_preview_selection(view) is not None:return []
     if hypothesis.get('status')!='supported' or hypothesis.get('mechanism')!='sleep_dependency':return []
     from .legacy_report_adapter import _marked_sleep_wakeup_chain
     # The established projector locates the saved root graph. Never copy its
@@ -36,6 +111,8 @@ def _saved_root_relations(view,finding,hypothesis):
 
 def select_root_relations(view,details):
     """Select only existing edges referenced by saved supported native roots."""
+    if native_preview_selection(view) is not None:
+        selected=enforce_preview_selection(view);view.clear();view.update(selected);return
     source=str(view.get('source_id') or '');selected=set();unlocated=0
     for finding in details:
         if not source or str(finding.get('source_id') or '')!=source:continue
@@ -59,9 +136,9 @@ def select_root_relations(view,details):
 
 def combine_saved_context(base,supplement):
     """Compose only two already saved same-source intervals; never extend a call."""
-    if not supplement:return base
+    if not supplement:return enforce_preview_selection(base)
     source=str(base.get('source_id') or '')
-    if not source or str(supplement.get('source_id') or '')!=source:return base
+    if not source or str(supplement.get('source_id') or '')!=source:return enforce_preview_selection(base)
     view=deepcopy(base)
     start=min(base['start_ns'],supplement['start_ns']);end=max(base['end_ns'],supplement['end_ns'])
     tracks={};relations=[];marks={'evidence_events':[],'selection_events':[]};milestones=[]
@@ -102,7 +179,9 @@ def combine_saved_context(base,supplement):
         truncated=bool(base.get('truncated') or supplement.get('truncated')))
     if (start,end)!=(base['start_ns'],base['end_ns']):
         view['display_range']=dict(start_ns=start,end_ns=end,basis='composed_saved_context')
-    return view
+    selection=merge_preview_selections(base,supplement)
+    if selection is not None:view['preview_selection']=selection
+    return enforce_preview_selection(view)
 
 
 def raw_preview_index(chart):
@@ -125,7 +204,7 @@ def raw_preview_index(chart):
 
 def mark_raw_preview(chart,finding,hypothesis,causes,primary_rank=1):
     view=deepcopy(chart)
-    return _mark_raw_view(view,finding,hypothesis,causes,primary_rank)
+    return enforce_preview_selection(_mark_raw_view(view,finding,hypothesis,causes,primary_rank))
 
 
 def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
@@ -247,6 +326,10 @@ def bind_raw_cause_refs(chart,finding,cause,index=None):
 def merge_preview_marks(target, source):
     """Carry recorded evidence into a combined window using its own origin."""
     if not source:return
+    selection=merge_preview_selections(target,source)
+    if selection is not None and not selection_source_matches(source,selection):return
+    if selection is not None and not selection_source_matches(target,selection):
+        target.update(tracks=[],relations=[],evidence_events=[],selection_events=[],evidence_relations=[])
     marks=source.get('evidence_events') or []
     ids={str(mark['id']) for mark in marks}
     offset=(source['start_ns']-target['start_ns'])/1e6
@@ -279,11 +362,15 @@ def merge_preview_marks(target, source):
         if str(identity) in relations and identity not in target.setdefault('evidence_relations',[]):
             target['evidence_relations'].append(identity)
     target['event_count']=sum(len(t.get('events') or []) for t in target.get('tracks') or [])
+    selection=merge_preview_selections(target,source)
+    if selection is not None:
+        target['preview_selection']=selection
+        selected=enforce_preview_selection(target);target.clear();target.update(selected)
 
 
 def preview_window(facts):
     if not isinstance(facts,dict) or facts.get('schema')!='native-frame-preview-facts/1':
-        return facts
+        return enforce_preview_selection(facts) if isinstance(facts,dict) else facts
     start=facts['start_ns'];end=facts['end_ns']
     tracks=[]
     for row in facts['tracks']:
@@ -304,11 +391,11 @@ def preview_window(facts):
                         source_ms=(row['source_ns']-start)/1e6,target_ms=(row['target_ns']-start)/1e6)
         relations.append(relation)
     raw=facts.get('context_kind')=='requested_window_raw_facts'
-    return dict(facts,schema='native-frame-trace-window/1',schema_version='1.0',
+    return enforce_preview_selection(dict(facts,schema='native-frame-trace-window/1',schema_version='1.0',
         title='所选原始 Trace 区间' if raw else '完整一帧',
         source_kind='fence_window_cohort' if raw else 'vnext_frame_facts',duration_ms=(end-start)/1e6,
         tracks=tracks,relations=relations,
-        missing_tracks=[kind for kind in ('slice','state') if not any(t['kind']==kind for t in tracks)])
+        missing_tracks=[kind for kind in ('slice','state') if not any(t['kind']==kind for t in tracks)]))
 
 
 def project_previews(value):

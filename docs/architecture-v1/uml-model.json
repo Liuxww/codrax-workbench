@@ -471,7 +471,7 @@
         "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
-        "frame_preview_facts(scope): bounded state/call facts and scoped investigation wakes; explicit conclusion markers select displayed relations",
+        "frame_preview_facts(final conclusions): select saved blocker paths before optional thread materialization; authoritative source-scoped IDs and unchanged display caps",
         "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
         "startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions",
         "analyze_batch(batch, cancel): ResultBatch",
@@ -677,6 +677,7 @@
         "DependencyFactPlan: nodes, requests, request_ranges, remaining_budget",
         "bind parent kernel priority_relation witness; preserve child local verdict and per-waiter context",
         "bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128",
+        "preview_display_findings(canonical): selected relations and bounded headers; keep recovery evidence internal",
         "blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate"
       ]
     },

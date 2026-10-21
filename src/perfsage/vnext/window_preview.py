@@ -196,4 +196,5 @@ def project_window_preview(row,current):
     if raw:
         from .native_preview_projection import select_root_relations
         select_root_relations(view,row.get('details') or [])
-    return view
+    from .native_preview_projection import enforce_preview_selection
+    return enforce_preview_selection(view)

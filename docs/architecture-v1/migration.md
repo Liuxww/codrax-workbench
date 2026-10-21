@@ -1,5 +1,11 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 原生预览因果路径准入与显示 DTO 收敛
+
+在既有 `unit_investigation` 内复用一个窄投影帮助函数消费最终已保存结论。移后 frame_preview 到最终 primary／hypotheses 发布之后；窗口 raw preview 由 analysis_unit 传入既有 InvestigationResults，按真实 source／scope 绑定复用选中关系，移除其全量 wake 扫描。固定线程事实不删，optional 线程先准入再查询／物化，不以 JS 隐藏代替源头控制。
+
+跨语言新增 `native-preview-selection/1` 权威显示合同，Python/JS 只按保存 source 和 ID 名单组合／展示。canonical 根因、调查取证、预算、取消及缓存恢复协议不变；display_evidence 不再把完整候选依赖树再次复制进显示 DTO。此为用户指定显示业务变化，旧报告显式兼容、冻结分析基线不重生。单 TU 严格语法可验证源码形状；真实 native→报告／浏览器行为仍需匹配新库验收，不把未执行的运行验证写作通过。
+
 ## 2026-10-21 雷达显式数量阈值接入既有原生检测器
 
 `configuration.jank_detection.radar_frames_gt` 是仅适用于 `jank_event_sync` 的显式可选非负整数，0 合法。输入层把显式值同步到既有 `jank_frames_gt`；两键显式冲突拒绝。C++ 只按点位真实声明的 `jank_frames` 数量严格大于阈值准入，不从持续时间、刷新率或窗口时长推算丢帧数。Python 只校验和装配参数，不重算检测规则。

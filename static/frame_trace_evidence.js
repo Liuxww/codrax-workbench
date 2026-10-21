@@ -138,6 +138,30 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     }
     return {lanes,height:Math.max(1,ends.length)*22};
   }
+  function previewSelection(w){
+    const selection=w.preview_selection;
+    if(selection==null)return null;
+    if(selection.schema!=='native-preview-selection/1'||selection.authoritative!==true||
+      typeof selection.source_id!=='string'||!selection.source_id||
+      (w.source_id&&String(w.source_id)!==selection.source_id)||
+      !['fixed_thread_ids','causal_thread_ids'].every(field=>Array.isArray(selection[field])&&
+        selection[field].every(tid=>Number.isSafeInteger(tid)&&tid>=0))||
+      !Array.isArray(selection.relation_ids)||selection.relation_ids.some(id=>typeof id!=='string'||!id))
+      throw new Error('Invalid native preview selection');
+    return selection;
+  }
+  function selectedPreview(w){
+    const selection=previewSelection(w);if(!selection)return w;
+    const source=selection.source_id,allowed=new Set([...selection.fixed_thread_ids,...selection.causal_thread_ids].map(String));
+    const selected=new Set(selection.relation_ids);
+    const tracks=(w.tracks||[]).filter(track=>allowed.has(String(track.thread_id??track.thread_key))&&
+      String(track.source_id||source)===source).map(track=>({...track,events:(track.events||[]).filter(event=>
+        String(event.source_id||source)===source&&String(event.thread_id??track.thread_id??track.thread_key)===String(track.thread_id??track.thread_key))}));
+    const relations=(w.relations||[]).filter(edge=>selected.has(String(edge.id))&&
+      String(edge.source_id||source)===source&&allowed.has(String(edge.source_thread))&&allowed.has(String(edge.target_thread)));
+    return {...w,source_id:source,tracks,relations,evidence_relations:relations.map(edge=>edge.id),
+      relation_display:'native_selection_only',event_count:tracks.reduce((sum,track)=>sum+track.events.length,0)};
+  }
   function rawRootRelation(w,relation){
     if(w.context_kind!=='requested_window_raw_facts')return true;
     return !!w.source_id&&String(relation.source_id||'')===String(w.source_id)&&
@@ -145,6 +169,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       (w.evidence_relations||[]).map(String).includes(String(relation.id));
   }
   function majorRelations(w,tracks){
+    if(previewSelection(w))return (w.relations||[]).filter(relation=>
+      tracks.has(relation.source_thread)&&tracks.has(relation.target_thread)).map(relation=>({...relation,
+        count:1,marked:true,members:[relation],source_start_ms:relation.source_ms,source_end_ms:relation.source_ms,
+        target_start_ms:relation.target_ms,target_end_ms:relation.target_ms}));
     const explicit=new Set((w.evidence_relations||[]).map(String));
     const context=new Set((w.selection_relations||[]).map(String));
     // Markers highlight saved facts; they do not limit the bounded frame
@@ -216,6 +244,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     return ranks;
   }
   function conclusionFocus(w){
+    if(previewSelection(w))return selectedPreview(w);
     if(!w)return w;
     // Restore the original frame view: render the already bounded native
     // functions, scheduler states and observed edges before adding highlights.

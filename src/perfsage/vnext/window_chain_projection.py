@@ -1,17 +1,22 @@
 """Bounded chart/text projection of already-investigated chain stages."""
 from copy import deepcopy
+from .native_preview_projection import (merge_preview_selections,selection_source_matches,
+    enforce_preview_selection)
 
 
 def chart(chain,details):
     start=min([chain['start_ns']]+[detail['frame']['start_ns'] for detail in details]);end=max([chain['end_ns']]+[detail['frame']['end_ns'] for detail in details]);tracks={};marked=[];relations=[];truncated=False
+    source_views=[(detail.get('trace_evidence') or {}).get('target') or detail['result'].get('frame_trace_window') for detail in details]
+    selection=merge_preview_selections(*source_views)
     overview=set()
     for detail in details:
         if detail.get('chart_only'):
             view=(detail.get('trace_evidence') or {}).get('target') or detail['result'].get('frame_trace_window') or {}
-            overview.update((track['thread_key'],track['kind']) for track in view.get('tracks') or [])
+            if selection_source_matches(view,selection):
+                overview.update((track['thread_key'],track['kind']) for track in view.get('tracks') or [])
     for index,detail in enumerate(details):
         view=(detail.get('trace_evidence') or {}).get('target') or detail['result'].get('frame_trace_window')
-        if not view:continue
+        if not view or not selection_source_matches(view,selection):continue
         offset=(detail['frame']['start_ns']-start)/1e6
         truncated|=bool(view.get('truncated'))
         for track in view.get('tracks') or []:
@@ -46,12 +51,14 @@ def chart(chain,details):
         relations.append(dict(kind='flow',source_thread=a,target_thread=b,source_ms=(stamp-start)/1e6,
             target_ms=(stamp-start)/1e6,label=label,evidence_id='fence-chain:%s:%s'%(chain['composition'].get('id'),index)))
     ordered=_ordered_tracks(tracks.values(),chain)
-    return dict(title='应用至Fence完整链路',schema_version='1.0',source_kind='fence_chain_facts',
+    result=dict(title='应用至Fence完整链路',schema_version='1.0',source_kind='fence_chain_facts',
         start_ns=start,end_ns=end,duration_ms=(end-start)/1e6,
         tracks=ordered,thread_order=list(dict.fromkeys(str(track['thread_key']) for track in ordered)),
         main_thread_key=str(chain['application']['thread_id']),
         relations=relations[:64],relations_truncated=len(relations)>64,evidence_events=marked,
         event_count=sum(len(track['events']) for track in tracks.values()),truncated=truncated,missing_tracks=[])
+    if selection is not None:result['preview_selection']=selection
+    return enforce_preview_selection(result)
 
 
 def causes(details):
@@ -98,6 +105,9 @@ def window_chart(chains,details):
         views=[chart(chain,grouped.get(chain['application']['chain_index'],[])) for chain in chains]
     views=[view for view in views if view]
     if not views:return None
+    selection=merge_preview_selections(*views)
+    views=[view for view in views if selection_source_matches(view,selection)]
+    if not views:return None
     start=min(view['start_ns'] for view in views);end=max(view['end_ns'] for view in views);tracks={};relations=[]
     for view in views:
         offset=(view['start_ns']-start)/1e6
@@ -119,4 +129,5 @@ def window_chart(chains,details):
         result.update(main_thread_key='',source_kind='fence_chain_facts',schema_version='1.0',title='未完整关联的呈现链路')
         result['tracks'].sort(key=lambda track:ranks.get(str(track['thread_key']),99))
     result['thread_order']=list(dict.fromkeys(str(track['thread_key']) for track in result['tracks']))
-    return result
+    if selection is not None:result['preview_selection']=selection
+    return enforce_preview_selection(result)

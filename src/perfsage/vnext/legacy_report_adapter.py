@@ -401,6 +401,9 @@ def _marked_frame_trace_window(finding,hypothesis):
         return None
     window=deepcopy(original)
     _bind_display_main_key(window,finding)
+    from .native_preview_projection import native_preview_selection,mark_raw_preview
+    if native_preview_selection(window) is not None:
+        return mark_raw_preview(window,finding,hypothesis,[dict(root_cause=_hypothesis_title(hypothesis),state_hypothesis=hypothesis,rank=1)])
     if hypothesis.get('mechanism')=='sleep_dependency':
         # A single Sleep block or a call stack is not wakeup-chain evidence.
         # Omit this chart when the observed relation path is unavailable.
@@ -878,6 +881,13 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval, primar
     """Project existing conclusions onto frame and interval charts."""
     saved_interval=interval.get('trace_evidence') if interval else None
     raw=(saved_interval or {}).get('target') or {}
+    from .native_preview_projection import native_preview_selection,preview_window,mark_raw_preview
+    original=(finding.get('result') or {}).get('frame_trace_window')
+    selected=raw if native_preview_selection(raw) is not None else original if native_preview_selection(original) is not None else None
+    if selected is not None:
+        chart=mark_raw_preview(preview_window(selected),finding,hypothesis,target['analysis_results'],primary_rank)
+        base=(baseline.get('result') or {}).get('frame_trace_window') if baseline else None
+        return dict(title='Trace缩略图',target=chart,baseline=preview_window(base) if base else None)
     if raw.get('context_kind')=='requested_window_raw_facts':
         from .native_preview_projection import mark_raw_preview
         trace_evidence=dict(saved_interval,target=mark_raw_preview(
