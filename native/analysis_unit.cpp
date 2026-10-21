@@ -1,3 +1,4 @@
+#include "unit_scope_identity.h"
 #include "unit_cross_frame_opportunities.h"
 #include "analysis_unit_contract.h"
 #include "native_result_transport.h"
@@ -138,7 +139,7 @@ std::vector<ScopeRequest> materialize_requests(const std::vector<ScopeRequest>& 
     const auto key_for=[](const ScopeRequest& request)->Key{
         Ranges ranges;ranges.reserve(request.ranges.size());
         for(const auto& range:request.ranges)ranges.emplace_back(range.tid,range.start_ns,range.end_ns);
-        return {request.source_index,request.tid,request.profile,request.identity.json(),std::move(ranges)};
+        return {request.source_index,request.tid,request.profile,canonical_request_identity(request.identity).json(),std::move(ranges)};
     };
     std::set<Key> requested;
     std::vector<ScopeRequest> added;
@@ -174,22 +175,22 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
             original->at("analysis_depth").text()=="shallow"&&cursor->at("analysis_depth").text()=="deep"&&
             cursor->at("analysis_status").text()!="unassessed"&&
             !cursor->at("request_identity").null()&&
-            original->at("request_identity").json()==cursor->at("request_identity").json();
+            same_request_identity(original->at("request_identity"),cursor->at("request_identity"));
         if(!root_promotion&&!reference_promotion){++cursor;continue;}
         const auto& identity=cursor->at("request_identity");
         const bool authorized=std::any_of(authorized_requests.begin(),authorized_requests.end(),
-            [&](const auto& request){return request.identity.json()==identity.json()&&
+            [&](const auto& request){return same_request_identity(request.identity,identity)&&
                 (request.profile=="all"||request.profile=="deep");});
         if(!authorized||original==existing_findings.end()||original->at("analysis_depth").text()!="shallow"||
            cursor->at("analysis_depth").text()!="deep"||
-           original->at("scope_identity").json()!=cursor->at("scope_identity").json()||
-           (root_promotion&&original->at("scope_identity").json()!=promotion.at("original_scope_identity").json())||
+           !same_scope_identity(original->at("scope_identity"),cursor->at("scope_identity"))||
+           (root_promotion&&!same_scope_identity(original->at("scope_identity"),promotion.at("original_scope_identity")))||
            original->at("side").json()!=cursor->at("side").json()||
            original->at("metric_kind").json()!=cursor->at("metric_kind").json()||
            original->at("source_id").json()!=cursor->at("source_id").json())
             throw std::runtime_error("incremental root promotion does not match an authorized shallow scope");
         promoted_observations.insert(cursor->at("observation_id").json());
-        promoted_scopes.insert(cursor->at("scope_identity").json());
+        promoted_scopes.insert(canonical_scope_identity(cursor->at("scope_identity")).json());
         *original=std::move(*cursor);cursor=additions.erase(cursor);
     }
     const auto append=[](Value& destination,Value& source,const char* name){
@@ -198,10 +199,10 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
             if(!std::holds_alternative<Object>(row.data))return row.json();
             if(std::string(name)=="findings"){
                 if(!row.at("observation_id").null())return row.at("observation_id").json();
-                if(!row.at("scope_identity").null())return row.at("scope_identity").json();
+                if(!row.at("scope_identity").null())return canonical_scope_identity(row.at("scope_identity")).json();
             }
             if(std::string(name)=="explanation receipts")
-                return Value(Object{{"scope",row.at("scope")},{"mechanism",row.at("mechanism")},
+                return Value(Object{{"scope",canonical_scope_identity(row.at("scope"))},{"mechanism",row.at("mechanism")},
                     {"id",row.at("id")},{"signature_key",row.at("signature_key")}}).json();
             if(!row.at("id").null())return row.at("id").json();
             return row.json();
@@ -231,12 +232,12 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
             *existing=std::move(*cursor);cursor=rows.erase(cursor);
         }
     };
-    const auto receipt_key=[](const Value& row){return Value(Object{{"scope",row.at("scope")},
+    const auto receipt_key=[](const Value& row){return Value(Object{{"scope",canonical_scope_identity(row.at("scope"))},
         {"mechanism",row.at("mechanism")},{"id",row.at("id")},{"signature_key",row.at("signature_key")}}).json();};
     auto& incoming_receipts=std::get<Array>(incoming.explanation_receipts.data);
     auto& existing_receipts=std::get<Array>(current.explanation_receipts.data);
     for(auto cursor=incoming_receipts.begin();cursor!=incoming_receipts.end();) {
-        if(!promoted_scopes.count(cursor->at("scope").json())){++cursor;continue;}
+        if(!promoted_scopes.count(canonical_scope_identity(cursor->at("scope")).json())){++cursor;continue;}
         const auto identity=receipt_key(*cursor);
         const auto old=std::find_if(existing_receipts.begin(),existing_receipts.end(),
             [&](const auto& row){return receipt_key(row)==identity;});

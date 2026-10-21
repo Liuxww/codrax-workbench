@@ -1,3 +1,4 @@
+#include "unit_scope_identity.h"
 #include "analysis_evidence.h"
 #include "unit_investigation.h"
 
@@ -67,6 +68,90 @@ ScopeDescriptor simple_scope(std::size_t ordinal,std::size_t source_index,I tid,
         {"metric",Object{{"metric_kind","jank"},{"count",I(1)}}}};
     scope.purpose="jank";return scope;
 }
+void assert_fence_scope_identity_fingerprint() {
+    ScopeDescriptor scope;scope.ordinal=4;scope.source_index=2;scope.tid=100;
+    scope.start_ns=100;scope.end_ns=200;
+    const Value decision=Object{{"kind","long_frame"},{"candidate_frames",Array{
+        Object{{"frame_identity","first"},{"start_ns",I(100)},{"end_ns",I(200)}}}}};
+    scope.observation=Object{{"window",Object{{"kind","fence-gap"},{"row",I(12)}}},
+        {"source_id","S"},{"observation_id","observation-S-12"},
+        {"metric",Object{{"metric_kind","jank"},{"count",I(2)}}},
+        {"pipeline_parent_frame",Object{{"source_call_index",I(7)}}},
+        {"pipeline_stage",Object{{"role","render"}}},
+        {"future_metadata",Object{{"incarnation",I(3)}}}};
+    const auto fingerprint=fingerprint_frame_decision(decision);
+    assign_scope_frame_decision(scope,fingerprint);
+    auto legacy=make_scope_identity(scope);
+    legacy["observation"]=scope.observation;legacy["observation"]["frame_decision"]=decision;
+    const auto compact=make_scope_identity(scope);
+    require(compact.at("observation").at("frame_decision").null(),"identity omits only heavy Fence decision");
+    require(scope.observation.at("frame_decision").null()&&planned_frame_decision(scope).json()==decision.json(),"native business scope borrows complete immutable decision");
+    require(compact.at("observation").at("frame_decision_ref").text()=="fence-planned-decision/1/sha256:"+sha256_bytes(decision.json()),
+        "ref fingerprints exact canonical planned decision");
+    require(same_scope_identity(legacy,compact),"legacy full and compact identities authorize the same exact scope");
+    auto consistent=legacy;consistent["observation"]["frame_decision_ref"]=compact.at("observation").at("frame_decision_ref");
+    require(same_scope_identity(consistent,compact),"consistent legacy full plus ref remains compatible");
+    auto substituted=compact;substituted["observation"]["frame_decision_ref"]="fence-planned-decision/1/sha256:"+std::string(64,'a');
+    require(!same_scope_identity(substituted,compact),"well-formed substituted fingerprint cannot authorize the original decision");
+    auto other=scope.observation;std::get<Object>(other.data).erase("frame_decision");
+    auto retained=compact.at("observation");std::get<Object>(retained.data).erase("frame_decision_ref");
+    require(other.json()==retained.json(),"all non-decision observation fields preserved without whitelist");
+    auto changed=legacy;changed["observation"]["frame_decision"]["candidate_frames"].items()[0]["end_ns"]=I(201);
+    require(!same_scope_identity(changed,compact),"different planned decision cannot authorize identical other scope fields");
+    auto row=compact;row["observation"]["window"]["row"]=I(13);
+    require(!same_scope_identity(row,compact),"different Excel row remains a different identity");
+    auto source=compact;source["observation"]["source_id"]="other";
+    require(!same_scope_identity(source,compact),"different source remains a different identity");
+    const auto rejects=[](const Value& input) {
+        try {canonical_scope_identity(input);return false;}catch(const std::invalid_argument&){return true;}
+    };
+    auto conflict=changed;conflict["observation"]["frame_decision_ref"]=compact.at("observation").at("frame_decision_ref");
+    require(rejects(conflict),"full snapshot and conflicting compact ref rejected");
+    for(const Value& forged:{Value(),Value(I(1)),Value(Array{}),Value(Object{}),Value("other/1/sha256:"+std::string(64,'a')),
+            Value("fence-planned-decision/1/sha256:"+std::string(64,'Z'))}) {
+        auto bad=compact;bad["observation"]["frame_decision_ref"]=forged;
+        require(rejects(bad),"malformed or unknown compact reference rejected");
+    }
+    for(const Value& bad:{Value(),Value(Array{}),Value(I(1)),Value("scope")}) {
+        require(rejects(bad),"non-object scope input safely rejected");
+        auto wrong=compact;wrong["observation"]=bad;
+        require(rejects(wrong),"non-object observation safely rejected");
+        bool rejected=false;try{canonical_request_identity(bad);}catch(const std::invalid_argument&){rejected=true;}
+        require(rejected,"non-object request identity safely rejected");
+    }
+    // Legal window rows do not have to repeat the task kind or scope purpose.
+    auto no_kind=legacy;std::get<Object>(no_kind["observation"]["window"].data).erase("kind");
+    auto no_kind_scope=scope;std::get<Object>(no_kind_scope.observation["window"].data).erase("kind");
+    require(same_scope_identity(no_kind,make_scope_identity(no_kind_scope)),"known compact peer normalizes legacy row without kind");
+    require(same_scope_observation(no_kind.at("observation"),no_kind_scope),"trusted native Fence context normalizes old observation without kind");
+    const Value old_key=Object{{"purpose","fence_application_frame"},{"original_scope_identity",no_kind},
+        {"original_observation",no_kind.at("observation")}};
+    const auto compact_no_kind=make_scope_identity(no_kind_scope);
+    const Value new_key=Object{{"purpose","fence_application_frame"},{"original_scope_identity",compact_no_kind},
+        {"original_observation",compact_no_kind.at("observation")}};
+    require(canonical_request_identity(old_key).json()==canonical_request_identity(new_key).json(),
+        "explicit Fence request purpose closes standalone old/new request fingerprints");
+    auto mutated=scope;mutated.observation["frame_decision"]=decision;mutated.observation["frame_decision"]["kind"]="tampered";
+    bool mutation_rejected=false;try{make_scope_identity(mutated);}catch(const std::invalid_argument&){mutation_rejected=true;}
+    require(mutation_rejected,"mutated legacy full cannot reuse stale trusted reference");
+    auto clone=scope;clone.observation["purpose"]="pre_frame";
+    require(clone.frame_decision_identity==scope.frame_decision_identity,"native clone shares plan-lifetime immutable fingerprint");
+    std::vector<ScopeDescriptor> clones(128,scope);
+    for(const auto& copy:clones)require(&planned_frame_decision(copy)==&planned_frame_decision(scope)&&
+        copy.observation.at("frame_decision").null(),"all scope clones share one immutable full decision");
+    auto replacement=decision;replacement["kind"]="short_frames";
+    assign_scope_frame_decision(clone,fingerprint_frame_decision(replacement));
+    require(!same_scope_identity(make_scope_identity(clone),compact),"replan refreshes the native cached fingerprint");
+    require(planned_frame_decision(scope).json()==decision.json(),"replan does not mutate sibling snapshot");
+    const Value old_request=Object{{"original_scope_identity",legacy},{"original_observation",legacy.at("observation")},{"purpose","fence"}};
+    const Value new_request=Object{{"original_scope_identity",compact},{"original_observation",scope_observation_identity(scope)},{"purpose","fence"}};
+    require(same_request_identity(old_request,new_request),"promotion/restore old full request matches compact request");
+    auto wrong=old_request;wrong["original_observation"]["frame_decision"]["kind"]="other";
+    require(!same_request_identity(wrong,new_request),"promotion cannot bypass changed decision via observation wrapper");
+    ScopeDescriptor ordinary;ordinary.observation=Object{{"metric",Object{{"metric_kind","jank"}}},{"frame_decision",decision}};
+    require(make_scope_identity(ordinary).at("observation").json()==ordinary.observation.json(),"non-Fence scopes retain legacy identity bytes");
+}
+
 void assert_resource_contract() {
     facts::Store store;store.names[10]="app.main";store.processes[10]=100;
     store.states[10]={{0,1000,1,1,0,1}};store.names[20]="RenderThread";
@@ -529,6 +614,7 @@ void assert_joint_cohort_is_recomputed() {
 
 int main() {
     try {
+        assert_fence_scope_identity_fingerprint();
         std::cerr<<"case: assert_resource_contract\n";
         assert_resource_contract();
         std::cerr<<"case: assert_constraints_and_complete_finding\n";

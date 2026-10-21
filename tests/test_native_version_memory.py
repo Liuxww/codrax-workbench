@@ -18,7 +18,8 @@ def request(directory,count=3,proof_rows=4,*,comparison=False):
         source=receipt['source_identities'][0];sources.append(source)
         if comparison and index%2:
             source['side']='baseline';analysis['sources'][0]['side']='baseline'
-        # Typed fixture evidence deliberately survives both public projections.
+        # Business evidence remains complete; the final receipt index retains
+        # only accepted-unit identities, not another copy of that evidence.
         # No real Trace or private settings are included.
         proof=[dict(event=n,name='proof-'+str(index)+'-'+'x'*192) for n in range(proof_rows)]
         analysis['sources'][0]['fixture_evidence']=proof
@@ -48,7 +49,10 @@ def test_verified_version_reduction_retains_every_receipt_and_business_proof(tmp
     assert len(result['sources'])==3
     for index in range(3):
         assert len(result['sources'][index]['fixture_evidence'])==4
-        assert result['receipt_index'][index]['payload']['fixture_evidence']==result['sources'][index]['fixture_evidence']
+        metadata=result['receipt_index'][index]
+        assert metadata['receipt_metadata_schema']=='native-analysis-unit-receipt-metadata/1'
+        assert 'payload' not in metadata and 'configuration' not in metadata
+        assert metadata['source_identities']==data['receipts'][index]['source_identities']
 
 
 def test_verified_duplicate_still_checks_original_business_analysis(tmp_path):

@@ -1,3 +1,4 @@
+#include "unit_scope_identity.h"
 #include "analysis_unit_contract.h"
 #include <filesystem>
 #include "marker_semantics.h"
@@ -278,7 +279,7 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
                 &application_field(scope.observation.at("metric"),"scope")})
             for(const auto* key:{"application_name","application","app_name"})
                 if(requested_application_name(text(application_field(*value,key)),requested))return true;
-        if(fence)if(const auto* candidates=array(application_field(scope.observation.at("frame_decision"),"candidate_frames")))
+        if(fence)if(const auto* candidates=array(application_field(planned_frame_decision(scope),"candidate_frames")))
             for(const auto& frame:*candidates)if(requested_application_thread(*entry.store,frame.at("thread_id").integer(),requested))return true;
         return requested_application_thread(*entry.store,scope.tid,requested);
     };
@@ -2133,7 +2134,14 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 perfsage::unit::bounded_window_preview_lower(store,start,decision.at("refresh_period_ns").integer(0)));
         }
     }
-    for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].observation["frame_decision"]=decision;
+    check_cancelled(control);
+    const auto decision_identity=(kind=="fence-gap"||kind=="fence-window")&&begin<plan.scopes.size()?
+        perfsage::unit::fingerprint_frame_decision(decision):nullptr;
+    check_cancelled(control);
+    for(std::size_t i=begin;i<plan.scopes.size();++i) {
+        if(decision_identity)assign_scope_frame_decision(plan.scopes[i],decision_identity);
+        else plan.scopes[i].observation["frame_decision"]=decision;
+    }
     if(!submission.null())for(std::size_t i=begin;i<plan.scopes.size();++i)
         plan.scopes[i].observation["window_submission"]=submission;
     for(std::size_t i=qualities;i<plan.fence_quality.items().size();++i) {

@@ -484,7 +484,7 @@
         "promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt",
         "record_population_rounds(actual controller passes): OrderedRounds; finalize-only is not a new extraction round",
         "source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots",
-        "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; build complete ordered receipt_index only after all evidence borrowers finish; consume owned receipts at publication",
+        "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata-only receipt_index (native-analysis-unit-receipt-metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication",
         "reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial",
         "verified receipt reads: cooperative read/hash/UTF8/parse; ordered values/errors; join before ABI returns; global merge stays ordered",
         "plan_comparisons(fence-gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population",
@@ -626,7 +626,8 @@
         "physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity",
         "resolve_window_time_basis(requested row, loaded source Store.first/last): exact int64 requested/resolved half-open row; relative/local/auto ambiguity rejection; shared frame/raw coordinates; legacy unlabelled local unchanged",
         "window_preview_seeds(existing FrameDirectory loop): bounded real overlapping call indices; independent of Fence match; no new root scope",
-        "observe_application_drawing(source full FrameDirectory, selected main, complete functions coverage): window-application-drawing/1 max half-open gap + existing threshold; no selected-scope/preview absence; window_observation only"
+        "observe_application_drawing(source full FrameDirectory, selected main, complete functions coverage): window-application-drawing/1 max half-open gap + existing threshold; no selected-scope/preview absence; window_observation only",
+        "finalize planned Fence decision at prior copy point: one shared const owner, before public coverage enrichment; no new query"
       ]
     },
     "MatchingEngine": {
@@ -1747,6 +1748,23 @@
         "causal_claim=false; relative hypotheses / primary / statistics unchanged"
       ],
       "implementation": "native/unit_investigation.cpp; Python frame_local_projection validates explicit authorization only"
+    },
+    "FrozenPlannedDecision": {
+      "kind": "value",
+      "members": [
+        "full: const Value [one finalized planned Fence snapshot per window]",
+        "reference: const string [fence-planned-decision/1/sha256; native canonical JSON]",
+        "shared_ptr<const>: plan/cloned scopes lifetime; no JSON owner; replan replaces owner"
+      ]
+    },
+    "ScopeIdentityProjection": {
+      "kind": "cpp",
+      "members": [
+        "planned_frame_decision(scope): borrowed const Value; legacy full fallback",
+        "make_scope_identity(scope): preserve all other observation fields; thin Fence reference",
+        "canonical_scope/request_identity(value, known Fence context): safe object validation; legacy full/ref exactness",
+        "window_scope_identity: fence-window-scope-ref/2 internal binding only; formal business IDs unchanged"
+      ]
     }
   },
   "views": [
@@ -2426,7 +2444,9 @@
         "IoAccessIndex",
         "SourceQueryGeneration",
         "ComparisonMeasurementBatch",
-        "FrameExperienceIndex"
+        "FrameExperienceIndex",
+        "FrozenPlannedDecision",
+        "ScopeIdentityProjection"
       ],
       "edges": [
         [
@@ -2848,6 +2868,42 @@
           "FrameExperienceIndex",
           "dependency",
           "selected same-source frame context"
+        ],
+        [
+          "ScopePlanner",
+          "FrozenPlannedDecision",
+          "composition",
+          "one per finalized Fence window"
+        ],
+        [
+          "ScopePlanner",
+          "ScopeIdentityProjection",
+          "dependency",
+          "shared exact identity construction"
+        ],
+        [
+          "DependencyInvestigator",
+          "FrozenPlannedDecision",
+          "dependency",
+          "borrow full frozen decision; clone shared owner"
+        ],
+        [
+          "DependencyInvestigator",
+          "ScopeIdentityProjection",
+          "dependency",
+          "promotion and continuation exact guards"
+        ],
+        [
+          "ScopeIdentityProjection",
+          "FrozenPlannedDecision",
+          "dependency",
+          "cached content reference; full legacy normalization"
+        ],
+        [
+          "NativeUnitOutcome",
+          "ScopeIdentityProjection",
+          "dependency",
+          "compact Fence identity views; canonical window decision stays full"
         ]
       ]
     },

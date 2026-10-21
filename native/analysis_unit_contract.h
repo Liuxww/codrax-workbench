@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
+#include <utility>
 
 // Optional observational extension. The callback is synchronous, serialized on
 // the invoking native thread, and must not throw or retain the borrowed phase.
@@ -60,12 +61,22 @@ struct FrameLink {
     I tid=0,frame_identity=-1,start_ns=0,end_ns=0;
     std::string role; // Existing platform role, not inferred root cause.
 };
+struct FrozenPlannedDecision {
+    const Value full;
+    const std::string reference;
+    FrozenPlannedDecision(Value decision,std::string ref)
+        :full(std::move(decision)),reference(std::move(ref)) {}
+};
 struct ScopeDescriptor {
     std::size_t ordinal=0,source_index=0;
     I tid=0,start_ns=0,end_ns=0; // Actual evidence bounds; half-open ns.
     Value observation=Value::object(); // Preserve original observed-window bounds/ID.
     std::vector<FrameLink> frame_links;
     std::string purpose; // Existing observation/control/startup purpose.
+    // One immutable finalized decision per Fence window, borrowed by its scopes
+    // and clones. The compact reference is cached once; never accepted as a
+    // native owner from external JSON. Canonical window results keep full facts.
+    std::shared_ptr<const FrozenPlannedDecision> frame_decision_identity;
 };
 struct FrameDirectoryRow {
     std::size_t source_index=0;

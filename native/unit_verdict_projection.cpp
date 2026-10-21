@@ -1,3 +1,4 @@
+#include "unit_scope_identity.h"
 #include "unit_verdict_projection.h"
 #include "priority_semantics.h"
 #include "public_mechanisms.h"
@@ -100,10 +101,9 @@ Value state_values(const std::array<I,5>& values) {
     return result;
 }
 Value scope_identity(const ScopeDescriptor& scope) {
-    return Object{{"ordinal",I(scope.ordinal)}, {"source_index",I(scope.source_index)},
-        {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
-        {"observation",scope.observation}};
+    return make_scope_identity(scope);
 }
+
 const char* state_label(I state) {
     static constexpr const char* labels[]={"Running","Runnable","Sleep","D","IO"};
     return state>=0&&state<5?labels[state]:"未知调度状态";

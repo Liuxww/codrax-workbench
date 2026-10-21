@@ -1,5 +1,18 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 最终归约回执索引仅发布元数据
+
+NativeUnitKernel 的最终 receipt_index 投影在全部原始借用者完成后，仅按首次接受顺序
+发布单元身份头和 receipt_metadata_schema=native-analysis-unit-receipt-metadata/1；
+不再把完整 payload、configuration、budget_receipt 复制进最终结果。原 schema、
+unit_identity、analysis_unit_identity、analysis_fingerprint、kind、run_id 和
+source_identities 在存在时原样保留。索引是审计元数据，不能作为 durable receipt
+重新送入 reduce；单元检查点、文件哈希、完整 analysis/receipt/continuation 及恢复
+协议不变。输入校验、重复冲突顺序、首次接受顺序、取消和借用生命周期不变。
+旧保存报告继续兼容，业务结论及原始证据保存在已有 canonical 字段；不裁减调查范围，
+不提高传输上限。真实归约、恢复及旧新保存报告对照由本片行为测试接入联合原生构建验证，
+此输出元数据变化单列，不重生冻结分析基线。
+
 ## 2026-10-21 guest 无 AOSP 主帧的窗口提示
 
 只沿已正确的平台选择结果修本窗提示：guest/aosp 未匹配时保存未找到应用帧；
@@ -1909,6 +1922,53 @@ saved wake chain and nonzero original coordinates. Frozen analysis goldens stay.
 旧逐 case `version_release_pending` 在下一获取时按同一 dataset 文件门禁恢复：文件存在须在 SQL writer 外通过既有稳定文件指纹/SHA 校验，再短 CAS 检查 request/manifest/asset、当前 attempt/cancel 后清待删标记并恢复 availability；文件已被旧进程删除则只收尾该失效引用，按既有观察 hash 下载重建，不继续 unlink。损坏、改源、取消、过期 attempt 均明确拒绝且不误删或标为可用。普通 case 完成不取得 SQLite 连接；JSON、哈希、传输和文件删除不在 SQL 写锁内。此为输入生命周期业务修正，不改变分析结论、范围、首因统计、native/cache/ABI。
 
 Cleanup candidate selection first filters for the version_abandoned key in SQL, then decodes each selected request once. Key presence is not deletion authority: exact boolean true, actual version_groups and non-released status remain required. Stable ordering and the existing eight-dataset batch bound are preserved; ordinary retained inventories do not undergo Python JSON decoding on each cleanup tick.
+
+
+### Fence scope identity compression acceptance (2026-10-21)
+
+
+Fence scope planning freezes the decision exactly at the former per-scope
+`observation.frame_decision = decision` assignment point. One native-owned
+`shared_ptr<const FrozenPlannedDecision>` stores the full Value and cached
+content reference per planned window. Native scope clones share that immutable
+owner; three existing policy readers borrow its full Value through
+`planned_frame_decision`. Replanning creates a new owner. Subsequent public
+window coverage enrichment is outside this planned-snapshot identity domain.
+
+Only Fence identity observations omit `frame_decision`; they retain every other
+observation member and add the opaque string
+`frame_decision_ref = fence-planned-decision/1/sha256:<64 lowercase hex digits>`.
+The digest covers the existing native canonical `Value::json()` representation
+of the exact frozen snapshot. It is computed once per planned window, not once
+per exported identity. Canonical `window_calculations[].frame_decision` stays
+complete and follows its existing later enrichment. No facts, scopes, frame
+selection, first-cause ordering, statistics, query budgets or transport cap change.
+
+Every identity constructor, promotion/continuation guard and exact comparison
+uses the same canonical helper. A legacy full identity is equivalent to its
+compact peer only in a known Fence context (native owner, explicit Fence
+purpose/kind, or a validated compact peer). A legal window row need not repeat
+its task kind. Full plus ref must agree; changed decisions, source/row identity,
+foreign references, malformed refs and non-object identity wrappers reject
+safely. Ordinary/startup identities with no Fence context remain unchanged.
+No JSON input can manufacture a trusted native shared owner.
+
+The internal window saved-scope binding digest is versioned as
+`fence-window-scope-ref/2`; category admission refs and their consumers use this
+same canonical identity. This intentional internal ref change is distinct from
+formal business group/category IDs, window IDs and source/observation IDs,
+which must remain unchanged. A unique complete saved-scope join is still
+required; no title/time-based or foreign-ref fallback is introduced.
+
+Normal new execute -> new reduce uses compact identities throughout. Existing
+implementation/source identity checks still invalidate/recompute old-kernel
+file references; no cross-kernel resume bypass is added. Old full saved-report
+identities remain readable and normalize for authorization. The low-level
+embedded legacy-receipt fixture path may retain full identity views in its
+output: this slice does not promise full compression of that compatibility
+path or in-place recovery of an old failed large job. The INT_MAX transport
+protection remains authoritative for every path.
+
 
 ## 2026-10-21 Trace 打开链接配置
 

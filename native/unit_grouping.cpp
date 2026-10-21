@@ -1,3 +1,4 @@
+#include "unit_scope_identity.h"
 #include "unit_grouping.h"
 #include "unit_fragments.h"
 #include "unit_operations.h"
@@ -626,7 +627,7 @@ V root_categories(const std::vector<const V*>& selected,const A& original_groups
 }
 }
 std::string window_scope_identity(const V& identity) {
-    return stable_identity("scope-identity",A{"fence-window-scope-ref/1",identity});
+    return stable_identity("scope-identity",A{"fence-window-scope-ref/2",canonical_scope_identity(identity,true)});
 }
 void project_window_categories(V& analysis) {
     auto* values=get(analysis,"window_calculations");

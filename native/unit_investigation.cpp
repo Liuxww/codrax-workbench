@@ -1,3 +1,4 @@
+#include "unit_scope_identity.h"
 #include "unit_investigation.h"
 #include "priority_semantics.h"
 #include "unit_comparison_frame_work.h"
@@ -107,10 +108,9 @@ const Value& member(const Value& value,const char* key) {
     throw std::runtime_error(message+" original="+error.what());
 }
 Value scope_identity(const ScopeDescriptor& scope) {
-    return Object{{"ordinal",I(scope.ordinal)}, {"source_index",I(scope.source_index)},
-        {"thread_id",scope.tid}, {"start_ns",scope.start_ns}, {"end_ns",scope.end_ns},
-        {"observation",scope.observation}};
+    return make_scope_identity(scope);
 }
+
 const Array& value_array(const Value& value) {
     static const Array empty;
     const auto* result=std::get_if<Array>(&value.data);return result?*result:empty;
@@ -1956,7 +1956,7 @@ EvidenceSet measure_scopes(const ScopePlan& plan,ScopeQueryPort& query,const Con
         request.ranges.push_back({scope.tid,scope.start_ns,scope.end_ns});
         request.profile=value_text(scope.observation.at("analysis_depth"))=="shallow"?"shallow":"all";
         request.identity=Object{{"ordinal",I(scope.ordinal)},{"source_index",I(scope.source_index)},
-            {"observation",scope.observation}};
+            {"observation",scope_observation_identity(scope)}};
         auto evidence=query.query(request);
         if(!evidence) {
             ++missing;diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
@@ -1982,13 +1982,13 @@ Value fence_contribution_receipts(const ScopePlan& plan,const InvestigationResul
         const auto identity=scope_identity(scope);
         const Value* finding=nullptr;
         for(const auto& row:value_array(investigation.findings))
-            if(member(row,"scope_identity").json()==identity.json()){finding=&row;break;}
-        const auto& gap=member(member(scope.observation,"frame_decision"),"present_fence_gap");
+            if(same_scope_identity(member(row,"scope_identity"),identity)){finding=&row;break;}
+        const auto& gap=member(planned_frame_decision(scope),"present_fence_gap");
         const I left=value_int(member(gap,"start_ns"),-1),right=value_int(member(gap,"end_ns"),-1);
         bool complete=finding&&left>=0&&right>left&&value_int(member(*finding,"unknown_ns"),-1)==0;
         bool checked=false;
         for(const auto& receipt:value_array(investigation.explanation_receipts)) {
-            if(member(receipt,"scope").json()!=identity.json())continue;
+            if(!same_scope_identity(member(receipt,"scope"),identity))continue;
             checked=true;
             const auto status=value_text(member(receipt,"status"));
             const auto budget=value_text(member(member(receipt,"budget"),"status"));
@@ -3425,10 +3425,11 @@ void append_window_pre_frame_analyses(const SourceSet& sources,const ScopePlan& 
         if(parent.empty())throw std::runtime_error("pre-frame parent observation identity missing");
         ScopeDescriptor gap;gap.source_index=index;gap.tid=tid;gap.start_ns=previous->end_ns;gap.end_ns=start;
         gap.purpose="pre_frame";gap.observation=original->observation;
+        gap.frame_decision_identity=original->frame_decision_identity;
         gap.observation["id"]=parent+":pre_frame";gap.observation["observation_id"]=parent+":pre_frame";
         gap.observation["parent_observation_id"]=parent;gap.observation["purpose"]="pre_frame";
         ScopeRequest request;request.source_index=index;request.tid=tid;request.profile="all";
-        request.identity=gap.observation;request.ranges={{tid,gap.start_ns,gap.end_ns}};
+        request.identity=scope_observation_identity(gap);request.ranges={{tid,gap.start_ns,gap.end_ns}};
         type_stage="query_gap";
         auto measured=query.query(request);
         if(!measured){analysis["status"]="insufficient";analysis["reason"]="帧前线程事实不可用";publish();continue;}
@@ -3462,7 +3463,7 @@ void append_window_pre_frame_analyses(const SourceSet& sources,const ScopePlan& 
         auto expanded=gap;expanded.end_ns=end;request.ranges={{tid,gap.start_ns,end}};
         expanded.observation["id"]=parent+":pre_frame_context";
         expanded.observation["observation_id"]=parent+":pre_frame_context";
-        request.identity=expanded.observation;
+        request.identity=scope_observation_identity(expanded);
         type_stage="query_context";
         auto context=query.query(request);
         if(context) {
@@ -3502,9 +3503,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
         return nested.empty()?value_text(member(observation,"metric_kind")):nested;
     };
     const auto scope_identity=[](const ScopeDescriptor& scope) {
-        return Value(Object{{"ordinal",I(scope.ordinal)},{"source_index",I(scope.source_index)},
-            {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
-            {"observation",scope.observation}});
+        return make_scope_identity(scope);
     };
     for(std::size_t n=0;n<new_requests.size();++n) {
         check_cancel(control);const auto& request=new_requests[n];
@@ -3538,7 +3537,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
             previous=range.end_ns;
         }
         std::string request_fingerprint=std::to_string(request.source_index)+"|"+std::to_string(request.tid)+"|"+
-            request.profile+"|"+request.identity.json();
+            request.profile+"|"+canonical_request_identity(request.identity).json();
         for(const auto& range:request.ranges)request_fingerprint+="|"+std::to_string(range.tid)+":"+
             std::to_string(range.start_ns)+":"+std::to_string(range.end_ns);
         const auto prior_identity=request_keys.find(observation_id);
@@ -3560,7 +3559,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
         for(std::size_t position=0;position<evidence.additional.size();++position) {
             const auto& prior=evidence.additional[position].request;
             if(prior.source_index!=request.source_index||prior.tid!=request.tid||
-               prior.identity.json()!=request.identity.json()||prior.ranges.size()!=request.ranges.size())continue;
+               !same_request_identity(prior.identity,request.identity)||prior.ranges.size()!=request.ranges.size())continue;
             bool same_ranges=true;
             for(std::size_t range=0;range<request.ranges.size();++range)
                 same_ranges&=prior.ranges[range].tid==request.ranges[range].tid&&
@@ -3618,10 +3617,10 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
             (request.profile=="all"||request.profile=="deep")&&
             !member(request.identity,"original_scope_identity").null()&&
             promotion_index<original_plan.scopes.size()&&
-            member(request.identity,"original_scope_identity").json()==
-                scope_identity(original_plan.scopes[promotion_index]).json()&&
-            member(request.identity,"original_observation").json()==
-                original_plan.scopes[promotion_index].observation.json();
+            same_scope_identity(member(request.identity,"original_scope_identity"),
+                scope_identity(original_plan.scopes[promotion_index]))&&
+            same_scope_observation(member(request.identity,"original_observation"),
+                original_plan.scopes[promotion_index]);
         if(existing_root&&!root_promotion) {
             diagnostics.emplace_back(Object{{"status",identity_conflict?"insufficient":"reused"},
                 {"reason",identity_conflict?"requested_identity_conflicts_with_existing_root":"existing_root_reused"},
@@ -3629,11 +3628,12 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                 {"scope_identity",scope_identity(scope)}});continue;
         }
 
+        if(root_promotion)scope.frame_decision_identity=original_plan.scopes[promotion_index].frame_decision_identity;
         const EvidenceSet::Additional* materialized=nullptr;
         for(const auto& extra:evidence.additional) {
             const auto& prior=extra.request;
             if(prior.source_index!=request.source_index||prior.tid!=request.tid||
-                    prior.profile!=request.profile||prior.identity.json()!=request.identity.json()||
+                    prior.profile!=request.profile||!same_request_identity(prior.identity,request.identity)||
                     prior.ranges.size()!=request.ranges.size())continue;
             bool same=true;
             for(std::size_t r=0;r<request.ranges.size();++r) {
@@ -3669,7 +3669,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                     exact_ranges(*facts_evidence,scope),control);
             }
             const auto exact_depth=request.profile=="all"||request.profile=="deep"?"deep":"shallow";
-            const auto identity=root_promotion?request.identity.at("original_scope_identity"):scope_identity(scope);
+            const auto identity=root_promotion?canonical_scope_identity(request.identity.at("original_scope_identity")):scope_identity(scope);
             const Value resource=facts_evidence?facts_evidence->metadata.at("resource_measurements"):Value();
             Object primary{{"mechanism","unknown"},{"root_cause_id","unknown"},
                 {"status","insufficient"},{"reason",reason},{"candidate_impact_ns",I(0)},
@@ -3905,7 +3905,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                 finding["result"]["physical_execution_identity"]=finding.at("physical_execution_identity");
                 finding["root_promotion"]=Object{{"status","authorized"},
                     {"from_depth","shallow"},{"to_depth","deep"},
-                    {"original_scope_identity",request.identity.at("original_scope_identity")}};
+                    {"original_scope_identity",canonical_scope_identity(request.identity.at("original_scope_identity"))}};
                 findings.push_back(std::move(finding));
                 continue;
             }

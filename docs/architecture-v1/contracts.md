@@ -3667,8 +3667,17 @@ window_startup_candidates 的 observed_application_name 来自 Trace 的实际�
 正向 finding 的冲突判断仍基于相同
 业务兼容投影，名称、顺序、统计和原有可选证据预算保持。
 
-所有原始借用者（含启动证据合并）完成后，再按首次接受顺序构造完整 receipt_index，
+所有原始借用者（含启动证据合并）完成后，再按首次接受顺序构造 receipt_index 元数据，
 逐项投影并释放本次归约拥有的已消费 receipt；向最终结果转移既有归约字段所有权。
+索引仍是与 unit_count 对应的有序数组；每项新增
+receipt_metadata_schema=native-analysis-unit-receipt-metadata/1，并原样保留存在的
+schema、unit_identity、analysis_unit_identity、analysis_fingerprint、kind、run_id、
+source_identities。它不再复制 payload、configuration、budget_receipt 或其他非头字段。
+该索引不是 durable receipt，也不能作为下一次 reduce 的输入；原始回执的 schema 名称
+只作来源标识，不能绕过输入必须含完整 payload 的校验。恢复仍读取不可变单元检查点及
+其完整 analysis、receipt、continuation 和已验证文件引用；启动回调及外部工具仍消费
+原 execute outcome 的完整 payload。旧保存报告的完整索引仍可读取；新报告根据既有
+unit_count/receipt_index 存在性识别原生结果，不回读索引内 payload。
 不改外部不可变回执文件、请求、SHA 验证、重复／冲突／来源唯一性和恢复约定，
 不删除结果、缩短调查范围、放宽预算或重生成冻结基线。全部结果本身仍占内存，
 该修复消除重复驻留，不声明最终结果大小与来源总量无关。
@@ -3817,7 +3826,7 @@ frame_count、explanation_coverage、窗口贡献与缺失证据保持原生产�
 归约先走相同文件长度/SHA、回执身份、重复冲突、source owner 与 payload envelope 验证，
 之后窗口分流只调用原有有序窗口合并、冻结行精确校验、执行状态及取证覆盖摘要统计。
 不进入跨窗口人口/代表帧、M02/M03/O04 或历史根因规则，也不重新判定每窗结论。
-全局 source 顺序/计数、完整 receipt_index、合法重复、缺失窗口失败占位、取消及恢复门禁
+全局 source 顺序/计数、有序 receipt_index 元数据、合法重复、缺失窗口失败占位、取消及恢复门禁
 继续保留；frame_inventory 的原描述统计及完整性检查不等同于跨窗口推理，不据此裁剪证据。
 
 本次是用户明确业务纠正，窗口字段的有意变化需单列验证；不改变 ABI、事实缓存格式或
@@ -4450,6 +4459,52 @@ presentation/causal claim. Other absent-call evidence stays explicitly unlocated
 旧逐 case `version_release_pending` 在下一获取时按同一 dataset 文件门禁恢复：文件存在须在 SQL writer 外通过既有稳定文件指纹/SHA 校验，再短 CAS 检查 request/manifest/asset、当前 attempt/cancel 后清待删标记并恢复 availability；文件已被旧进程删除则只收尾该失效引用，按既有观察 hash 下载重建，不继续 unlink。损坏、改源、取消、过期 attempt 均明确拒绝且不误删或标为可用。普通 case 完成不取得 SQLite 连接；JSON、哈希、传输和文件删除不在 SQL 写锁内。此为输入生命周期业务修正，不改变分析结论、范围、首因统计、native/cache/ABI。
 
 Cleanup candidate selection first filters for the version_abandoned key in SQL, then decodes each selected request once. Key presence is not deletion authority: exact boolean true, actual version_groups and non-released status remain required. Stable ordering and the existing eight-dataset batch bound are preserved; ordinary retained inventories do not undergo Python JSON decoding on each cleanup tick.
+
+
+### Fence planned-decision ownership and compact scope identities (2026-10-21)
+
+Fence scope planning freezes the decision exactly at the former per-scope
+`observation.frame_decision = decision` assignment point. One native-owned
+`shared_ptr<const FrozenPlannedDecision>` stores the full Value and cached
+content reference per planned window. Native scope clones share that immutable
+owner; three existing policy readers borrow its full Value through
+`planned_frame_decision`. Replanning creates a new owner. Subsequent public
+window coverage enrichment is outside this planned-snapshot identity domain.
+
+Only Fence identity observations omit `frame_decision`; they retain every other
+observation member and add the opaque string
+`frame_decision_ref = fence-planned-decision/1/sha256:<64 lowercase hex digits>`.
+The digest covers the existing native canonical `Value::json()` representation
+of the exact frozen snapshot. It is computed once per planned window, not once
+per exported identity. Canonical `window_calculations[].frame_decision` stays
+complete and follows its existing later enrichment. No facts, scopes, frame
+selection, first-cause ordering, statistics, query budgets or transport cap change.
+
+Every identity constructor, promotion/continuation guard and exact comparison
+uses the same canonical helper. A legacy full identity is equivalent to its
+compact peer only in a known Fence context (native owner, explicit Fence
+purpose/kind, or a validated compact peer). A legal window row need not repeat
+its task kind. Full plus ref must agree; changed decisions, source/row identity,
+foreign references, malformed refs and non-object identity wrappers reject
+safely. Ordinary/startup identities with no Fence context remain unchanged.
+No JSON input can manufacture a trusted native shared owner.
+
+The internal window saved-scope binding digest is versioned as
+`fence-window-scope-ref/2`; category admission refs and their consumers use this
+same canonical identity. This intentional internal ref change is distinct from
+formal business group/category IDs, window IDs and source/observation IDs,
+which must remain unchanged. A unique complete saved-scope join is still
+required; no title/time-based or foreign-ref fallback is introduced.
+
+Normal new execute -> new reduce uses compact identities throughout. Existing
+implementation/source identity checks still invalidate/recompute old-kernel
+file references; no cross-kernel resume bypass is added. Old full saved-report
+identities remain readable and normalize for authorization. The low-level
+embedded legacy-receipt fixture path may retain full identity views in its
+output: this slice does not promise full compression of that compatibility
+path or in-place recovery of an old failed large job. The INT_MAX transport
+protection remains authoritative for every path.
+
 
 ## 2026-10-21 下载来源的 Trace 查看链接
 
