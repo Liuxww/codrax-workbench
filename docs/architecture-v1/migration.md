@@ -1,5 +1,13 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 雷达显式数量阈值接入既有原生检测器
+
+`configuration.jank_detection.radar_frames_gt` 是仅适用于 `jank_event_sync` 的显式可选非负整数，0 合法。输入层把显式值同步到既有 `jank_frames_gt`；两键显式冲突拒绝。C++ 只按点位真实声明的 `jank_frames` 数量严格大于阈值准入，不从持续时间、刷新率或窗口时长推算丢帧数。Python 只校验和装配参数，不重算检测规则。
+
+缺键或 null 归一化后不保存新键，保留旧行为和旧定义版本：AOSP 事件声明帧数严格大于既有 `jank_frames_gt`（默认6）；OH `JANK_FRAME_UNFILTERED` 仍为 filterType=0 且 skippedFrameTime 严格大于100ms，其他刷新率不改变该默认门槛。显式自定义数量时，这类仅有时长、无声明数量的 OH 点位不参与数量准入，源级诊断记录 `harmony_count_missing`，不能把100ms或刷新率转换成伪造数量。该诊断键只在显式模式出现。
+
+帧关联、原始范围、实际 ReceiveVsync 帧数、既有严重度周期、预算、取消和恢复协议不变；默认检测器版本不升级，冻结基线不重生。自定义数量是明确业务变化，旧报告不自动改写。严格单翻译单元语法检查不等于原生行为验收，匹配原生构建和真实边界用例由统一集成阶段执行。
+
 ## 2026-10-21 最终归约回执索引仅发布元数据
 
 NativeUnitKernel 的最终 receipt_index 投影在全部原始借用者完成后，仅按首次接受顺序

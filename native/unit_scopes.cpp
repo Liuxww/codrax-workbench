@@ -2497,6 +2497,17 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         if(!std::isfinite(period_ms)||period_ms<=0)
             throw std::runtime_error("jank_frame_period_ms must be positive and finite");
     }
+    std::optional<I> radar_override;
+    if(!detection.at("radar_frames_gt").null()) {
+        const auto* value=integer(detection.at("radar_frames_gt"));
+        if(mode!="jank_event_sync"||!value||*value<0)
+            throw std::runtime_error("radar_frames_gt requires jank_event_sync and a nonnegative integer");
+        if(!detection.at("jank_frames_gt").null()&&event_threshold!=*value)
+            throw std::runtime_error("radar_frames_gt conflicts with jank_frames_gt");
+        radar_override=*value;event_threshold=*value;threshold_identity=*value;
+    }
+    // Explicit thresholds consume declared counts only. OH's legacy duration
+    // marker cannot supply a count; absence retains its unchanged >100ms rule.
     const auto event_revision=perfsage::unit::stable_identity("event-sync-rule",Object{
         {"jank_frames_gt",threshold_identity},{"jank_frame_period_ms",period_identity},
         {"detector_version","jank-detection/11-radar-event-authority"}});
@@ -2557,6 +2568,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             detector_diagnostics.emplace_back(Value(std::move(counters)));continue;
         }
         counters["status"]="observed";
+        if(radar_override)counters["harmony_count_missing"]=0;
         const auto selected_platform=normalize_platform(sources.entries[source].descriptor,Value::object());
         std::set<std::string> seen_jank,seen_markers;
         for(const auto& thread:store->function_threads()) {
@@ -2652,6 +2664,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     const auto appid=field_value(function.name,"appid");
                     scope["appid"]=appid?Value(*appid):Value();
                     scope["jank_frames_gt"]=event_threshold;scope["jank_frame_period_ms"]=static_cast<double>(period_ms);
+                    if(radar_override)scope["radar_frames_gt"]=*radar_override;
                     scope["frame_association"]=selected->association;
                     scope["analysis_window_basis"]="severity_fixed_periods_ending_at_do_frame_end";
                     scope["severity_window_ns"]=severity;scope["do_frame_start_ns"]=frame.start;
@@ -2667,6 +2680,9 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 if(!radar_prefix||!std::regex_match(function.name,radar_event))continue;
                 if(!harmony_platform(selected_platform))continue;
                 ++std::get<I>(counters["harmony_matched_markers"].data);
+                if(radar_override) {
+                    ++std::get<I>(counters["harmony_count_missing"].data);continue;
+                }
                 const auto filter=harmony_field_value(function.name,"filterType");
                 const auto page=harmony_field_value(function.name,"pageName");
                 const auto window=harmony_field_value(function.name,"windowName");
@@ -2727,7 +2743,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             const auto source_id=text(sources.entries[source].descriptor.at("source_id"));
             const auto record_id=perfsage::unit::stable_identity("harmony-radar",
                 Array{Value(source_id),frame_identity});
-            constexpr const char* radar_revision="harmony-radar/filter-zero-skipped-gt100/1";
+            const std::string radar_revision="harmony-radar/filter-zero-skipped-gt100/1";
             set_metric_identity(metric,record_id,radar_revision);
             auto& scope=std::get<Object>(std::get<Object>(metric.data).at("scope").data);
             scope["detector"]="jank_event_sync";scope["platform"]="openharmony";

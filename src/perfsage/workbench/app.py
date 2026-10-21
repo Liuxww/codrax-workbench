@@ -571,8 +571,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/profiles')
     def shared_profiles(request:Request):
         user(request)
-        with store.db() as db:rows=db.execute('SELECT id,project_id,name,revision FROM profiles ORDER BY name,id').fetchall()
-        return {'items':[dict(row) for row in rows]}
+        with store.db() as db:rows=db.execute('SELECT id,project_id,name,revision,config FROM profiles ORDER BY name,id').fetchall()
+        from .contracts import public_profile
+        return {'items':[public_profile(row) for row in rows]}
 
     @app.get(API+'/roots')
     def shared_roots(request:Request):
@@ -633,8 +634,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/projects/{project}/profiles')
     def profiles(project:str,request:Request):
         auth.authorize(user(request),project,'read')
-        with store.db() as db:rows=db.execute('SELECT id,name,revision FROM profiles WHERE project_id=? OR project_id IS NULL',(project,)).fetchall()
-        return {'items':[dict(row) for row in rows],'next_cursor':None}
+        with store.db() as db:rows=db.execute('SELECT id,name,revision,config FROM profiles WHERE project_id=? OR project_id IS NULL',(project,)).fetchall()
+        from .contracts import public_profile
+        return {'items':[public_profile(row) for row in rows],'next_cursor':None}
 
     @app.get(API+'/projects/{project}/datasets')
     def datasets(project:str,request:Request):
@@ -831,7 +833,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','history_comparison_pairs','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','history_comparison_pairs','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id','kind'))
         from .case_selection import selected_cases
         cases=selected_cases(value)
         if 'application_name' in value:
@@ -863,6 +865,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if 'frame_interval_threshold_ms' in value:
             if value['kind']!='trace' or value.get('mode','frame_duration')!='frame_interval':raise WorkbenchError('invalid_analysis_threshold')
             value['frame_interval_threshold_ms']=analysis_threshold(value['frame_interval_threshold_ms'])
+        if value.get('radar_frames_gt') is None:value.pop('radar_frames_gt',None)
+        if 'radar_frames_gt' in value:
+            from .contracts import radar_frames_threshold
+            if value['kind']!='trace' or value.get('mode','frame_duration')!='jank_event_sync' or value.get('windows'):
+                raise WorkbenchError('invalid_radar_threshold')
+            value['radar_frames_gt']=radar_frames_threshold(value['radar_frames_gt'])
         if 'fence_gap_threshold_ms' in value:
             if value['kind']!='fence-gap':raise WorkbenchError('invalid_analysis_threshold')
             value['fence_gap_threshold_ms']=analysis_threshold(value['fence_gap_threshold_ms'])
@@ -923,6 +931,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
                 dataset_request=json.loads(data['request'])
+                if 'radar_frames_gt' in value and (
+                        any(source.get('kind')=='windows' for source in dataset_request.get('sources',[])) or
+                        db.execute("SELECT 1 FROM assets WHERE dataset_id=? AND kind='windows' LIMIT 1",(dataset,)).fetchone()):
+                    raise WorkbenchError('invalid_radar_threshold',message='Excel 时间窗不使用雷达丢帧阈值。')
                 if cases:
                     from .case_selection import choices
                     saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()

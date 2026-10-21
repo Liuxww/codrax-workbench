@@ -56,13 +56,17 @@ def validate_request(job):
         from ..vnext.platform_scope import validate_side_platforms
         validate_side_platforms(request['frame_platform_by_side'])
         if request.get('kind')!='trace':raise WorkbenchError('invalid_frozen_request')
-    from .contracts import analysis_threshold,duration_threshold
+    from .contracts import analysis_threshold,duration_threshold,radar_frames_threshold
     if 'duration_threshold_ms' in request:
         if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='frame_duration':raise WorkbenchError('invalid_frozen_request')
         duration_threshold(request['duration_threshold_ms'])
     if 'frame_interval_threshold_ms' in request:
         if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='frame_interval':raise WorkbenchError('invalid_frozen_request')
         analysis_threshold(request['frame_interval_threshold_ms'])
+    if 'radar_frames_gt' in request:
+        if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='jank_event_sync' or request.get('windows'):
+            raise WorkbenchError('invalid_frozen_request')
+        radar_frames_threshold(request['radar_frames_gt'])
     if 'fence_gap_threshold_ms' in request:
         if request.get('kind')!='fence-gap':raise WorkbenchError('invalid_frozen_request')
         analysis_threshold(request['fence_gap_threshold_ms'])
@@ -229,11 +233,18 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     config.pop('history_comparison_pairs',None)
     if request.get('mode') and request.get('kind','trace')!='startup':
         config['jank_detection']=dict(config.get('jank_detection',{}),mode=request['mode'])
-    from .contracts import analysis_threshold,duration_threshold
+        if request['mode']!='jank_event_sync' and 'radar_frames_gt' not in request:
+            config['jank_detection'].pop('radar_frames_gt',None)
+    from .contracts import analysis_threshold,duration_threshold,radar_frames_threshold
     if 'duration_threshold_ms' in request:
         config['jank_detection']=dict(config.get('jank_detection',{}),frame_duration_ms=duration_threshold(request['duration_threshold_ms']))
     if 'frame_interval_threshold_ms' in request:
         config['jank_detection']=dict(config.get('jank_detection',{}),frame_interval_ms=analysis_threshold(request['frame_interval_threshold_ms']))
+    if 'radar_frames_gt' in request:
+        if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='jank_event_sync' or request.get('windows') or any(entry.get('kind')=='windows' for entry in entries):
+            raise WorkbenchError('invalid_radar_threshold')
+        threshold=radar_frames_threshold(request['radar_frames_gt'])
+        config['jank_detection']=dict(config.get('jank_detection',{}),radar_frames_gt=threshold,jank_frames_gt=threshold)
     if 'fence_gap_threshold_ms' in request:
         config['jank_detection']=dict(config.get('jank_detection',{}),fence_gap_ms=analysis_threshold(request['fence_gap_threshold_ms']))
     if request.get('history_ids'):

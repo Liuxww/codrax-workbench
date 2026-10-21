@@ -190,53 +190,54 @@
 <!-- ScopePlanner -->
 <g id="node5" class="node">
 <title>ScopePlanner</title>
-<polygon fill="#f3f4f6" stroke="none" points="9000.4,-4800.2 9000.4,-4841.2 11127.65,-4841.2 11127.65,-4800.2 9000.4,-4800.2"/>
-<text xml:space="preserve" text-anchor="start" x="10041.75" y="-4824.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="10022.81" y="-4810.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ScopePlanner</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4780.2" font-family="Consolas" font-size="12.00">+resolve(selection): ScopeBatch</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4749.8" font-family="Consolas" font-size="12.00">+requested_application(native existing plan): full name/comm suffix15; startup discovery ignores inherited hard filter; prefer observed startup identity over window input labels; app&#45;only scopes or per&#45;window default restoration; remap selected associations; per&#45;source application_check with ambiguous/incomplete states</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4719.4" font-family="Consolas" font-size="12.00">+select_fence_application(window temporal candidates): historical single/focus/intersection&#45;union Running rank; zero/tie unresolved; explicit application/TID wins; no default app substitution; source index caches references only</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4689" font-family="Consolas" font-size="12.00">+append_desktop_response(unique click, existing first&#45;frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4658.6" font-family="Consolas" font-size="12.00">+ContentPathIndex: shared UI/independent producer associations, existing root rules</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4628.2" font-family="Consolas" font-size="12.00">+bind_observation_identity(source, input window, exact frame scope): StableObservationId</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4597.8" font-family="Consolas" font-size="12.00">+application_platform(config, source side): selected frame directory and radar admission</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4567.4" font-family="Consolas" font-size="12.00">+joint(main, render, composition, preframe): JointScope</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4537" font-family="Consolas" font-size="12.00">+aosp_frame_context(unique task tail, completed predecessor): supplemental ranges; original responsibility unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4506.6" font-family="Consolas" font-size="12.00">+select_fence_window(raw frame bounds, endpoint gaps): WindowPlan</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4476.2" font-family="Consolas" font-size="12.00">+select_fence_thread_intervals(previous/current markers): ThreadScopes</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4445.8" font-family="Consolas" font-size="12.00">+select_application_window(raw frame markers): WindowPlan</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4415.4" font-family="Consolas" font-size="12.00">+Fence selection: chronological three&#45;period candidates capped256 before auto app selection; longest overlap retained, latest prior fills spare slots; pipelines only enrich admitted exact frames; representative&#45;owned provenance and original Fence boundaries</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4385" font-family="Consolas" font-size="12.00">+Fence explicit TID constrains frame candidates; observation interval is not the application work scope</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4354.6" font-family="Consolas" font-size="12.00">+Fence representative remains original callback duration/frame&#45;start&#45;gap selector; linked stage wall costs are evidence only, never absolute/relative promotion; previous.end&#45;to&#45;current.end analysis interval retained</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4324.2" font-family="Consolas" font-size="12.00">+select_legacy_fence(application frames, endpoint streams): WindowPlan</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4293.8" font-family="Consolas" font-size="12.00">+select_fence_application_range(marker catalogue, application frames): BoundedProducerRange</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4263.4" font-family="Consolas" font-size="12.00">+busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4233" font-family="Consolas" font-size="12.00">+window_submissions(known ordered candidate states, bounded owned markers): all&#45;none only application&#45;not&#45;submitted; terminal submitted plus any preceding missing IDs =&gt; preceding; preserve partial positives; no physical&#45;presentation claim</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4202.6" font-family="Consolas" font-size="12.00">+Fence window primary: selected long exact scope or proven parent stage only; preserve insufficient primary; child submissions observed separately; explicit short native unknown blocks report reclassification</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4172.2" font-family="Consolas" font-size="12.00">+WindowSubmissionIndex.pipeline_work(frame, paths): whole linked tasks; neighbours(frame): &lt;=4 each side within 1s; no missing&#45;stage zero fill</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4141.8" font-family="Consolas" font-size="12.00">+Fence pipeline stages: guest main/render/composition; Harmony main/RS main/RS render/composition; shared root engine regardless of main&#45;frame threshold</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4111.4" font-family="Consolas" font-size="12.00">+delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4081" font-family="Consolas" font-size="12.00">+rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4050.6" font-family="Consolas" font-size="12.00">+match_application_frames(selected frames, optional chains): Associations</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4020.2" font-family="Consolas" font-size="12.00">+register_frame_compositions(marker catalogue, platform): CompositionIndex</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3989.8" font-family="Consolas" font-size="12.00">+match_frame_compositions(index, exact frames): OptionalThreadScopes</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3959.4" font-family="Consolas" font-size="12.00">+plan_unlabelled_fragments(global candidate summaries, MAD, representative budget): FragmentPlan</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3929" font-family="Consolas" font-size="12.00">+window_startup(input boundary, activation, endpoint): SeparateBounds</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3898.6" font-family="Consolas" font-size="12.00">+project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3868.2" font-family="Consolas" font-size="12.00">+physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3837.8" font-family="Consolas" font-size="12.00">+resolve_window_time_basis(requested row, loaded source Store.first/last): exact int64 requested/resolved half&#45;open row; relative/local/auto ambiguity rejection; shared frame/raw coordinates; legacy unlabelled local unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3807.4" font-family="Consolas" font-size="12.00">+window_preview_seeds(existing FrameDirectory loop): bounded real overlapping call indices; independent of Fence match; no new root scope</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3777" font-family="Consolas" font-size="12.00">+observe_application_drawing(source full FrameDirectory, selected main, complete functions coverage): window&#45;application&#45;drawing/1 max half&#45;open gap + existing threshold; no selected&#45;scope/preview absence; window_observation only</text>
-<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3746.6" font-family="Consolas" font-size="12.00">+finalize planned Fence decision at prior copy point: one shared const owner, before public coverage enrichment; no new query</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="8999.4,-4800.2 8999.4,-4800.2 11128.65,-4800.2 11128.65,-4800.2 8999.4,-4800.2"/>
-<polygon fill="none" stroke="#9ca3af" points="8999.4,-3735.2 8999.4,-4842.2 11128.65,-4842.2 11128.65,-3735.2 8999.4,-3735.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="9000.4,-4831.4 9000.4,-4872.4 11127.65,-4872.4 11127.65,-4831.4 9000.4,-4831.4"/>
+<text xml:space="preserve" text-anchor="start" x="10041.75" y="-4855.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="10022.81" y="-4841.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ScopePlanner</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4811.4" font-family="Consolas" font-size="12.00">+resolve(selection): ScopeBatch</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4781" font-family="Consolas" font-size="12.00">+requested_application(native existing plan): full name/comm suffix15; startup discovery ignores inherited hard filter; prefer observed startup identity over window input labels; app&#45;only scopes or per&#45;window default restoration; remap selected associations; per&#45;source application_check with ambiguous/incomplete states</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4750.6" font-family="Consolas" font-size="12.00">+select_fence_application(window temporal candidates): historical single/focus/intersection&#45;union Running rank; zero/tie unresolved; explicit application/TID wins; no default app substitution; source index caches references only</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4720.2" font-family="Consolas" font-size="12.00">+append_desktop_response(unique click, existing first&#45;frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4689.8" font-family="Consolas" font-size="12.00">+ContentPathIndex: shared UI/independent producer associations, existing root rules</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4659.4" font-family="Consolas" font-size="12.00">+bind_observation_identity(source, input window, exact frame scope): StableObservationId</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4629" font-family="Consolas" font-size="12.00">+application_platform(config, source side): selected frame directory and radar admission</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4598.6" font-family="Consolas" font-size="12.00">+radar_frames_gt(optional explicit count): compare declared count only; countless OH markers diagnosed; absent keeps legacy defaults</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4568.2" font-family="Consolas" font-size="12.00">+joint(main, render, composition, preframe): JointScope</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4537.8" font-family="Consolas" font-size="12.00">+aosp_frame_context(unique task tail, completed predecessor): supplemental ranges; original responsibility unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4507.4" font-family="Consolas" font-size="12.00">+select_fence_window(raw frame bounds, endpoint gaps): WindowPlan</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4477" font-family="Consolas" font-size="12.00">+select_fence_thread_intervals(previous/current markers): ThreadScopes</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4446.6" font-family="Consolas" font-size="12.00">+select_application_window(raw frame markers): WindowPlan</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4416.2" font-family="Consolas" font-size="12.00">+Fence selection: chronological three&#45;period candidates capped256 before auto app selection; longest overlap retained, latest prior fills spare slots; pipelines only enrich admitted exact frames; representative&#45;owned provenance and original Fence boundaries</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4385.8" font-family="Consolas" font-size="12.00">+Fence explicit TID constrains frame candidates; observation interval is not the application work scope</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4355.4" font-family="Consolas" font-size="12.00">+Fence representative remains original callback duration/frame&#45;start&#45;gap selector; linked stage wall costs are evidence only, never absolute/relative promotion; previous.end&#45;to&#45;current.end analysis interval retained</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4325" font-family="Consolas" font-size="12.00">+select_legacy_fence(application frames, endpoint streams): WindowPlan</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4294.6" font-family="Consolas" font-size="12.00">+select_fence_application_range(marker catalogue, application frames): BoundedProducerRange</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4264.2" font-family="Consolas" font-size="12.00">+busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4233.8" font-family="Consolas" font-size="12.00">+window_submissions(known ordered candidate states, bounded owned markers): all&#45;none only application&#45;not&#45;submitted; terminal submitted plus any preceding missing IDs =&gt; preceding; preserve partial positives; no physical&#45;presentation claim</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4203.4" font-family="Consolas" font-size="12.00">+Fence window primary: selected long exact scope or proven parent stage only; preserve insufficient primary; child submissions observed separately; explicit short native unknown blocks report reclassification</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4173" font-family="Consolas" font-size="12.00">+WindowSubmissionIndex.pipeline_work(frame, paths): whole linked tasks; neighbours(frame): &lt;=4 each side within 1s; no missing&#45;stage zero fill</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4142.6" font-family="Consolas" font-size="12.00">+Fence pipeline stages: guest main/render/composition; Harmony main/RS main/RS render/composition; shared root engine regardless of main&#45;frame threshold</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4112.2" font-family="Consolas" font-size="12.00">+delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4081.8" font-family="Consolas" font-size="12.00">+rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4051.4" font-family="Consolas" font-size="12.00">+match_application_frames(selected frames, optional chains): Associations</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-4021" font-family="Consolas" font-size="12.00">+register_frame_compositions(marker catalogue, platform): CompositionIndex</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3990.6" font-family="Consolas" font-size="12.00">+match_frame_compositions(index, exact frames): OptionalThreadScopes</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3960.2" font-family="Consolas" font-size="12.00">+plan_unlabelled_fragments(global candidate summaries, MAD, representative budget): FragmentPlan</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3929.8" font-family="Consolas" font-size="12.00">+window_startup(input boundary, activation, endpoint): SeparateBounds</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3899.4" font-family="Consolas" font-size="12.00">+project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3869" font-family="Consolas" font-size="12.00">+physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3838.6" font-family="Consolas" font-size="12.00">+resolve_window_time_basis(requested row, loaded source Store.first/last): exact int64 requested/resolved half&#45;open row; relative/local/auto ambiguity rejection; shared frame/raw coordinates; legacy unlabelled local unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3808.2" font-family="Consolas" font-size="12.00">+window_preview_seeds(existing FrameDirectory loop): bounded real overlapping call indices; independent of Fence match; no new root scope</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3777.8" font-family="Consolas" font-size="12.00">+observe_application_drawing(source full FrameDirectory, selected main, complete functions coverage): window&#45;application&#45;drawing/1 max half&#45;open gap + existing threshold; no selected&#45;scope/preview absence; window_observation only</text>
+<text xml:space="preserve" text-anchor="start" x="9008.4" y="-3747.4" font-family="Consolas" font-size="12.00">+finalize planned Fence decision at prior copy point: one shared const owner, before public coverage enrichment; no new query</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="8999.4,-4831.4 8999.4,-4831.4 11128.65,-4831.4 11128.65,-4831.4 8999.4,-4831.4"/>
+<polygon fill="none" stroke="#9ca3af" points="8999.4,-3736 8999.4,-4873.4 11128.65,-4873.4 11128.65,-3736 8999.4,-3736"/>
 </g>
 <!-- KernelSession&#45;&gt;ScopePlanner -->
 <g id="edge4" class="edge">
 <title>KernelSession&#45;&gt;ScopePlanner</title>
-<path fill="none" stroke="#6b7280" d="M3917.94,-2423.87C3937.76,-2431.5 3948.68,-2435.7 3948.68,-2435.7 3948.68,-2435.7 3981.68,-3199.7 3981.68,-3199.7 3981.68,-3199.7 4305.79,-3483.7 4305.79,-3483.7 4305.79,-3483.7 4914.18,-4006.7 4914.18,-4006.7 4914.18,-4006.7 4914.18,-4006.7 8040.8,-4006.7 8040.8,-4006.7 8512.15,-4072.43 8999.72,-4140.42"/>
+<path fill="none" stroke="#6b7280" d="M3917.94,-2423.87C3937.76,-2431.5 3948.68,-2435.7 3948.68,-2435.7 3948.68,-2435.7 3981.68,-3199.7 3981.68,-3199.7 3981.68,-3199.7 4305.79,-3483.7 4305.79,-3483.7 4305.79,-3483.7 4914.18,-4014.7 4914.18,-4014.7 4914.18,-4014.7 4914.18,-4014.7 8040.8,-4014.7 8040.8,-4014.7 8512.15,-4082.29 8999.72,-4152.22"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3918.02,-2423.9 3912.39,-2425.17 3909.06,-2420.45 3914.69,-2419.19 3918.02,-2423.9"/>
-<text xml:space="preserve" text-anchor="middle" x="6976.68" y="-4010" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 planner</text>
+<text xml:space="preserve" text-anchor="middle" x="6976.68" y="-4018" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 planner</text>
 </g>
 <!-- MatchingEngine -->
 <g id="node11" class="node">
@@ -681,9 +682,9 @@
 <!-- ScopePlanner&#45;&gt;ContentPathIndex -->
 <g id="edge5" class="edge">
 <title>ScopePlanner&#45;&gt;ContentPathIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.47,-4393.28C11385.83,-4418.58 11588.35,-4438.5 11588.35,-4438.5 11588.35,-4438.5 11596.8,-4439.74 11612.18,-4441.99"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="11611.6,-4444.73 11619.93,-4443.12 11612.41,-4439.19 11611.6,-4444.73"/>
-<text xml:space="preserve" text-anchor="middle" x="11375" y="-4441.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded actual producer associations</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.47,-4406.48C11385.83,-4431.12 11588.35,-4450.5 11588.35,-4450.5 11588.35,-4450.5 11596.8,-4451.64 11612.18,-4453.71"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="11611.62,-4456.46 11619.92,-4454.76 11612.37,-4450.91 11611.62,-4456.46"/>
+<text xml:space="preserve" text-anchor="middle" x="11375" y="-4453.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded actual producer associations</text>
 </g>
 <!-- FramePresentationIndex -->
 <g id="node30" class="node">
@@ -704,16 +705,16 @@
 <!-- ScopePlanner&#45;&gt;FramePresentationIndex -->
 <g id="edge8" class="edge">
 <title>ScopePlanner&#45;&gt;FramePresentationIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.39,-4677.47C11402.21,-4777.58 11621.35,-4857.7 11621.35,-4857.7 11621.35,-4857.7 11658.82,-4862.98 11719.35,-4871.52"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.39,-4682.54C11402.21,-4779.83 11621.35,-4857.7 11621.35,-4857.7 11621.35,-4857.7 11658.82,-4862.98 11719.35,-4871.52"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="11718.64,-4874.24 11726.95,-4872.59 11719.42,-4868.7 11718.64,-4874.24"/>
-<text xml:space="preserve" text-anchor="middle" x="11375" y="-4845.07" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded actual producer associations</text>
+<text xml:space="preserve" text-anchor="middle" x="11375" y="-4845.52" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded actual producer associations</text>
 </g>
 <!-- ScopePlanner&#45;&gt;FramePresentationIndex -->
 <g id="edge12" class="edge">
 <title>ScopePlanner&#45;&gt;FramePresentationIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.47,-4564.31C11385.83,-4631.01 11588.35,-4683.5 11588.35,-4683.5 11588.35,-4683.5 11621.35,-4857.7 11621.35,-4857.7 11621.35,-4857.7 11658.82,-4862.98 11719.35,-4871.52"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.47,-4572.63C11385.83,-4637.47 11588.35,-4688.5 11588.35,-4688.5 11588.35,-4688.5 11621.35,-4857.7 11621.35,-4857.7 11621.35,-4857.7 11658.82,-4862.98 11719.35,-4871.52"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="11718.64,-4874.24 11726.95,-4872.59 11719.42,-4868.7 11718.64,-4874.24"/>
-<text xml:space="preserve" text-anchor="middle" x="11375" y="-4686.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">validate existing frame identity without replacing root decisions</text>
+<text xml:space="preserve" text-anchor="middle" x="11375" y="-4691.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">validate existing frame identity without replacing root decisions</text>
 </g>
 <!-- InteractionLatencyResult -->
 <g id="node41" class="node">
@@ -731,7 +732,7 @@
 <!-- ScopePlanner&#45;&gt;InteractionLatencyResult -->
 <g id="edge59" class="edge">
 <title>ScopePlanner&#45;&gt;InteractionLatencyResult</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.53,-3798.76C11149.79,-3788.96 11161.65,-3783.5 11161.65,-3783.5 11161.65,-3783.5 11975.93,-3723.94 12393.99,-3693.36"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.53,-3799.24C11149.79,-3789.14 11161.65,-3783.5 11161.65,-3783.5 11161.65,-3783.5 11975.93,-3723.94 12393.99,-3693.36"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12393.9,-3696.18 12401.67,-3692.8 12393.49,-3690.59 12393.9,-3696.18"/>
 <text xml:space="preserve" text-anchor="middle" x="11375" y="-3786.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">R14 explicit response endpoint scope (target)</text>
 </g>
@@ -750,8 +751,8 @@
 <!-- ScopePlanner&#45;&gt;FrozenPlannedDecision -->
 <g id="edge71" class="edge">
 <title>ScopePlanner&#45;&gt;FrozenPlannedDecision</title>
-<path fill="none" stroke="#6b7280" d="M11138.39,-3977.52C11407.53,-3899.49 11621.35,-3837.5 11621.35,-3837.5 11621.35,-3837.5 13651.64,-3773.7 13651.64,-3773.7 13651.64,-3773.7 14046.35,-3681.37 14331.21,-3614.74"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="11138.47,-3977.49 11134.76,-3981.9 11129.25,-3980.17 11132.97,-3975.76 11138.47,-3977.49"/>
+<path fill="none" stroke="#6b7280" d="M11138.39,-3982.48C11407.53,-3901.69 11621.35,-3837.5 11621.35,-3837.5 11621.35,-3837.5 13651.64,-3773.7 13651.64,-3773.7 13651.64,-3773.7 14046.35,-3681.37 14331.21,-3614.74"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="11138.45,-3982.47 11134.77,-3986.91 11129.25,-3985.23 11132.93,-3980.78 11138.45,-3982.47"/>
 <text xml:space="preserve" text-anchor="middle" x="12636.5" y="-3840.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">one per finalized Fence window</text>
 </g>
 <!-- ScopeIdentityProjection -->
@@ -770,7 +771,7 @@
 <!-- ScopePlanner&#45;&gt;ScopeIdentityProjection -->
 <g id="edge72" class="edge">
 <title>ScopePlanner&#45;&gt;ScopeIdentityProjection</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.53,-3750.27C11149.79,-3739.51 11161.65,-3733.5 11161.65,-3733.5 11161.65,-3733.5 11588.35,-3700.7 11588.35,-3700.7 11588.35,-3700.7 11621.35,-3507.7 11621.35,-3507.7 11621.35,-3507.7 11962.38,-3472.06 12248.91,-3442.11"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11128.53,-3750.75C11149.79,-3739.68 11161.65,-3733.5 11161.65,-3733.5 11161.65,-3733.5 11588.35,-3700.7 11588.35,-3700.7 11588.35,-3700.7 11621.35,-3507.7 11621.35,-3507.7 11621.35,-3507.7 11962.38,-3472.06 12248.91,-3442.11"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12249.06,-3444.91 12256.72,-3441.29 12248.48,-3439.34 12249.06,-3444.91"/>
 <text xml:space="preserve" text-anchor="middle" x="11375" y="-3736.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">shared exact identity construction</text>
 </g>

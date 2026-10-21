@@ -22,6 +22,28 @@ def analysis_threshold(value):
     if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<1:
         raise WorkbenchError('invalid_analysis_threshold',message='阈值须为不小于 1ms 的正数。')
     return float(value)
+def radar_frames_threshold(value):
+    """A task-local strict frame-count override, safe across JSON and the UI."""
+    if type(value) is not int or not 0<=value<=2**53-1:
+        raise WorkbenchError('invalid_radar_threshold',message='雷达丢帧阈值须为非负整数。')
+    return value
+
+
+def radar_frames_default(configuration):
+    """Project only the saved profile's threshold, never its private config."""
+    detection=(configuration or {}).get('jank_detection') or {}
+    value=detection.get('radar_frames_gt')
+    if value is None:value=detection.get('jank_frames_gt',6)
+    return value if type(value) is int and 0<=value<=2**53-1 else None
+
+
+def public_profile(row):
+    import json
+    result={key:row[key] for key in ('id','project_id','name','revision') if key in row.keys()}
+    result['radar_frames_gt_default']=radar_frames_default(json.loads(row['config']))
+    return result
+
+
 LIMITS=dict(max_upload_bytes=1024*1024*1024,max_project_bytes=2*1024*1024*1024,
             max_files=10000,max_http_bytes=1024*1024,max_tasks=1,workers=None,stop_grace_seconds=15,
             max_tree_rss_bytes=None,max_parse_workers=None,task_timeout_seconds=None,max_output_bytes=None)

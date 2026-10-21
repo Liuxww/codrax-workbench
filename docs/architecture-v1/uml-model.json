@@ -604,6 +604,7 @@
         "ContentPathIndex: shared UI/independent producer associations, existing root rules",
         "bind_observation_identity(source, input window, exact frame scope): StableObservationId",
         "application_platform(config, source side): selected frame directory and radar admission",
+        "radar_frames_gt(optional explicit count): compare declared count only; countless OH markers diagnosed; absent keeps legacy defaults",
         "joint(main, render, composition, preframe): JointScope",
         "aosp_frame_context(unique task tail, completed predecessor): supplemental ranges; original responsibility unchanged",
         "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan",

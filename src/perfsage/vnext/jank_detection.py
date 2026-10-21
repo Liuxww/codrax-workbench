@@ -16,6 +16,17 @@ def validate_config(value):
     if mode not in JANK_MODES:
         raise ValueError('jank_detection.mode must be one of '+', '.join(JANK_MODES))
     value['mode']=mode
+    radar=value.get('radar_frames_gt')
+    if radar is None:
+        value.pop('radar_frames_gt',None)
+    else:
+        if mode!='jank_event_sync':
+            raise ValueError('jank_detection.radar_frames_gt is only supported in jank_event_sync mode')
+        if isinstance(radar,bool) or not isinstance(radar,int) or not 0<=radar<=9223372036854775807:
+            raise ValueError('jank_detection.radar_frames_gt must be a nonnegative int64 integer')
+        if 'jank_frames_gt' in value and (type(value['jank_frames_gt']) is not int or value['jank_frames_gt']!=radar):
+            raise ValueError('jank_detection.radar_frames_gt conflicts with jank_frames_gt')
+        value['jank_frames_gt']=radar
     if mode=='jank_event_sync':
         threshold=value.get('jank_frames_gt',6)
         if isinstance(threshold,bool) or not isinstance(threshold,int) or threshold<0:

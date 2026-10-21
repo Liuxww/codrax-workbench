@@ -63,6 +63,10 @@ def creation_choices(db, request, kind, dataset_id=None, profile_name=None, sche
         elif mode=='frame_interval':applicable=('帧间隔阈值','frame_interval_threshold_ms','frame_interval_ms')
         elif mode=='frame_duration':applicable=('丢帧帧耗时阈值','duration_threshold_ms','frame_duration_ms')
         else:applicable=None
+        if mode=='jank_event_sync' and request.get('kind','trace')=='trace' and not windows and not has_windows:
+            from .contracts import radar_frames_default
+            threshold=request.get('radar_frames_gt',radar_frames_default(config))
+            add('雷达丢帧阈值',('点位丢帧数严格大于 %s 帧'%threshold if 'radar_frames_gt' in request else '沿用分析配置（帧数阈值 %s 帧）'%threshold) if threshold is not None else '沿用分析配置')
         if applicable:
             label,field,key=applicable
             threshold=request.get(field,jank.get(key))

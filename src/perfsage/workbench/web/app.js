@@ -475,6 +475,14 @@ function updateProfiles() {
   updateAnalysisRanges();
   let owner; try {owner = submissionProject();} catch(error) {return;}
   options($('profile-select'),state.profiles.filter(x => !x.project_id || x.project_id === owner),profileDisplayName,$('profile-select').value);
+  updateRadarThresholdHelp();
+}
+function updateRadarThresholdHelp() {
+  const profile=state.profiles.find(item=>item.id===$('profile-select').value);
+  const threshold=profile?.radar_frames_gt_default;
+  const known=Number.isSafeInteger(threshold) && threshold>=0;
+  $('radar-frames-threshold-number').placeholder=known ? String(threshold) : '6';
+  $('radar-threshold-help').textContent=known ? `配置帧数阈值：${threshold} 帧；留空沿用配置。填写后仅按雷达点位记录的丢帧数严格大于该值判定，0 也有效。` : '留空沿用所选分析配置；填写后仅按雷达点位记录的丢帧数严格大于该值判定。';
 }
 function updateAnalysisRanges() {
   const selected=new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value));
@@ -485,11 +493,14 @@ function updateAnalysisRanges() {
   const startup=$('kind-select').value==='startup';
   const duration=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_duration';
   const interval=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_interval';
+  const radar=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='jank_event_sync';
   // Excel windows and explicit ranges are analysed as fence gaps.
   const fenceGap=!startup && (hasExcel || Boolean(state.analysisTimeRange));
   $('duration-threshold-field').hidden=!duration;$('duration-threshold').disabled=!duration;
   $('duration-threshold-number').disabled=!duration;
   $('frame-interval-threshold-field').hidden=!interval;$('frame-interval-threshold-number').disabled=!interval;
+  $('radar-threshold-field').hidden=!radar;$('radar-frames-threshold-number').disabled=!radar;
+  updateRadarThresholdHelp();
   $('fence-gap-threshold-field').hidden=!fenceGap;$('fence-gap-threshold-number').disabled=!fenceGap;
   $('analysis-range-field').hidden=!state.analysisTimeRange;
   if(state.analysisTimeRange) $('analysis-range-summary').textContent=`已指定 Trace 时间窗：${state.analysisTimeRange.start_ms/1000}s～${state.analysisTimeRange.end_ms/1000}s`;
@@ -512,6 +523,7 @@ function newManualAnalysis() {
 $('analysis-range-clear').addEventListener('click',()=>{state.analysisTimeRange=null;updateAnalysisRanges();});
 $('kind-select').addEventListener('change',updateAnalysisRanges);
 $('mode-select').addEventListener('change',updateAnalysisRanges);
+$('profile-select').addEventListener('change',updateRadarThresholdHelp);
 $('duration-threshold').addEventListener('input',()=>{$('duration-threshold-number').value=$('duration-threshold').value;});
 const THRESHOLD_FIELDS={'frame-interval-threshold-number':16.7,'fence-gap-threshold-number':33.3};
 for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) if(!$(field).value) $(field).value=String(value);
@@ -1293,6 +1305,11 @@ function assistantAnalysisSummary(draft) {
   if(draft.history_ids.length) lines.push(`历史结果：对照 ${draft.history_ids.length} 份已选择的结果`);
   lines.push(`分析强度：${{low:'低',medium:'中',high:'高'}[draft.analysis_intensity || 'medium']}`);
   if(draft.mode==='frame_duration' && draft.duration_threshold_ms)lines.push(`帧耗时阈值：${draft.duration_threshold_ms} ms`);
+  if(draft.kind==='trace' && draft.mode==='jank_event_sync') {
+    const profile=state.profiles.find(item=>item.id===draft.profile_id);
+    const threshold=draft.radar_frames_gt ?? profile?.radar_frames_gt_default;
+    lines.push(`雷达丢帧阈值：${draft.radar_frames_gt!==undefined ? `点位记录的丢帧数严格大于 ${threshold} 帧` : `沿用所选分析配置${threshold!==undefined && threshold!==null ? `（配置帧数阈值 ${threshold} 帧）` : ''}`}`);
+  }
   if(draft.frame_interval_threshold_ms)lines.push(`帧间隔阈值：${draft.frame_interval_threshold_ms} ms`);
   if(draft.fence_gap_threshold_ms)lines.push(`Fence 间隔阈值（两个 Fence 结束时间之差）：${draft.fence_gap_threshold_ms} ms`);
   if(draft.scheduled_at)lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}`);
@@ -1343,6 +1360,7 @@ async function fillAssistantAnalysis(parameters) {
   }
   $('analysis-intensity').value=parameters.analysis_intensity || 'medium';
   setDurationThreshold(33.3);
+  $('radar-frames-threshold-number').value='';
   for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) $(field).value=String(value);
   if(parameters.dataset_ids) {
     const selected=new Set(parameters.dataset_ids);
@@ -1352,6 +1370,7 @@ async function fillAssistantAnalysis(parameters) {
   }
   if(parameters.duration_threshold_ms) setDurationThreshold(parameters.duration_threshold_ms);
   if(parameters.frame_interval_threshold_ms) $('frame-interval-threshold-number').value=String(parameters.frame_interval_threshold_ms);
+  if(parameters.radar_frames_gt!==undefined && parameters.radar_frames_gt!==null) $('radar-frames-threshold-number').value=String(parameters.radar_frames_gt);
   if(parameters.fence_gap_threshold_ms) $('fence-gap-threshold-number').value=String(parameters.fence_gap_threshold_ms);
   if(parameters.scheduled_at) {
     const date=new Date(parameters.scheduled_at);
@@ -1983,6 +2002,7 @@ document.querySelectorAll('[data-close]').forEach(x => x.addEventListener('click
 $('report-dialog').addEventListener('close',() => {reportBridge = null; $('report-frame').removeAttribute('src');});
 $('jobs-more').addEventListener('click',() => guarded(() => loadJobs(true)));
 Object.assign(errors,{
+  invalid_radar_threshold:'雷达丢帧阈值须为非负整数，且仅适用于整个 Trace 的雷达丢帧分析。',
   excel_selected_as_trace:'Excel 文件不能按 Trace / ZIP 上传，请将类型改为“Excel 时间窗”。',
   non_excel_selected_as_windows:'当前类型为“Excel 时间窗”，仅支持 .xlsx；Trace 或 ZIP 请将类型改为“Trace / ZIP”。'
 });
@@ -2134,6 +2154,14 @@ function analysisDraft() {
     const threshold=Number($('frame-interval-threshold-number').value);
     if(!Number.isFinite(threshold) || threshold<1) throw new Error('帧间隔阈值须至少为 1ms。');
     payload.frame_interval_threshold_ms=threshold;
+  }
+  if(kind==='trace' && payload.mode==='jank_event_sync') {
+    const raw=$('radar-frames-threshold-number').value.trim();
+    if(raw!=='') {
+      const threshold=Number(raw);
+      if(!Number.isSafeInteger(threshold) || threshold<0) throw new Error('雷达丢帧阈值须为非负整数。');
+      payload.radar_frames_gt=threshold;
+    }
   }
   if(kind==='fence-gap') {
     const threshold=Number($('fence-gap-threshold-number').value);

@@ -27,7 +27,7 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
                 request = json.loads(job['request'])
                 if request.get('configuration') != configuration:
                     continue
-                selectors=('kind','application_name','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','frame_platform_by_side')
+                selectors=('kind','application_name','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt','frame_platform_by_side')
                 if request.get('analysis_intensity','medium')!=value.get('analysis_intensity','medium'):
                     continue
                 if any(request.get(field)!=value.get(field) for field in selectors):
@@ -108,6 +108,8 @@ def analysis_identity(db, project, request, engine_revision):
                     frame_platform=request.get('frame_platform', 'all'),
                     history_ids=request.get('history_ids', []), windows=windows,
                     inputs=inputs, engine_revision=engine_revision)
+    if 'radar_frames_gt' in request:
+        semantic['radar_frames_gt']=request['radar_frames_gt']
     if 'history_comparison_pairs' in request:
         semantic['history_comparison_pairs']=request['history_comparison_pairs']
     return 'analysis-reuse:' + project + ':' + request_digest(semantic)
