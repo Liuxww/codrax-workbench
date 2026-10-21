@@ -5,10 +5,11 @@ Window and Trace tasks delegate to their existing execution engines.
 from pathlib import Path
 from threading import Event,Thread
 from contextlib import contextmanager
-from time import time
+from time import time,monotonic
 from uuid import uuid4
 import json
-from .catalog import Catalog
+import logging
+from .catalog import Catalog,is_database_contention
 from .contracts import stable_id
 from .importer import digest
 from .window_inputs import validate_window_rows
@@ -19,6 +20,10 @@ SCHEMA='''CREATE TABLE IF NOT EXISTS window_task(
  request_id TEXT PRIMARY KEY,run_id TEXT UNIQUE,payload TEXT,status TEXT,
  cancel_requested INTEGER DEFAULT 0,owner TEXT,lease_until REAL DEFAULT 0);'''
 VERSION='window-task/1'
+TASK_LEASE_SECONDS=120
+HEARTBEAT_INTERVAL_SECONDS=20
+HEARTBEAT_RETRY_SECONDS=1
+LOG=logging.getLogger(__name__)
 
 
 class EngineChangedError(ValueError):
@@ -52,6 +57,13 @@ def _task_control(db,run_id):
     row=db.execute('SELECT cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
     if not row:raise ValueError('unknown window task')
     return bool(row[0]),row[1]
+
+
+def _task_lease_control(db,run_id):
+    """Read only live fencing columns, never the frozen task payload."""
+    row=db.execute('SELECT cancel_requested,owner,status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+    if not row:raise ValueError('unknown window task')
+    return bool(row[0]),row[1],row[2],row[3]
 
 
 def _input_identity(path,configuration):
@@ -254,17 +266,57 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
         if cancelled and not resume:return dict(run_id=run_id,status='cancelled')
         if status!='queued' and not resume:raise ValueError('task needs explicit resume')
         with catalog.db() as db:
-            db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,time()+120,run_id))
-    stop=Event();run=Path(workspace).resolve()/run_id
+            lease_until=time()+TASK_LEASE_SECONDS
+            db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,lease_until,run_id))
+    stop=Event();heartbeat_failed=Event();heartbeat_state=dict(until=lease_until,error=None)
+    run=Path(workspace).resolve()/run_id
     from perfsage.vnext.run_store import append_event
     completed_sources=set()
+    def fail_heartbeat(error):
+        heartbeat_state['error']=error;heartbeat_failed.set()
+        try:LOG.error('window_task heartbeat_failed run_id=%s error_type=%s',run_id,type(error).__name__)
+        except Exception:pass  # Diagnostic handlers cannot erase the failure signal.
+    def check_heartbeat():
+        if heartbeat_failed.is_set():
+            raise RuntimeError('task heartbeat failed before publication') from heartbeat_state['error']
     def heartbeat():
-        while not stop.wait(20):
-            with catalog.db() as db:db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=?',(time()+120,run_id,owner))
+        delay=HEARTBEAT_INTERVAL_SECONDS;last_warning=None
+        while not stop.wait(delay):
+            if time()>=heartbeat_state['until']:
+                fail_heartbeat(RuntimeError('task lease expired during heartbeat'));return
+            try:
+                with catalog.db() as db:
+                    if stop.is_set():return
+                    # BEGIN may have waited: obtain both the clock and control
+                    # snapshot only after acquiring the writer transaction.
+                    now=time();cancelled,current,state,until=_task_lease_control(db,run_id)
+                    if cancelled or current!=owner or state!='running':return
+                    if until<=now:raise RuntimeError('task lease expired during heartbeat')
+                    renewed_until=now+TASK_LEASE_SECONDS
+                    changed=db.execute("UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=? "
+                        "AND status='running' AND cancel_requested=0 AND lease_until>?",
+                        (renewed_until,run_id,owner,now)).rowcount
+                    if changed!=1:raise RuntimeError('task lease superseded or cancelled during heartbeat')
+                # A failed commit never advances the locally confirmed lease.
+                heartbeat_state['until']=renewed_until;delay=HEARTBEAT_INTERVAL_SECONDS
+            except Exception as error:
+                remaining=heartbeat_state['until']-time()
+                if not is_database_contention(error) or remaining<=0:
+                    fail_heartbeat(error);return
+                now=monotonic()
+                if last_warning is None or now-last_warning>=5:
+                    try:LOG.warning('window_task lease_renewal_delayed run_id=%s remaining_s=%.3f error_type=%s',
+                        run_id,remaining,type(error).__name__)
+                    except Exception:pass  # Noncritical diagnostics cannot stop lease retries.
+                    last_warning=now
+                # Retry only while the last committed lease is known live.
+                # Publication itself still performs a fresh owner/expiry read.
+                delay=min(HEARTBEAT_RETRY_SECONDS,remaining)
     def is_cancelled():
+        check_heartbeat()
         with catalog.db(write=False) as db:
-            cancelled,current=_task_control(db,run_id)
-            return cancelled or current!=owner
+            cancelled,current,state,until=_task_lease_control(db,run_id)
+            return cancelled or current!=owner or state!='running' or until<=time()
     def commit(path,batch):
         with publication_guard():
             checkpoint=run/('checkpoint-'+stable_id('source',path)+'.json')
@@ -279,14 +331,15 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
         # Owner transitions share this per-task gate. Slow publication never
         # holds the workspace-wide SQLite writer lock.
         with gate.hold():
+            check_heartbeat()
             with catalog.db(write=False) as db:
-                cancelled,current=_task_control(db,run_id)
+                cancelled,current,state,until=_task_lease_control(db,run_id)
             if current!=owner:raise RuntimeError('task lease superseded before publication')
             if cancelled:raise RuntimeError('task cancelled before publication')
-            with catalog.db() as db:
-                changed=db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=? AND cancel_requested=0',
-                                   (time()+120,run_id,owner)).rowcount
-                if changed!=1:raise RuntimeError('task lease superseded or cancelled before publication')
+            if state!='running':raise RuntimeError('task is not running before publication')
+            if until<=time():raise RuntimeError('task lease expired before publication')
+            # Claim/cancel/terminal owner transitions share this gate. Each
+            # small file checkpoint needs fencing reads, not a workspace writer.
             yield
     thread=Thread(target=heartbeat,daemon=True);thread.start()
     try:
@@ -341,20 +394,24 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
                     workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
                     resume=resume,completed_batches=completed,completed_records=completed_records,
                     on_batch=commit if request['kind']=='fence-gap' else None)
+        check_heartbeat()
         terminal=str(result.get('status','completed')).lower()
         final=('cancelled' if is_cancelled() or terminal=='cancelled' else
                'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')
     except Exception:
-        if is_cancelled():final='cancelled'
+        if not heartbeat_failed.is_set() and is_cancelled():final='cancelled'
         else:
-            with gate.hold(),catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=?",(run_id,owner))
+            with gate.hold(),catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=? AND status='running'",(run_id,owner))
             raise
     finally:stop.set();thread.join(timeout=1)
     with gate.hold():
         with catalog.db() as db:
-            state=db.execute('SELECT owner,cancel_requested FROM window_task WHERE run_id=?',(run_id,)).fetchone()
-            if state and state[1]:final='cancelled'
-            changed=db.execute('UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=?',(final,run_id,owner)).rowcount
+            state=db.execute('SELECT owner,cancel_requested,status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+            check_heartbeat()
+            # Admission may have waited behind another workspace writer. An
+            # expired worker cannot promote its late result to completed.
+            if state and (state[1] or state[2]!='running' or state[3]<=time()):final='cancelled'
+            changed=db.execute("UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=? AND status='running'",(final,run_id,owner)).rowcount
         if changed and final=='completed' and not defer_retention:
             from ..result_retention import clean_completed_run
             clean_completed_run(Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run,final)

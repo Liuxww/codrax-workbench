@@ -53,7 +53,7 @@ def guarded_probes(monkeypatch,payload):
     assert 'payload' not in reads
     assert not decoded
     assert reads
-    assert set(reads)<=set(('cancel_requested','owner','run_id'))
+    assert set(reads)<=set(('cancel_requested','owner','run_id','status','lease_until'))
 
 
 def write(database,statement,args=(),connect=None):
@@ -71,11 +71,13 @@ def test_execute_large_payload_live_probe_and_publication_fence(tmp_path,monkeyp
             original=db.execute('SELECT * FROM window_task WHERE run_id=?',(run_id,)).fetchone()
         owner=original[5]
         with guarded_probes(monkeypatch,payload) as proof:
+            before_probes=len(proof['connections'])
             for _ in range(32):assert cancelled() is False
             # A connection is still created in the thread doing each probe;
             # no cross-thread connection reuse is introduced by this change.
             with ThreadPoolExecutor(2) as pool:
                 assert list(pool.map(lambda _:cancelled(),range(16)))==[False]*16
+            assert len(proof['connections'])-before_probes==48
             with publication_guard():pass
             write(database,'UPDATE window_task SET cancel_requested=2 WHERE run_id=?',(run_id,),proof['connect'])
             assert cancelled() is True
@@ -93,7 +95,6 @@ def test_execute_large_payload_live_probe_and_publication_fence(tmp_path,monkeyp
                 with publication_guard():pass
             write(database,'INSERT INTO window_task VALUES(?,?,?,?,?,?,?)',original,proof['connect'])
             assert cancelled() is False
-            assert len(proof['connections'])>=58
             observations.append(proof)
         return dict(status='partial')
     monkeypatch.setattr(mode_execution,'run_rows',working)

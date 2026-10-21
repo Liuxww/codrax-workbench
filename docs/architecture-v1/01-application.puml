@@ -10,6 +10,9 @@ class AnalysisApplication <<service>> {
   +job_names.display_name(metadata): source label frozen at submission; read-only legacy projection
   +cancel(task, actor): CancelReceipt
   +resume(task, actor): TaskRef
+  +window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write
+  +heartbeat: committed live-owner CAS renewal; bounded contention retry; expired owners cannot publish
+  +run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative
 }
 class ActorContext <<value>> {
   +user_id: UserId

@@ -2003,3 +2003,12 @@ window population 只从所选长帧／明确所属 stage 取长帧 primary，�
 独立 child 提交保事实，不再触发 no_frame／unknown-long 的应用未送显覆盖。短帧保存显式 native
 未知／正提交主结论，关闭报告 legacy no-swap 再推导；drawing-gap 原优先级保留。
 presentation_claim=false，不把 swap 升级为显示已呈现。源码先行交付，不宣称未运行的 ABI／完整构建通过。
+
+### 2026-10-21：工具检查点发布去除热路径租约写锁
+
+- 确认 `native_tools -> publication_guard -> Catalog.db` 的竞争是检查点发布续租，
+  不是纯日志写入。沿用任务文件门禁和只读控制字段校验，将续租集中在可靠 heartbeat。
+- 日志仅在 `run_store.append_event` 局部降级；不全局吞 `Catalog.db` 或结果写入异常，
+  不修改 C++ 分析规则、预算、事实缓存身份和冻结分析基线。
+- 行为测试使用真实 WAL writer 占锁验证检查点仍能发布，同时验证取消、owner 替换、
+  到期租约和必要数据库错误仍会阻止非法完成；另测日志失败后的编排完成状态。

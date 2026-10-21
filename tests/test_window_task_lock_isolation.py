@@ -1,0 +1,188 @@
+"""Actual SQLite contention must not make each publication a shared writer."""
+from contextlib import closing
+import json
+import sqlite3
+import time
+
+import pytest
+
+from perfsage.vnext import catalog as catalog_module
+from perfsage.vnext import window_tasks as tasks
+
+
+def submitted(tmp_path):
+    trace=tmp_path/'controlled.ftrace';trace.write_text('# task control fixture\n',encoding='utf-8')
+    workspace=tmp_path/'tasks'
+    task=tasks.submit_window_task(workspace,'lock-isolation',[
+        dict(trace=str(trace),application_name='controlled',start_ms=1,end_ms=2)],
+        kind='fence-gap',configuration={'workers':1})
+    database=workspace/'catalog.sqlite'
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0]=='wal'
+    return workspace,task['run_id'],database
+
+
+def update(database,sql,args=()):
+    with closing(sqlite3.connect(str(database))) as db:
+        with db:db.execute(sql,args)
+
+
+def test_real_wal_writer_does_not_block_publication_or_checkpoint(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path)
+    writes=[];acquire=catalog_module._acquire_transaction
+    def acquiring(db):writes.append(time.monotonic());return acquire(db)
+    monkeypatch.setattr(catalog_module,'_acquire_transaction',acquiring)
+    def working(rows,run,*,publication_guard,on_batch,**kwargs):
+        with closing(sqlite3.connect(str(database))) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            before=len(writes);started=time.monotonic()
+            try:
+                # This is the same guard supplied to native_tools.ToolSession.
+                for _ in range(5):
+                    with publication_guard():pass
+                on_batch(rows[0]['trace'],[dict(window={'row':rows[0]['row']},status='completed')])
+                assert len(writes)==before
+                assert time.monotonic()-started<1
+            finally:writer.rollback()
+        return {'status':'completed'}
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    result=tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    assert result['status']=='completed'
+    saved=list((workspace/run_id).glob('checkpoint-*.json'))
+    assert len(saved)==1 and json.loads(saved[0].read_text(encoding='utf-8'))[0]['status']=='completed'
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('completed',0)
+    # Claim and terminal status are still authoritative writes.
+    assert len(writes)>=2
+
+
+@pytest.mark.parametrize('change,arguments,message',[
+    ('lease_until=?',(0,),'expired'),
+    ('owner=?',('replacement-owner',),'superseded'),
+    ('cancel_requested=?',(1,),'cancelled'),
+    ('status=?',('partial',),'running'),
+])
+def test_publication_rejects_expired_superseded_cancelled_or_nonrunning_task(
+        tmp_path,monkeypatch,change,arguments,message):
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path)
+    def working(rows,run,*,publication_guard,**kwargs):
+        with closing(sqlite3.connect(str(database))) as db:
+            original=db.execute('SELECT status,cancel_requested,owner,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+        update(database,'UPDATE window_task SET '+change+' WHERE run_id=?',arguments+(run_id,))
+        try:
+            with pytest.raises(RuntimeError,match=message):
+                with publication_guard():pytest.fail('invalid owner published')
+        finally:
+            update(database,'UPDATE window_task SET status=?,cancel_requested=?,owner=?,lease_until=? WHERE run_id=?',original+(run_id,))
+        with publication_guard():pass
+        return {'status':'partial'}
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    assert tasks.execute_window_task(workspace,run_id,defer_retention=True)['status']=='partial'
+
+
+def test_actual_cancelled_task_can_resume_saved_checkpoint_without_new_payload(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path);attempts=[]
+    with closing(sqlite3.connect(str(database))) as db:
+        frozen=db.execute('SELECT payload FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+    def working(rows,run,*,publication_guard,on_batch,cancelled,resume,completed_batches,**kwargs):
+        if not attempts:
+            on_batch(rows[0]['trace'],[dict(window={'row':rows[0]['row']},status='completed')])
+            assert tasks.cancel_window_task(workspace,run_id)['status']=='running'
+            assert cancelled() is True
+            with pytest.raises(RuntimeError,match='cancelled'):
+                with publication_guard():pytest.fail('cancelled task published')
+            attempts.append('cancelled');return {'status':'cancelled'}
+        assert resume and completed_batches[rows[0]['trace']][0]['status']=='completed'
+        with publication_guard():pass
+        attempts.append('resumed');return {'status':'completed'}
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    assert tasks.execute_window_task(workspace,run_id,defer_retention=True)['status']=='cancelled'
+    assert tasks.execute_window_task(workspace,run_id,resume=True,defer_retention=True)['status']=='completed'
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT payload,cancel_requested,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==(frozen,0,0)
+    assert attempts==['cancelled','resumed']
+
+
+def test_python310_style_busy_without_errorcode_does_not_replay_transaction_body(tmp_path,monkeypatch):
+    store=catalog_module.Catalog(tmp_path/'catalog.sqlite');store.initialize()
+    original=sqlite3.connect;attempts=[];bodies=[]
+    class Connection:
+        def __init__(self,*args,**kwargs):self.connection=original(*args,**kwargs)
+        def __getattr__(self,name):return getattr(self.connection,name)
+        def execute(self,sql,*args):
+            if sql=='BEGIN IMMEDIATE':
+                attempts.append(sql)
+                if len(attempts)==1:
+                    error=sqlite3.OperationalError('database is locked')
+                    assert getattr(error,'sqlite_errorcode',None) is None
+                    raise error
+            return self.connection.execute(sql,*args)
+    monkeypatch.setattr(catalog_module.sqlite3,'connect',Connection)
+    with store.db() as db:
+        bodies.append('once');assert db.in_transaction
+    assert len(attempts)==2 and bodies==['once']
+
+
+def test_heartbeat_retries_real_writer_contention_within_live_lease(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path)
+    monkeypatch.setattr(tasks,'TASK_LEASE_SECONDS',2)
+    monkeypatch.setattr(tasks,'HEARTBEAT_INTERVAL_SECONDS',.02)
+    monkeypatch.setattr(tasks,'HEARTBEAT_RETRY_SECONDS',.01)
+    monkeypatch.setattr(catalog_module,'LOCK_WAIT_SECONDS',.04)
+    def lease():
+        with closing(sqlite3.connect(str(database))) as db:
+            return db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+    def working(rows,run,*,publication_guard,cancelled,**kwargs):
+        with closing(sqlite3.connect(str(database))) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            original=writer.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+            try:
+                time.sleep(.18)
+                assert cancelled() is False
+                with publication_guard():pass
+                assert lease()==original
+            finally:writer.rollback()
+        deadline=time.monotonic()+1
+        while lease()<=original and time.monotonic()<deadline:time.sleep(.01)
+        assert lease()>original
+        with publication_guard():pass
+        return {'status':'completed'}
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    assert tasks.execute_window_task(workspace,run_id,defer_retention=True)['status']=='completed'
+
+
+def test_heartbeat_never_revives_expired_lease_after_real_writer_lock(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path);observed=[]
+    monkeypatch.setattr(tasks,'TASK_LEASE_SECONDS',.15)
+    monkeypatch.setattr(tasks,'HEARTBEAT_INTERVAL_SECONDS',.02)
+    monkeypatch.setattr(tasks,'HEARTBEAT_RETRY_SECONDS',.01)
+    monkeypatch.setattr(catalog_module,'LOCK_WAIT_SECONDS',.04)
+    def working(rows,run,*,publication_guard,cancelled,**kwargs):
+        with closing(sqlite3.connect(str(database))) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            before=writer.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+            try:time.sleep(.3)
+            finally:writer.rollback()
+        deadline=time.monotonic()+1
+        while True:
+            try:cancelled()
+            except RuntimeError:break
+            if time.monotonic()>deadline:pytest.fail('expired heartbeat was not surfaced')
+            time.sleep(.01)
+        with closing(sqlite3.connect(str(database))) as db:
+            after=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        assert after==before and after<time.time()
+        with pytest.raises(RuntimeError):
+            with publication_guard():pytest.fail('expired heartbeat published')
+        observed.append(True)
+        cancelled()  # The authoritative task invocation must fail visibly.
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    with pytest.raises(RuntimeError):tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    assert observed==[True]
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)

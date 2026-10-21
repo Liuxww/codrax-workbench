@@ -2,6 +2,7 @@
 from pathlib import Path
 from time import time
 import json
+import logging
 import os
 from . import ENGINE_VERSION
 from time import time
@@ -25,6 +26,22 @@ def read_json(path):
     return read_result(path)
 
 def append_event(run, **payload):
-    row=dict(timestamp=time(),engine=ENGINE_VERSION,**payload)
-    with (Path(run)/'events.jsonl').open('a',encoding='utf-8',newline='\n') as stream:
-        stream.write(json.dumps(row,ensure_ascii=False,separators=(',',':'))+'\n')
+    """Best-effort telemetry; never the task's checkpoint or control journal."""
+    try:
+        row=dict(timestamp=time(),engine=ENGINE_VERSION,**payload)
+        text=json.dumps(row,ensure_ascii=False,separators=(',',':'))+'\n'
+        with (Path(run)/'events.jsonl').open('a',encoding='utf-8',newline='\n') as stream:
+            stream.write(text)
+        return True
+    except (OSError,TypeError,ValueError) as exc:
+        # Analysis artifacts and task state use their own durable publication
+        # APIs. A progress-event failure must not turn their success into a
+        # failed unit. Do not serialize the payload again in the warning.
+        try:
+            logging.getLogger('perfsage.vnext').warning(
+                'stage=event_log status=unavailable error_type=%s errno=%s',
+                type(exc).__name__,getattr(exc,'errno',None))
+        except Exception:
+            # A failing logging handler is also non-authoritative telemetry.
+            pass
+        return False

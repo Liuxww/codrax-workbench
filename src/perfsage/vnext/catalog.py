@@ -23,6 +23,14 @@ CREATE TABLE IF NOT EXISTS investigation_result(action_id TEXT PRIMARY KEY,plan_
 LOCK_WAIT_SECONDS=30
 
 
+def is_database_contention(error):
+    """Recognize SQLite BUSY/LOCKED, including Python 3.8–3.10 errors."""
+    if not isinstance(error,sqlite3.OperationalError):return False
+    code=getattr(error,'sqlite_errorcode',None)
+    return ((code & 255) in (5,6) if isinstance(code,int) else
+            any(reason in str(error).lower() for reason in ('locked','busy')))
+
+
 def _acquire_transaction(connection):
     """Retry acquisition only; never replay a yielded transaction body."""
     deadline=monotonic()+LOCK_WAIT_SECONDS
@@ -36,10 +44,7 @@ def _acquire_transaction(connection):
                 operation()
                 break
             except sqlite3.OperationalError as exc:
-                code=getattr(exc,'sqlite_errorcode',None)
-                contention=((code & 255) in (5,6) if isinstance(code,int)
-                            else any(reason in str(exc).lower() for reason in ('locked','busy')))
-                if not contention or monotonic()>=deadline:raise
+                if not is_database_contention(exc) or monotonic()>=deadline:raise
                 connection.rollback()
                 sleep(min(.02,max(0,deadline-monotonic())))
     connection.execute('PRAGMA busy_timeout=30000')
@@ -71,7 +76,7 @@ class Catalog:
                     connection.executescript(SCHEMA+problem_identity.SCHEMA+extra_schema)
                     break
                 except sqlite3.OperationalError as exc:
-                    if not any(s in str(exc).lower() for s in ('locked','busy')) or monotonic()>=deadline:raise
+                    if not is_database_contention(exc) or monotonic()>=deadline:raise
                     connection.rollback();sleep(.02)
             _acquire_transaction(connection)
             problem_identity.migrate(connection)
