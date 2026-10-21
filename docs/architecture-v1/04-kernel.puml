@@ -204,6 +204,7 @@ class DependencyInvestigator <<C++>> {
   +DependencyFactPlan: nodes, requests, request_ranges, remaining_budget
   +bind parent kernel priority_relation witness; preserve child local verdict and per-waiter context
   +bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128
+  +blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
@@ -236,6 +237,7 @@ class StatisticsProjector <<C++>> {
   +project_root_cause_categories(final supported causes): narrow cause refs; source+observation union and per-app counts; original groups retained
   +shared canonical cause identity: strip timestamp/vsyncID/instanceID only; bounded nested root depth8
   +cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved
+  +project_window_categories + window_scope_identity: same cause builder, source-window union; version-tagged finite-number canonical identity
 }
 class AnalysisBatch <<value>> {
   +scope_requests: ScopeRequests
@@ -327,6 +329,7 @@ class NativeUnitOutcome <<value>> {
   +WAIT-HOST-R2 design: explicit empty native owner outslot valid; no-slot refuses optional attachment; owner outlives native tree/ref/text [integration pending]
   +root_cause_display / blocked_subject: native names with original call refs; raw facts retained
   +root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies
+  +Fence root categories: explicit native window/source/scope refs; same admitted cause builder; source-window count union; original saved outcomes retained
 }
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts
@@ -335,6 +338,7 @@ class NativeFrameLocalConclusion <<C++>> {
   +authorize(existing absolute kernel result, exact scope, policy): frame-local observation
   +explicit domain / source / observation / tid / half-open scope; complete scheduler; unknown=0
   +specific function first; uninstrumented Running only -> thread work; no synthetic call
+  +shared thread_running_rejection / thread_running_observation with complete no-work-call blocker Running; specific causes and exclusions first
   +causal_claim=false; relative hypotheses / primary / statistics unchanged
 }
 class NativeFrameSupplementary <<C++>> {

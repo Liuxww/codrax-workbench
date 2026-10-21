@@ -23,6 +23,26 @@ def io_object_label(detail):
     return None
 
 
+def blocker_state_text(observation):
+    """Display native-selected observations, without selecting a state here."""
+    if not isinstance(observation,dict) or observation.get('schema')!='native-blocker-state-observation/1':return ''
+    measured=[]
+    for row in observation.get('components') or []:
+        if not isinstance(row,dict):continue
+        amount=row.get('observed_ns');label=row.get('label')
+        if not isinstance(label,str) or not isinstance(amount,(int,float)) or isinstance(amount,bool) or not math.isfinite(amount) or amount<0:continue
+        text='%s %.3f ms'%(label,amount/1e6)
+        obj=io_object_label(row.get('io_detail'))
+        if obj:text+='（'+obj+'）'
+        measured.append(text)
+    if not measured:return ''
+    coverage=observation.get('coverage') or {}
+    unknown=coverage.get('unknown_ns') if isinstance(coverage,dict) else None
+    if isinstance(unknown,(int,float)) and not isinstance(unknown,bool) and math.isfinite(unknown) and unknown>0:
+        measured.append('未知 %.3f ms'%(unknown/1e6))
+    return '阻塞线程状态：'+'；'.join(measured)
+
+
 def saved_io_objects(cause):
     """Read saved nested/merged IO facts; retain identities and estimates intact."""
     output=[];seen=set();visited=set()
@@ -31,7 +51,12 @@ def saved_io_objects(cause):
         visited.add(id(row))
         detail=row.get('io_detail') or {}
         if not isinstance(detail,dict):detail={}
-        for item in ([detail]+list(detail.get('other_files') or [])+list(row.get('io_objects') or [])):
+        observation=(row.get('sleep_detail') or {}).get('blocker_state_observation') or row.get('blocker_state_observation') or {}
+        observed_io=[]
+        if isinstance(observation,dict) and observation.get('schema')=='native-blocker-state-observation/1':
+            observed_io=[item['io_detail'] for item in observation.get('components') or []
+                         if isinstance(item,dict) and isinstance(item.get('io_detail'),dict)]
+        for item in ([detail]+list(detail.get('other_files') or [])+list(row.get('io_objects') or [])+observed_io):
             label=io_object_label(item)
             if label is None:continue
             projected=dict(item,file=label)

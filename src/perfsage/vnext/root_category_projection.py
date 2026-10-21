@@ -10,6 +10,7 @@ from ..analysis.model_candidates import is_llm_candidate
 
 SCHEMA = 'native-root-cause-categories/1'
 COUNT_BASIS = 'target_source_observation_id_union_not_function_calls'
+WINDOW_COUNT_BASIS = 'target_source_window_id_union_not_scope_count'
 LOG = logging.getLogger(__name__)
 
 
@@ -43,7 +44,7 @@ def _admitted(cause, field):
              (field == 'native_frame_explanations' and cause.get('impact_admission') == 'admitted')))
 
 
-def resolve_cause(member, category, index):
+def resolve_cause(member, category, index, *, application_context=None):
     """Return one outer/root/chain tuple or a bounded diagnostic token."""
     member, category = _obj(member), _obj(category)
     key = (member.get('source_id'), member.get('observation_id'))
@@ -88,7 +89,7 @@ def resolve_cause(member, category, index):
     if (_mechanism(root) != ref['mechanism'] or ref['mechanism'] != category.get('mechanism') or
             not _admitted(root, field) or (thread is not None and thread != member.get('thread_id'))):
         return None, 'terminal_cause_conflict'
-    app = _obj(finding.get('scope')).get('application') or _obj(finding.get('scope')).get('application_name')
+    app = application_context if application_context is not None else (_obj(finding.get('scope')).get('application') or _obj(finding.get('scope')).get('application_name'))
     if member.get('application') and app and member['application'] != app:
         return None, 'application_identity_conflict'
     return (finding, outer, root, chain), None
@@ -129,7 +130,7 @@ def _proposals(finding, member, root):
     return output
 
 
-def _sample(finding, member, category, resolved, frame, unique_observation):
+def _sample(finding, member, category, resolved, frame, unique_observation, *, display_identity=None):
     from .root_cause_report import _sample as saved_sample
     from .legacy_report_adapter import _hypothesis_title
     _, outer, root, chain = resolved
@@ -152,7 +153,7 @@ def _sample(finding, member, category, resolved, frame, unique_observation):
     target = dict(_obj(frame.get('target')), analysis_results=[dict(root_cause=title,
         root_cause_id=_mechanism(outer), status=outer.get('status') or 'supported',
         evidence='；'.join(evidence), impact_duration_ns=_number(member.get('impact_duration_ns')))])
-    local_frame = dict(frame, frame_key=finding['observation_id'] if unique_observation else None, target=target)
+    local_frame = dict(frame, frame_key=display_identity if display_identity is not None else finding['observation_id'] if unique_observation else None, target=target)
     view = saved_sample(scoped, local_frame, [], {})
     view['category_member'] = True
     view['app_name'] = _text(member.get('application')) or view['app_name']
@@ -170,11 +171,64 @@ def _sample(finding, member, category, resolved, frame, unique_observation):
     return view
 
 
-def project_categories(result, frames, *, max_cases=200, max_samples=6):
+def _window_lookup(result):
+    index = defaultdict(list)
+    for row in _rows(result.get('windows') or result.get('window_calculations')):
+        if not isinstance(row, dict) or not isinstance(row.get('window_id'), str):
+            continue
+        source = row.get('window_source_id') or _obj(row.get('raw_trace_window')).get('source_id')
+        if source is None or isinstance(source, str):
+            index[(source, row['window_id'])].append(row)
+    return index
+
+
+def _window_member(member, index):
+    """Resolve a native window/detail locator, never a synthetic frame index."""
+    window_ref, finding_ref = _obj(member.get('window_ref')), _obj(member.get('finding_ref'))
+    source, identity = member.get('source_id'), window_ref.get('window_id')
+    if not isinstance(source, str) or window_ref.get('source_id') != source or not isinstance(identity, str):
+        return None, 'window_reference_incomplete'
+    windows = index.get((source, identity), ())
+    if len(windows) != 1:
+        return None, 'window_reference_missing_or_ambiguous'
+    window = windows[0]
+    if window_ref.get('input_row') != _obj(window.get('window')).get('row'):
+        return None, 'window_input_reference_conflict'
+    position = finding_ref.get('index')
+    details = _rows(window.get('details'))
+    if finding_ref.get('field') != 'details' or type(position) is not int or not 0 <= position < len(details):
+        return None, 'window_detail_reference_missing'
+    finding = _obj(details[position])
+    observation = member.get('observation_id')
+    if finding.get('source_id') != source or finding.get('observation_id') != observation:
+        return None, 'window_detail_identity_conflict'
+    scope = finding.get('scope_identity')
+    if not isinstance(scope, dict) or sum(isinstance(row, dict) and row.get('source_id') == source and
+            row.get('observation_id') == observation and row.get('scope_identity') == scope
+            for row in _rows(window.get('observations'))) != 1:
+        return None, 'window_scope_identity_missing_or_ambiguous'
+    bindings = [row for row in _rows(window.get('category_scope_refs')) if isinstance(row, dict) and
+        row.get('source_id') == source and row.get('observation_id') == observation and
+        row.get('scope_identity_id') == finding_ref.get('scope_identity_id') and
+        row.get('admission') in ('selected_long_frame', 'supported_gap_primary')]
+    cause_ref = _obj(member.get('cause_ref'))
+    if not any(row.get('admission') == 'selected_long_frame' or all(
+            _obj(row.get('cause_ref')).get(key) == cause_ref.get(key)
+            for key in ('field', 'index', 'id', 'signature_key')) for row in bindings):
+        return None, 'window_native_admission_reference_missing'
+    return (finding, window), None
+
+
+def project_categories(result, frames, *, max_cases=200, max_samples=6, window_frames=None):
     """Use the native directory; absent/unknown schemas keep the old report."""
     directory = _obj(result.get('root_cause_categories'))
     if directory.get('schema') != SCHEMA:
         return None
+    window_domain = directory.get('observation_domain') == 'fence_window'
+    if window_domain and window_frames is None:
+        return None
+    windows = _window_lookup(result) if window_domain else {}
+    expected_basis = WINDOW_COUNT_BASIS if window_domain else COUNT_BASIS
     findings = [row for row in _rows(result.get('findings')) if isinstance(row, dict) and row.get('side') == 'target']
     index, observations = defaultdict(list), Counter()
     for finding in findings:
@@ -185,13 +239,24 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6):
                            if isinstance(row, dict) and isinstance(row.get('id'), str))
     for category_index, category in enumerate(_rows(directory.get('categories'))[:max_cases]):
         if (not isinstance(category, dict) or not isinstance(category.get('id'), str) or not category['id'] or category_ids[category['id']] != 1 or
-                category.get('count_basis') != COUNT_BASIS or
+                category.get('count_basis') != expected_basis or
                 type(category.get('observation_count')) is not int or category['observation_count'] < 0):
             diagnostics['category_invalid'] += 1;continue
-        resolved, unresolved = {}, 0
+        resolved, display_windows, unresolved = {}, {}, 0
         members = _rows(category.get('members'))
         for position, member in enumerate(members):
-            bound, error = resolve_cause(member, category, index)
+            if window_domain:
+                located, error = _window_member(_obj(member), windows)
+                if located:
+                    finding, window = located
+                    scoped_index = {(member.get('source_id'), member.get('observation_id')): [finding]}
+                    bound, error = resolve_cause(member, category, scoped_index,
+                        application_context=_obj(window.get('window')).get('application_name'))
+                    display_windows[position] = window
+                else:
+                    bound = None
+            else:
+                bound, error = resolve_cause(member, category, index)
             if error:
                 diagnostics[error] += 1;unresolved += 1
             else:
@@ -216,14 +281,22 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6):
         for position in chosen:
             member = members[position];finding = resolved[position][0]
             identity = 'category-%d-member-%d' % (category_index, position)
-            frame = frames.get(finding['observation_id'], {}) if observations[finding['observation_id']] == 1 else {}
-            view = _sample(finding, member, category, resolved[position], frame, observations[finding['observation_id']] == 1)
+            if window_domain:
+                window = display_windows[position]
+                frame = window_frames.get((member['source_id'], window['window_id']), {})
+                view = _sample(finding, member, category, resolved[position], frame, False,
+                               display_identity=frame.get('frame_key'))
+                view['window_ref'] = dict(member['window_ref'])
+            else:
+                frame = frames.get(finding['observation_id'], {}) if observations[finding['observation_id']] == 1 else {}
+                view = _sample(finding, member, category, resolved[position], frame, observations[finding['observation_id']] == 1)
             samples[identity] = view;ids.append(identity)
             proposals.extend(view['proposals'])
         applications = [dict(app_name=_text(row.get('application')), observation_count=_number(row.get('observation_count')),
             source_count=_number(row.get('source_count'))) for row in _rows(category.get('application_distribution')) if isinstance(row, dict)]
         cases.append(dict(id=_text(category.get('id')), native_category=True, category_index=category_index,
             title=_text(category.get('title')), mechanism=_text(category.get('mechanism')),
+            observation_unit='window' if window_domain else 'target_observation',
             status='partial' if unresolved else 'supported', binding_incomplete=bool(unresolved),
             member_count=_number(category.get('observation_count')), source_count=_number(category.get('source_count')),
             sample_ids=ids, samples_omitted=max(0, len(members)-len(ids)),
@@ -237,3 +310,61 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6):
     return dict(cases=cases, samples=samples, schema=SCHEMA,
         cases_omitted=max(0, len(_rows(directory.get('categories')))-max_cases),
         unresolved_refs=sum(diagnostics.values()))
+
+
+def attach_window_categories(report, result, window_frames, *, max_cases=200):
+    """Reuse category rendering over explicitly native-bound window facts."""
+    directory = _obj(result.get('root_cause_categories'))
+    if directory.get('schema') != SCHEMA or directory.get('observation_domain') != 'fence_window':
+        return
+    projected = project_categories(result, {}, max_cases=max_cases, window_frames=window_frames)
+    if projected is None:
+        return
+    view = report['root_cause_evidence']
+    cases = list(projected['cases'])
+    samples = projected['samples']
+    windows = _window_lookup(result)
+    # These are saved, uncategorized window results, not newly inferred roots.
+    for position, entry in enumerate(_rows(directory.get('unclassified_window_refs'))[:max_cases]):
+        entry = _obj(entry);ref = _obj(entry.get('window_ref'))
+        source, identity = ref.get('source_id'), ref.get('window_id')
+        if not isinstance(identity, str) or source is not None and not isinstance(source, str):
+            continue
+        candidates = windows.get((source, identity), ())
+        if len(candidates) != 1:
+            continue
+        window = candidates[0]
+        if ref.get('input_row') != _obj(window.get('window')).get('row'):
+            continue
+        frame = _obj(window_frames.get((source, identity)))
+        sample = dict(_obj(view['samples'].get(frame.get('frame_key'))))
+        if not sample:
+            continue
+        saved = _obj(window.get('native_window_conclusion'))
+        direct = _obj(entry.get('conclusion_ref')).get('field') == 'native_window_conclusion' and bool(saved)
+        if direct:
+            from .legacy_report_adapter import _hypothesis_title
+            causes = [dict(title=_display_text(_hypothesis_title(saved)), evidence=_detail(saved),
+                mechanism=_mechanism(saved), status=saved.get('status') or 'not_recorded',
+                impact_duration_ns=None if saved.get('causal_claim') is False else _number(saved.get('impact_duration_ns')))]
+        else:
+            # Older native outputs retain their already-projected first result;
+            # no other frame mechanisms are copied under this window result.
+            causes = _rows(sample.get('causes'))[:1]
+        sample.update(causes=causes, category_member=True, window_outcome=True,
+            window_ref=dict(ref), objects=[], dependencies=[], checks=[], gaps=[], responsibility=[],
+            proposal_states=[], causes_omitted=0, checks_omitted=0, gaps_omitted=0)
+        if source:
+            sample['source_id'] = source
+        key = 'window-result-sample-%d' % position
+        samples[key] = sample
+        cases.append(dict(id='window-result-'+identity, native_window_outcome=True,
+            title=causes[0].get('title') if causes else '窗口结果尚未完整保存',
+            status=causes[0].get('status') if causes else 'not_recorded',
+            observation_unit='window', member_count=1, source_count=1 if source else None,
+            sample_ids=[key], causal_claim=saved.get('causal_claim') if direct else entry.get('causal_claim')))
+    view['cases'] = cases[:max_cases]
+    view['cases_omitted'] = projected['cases_omitted'] + max(0, len(cases)-max_cases) + max(0, len(_rows(directory.get('unclassified_window_refs')))-max_cases)
+    view['samples'].update(samples)
+    view['category_schema'] = SCHEMA
+    view['category_domain'] = 'fence_window'

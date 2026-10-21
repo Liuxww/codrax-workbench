@@ -19,9 +19,11 @@ def _hypothesis_title(hypothesis):
     detail=hypothesis.get('sleep_detail') or {}
     if (hypothesis.get('mechanism')=='synchronous_wait' and
             detail.get('blocker_thread_name') and detail.get('contribution_ns',0)>0):
-        return '%s被%s阻塞，阻塞线程根因待确认' % (
+        observation=detail.get('blocker_state_observation') or {}
+        summary=observation.get('summary') if isinstance(observation,dict) and observation.get('schema')=='native-blocker-state-observation/1' else None
+        return '%s被%s阻塞，%s' % (
             detail.get('blocked_function') or '主线程函数',
-            normalize_thread_name(detail['blocker_thread_name']))
+            normalize_thread_name(detail['blocker_thread_name']),summary or '阻塞线程根因待确认')
     if (hypothesis.get('mechanism')=='lock_contention' and
             hypothesis.get('status')!='supported' and
             hypothesis.get('reason')=='D状态增加，但没有可关联到D区间的caller证据'):
@@ -74,13 +76,19 @@ def _wait_evidence_text(h):
     sleep=h.get('sleep_detail') or {}
     if sleep:
         nested=sleep.get('root_cause') or {}
+        def with_observed_states(text):
+            from .result_formatting import blocker_state_text
+            measured=blocker_state_text(sleep.get('blocker_state_observation'))
+            return text+'；'+measured if measured else text
         context=(sleep.get('analysis_diagnostic') or {}).get('thread_business_context')
         if context:
             from .thread_business import describe
-            if context==nested.get('thread_business_context'):return wait_evidence_text(nested)
-            return describe(context)+'；'+wait_evidence_text(nested)
-        if nested.get('running_clue') and not sleep.get('cause'):return wait_evidence_text(nested)
-        return '%s；%s'%(sleep.get('cause',''),wait_evidence_text(nested))
+            if context==nested.get('thread_business_context'):return with_observed_states(wait_evidence_text(nested))
+            return with_observed_states(describe(context)+'；'+wait_evidence_text(nested))
+        if nested.get('running_clue') and not sleep.get('cause'):return with_observed_states(wait_evidence_text(nested))
+        return with_observed_states('%s；%s'%(sleep.get('cause',''),wait_evidence_text(nested)))
+    if h.get('mechanism')=='thread_high_load' and h.get('evidence_kind')=='observed_thread_running_without_work_calls':
+        return '已观测线程 Running %.3f ms'%(h['observed_work_ns']/1e6)
     f=h.get('function_detail') or {}
     if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
     lock=h.get('wait_detail') or {}

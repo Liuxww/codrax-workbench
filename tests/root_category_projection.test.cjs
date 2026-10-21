@@ -42,3 +42,13 @@ const button={disabled:false,dataset:{rootAppPage:'1'},closest:()=>container};
 [...listeners][0]({target:{closest:()=>button}});
 assert(container.innerHTML.includes('app-20')&&!container.innerHTML.includes('app-40'));
 console.log('native categories: exact cause-only markup, conditional advice, units, legacy compatibility and bounded app pagination passed');
+const windowSample={...load,window_ref:{window_id:'native-window',source_id:'A',input_row:2},frame_key:'window-2'};
+const windowData={samples:{window:windowSample}};
+const windowHtml=ui.caseMarkup({...category,observation_unit:'window',member_count:1,sample_ids:['window']},windowData);
+assert(windowHtml.includes('关联窗口')&&windowHtml.includes('查看窗口'));
+assert(windowHtml.includes('该窗口的已保存取证')&&!windowHtml.includes('未记录逐帧配对'));
+const outcome=ui.caseMarkup({native_window_outcome:true,title:'已保存独立提交',status:'supported',causal_claim:false,
+    observation_unit:'window',sample_ids:['window']},windowData);
+assert(outcome.includes('1 个窗口')&&outcome.includes('窗口观测'));
+assert(!outcome.includes('应用分布')&&!outcome.includes('优化建议'));
+console.log('window directory: window units, exact card navigation, saved noncausal outcome retained');

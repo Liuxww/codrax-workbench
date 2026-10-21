@@ -70,12 +70,24 @@ def test_guest_without_request_uses_first_composition_after_draw_end(tmp_path):
     assert all((scope['start_ns'],scope['end_ns'])==expected[scope['thread_id']] for scope in analysis['scope_findings'])
     payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
     preview=payload['frame']['items'][0]['trace_evidence']['target']
-    names=[event['name'] for track in preview['tracks'] for event in track.get('events',[])]
-    assert any('起点边界 Fence' in name for name in names)
-    assert any('终点边界 Fence' in name for name in names)
-    assert any('起点边界 CompThread 帧' in name for name in names)
-    assert any('终点边界 CompThread 帧' in name for name in names)
-    assert '阈值' in preview['selection_note']
+    events=[event for track in preview['tracks'] if track['kind']=='slice' for event in track.get('events',[])]
+    # The authorized raw-Trace view keeps original calls; boundaries are overlays.
+    # Do not recreate synthetic renamed slices to satisfy the old display text.
+    for marker in decision['fence_markers']:
+        event=next(event for event in events if event.get('thread_id')==marker['thread_id'] and
+                   event.get('source_call_index')==marker['source_call_index'])
+        assert event['name']==marker['name']
+        assert event['source_id']=='bracket'
+        assert event['original_start_ns']==marker['original_start_ns']
+        assert event['original_end_ns']==marker['original_end_ns']
+        assert event['original_parent_call_index']==marker['original_parent_call_index']
+    assert not any('起点边界' in event['name'] or '终点边界' in event['name'] for event in events)
+    region=next(region for region in preview['interval_regions'] if region['label']=='Fence 对齐范围')
+    assert preview['start_ns']+round(region['start_ms']*1e6)==decision['fence_boundary']['start_ns']
+    assert preview['start_ns']+round(region['end_ms']*1e6)==decision['fence_boundary']['end_ns']
+    assert any(marker['label'].startswith('Fence 对齐范围起点') for marker in preview['milestones'])
+    assert any(marker['label'].startswith('Fence 对齐范围终点') for marker in preview['milestones'])
+    assert decision['threshold_ns']>0
 
 
 def test_window_end_inside_last_fence_keeps_its_complete_span(tmp_path):

@@ -1251,7 +1251,12 @@ Value summarize_content_submissions(const Value& paths,I start,I end,const Contr
     struct Group {Value sample;std::map<std::tuple<I,I,I>,Submission> submissions;};
     std::map<std::tuple<I,I,std::string>,Group> groups;
     for(const auto& path:paths.items()) {
-        check(control);const auto& producer=path.at("producer");
+        check(control);
+        // Fence matches also carry application/render pipeline paths. Those
+        // remain original context, but only a recorded producer is a submission.
+        if(!std::holds_alternative<Object>(path.data))continue;
+        const auto& producer=path.at("producer");
+        if(!std::holds_alternative<Object>(producer.data))continue;
         const I tid=producer.at("thread_id").integer(-1),a=producer.at("start_ns").integer(-1),b=producer.at("end_ns").integer(-1);
         if(tid<=0||a<start||a>=end||b<=a||path.at("description").text().empty())continue;
         auto& group=groups[{path.at("process_id").integer(-1),tid,path.at("path").text()}];

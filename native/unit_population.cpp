@@ -1804,7 +1804,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
     const auto* contribution_rows=array(get(investigation.display_evidence,"fence_window_contributions"));
     A calculations;
     for(const auto& [row_number,window]:windows) {
-        A details,observations;std::set<std::string> seen_findings,seen_frames;
+        A details,observations,category_scope_refs;std::map<std::string,I> seen_findings;std::set<std::string> seen_frames;
         const V* planned_decision=get(window.window,"frame_decision");
         if(!planned_decision&&!window.frame_decision.null())planned_decision=&window.frame_decision;
         const bool long_window=planned_decision&&str(*planned_decision,"kind")=="long_frame";
@@ -1846,7 +1846,20 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 {"unknown_ns",measured?V(measured->unknown_ns):V()},{"frame_links",V(std::move(links))}});
             const auto found=findings_by_scope.find(identity.json());if(found==findings_by_scope.end())continue;
             for(const auto* finding:found->second) {
-                if(seen_findings.insert(finding->json()).second)details.push_back(*finding);
+                const auto [detail_position,new_detail]=seen_findings.emplace(finding->json(),I(details.size()));
+                if(new_detail)details.push_back(*finding);
+                const I detail_index=detail_position->second;
+                const auto eligibility=[&](const char* admission,V cause_ref=V()) {
+                    if(source.empty()||observation.empty())return;
+                    V binding=O{{"source_id",source},{"observation_id",observation},
+                        {"scope_identity_id",grouping::window_scope_identity(identity)},
+                        {"detail_index",detail_index},{"admission",admission}};
+                    if(!cause_ref.null())binding["cause_ref"]=std::move(cause_ref);
+                    category_scope_refs.push_back(std::move(binding));
+                };
+                // The existing selected-long-frame domain admits the saved
+                // native causes; this adds refs, never a new decision.
+                if(long_window)eligibility("selected_long_frame");
                 const auto* primary=get(*finding,"primary_conclusion");
                 if(!primary||str(*primary,"status")!="supported")continue;
                 // A supported cause inside an ordinary short frame does not
@@ -1862,6 +1875,20 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                                int_at(row,"frame_end_ns").value_or(-1)>int_at(row,"gap_start_ns").value_or(-1))gap_scope=true;
                     }
                 if(!long_window&&!gap_scope)continue;
+                if(!long_window) {
+                    // A gap receipt supports this original primary only, not
+                    // every independently true cause within a short frame.
+                    const auto& primary_id=primary->at("id");
+                    const auto* hypotheses=array(get(*finding,"hypotheses"));
+                    std::optional<I> matched;bool conflict=false;
+                    if(hypotheses&&!primary_id.null())for(std::size_t n=0;n<hypotheses->size();++n)
+                        if((*hypotheses)[n].at("id").json()==primary_id.json()) {
+                            if(matched){conflict=true;break;}matched=I(n);
+                        }
+                    if(matched&&!conflict)eligibility("supported_gap_primary",O{
+                        {"field","hypotheses"},{"index",*matched},{"id",primary_id},
+                        {"signature_key",(*hypotheses)[std::size_t(*matched)].at("signature_key")}});
+                }
                 const auto mechanism=first_string(*primary,{"mechanism"});
                 const auto title=first_string(*primary,{"title","name","conclusion","mechanism"});
                 const auto signature=exact_signature(*primary);
@@ -2068,6 +2095,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             {"conclusion",conclusion},{"frame_count",static_cast<std::int64_t>(seen_frames.size())},
             {"frame_decision",std::move(frame_decision)},{"explanation_coverage",std::move(explanation)},
             {"details",V(std::move(details))},{"findings",V(std::move(findings))},
+            {"category_scope_refs",V(std::move(category_scope_refs))},
             {"observations",V(std::move(observations))},{"fence_markers",V(std::move(fence_markers))},
             {"resolution_statuses",V(std::move(resolution_statuses))},
             {"_native_explanation_coverage_inputs",coverage_inputs}});
@@ -2529,7 +2557,7 @@ V compose_business_result(const std::vector<const V*>& analyses,const V& reducti
                     if(!same_json(get(found->second,"window"),window))
                         throw std::runtime_error("conflicting native window inputs across units");
                     const auto old_status=str(found->second,"status"),new_status=str(calculation,"status");
-                    for(const auto* field:{"details","findings","observations","fence_markers","resolution_statuses"})
+                    for(const auto* field:{"details","findings","observations","fence_markers","resolution_statuses","category_scope_refs"})
                         append_unique(found->second,calculation,field);
                     if(old_status!="analyzed"&&new_status=="analyzed") {
                         found->second["status"]="analyzed";
@@ -2584,6 +2612,7 @@ V compose_business_result(const std::vector<const V*>& analyses,const V& reducti
         if(!merged_windows.empty())throw std::runtime_error("native window calculation is outside frozen input rows");
         result["window_calculations"]=V(std::move(ordered));
         project_window_execution(result);
+        grouping::project_window_categories(result);
     } else if(str(frozen_input,"kind")=="startup") {
         std::map<std::string,V> startups;A findings,errors;std::set<std::string> finding_ids,error_ids;
         std::int64_t cache_hits=0;std::size_t startup_unit_count=0;A local_startup_windows;

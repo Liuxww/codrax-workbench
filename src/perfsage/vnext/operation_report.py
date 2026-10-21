@@ -43,6 +43,7 @@ def previews(result, *, frame_items=()):
     payload=result.get('operation_frame_observations')
     if not payload:return None
     sources={row['source_id']:row for row in result.get('sources',[])}
+    source_sides={row.get('side') or row.get('role') for row in sources.values()}
     applications={(row.get('source_id'),row.get('thread_id')):(row.get('scope') or {}).get('application')
                   for row in result.get('findings',[]) if (row.get('scope') or {}).get('application')}
     groups=defaultdict(list)
@@ -108,8 +109,18 @@ def previews(result, *, frame_items=()):
                     for index,frame in enumerate(frames)]
             model=build_trial(mapped['target'],mapped['baseline'])
             body+='<section class="timeline-trial operation-execution" data-operation-capture="%s"><h3>执行 %s</h3>'%(text(execution),text(execution))
-            body+='<div class="operation-population"><span>目标 <strong>%d</strong> 帧</span><span>基线 <strong>%d</strong> 帧</span><span>同一操作内汇总所有 Trace 片段</span></div>'%(len(mapped['target']),len(mapped['baseline']))
             covered=[row for row in cover_groups[(app,case,ordinal,operation)] if str(row['scope']['test_case_execution_id'])==execution]
+            labels=[]
+            for side,label in (('target','目标'),('baseline','基线')):
+                values=[row for row in covered if row['side']==side]
+                if mapped[side]: message='展示 %d 帧'%len(mapped[side])
+                elif values:
+                    message=('已匹配但暂无可展示帧' if any(row.get('matched',0)>0 for row in values) else
+                        '操作范围内暂无可展示帧' if any(row.get('status')=='observed' for row in values) else
+                        '操作范围或来源暂不可用')
+                else: message='缺少该操作记录' if side in source_sides else '未提供此侧数据'
+                labels.append(label+' '+message)
+            body+='<div class="operation-population">%s</div>'%escape('；'.join(labels))
             for side,label in (('target','目标'),('baseline','基线')):
                 values=[row for row in covered if row['side']==side]
                 if values:

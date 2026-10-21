@@ -42,7 +42,10 @@ std::string label_at(const V& hypothesis,std::size_t depth) {
         if(subject.empty())subject="线程";
         if(!blocker.empty()) {
             const auto& nested=field(detail,"root_cause");
-            const auto reason=mechanism=="sleep_dependency"&&str(nested,"status")=="supported"?label_at(nested,depth+1):"阻塞线程根因待确认";
+            const auto& observation=field(detail,"blocker_state_observation");
+            const auto observed_summary=str(observation,"schema")=="native-blocker-state-observation/1"?str(observation,"summary"):std::string();
+            const auto reason=mechanism=="sleep_dependency"&&str(nested,"status")=="supported"?label_at(nested,depth+1):
+                observed_summary.empty()?"阻塞线程根因待确认":observed_summary;
             return subject+"被"+blocker+"阻塞，"+reason;
         }
         const auto cause=str(detail,"cause");return cause.empty()?"原因待确认":cause;
@@ -53,6 +56,9 @@ std::string label_at(const V& hypothesis,std::size_t depth) {
         {"network_response_wait","网络响应等待"},{"network_transfer","网络响应接收耗时"},
         {"network_processing","网络响应处理耗时"},{"network_wait","网络等待阻塞关键路径"}};
     if(const auto found=labels.find(mechanism);found!=labels.end())return found->second;
+    if(mechanism=="thread_high_load"&&str(hypothesis,"evidence_kind")=="observed_thread_running_without_work_calls") {
+        const auto title=str(hypothesis,"title");return title.empty()?"线程高负载":title;
+    }
     if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=cause_identity::function_name(name);return (name.empty()?"线程":name)+"高负载";}
     if(mechanism=="lock_contention") {auto caller=str(field(hypothesis,"wait_detail"),"caller");return (caller.empty()?"线程":caller)+"锁竞争";}
     if(mechanism=="io_blocking") {
@@ -280,7 +286,13 @@ void project_conclusion_display(V& finding) {
 namespace {
 // A presentation directory over admitted causes. Diagnostic/validation groups
 // and their original accounting are deliberately left intact.
-V root_categories(const std::vector<const V*>& selected,const A& original_groups) {
+struct CategoryInput {
+    const V* finding=nullptr;
+    const V* window=nullptr;
+    const V* eligibility=nullptr;
+    I detail_index=-1;
+};
+V root_categories(const std::vector<CategoryInput>& selected,const A& original_groups,bool window_domain=false) {
     struct App {std::set<std::string> observations,sources;std::vector<I> samples;};
     struct Category {
         std::string mechanism,title;V signature;A members;
@@ -296,11 +308,24 @@ V root_categories(const std::vector<const V*>& selected,const A& original_groups
         for(const auto& ref:rows(field(group,"hypothesis_refs")))groups_by_hypothesis[string(&ref)].push_back(str(group,"id"));
     }
     std::vector<Category> categories;std::map<std::string,std::size_t> positions;A unresolved;
-    for(const auto* finding:selected) {
+    for(const auto& input:selected) {
+        const auto* finding=input.finding;
         const auto source=str(*finding,"source_id"),observation=str(*finding,"observation_id");
+        const auto window_id=input.window?str(*input.window,"window_id"):std::string();
+        const auto counted_observation=window_domain?window_id:observation;
         auto application=str(field(*finding,"scope"),"application");
         if(application.empty())application=str(field(*finding,"scope"),"application_name");
+        if(window_domain) {
+            const auto target_app=str(field(*input.window,"window"),"application_name");
+            if(!target_app.empty())application=target_app;
+        }
         const auto add=[&](const V& cause,const char* family,std::size_t index,bool explanation) {
+            if(input.eligibility&&str(*input.eligibility,"admission")=="supported_gap_primary") {
+                const auto& allowed=field(*input.eligibility,"cause_ref");
+                if(std::string(family)!="hypotheses"||int_at(allowed,"index").value_or(-1)!=I(index)||
+                    field(allowed,"id").json()!=field(cause,"id").json()||
+                    field(allowed,"signature_key").json()!=field(cause,"signature_key").json())return;
+            }
             if(model(cause)||str(cause,"source")=="codrax"||str(cause,"source")=="model")return;
             const auto admission=str(cause,"impact_admission");
             if(admission=="below_threshold"||admission=="not_quantified")return;
@@ -327,7 +352,7 @@ V root_categories(const std::vector<const V*>& selected,const A& original_groups
                 {"signature_key",field(cause,"signature_key")},{"mechanism",mechanism},{"path",cause_path},
                 {"role",explanation?"independent_native_explanation":
                     !field(cause,"id").null()&&field(cause,"id").json()==field(field(*finding,"primary_conclusion"),"id").json()?"primary_hypothesis":"core_hypothesis"}};
-            if(source.empty()||observation.empty()||root_tid<=0||(!supported&&!admitted)||mechanism.empty()||mechanism=="unknown") {
+            if(source.empty()||observation.empty()||counted_observation.empty()||root_tid<=0||(!supported&&!admitted)||mechanism.empty()||mechanism=="unknown") {
                 unresolved.emplace_back(O{{"source_id",source},{"observation_id",observation},{"cause_ref",std::move(ref)}});return;
             }
             V signature=concrete_signature(*root);
@@ -370,17 +395,23 @@ V root_categories(const std::vector<const V*>& selected,const A& original_groups
                 found=positions.emplace(key,categories.size()).first;categories.push_back(std::move(category));
             }
             auto& category=categories[found->second];
-            const auto member_key=source+'\0'+observation+'\0'+family+'/'+std::to_string(index);
+            const auto member_key=source+'\0'+observation+'\0'+family+'/'+std::to_string(index)+'\0'+window_id;
             if(!category.member_keys.insert(member_key).second)return;
             const I tid=root_tid;
             const auto amount=field(*root,"impact_duration_ns");
             V member=O{{"source_id",source},{"observation_id",observation},{"thread_id",tid},
                 {"cause_ref",std::move(ref)},{"impact_duration_ns",amount},{"saved_metric_id",field(*finding,"metric_id")},
                 {"saved_metric_count",field(*finding,"count")},{"application",application}};
+            if(window_domain) {
+                member["window_ref"]=O{{"window_id",window_id},{"source_id",source},
+                    {"input_row",field(field(*input.window,"window"),"row")}};
+                member["finding_ref"]=O{{"field","details"},{"index",input.detail_index},
+                    {"scope_identity_id",field(*input.eligibility,"scope_identity_id")}};
+            }
             const I position=I(category.members.size());category.members.push_back(std::move(member));
-            category.observations.insert(source+'\0'+observation);category.sources.insert(source);
+            category.observations.insert(source+'\0'+counted_observation);category.sources.insert(source);
             const auto app_key=application.empty()?"__unknown_source__/"+source:application;
-            auto& app=category.apps[app_key];app.observations.insert(source+'\0'+observation);app.sources.insert(source);
+            auto& app=category.apps[app_key];app.observations.insert(source+'\0'+counted_observation);app.sources.insert(source);
             if(app.samples.size()<3)app.samples.push_back(position);
             if(!explanation) {
                 const auto hypothesis_ref=stable_integer_identity("hypothesis",A{observation,field(cause,"mechanism"),field(cause,"cause"),field(cause,"function")});
@@ -432,13 +463,83 @@ V root_categories(const std::vector<const V*>& selected,const A& original_groups
             {"original_group_metric_counts",std::move(metric_refs)},
             {"contribution_union_ns",category.exact?V(union_ns):V()},
             {"contribution_union_status",category.exact?"saved_exact_intervals":"exact_cause_intervals_not_recorded"},
-            {"count_basis","target_source_observation_id_union_not_function_calls"},
+            {"count_basis",window_domain?"target_source_window_id_union_not_scope_count":"target_source_observation_id_union_not_function_calls"},
             {"category_kind","shared_mechanism_object_not_shared_code_defect"},{"cross_application_causal_claim",false},
             {"estimated_gain_ns",V()}});
     }
     return O{{"schema","native-root-cause-categories/1"},{"categories",std::move(output)},
-        {"unresolved_cause_refs",std::move(unresolved)},{"original_groups_preserved",true}};
+        {"unresolved_cause_refs",std::move(unresolved)},{"original_groups_preserved",true},
+        {"observation_domain",window_domain?"fence_window":"target_observation"}};
 }
+V root_categories(const std::vector<const V*>& selected,const A& original_groups) {
+    std::vector<CategoryInput> inputs;inputs.reserve(selected.size());
+    for(const auto* finding:selected)inputs.push_back({finding,nullptr,nullptr,-1});
+    return root_categories(inputs,original_groups);
+}
+}
+std::string window_scope_identity(const V& identity) {
+    return stable_identity("scope-identity",A{"fence-window-scope-ref/1",identity});
+}
+void project_window_categories(V& analysis) {
+    auto* values=get(analysis,"window_calculations");
+    auto* windows=values?std::get_if<A>(&values->data):nullptr;
+    if(!windows)return;
+    std::vector<CategoryInput> inputs;A unavailable;
+    for(auto& window:*windows) {
+        const auto& frozen=field(window,"window");
+        auto source_id=str(field(window,"raw_trace_window"),"source_id");
+        std::set<std::string> scope_sources;
+        for(const auto& binding:rows(field(window,"category_scope_refs"))) {
+            const auto source=str(binding,"source_id");if(!source.empty())scope_sources.insert(source);
+        }
+        if(source_id.empty()&&scope_sources.size()==1)source_id=*scope_sources.begin();
+        window["window_source_id"]=source_id.empty()?V():V(source_id);
+        window["window_id"]=stable_identity("fence-window",A{"fence-window-input/1",source_id,frozen});
+        const auto& details=rows(field(window,"details"));
+        using Located=std::pair<const V*,I>;
+        std::map<std::string,std::vector<Located>> located;
+        std::map<std::string,std::size_t> observations;
+        for(const auto& observation:rows(field(window,"observations"))) {
+            if(!object(get(observation,"scope_identity")))continue;
+            ++observations[str(observation,"source_id")+'\0'+str(observation,"observation_id")+'\0'+
+                window_scope_identity(field(observation,"scope_identity"))];
+        }
+        for(std::size_t n=0;n<details.size();++n) {
+            const auto& finding=details[n];
+            if(!object(get(finding,"scope_identity")))continue;
+            const auto key=str(finding,"source_id")+'\0'+str(finding,"observation_id")+'\0'+
+                window_scope_identity(field(finding,"scope_identity"));
+            located[key].push_back({&finding,I(n)});
+        }
+        std::set<std::string> seen;
+        for(const auto& binding:rows(field(window,"category_scope_refs"))) {
+            const auto admission=str(binding,"admission"),source=str(binding,"source_id"),
+                observation=str(binding,"observation_id"),scope_id=str(binding,"scope_identity_id");
+            if(source.empty()||observation.empty()||scope_id.empty()||
+                (admission!="selected_long_frame"&&admission!="supported_gap_primary"))continue;
+            const auto scope_key=source+'\0'+observation+'\0'+scope_id;
+            const auto found=located.find(scope_key);
+            if(found==located.end()||found->second.size()!=1||observations[scope_key]!=1)continue;
+            const auto& location=found->second.front();const auto& finding=*location.first;
+            if(str(finding,"side")!="target"||source_id.empty()||source!=source_id)continue;
+            const auto key=source+'\0'+observation+'\0'+std::to_string(location.second)+'\0'+admission;
+            if(seen.insert(key).second)inputs.push_back({&finding,&window,&binding,location.second});
+        }
+    }
+    auto directory=root_categories(inputs,rows(field(analysis,"groups")),true);
+    std::set<std::string> covered;
+    for(const auto& category:rows(field(directory,"categories")))
+        for(const auto& member:rows(field(category,"members")))covered.insert(str(field(member,"window_ref"),"window_id"));
+    for(const auto& window:*windows)if(!covered.count(str(window,"window_id"))) {
+        const auto& conclusion=field(window,"native_window_conclusion");
+        unavailable.emplace_back(O{{"window_ref",O{{"window_id",field(window,"window_id")},
+            {"source_id",field(window,"window_source_id")},
+            {"input_row",field(field(window,"window"),"row")}}},
+            {"conclusion_ref",object(&conclusion)?V(O{{"field","native_window_conclusion"}}):V()},
+            {"kind","uncategorized_saved_window_result"},{"causal_claim",field(conclusion,"causal_claim")}});
+    }
+    directory["unclassified_window_refs"]=std::move(unavailable);
+    analysis["root_cause_categories"]=std::move(directory);
 }
 void project_business_groups(V& analysis,const V& config) {
     const auto& findings=rows(field(analysis,"findings"));std::vector<const V*> all,selected;

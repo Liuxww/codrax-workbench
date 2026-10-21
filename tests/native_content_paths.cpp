@@ -226,6 +226,17 @@ void submission_summaries() {
     require(merged.items()[0].at("fence_linked_frame_count").integer()==1,"retain Fence association separately");
     require(!std::get<bool>(merged.items()[0].at("presentation_claim").data),"Fence batch is not timely per-buffer presentation");
     require(summarize_content_submissions(Value(aliases),154,170,{}).items().empty(),"half-open bounds exclude earlier and end-point submissions");
+    const Value pipeline=Object{{"association","fence_frame_pipeline"},
+        {"application_frame",Object{{"thread_id",100},{"start_ns",150},{"end_ns",180}}},
+        {"render",Object{{"thread_id",101},{"start_ns",153},{"end_ns",175}}}};
+    auto mixed=aliases;mixed.push_back(pipeline);mixed.push_back(Value());mixed.push_back(42);
+    mixed.push_back(Object{{"producer",Array{}},{"description","not a producer"}});
+    const Value mixed_input=mixed;const auto before=mixed_input.json();
+    require(summarize_content_submissions(mixed_input,153,175,{}).json()==merged.json(),
+        "normal pipeline context and unavailable producers cannot change independent submission counts");
+    require(mixed_input.json()==before,"submission projection cannot mutate or delete original pipeline facts");
+    require(summarize_content_submissions(Array{pipeline},153,175,{}).items().empty(),
+        "pipeline-only context is not a zero-submission/no-draw conclusion");
     auto other=aliases[0];other["producer"]["thread_id"]=103;other["producer_tid"]=103;
     aliases.push_back(other);
     require(summarize_content_submissions(Value(aliases),153,175,{}).items().size()==2,"different producer threads cannot be merged");

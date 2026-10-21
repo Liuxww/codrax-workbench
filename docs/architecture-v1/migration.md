@@ -1,5 +1,13 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-21 Fence planner非producer路径回归
+
+c628扩展bounded Fence内容观察后，正常fence_frame_pipeline路径进入提交汇总，而该路径
+合法地没有producer。原producer.at读取触发bad_variant并拒绝任务。共同汇总入口现在先验证
+路径与producer对象，只汇总真实提交，保原路径、计数、取消与无因果声明。原生混合路径反例
+及真实long/no_frame/short execute→receipt→reduce→report验证覆盖；不修改Trace或构造调用。
+
+
 ## 2026-10-21 原生启动预览接入证据聚焦
 
 原生启动project保留通用source_kind，但新增明确的只读展示profile供共用JS消费。
@@ -20,6 +28,16 @@ ConsoleCommand仅为version sources复用每侧2组/总4组的既有上限。Con
 行为测试覆盖完整label/方向/超限、真实HTTP两dataset全部groups/分页纳入与单次jobs
 排队、浏览器元数据失败零登记、侧失败重试、准备未就绪、会话改变与并发重复请求。
 01-application类图同步，原生及冻结分析golden不变。
+
+## 2026-10-21 blocker状态证据与无函数退化
+
+受控b1实际unit API先复现：IO完整无文件已有supported正路径不改；只增加29167ns未知
+即因child.guard被全挡；无函数完整Running88ms为unknown。另保D无锁不升锁、large
+unknown/排除/线程约束/零深度反例。实现仅blocker正证据guard、共用native出口的已算
+状态窄摘要、线程工作观察共用工厂/拒绝顺序及parent绑定，Python消费保存字段。
+不新增扫描、预算、缓存版本、调度线程或C ABI；实际新库构建和回归须在video最终树
+三方合并后唯一构建，未构建前不能将Python投影通过称为原生完成。
+DependencyInvestigator/NativeFrameLocalConclusion成员与04-kernel图同步。
 
 ## 2026-10-21 优先级方向与父方 witness 接线
 
@@ -1677,6 +1695,23 @@ source isolation, missing refs, nested cause paths and unrelated same-frame advi
 This does not migrate grouping into Python. Old directories remain compatible;
 synthetic window identities await explicit native membership rather than heuristic
 joins. New directory results require the matching native producer stage.
+# 2026-10-21 Fence window category domain
+
+Additive producer/consumer contract, not a new root policy: `unit_population`
+records compact membership at the existing long-frame/gap-primary admission
+points; final Fence reduce invokes shared `unit_grouping` category construction.
+Exact source/observation/scope identity is rebased after merge. The window count
+domain is distinct from ordinary target-observation counts, while the ordinary
+cause signatures, path bounds, object/source separation and impact union remain
+shared. Original window conclusions and no-frame observations are preserved via
+saved refs even when no formal causal category is admitted.
+
+Python/JS consume this explicit domain without duplicating category or admission
+rules. Legacy receipts stay compatible. Native grouping smoke and real
+execute->durable receipt->reduce->mode_result->shared-report behavior must pass
+against the matching built library before this change is accepted. Pure interface
+tests alone do not certify the producer. Frozen output goldens are not regenerated.
+
 
 ### Video content preview participants (2026-10-21)
 

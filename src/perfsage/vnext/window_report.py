@@ -1,5 +1,6 @@
 """Present one observed fence window as one established frame-report item."""
 from pathlib import Path
+from collections import Counter
 
 from perfsage.reporting import ReportRenderer
 from .legacy_report_adapter import adapt
@@ -390,11 +391,22 @@ def _report_windows(windows):
 
 def build_fence_window_payload(result):
     """Project interval findings onto the established report data contract."""
-    findings=[];groups=[];metrics=[]
+    findings=[];groups=[];metrics=[];window_keys={};seen_display_ids=set()
+    row_counts=Counter((row.get('window') or {}).get('row') for row in result['windows'] if not row.get('skipped_invalid'))
     for row in _report_windows(result['windows']):
         if row.get('skipped_invalid'):continue
         finding,status=_window_finding(row)
-        identity=finding['observation_id'];findings.append(finding)
+        identity=finding['observation_id']
+        if row_counts[row['window']['row']]>1:
+            if not isinstance(row.get('window_id'),str):
+                raise ValueError('duplicate window display row requires an explicit native window identity')
+            identity+='@'+row['window_id']
+            finding=dict(finding,observation_id=identity,metric_id=identity)
+        if identity in seen_display_ids:raise ValueError('ambiguous native window display identity')
+        seen_display_ids.add(identity);findings.append(finding)
+        if isinstance(row.get('window_id'),str):
+            source=row.get('window_source_id') or (row.get('raw_trace_window') or {}).get('source_id')
+            window_keys[(source,row['window_id'])]=identity
         groups.append(dict(id='group-'+identity,status=status,members=[identity],
             mechanism=finding['hypotheses'][0]['mechanism'],independent_observations=1,
             independent_sources=1,affected_metric_count=finding['count']))
@@ -434,6 +446,9 @@ def build_fence_window_payload(result):
     attach_roots(payload,native,frame_items=frames)
     # coverage.analyzed in this window envelope counts windows, while the
     # shared card explicitly counts Trace sources. Keep the former untouched.
+    from .root_category_projection import attach_window_categories
+    frame_index={frame['frame_key']:frame for frame in frames}
+    attach_window_categories(payload,result,{key:frame_index[identity] for key,identity in window_keys.items() if identity in frame_index})
     payload['root_cause_evidence']['summary']['analyzed_window_count']=native['coverage']['analyzed']
     traces=result.get('trace_count')
     payload['root_cause_evidence']['summary']['analyzed']=(traces

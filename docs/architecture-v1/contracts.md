@@ -1,5 +1,13 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-21 Fence流水线与独立提交的类型边界
+
+bounded Fence的observed_content_paths可同时保存原始应用／渲染流水线路径与独立producer
+证据。summarize_content_submissions仅汇总具有Object producer、合法已记录thread/bounds
+的真实提交；非producer路径仍保留在原决策与原始图中。没有producer不等于0次提交、未绘制
+或无丢帧，不产生独立提交结论。混合路径不得因可选producer缺失在plan_scopes拒绝任务。
+
+
 ## 2026-10-21 原生启动图的支撑证据展示
 
 startup_native_report.project只追加preview_profile=startup_support_evidence/1，保留
@@ -35,6 +43,37 @@ product_name为ABC-AL00，version_name仍保留含产品前缀、空格和括号
 切换项目或新plan使旧continuation失效，后台准备不被误当分析取消。重复同plan等待
 共用promise，成功后不重复提交；本片会话局部状态不承诺浏览器重载后继续自动分析。
 本片是Python/浏览器输入与编排，不修改原生规则、预算、统计或持久化协议。
+
+## 2026-10-21 无函数blocker的已观测状态
+
+wait_dependency_blocker的原生frame计算保留身份/线程约束/机制排除/节点深度预算和取消。
+scheduler coverage不完整不再作为一刀切的node.guard抹掉已知正区间；全部无已知状态、
+线程代次歧义或线程不被允许仍guard。query_coverage、unknown_ns和缺口原数不变，
+absence/完整性回执仍要求完整覆盖；不按已知总量重新归一化，不用任意unknown比例门槛。
+IO正路径沿现state_witness的已知等待时长，无文件也可保留IO等待，不声称设备慢。
+
+仅已查询function_calls且无work-call证据的blocker追加blocker_state_observation：
+schema=native-blocker-state-observation/1、thread_id、半开start_ns/end_ns、coverage、
+scheduler_selection_ref=native_scheduler_selection、selected_states、summary及最多3个
+components。直接复用该scope已算60/80状态选择；不复制全部branch对象、无第二次选择或
+事实查询。component仅label/state/observed_ns/status=observed/causal_claim=false，IO还可
+携带现packet已保存的io_detail。已知文件路径优先，不能映射则显示原dev/ino；没有ID
+仍保留IO等待但不造文件。D仅不可中断阻塞等待，真实waker仍是已有调查证据，不当锁owner；
+有已有锁事实的精确锁机制保持优先，D本身不升级supported锁。
+start_ns/end_ns只为贡献范围的包围盒；coverage_basis=exact_dependency_contribution_ranges
+和range_count明确coverage/requested_ns按已有互斥贡献片段之和计，不把片段间未请求
+空隙当成缺失，也不把包围盒时长当成child已观测时长。
+
+完整scheduler scope、Running被既有kernel选为主状态、达到原影响门槛、无workcall且
+无更具体supported机制时，复用frame-local thread_high_load的拒绝顺序及观察工厂。
+这是非因果线程工作观察：function/function_detail为空、observed_work_ns为实测Running，
+causal_claim=false、impact_duration_ns为空；不合成调用栈，不因局部已知Running主导而
+把大unknown范围称为完整高负载。原普通帧frame-local输出字段/资格保持。
+
+依赖绑定只将窄blocker_state_observation带到sleep_detail；parent contribution仍是parent
+阻塞账本，child状态/unknown属于child观测scope，两者不相加或互换。精确parent内核
+priority_relation和child具体机制优先；未确认根因可显示native物理状态摘要但不因此将
+parent根因status或影响晋升。Python只格式化native label/时长及既有IO对象字段。
 
 ## 2026-10-21 宿主调度优先级语义修正
 
@@ -4043,6 +4082,49 @@ conditional proposals remain unimplemented and unverified unless explicitly save
 Legacy receipts without this directory preserve the existing report. Window
 receipts with synthetic window IDs must not inherit a directory in another scope
 identity domain; explicit native scope-to-window membership is still required.
+
+### Fence window native cause-category membership (2026-10-21)
+
+Fence reduce calls the same C++ cause-directory builder after its final ordered
+window merge. `observation_domain=fence_window` is explicit; each category uses
+`count_basis=target_source_window_id_union_not_scope_count`. Counts are unions of
+source/window identity, not scope count, frame count, call count or input-row alone.
+The original frame decisions, first causes, findings, group metrics and impact
+policy stay unchanged. The category interval union retains the ordinary saved
+source/thread partition and does not add overlapping work for repeated windows.
+
+Each window carries a native `window_id`, `window_source_id` and compact
+`category_scope_refs`. The opaque window identity binds the frozen input window
+and native source. Scope refs are admitted only by the existing long-frame branch,
+or the already-supported gap-primary branch with its exact hypothesis reference.
+They retain source/observation/scope identity. Final merge resolves those identities
+against exactly one saved observation and detail, rebasing local detail positions;
+it never guesses from function name, time overlap or Excel row. The directory
+member adds `window_ref {window_id,source_id,input_row}` and `finding_ref
+{field:details,index,scope_identity_id}`; its ordinary `cause_ref` still indexes the
+original detail, never the synthetic/reordered report window hypotheses.
+
+New window IDs use domain `fence-window-input/1`; scope membership keys use
+`fence-window-scope-ref/1` through the shared `window_scope_identity` producer/join
+helper. Both use the existing finite-number `stable_identity` normalization,
+as existing scope observations do. Raw frozen milliseconds and nested saved scope
+measurements can be doubles; they are not rounded, converted into identity strings,
+or passed to the integer-only identity helper. Original cache/scope IDs stay intact.
+
+One window can contain several admitted scopes or causes; one scope can be linked
+to several explicit windows. Same-row different-source windows remain distinct in
+the directory; the current input adapter still rejects duplicated frozen Excel
+row identities rather than silently expanding its input contract. The report may
+display an explicitly identified saved packet without aliasing those rows.
+
+No admitted root does not invalidate a saved window observation. Uncovered windows
+retain compact `unclassified_window_refs` pointing to their saved
+`native_window_conclusion`, when present, and its original nullable causal claim.
+No-frame/zero-scope windows gain no fabricated doFrame, root or impact. Existing
+native progress/submission codes and summary remain authoritative, including
+explicit noncausal observations. Old receipts without the directory retain the
+legacy window presentation. Python joins only the explicit references and reuses
+the ordinary category component; invalid references produce a local display gap.
 
 ### Recorded content participants in native previews (2026-10-21)
 

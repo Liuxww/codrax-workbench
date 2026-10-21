@@ -667,7 +667,8 @@
         "locate_blocked_calls(scope, intervals): BlockedCallPositions",
         "DependencyFactPlan: nodes, requests, request_ranges, remaining_budget",
         "bind parent kernel priority_relation witness; preserve child local verdict and per-waiter context",
-        "bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128"
+        "bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128",
+        "blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate"
       ]
     },
     "DifferenceInvestigator": {
@@ -705,7 +706,8 @@
         "measure_competitors(scopes, resources): ResourceMeasurementBatch",
         "project_root_cause_categories(final supported causes): narrow cause refs; source+observation union and per-app counts; original groups retained",
         "shared canonical cause identity: strip timestamp/vsyncID/instanceID only; bounded nested root depth8",
-        "cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved"
+        "cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved",
+        "project_window_categories + window_scope_identity: same cause builder, source-window union; version-tagged finite-number canonical identity"
       ]
     },
     "AnalysisBatch": {
@@ -1143,7 +1145,8 @@
         "raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range",
         "application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation",
         "window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count",
-        "native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization"
+        "native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization",
+        "Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation"
       ]
     },
     "PreparedReportFrames": {
@@ -1409,7 +1412,8 @@
         "optional analysis.opportunity_validation: opportunity-validation/1 [O05-R3 approved design; integration pending; absent=not_recorded; no durable budget grant]",
         "WAIT-HOST-R2 design: explicit empty native owner outslot valid; no-slot refuses optional attachment; owner outlives native tree/ref/text [integration pending]",
         "root_cause_display / blocked_subject: native names with original call refs; raw facts retained",
-        "root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies"
+        "root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies",
+        "Fence root categories: explicit native window/source/scope refs; same admitted cause builder; source-window count union; original saved outcomes retained"
       ]
     },
     "NativeFrameWorkFacts": {
@@ -1730,6 +1734,7 @@
         "authorize(existing absolute kernel result, exact scope, policy): frame-local observation",
         "explicit domain / source / observation / tid / half-open scope; complete scheduler; unknown=0",
         "specific function first; uninstrumented Running only -> thread work; no synthetic call",
+        "shared thread_running_rejection / thread_running_observation with complete no-work-call blocker Running; specific causes and exclusions first",
         "causal_claim=false; relative hypotheses / primary / statistics unchanged"
       ],
       "implementation": "native/unit_investigation.cpp; Python frame_local_projection validates explicit authorization only"

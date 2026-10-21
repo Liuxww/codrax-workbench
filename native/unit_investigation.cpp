@@ -18,6 +18,7 @@
 #include "trace_engine.h"
 #include "unit_continuation.h"
 #include "unit_verdict_projection.h"
+#include "unit_thread_work_observation.h"
 #include "unit_frame_work_facts.h"
 #include "unit_buffer_dependencies.h"
 #include "unit_constraint_facts.h"
@@ -1543,20 +1544,18 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
         // A sparse function clue is not absence of function evidence. Only
         // truly uninstrumented work (markers/envelopes excluded by the shared
         // work-kind encoder) may receive this scheduler-only observation.
+        bool specific=false,work_calls=false;
         for(const auto& row:value_array(absolute.decisions))
-            if(value_text(row.at("status"))=="supported")return reject("absolute_specific_cause_has_priority");
-        if(excluded[1]||excluded[8])return reject("specific_work_mechanism_excluded");
-        for(std::size_t i=0;i<evidence.calls.size/9;++i)
-            if(evidence.calls.data[i*9+7]==1)return reject("work_call_evidence_present");
-        if(evidence.running.size==0)return reject("running_intervals_unavailable");
+            if(value_text(row.at("status"))=="supported"){specific=true;break;}
+        if(!specific&&!excluded[1]&&!excluded[8])for(std::size_t i=0;i<evidence.calls.size/9;++i)
+            if(evidence.calls.data[i*9+7]==1){work_calls=true;break;}
+        if(const auto* reason=thread_running_rejection(specific,excluded[1]||excluded[8],work_calls,evidence.running.size>0))
+            return reject(reason);
         // Unknown frequency is not evidence of insufficient supply; a measured
         // supply/interrupt primary above already prevents this fallback.
         const auto thread_name=source.store?source.store->thread_name(scope.tid):nullptr;
         const auto label=thread_name&&!thread_name->empty()?*thread_name:"线程 "+std::to_string(scope.tid);
-        conclusion=Object{{"mechanism","thread_high_load"},{"root_cause_id","thread_high_load"},
-            {"status","supported"},{"title",label+"高负载"},{"function",Value()},
-            {"function_detail",Value()},{"observed_work_ns",evidence.states_ns[0]},
-            {"evidence_kind","observed_thread_running_without_work_calls"}};
+        conclusion=thread_running_observation(label,evidence.states_ns[0]);
     }
     // Refer to the existing same-finding facts, without another interval/call
     // array in every checkpoint. A reference does not manufacture a call.
@@ -2699,8 +2698,14 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                                 {"incarnations",std::move(lives)}};
                         }
                     }
-                    child->node.guard=!value_bool(child->evidence->metadata.at("coverage").at("complete"),false)||
-                        child_lifecycle_ambiguous||!thread_allowed(analysis_policy,facts.thread_id);
+                    // Coverage gaps forbid absence/completeness claims, not a
+                    // positive scheduler interval already measured in this
+                    // exact blocker scope. Keep the original coverage receipt.
+                    // Original states include Sleep delegated to another
+                    // dependency node; that known wait must still recurse.
+                    const I child_known=std::accumulate(facts.states_ns.begin(),facts.states_ns.end(),I(0));
+                    child->node.guard=child_known<=0||child_lifecycle_ambiguous||
+                        !thread_allowed(analysis_policy,facts.thread_id);
                     child->packet->auxiliary.diagnostic_functions=child->packet->diagnostics.data();
                     child->packet->auxiliary.diagnostic_function_count=child->packet->diagnostics.size()/2;
                 } else {

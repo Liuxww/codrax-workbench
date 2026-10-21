@@ -95,6 +95,8 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
                 detail.at("blocker_thread_id").integer(-1)!=blocker.at("thread_id").integer())
             detail["root_cause"]=std::move(root);
         detail["blocker_thread_id"]=blocker.at("thread_id");detail["blocker_thread_name"]=blocker.at("thread_name");
+        if(std::holds_alternative<Object>(worker.at("blocker_state_observation").data))
+            detail["blocker_state_observation"]=worker.at("blocker_state_observation");
         detail["observed_dependency_contribution_ns"]=observed;
         detail["contribution_ns"]=impact>=0?std::min(impact,observed):observed;
         const auto* segments=std::get_if<Array>(&blocker.at("segment_contributions").data);

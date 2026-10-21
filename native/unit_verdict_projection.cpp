@@ -2,6 +2,7 @@
 #include "priority_semantics.h"
 #include "public_mechanisms.h"
 #include "unit_conclusion_impact.h"
+#include "unit_thread_work_observation.h"
 
 #include <algorithm>
 #include <array>
@@ -785,6 +786,58 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"selected_states",std::move(selected_states)},{"shares",std::move(shares)},
         {"exclusive_dominance_threshold",.60},{"cumulative_top_two_threshold",.80},{"max_states",3}};
     selection["branches"]=std::move(state_branches);
+    Value blocker_observation;
+    if(scope.purpose=="wait_dependency_blocker"&&!node.guard&&allowed_thread&&
+            output.function_counts[0]==0&&
+            value_text(query_metadata.at("fact_family_status").at("function_calls"))=="queried") {
+        // Reuse the already calculated selection; do not copy all branches or
+        // select/renormalize states a second time when coverage is incomplete.
+        Array components,observed_states;std::string summary;
+        static constexpr const char* labels[]={"CPU执行","Runnable等待","Sleep等待","不可中断阻塞等待","IO等待"};
+        for(const I state:order) {
+            const I amount=evidence.states_ns[std::size_t(state)];
+            if(amount<=0)continue;
+            if((state==0&&(mechanism_excluded(policy,"function_load")||mechanism_excluded(policy,"thread_high_load")))||
+                    (state==1&&(mechanism_excluded(policy,"cpu_scheduling_delay")||mechanism_excluded(policy,"priority_insufficiency")))||
+                    (state==4&&mechanism_excluded(policy,"io_blocking")))continue;
+            Object component{{"state",kStates[std::size_t(state)]},{"label",labels[state]},
+                {"observed_ns",amount},{"status","observed"},{"causal_claim",false}};
+            if(state==4)component["io_detail"]=io_detail(evidence_value,scope);
+            if(!summary.empty())summary+="、";summary+=labels[state];
+            observed_states.emplace_back(kStates[std::size_t(state)]);
+            components.emplace_back(std::move(component));
+        }
+        if(!components.empty()) {
+            blocker_observation=Object{{"schema","native-blocker-state-observation/1"},
+                {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
+                {"coverage_basis","exact_dependency_contribution_ranges"},
+                {"range_count",I(value_array(query_metadata.at("ranges")).size())},
+                {"scheduler_selection_ref","native_scheduler_selection"},
+                {"selected_states",std::move(observed_states)},{"components",std::move(components)},
+                {"summary",std::move(summary)},{"causal_claim",false},{"coverage",query_coverage}};
+        }
+        // Match the existing frame-local uninstrumented Running rule: exact
+        // identity, complete scheduler scope, threshold, no specific supported
+        // work cause and no work-call evidence. Never infer this from partial
+        // coverage, even when the known Running share happens to be dominant.
+        bool specific=false;
+        for(const auto& row:decisions)if(value_text(row.at("status"))=="supported"){specific=true;break;}
+        if(primary_state==0&&coverage_complete&&unknown_coverage==0&&known_coverage==requested_coverage&&
+                evidence.states_ns[0]>=required&&
+                value_text(primary.at("status"))!="supported"&&
+                !mechanism_excluded(policy,"thread_high_load")&&!mechanism_excluded(policy,"function_load")&&
+                !thread_running_rejection(specific,
+                    mechanism_excluded(policy,"cpu_supply")||mechanism_excluded(policy,"interrupt_pressure"),
+                    output.function_counts[0]>0,evidence.running.size>0)) {
+            const auto name=value_text(query_metadata.at("thread_name"));
+            const auto observed=thread_running_observation(name.empty()?"线程 "+std::to_string(scope.tid):name,evidence.states_ns[0]);
+            for(const auto& field:std::get<Object>(observed.data))primary[field.first]=field.second;
+            primary["reason"]="native_observed_thread_running_without_work_calls";
+            primary["causal_claim"]=false;primary["impact_duration_ns"]=Value();
+            primary["candidate_impact_ns"]=I(0);
+            primary["supply_counterfactual"]=Value();primary["running_clue"]=Value();primary["running_mechanism"]=Value();
+        }
+    }
     result.finding=Object{{"conclusion_impact_policy",perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope))},
         {"scope_identity",scope_identity(scope)},
         {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
@@ -792,6 +845,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"primary_conclusion",primary},{"hypotheses",decisions},
         {"evidence",evidence_value},{"query_coverage",query_coverage},
         {"analysis_policy",saved_policy(policy)},{"native_scheduler_selection",selection}};
+    if(!blocker_observation.null())result.finding["blocker_state_observation"]=std::move(blocker_observation);
     result.decisions=std::move(decisions);result.receipts=std::move(receipts);
     return result;
 }

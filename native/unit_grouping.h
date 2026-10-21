@@ -15,4 +15,7 @@ void project_conclusion_display(facts::Value& finding);
 // Global linear fold over final findings. Never replaces per-frame decisions
 // or original root-cause order; formal validation is a separate projection.
 void project_business_groups(facts::Value& analysis,const facts::Value& config);
+// Same cause builder, explicit saved window membership/count domain only.
+std::string window_scope_identity(const facts::Value& saved_scope_identity);
+void project_window_categories(facts::Value& analysis);
 }
