@@ -101,10 +101,11 @@ def test_window_end_inside_last_fence_keeps_its_complete_span(tmp_path):
 def test_wrong_fence_identity_never_selects_nearest_composition(tmp_path):
     analysis,window=analyze(tmp_path,fence_serial_delta=100)
     decision=window['frame_decision']
-    assert decision['candidate_frames']==[]
+    assert {frame['frame_identity'] for frame in decision['candidate_frames']}=={42}
+    assert decision['matching_method']=='time_window'
     assert decision['frame_match_paths']==[]
     assert decision['pipeline_stage_resolution']['gaps']
-    assert analysis['scope_findings']==[]
+    assert any(finding['thread_id']==100 for finding in analysis['scope_findings'])
 
 
 def test_same_boundary_fence_does_not_pull_in_later_composition(tmp_path):
@@ -113,7 +114,9 @@ def test_same_boundary_fence_does_not_pull_in_later_composition(tmp_path):
     assert (decision['fence_boundary']['start_ns'],decision['fence_boundary']['end_ns'])==(1050000000,1053000000)
     assert {marker['boundary_role'] for marker in decision['fence_markers']}=={'start_end','start_end_composition'}
     assert decision['frame_match_paths']==[]
-    assert analysis['scope_findings']==[]
+    assert {frame['frame_identity'] for frame in decision['candidate_frames']}=={42}
+    assert decision['matching_method']=='time_window'
+    assert any(finding['thread_id']==100 for finding in analysis['scope_findings'])
 
 
 def test_ipc_request_next_rs_frame_wins_over_earlier_temporal_composition(tmp_path):
@@ -129,10 +132,12 @@ def test_ipc_request_next_rs_frame_wins_over_earlier_temporal_composition(tmp_pa
 
 
 @pytest.mark.parametrize('field',['rs_id','render_id'])
-def test_broken_proven_next_cycle_does_not_revert_to_temporal_match(tmp_path,field):
+def test_broken_proven_next_cycle_keeps_observed_frame_without_false_pipeline(tmp_path,field):
     analysis,window=analyze(tmp_path,ipc=True,decoy=True,**{field:777})
-    assert window['frame_decision']['candidate_frames']==[]
-    assert analysis['scope_findings']==[]
+    assert {frame['frame_identity'] for frame in window['frame_decision']['candidate_frames']}=={42}
+    assert window['frame_decision']['matching_method']=='time_window'
+    assert window['frame_decision']['frame_match_paths']==[]
+    assert any(finding['thread_id']==100 for finding in analysis['scope_findings'])
     assert window['frame_decision']['pipeline_stage_resolution']['gaps']
 
 

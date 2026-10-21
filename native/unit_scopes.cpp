@@ -19,6 +19,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -233,7 +234,145 @@ Value fence_application_selection(const Store& store,const std::vector<FrameRef>
         {"tie_break","thread_id_ascending"},{"selected_thread_id",ranked.empty()?Value():Value(ranked.front().first)},
         {"candidates",std::move(candidates)}};
 }
-using FenceApplicationCache=std::map<std::pair<std::size_t,std::string>,Value>;
+struct FenceWindowIndex {
+    std::vector<I> frame_prefix_end;
+    struct Focus {std::vector<const Function*> rows;std::vector<I> prefix_end;};
+    std::map<I,Focus> focus;
+};
+struct FenceApplicationCache {
+    std::map<std::pair<std::size_t,std::string>,Value> explicit_candidates;
+    std::map<std::size_t,FenceWindowIndex> windows;
+};
+struct FenceTemporalCandidates {std::vector<const FrameRef*> frames;bool truncated=false;};
+FenceTemporalCandidates relevant_fence_frames(const std::vector<FrameRef>& frames,FenceWindowIndex& index,
+    I start,I end,I period,const std::string& platform,const perfsage::unit::ControlView& control,
+    std::optional<I> explicit_tid={}) {
+    if(index.frame_prefix_end.size()!=frames.size()) {
+        index.frame_prefix_end.clear();index.frame_prefix_end.reserve(frames.size());I maximum=-1;
+        for(std::size_t i=0;i<frames.size();++i) {
+            if((i&1023)==0)check_cancelled(control);
+            maximum=std::max(maximum,frames[i].end);index.frame_prefix_end.push_back(maximum);
+        }
+    }
+    const I lookback=period>(std::numeric_limits<I>::max)()/3?(std::numeric_limits<I>::max)():3*period;
+    const I lower=start>lookback?start-lookback:0;
+    const auto first=std::upper_bound(index.frame_prefix_end.begin(),index.frame_prefix_end.end(),lower);
+    std::deque<const FrameRef*> prior;std::vector<const FrameRef*> overlap;const FrameRef* longest=nullptr;
+    std::size_t observed=0,prior_count=0;bool truncated=false;
+    for(std::size_t i=std::size_t(first-index.frame_prefix_end.begin());i<frames.size()&&frames[i].start<end;++i) {
+        if((i&1023)==0)check_cancelled(control);const auto& frame=frames[i];
+        if(frame.end<=lower||(explicit_tid&&frame.tid!=*explicit_tid)||
+           !((frame.platform=="aosp"&&aosp_platform(platform))||(frame.platform=="harmony"&&harmony_platform(platform))))continue;
+        // The historical discovery pass is chronological and bounded to 1M.
+        if(observed++>=1000000){truncated=true;break;}
+        if(frame.end<=start) {
+            ++prior_count;prior.push_back(&frame);if(prior.size()>256)prior.pop_front();
+        }
+        else {
+            if(!longest||frame.end-frame.start>longest->end-longest->start)longest=&frame;
+            if(overlap.size()<256)overlap.push_back(&frame);else truncated=true;
+        }
+    }
+    if(longest&&std::find(overlap.begin(),overlap.end(),longest)==overlap.end()) {
+        overlap.back()=longest;
+        std::stable_sort(overlap.begin(),overlap.end(),[](const auto* a,const auto* b){
+            return std::tie(a->start,a->tid)<std::tie(b->start,b->tid);});
+    }
+    const auto remaining=256-overlap.size();const auto kept=std::min(remaining,prior.size());
+    FenceTemporalCandidates result;result.truncated=truncated||prior_count>kept;
+    result.frames.reserve(kept+overlap.size());
+    // Unlike Python prior[-0:], an exhausted budget admits no prior frames.
+    result.frames.insert(result.frames.end(),prior.end()-static_cast<std::ptrdiff_t>(kept),prior.end());
+    result.frames.insert(result.frames.end(),overlap.begin(),overlap.end());return result;
+}
+bool startup_shell_assistant(const std::string&);
+bool startup_desktop_name(const std::string&,const std::vector<std::string>&);
+bool startup_binder_worker(const std::string&);
+Value window_application_selection(const Store& store,const std::vector<const FrameRef*>& frames,
+    I start,I end,FenceWindowIndex& index,const perfsage::unit::ControlView& control) {
+    std::map<I,std::vector<const FrameRef*>> grouped;
+    for(const auto* frame:frames)grouped[frame->tid].push_back(frame);
+    const auto count=grouped.size();
+    static const std::regex system(R"(^(?:android\.anim|system_server|surfaceflinger|render_service|rsmainthread|sceneboard|.*launcher.*)$)",std::regex::icase);
+    if(count>=2)for(auto it=grouped.begin();it!=grouped.end();) {
+        const auto* name=store.thread_name(it->first);const auto value=name?*name:std::string();
+        if(std::regex_search(value,system)||startup_binder_worker(value)||startup_shell_assistant(value)||
+           startup_desktop_name(value,{}))it=grouped.erase(it);else ++it;
+    }
+    Array candidates;
+    auto finish=[&](I chosen,const char* method,const char* reason) {
+        return Value(Object{{"status",chosen>0?"selected":"unresolved"},{"method",method},{"reason",reason},
+            {"load_scope","window_frame_intersection_union"},{"candidate_count",I(count)},
+            {"selected_thread_id",chosen>0?Value(chosen):Value()},{"candidates",std::move(candidates)}});
+    };
+    auto candidate=[&](I tid,I running,I frame_count,bool focused) {
+        const auto* name=store.thread_name(tid);const auto* pid=store.process_id(tid);
+        candidates.emplace_back(Object{{"thread_id",tid},{"thread_name",name?Value(*name):Value()},
+            {"process_id",pid?Value(*pid):Value()},{"running_ns",running},{"window_frame_count",frame_count},
+            {"focused",focused},{"scheduler_observed",!store.state_rows(tid).empty()}});
+    };
+    if(grouped.empty())return finish(0,"unresolved",count?"no_application_candidate":"no_frame_candidate");
+    if(grouped.size()==1) {
+        const I tid=grouped.begin()->first;candidate(tid,0,I(grouped.begin()->second.size()),false);
+        return finish(tid,"single_application_candidate","");
+    }
+    static const std::regex focus_marker(R"(MSG_WINDOW_FOCUS_CHANGED|(?:on)?WindowFocusChanged)",std::regex::icase);
+    static const std::regex lost(R"((?:hasFocus|focused|focus)\s*[=:]\s*(?:false|0)\b)",std::regex::icase);
+    std::set<I> focused;
+    for(const auto& entry:grouped) {
+        check_cancelled(control);const I tid=entry.first;
+        auto found=index.focus.find(tid);
+        if(found==index.focus.end()) {
+            FenceWindowIndex::Focus focus;I maximum=-1;
+            const auto& functions=store.function_rows(tid);
+            for(std::size_t i=0;i<functions.size();++i) {
+                if((i&1023)==0)check_cancelled(control);
+                if(std::regex_search(functions[i].name,focus_marker))focus.rows.push_back(&functions[i]);
+            }
+            std::stable_sort(focus.rows.begin(),focus.rows.end(),[](const auto* a,const auto* b){return a->start<b->start;});
+            for(const auto* row:focus.rows){maximum=std::max(maximum,row->end);focus.prefix_end.push_back(maximum);}
+            found=index.focus.emplace(tid,std::move(focus)).first;
+        }
+        const auto& focus=found->second;const Function* latest=nullptr;
+        const auto first=std::upper_bound(focus.prefix_end.begin(),focus.prefix_end.end(),start);
+        for(std::size_t i=std::size_t(first-focus.prefix_end.begin());i<focus.rows.size()&&focus.rows[i]->start<end;++i)
+            if(focus.rows[i]->end>start&&(!latest||focus.rows[i]->start>latest->start))latest=focus.rows[i];
+        if(latest&&!std::regex_search(latest->name,lost))focused.insert(tid);
+    }
+    if(focused.size()==1) {
+        for(const auto& entry:grouped)candidate(entry.first,0,I(entry.second.size()),focused.count(entry.first)!=0);
+        return finish(*focused.begin(),"window_focus","");
+    }
+    std::map<I,std::tuple<bool,I,I>> ranks;bool any_running=false;
+    for(const auto& entry:grouped) {
+        check_cancelled(control);const I tid=entry.first;std::set<std::pair<I,I>> clipped;
+        for(const auto* frame:entry.second)if(frame->start<end&&frame->end>start)
+            clipped.emplace(std::max(start,frame->start),std::min(end,frame->end));
+        std::vector<std::pair<I,I>> merged;
+        for(const auto& interval:clipped) {
+            if(!merged.empty()&&interval.first<=merged.back().second)merged.back().second=std::max(merged.back().second,interval.second);
+            else merged.push_back(interval);
+        }
+        I running=0;const auto& states=store.state_rows(tid);
+        for(const auto& interval:merged) {
+            const I a=(interval.first/1000)*1000;
+            const I b=interval.second>(std::numeric_limits<I>::max)()-999?(std::numeric_limits<I>::max)():
+                std::max(a+1000,((interval.second+999)/1000)*1000);
+            auto state=std::lower_bound(states.begin(),states.end(),a,[](const auto& row,I stamp){return row.end<=stamp;});
+            for(;state!=states.end()&&state->start<b;++state)if(state->kind==1)
+                running+=std::max<I>(0,std::min(b,state->end)-std::max(a,state->start));
+        }
+        any_running|=running>0;ranks[tid]={focused.count(tid)!=0,running,I(clipped.size())};
+        candidate(tid,running,I(clipped.size()),focused.count(tid)!=0);
+    }
+    if(!any_running)return finish(0,"unresolved","application_running_evidence_missing");
+    std::tuple<bool,I,I> best{false,-1,-1};I chosen=0;bool tie=false;
+    for(const auto& rank:ranks) {
+        if(rank.second>best){best=rank.second;chosen=rank.first;tie=false;}
+        else if(rank.second==best)tie=true;
+    }
+    return tie?finish(0,"unresolved","equal_application_candidates"):finish(chosen,"draw_running","");
+}
 
 std::string requested_application_key(std::string value) {
     value=trim_space(std::move(value));
@@ -1162,7 +1301,8 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
 
 void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sources,const Value& row,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& range_policy,const std::string& requested_kind,
-    const perfsage::unit::ControlView& control,std::optional<I> fence_application_tid={},const Value& fence_match=Value()) {
+    const perfsage::unit::ControlView& control,std::optional<I> fence_application_tid={},const Value& fence_match=Value(),
+    const std::vector<const FrameRef*>* admitted_frames=nullptr) {
     check_cancelled(control);
     if(!object(row)) {
         plan.external_frame_resolution.push(Object{{"status","invalid_scope_row_not_an_object"},
@@ -1219,6 +1359,53 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         const bool harmony=platform=="harmony"||platform=="openharmony";
         const auto& detection=range_policy.at("jank_detection");
         const auto threshold=threshold_from_rate(row,detection,harmony);
+        const auto& store=*sources.entries[*source].store;
+        // Frame existence and Fence association are separate observations.
+        // Unavailable-boundary and bounded matches reuse the same temporal
+        // policy; a partial pipeline must not hide another observed frame.
+        const auto scope_begin=plan.scopes.size();
+        auto frame_proof=[&](const FrameRef& frame) {
+            const auto* name=store.thread_name(frame.tid);const auto* pid=store.process_id(frame.tid);
+            return Value(Object{{"thread_id",frame.tid},{"thread_name",name?Value(*name):Value()},
+                {"process_id",pid?Value(*pid):Value()},{"frame_identity",frame.identity>=0?Value(frame.identity):Value()},
+                {"source_call",frame.source_call},{"source_line",frame.source_call>=0&&
+                    std::uint64_t(frame.source_call)<store.function_rows(frame.tid).size()?
+                    Value(store.function_rows(frame.tid)[std::size_t(frame.source_call)].line):Value()},
+                {"start_ns",frame.start},{"end_ns",frame.end},{"name",frame.name}});
+        };
+        const auto add_temporal_candidates=[&](Value& quality,const char* reason,bool keep_match=false) {
+            const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,detection)));
+            const auto fallback_start=std::max<I>(0,start-lookback);
+            std::size_t linked=0;Array fallback_frames;
+            std::set<std::tuple<std::size_t,I,I,I>> existing;
+            for(std::size_t i=scope_begin;i<plan.scopes.size();++i) {
+                const auto& scope=plan.scopes[i];
+                existing.emplace(scope.source_index,scope.tid,scope.start_ns,scope.end_ns);
+            }
+            const auto append=[&](const FrameRef& frame) {
+                check_cancelled(control);
+                fallback_frames.emplace_back(frame_proof(frame));
+                Value observation=Object{{"window",row},{"frame_scope",range_record(fallback_start,end,"fallback","fixed_lookback")},
+                    {"frame_index",std::int64_t(frame.row)},{"frame_identity",frame.identity}};
+                if(existing.emplace(*source,frame.tid,frame.start,frame.end).second)
+                    add_scope(plan,*source,frame.tid,frame.start,frame.end,
+                    observation,"fence_window_fallback_frame",frames);
+                ++linked;
+            };
+            if(admitted_frames)for(const auto* frame:*admitted_frames)append(*frame);
+            else for(const auto& frame:frames)if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>fallback_start&&
+                ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp")))append(frame);
+            quality["fallback_start_ns"]=fallback_start;quality["fallback_end_ns"]=end;
+            quality["application_frame_count"]=std::int64_t(plan.scopes.size()-scope_begin);
+            quality["selection_method"]="fixed_lookback";
+            Value temporal=Object{{"status","association_unresolved"},{"reason",reason},
+                {"method","fixed_lookback_fallback"},{"half_open_window",range_record(start,end,"observed","user_window")},
+                {"fallback_range",range_record(fallback_start,end,"fallback","fixed_lookback")},
+                {"candidate_frame_count",static_cast<I>(linked)},{"candidate_frames",Value(std::move(fallback_frames))}};
+            if(keep_match)quality["temporal_candidate_proof"]=std::move(temporal);
+            else quality["application_match_proof"]=std::move(temporal);
+            return linked;
+        };
         if(!fence_match.null()&&text(fence_match.at("status"))!="unavailable") {
             I left=-1,right=-1;std::size_t count=0;
             for(const auto& path:fence_match.at("paths").items()) {
@@ -1256,29 +1443,34 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
                 !adjacent?std::string("endpoints_not_adjacent"):
                 !continuous?std::string("serial_not_continuous"):
                 std::string("endpoint_range_invalid");
-            plan.fence_quality.push(Object{{"source_index",I(*source)},{"observed_start_ns",start},{"observed_end_ns",end},
+            Value quality=Object{{"source_index",I(*source)},{"observed_start_ns",start},{"observed_end_ns",end},
                 {"status",count?0:3},{"threshold_ns",threshold},{"range_start_ns",left},{"range_end_ns",right},
                 {"gap_start_ns",gap_start},{"gap_end_ns",gap_end},
                 {"gap_basis",endpoints_proven?Value("wait_return_endpoint_delta"):Value()},
                 {"gap_adjacency",endpoints_proven?Value("proven"):Value()},
                 {"gap_timestamp_semantics",endpoints_proven?Value("wait_return_upper_bound"):Value()},
                 {"gap_absent_reason",gap_absent.empty()?Value():Value(gap_absent)},
-                {"application_frame_count",I(count)},{"selection_method","fence_frame_pipeline"},{"application_match_proof",fence_match}});
-            plan.external_frame_resolution.push(Object{{"status",count?"fence_frame_pipeline_resolved":"fence_frame_not_found"},
+                {"application_frame_count",I(count)},{"selection_method","fence_frame_pipeline"},{"application_match_proof",fence_match}};
+            const auto temporal_count=add_temporal_candidates(quality,text(fence_match.at("reason")).c_str(),true);
+            plan.fence_quality.push(std::move(quality));
+            plan.external_frame_resolution.push(Object{{"status",count?"fence_frame_pipeline_resolved":temporal_count?"fence_bounded_time_window_resolved":"fence_frame_not_found"},
                 {"source_index",I(*source)},{"reason",fence_match.at("reason")}});return;
         }
         const auto search_start=std::max<I>(0,start-1000000000LL);
         std::vector<std::int64_t> frame_columns;
         std::vector<std::size_t> source_frames;
-        for(const auto& frame:frames)if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>search_start&&
-            ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
-            frame_columns.insert(frame_columns.end(),{frame.tid,frame.start,frame.end,1});
-            source_frames.push_back(frame.row);
-        }
+        const auto append_column=[&](const FrameRef& frame) {
+            if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>search_start&&
+               ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
+                frame_columns.insert(frame_columns.end(),{frame.tid,frame.start,frame.end,1});
+                source_frames.push_back(frame.row);
+            }
+        };
+        if(admitted_frames)for(const auto* frame:*admitted_frames)append_column(*frame);
+        else for(const auto& frame:frames)append_column(frame);
         std::vector<std::string> marker_names,thread_names;
         std::vector<const Function*> marker_rows;
         static const std::regex marker_filter(R"((ReceiveVsync|OnVsyncEvent|MarshRSTransactionData|ProcessCommand|CommitLayers|PresentFence|Waiting for PresentFence|SwapBuffers|swapBuffers|DoComposition|Render vsyncId|doFrame|DrawFrame|drawFrame|present))",std::regex::icase);
-        const auto& store=*sources.entries[*source].store;
         for(const auto& thread:store.function_threads())for(const auto& function:thread.second)
             if(function.closed&&function.end>=function.start&&function.start<end&&function.end>search_start&&
                std::regex_search(function.name,marker_filter))marker_rows.push_back(&function);
@@ -1294,15 +1486,6 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
             markers.push_back({function.start,function.end,function.tid,pid?*pid:-1,
                 static_cast<I>(i),function.parent,marker_names[i].c_str(),thread_names[i].c_str()});
         }
-        auto frame_proof=[&](const FrameRef& frame) {
-            const auto* name=store.thread_name(frame.tid);const auto* pid=store.process_id(frame.tid);
-            return Value(Object{{"thread_id",frame.tid},{"thread_name",name?Value(*name):Value()},
-                {"process_id",pid?Value(*pid):Value()},{"frame_identity",frame.identity>=0?Value(frame.identity):Value()},
-                {"source_call",frame.source_call},{"source_line",frame.source_call>=0&&
-                    std::uint64_t(frame.source_call)<store.function_rows(frame.tid).size()?
-                    Value(store.function_rows(frame.tid)[std::size_t(frame.source_call)].line):Value()},
-                {"start_ns",frame.start},{"end_ns",frame.end},{"name",frame.name}});
-        };
         auto marker_proof=[&](I marker_index) {
             if(marker_index<0||std::uint64_t(marker_index)>=marker_rows.size())return Value();
             const auto& function=*marker_rows[std::size_t(marker_index)];
@@ -1336,14 +1519,17 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
                 for(const auto& frame:frames)if(frame.row==source_row){selected_tid=frame.tid;break;}
             }
             std::size_t linked=0;
-            for(const auto& frame:frames)if((!has_tid||frame.tid==tid)&&frame.start<finish&&frame.end>begin&&
-                (selected_tid<=0||frame.tid==selected_tid)&&
-                ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
+            const auto append_reverse=[&](const FrameRef& frame) {
+                if(!((!has_tid||frame.tid==tid)&&frame.start<finish&&frame.end>begin&&
+                     (selected_tid<=0||frame.tid==selected_tid)&&
+                     ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))))return;
                 Value observation=Object{{"window",row},{"frame_scope",range_record(begin,finish,"resolved","fence_reverse")},
                     {"frame_index",std::int64_t(frame.row)},{"frame_identity",frame.identity}};
                 add_scope(plan,*source,frame.tid,frame.start,frame.end,observation,"fence_application_frame",frames);
                 ++linked;
-            }
+            };
+            if(admitted_frames)for(const auto* frame:*admitted_frames)append_reverse(*frame);
+            else for(const auto& frame:frames)append_reverse(frame);
             quality["range_start_ns"]=begin;quality["range_end_ns"]=finish;
             // Reverse path keeps its original projection shape (basis only):
             // the kernel already selected an adjacent, serial-continuous pair.
@@ -1369,23 +1555,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
             plan.external_frame_resolution.push(Object{{"status",linked?"fence_reverse_range_resolved":"fence_range_without_queryable_frame"},
                 {"source_index",std::int64_t(*source)},{"range_start_ns",begin},{"range_end_ns",finish}});
         }
-        if(!reverse_frames_available) {
-            const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,detection)));
-            const auto fallback_start=std::max<I>(0,start-lookback);
-            std::size_t linked=0;
-            Array fallback_frames;
-            for(const auto& frame:frames)if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>fallback_start&&
-                ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
-                fallback_frames.emplace_back(frame_proof(frame));
-                Value observation=Object{{"window",row},{"frame_scope",range_record(fallback_start,end,"fallback","fixed_lookback")},
-                    {"frame_index",std::int64_t(frame.row)},{"frame_identity",frame.identity}};
-                add_scope(plan,*source,frame.tid,frame.start,frame.end,
-                    observation,"fence_window_fallback_frame",frames);
-                ++linked;
-            }
-            quality["fallback_start_ns"]=fallback_start;quality["fallback_end_ns"]=end;
-            quality["application_frame_count"]=std::int64_t(linked);
-            quality["selection_method"]="fixed_lookback";
+        {
             const char* reason="no_qualifying_composition_gap";
             switch(output[0]) {
                 case 0:reason="reverse_range_without_queryable_frame";break;
@@ -1396,15 +1566,10 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
                 case 6:reason="no_composition_markers";break;
                 default:break;
             }
-            quality["application_match_proof"]=Object{{"status","association_unresolved"},
-                {"reason",reason},{"method","fixed_lookback_fallback"},
-                {"half_open_window",range_record(start,end,"observed","user_window")},
-                {"fallback_range",range_record(fallback_start,end,"fallback","fixed_lookback")},
-                {"candidate_frame_count",static_cast<I>(linked)},
-                {"candidate_frames",Value(std::move(fallback_frames))},
-                {"presentation_chain_evidence_available",!marker_rows.empty()}};
+            const auto linked=add_temporal_candidates(quality,reason,reverse_frames_available);
+            if(!reverse_frames_available)quality["application_match_proof"]["presentation_chain_evidence_available"]=!marker_rows.empty();
             plan.external_frame_resolution.push(Object{{"status",linked?"fence_fixed_lookback_fallback":"fence_frame_not_found"},
-                {"source_index",std::int64_t(*source)},{"range_start_ns",fallback_start},{"range_end_ns",end}});
+                {"source_index",std::int64_t(*source)},{"range_start_ns",quality.at("fallback_start_ns")},{"range_end_ns",end}});
         }
         plan.fence_quality.push(std::move(quality));return;
     }
@@ -1541,43 +1706,53 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         }
     }
     Value application_selection;I application_tid=0;
+    std::vector<const FrameRef*> admitted_frames;bool admitted_truncated=false;
     if((kind=="fence-gap"||kind=="fence-window")&&object(row)) {
-        if(get_int_any(row,{"thread_id","tid","main_thread_id"},application_tid)&&application_tid>0)
-            application_selection=Object{{"method","explicit_thread"},{"selected_thread_id",application_tid}};
-        else if(application_selections) {
-            const auto source=source_by_identity(sources,row);
-            if(source&&sources.entries[*source].store) {
-                const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
-                const auto key=std::make_pair(*source,platform);
-                auto found=application_selections->find(key);
-                if(found==application_selections->end())found=application_selections->emplace(key,
-                    fence_application_selection(*sources.entries[*source].store,frame_refs[*source],platform,control)).first;
-                application_selection=found->second;
-                application_tid=application_selection.at("selected_thread_id").integer();
-                const auto requested=text(policy.at("application_name"));
-                if(!requested.empty()) {
-                    const auto requested_key=std::make_pair(*source,platform+"|"+requested_application_key(requested));
-                    auto requested_candidates=application_selections->find(requested_key);
-                    if(requested_candidates==application_selections->end())requested_candidates=application_selections->emplace(requested_key,
-                        fence_application_selection(*sources.entries[*source].store,frame_refs[*source],platform,control,requested)).first;
-                    I chosen=0;bool full=false;std::set<I> owners;
-                    const auto& store=*sources.entries[*source].store;
-                    for(const auto& candidate:requested_candidates->second.at("candidates").items()) {
-                        const I candidate_tid=candidate.at("thread_id").integer();
-                        if(!requested_application_thread(store,candidate_tid,requested))continue;
-                        if(!chosen)chosen=candidate_tid;
-                        const auto* name=store.thread_name(candidate_tid);const auto key=requested_application_key(requested);
-                        const auto actual=name?requested_application_key(*name):std::string();
-                        full|=actual==key||actual.rfind(key+":",0)==0;
-                        const auto* pid=store.process_id(candidate_tid);owners.insert(pid?*pid:candidate_tid);
-                    }
-                    if(chosen&&(full||owners.size()==1)) {
-                        application_selection=requested_candidates->second;
-                        application_tid=chosen;application_selection["selected_thread_id"]=chosen;
-                        application_selection["method"]="explicit_application";
-                    }
-                }
+        const auto source=source_by_identity(sources,row);I start=0,end=0,explicit_tid=0;
+        const bool explicit_thread=get_int_any(row,{"thread_id","tid","main_thread_id"},explicit_tid)&&explicit_tid>0;
+        if(source&&sources.entries[*source].store&&application_selections&&
+           get_time(row,"start_ns","start_us","start_ms",start)&&get_time(row,"end_ns","end_us","end_ms",end)&&end>start) {
+            const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
+            auto& window_index=application_selections->windows[*source];const auto& store=*sources.entries[*source].store;
+            const auto period=round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
+            if(explicit_thread||text(policy.at("application_name")).empty()) {
+                auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,
+                    explicit_thread?std::optional<I>{explicit_tid}:std::optional<I>{});
+                admitted_truncated=temporal.truncated;admitted_frames=std::move(temporal.frames);
             }
+            if(explicit_thread) {
+                application_tid=explicit_tid;
+                application_selection=Object{{"method","explicit_thread"},{"selected_thread_id",application_tid}};
+            } else if(const auto requested=text(policy.at("application_name"));!requested.empty()) {
+                const auto key=std::make_pair(*source,platform+"|"+requested_application_key(requested));
+                auto found=application_selections->explicit_candidates.find(key);
+                if(found==application_selections->explicit_candidates.end())found=application_selections->explicit_candidates.emplace(key,
+                    fence_application_selection(store,frame_refs[*source],platform,control,requested)).first;
+                I chosen=0;bool full=false;std::set<I> owners;
+                for(const auto& candidate:found->second.at("candidates").items()) {
+                    const I tid=candidate.at("thread_id").integer();if(!requested_application_thread(store,tid,requested))continue;
+                    if(!chosen)chosen=tid;
+                    const auto* name=store.thread_name(tid);const auto requested_key=requested_application_key(requested);
+                    const auto actual=name?requested_application_key(*name):std::string();
+                    full|=actual==requested_key||actual.rfind(requested_key+":",0)==0;
+                    const auto* pid=store.process_id(tid);owners.insert(pid?*pid:tid);
+                }
+                application_tid=chosen&&(full||owners.size()==1)?chosen:0;
+                application_selection=found->second;application_selection["method"]="explicit_application";
+                application_selection["selected_thread_id"]=application_tid>0?Value(application_tid):Value();
+                if(application_tid>0) {
+                    auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,application_tid);
+                    admitted_truncated=temporal.truncated;admitted_frames=std::move(temporal.frames);
+                }
+            } else {
+                application_selection=window_application_selection(store,admitted_frames,start,end,window_index,control);
+                application_tid=application_selection.at("selected_thread_id").integer();
+            }
+            admitted_frames.erase(std::remove_if(admitted_frames.begin(),admitted_frames.end(),
+                [&](const auto* frame){return frame->tid!=application_tid;}),admitted_frames.end());
+        } else if(explicit_thread) {
+            application_tid=explicit_tid;
+            application_selection=Object{{"method","explicit_thread"},{"selected_thread_id",application_tid}};
         }
     }
     Value fence_match;
@@ -1589,7 +1764,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             const auto platform=normalize_platform(sources.entries[*source].descriptor,row);Array frames;
             const I preview_row=row.at("row").integer(-1);
             auto& preview_seeds=plan.window_preview_seeds[{*source,preview_row}];preview_seeds={};
-            for(const auto& frame:frame_refs[*source])if(frame.tid==application_tid&&frame.start<end&&frame.end>std::max<I>(0,start-1000000000LL)) {
+            for(const auto* admitted:admitted_frames) {
+                const auto& frame=*admitted;
                 frames.emplace_back(Object{{"thread_id",frame.tid},{"start_ns",frame.start},{"end_ns",frame.end},
                     {"frame_identity",frame.identity},{"name",frame.name},{"frame_index",I(frame.row)}});
                 if(frame.end>start&&frame.source_call>=0&&preview_row>=0) {
@@ -1621,6 +1797,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         }
     }
     const bool bounded_fence=!fence_match.null()&&text(fence_match.at("status"))!="unavailable";
+    const bool matched_fence_pipeline=bounded_fence&&!fence_match.at("paths").items().empty();
     const bool startup_window=kind=="startup"&&object(row)&&integer(row.at("row"))&&!row.at("start_ms").null();
     I window_start=0,window_end=0;
     if(startup_window&&discovered_startups&&get_time(row,"start_ns","start_us","start_ms",window_start)&&
@@ -1688,7 +1865,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         }
         plan.external_frame_resolution.push(std::move(resolution));
     } else add_explicit_row_impl(plan,sources,row,frame_refs,policy,kind,control,
-        application_selection.null()?std::optional<I>{}:std::optional<I>{application_tid},fence_match);
+        application_selection.null()?std::optional<I>{}:std::optional<I>{application_tid},fence_match,
+        kind=="fence-gap"||kind=="fence-window"?&admitted_frames:nullptr);
     if(!object(row))return;
     // Keep the frozen input row separate from derived frame decisions and
     // observation/query identities, including explicit-thread windows.
@@ -1728,6 +1906,10 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                (application_tid<=0||!confirmed_application_pids.count(producer.pid)))continue;
             content_paths.push_back(producer.evidence);
             const bool main=producer.application_tid>0;
+            if(main&&std::none_of(admitted_frames.begin(),admitted_frames.end(),[&](const auto* frame){
+                return frame->tid==producer.application_tid&&frame->start==producer.application_start_ns&&
+                    frame->end==producer.application_end_ns;
+            })) {content_paths.pop_back();continue;}
             const I tid=main?producer.application_tid:producer.tid;
             const I a=main?producer.application_start_ns:producer.start_ns;
             const I b=main?producer.application_end_ns:producer.end_ns;
@@ -1750,14 +1932,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const bool content_frame_linked=std::any_of(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),
         [](const auto& scope){const auto* paths=array(scope.observation.at("content_paths"));
             return scope.purpose=="fence_application_frame"&&paths&&!paths->empty()&&!scope.frame_links.empty();});
-    if(content_frame_linked) {
-        // The old temporal candidates were staged for identity confirmation,
-        // not queried yet. Proven application associations take precedence;
-        // independent producers remain separate evidence, never UI substitutes.
-        plan.scopes.erase(std::remove_if(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),
-            [](const auto& scope){return scope.purpose=="fence_window_fallback_frame";}),plan.scopes.end());
-        for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].ordinal=i;
-    }
+    // Proven content paths upgrade the same frame only; independently
+    // observed temporal frames remain candidates for the main selector.
     std::vector<I> columns;Array frames;
     // This observation uses the source-owned directory, before scope/Fence
     // selection. Display caps and selected candidate arrays cannot prove absence.
@@ -1789,9 +1965,10 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             drawing_gap_start=a;drawing_gap_end=b;drawing_left=drawing_cursor_frame;drawing_right=right;
         }
     };
-    std::set<std::tuple<I,I,I>> selected;
+    std::set<std::tuple<I,I,I>> selected,admitted_keys;
+    for(const auto* frame:admitted_frames)admitted_keys.emplace(frame->tid,frame->start,frame->end);
     for(std::size_t i=begin;i<plan.scopes.size();++i)for(const auto& link:plan.scopes[i].frame_links)
-        selected.emplace(link.tid,link.start_ns,link.end_ns);
+        if(admitted_keys.count({link.tid,link.start_ns,link.end_ns}))selected.emplace(link.tid,link.start_ns,link.end_ns);
     // collect_frames stable-sorts by (start,tid,end,source_call). Any selected
     // main-thread subsequence therefore has nondecreasing original start times.
     for(const auto& frame:frame_refs[*source]) {
@@ -1824,7 +2001,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     Array pipeline_paths=content_paths;Value fence_pipeline;
     const bool harmony=platform=="harmony"||platform=="openharmony";
     if(bounded_fence)fence_pipeline=Object{{"status",fence_match.at("status")},
-        {"application_association","fence_frame_pipeline"},{"boundary",fence_match.at("boundary")},{"gaps",fence_match.at("gaps")}};
+        {"application_association",matched_fence_pipeline?"fence_frame_pipeline":"unresolved"},{"boundary",fence_match.at("boundary")},{"gaps",fence_match.at("gaps")}};
     if(content_indices&&!bounded_fence) {
         auto& index=(*content_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
@@ -1874,51 +2051,51 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         costs.reserve(frames.size());
         for(const auto& frame:frames)costs.push_back(index->pipeline_work(frame,Value(pipeline_paths),control));
     }
-    if(bounded_fence&&indices[0]>=0&&std::size_t(indices[0])<costs.size()) {
+    std::set<std::tuple<I,I,I>> associated_frames;
+    if(matched_fence_pipeline)for(const auto& path:fence_match.at("paths").items()) {
+        const auto& app=path.at("application_frame");
+        associated_frames.emplace(app.at("thread_id").integer(),app.at("start_ns").integer(),app.at("end_ns").integer());
+    }
+    std::set<std::tuple<I,I,I>> content_associated_frames;
+    if(content_frame_linked)for(std::size_t i=begin;i<plan.scopes.size();++i) {
+        const auto& scope=plan.scopes[i];const auto* paths=array(scope.observation.at("content_paths"));
+        if(scope.source_index!=*source||scope.purpose!="fence_application_frame"||!paths||paths->empty())continue;
+        for(const auto& link:scope.frame_links)
+            content_associated_frames.emplace(link.tid,link.start_ns,link.end_ns);
+    }
+    const auto has_content_association=[&](const Value& frame) {
+        return content_associated_frames.count({frame.at("thread_id").integer(),frame.at("start_ns").integer(),
+            frame.at("end_ns").integer()})!=0;
+    };
+    const auto has_frame_pipeline=[&](const Value& frame) {
+        return associated_frames.count({frame.at("thread_id").integer(),frame.at("start_ns").integer(),
+            frame.at("end_ns").integer()})!=0;
+    };
+    if(indices[0]>=0&&std::size_t(indices[0])<costs.size()&&
+            has_frame_pipeline(frames[std::size_t(indices[0])])) {
         selected_pipeline=costs[std::size_t(indices[0])];
         pipeline_selection=Object{{"basis","matched_frame_pipeline"},{"duration_ns",selected_pipeline.duration_ns},
             {"stage_mask",I(selected_pipeline.stages)},{"threshold_ns",threshold},{"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
     }
-    if(indices[0]<0&&!costs.empty()) {
-        const auto& index=(*submission_indices).at(*source);
-        auto choose=[&](std::size_t position,const char* basis,I median,I peers) {
-            if(indices[0]>=0) {
-                const auto previous=std::size_t(indices[0]);
-                if(std::make_tuple(frames[position].at("relation").text()!="prior",frames[position].at("overlap_ns").integer(),costs[position].duration_ns,frames[position].at("end_ns").integer())<=
-                   std::make_tuple(frames[previous].at("relation").text()!="prior",frames[previous].at("overlap_ns").integer(),costs[previous].duration_ns,frames[previous].at("end_ns").integer()))return;
-            }
-            indices[0]=I(position);selected_pipeline=costs[position];
-            pipeline_selection=Object{{"basis",basis},{"duration_ns",selected_pipeline.duration_ns},
-                {"stage_mask",I(selected_pipeline.stages)},{"threshold_ns",threshold},
-                {"relative_floor_ns",threshold/2},{"peer_count",peers},{"peer_median_ns",median>0?Value(median):Value()},
-                {"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
-        };
-        for(std::size_t i=0;i<costs.size();++i)
-            if((costs[i].stages&~1u)&&costs[i].duration_ns>threshold)choose(i,"pipeline_absolute_threshold",0,0);
-        if(indices[0]<0)for(std::size_t i=0;i<costs.size();++i) {
-            const auto& cost=costs[i];if(!(cost.stages&~1u)||cost.duration_ns<=threshold/2)continue;
-            std::vector<I> peers;
-            for(const auto& neighbour:index->neighbours(frames[i],control)) {
-                if(neighbour.at("process_id").integer(-1)!=frames[i].at("process_id").integer(-2))continue;
-                const auto sample=index->pipeline_work(neighbour,Value(pipeline_paths),control);
-                if(sample.stages==cost.stages&&sample.duration_ns>0)peers.push_back(sample.duration_ns);
-            }
-            if(peers.size()<3)continue;
-            std::sort(peers.begin(),peers.end());
-            const I median=peers.size()%2?peers[peers.size()/2]:
-                peers[peers.size()/2-1]+(peers[peers.size()/2]-peers[peers.size()/2-1])/2;
-            if(static_cast<long double>(cost.duration_ns)>=1.5L*median&&cost.duration_ns-median>=2000000)
-                choose(i,"pipeline_relative_outlier",median,I(peers.size()));
-        }
-    }
+    // Frame representative/long-short classification remains exclusively the
+    // original main callback selector. Linked stage costs are evidence only.
+    const bool selected_pipeline_association=indices[0]>=0?
+        has_frame_pipeline(frames[std::size_t(indices[0])]):
+        !frames.empty()&&std::all_of(frames.begin(),frames.end(),has_frame_pipeline);
+    const bool selected_content_association=indices[0]>=0?
+        has_content_association(frames[std::size_t(indices[0])]):
+        !frames.empty()&&std::all_of(frames.begin(),frames.end(),has_content_association);
+    if(!selected_content_association&&text(application_field(fence_pipeline,"application_association"))=="buffer_queue_sequence_cycle_batch")
+        fence_pipeline["application_association"]="unresolved";
     Value decision=Object{{"kind",frames.empty()?(content_paths.empty()?"no_frame":"content_producer"):indices[0]>=0?"long_frame":"short_frames"},
         {"representative",Value()},{"threshold_ns",threshold},{"candidate_frames",Value(frames)},
         {"refresh_period_ns",round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))))},
         {"frame_search_status",frames.empty()?"not_found":"found"},
-        {"frame_search_source",content_frame_linked?"buffer_producer_reverse":
+        {"frame_search_source",selected_content_association?"buffer_producer_reverse":
             qualities<plan.fence_quality.items().size()?
                 text(plan.fence_quality.items()[qualities].at("selection_method")):"explicit_thread_window"}};
     decision["frame_platform"]=platform;
+    decision["candidate_frames_truncated"]=admitted_truncated;
     if(!application_selection.null())decision["application_selection"]=application_selection;
     record_gap(drawing_cursor,end);
     drawing_complete=drawing_complete&&drawing_frame_count>0;
@@ -1942,12 +2119,15 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         {"max_gap_end_ns",drawing_complete?Value(drawing_gap_end):Value()},
         {"max_gap_ns",drawing_complete?Value(drawing_gap_end-drawing_gap_start):Value()},
         {"causal_claim",false},{"presentation_claim",false}};
-    const bool time_fallback=text(decision.at("frame_search_source"))=="fixed_lookback";
-    decision["matching_method"]=time_fallback?"time_window":content_frame_linked?"buffer_association":
+    const bool time_fallback=text(decision.at("frame_search_source"))=="fixed_lookback"&&
+        !selected_pipeline_association;
+    decision["matching_method"]=time_fallback?"time_window":selected_content_association?"buffer_association":
         text(decision.at("frame_search_source"))=="fence_reverse"?"fence_association":"explicit_thread_window";
     decision["time_fallback_used"]=time_fallback;
     if(bounded_fence) {
-        decision["frame_search_source"]="fence_frame_pipeline";decision["matching_method"]="fence_frame_pipeline";
+        if(selected_pipeline_association) {
+            decision["frame_search_source"]="fence_frame_pipeline";decision["matching_method"]="fence_frame_pipeline";
+        }
         decision["analysis_scope_policy"]="matched_frame_bounds_only";decision["fence_boundary"]=fence_match.at("boundary");
         decision["frame_match_paths"]=fence_match.at("paths");
     }
@@ -1959,13 +2139,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     }
     if(indices[0]>=0) {
         const auto& frame=frames.at(static_cast<std::size_t>(indices[0]));
-        const I left=!bounded_fence&&indices[3]>=0?frames.at(static_cast<std::size_t>(indices[3])).at("end_ns").integer():frame.at("start_ns").integer();
+        const I left=indices[3]>=0?frames.at(static_cast<std::size_t>(indices[3])).at("end_ns").integer():frame.at("start_ns").integer();
         decision["representative"]=frame;decision["basis"]="frame_duration";
         decision["interval"]=Object{{"start_ns",frame.at("start_ns")},{"end_ns",frame.at("end_ns")},
             {"interval_ns",frame.at("end_ns").integer()-frame.at("start_ns").integer()}};
         decision["analysis_interval"]=Object{{"start_ns",left},{"end_ns",frame.at("end_ns")},
             {"interval_ns",frame.at("end_ns").integer()-left},
-            {"basis",!bounded_fence&&indices[3]>=0?"previous_frame_end_to_current_frame_end":"frame_duration"}};
+            {"basis",indices[3]>=0?"previous_frame_end_to_current_frame_end":"frame_duration"}};
         if(!pipeline_selection.null()) {
             // Keep the original main-frame identity/display bounds. Add only
             // proven stage work not already enclosed by the main scope so a
@@ -2152,18 +2332,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         plan.external_frame_resolution.items()[i]["frame_decision"]=decision;
         if(!submission.null())plan.external_frame_resolution.items()[i]["window_submission"]=submission;
     }
-    const auto requested=text(policy.at("application_name"));
-    if(!requested.empty()&&!application_selection.null()&&text(application_selection.at("method"))=="explicit_application"&&
-        std::none_of(plan.scopes.begin()+static_cast<std::ptrdiff_t>(begin),plan.scopes.end(),[&](const auto& scope){
-            return requested_application_thread(store,scope.tid,requested);
-        })) {
-        plan.scopes.resize(begin);plan.fence_quality.items().resize(qualities);
-        plan.external_frame_resolution.items().resize(resolutions);
-        Value fallback=policy;std::get<Object>(fallback.data).erase("application_name");
-        add_explicit_row(plan,sources,row,frame_refs,fallback,kind,control,discovered_startups,
-            window_indices,submission_indices,content_indices,harmony_indices,application_selections,
-            buffer_indices,ledger_frames,signal_facts);
-    }
+
 }
 
 void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDirectory& directory,const SourceSet& sources,

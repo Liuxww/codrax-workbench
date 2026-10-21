@@ -4516,3 +4516,37 @@ workbench.trace_links 在提交时保存按输入路径／file URI 对应的下�
 映射在版本文件释放后仍可用于报告查看，不依赖文件名猜测或重读 Trace。
 在线和下载 HTML 共用链接投影；配置为空时保留既有行为。仅变更报告导航，
 不修改内核、根因、优先级、统计、缓存版本或实际下载地址。
+
+
+### Fence 原始帧时间优先恢复（2026-10-21）
+
+ScopePlanner 的应用帧发现恢复历史 `39e508e` 的窗口局部职责，C++ 实现，不恢复 Python 计算路径。
+在已选来源／平台下，用 `frame.start < window.end` 且
+`frame.end > max(0, window.start - 3 * period)` 收集原始完整帧；先按时间顺序进行旧 256 候选预算：
+优先窗口重叠帧，必须保留最长完整重叠帧，余位由最新已完成窗前帧填充。候选准入先于自动应用选择，
+管线关联不得补进此集合之外的应用帧。预算耗尽时不恢复旧 Python `prior[-0:]` 误取全部 prior 的切片缺陷。
+
+自动应用选择只使用候选帧线程：原始分组不足两个直接保留；多个分组才排除旧系统／Binder／桌面身份，
+排除后唯一组直接选择。多个合格组时，真实函数 focus marker 的最新相交记录唯一且未失焦者优先；
+否则按每线程帧与本窗口交集的并集计算 Running，沿旧查询向外 floor／ceil 到微秒、至少 1us，
+使用 `(focused, Running, distinct clipped intervals)` 排名。Running 全零或最高排名并列时保持未解决／空准入，
+不按全 Trace 负载或线程编号强选，不凭空补没有帧的主线程。source 缓存仅保存紧凑帧区间索引和真实 focus
+函数引用，窗口排名不缓存；索引构造和遍历保取消检查。
+
+明确配置的 application_name 或显式 TID 仍优先；真实显式应用无候选时保留未找到，禁止擦除显式意图后
+递归借用默认应用。输入行的人类 application_name 标签不擅自升级为进程身份过滤。
+
+时间候选与实际管线应用帧按同来源、线程及精确起止去重；真实关联仅补充对应帧，不能删掉另一条时间候选。
+主代表、长短帧及帧起点间隔沿用既有 `perfsage_select_application_window`，撤回后加的 pipeline absolute／
+relative 成本晋级；真实 stage 成本仅作为对应帧证据。存在 previous frame 索引时，analysis_interval 保留
+previous.end 到 current.end 的语义，原始 frame interval 与 Trace 调用范围不伪造。
+
+已选精确 Fence boundary、markers、endpoint_facts 保持原值。有界路径无关联时不调用旧逆向边界选择器重选。
+代表帧仅按时间定位时保存 `matching_method=time_window`、`time_fallback_used=true`、
+`association_status=unresolved`；不能借用其他短帧的 `fence_frame_pipeline`／`buffer_association` 标签。
+无代表的短帧集合只有每帧各自具备真实对应关联时才使用集合关联标记。所有真实路径仍保存在
+frame_match_paths／content_paths，不合成 stage、唤醒关系或物理送显断言。
+
+这是找帧／选应用职责的有意旧行为恢复，不更改普通帧、启动、平台定义、阈值、根因规则、逐帧原始首因、
+分析预算或缓存版本。`candidate_frames_truncated` 显式记录旧候选预算截断；展示 80 事件上限独立。
+完整原生构建与真实 ABI 验证另记，单 TU 语法通过不代表已运行验收；冻结分析 golden 不重生。

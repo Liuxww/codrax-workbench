@@ -41,9 +41,15 @@ def _assert_recovered_equal(initial, cached, path=()):
 
 
 def _trace_source(tmp_path, scenario):
-    path = trace(tmp_path / "guest.ftrace",
-                 fence_serial_delta=100 if scenario == "no_frame" else 0)
+    path = trace(tmp_path / "guest.ftrace")
     lines = path.read_text(encoding="utf8").splitlines(True)
+    if scenario == "no_frame":
+        # Missing presentation association does not mean the app had no frame.
+        # Remove the real main root and its complete nested call tree instead;
+        # retain states, other threads and the genuine Fence boundaries.
+        lines = [line for line in lines if not (
+            "com.example.app-100 (100)" in line and
+            ("print: B|100|" in line or "print: E" in line))]
     if scenario == "long_gap":
         events = (
             (1.029, "sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120"),

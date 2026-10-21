@@ -149,7 +149,7 @@ def test_fence_window_requested_app_overrides_busiest_other_app(tmp_path):
 
 
 @pytest.mark.parametrize('package',['com.tencent.mm','com.example.verylongapplication'])
-def test_fence_window_without_requested_frames_restores_default_result(tmp_path,package):
+def test_fence_window_without_requested_frames_does_not_borrow_another_application(tmp_path,package):
     path=trace(tmp_path/'fallback-window.db',wechat_load=20_000_000)
     with sqlite3.connect(path) as db:
         db.execute('UPDATE thread SET name=? WHERE tid=1000',(package[-15:],))
@@ -157,7 +157,8 @@ def test_fence_window_without_requested_frames_restores_default_result(tmp_path,
         db.execute('UPDATE callstack SET dur=20000000 WHERE id=11')
     result=execute(tmp_path,path,package,'fence-gap',[window_row(1110,1120)])
     decision=result['window_calculations'][0]['frame_decision']
-    assert {r['thread_id'] for r in decision['candidate_frames']}=={2000}
+    assert decision['candidate_frames']==[]
+    assert decision['application_selection']['selected_thread_id']==1000
     assert check(result)['selection']=='default_analysis'
     assert check(result)['status']=='no_application_frame_in_window'
 

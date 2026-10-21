@@ -1975,3 +1975,18 @@ protection remains authoritative for every path.
 下载来源映射和部署 URL 前缀属于 Python 接入／报告发布职责，不规划进入 C++。
 新增 workbench.trace_links 共用投影，版本下载与链接投影共用 path_download_url，
 覆盖 Excel 窗口、下载直链、ZIP 和版本 source plan。未恢复暂停迁移，冻结分析输出不变。
+
+
+## 2026-10-21 Fence 正向时间找帧恢复
+
+按保存的 `39e508e` window_analysis/window_application 函数恢复窗口局部选择，仍由 C++ 执行：
+3 周期半开时间候选、256 预算／最长重叠保留／最近 prior 补余、唯一候选／窗口焦点／交集 Running
+排名和零／并列未解决。Running 查询保原微秒向外取整；唯一有意修正旧切片 `prior[-0:]` 的预算失守。
+只缓存 source 紧凑区间与 focus 引用，不以全 Trace Running 缓存窗口应用。显式配置应用／TID 优先，
+无帧不清除显式意图借另一应用，row 显示标签契约不变。
+
+时间帧构成准入集，管线／buffer 关联仅按确切帧身份补充，不删除其他时间帧或准入预算外应用帧；
+撤回后加的 pipeline absolute／relative 晋级，主代表仍由既有 callback／frame-start-gap selector 决定。
+保 previous.end→current.end 分析区间、原始 frame bounds 和独立精确 Fence 边界；不新增匹配回退算法。
+Python 只投影保存结果，普通帧／启动与共用根因不改。源码先行发布与后续构建／实际 ABI 验收分开标注，
+单 TU 严格语法检查不能代替运行验证。
