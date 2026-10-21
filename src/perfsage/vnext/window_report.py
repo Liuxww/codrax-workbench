@@ -244,6 +244,11 @@ def _window_finding(row):
 
 def _application_frame_conclusions(details,decision,chart=None):
     """Feed saved frame verdicts to the established, shared conclusion list."""
+    # The native decision owns the branch. Older saved short-window packets
+    # may contain individual-frame investigations; those are display context,
+    # not additional conclusions beside the window submission/draw verdict.
+    if decision.get('kind')=='short_frames':
+        return []
     from ..analysis.results import _hypothesis_title,wait_evidence_text
     frames=decision.get('candidate_frames') or []
     output=[];selected=[]

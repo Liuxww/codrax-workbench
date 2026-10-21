@@ -3626,6 +3626,7 @@ void project_blocking_evidence(Value& causes,const Value& finding,const ControlV
   }
 }
 bool frame_explanation_target(const Value &finding) {
+  if(text(finding,"analysis_depth")=="window")return false;
   if(text(finding,"side")!="target")return false;
   const auto kind=text(finding,"metric_kind"),purpose=text(finding,"analysis_purpose");
   return kind=="jank"||kind=="startup"||purpose=="startup"||

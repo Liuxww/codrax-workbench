@@ -2250,7 +2250,8 @@ void refresh_fence_window_contributions(InvestigationResults& investigation,cons
 }
 
 static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescriptor& scope,
-        const ScopeEvidence& measured,const Value& comparison,ScopeQueryPort& query,const ControlView& control) {
+        const ScopeEvidence& measured,const Value& comparison,ScopeQueryPort& query,const ControlView& control,
+        bool short_fence=false) {
     const auto& wrapped=member(scope.observation,"metric");
     const auto& metric=std::holds_alternative<Object>(wrapped.data)?wrapped:scope.observation;
     const auto observation=member(scope.observation,"observation_id").null()?
@@ -2260,6 +2261,9 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
     Value primary=Object{{"mechanism","unknown"},{"root_cause_id","unknown"},
         {"status","insufficient"},{"reason","deep_analysis_not_requested"},
         {"impact_ns",Value()},{"candidate_impact_ns",I(0)},{"causal_claim",false}};
+    // Short Fence candidates are observations for the window submission/draw
+    // rules, not individual anomalous frames requiring common root analysis.
+    if(short_fence)primary=Value::object();
     Value finding=Object{{"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
         {"start_time_us",scope.start_ns/1000},
         {"end_time_us",scope.end_ns/1000},{"frame_start_ns",scope.start_ns},{"frame_end_ns",scope.end_ns},
@@ -2268,7 +2272,7 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
         {"source_id",source.descriptor.at("source_id")},{"side",source.descriptor.at("side")},
         {"trace_id",member(scope.observation,"trace_id").null()?member(source.descriptor,"trace_id"):
             member(scope.observation,"trace_id")},
-        {"scope_identity",scope_identity(scope)},{"analysis_depth","shallow"},
+        {"scope_identity",scope_identity(scope)},{"analysis_depth",short_fence?"window":"shallow"},
         {"query_profile",member(measured.metadata,"profile")},{"analysis_status","measured"},
         {"mechanism_check_complete",false},
         {"analysis_purpose",scope.purpose=="jank"?Value("frame_root_cause"):Value(scope.purpose)},
@@ -2276,7 +2280,8 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
         {"functions",compact_function_groups(measured)},{"grouping_call_structure",grouping_call_structure(measured)},
         {"primary_conclusion",primary},{"hypotheses",Array{}},{"validation_hypotheses",Array{}},
         {"decision_ids",Array{}},{"confirmed_impact_ns",Value()},{"causal_claim",false},
-        {"investigation_plan",Object{{"profile","shallow"},{"reason","outside_frozen_representative_plan"},
+        {"investigation_plan",Object{{"profile",short_fence?"window":"shallow"},
+            {"reason",short_fence?"short_frames_use_window_submission_rules":"outside_frozen_representative_plan"},
             {"fact_families",member(measured.metadata,"fact_families")}}},
         {"comparison",comparison}};
     for(const auto* key:{"metric_kind","metric_id","count","scope","sample_id","metric_definition_id","definition_revision"})
@@ -2379,6 +2384,13 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         if(!std::accumulate(measured->states_ns.begin(),measured->states_ns.end(),measured->unknown_ns)) {
             diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
                 {"status","insufficient"},{"reason","scheduler_facts_missing"}});continue;
+        }
+        if(value_text(member(planned_frame_decision(scope),"kind"))=="short_frames") {
+            type_stage="short_fence_observation_projection";
+            Value paired=Value::object();
+            for(const auto& item:comparison.items)if(item.target_scope==i){paired=item.comparison;break;}
+            findings.push_back(shallow_scope_finding(source,scope,*measured,paired,query,control,true));
+            continue;
         }
         std::string effective_profile=requested_profile;
         bool planner_measurement_only=false;

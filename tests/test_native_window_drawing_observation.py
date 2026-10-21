@@ -74,12 +74,19 @@ def test_all_submitted_short_frames_and_long_tail_keep_observed_drawing_gap_firs
     assert window['conclusion'] == primary['summary'] == '应用长时间未绘制'
     assert primary['reason_code'] == 'drawing_gap_observed'
     assert primary['causal_claim'] is primary['presentation_claim'] is False
-    roots = [detail['primary_conclusion'] for detail in window['details'] if detail['thread_id'] == 100]
-    assert any(root.get('function') == 'KnownShortWork' and root['status'] == 'supported' for root in roots)
+    main_details = [detail for detail in window['details'] if detail['thread_id'] == 100]
+    assert len(main_details) == 3
+    assert all(detail['analysis_status'] == 'measured' and detail['analysis_depth'] == 'window'
+               and detail['states_ns']['running'] > 0 for detail in main_details)
+    assert all(not detail['primary_conclusion'] and detail['hypotheses'] == []
+               for detail in window['details'])
     payload = _payload(analysis, manifest, monkeypatch)
     target = payload['frame']['items'][0]['target']
     assert target['root_cause'] == target['analysis_results'][0]['root_cause'] == '应用长时间未绘制'
-    assert any(item['root_cause'] == 'KnownShortWork高负载' for item in target['analysis_results'][1:])
+    assert not any(item.get('root_cause') == 'KnownShortWork高负载' for item in target['analysis_results'])
+    preview = payload['frame']['items'][0]['trace_evidence']['target']
+    assert any(event.get('name') == 'KnownShortWork'
+               for track in preview['tracks'] for event in track.get('events') or [])
     assert payload['overview']['core_issues'][0]['root_cause'] == '应用长时间未绘制'
     html = ReportRenderer().render(payload, report_title='controlled drawing gap')
     embedded = json.loads(re.search(r'const REPORT_DATA = (.*?);</script>', html, re.S).group(1))
@@ -94,7 +101,13 @@ def test_continuous_short_frames_are_not_drawing_gap(tmp_path):
     assert observed['complete'] is True
     assert observed['max_gap_ns'] <= observed['threshold_ns']
     assert window['conclusion'] == '应用已提交Buffer，送显状态待确认'
-    assert not window.get('native_window_conclusion')
+    primary = window['native_window_conclusion']
+    assert primary['summary'] == window['conclusion']
+    assert primary['mechanism'] == 'window_presentation'
+    assert primary['submission_classification'] == 'submitted'
+    assert primary['causal_claim'] is primary['presentation_claim'] is False
+    assert all(not detail.get('primary_conclusion') and not detail.get('hypotheses')
+               for detail in window['details'])
 
 
 @pytest.mark.parametrize('corrupt', ['function-quality', 'open', 'open-uppercase', 'missing-id'])

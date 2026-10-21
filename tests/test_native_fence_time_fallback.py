@@ -97,24 +97,44 @@ def test_temporally_located_short_frames_keep_saved_native_frame_evidence(tmp_pa
     target=payload['frame']['items'][0]['target']
     assert 'application_frame_evidence' not in target
     causes=target['analysis_results']
-    assert any(c.get('root_cause')=='shader_compile高负载' for c in causes)
+    assert not any(c.get('root_cause')=='shader_compile高负载' for c in causes)
+    assert all(not detail.get('hypotheses') and not detail.get('validation_hypotheses')
+               for detail in window['details'])
+    # Both complete candidates precede the requested raw display range. Keep
+    # their saved main-thread calls without deep-investigating RenderThread
+    # just to manufacture an out-of-window high-load explanation.
+    for detail in window['details']:
+        view=(detail.get('trace_evidence') or {}).get('target') or detail.get('frame_trace_window') or {}
+        names={event.get('name') for track in view.get('tracks',[]) for event in track.get('events',[])}
+        assert {'measureWork','postAndWait'}<=names
+        assert any(name.startswith('Choreographer#doFrame ') for name in names if name)
+    raw=payload['frame']['items'][0]['trace_evidence']['target']
+    assert (raw['start_ns'],raw['end_ns'])==(1075000000,1110000000)
+    assert raw['preview_selection']['fixed_thread_ids']==[100,101]
     from perfsage.analysis.impact import measured_impact_order
     assert causes==measured_impact_order(causes)
     assert [c['rank'] for c in causes]==list(range(1,len(causes)+1))
     assert payload['frame']['overview']['target_frame_count']==1
     assert window==before
 
-    # Saved multi-frame verdicts share one list, including mixed impact units,
-    # stable equal impacts and an unquantified saved explanation at the end.
-    saved=deepcopy(window)
+
+
+def test_saved_long_frame_explanations_keep_stable_mixed_unit_order(tmp_path,monkeypatch):
+    """Saved-packet sorting only; short windows must never supply these roots."""
+    from perfsage import native_unit
+    analysis=run(tmp_path,joint_trace(tmp_path/'saved-long-order.ftrace'),start=1095,end=1105)
+    saved=project_previews(analysis['window_calculations'][0])
+    assert saved['frame_decision']['kind']=='long_frame'
+    def forbidden(*args,**kwargs):raise AssertionError('saved report must not reinvestigate')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
     known=[('先到同量','json_parse',dict(impact_duration_ns=20000000)),
            ('较小影响','data_sort',dict(impact_duration_ms=7))]
     later=[('后到同量','crypto',dict(impact_duration_ms=20)),
            ('未知影响','compression',{})]
-    for detail,records in zip(saved['details'],(known,later)):
-        detail['native_frame_explanations']=[dict(root_cause=name,root_cause_id=identity,
-            status='supported',evidence='saved native evidence',**impact)
-            for name,identity,impact in records]
+    selected=next(detail for detail in saved['details'] if detail['thread_id']==100)
+    selected['native_frame_explanations']=[dict(root_cause=name,root_cause_id=identity,
+        status='supported',evidence='saved native evidence',**impact)
+        for name,identity,impact in known+later]
     saved_before=deepcopy(saved)
     unified=build_fence_window_payload(dict(analysis,windows=[saved],trace_count=1))
     rows=unified['frame']['items'][0]['target']['analysis_results']

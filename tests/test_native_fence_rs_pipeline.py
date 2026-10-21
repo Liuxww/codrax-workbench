@@ -127,13 +127,27 @@ def test_harmony_four_stages_form_one_pipeline_and_one_report(tmp_path):
         ('rs_render',1021000000,1045000000),('composition',1046000000,1060000000)}
     assert {d['thread_id'] for d in window['details']}=={100,300,301}
     renderer=next(d for d in window['details'] if d['thread_id']==301)
-    assert renderer['primary_conclusion']['status']=='supported'
+    assert renderer['analysis_status']=='measured' and renderer['analysis_depth']=='window'
+    assert renderer['states_ns']['running']>0
+    assert not renderer['primary_conclusion'] and renderer['hypotheses']==[]
+    assert all(not detail.get('primary_conclusion') and not detail.get('hypotheses')
+               for detail in window['details'])
+    # This saved stage ends at the requested window start. Keep its original
+    # call facts in the stage preview without expanding the raw window to it.
+    render_preview=next(detail for detail in analysis['window_calculations'][0]['details']
+                        if detail['thread_id']==301)['frame_trace_window']
+    assert (render_preview['start_ns'],render_preview['end_ns'])==(1021000000,1045000000)
+    assert any(event.get('name')=='shader_compile' and
+               (event['start_ns'],event['end_ns'])==(1021100000,1044900000)
+               for track in render_preview['tracks'] for event in track.get('events') or [])
     payload=build_fence_window_payload(dict(analysis,windows=[window],trace_count=1))
     assert len(payload['frame']['items'])==1
     target=payload['frame']['items'][0]['target']
     assert target['frame_duration_ms']==21  # displayed [1045,1066) window, not an invented 52ms frame
     assert target['pipeline_stages']==stages
-    assert any(c.get('state_hypothesis',{}).get('thread_id')==301 or c.get('thread_id')==301 for c in target['analysis_results'])
+    assert not any(c.get('state_hypothesis',{}).get('thread_id')==301 or c.get('thread_id')==301
+                   for c in target['analysis_results'])
+    assert target['root_cause']==window['conclusion']
     from perfsage.analysis.impact import measured_impact_order
     assert target['analysis_results']==measured_impact_order(target['analysis_results'])
     from perfsage.reporting import ReportRenderer
@@ -141,6 +155,10 @@ def test_harmony_four_stages_form_one_pipeline_and_one_report(tmp_path):
     saved=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
     assert saved['frame']['items'][0]['target']['pipeline_stages']==stages
     preview=payload['frame']['items'][0]['trace_evidence']['target']
+    assert (preview['start_ns'],preview['end_ns'])==(1045000000,1066000000)
+    assert 301 in preview['preview_selection']['fixed_thread_ids']
+    assert any(track['thread_key']=='301' and track['kind']=='state' and track['events']
+               for track in preview['tracks'])
     fence=next(t for t in preview['tracks'] if t['thread_key']=='303' and t['kind']=='slice')
     assert fence['thread_role']=='present'
     assert 'PresentFence' in fence['thread_name']

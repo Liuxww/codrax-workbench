@@ -312,6 +312,7 @@ std::map<std::string,Value> frame_work_explanations(const Value& findings,const 
     std::map<std::string,References> references;std::set<std::string> seen;
     for(const auto& finding:rows(findings)) {
         check_cancelled(control);const auto kind=str(finding,"metric_kind");
+        if(str(finding,"analysis_depth")=="window")continue;
         if((kind!="jank"&&kind!="jank_reference")||integer_or(field(finding,"count"),-1)!=0||!raw_available(finding))continue;
         const auto& raw=facts(finding);if(truthy(get(raw,"functions_truncated"))||truthy(get(raw,"truncated")))continue;
         const auto source=str(finding,"source_id").empty()?field(finding,"observation_id"):field(finding,"source_id");
@@ -327,6 +328,7 @@ std::map<std::string,Value> frame_work_explanations(const Value& findings,const 
     std::map<std::string,V> output;
     for(const auto& finding:rows(findings)) {
         check_cancelled(control);
+        if(str(finding,"analysis_depth")=="window")continue;
         if(str(finding,"side")!="target"||str(finding,"metric_kind")!="jank")continue;
         const auto observation=str(finding,"observation_id");
         if(!raw_available(finding)) {
