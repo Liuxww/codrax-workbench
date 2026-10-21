@@ -3705,8 +3705,8 @@ void append_window_pre_frame_analyses(const SourceSet& sources,const ScopePlan& 
             Array saved_edges;
             if(!investigated.findings.items().empty())for(const auto& relation:value_array(member(
                     member(investigated.findings.items().front(),"frame_trace_window"),"relations"))) {
-                saved_edges.emplace_back(Object{{"wakee_tid",std::stoll(value_text(member(relation,"target_thread"),"-1"))},
-                    {"waker_tid",std::stoll(value_text(member(relation,"source_thread"),"-1"))},
+                saved_edges.emplace_back(Object{{"wakee_tid",I(std::stoll(value_text(member(relation,"target_thread"),"-1")))},
+                    {"waker_tid",I(std::stoll(value_text(member(relation,"source_thread"),"-1")))},
                     {"source_lines",member(relation,"source_lines")},{"depth",I(0)}});
             }
             const Value graph=Object{{"edges",std::move(saved_edges)}};
