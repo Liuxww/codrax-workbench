@@ -108,7 +108,7 @@ def test_partial_or_unidentified_main_frames_never_prove_drawing_absence(tmp_pat
 
 
 @pytest.mark.parametrize('mode,expected', [
-    ('none', '应用未送显'), ('last', '前序帧未送显'), ('drawn-last', '应用未绘制')])
+    ('none', '应用未送显'), ('last', '前序帧未送显'), ('drawn-last', '前序帧未送显')])
 def test_existing_window_progress_observations_remain_prior_to_drawing_gap(tmp_path, mode, expected):
     analysis, _ = _run(tmp_path, [_asset(tmp_path, mode)], [_window()])
     window = analysis['window_calculations'][0]

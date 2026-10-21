@@ -1990,12 +1990,8 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
         const bool prior_submission_domain=short_observation&&progress_observed&&!supported_window&&
             (str(window.submission,"submission_classification")=="application_not_submitted"||
              str(window.submission,"submission_classification")=="application_not_drawn");
-        const bool unknown_long_window=str(frame_decision,"kind")=="long_frame"&&
-            conclusion=="原因待确认"&&!supported_window&&std::none_of(details.begin(),details.end(),[](const V& detail) {
-                const auto* primary=get(detail,"primary_conclusion");
-                return primary&&str(*primary,"status")=="supported";
-            });
-        if((str(frame_decision,"kind")=="no_frame"||prior_submission_domain||unknown_long_window)&&!supported_window) {
+        const bool long_observation=str(frame_decision,"kind")=="long_frame";
+        if(str(frame_decision,"kind")=="no_frame"||prior_submission_domain||long_observation) {
             const auto* context=get(frame_decision,"content_observation_context");
             const auto source_id=context?str(*context,"source_id"):std::string();
             const I pid=context?int_at(*context,"application_process_id").value_or(-1):-1;
@@ -2005,27 +2001,15 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             A members;std::set<I> threads;I eligible_members=0;bool members_truncated=false;
             const bool context_known=!source_id.empty()&&source_id==str(window.window,"source_id")&&pid>0&&main>0&&end>start&&
                 str(*context,"basis")=="native_selected_application_process";
-            // A lookback UI frame ending exactly at this window's start is
-            // outside its half-open interval. A confirmed independent producer
-            // is retained, but does not make that old UI frame an in-window one.
-            const auto* selected=get(frame_decision,"representative");
-            bool main_outside_window=unknown_long_window&&context_known&&selected&&
-                int_at(*selected,"thread_id").value_or(-1)==main&&
-                int_at(*selected,"start_ns").value_or(-1)>=0&&
-                int_at(*selected,"end_ns").value_or(-1)>int_at(*selected,"start_ns").value_or(-1)&&
-                int_at(*selected,"end_ns").value_or(end)<=start;
-            if(main_outside_window)if(const auto* frames=array(get(frame_decision,"candidate_frames")))
-                for(const auto& frame:*frames)if(int_at(frame,"thread_id").value_or(-1)==main&&
-                    int_at(frame,"start_ns").value_or(end)<end&&int_at(frame,"end_ns").value_or(-1)>start)
-                    main_outside_window=false;
-            if(context_known&&!prior_submission_domain&&(!unknown_long_window||main_outside_window))
+            // Independent child submissions remain positive observations,
+            // never proof that the selected application submitted nothing.
+            if(context_known&&!prior_submission_domain)
                 if(const auto* summaries=array(get(frame_decision,"content_submission_summaries")))for(const auto& summary:*summaries) {
                     const I tid=int_at(summary,"thread_id").value_or(-1);
                     if(tid<=0||tid==main||int_at(summary,"process_id").value_or(-1)!=pid||
                        int_at(summary,"start_ns").value_or(-1)!=start||int_at(summary,"end_ns").value_or(-1)!=end||
                        int_at(summary,"submitted_frame_count").value_or(0)<=0||str(summary,"status")!="supported"||
-                       str(summary,"count_basis")!="unique_producer_submission_in_half_open_range"||
-                       (unknown_long_window&&int_at(summary,"fence_linked_frame_count").value_or(0)<=0))continue;
+                       str(summary,"count_basis")!="unique_producer_submission_in_half_open_range")continue;
                     threads.insert(tid);++eligible_members;
                     if(members.size()>=80){members_truncated=true;continue;}
                     members.emplace_back(O{{"source_id",source_id},{"thread_id",tid},
@@ -2071,7 +2055,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 const std::string reason=prior_submission_domain?
                     "\u540c\u4e00\u5e94\u7528\u5b50\u7ebf\u7a0b\u7684\u7a97\u524d\u63d0\u4ea4\u5df2\u901a\u8fc7 queue/sequence \u5173\u8054\u672c\u7a97 Fence \u5408\u6210\u6279\u6b21\uff1b\u7a97\u5185\u63d0\u4ea4\u8ba1\u6570\u4ecd\u4e3a0\uff0c\u9010 Buffer \u5448\u73b0\u4ecd\u672a\u786e\u8ba4":
                     "\u672c\u65f6\u95f4\u7a97\u5185\u5df2\u89c2\u5bdf\u5230\u6240\u9009\u5e94\u7528\u5b50\u7ebf\u7a0b\u7684\u72ec\u7acb Buffer \u63d0\u4ea4\uff1b\u672a\u5339\u914d Fence \u5173\u8054\u5e94\u7528\u5e27\uff0c\u9010 Buffer \u5448\u73b0\u4ecd\u672a\u786e\u8ba4";
-                content_primary=O{{"source","native_content_submission"},{"root_cause_id","content_submission_observed"},
+                V independent=O{{"source","native_content_submission"},{"root_cause_id","content_submission_observed"},
                     {"mechanism","content_submission_observed"},{"status","supported"},{"summary",title},
                     {"reason",reason},
                     {"conclusion_scope",prior_submission_domain?"selected_application_prior_submission_linked_to_requested_fence_batch":
@@ -2079,44 +2063,45 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                     {"source_id",source_id},{"start_ns",start},{"end_ns",end},{"members",std::move(members)},
                     {"member_budget",I(80)},{"eligible_member_count",eligible_members},{"members_truncated",members_truncated},
                     {"causal_claim",false},{"presentation_claim",false},{"visual_jank_disposition","unresolved"}};
-                conclusion=title;
-                if(main_outside_window) {
-                    // This is the requested-window progress label, not a new
-                    // physical presentation claim or a replacement root cause.
-                    content_primary["root_cause_id"]="window_presentation";
-                    content_primary["mechanism"]="window_presentation";
-                    content_primary["summary"]="应用未送显";
-                    content_primary["reason"]="本窗口未匹配到主应用绘制帧；"+title;
-                    content_primary["conclusion_scope"]="selected_application_no_in_window_ui_frame_with_independent_submission";
-                    conclusion="应用未送显";
-                }
-                if(str(frame_decision,"kind")=="no_frame") {
-                    content_primary["root_cause_id"]="window_presentation";
-                    content_primary["mechanism"]="window_presentation";
-                    content_primary["summary"]="应用未送显";
-                    content_primary["reason"]="本窗口未匹配到主应用绘制帧；"+title;
-                    content_primary["conclusion_scope"]="selected_application_no_matched_ui_frame_with_independent_submission";
-                    conclusion="应用未送显";
-                }
+                if(!long_observation&&content_primary.null()&&!supported_window) {
+                    content_primary=std::move(independent);conclusion=title;
+                } else observations.emplace_back(O{{"title",title},{"status","observed"},
+                    {"source","native_content_submission"},{"evidence",std::move(independent)},
+                    {"causal_claim",false},{"presentation_claim",false}});
             }
         }
-        if(str(frame_decision,"kind")=="long_frame") {
+        const auto belongs_to_long=[&](const V& detail) {
+            const auto* selected=get(frame_decision,"representative");if(!object(selected))return false;
+            const bool main=int_at(detail,"thread_id")==int_at(*selected,"thread_id")&&
+                int_at(detail,"start_ns")==int_at(*selected,"start_ns")&&int_at(detail,"end_ns")==int_at(*selected,"end_ns");
+            const auto* identity=get(detail,"scope_identity");const auto* observation=identity?get(*identity,"observation"):nullptr;
+            const auto* parent=observation?get(*observation,"pipeline_parent_frame"):nullptr;
+            return main||(parent&&parent->json()==selected->json());
+        };
+        if(long_observation) {
+            const V* saved_selected_primary=nullptr;const auto* selected=get(frame_decision,"representative");
             for(const auto& detail:details) {
-                const auto* primary=get(detail,"primary_conclusion");
-                if(primary&&str(*primary,"status")=="supported"){content_primary=*primary;break;}
+                if(!belongs_to_long(detail))continue;
+                const auto* primary=get(detail,"primary_conclusion");if(!primary)continue;
+                if(selected&&int_at(detail,"thread_id")==int_at(*selected,"thread_id")&&
+                   int_at(detail,"start_ns")==int_at(*selected,"start_ns")&&int_at(detail,"end_ns")==int_at(*selected,"end_ns"))
+                    saved_selected_primary=primary;
+                if(str(*primary,"status")=="supported"){content_primary=*primary;break;}
             }
+            if(content_primary.null()&&saved_selected_primary)content_primary=*saved_selected_primary;
+            if(content_primary.null())content_primary=O{{"source","window_observation"},{"mechanism","unknown"},{"status","insufficient"},
+                {"summary","原因待确认"},{"reason","所选长帧尚未确认具体原因"},
+                {"conclusion_scope","selected_long_application_frame"},{"causal_claim",false},{"presentation_claim",false}};
+            conclusion=first_string(content_primary,{"summary","title","name","conclusion","function"});
+            if(conclusion.empty())conclusion="原因待确认";
+            if(!has(content_primary,"summary"))content_primary["summary"]=conclusion;
         }
-        if(str(frame_decision,"kind")=="long_frame"&&object(get(frame_decision,"pipeline_selection"))) {
-            const auto* selected=get(frame_decision,"representative");
+        if(long_observation&&object(get(frame_decision,"pipeline_selection"))) {
             const V* pipeline_primary=nullptr;I best_impact=-1;
             for(const auto& detail:details) {
                 const auto* primary=get(detail,"primary_conclusion");
                 if(!primary||str(*primary,"status")!="supported")continue;
-                const auto* identity=get(detail,"scope_identity");const auto* observation=identity?get(*identity,"observation"):nullptr;
-                const auto* parent=observation?get(*observation,"pipeline_parent_frame"):nullptr;
-                const bool main=selected&&int_at(detail,"thread_id")==int_at(*selected,"thread_id")&&
-                    int_at(detail,"start_ns")==int_at(*selected,"start_ns")&&int_at(detail,"end_ns")==int_at(*selected,"end_ns");
-                if(main||(parent&&selected&&parent->json()==selected->json())) {
+                if(belongs_to_long(detail)) {
                     const I impact=int_at(*primary,"impact_duration_ns").value_or(-1);
                     if(!pipeline_primary||impact>best_impact){pipeline_primary=primary;best_impact=impact;}
                 }
@@ -2126,6 +2111,10 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             }
             if(object(&content_primary)&&!has(content_primary,"summary"))content_primary["summary"]=
                 first_string(content_primary,{"title","name","conclusion","function","mechanism"});
+        }
+        if(long_observation&&!content_primary.null()) {
+            const auto selected_title=first_string(content_primary,{"summary","title","name","conclusion","function"});
+            conclusion=selected_title.empty()?"原因待确认":selected_title;
         }
         if(str(frame_decision,"kind")=="no_frame"&&content_primary.null()&&!supported_window) {
             const auto resolved_platform=str(frame_decision,"frame_platform");
@@ -2155,6 +2144,19 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                     {"observation",*drawing},{"causal_claim",false},{"presentation_claim",false},
                     {"visual_jank_disposition","unresolved"}};
             }
+        }
+        // An explicit native unknown is authoritative too. Preserve it after
+        // drawing-gap admission so report compatibility cannot infer no-swap
+        // from an empty candidate-marker list with unlinked owned submissions.
+        if(short_observation&&content_primary.null()&&!supported_window) {
+            conclusion=first_string(window.submission,{"conclusion"});
+            if(conclusion.empty())conclusion="候选帧提交状态待确认";
+            const bool submitted=str(window.submission,"submission_classification")=="submitted";
+            content_primary=O{{"source","window_observation"},{"mechanism","window_presentation"},
+                {"status",submitted?"supported":"insufficient"},{"summary",conclusion},
+                {"reason",submitted?"已观察到应用 Buffer 提交，实际送显状态尚未确认":"本窗口的候选帧提交关联尚未确认"},
+                {"submission_classification",copy(get(window.submission,"submission_classification"))},
+                {"conclusion_scope","observed_candidate_application_frames"},{"causal_claim",false},{"presentation_claim",false}};
         }
         calculations.emplace_back(O{{"row",row_number},{"window",window.window},{"status",status},
             {"conclusion",conclusion},{"frame_count",static_cast<std::int64_t>(seen_frames.size())},

@@ -439,7 +439,9 @@ def test_native_short_window_preserves_empty_frames_before_the_first_owned_rende
     assert window['candidate_draw_sequence']['frame_ids'] == ['1']
     assert window['candidate_draw_sequence']['first_drawn_frame_id'] == '2'
     assert window['draw_sequence']['frame_ids'] == ['1']
-    assert window['conclusion'] == '应用未绘制' and not window['findings']
+    assert window['frame_decision']['submission_classification'] == 'preceding_not_submitted'
+    assert window['submission_sequence']['frame_ids'] == ['1']
+    assert window['conclusion'] == '前序帧未送显' and not window['findings']
 
 
 def test_excel_short_fence_submission_observation_reaches_the_formal_native_report(tmp_path):

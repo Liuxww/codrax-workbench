@@ -4550,3 +4550,30 @@ frame_match_paths／content_paths，不合成 stage、唤醒关系或物理送�
 这是找帧／选应用职责的有意旧行为恢复，不更改普通帧、启动、平台定义、阈值、根因规则、逐帧原始首因、
 分析预算或缓存版本。`candidate_frames_truncated` 显式记录旧候选预算截断；展示 80 事件上限独立。
 完整原生构建与真实 ABI 验证另记，单 TU 语法通过不代表已运行验收；冻结分析 golden 不重生。
+
+
+### Fence RenderThread 提交分类与长帧优先（2026-10-21）
+
+`perfsage_window_submissions` 的“应用未送显”是既有 UI 提交进度标签，仍不证明逐 Buffer 的硬件呈现。
+仅已准入候选／原窗口查询域内没有任何 RenderThread 提交、所有相关逐帧状态已知，且既有同进程、
+范围覆盖和帧号关联门禁通过时，才允许 `application_not_submitted`。不以末帧状态代表全部候选，
+也不要求全 Trace 的历史 marker_available 为 false。窗内 owned marker 未归属候选时，不能反推全无提交。
+
+末帧有真实提交且任意前序帧已确认未提交时，为 `preceding_not_submitted`；submission_sequence
+保留末帧之前所有明确未提交帧 ID（含非连续中段），不只第一条已提交之前的前缀。已有任一正向提交但
+末帧未提交时保 `submitted`／局部状态，不输出全应用未送显。额外未关联 marker 阻止负向序列推断，
+但已匹配的正向提交不能被抹成 unknown；此时保 submitted。draw_sequence 事实继续保留，不能盖掉
+已确认的前序帧未送显主标签。保留原身份、range_captured、known frame-ID 和取消门禁，
+不额外引入受无关解析质量影响的全局 functions-complete 降级门禁。
+
+long_frame 不消费 short_frames 的提交／绘制进度标签。其主结论只取实际所选代表帧的 exact scope，
+或有保存 pipeline_parent_frame 属于该代表帧的真实 stage；不能把任意短帧 supported 结论搬给长帧。
+所选帧已有 insufficient primary 时保留原字段、原因和名称；无相应 primary 才保存长帧原因待确认。
+最终 window.conclusion 与最终选定 native_window_conclusion 同步。独立子线程提交只保留为正向事实，
+不能把 no_frame 或未知长帧改写为应用未送显；已有明确长帧原因／短帧提交进度不被 child 覆盖。
+
+短帧窗口在原 drawing-gap 准入之后，若无已支持首因且尚无窗口主结论，保存内核已有的 submission
+结论和分类（unknown 为 insufficient；正提交事实可 supported），并保持 causal_claim=false、
+presentation_claim=false。该显式未知同样具有权威性，报告不得因候选 markers 为空再次推断 no-swap。
+这是原生分类的有意修正；Python 不重算规则，原始逐帧首因、原调用／提交证据和统计身份不变。
+本片源码语法验收与完整构建／真实 ABI 验证分开记录，不重生冻结 golden。

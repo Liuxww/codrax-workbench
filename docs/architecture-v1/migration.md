@@ -1990,3 +1990,16 @@ protection remains authoritative for every path.
 保 previous.end→current.end 分析区间、原始 frame bounds 和独立精确 Fence 边界；不新增匹配回退算法。
 Python 只投影保存结果，普通帧／启动与共用根因不改。源码先行发布与后续构建／实际 ABI 验收分开标注，
 单 TU 严格语法检查不能代替运行验证。
+
+
+## 2026-10-21 Fence 提交分类修正
+
+仍在 C++ WindowSubmissionIndex／共用提交分类器修复：完整无提交才 application_not_submitted；
+末帧提交加任一明确前序缺失为 preceding_not_submitted，并保存全部非连续缺失帧；部分已提交不能
+被末帧缺失或额外未关联 marker 抹掉。窗口 raw markers 与候选 matched markers 分开保留，
+不将历史全 Trace marker_available 误作本窗判据，不引入新的全局覆盖降级策略。
+
+window population 只从所选长帧／明确所属 stage 取长帧 primary，保已有 insufficient 详情；
+独立 child 提交保事实，不再触发 no_frame／unknown-long 的应用未送显覆盖。短帧保存显式 native
+未知／正提交主结论，关闭报告 legacy no-swap 再推导；drawing-gap 原优先级保留。
+presentation_claim=false，不把 swap 升级为显示已呈现。源码先行交付，不宣称未运行的 ABI／完整构建通过。

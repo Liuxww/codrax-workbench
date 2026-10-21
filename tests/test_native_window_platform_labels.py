@@ -57,12 +57,16 @@ def test_no_frame_keeps_positive_other_producer_fact_ahead_of_missing_frame_labe
     assert summary['thread_id'] == 102 and summary['thread_name'] == 'VideoOutput'
     assert summary['submitted_frame_count'] == 1 and summary['presentation_claim'] is False
     primary = window['native_window_conclusion']
-    assert window['conclusion'] == primary['summary'] == '应用未送显'
+    assert window['conclusion'] == primary['summary']
+    assert primary['mechanism'] == 'content_submission_observed'
+    assert 'VideoOutput' in primary['summary'] and '独立提交' in primary['summary']
+    assert primary['summary'] not in ('应用未送显','前序帧未送显')
     assert primary['status'] == 'supported'
     assert primary['causal_claim'] is primary['presentation_claim'] is False
     assert primary['visual_jank_disposition'] == 'unresolved'
     assert 'VideoOutput' in primary['reason'] and '独立提交 Buffer' in primary['reason']
     assert primary['members'][0]['thread_id'] == 102
     payload = _payload(analysis, manifest, monkeypatch)
-    assert payload['frame']['items'][0]['target']['root_cause'] == '应用未送显'
-    assert [case['title'] for case in payload['root_cause_evidence']['cases']] == ['应用未送显']
+    title=primary.get('root_cause_display',{}).get('title',primary['summary'])
+    assert payload['frame']['items'][0]['target']['root_cause'] == title
+    assert [case['title'] for case in payload['root_cause_evidence']['cases']] == [title]

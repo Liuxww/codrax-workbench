@@ -128,7 +128,7 @@ def _html_payload(payload):
 
 
 @pytest.mark.parametrize('mode,expected,count', [
-    ('none', '应用未送显', 2), ('last', '前序帧未送显', 3), ('drawn-last', '应用未绘制', 3)])
+    ('none', '应用未送显', 2), ('last', '前序帧未送显', 3), ('drawn-last', '前序帧未送显', 3)])
 def test_short_frame_work_cannot_outrank_saved_window_phenomenon(tmp_path, monkeypatch, mode, expected, count):
     source = _short_source(tmp_path, mode, count)
     analysis, manifest = _run(tmp_path, [source], [_short_row()])

@@ -92,7 +92,7 @@ def _payload(analysis, manifest, monkeypatch):
     return payload
 
 
-def test_confirmed_alternate_submission_replaces_only_unknown_window_label(tmp_path, monkeypatch):
+def test_confirmed_alternate_submission_does_not_override_unknown_selected_long_frame(tmp_path, monkeypatch):
     source = _asset(tmp_path)
     analysis, manifest = _run(tmp_path, [source], [_row()])
     window = analysis['window_calculations'][0]
@@ -103,24 +103,14 @@ def test_confirmed_alternate_submission_replaces_only_unknown_window_label(tmp_p
     assert summary['thread_id'] == 102 and summary['thread_name'] == 'VideoOutput'
     assert summary['submitted_frame_count'] == summary['fence_linked_frame_count'] == 1
     assert summary['presentation_claim'] is False
-    assert window['conclusion'] == '应用未送显'
-    primary = window['native_window_conclusion']
-    assert primary['summary'] == '应用未送显' and primary['mechanism'] == 'window_presentation'
-    assert primary['causal_claim'] is primary['presentation_claim'] is False
-    assert primary['visual_jank_disposition'] == 'unresolved'
-    assert 'VideoOutput' in primary['reason'] and '独立提交 Buffer' in primary['reason']
-    assert primary['members'][0]['thread_id'] == 102
-    assert primary['source_id'] == 'video'
+    assert window['conclusion'] == '原因待确认'
+    assert not window.get('native_window_conclusion') or window['native_window_conclusion']['status']!='supported'
     assert all(item['primary_conclusion']['status'] != 'supported' for item in window['details'])
     payload = _payload(analysis, manifest, monkeypatch)
     item = payload['frame']['items'][0]
-    assert item['target']['root_cause'] == '应用未送显'
+    assert item['target']['root_cause'] not in ('应用未送显','前序帧未送显','应用未绘制')
     view = payload['root_cause_evidence']
-    assert [case['title'] for case in view['cases']] == ['应用未送显']
-    sample = view['samples'][view['cases'][0]['sample_ids'][0]]
-    assert [cause['title'] for cause in sample['causes']] == ['应用未送显']
-    assert 'VideoOutput' in sample['causes'][0]['evidence']
-    assert view['cases'][0]['causal_claim'] is False
+    assert all(case['title'] not in ('应用未送显','前序帧未送显','应用未绘制') for case in view['cases'])
 
 
 @pytest.mark.parametrize('options', [dict(producer=False), dict(linked=False), dict(current_ui=True)],
@@ -130,7 +120,7 @@ def test_missing_confirmation_or_current_ui_keeps_unknown(tmp_path, options, mon
     analysis, manifest = _run(tmp_path, [source], [_row()])
     window = analysis['window_calculations'][0]
     assert window['conclusion'] == '原因待确认'
-    assert not window.get('native_window_conclusion')
+    assert not window.get('native_window_conclusion') or window['native_window_conclusion']['status']!='supported'
     if options.get('current_ui'):
         assert window['frame_decision']['representative']['end_ns'] > 1150000000
     payload = _payload(analysis, manifest, monkeypatch)
@@ -159,10 +149,13 @@ def test_same_thread_numbers_in_other_source_cannot_supply_missing_producer(tmp_
     analysis, manifest = _run(tmp_path, sources, [_row('A', 2), _row('B', 3)])
     first, second = analysis['window_calculations']
     assert first['window']['source_id'] == 'A' and first['conclusion'] == '原因待确认'
-    assert not first.get('native_window_conclusion')
-    assert second['window']['source_id'] == 'B' and second['conclusion'] == '应用未送显'
-    assert second['native_window_conclusion']['source_id'] == 'B'
+    assert not first.get('native_window_conclusion') or first['native_window_conclusion']['status']!='supported'
+    assert second['window']['source_id'] == 'B' and second['conclusion'] == '原因待确认'
+    assert not any(row['thread_id']==102 and row['submitted_frame_count']>0
+                   for row in first['frame_decision']['content_submission_summaries'])
+    assert any(row['thread_id']==102 and row['submitted_frame_count']==1
+               for row in second['frame_decision']['content_submission_summaries'])
     payload = _payload(analysis, manifest, monkeypatch)
     items = payload['frame']['items']
     assert items[0]['target']['root_cause'] != '应用未送显'
-    assert items[1]['target']['root_cause'] == '应用未送显'
+    assert items[1]['target']['root_cause'] not in ('应用未送显','前序帧未送显','应用未绘制')
