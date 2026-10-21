@@ -3,6 +3,7 @@ import ctypes
 import json
 import sys
 from threading import Thread
+from .memory_observation import MemoryObservation
 
 
 class NativeUnitUnavailable(RuntimeError):
@@ -61,9 +62,12 @@ def implementation_identity():
 
 
 def _invoke(request, operation, cancelled, progress=None):
+    memory = MemoryObservation(operation, request.get("unit_identity") if isinstance(request, dict) else None)
+    memory.mark("before_request_encode")
     library = available_library()
     encoded = json.dumps(request, ensure_ascii=False, allow_nan=False,
                          separators=(',', ':')).encode('utf-8')
+    memory.mark('request_encoded')
     flag = ctypes.c_uint32()
     errors = []
 
@@ -125,6 +129,7 @@ def _invoke(request, operation, cancelled, progress=None):
         if errors: raise errors[0]
         if 'error' in completed:raise completed['error']
         code=completed['code']
+        memory.mark('native_returned')
         if flag.value or code == 5: raise NativeUnitCancelled('analysis cancelled during native execution')
         if code == 4: raise MemoryError('native unit allocation failed')
         size = _validate_result(result)
@@ -139,11 +144,13 @@ def _invoke(request, operation, cancelled, progress=None):
             raise NativeUnitRejected('native unit result transport copy rejected') from exc
         if result.owner:
             owner=result.owner;result.owner=None;release(owner)
+        memory.mark('native_buffer_released_transport_copy_retained')
         try:
             decoded=raw.decode('utf-8')
             del raw
             document = json.loads(decoded)
             del decoded
+            memory.mark('python_result_decoded')
         except (UnicodeError,ValueError) as exc:
             raise NativeUnitRejected('native unit returned invalid UTF-8/JSON') from exc
         if not isinstance(document, dict): raise NativeUnitRejected('native unit returned a non-object result')
@@ -161,6 +168,9 @@ def _invoke(request, operation, cancelled, progress=None):
             except KeyboardInterrupt:flag.value=1
         if result.owner:
             owner=result.owner;result.owner=None;release(owner)
+
+        encoded = None
+        memory.mark("request_buffer_released_result_retained")
 
 
 def execute(request, *, cancelled=lambda: False):

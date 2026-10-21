@@ -6177,3 +6177,12 @@ DLL 行为回归、普通模式对照及有界成本收据由 tmp/window-direct-
 - 从稳定备份提取用例内操作分布及数量对比总结，保留 master 已发布的目标零故障隐藏、操作序号去重、当前根因重点发现、覆盖未知状态表达及 Fence 首条结论统计。
 - Python 仅投影原生保存合计；归属索引同时覆盖抽样行与 coverage，避免截断后没有展示帧的操作丢失归属。不迁移旧候选中的整文件布局回退，不接入缺生产者的总览空分布卡。
 - 保存结果测试验证抽样独立、混合来源拒绝、重复汇总拒绝、单侧显示、输入不变与幂等；实际 Chrome 使用生产挂载函数验证应用／用例筛选，不冒充原生链路重验。
+
+## 2026-10-21 Trace 分阶段内存观测
+
+- 保留 Store、帧、线程、函数和调度状态结构。原生入口新增独立平台采样封装 unit_memory_observation.h；在 execute、reduce、结果缓冲释放边界记录进程 RSS/阶段增量、平台补充指标和阶段耗时。仅日志，不向结果、检查点、预算和缓存身份加入波动数据。
+- Python 进程观测使用既有 psutil，单进程 RSS/USS 读取失败显式未知；编排记录请求/结果传输、解码、检查点保存、prepare 局部结果退出与源释放。没有强制 GC、清缓存、遍历或复制完整 Trace。失败帧可能被 traceback 持有，因此异常路径标为 job_scope_failed，不假称局部结果已释放。
+- 原生库实际构建完成：tmp/memory-stage-observation/perfsage_memory.dll，SHA256 865153a2704721c6d7608206b7ec19ab2b5d772da96fbbf4ca700ac4c729a976。全量编译后冻结源重试，最终增量构建 73 命中/1 编译，74 个生产源，77.899 s。构建日志 tmp/memory-stage-build-final.log。
+- Python 采样故障/边界/取消/持久化编排 35 项通过；真实新 DLL 阶段、异常退出、执行/汇总/释放及来源行为 11 项通过。日志分别为 tmp/memory-stage-python-tests-final.log、tmp/memory-stage-native-tests.log。
+- 相同冻结合成请求、新旧实际 DLL 的 execute 完整结果（仅排除顶层 diagnostics.elapsed_ms）以及 reduce 完整结果逐字节一致，规范化 SHA256 c930433922448c621ca15a181bd877759f2cbeaabbce04bdd04440cf4e575b6a。原库现有原生源仅 analysis_unit.cpp 与本次不同；无冻结基线再生成。对照工件 tmp/memory-stage-observation/*-business.json。
+- 通过 Python 子进程直接重定向日志、顺序交错执行避免 PowerShell stderr 管道和并发测试干扰：两轮旧库单元中位耗时 35.3/49.2 ms，新库 39.6/42.3 ms。此为微型合成输入检查，不能外推 200 MB/24 并发/1000 Trace 开销或内存需求；未执行真实库批量压测、部署或重启。日志是边界快照，不是连续峰值或各对象独占内存，索引惰性分配和分配器保留须结合释放后多批基线判断。

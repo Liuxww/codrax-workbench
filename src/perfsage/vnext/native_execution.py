@@ -50,7 +50,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     order={id(job):index for index,job in enumerate(jobs)}
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers)
-    def prepare(job,slots):
+    def prepare_impl(job,slots,memory):
         started=perf_counter()
         check();request=job['request']
         # Probe under the execution lock: another process may have committed
@@ -133,13 +133,33 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     decoding.get('records_scanned'),decoding.get('payload_attempts'),decoding.get('header_only_attempts'))
         with timing.phase('checkpoint_write',request['unit_identity'],slots,len(request['manifest']['sources'])):
             reference=_save_outcome(root,request,outcome,guard,stopped)
+        memory.mark("checkpoint_saved_result_retained")
         if on_unit is not None:on_unit(job,durable_outcome(outcome))
         return dict(working,reference=reference,committed=True,
                     stage_metric=dict(stage=stage,cache_hit=False,
                         cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
                         elapsed_ms=round((perf_counter()-started)*1000,3)),
                     release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
-    with timing,prepared_batches(jobs,workers,prepare,lambda value:release_sources(run,value,lifecycle),check,
+    def prepare(job,slots):
+        from ..memory_observation import MemoryObservation
+        memory=MemoryObservation('native_job',job['request']['unit_identity'])
+        memory.mark('before_prepare')
+        try:
+            result=prepare_impl(job,slots,memory)
+        except BaseException:
+            memory.mark('job_scope_failed')
+            raise
+        memory.mark('job_locals_released')
+        return result
+    def release(value):
+        from ..memory_observation import MemoryObservation
+        memory=MemoryObservation('native_job',value.get('unit_id'))
+        memory.mark('before_source_release')
+        try:
+            return release_sources(run,value,lifecycle)
+        finally:
+            memory.mark('source_release_finished')
+    with timing,prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
             # The source-loading contract caps each unit at four workers.
             # Reserving its full source count left other case units idle even
@@ -159,6 +179,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
 
 
 def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1):
+    from ..memory_observation import MemoryObservation
+    memory=MemoryObservation('native_reduce',manifest['run_id'])
+    memory.mark('before_reduce')
     # Runtime stage allocation, within the existing lease. Preserve invalid
     # values for the native lease validator rather than silently accepting them.
     slots=min(workers,2) if type(workers) is int and 0<workers<2**63 else workers
@@ -172,6 +195,7 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     with PhaseProgress('native_reduce',run_id=manifest['run_id'],units=len(references),
             checkpoint_bytes=checkpoint_bytes,verified_units=0,reduced_units=0,total_units=len(references)) as progress:
         result=native_unit.reduce(request, cancelled=cancelled,progress=progress.observe)
+    memory.mark('reduction_returned')
     if not isinstance(result,dict):raise native_unit.NativeUnitRejected('native reduction returned a non-object calculation')
     if kind=='trace' and (result.get('run_id') != manifest['run_id'] or
                           result.get('analysis_fingerprint') != fingerprint):
@@ -185,6 +209,7 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
         from .native_result_projection import mode_result
         result=mode_result(result,manifest,kind)
     if not isinstance(result.get('status'),str):raise native_unit.NativeUnitRejected('native reduction omitted execution status')
+    memory.mark('result_projection_complete')
     return result
 
 

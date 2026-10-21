@@ -16,6 +16,7 @@
 #include "unit_work_evidence_budget.h"
 #include "unit_render_ui_rt.h"
 #include "unit_startup_observations.h"
+#include "unit_memory_observation.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -388,10 +389,12 @@ Value investigation_policy(const Value& config,const std::string& kind){
 }
 
 Value execute_unit(const Value& request,const ControlView& input_control){
+    MemoryObservation memory("execute");
     const char* stage="request_validation";
     try {
     auto control=execution_control(request,input_control);
     validate_request(request);check(control);
+    memory.context(request.at("unit_identity"));
     const auto& planning_mode=field(request,"planning_mode");
     if(!planning_mode.null()&&
        ((text(planning_mode,"planning_mode")!="fragment_inventory"&&planning_mode.text()!="source_probe")||request.at("kind").text()!="trace"))
@@ -427,6 +430,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // only its declared computation; no intermediate stage crosses Python.
     stage="load_sources";
     auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),config,control);check(control);
+    memory.mark("trace_loaded");
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
     if(sources.entries.size()!=source_rows.size())throw std::runtime_error("native source set omitted an input");
     for(std::size_t i=0;i<sources.entries.size();++i)
@@ -479,6 +483,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
     stage="plan_scopes";
     auto plan=plan_scopes(sources,range_input,config,control);check(control);
+    memory.mark("frames_and_scopes_planned");
     stage="bind_observation_identities";
     bind_observation_identities(plan,sources);
     stage="make_scope_queries";
@@ -492,9 +497,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         }
     }
     auto queries=make_scope_queries(sources,query_configuration,budget,control);
+    memory.mark("query_session_created");
     if(!queries)throw std::runtime_error("native unit query session unavailable");
     stage="measure_scopes";
     auto evidence=measure_scopes(plan,*queries,control);check(control);
+    memory.mark("initial_queries_measured");
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
     stage="plan_comparisons";
     auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
@@ -522,6 +529,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         comparison_selection,measurement_binding,budget,control);
     check(control);
     auto rounds=I(3);
+    memory.mark("comparison_measured");
     const auto& iterative=config.at("iterative_analysis");
     if(!iterative.null()){
         object(iterative,"iterative_analysis");const auto& configured=iterative.at("max_rounds");
@@ -548,6 +556,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         check(control);
     }
     stage="finding_projection";
+    memory.mark("root_causes_investigated");
     project_finding_envelopes(investigation,plan,sources,comparisons);
     std::map<std::string,const Value*> operation_bindings;
     for(const auto& binding:comparisons.operation_bindings.items())
@@ -623,6 +632,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
     }
     stage="result_projection";
+    memory.mark("population_rounds_complete");
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
@@ -845,6 +855,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             {"additional_scope_request_counts",std::move(additional_request_counts)},
             {"scope_plan",plan.diagnostics},{"measurements",evidence.diagnostics},
             {"scopes",I(plan.scopes.size())},{"investigation",std::move(investigation.diagnostics)}};
+    memory.mark("result_composed");
     return output;
     }catch(const Cancelled&){
         throw;
@@ -868,6 +879,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         PerfsageAnalysisUnitResult* result,bool reduce,std::size_t limit,
         ResultProgressObserver observer,void* observer_context) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
+    MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
     const auto publish=[&](Value value,bool observe_cancellation=true){
         auto owner=std::make_unique<Output>();
         const auto* stop=observe_cancellation?cancelled:nullptr;
@@ -876,12 +888,15 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         facts::check_result_append(0,owner->text.size(),facts::result_transport_limit);
         const volatile std::uint32_t* stop_flag=stop;
         if(stop_flag&&*stop_flag)throw facts::ResultEncodingCancelled();
+        memory.mark("result_serialized");
         result->data=owner->text.data();result->size=owner->text.size();result->owner=owner.release();};
     try {
         if(!bytes||!size)throw std::invalid_argument("empty native unit request");
         ReductionProgress progress;progress.callback=observer;progress.context=observer_context;
         ControlView control{cancelled};control.progress=observer?&progress:nullptr;
         check(control);auto request=parse_json({bytes,size});check(control);
+        memory.context(field(request,"unit_identity"));
+        memory.mark("request_decoded");
         if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
         else if(request.at("schema").text()=="native-fragment-plan-request/1") {
             auto plan=plan_fragment_catalogues(request,control);check(control);publish(std::move(plan));
@@ -891,6 +906,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             const auto& references=field(request,"receipts");array(references,"receipts");
             control=execution_control(request,control);
             auto output=reduce_receipts(references,field(request,"frozen_input"),control);check(control);
+            memory.mark("receipts_reduced");
             if(control.progress)control.progress->enter("output_encoding");
             publish(std::move(output));
             if(control.progress)control.progress->enter("native_completed");
@@ -931,4 +947,7 @@ PERFSAGE_KERNEL int perfsage_reduce_analysis_units_observed(const char* bytes,st
     return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,true,
         perfsage::facts::result_transport_limit,observer,context);
 }
-PERFSAGE_KERNEL void perfsage_analysis_unit_result_free(void* owner){delete static_cast<perfsage::unit::Output*>(owner);}
+PERFSAGE_KERNEL void perfsage_analysis_unit_result_free(void* owner){
+    perfsage::unit::MemoryObservation memory("result_buffer","buffer_released");
+    delete static_cast<perfsage::unit::Output*>(owner);
+}
