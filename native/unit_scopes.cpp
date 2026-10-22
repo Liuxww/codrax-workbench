@@ -2041,9 +2041,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     I indices[4]={-1,-1,-1,-1};
     if(perfsage_select_application_window(columns.data(),frames.size(),start,end,threshold,indices))
         throw std::runtime_error("native application window selector rejected frame directory");
-    // The established main-thread duration selector keeps priority. A linked
-    // whole renderer/composition task can exceed it even when doFrame is short.
-    // Relative outliers additionally need an absolute half-threshold floor.
+    // Keep main-frame priority; a single long linked render/composition task
+    // also admits the owning frame. A sum of short stages is not a long task.
     Value pipeline_selection;perfsage::unit::FramePipelineWork selected_pipeline;
     std::vector<perfsage::unit::FramePipelineWork> costs;
     if(submission_indices&&!frames.empty()) {
@@ -2077,6 +2076,31 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const auto comp_role=[](const std::string& role) {
         return role=="composition"||role=="aosp_composition"||role=="rs_composition"||role=="commit";
     };
+    bool stage_promoted=false;
+    I selected_stage_duration=0;
+    if(indices[0]<0) {
+        std::tuple<bool,I,I,I> best{false,-1,-1,-1};
+        for(std::size_t i=0;i<costs.size();++i)for(const auto& range:costs[i].ranges) {
+            check_cancelled(control);
+            const auto role=pipeline_role(frames[i],range);
+            if(role!="render"&&!comp_role(role))continue;
+            // Preserve real complete bounds, including equality at window end.
+            // A neighbouring or unfinished stage cannot classify this window.
+            if(range.start_ns>=end||range.end_ns<=start||range.end_ns>end)continue;
+            const I duration=range.end_ns-range.start_ns;
+            if(duration<=threshold)continue;
+            const auto key=std::make_tuple(columns[i*6+3]==0,columns[i*6+5],duration,range.end_ns);
+            if(!stage_promoted||key>best) {
+                best=key;indices[0]=I(i);selected_stage_duration=duration;stage_promoted=true;
+            }
+        }
+        if(stage_promoted)for(std::size_t i=0;i<frames.size();++i) {
+            const auto* r=columns.data()+i*6;const auto* q=columns.data()+indices[0]*6;
+            if(r[0]!=q[0]||!r[4]||r[2]>q[1])continue;
+            if(indices[3]<0||std::make_pair(r[1],r[2])>
+                    std::make_pair(columns[indices[3]*6+1],columns[indices[3]*6+2]))indices[3]=I(i);
+        }
+    }
     // pipeline_work already unions overlapping intervals per physical thread.
     // Sum its disjoint pieces once, without counting nested commit twice.
     std::map<I,I> selected_wall;I selected_render_max=0;bool selected_wall_valid=true;
@@ -2136,13 +2160,12 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             frame.at("end_ns").integer()})!=0;
     };
     if(indices[0]>=0&&std::size_t(indices[0])<costs.size()&&
-            has_frame_pipeline(frames[std::size_t(indices[0])])) {
+            (stage_promoted||has_frame_pipeline(frames[std::size_t(indices[0])]))) {
         selected_pipeline=costs[std::size_t(indices[0])];
-        pipeline_selection=Object{{"basis","matched_frame_pipeline"},{"duration_ns",selected_pipeline.duration_ns},
+        pipeline_selection=Object{{"basis",stage_promoted?"pipeline_stage_duration":"matched_frame_pipeline"},{"duration_ns",selected_pipeline.duration_ns},
             {"stage_mask",I(selected_pipeline.stages)},{"threshold_ns",threshold},{"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
+        if(stage_promoted)pipeline_selection["trigger_duration_ns"]=selected_stage_duration;
     }
-    // Frame representative/long-short classification remains exclusively the
-    // original main callback selector. Linked stage costs are evidence only.
     const bool selected_pipeline_association=indices[0]>=0?
         has_frame_pipeline(frames[std::size_t(indices[0])]):
         !frames.empty()&&std::all_of(frames.begin(),frames.end(),has_frame_pipeline);
@@ -2204,7 +2227,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     if(indices[0]>=0) {
         const auto& frame=frames.at(static_cast<std::size_t>(indices[0]));
         const I left=indices[3]>=0?frames.at(static_cast<std::size_t>(indices[3])).at("end_ns").integer():frame.at("start_ns").integer();
-        decision["representative"]=frame;decision["basis"]="frame_duration";
+        decision["representative"]=frame;decision["basis"]=stage_promoted?"pipeline_stage_duration":"frame_duration";
         decision["interval"]=Object{{"start_ns",frame.at("start_ns")},{"end_ns",frame.at("end_ns")},
             {"interval_ns",frame.at("end_ns").integer()-frame.at("start_ns").integer()}};
         decision["analysis_interval"]=Object{{"start_ns",left},{"end_ns",frame.at("end_ns")},

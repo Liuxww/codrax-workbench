@@ -1074,9 +1074,14 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             pipeline=interval.get('pipeline_selection') or {}
             if pipeline.get('duration_ns') is not None:
                 target['pipeline_selection']=pipeline
-                target.setdefault('analysis_limitations',[]).append(
-                    '同帧线程阶段有效时长 %.3f ms，按%s进入长帧分析；并行重叠时间已去重，主线程帧时长保留原值。'%(
-                        pipeline['duration_ns']/1e6,'相对周边帧异常' if pipeline.get('basis')=='pipeline_relative_outlier' else '线程流水线固定阈值'))
+                if pipeline.get('basis')=='pipeline_stage_duration' and pipeline.get('trigger_duration_ns') is not None:
+                    target.setdefault('analysis_limitations',[]).append(
+                        '同帧关联的单个绘制或合成阶段时长 %.3f ms，超过长帧阈值 %.3f ms，进入长帧分析；主线程帧时长保留原值。'%(
+                            pipeline['trigger_duration_ns']/1e6,pipeline['threshold_ns']/1e6))
+                else:
+                    target.setdefault('analysis_limitations',[]).append(
+                        '同帧线程阶段有效时长 %.3f ms，按%s进入长帧分析；并行重叠时间已去重，主线程帧时长保留原值。'%(
+                            pipeline['duration_ns']/1e6,'相对周边帧异常' if pipeline.get('basis')=='pipeline_relative_outlier' else '线程流水线固定阈值'))
             frame_ids = interval.get('frame_ids') or []
             target['vsync_id'] = '、'.join(str(value) for value in frame_ids) if frame_ids else None
             target['frame_display_name']=_frame_display_name(finding,frame_ids) or '未找到应用帧'

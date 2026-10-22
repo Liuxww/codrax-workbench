@@ -1,4 +1,7 @@
-"""Whole same-frame pipeline absolute/relative admission through production ABI."""
+"""Single long same-frame stage admission through production ABI.
+
+Relative outliers and a union of short tasks do not select a long frame.
+"""
 import hashlib
 import json
 import os
@@ -55,7 +58,7 @@ def analyze(tmp_path,durations,**options):
 def test_renderer_34ms_promotes_short_main_and_queries_whole_task(tmp_path):
     analysis,window=analyze(tmp_path,[5,5,5,34])
     decision=window['frame_decision'];proof=decision['pipeline_selection']
-    assert decision['kind']=='long_frame' and proof['basis']=='pipeline_absolute_threshold'
+    assert decision['kind']=='long_frame' and proof['basis']=='pipeline_stage_duration'
     assert analysis['window_calculations'][0]['native_window_conclusion']['summary']
     assert decision['representative']['duration_ns']==4000000
     assert proof['duration_ns']==35000000
@@ -76,12 +79,10 @@ def test_renderer_34ms_promotes_short_main_and_queries_whole_task(tmp_path):
     (tmp_path/'report.html').write_text(html,encoding='utf8')
 
 
-def test_relative_pipeline_outlier_above_half_threshold(tmp_path):
+def test_relative_pipeline_outlier_below_threshold_remains_short(tmp_path):
     _,window=analyze(tmp_path,[5,5,5,20])
-    decision=window['frame_decision'];proof=decision['pipeline_selection']
-    assert decision['kind']=='long_frame' and proof['basis']=='pipeline_relative_outlier'
-    assert proof['duration_ns']==21000000 and proof['peer_median_ns']==6000000
-    assert proof['peer_count']==3 and proof['duration_ns']>decision['threshold_ns']/2
+    assert window['frame_decision']['kind']=='short_frames'
+    assert 'pipeline_selection' not in window['frame_decision']
 
 
 @pytest.mark.parametrize('duration',[5,10,15.666666,15.666667])
@@ -107,23 +108,22 @@ def test_uniform_pipeline_work_is_not_a_relative_outlier(tmp_path):
     assert window['frame_decision']['kind']=='short_frames'
 
 
-@pytest.mark.parametrize('duration,expected',[(28.9,'short_frames'),(29,'long_frame')])
+@pytest.mark.parametrize('duration,expected',[(28.9,'short_frames'),(29,'short_frames')])
 def test_relative_ratio_boundary(tmp_path,duration,expected):
     _,window=analyze(tmp_path,[19,19,19,duration])
     assert window['frame_decision']['kind']==expected
 
 
-def test_one_nanosecond_above_half_threshold_can_admit_an_outlier(tmp_path):
+def test_one_nanosecond_above_half_threshold_cannot_admit_an_outlier(tmp_path):
     _,window=analyze(tmp_path,[2,2,2,15.666668])
-    proof=window['frame_decision']['pipeline_selection']
-    assert proof['basis']=='pipeline_relative_outlier'
-    assert proof['duration_ns']>window['frame_decision']['threshold_ns']/2
+    assert window['frame_decision']['kind']=='short_frames'
+    assert 'pipeline_selection' not in window['frame_decision']
 
 
 def test_same_frame_renderer_after_main_return_is_not_clipped(tmp_path):
     _,window=analyze(tmp_path,[5,5,5,34],render_offset_ms=5)
     proof=window['frame_decision']['pipeline_selection']
-    assert proof['basis']=='pipeline_absolute_threshold' and proof['duration_ns']==38000000
+    assert proof['basis']=='pipeline_stage_duration' and proof['duration_ns']==38000000
     assert any(d['thread_id']==101 and d['end_ns']-d['start_ns']==34000000 for d in window['details'])
 
 
@@ -149,12 +149,7 @@ def test_composition_only_contributes_through_existing_buffer_identity(tmp_path,
         application_name='com.example.app',platform='guest',refresh_hz=60)
     result=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
     decision=result['window_calculations'][0]['frame_decision']
-    if linked:
-        assert decision['kind']=='long_frame'
-        assert decision['pipeline_selection']['duration_ns']==40000000
-        assert decision['pipeline_selection']['stage_mask']==7
-        assert any(r['thread_id']==302 for r in decision['pipeline_selection']['ranges'])
-        assert sum(r['thread_id']==302 for r in decision['pipeline_selection']['ranges'])==1
-    else:
-        assert decision['kind']=='short_frames'
-        assert 'pipeline_selection' not in decision
+    # Main24ms, render19.2ms and composition16ms are all short, even when
+    # the proven pipeline wall union would span40ms.
+    assert decision['kind']=='short_frames'
+    assert 'pipeline_selection' not in decision
