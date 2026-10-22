@@ -713,6 +713,7 @@
         "measure_functions(scopes): FunctionMeasurementBatch",
         "measure_function_scope(kind): Binder caller attribution",
         "measure_resources(scopes): ResourceMeasurementBatch",
+        "resource coverage isolates unrelated warnings only with a complete native parser warning census; unknown/truncated evidence stays partial; control/baseline reference views retain measured resources",
         "measure_resource_groups(raw_rows, slots): ResourceSummaryBatch",
         "rank_fence_impacts(stage_scopes, evidence): StageRanking",
         "measure_fence_explanation_coverage(raw stages, gap union): Coverage",

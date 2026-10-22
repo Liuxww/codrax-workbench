@@ -276,12 +276,21 @@ static void parse_marker_fields(const char* data,std::size_t kind_a,std::size_t 
 
 static bool parse_header(const char* data,std::size_t begin,std::size_t end,PerfSageTraceLine& row) {
     std::size_t a=begin,b=end;trim(data,a,b);if (a>=b || data[a]=='#') return false;
-    const auto open=static_cast<std::size_t>(std::find(data+a,data+b,'[')-data);
-    if (open>=b) return false;
-    const auto close=static_cast<std::size_t>(std::find(data+open+1,data+b,']')-data);
-    if (close>=b) return false;
-    std::size_t cpu_a=open+1,cpu_b=close;trim(data,cpu_a,cpu_b);std::int64_t cpu=0;
-    if (!number(data,cpu_a,cpu_b,cpu)) return false;
+    std::size_t open=a,close=b;std::int64_t cpu=0;
+    // comm can itself contain '[' (for example sdcu[0xe2b20000). Only a
+    // numeric bracket identifies the CPU; inspect each candidate in one pass.
+    for(;;) {
+        open=static_cast<std::size_t>(std::find(data+open,data+b,'[')-data);
+        if(open>=b)return false;
+        auto cursor=open+1;
+        while(cursor<b&&std::isspace(static_cast<unsigned char>(data[cursor])))++cursor;
+        const auto cpu_a=cursor;
+        while(cursor<b&&std::isdigit(static_cast<unsigned char>(data[cursor])))++cursor;
+        const auto cpu_b=cursor;
+        while(cursor<b&&std::isspace(static_cast<unsigned char>(data[cursor])))++cursor;
+        if(cursor<b&&data[cursor]==']'&&number(data,cpu_a,cpu_b,cpu)){close=cursor;break;}
+        ++open;
+    }
 
     // The event name is preceded by flags and a decimal timestamp. Locate the
     // timestamp colon first, then the event-name colon.
@@ -317,7 +326,9 @@ static bool parse_header(const char* data,std::size_t begin,std::size_t end,Perf
     auto dash=prefix_b;while (dash>prefix_a && data[dash-1]!='-') --dash;
     if (dash<=prefix_a || data[dash-1]!='-') return false;
     std::int64_t tid=0;if (!number(data,dash,prefix_b,tid)) return false;
-    std::size_t name_a=prefix_a,name_b=dash-1;trim(data,name_a,name_b);if (name_a==name_b) return false;
+    // An empty comm is valid in exported ftrace. TID and the remaining header
+    // still identify the event; keep the missing name for scheduler recovery.
+    std::size_t name_a=prefix_a,name_b=dash-1;trim(data,name_a,name_b);
 
     row.name_start=name_a;row.name_length=name_b-name_a;row.kind_start=kind_a;row.kind_length=kind_b-kind_a;
     row.body_start=body_a;row.body_length=b-body_a;row.timestamp_ns=seconds*1000000000LL+fraction;

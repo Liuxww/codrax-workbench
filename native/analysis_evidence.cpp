@@ -142,9 +142,43 @@ Value resource_measurements(const facts::Store& store,I tid,
         return value_text(member(member(member(member(store.metadata,"fact_family_coverage"),
             "families"),name),"status"));
     };
+    // Global parser warnings remain authoritative for root analysis. Resource
+    // measurements can independently prove an unaffected fact family when ALL
+    // warnings are accounted for. Older truncated diagnostics stay conservative.
+    std::map<std::string,I> quality_reasons;
+    if(const auto* counts=std::get_if<Object>(&member(store.metadata,"quality_reason_counts").data)) {
+        for(const auto& item:*counts)quality_reasons[item.first]=item.second.integer(-1);
+    } else for(const auto& row:rows(member(store.metadata,"quality")))
+        ++quality_reasons[value_text(member(row,"reason"))];
+    const auto resource_quality_complete=[&](const std::string& name) {
+        std::uint64_t accounted=0;
+        for(const auto& item:quality_reasons) {
+            if(item.second<=0||std::uint64_t(item.second)>store.quality_count-accounted)return false;
+            accounted+=std::uint64_t(item.second);
+            const auto& reason=item.first;
+            std::string affected;
+            if(reason=="unmatched_marker_end"||reason=="unclosed_markers_at_eof"||
+               reason=="marker_nesting_budget_reset"||reason=="async_marker_end_without_unique_begin"||
+               reason=="invalid instant marker")affected="markers";
+            else if(reason=="CPU_switch_discontinuity"||reason=="thread_running_on_multiple_CPUs"||
+                    reason=="thread_clock_regression"||reason=="missing_wakeup_before_switch_in")affected="scheduler";
+            else if(reason.rfind("cpu_idle_",0)==0||reason=="unclosed_cpu_idle_endpoints_at_eof")affected="cpu_idle";
+            else if(reason=="unclosed_interrupt_endpoints_at_eof"||
+                    reason=="irq_handler_exit_without_matching_entry"||reason=="softirq_exit_without_matching_entry"||
+                    reason=="ipi_exit_without_matching_entry")affected="interrupts";
+            else if(reason=="sched_blocked_reason_missing_pid")affected="blocked_reasons";
+            else if(reason=="binder_transaction_missing_identity")affected="binder";
+            else return false; // Unclassified/skipped events may damage any family.
+            if(affected==name||(affected=="scheduler"&&name=="interrupts"))return false;
+        }
+        return accounted==store.quality_count;
+    };
     const auto family_complete=[&](const char* name) {
         const auto& receipt=member(member(member(store.metadata,"fact_family_coverage"),"families"),name);
-        if(!value_bool(member(receipt,"complete")))return false;
+        if(!value_bool(member(receipt,"complete"))) {
+            if(value_text(member(receipt,"reason"))!="source_parser_reported_quality_issues"||
+               !resource_quality_complete(name))return false;
+        }
         const auto& lower=member(receipt,"coverage_start_ns");
         const auto& upper=member(receipt,"coverage_end_ns");
         if(!lower.null()||!upper.null()) {

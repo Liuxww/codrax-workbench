@@ -34,6 +34,16 @@ def test_no_resource_samples_stays_unknown():
     assert '暂无资源样本' in _resource_tables([])
 
 
+def test_null_resource_measurement_stays_unknown_without_hiding_measured_side():
+    target=dict(source_id='target',observation_id='t',resource_measurements=None)
+    baseline=dict(source_id='baseline',observation_id='b',resource_measurements=dict(
+        schema='native-resource-measurements/1',summary=dict(io_duration_ns=2000000),
+        coverage=dict(io_duration_ns=dict(complete=True))))
+    html=_resource_tables([dict(target=target,baselines=[baseline])])
+    assert 'IO等待</td><td>未测量</td><td>2</td><td>不可比较' in html
+    assert '0/1 · 1/1' in html
+
+
 def test_partial_and_absent_object_samples_are_not_zero_filled():
     def row(identity,value,complete):
         return dict(source_id='trace',observation_id=identity,resource_measurements=dict(

@@ -19,12 +19,12 @@ def summary_table(samples, *, summary_out=None):
                 if not all(identity):continue
                 populations[side][identity]=row
     labels={};records=[];unavailable={}
-    field_units={field:{(row.get('resource_measurements',{}).get('units') or {}).get(field) for rows in populations.values() for row in rows.values()} for field,_,_ in FIELDS}
+    field_units={field:{((row.get('resource_measurements') or {}).get('units') or {}).get(field) for rows in populations.values() for row in rows.values()} for field,_,_ in FIELDS}
     for field,label,default_unit in FIELDS:
         names=set()
         for rows in populations.values():
             for row in rows.values():
-                value=(row.get('resource_measurements') or {}).get('summary',{}).get(field)
+                value=((row.get('resource_measurements') or {}).get('summary') or {}).get(field)
                 if isinstance(value,dict):names.update(value)
         for name in sorted(names) if names else [None]:
             group=len(labels);labels[(field,name)]=group

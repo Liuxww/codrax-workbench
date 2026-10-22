@@ -338,7 +338,7 @@ void block_quality(Store& store,std::int64_t line,const std::string& reason) {
 
 }
 Builder::Builder(){
-    for(const char* family:{"priorities","next_info","cpu_frequencies","cpu_frequency_limits","blocked_reasons","thread_lifecycles"})
+    for(const char* family:{"priorities","next_info","cpu_frequencies","cpu_frequency_limits","blocked_reasons","thread_lifecycles","quality_reason_counts"})
         store.metadata[family]=Value::object();
     for(const char* family:{"binder_events","io_intervals","block_requests","filemap_events","interrupt_intervals","cpu_idle_intervals",
                             "present_signals","clock_sync_points","async_marker_endpoints","instant_markers","quality"})store.metadata[family]=Value::array();
@@ -349,6 +349,8 @@ Builder::Builder(){
 }
 void Builder::issue(std::int64_t line,const std::string& reason){
     ++store.quality_count;auto& quality=store.metadata["quality"];
+    auto& count=store.metadata["quality_reason_counts"][reason];
+    count=count.integer()+1;
     if(quality.items().size()<20)quality.push(Object{{"line",line},{"reason",reason}});
 }
 void Builder::note_quality(std::int64_t line,const std::string& reason){issue(line,reason);}

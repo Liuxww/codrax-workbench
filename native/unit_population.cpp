@@ -3703,6 +3703,8 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         }
         view["role"]="normal_control";
         if(extra&&extra->evidence) {
+            if(const auto* resources=get(extra->evidence->metadata,"resource_measurements"))
+                view["resource_measurements"]=*resources;
             const auto profile=str(extra->evidence->metadata,"profile");
             // Facts alone do not establish a deep investigation. The actual
             // investigated finding below may independently establish its depth.
@@ -3744,6 +3746,8 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             {"running",extra.evidence->states_ns[0]},{"runnable",extra.evidence->states_ns[1]},
             {"sleep",extra.evidence->states_ns[2]},{"d",extra.evidence->states_ns[3]},
             {"io",extra.evidence->states_ns[4]}})},{"unknown_ns",extra.evidence->unknown_ns}});
+        if(extra.evidence)if(const auto* resources=get(extra.evidence->metadata,"resource_measurements"))
+            view["resource_measurements"]=*resources;
         const auto found=requested_findings.find(canonical_request_identity(extra.request.identity).json());
         if(found!=requested_findings.end()) {
             view["primary_conclusion"]=copy(get(*found->second,"primary_conclusion"));
