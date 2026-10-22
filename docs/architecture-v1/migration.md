@@ -1,5 +1,12 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-22 Sleep 未确认根因展示收敛
+
+已迁移的 C++ grouping 展示投影在无法确认阻塞线程具体问题时，只输出已证实的
+“xxx被xxx阻塞”，保留已确认下游原因和递归关系。内部原始标签仍用于既有分组，
+展示不改写裁决、证据、首因顺序、计数、预算或缓存版本。Python只读取原生展示
+并增加分析身份；无职责迁移、跨语言接口或类图接口变化。冻结输出不重生成。
+
 ## 2026-10-22 OH 生命周期与点击帧匹配
 
 已迁移的 C++ 帧匹配与窗口首帧上下文共用 `oh_frame_events.h`，新增 JsUIAbility
@@ -2146,3 +2153,24 @@ pipeline_work 中单个 DrawFrame／CompThread 阶段的实际时长触发 long_
 双版本根因/应用分布需要基线全体已检测丢帧的证据，不能以目标代表帧或是否配对作为基线根因的准入条件。此需求有意调整此前 target-operation-demand/1 的取证裁剪：基线检测异常帧及外部明确的基线 jank 范围不再降为 count_only，原始基线 jank scope 保留；原生 build_population_plans 将所有基线 jank 身份纳入既有 representative_fact_ids，由共用 investigate_scopes 执行完整规则。复用已测量 scope，不为准入重复查询或创建第二条业务 finding。正常基线仍按既有需求和配对预算处理；操作详情及操作统计仍只保留目标有丢帧的操作，根因/应用使用独立保留的全体基线 findings。
 
 原有每帧解释查询预算、取消、数据缺失与检测范围约束继续生效；完整准入不保证原因已证实，证据不足仍为待确认。未被原始检测/范围/材料化预算保留的帧不能由报告阶段补出；历史结果须重新分析才能获得缺失根因。新增计算主要为此前仅计数或浅分析的基线丢帧查询和共享根因分析，不是所有正常基线帧。缓存身份继续包含实际原生 artifact_sha256，旧结果不覆写。
+## 2026-10-22 已提交 Buffer 未关联 Fence 的业务结论
+
+WindowSubmissionIndex 在 C++ 将既有 submitted／buffer_submitted_fence_cause_unlinked
+兜底名称改为应用未送显；PopulationBuilder 的详情保存明确的提交与 Fence 关联缺口。
+不改变提交事实、调查范围、长帧与已有进度优先级；Python 只装配分析身份及投影已存结论。
+无职责迁移、跨语言 ABI 或类图接口变化；冻结输出不重生，真实原生与报告行为验证见维护记录。
+
+## 2026-10-22 Fence 同帧最长 CompThread 的阈值衔接
+
+C++ ScopePlanner 在阶段提升与独立调查入口共用按精确父帧懒计算的墙钟成本。
+CompThread 使用显示一周期门槛，必须严格慢于主帧及所有已关联渲染线程；
+非最长与相等情形仍只关注应用／渲染。渲染角色别名共用同一规则，补通 OH rs_render。
+不改变 IPC／时间关联、主帧优先级、预览事实与原真实阻塞链调查，不新增 Python 业务实现。
+pipeline_selection 使用既有字段保存实际触发阈值；接口和类图结构未变，模型说明同步。
+新业务身份 display-period-slowest/1 与解析缓存分离；实际原生对照、边界及性能记录见维护记录。
+
+该只读结果还返回内部 target_categories，用原生精确 cause_ref 恢复旧保存结果的类别详情；Python 继续使用既有 resolve_cause 校验，不按标题拼接证据。完成绑定后从公开 ReportView 去掉内部目录，避免重复嵌入全部成员索引。coverage.unclassified_observed 明确未归入可比根因的已保存观测。仅含 Trace 内锁地址且另一侧无法对应的类别标为 unmatched_trace_local_object，缺少侧数量和 delta 保持 null，不输出新增/消失结论；跨侧即使 source_id/observation_id 相同也分别保留身份。
+
+## 2026-10-22 指定应用窗口未命中时恢复默认分析
+
+ScopePlanner 在 C++ 的实际 Fence 范围选择入口优先指定应用；无对应可分析帧时，复用未指定应用的有界时间候选和窗口自动排名，继续分析默认应用。显式 TID 约束不变。保留原生 application_check 说明未命中及 default_analysis，不以未找到结束。普通帧和启动沿既有选择及回退逻辑；无跨语言 ABI 或缓存版本变化，不恢复无关迁移，不重生冻结基线。

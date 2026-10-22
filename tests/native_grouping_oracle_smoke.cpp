@@ -131,6 +131,30 @@ void cause_display_categories() {
     assert(!g::concrete_signature(wait).null());
 
     assert(wait.at("sleep_detail").at("blocker_thread_name").text()=="wk:0/-20/0/12");
+    for(const auto* mechanism:{"synchronous_wait","sleep_dependency"}) {
+        for(const auto* status:{"insufficient","rejected","supported"}) {
+            auto unresolved=wait;unresolved["mechanism"]=mechanism;
+            unresolved["sleep_detail"]["root_cause"]=Object{{"mechanism","unknown"},{"status",status}};
+            unresolved["sleep_detail"]["blocker_state_observation"]=Object{
+                {"schema","native-blocker-state-observation/1"},{"summary","IO等待、CPU执行"},{"causal_claim",false}};
+            const auto detail=unresolved.at("sleep_detail").json();
+            const auto signature=g::concrete_signature(unresolved).json();
+            g::project_cause_display(unresolved);
+            assert(g::display_title(unresolved)=="H:ExecuteJS被wk阻塞");
+            assert(unresolved.at("root_cause_display").at("title").text()=="H:ExecuteJS被wk阻塞");
+            assert(unresolved.at("sleep_detail").json()==detail);
+            assert(g::concrete_signature(unresolved).json()==signature);
+        }
+    }
+    auto unsupported=wait;unsupported["sleep_detail"]["root_cause"]["status"]="insufficient";
+    assert(g::display_title(unsupported)=="H:ExecuteJS被wk阻塞");
+    auto thread_wait=unsupported;
+    thread_wait["sleep_detail"]["blocked_subject"]=Object{{"kind","thread"},{"name","MainThread"}};
+    assert(g::display_title(thread_wait)=="MainThread被wk阻塞");
+    auto chained=wait;chained["sleep_detail"]["root_cause"]=unsupported;
+    assert(g::display_title(chained)=="H:ExecuteJS被wk阻塞，H:ExecuteJS被wk阻塞");
+    auto missing_blocker=unsupported;missing_blocker["sleep_detail"]["blocker_thread_name"]="";
+    assert(g::display_title(missing_blocker)=="原因待确认");
     auto numeric=load("DrawFrames 3054");
     const auto numeric_signature=g::concrete_signature(numeric).json();
     g::project_cause_display(numeric);

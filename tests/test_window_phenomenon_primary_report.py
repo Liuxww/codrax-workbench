@@ -161,17 +161,21 @@ def test_short_frame_work_cannot_outrank_saved_window_phenomenon(tmp_path, monke
 
 
 @pytest.mark.parametrize('mode,end', [('all', 1190), ('normal', 1060)])
-def test_observed_submission_is_not_changed_to_missing_presentation(tmp_path, monkeypatch, mode, end):
+def test_unlinked_submission_uses_window_not_presented_label_after_drawing_gap(tmp_path, monkeypatch, mode, end):
     source = _short_source(tmp_path, mode)
     analysis, manifest = _run(tmp_path, [source], [_short_row(end)])
     window = analysis['window_calculations'][0]
     assert window['frame_decision']['kind'] == 'short_frames'
-    assert window['conclusion'] == ('应用长时间未绘制' if end == 1190 else '应用已提交Buffer，送显状态待确认')
+    assert window['conclusion'] == ('应用长时间未绘制' if end == 1190 else '应用未送显')
     assert window['frame_decision']['submission_classification'] == 'submitted'
     if end == 1190:
         assert window['native_window_conclusion']['presentation_claim'] is False
     payload = _payload(analysis, manifest, monkeypatch)
-    assert payload['frame']['items'][0]['target']['root_cause'] != '应用未送显'
+    assert payload['frame']['items'][0]['target']['root_cause'] == window['conclusion']
+    assert payload['overview']['core_issues'][0]['root_cause'] == window['conclusion']
+    html, rendered = _html_payload(payload)
+    assert rendered['frame']['items'][0]['target']['root_cause'] == window['conclusion']
+    assert '应用已提交Buffer，送显状态待确认' not in html
 
 
 def test_real_supported_long_frame_keeps_original_primary_and_impact_order(tmp_path, monkeypatch):

@@ -81,7 +81,8 @@ def test_complete_running_without_calls_shares_thread_high_load(tmp_path):
     assert primary['observed_work_ns']==88_000_000
     assert value['blocker_state_observation']['summary']=='CPU执行'
     assert root(finding)['root_cause_display']['title']==primary['title']
-    assert 'CPU执行' in finding['primary_conclusion']['root_cause_display']['title']
+    title=finding['primary_conclusion']['root_cause_display']['title']
+    assert title.endswith('阻塞') and '，' not in title
 
 
 def test_d_without_lock_is_observed_wait_never_supported_lock(tmp_path):
@@ -90,7 +91,8 @@ def test_d_without_lock_is_observed_wait_never_supported_lock(tmp_path):
     observation=value['blocker_state_observation']
     assert observation['components'][0]['label']=='不可中断阻塞等待'
     assert '锁竞争' not in observation['summary']
-    assert '不可中断阻塞等待' in finding['primary_conclusion']['root_cause_display']['title']
+    title=finding['primary_conclusion']['root_cause_display']['title']
+    assert title.endswith('阻塞') and '，' not in title
 
 
 def test_large_unknown_never_claims_complete_scope_or_high_load(tmp_path):

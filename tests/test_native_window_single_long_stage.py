@@ -50,7 +50,8 @@ def test_unproven_long_renderer_does_not_select_long_branch(tmp_path,options):
     assert window['frame_decision']['kind']=='short_frames'
 
 
-@pytest.mark.parametrize('duration,expected',[(20,'short_frames'),(40,'long_frame')])
+@pytest.mark.parametrize('duration,expected',[(16,'short_frames'),(16.666667,'short_frames'),
+    (20,'long_frame'),(40,'long_frame')])
 def test_compthread_alone_can_select_long_branch(tmp_path,duration,expected):
     source=_make(tmp_path,fault=None,app=(1055000000,1070000000),
                  render=(1060000000,1065000000))
@@ -68,10 +69,11 @@ def test_compthread_alone_can_select_long_branch(tmp_path,duration,expected):
     decision=window['frame_decision']
     assert decision['kind']==expected
     if expected=='long_frame':
-        assert decision['pipeline_selection']['trigger_duration_ns']==40000000
+        assert decision['pipeline_selection']['trigger_duration_ns']==round(duration*1000000)
+        assert decision['pipeline_selection']['threshold_ns']==16666667
         assert decision['representative']['duration_ns']==15000000
         composition=next(d for d in window['details'] if d['thread_id']==302)
-        assert (composition['start_ns'],composition['end_ns'])==(1110000000,1150000000)
+        assert (composition['start_ns'],composition['end_ns'])==(1110000000,1110000000+round(duration*1000000))
         assert composition['hypotheses']
 
 

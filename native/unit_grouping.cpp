@@ -35,7 +35,7 @@ std::string python_repr(const V& value) {
     return value.json();
 }
 std::string python_str(const V& value) {return std::holds_alternative<std::string>(value.data)?value.text():python_repr(value);}
-std::string label_at(const V& hypothesis,std::size_t depth) {
+std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
     const auto mechanism=str(hypothesis,"mechanism");
     if(depth>8)return "原因待确认";
     if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait") {
@@ -44,6 +44,12 @@ std::string label_at(const V& hypothesis,std::size_t depth) {
         if(subject.empty())subject="线程";
         if(!blocker.empty()) {
             const auto& nested=field(detail,"root_cause");
+            if(display) {
+                const auto relation=subject+"被"+blocker+"阻塞";
+                if(mechanism!="sleep_dependency"||str(nested,"status")!="supported")return relation;
+                const auto reason=label_at(nested,depth+1,true);
+                return reason=="原因待确认"?relation:relation+"，"+reason;
+            }
             const auto& observation=field(detail,"blocker_state_observation");
             const auto observed_summary=str(observation,"schema")=="native-blocker-state-observation/1"?str(observation,"summary"):std::string();
             const auto reason=mechanism=="sleep_dependency"&&str(nested,"status")=="supported"?label_at(nested,depth+1):
@@ -409,7 +415,7 @@ V signature_at(const V& hypothesis,std::size_t depth) {
 }
 void display_at(V& cause,std::size_t depth) {
     if(depth>8||!object(&cause))return;
-    auto title=label_at(cause,depth);const auto mechanism=cause_identity::mechanism(cause);
+    auto title=label_at(cause,depth,true);const auto mechanism=cause_identity::mechanism(cause);
     if(mechanism=="harmony_dirty_layout")title="脏节点刷新触发长时间布局";
     else if(title=="原因待确认"&&!str(cause,"root_cause").empty())title=str(cause,"root_cause");
     else if(title=="原因待确认"&&(mechanism=="content_submission_observed"||
@@ -423,7 +429,7 @@ void display_at(V& cause,std::size_t depth) {
 }
 }
 V concrete_signature(const V& hypothesis) {return signature_at(hypothesis,0);}
-std::string display_title(const V& hypothesis) {return conclusion_display_text(label(hypothesis));}
+std::string display_title(const V& hypothesis) {return conclusion_display_text(label_at(hypothesis,0,true));}
 void project_cause_display(V& cause) {display_at(cause,0);}
 void project_conclusion_display(V& finding) {
     if(auto* primary=get(finding,"primary_conclusion"))display_at(*primary,0);

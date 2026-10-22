@@ -1,5 +1,30 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-22 Sleep 未确认根因只展示阻塞关系
+
+按用户指定文案，在已迁移的 C++ `unit_grouping.cpp` 展示投影中处理
+`synchronous_wait` 及未确认下游原因的 `sleep_dependency`，标题只保留
+“xxx被xxx阻塞”；已支持的具体下游原因继续追加。原始内部标签仍用于分组，
+不改首因、裁决、统计、函数身份、状态观测、贡献时长、查询范围或预算。
+Python仅增加 `sleep_display=blocker-relation-fallback/1` 分析身份，旧结果不重写，
+无跨语言 ABI／类图接口变化，无 Python 规则替代或冻结基线重生成。
+
+独立原生库的实际入口及报告投影相关测试 53 passed。C++ smoke 19 passed、
+1 failed（下面记录的既有操作清单断言），新增阻塞关系及冻结分组检查通过。
+同一合成 startup 样例的
+改动前后 finding 全字段对照只有 primary/result/hypotheses 三处原生展示标题变化，
+由“app-main被MapDataWorker阻塞，CPU执行”变为“app-main被MapDataWorker阻塞”；
+状态及贡献数据全等。最终库相关测试再次 53 passed（7.08 s）；各预热后 5 次测量
+中位 92.070→72.432 ms，仅为该合成样例
+的局部观测。日志及对照保存在 `outputs/sleep-blocker-fallback-20261022/`。
+
+完整 smoke 在 `native_analysis_unit_population_smoke.cpp:415` 的
+`source_b_rebased` 断言失败；保留其余当前源码和同一测试对象，只换回本次修改前
+的 grouping 标题实现后，同处复现。未修改该断言、冻结夹具或相关操作清单逻辑，
+未替换默认运行库或重启服务。构建期间曾有其他源码变化，变动中的候选被标准
+source snapshot 检查拒绝；随后独立库构建成功（75 个生产对象，73 命中、2 编译，
+120.227 s），通过源码与依赖摘要检查，产物为该目录的 `perfsage_vnext.dll`。
+
 ## 2026-10-22 优先级倒置详情字段接线
 
 `legacy_report_adapter._hypothesis_detail` 按既有原生合同读取父方
@@ -6373,3 +6398,40 @@ DLL 行为回归、普通模式对照及有界成本收据由 tmp/window-direct-
 演示模板重新生成：128 个目标与 138 个基线合成丢帧，双侧根因覆盖完整，36 个操作差异总结。实际保存分析只读重放成功，原文件 SHA256 未改变；50 个目标观测中 26 个已有准入根因，50 个基线观测中 24 个已有准入根因，其余报告保留待确认，需重新分析补证。结果位于 outputs/report-version-closure/saved-report.html 与既有模板路径。
 
 性能：4000 个已保存观测的只读版本投影三次为 0.502/0.345/0.326 秒，Trace 查询为 0。20 个基线异常帧的完整 execute 小样本预热后 3 次中位数：目标正常时旧 0.088 秒/基线 deep=0，新 0.536 秒/deep=20；目标异常时旧 0.446 秒/deep=10，新 0.551 秒/deep=20。增加成本来自有意补齐基线深分析；此合成小样本不等于 4000 份真实 Trace 的吞吐验证。原生候选、固定快照、旧库备份、构建日志、前后行为/性能记录保存在 outputs/report-version-closure。默认新进程可加载新库；未重启或宣称正在运行的服务已热加载，未提交或推送其他未提交修改。
+## 2026-10-22 已提交 Buffer 未关联 Fence 的窗口业务结论
+
+用户明确要求：Buffer 已提交但无法建立窗口 Fence 关联时，结论为“应用未送显”，不再输出“应用已提交Buffer，送显状态待确认”。这是有意的业务口径变化，不是输出不变的重构。
+
+C++ `WindowSubmissionIndex::project` 修改既有 submitted／buffer_submitted_fence_cause_unlinked 两个兜底出口；`build_window_calculations` 的详情明确 Buffer 提交与 Fence 关联缺口。保留 submitted、逐帧提交次数、原始 marker 和 causal_claim／presentation_claim=false；不改变长帧首因、已支持根因、前序帧未送显和绘制空白的优先级。Python 只加入分析身份 fence_submission=unlinked-fence-not-presented/1，报告直接投影保存结论。同步 contracts.md、migration.md；没有跨语言 ABI、类图接口、解析缓存版本、查询范围或预算变化，冻结基线未重生成。
+
+验证采用受控合成 ftrace，经实际原生 execute→receipt→reduce，再检查报告、总览及 HTML。旧库同组 23 passed／9 failed；候选库 29 passed／3 failed，六个与本次口径相关的失败全部修复。余下三项均为 test_short_frame_work_cannot_outrank_saved_window_phenomenon 的 KnownShortWork 单帧首因旧断言，旧库同样失败；未为消除失败而改写这些测试或冻结输出。
+
+首次实时源码构建因并行修改触发 source-generation 检查而拒绝；随后固定 158 份原生源／头文件快照，75 个生产编译单元均编译、链接成功。完整 smoke 的 query 通过，population 在 source_b_rebased 断言失败，其余18组未执行，不能宣称完整 smoke 通过。该场景以 reduce ABI 分别在旧库和候选库复现：source_b_rebased=false、正常操作 inventory 为空，属于既有测试与操作保留行为问题，本次未修改无关策略。独立候选库通过实际 Fence 调用链及158份源码／库摘要校验。
+
+提交事实逐项对照完全一致。单窗口 execute／receipt／reduce 的5次热运行首轮中位数为旧0.516s／新1.524s；反序重跑为旧0.639s／新0.601s，说明现场波动明显，不将首轮差异归因本次文案，也不据此声明4000份 Trace吞吐验收完成。
+
+候选库、固定快照、对照 JSON、验证摘要在 `outputs/fence-submitted-unlinked-20261022/`；构建及测试日志前缀为 `outputs/fence-submitted-unlinked-20261022-`。未替换运行服务的原生库、未自动打开报告、未修改已有保存结果；加载新库并重新分析后使用新口径。
+
+## 2026-10-22 Fence：同帧最长 CompThread 与显示周期门槛
+
+用户要求修复判断，同时保持只有同一帧 CompThread 占用严格最长才单独调查，否则关注主线程／渲染线程。本次业务修复位于 C++ ScopePlanner：CompThread 阶段采用窗口显示一周期预算（60Hz 为16666667ns），应用和 RenderThread 保持原平台阈值；不再把 guest 两周期门槛套到合成阶段。长帧提升和两个独立 stage 调查入口共用 composition_is_longest，以精确同源父帧的物理线程墙钟区间并集比较，严格大于主帧及每个已关联渲染线程；等时、较短、无关联或其他父帧不创建 CompThread scope，原真实阻塞依赖调查不改。比较按需懒算并复用，保留双角色物理线程比较项，不重复统计嵌套 commit，不累计整个窗口其他帧。
+
+render／render_thread／rs_render 复用同一角色判断，补通 OH RS 渲染长阶段的直接提升，避免只能被另一较短合成阶段间接带入 long_frame。主线程长帧代表优先、IPC 优先／时间兜底、半开端点、原始完整帧范围、显示预览、预算和取消恢复保持。pipeline_selection.threshold_ns 保存实际触发阈值；Python 只新增 fence_comp_admission=display-period-slowest/1 分析身份，不重判业务。普通帧 DeliveryCycle 与其真实 RS VSync 规则不变。
+
+contracts.md、migration.md、uml-model.json 与04-kernel的PUML／DOT／SVG说明同步；未新增公开接口、C ABI、公开类型或绑定。SVG仅替换较短的同一说明文字，保留既有布局，已验证XML及模型文字一致。冻结输出与解析缓存版本未改，没有真实Trace或私人配置入库，没有覆盖其他未提交修改。
+
+独立不可变快照包含158份源／头文件，75个生产单元严格构建、链接通过（530.673s）；候选库与所有源摘要一致，工作区 ScopePlanner 与测试源代次也一致。8个相关测试模块的实际原生 ABI 回归为115 passed／4 failed（119项）；旧库主对照106 passed／12 failed（118项），补充OH对照替换原2项为1 passed／2 failed，合并唯一用例为105 passed／14 failed。本次10个目标失败均修复。余下4项RequestNextVSync旧失败为 multihop_request_enters_common_root_engine 两个参数、long_intermediate_ipc_work_is_not_hidden_by_short_request、long_window_does_not_query_or_merge_independent_frames，均在旧库已失败，未修改其断言掩盖失败。完整通用smoke本次未重跑；上轮既有population smoke失败仍保留记录，不声明全项目检查通过。
+
+覆盖20ms、纳秒阈值边界、主线程／渲染线程相等和更慢、IPC／时间关联、不同父帧、双角色线程、90／120Hz及OH真实渲染阶段。额外实际原生执行与报告投影样例：主线程15ms、RenderThread5ms、CompThread20ms，得到long_frame、16666667ns触发阈值及supported CommitLayers根因，报告不再走提交状态兜底。
+
+性能为每组预热1次加5次完整原生execute／预览投影小样本：原本仅主／渲染范围旧0.397s、新0.463s；原已准入最长合成旧0.412s、新0.409s，两个控制组范围与分支完全一致。新20ms样例旧0.144s、新0.453s，新增该帧CompThread真实根因调查，范围变化是本次需求的有意成本。存在主机波动，不据小样本声明4000份Trace吞吐验收。
+
+候选库、固定快照、对照JSON、代表报告结论和验证摘要位于 outputs/fence-comp-longest-20261022/；日志前缀 outputs/fence-comp-longest-20261022-。未替换运行服务原生库、未自动打开报告，加载新库并重跑后生效。
+
+### 2026-10-22 指定应用未命中时继续默认窗口分析
+
+在已迁移的 C++ ScopePlanner 范围选择入口实现：指定应用有可分析帧时保持优先；没有对应帧或未识别到应用时，复用未指定应用的有界时间候选与自动排名，继续默认分析。实际选中帧和线程决定 application_check，窗口输入的应用标签不作为已观测到该应用的证据；反查沿默认路径使用原输入标签。显式 TID 硬约束不变。普通帧和启动继续复用既有选择／回退。无新 ABI、缓存版本或默认 Python 回退，不重生冻结基线。
+
+新增真实 native-unit 对照用例覆盖缺失应用、包名尾缀、目标窗口无帧及显式 TID。契约与 ScopePlanner UML 权威模型、04-kernel 生成图同步。对话测试20项通过；工作台发布测试因当前 Python 缺少 fastapi 跳过。前三次原生构建因工作区其他原生源码在构建期间变化，被现有门禁拒绝发布，保留未完成验收状态；最终原生行为与性能结果待后续记录。
+
+本轮结束时原生验收仍未完成：第四次独立产物构建长时间未产生输出，已主动停止。unit_scopes.cpp 单元编译曾成功，但不能替代实际 ABI 行为及性能验证；默认运行库仍未更新。旧库对照复现新增回退用例失败，同时已有窗口选择用例也与旧库不匹配，不据此重生任何冻结基线。待其他并行原生修改稳定后，执行 scripts/build_vnext_native.py 的完整原生构建、tests/test_native_requested_application.py 与 tests/test_native_fence_application_load.py，并运行 tmp/benchmark_application_fallback.py 的默认/未命中对照，方可验收。

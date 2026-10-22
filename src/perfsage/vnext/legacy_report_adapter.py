@@ -990,6 +990,35 @@ def _scheduler_threads(finding):
     return projected
 
 
+def _saved_frame_conclusions(finding, explanations=()):
+    """Format an already investigated matched frame; never query Trace facts."""
+    from ..analysis.results import project_native_cause_titles
+    from ..analysis.explanations import append_explanations
+    from .native_supplementary_projection import (
+        append_native_supplementary, append_content_submission_summaries,
+        append_native_investigation_evidence,
+    )
+    from .report_conclusions import finalize_conclusions
+    primary = _display_hypothesis(finding)
+    rows = []
+    if primary:
+        row = dict(root_cause=_hypothesis_title(primary),
+                   root_cause_id=primary.get('mechanism', 'unknown'), rank=1,
+                   evidence=_hypothesis_detail(primary))
+        for field in ('status', 'impact_duration_ns', 'root_cause_display', 'scheduler_state',
+                      'impact_threshold_ns', 'impact_admission', 'io_detail', 'lock_events',
+                      'merged_explanations', 'code_guidance'):
+            if field in primary:
+                row[field] = primary[field]
+        rows.append(row)
+    rows = append_explanations(rows, list(explanations) + list(
+        (finding.get('window_evidence') or {}).get('explanations') or []), context=finding)
+    rows = append_native_supplementary(rows, finding)
+    rows = append_content_submission_summaries(rows, finding)
+    rows = append_native_investigation_evidence(rows, finding)
+    return finalize_conclusions(project_native_cause_titles(rows))[0]
+
+
 def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit):
     """Project eligible target frames, their comparisons and supplied explanations."""
     frames = []
@@ -1215,6 +1244,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         differences = project_causes(finding, trace_evidence,
                                      _ordered_difference_causes(finding, profile)) if baseline else []
         mode = conclusion_mode(differences)
+        if baseline_data is not None and mode != 'difference':
+            baseline_data['analysis_results'] = _saved_frame_conclusions(
+                baseline, mechanism_results.get(baseline['observation_id'], []))
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline),

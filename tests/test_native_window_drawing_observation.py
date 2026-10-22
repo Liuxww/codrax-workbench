@@ -100,7 +100,7 @@ def test_continuous_short_frames_are_not_drawing_gap(tmp_path):
     observed = window['frame_decision']['application_drawing_observation']
     assert observed['complete'] is True
     assert observed['max_gap_ns'] <= observed['threshold_ns']
-    assert window['conclusion'] == '应用已提交Buffer，送显状态待确认'
+    assert window['conclusion'] == '应用未送显'
     primary = window['native_window_conclusion']
     assert primary['summary'] == window['conclusion']
     assert primary['mechanism'] == 'window_presentation'

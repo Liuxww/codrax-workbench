@@ -731,6 +731,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       ? analysisResultList([local],"帧内执行观测（不表示版本劣化）",[],false)
       : analysisResultList(target?.analysis_results||[],title,evidence||[],false);
   }
+  function pairedFrameAnalysis(item){
+    return `<div class="frame-analysis-columns">
+      <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence)}</section>
+      <section class="frame-analysis-column" aria-label="基线帧分析">${analysisResultList(item.baseline?.analysis_results||[],"基线帧根因",[],false)||'<div class="analysis-result-group"><div class="analysis-result-group-title">基线帧根因</div><p class="muted">未提供该基线帧的分析结论。</p></div>'}</section>
+    </div>`;
+  }
   function frameCard(i,idx){
     const singleDataset=Boolean(i?.baseline_match?.not_applicable);
     const matched=Boolean(i?.baseline_match?.matched);
@@ -765,18 +771,18 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         </div>
 
           ${matched
-          ? ((i.difference_results||[]).length
+          ? (i.conclusion_mode==='difference' && (i.difference_results||[]).length
             ? analysisResultList(i.difference_results,"差异分析",[],true)
               +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
             : '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
-                ? '目标帧时长不高于基线，未观察到帧时长退化；以下展示目标帧自身的丢帧原因。'
+                ? '目标帧时长不高于基线，未观察到帧时长退化；以下分别展示两帧自身的分析结论。'
                 : i.difference_investigation?.status==='no_material_regression'
-                  ? '两帧时长增量很小，以下展示目标帧自身的丢帧原因。'
+                  ? '两帧时长增量很小，以下分别展示两帧自身的分析结论。'
                   : i.difference_investigation?.status==='not_investigated'
-                    ? '两帧已配对，但目标或基线尚未完成深度取证，本次未完成双帧差异调查；以下展示目标帧分析。'
+                    ? '两帧已配对，但目标或基线尚未完成深度取证，本次未完成双帧差异调查；以下分别展示两帧已保存的分析结论。'
                     : (i.difference_investigation?.diagnostics||[]).some(d=>d.reason==='incomplete_scheduler_coverage')
-                      ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下展示目标帧分析。'
-                      : '已比较两帧原始事实，但现有证据尚不能解释差异，以下按目标丢帧分析输出结论。')+'</p>'+targetFrameAnalysis(i.target,"目标帧根因",i.key_evidence))
+                      ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下分别展示两帧自身的分析结论。'
+                      : '已比较两帧原始事实，但现有证据尚不能解释差异，以下分别展示两帧自身的分析结论。')+'</p>'+pairedFrameAnalysis(i))
             +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
           : targetFrameAnalysis(i.target,i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}

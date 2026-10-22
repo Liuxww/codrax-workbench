@@ -39,10 +39,11 @@ def _short(directory, submitted=(), *, unlinked=False):
 @pytest.mark.parametrize('submitted,classification,title,earlier',[
     ((),'application_not_submitted','应用未送显',None),
     ((3,),'preceding_not_submitted','前序帧未送显',['1','2']),
-    ((2,),'submitted','应用已提交Buffer，送显状态待确认',None),
-    ((1,),'submitted','应用已提交Buffer，送显状态待确认',None),
+    ((2,),'submitted','应用未送显',None),
+    ((1,),'submitted','应用未送显',None),
     ((1,3),'preceding_not_submitted','前序帧未送显',['2']),
-],ids=['none-000','terminal-only-001','middle-only-010','first-only-100','middle-missing-101'])
+    ((1,2,3),'submitted','应用未送显',None),
+],ids=['none-000','terminal-only-001','middle-only-010','first-only-100','middle-missing-101','all-submitted-111'])
 def test_real_submission_sequence_uses_any_positive_and_terminal_frame_rule(tmp_path,submitted,classification,title,earlier):
     analysis,_=_run(tmp_path,[_short(tmp_path,submitted)],[_window(end=1050)])
     window=analysis['window_calculations'][0]
@@ -54,6 +55,12 @@ def test_real_submission_sequence_uses_any_positive_and_terminal_frame_rule(tmp_
         (str(identity),int(identity in submitted)) for identity in (1,2,3)]
     assert len(evidence['markers'])==len(submitted)
     assert window['conclusion']==title
+    if classification=='submitted':
+        assert not window['frame_decision'].get('frame_match_paths')
+        primary=window['native_window_conclusion']
+        assert primary['summary']=='应用未送显' and primary['status']=='supported'
+        assert '未关联到本窗口 Fence' in primary['reason']
+        assert primary['causal_claim'] is primary['presentation_claim'] is False
     assert evidence.get('presentation_claim',False) is False
     sequence=window['submission_sequence']
     if earlier is None:assert sequence is None
@@ -77,14 +84,21 @@ def test_owned_unlinked_swap_blocks_absence_but_cannot_erase_linked_positive(tmp
     assert len(evidence['markers'])==len(submitted)
     assert [(row['frame_id'],row['submission_count']) for row in evidence['frame_submissions']]==[
         (str(identity),int(identity in submitted)) for identity in (1,2,3)]
-    assert window['conclusion'] not in ('应用未送显','前序帧未送显')
+    if submitted:assert window['conclusion']=='应用未送显'
+    else:assert window['conclusion'] not in ('应用未送显','前序帧未送显')
     actual=[event for track in window['raw_trace_window']['tracks'] for event in track.get('events',[])
             if event.get('name')=='eglSwapBuffersWithDamageKHR']
     assert any(event['original_start_ns']==1046000000 and event['original_end_ns']==1047000000 for event in actual)
     target=_payload(analysis,manifest,monkeypatch)['frame']['items'][0]['target']
-    assert target['root_cause'] not in ('应用未送显','前序帧未送显')
-    if expected=='unknown':assert target['root_cause']==window['native_window_conclusion']['summary']
-    else:assert window['conclusion']=='应用已提交Buffer，送显状态待确认'
+    if expected=='unknown':
+        assert target['root_cause'] not in ('应用未送显','前序帧未送显')
+        assert target['root_cause']==window['native_window_conclusion']['summary']
+    else:
+        assert target['root_cause']==window['conclusion']=='应用未送显'
+        primary=window['native_window_conclusion']
+        assert primary['status']=='supported' and primary['submission_classification']=='submitted'
+        assert 'Buffer 提交' in primary['reason'] and '未关联到本窗口 Fence' in primary['reason']
+        assert primary['causal_claim'] is primary['presentation_claim'] is False
 
 
 def test_terminal_submission_keeps_preceding_label_and_original_draw_absence_facts(tmp_path):
