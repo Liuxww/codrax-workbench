@@ -117,8 +117,8 @@
     const values=rows(item[kind+'_distribution']),size=5,pages=Math.max(1,Math.ceil(values.length/size));
     page=Math.max(0,Math.min(page,pages-1));
     const operations=kind==='operation',unit=item.observation_unit==='window'?'关联窗口':'关联目标帧观测';
-    return (values.length?table(operations?['应用','用例','操作',unit]:['应用',unit,'Trace来源'],values.slice(page*size,(page+1)*size).map(row=>operations?
-      [row.app_name,row.test_case_name,`第${row.operation_index}步 ${row.operation_name}`,number(row.observation_count)]:
+    return (values.length?table(operations?['应用','用例','操作',unit,'Trace来源']:['应用',unit,'Trace来源'],values.slice(page*size,(page+1)*size).map(row=>operations?
+      [row.app_name,row.test_case_name,`第${row.operation_index}步 ${row.operation_name}`,number(row.observation_count),number(row.source_count)]:
       [row.app_name,number(row.observation_count),number(row.source_count)])):note('当前没有可明确归属的'+(operations?'操作':'应用')+'统计。'))+
       (pages>1?`<div class="pager"><button type="button" class="pager-btn" data-root-dist-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>第 ${page+1} / ${pages} 页 · 共 ${values.length} 项</span><button type="button" class="pager-btn" data-root-dist-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'');
   }
@@ -162,9 +162,7 @@
   }
 
   function overallMarkup(data){
-    const cases=rows(data.cases).filter(item=>!item.native_window_outcome)
-      .sort((a,b)=>(Number(b.member_count)||0)-(Number(a.member_count)||0));
-    const max=Math.max(1,...cases.map(item=>Number(item.member_count)||0));
+    const cases=rows(data.cases).filter(item=>!item.native_window_outcome),max=Math.max(1,...cases.map(item=>Number(item.member_count)||0));
     return `<h2>整体根因分布</h2><p>共 ${cases.length} 类根因 · 目标观测 ${esc(number(data.summary?.target_jank_frames))} 个</p><div class="root-overall-bars">${cases.map(item=>`<button type="button" class="root-overall-row" data-root-select="${esc(item.id)}"><span>${esc(title(item.title))}</span><i><b style="width:${Math.max(0,Number(item.member_count)||0)/max*100}%"></b></i><strong>${esc(number(item.member_count))}</strong></button>`).join('')}</div>`+note('每类按关联目标观测去重；同一观测可关联多个根因，各类数量不直接相加。')+(data.cases_omitted?note(`另有 ${data.cases_omitted} 类未在当前目录展开。`):'');
   }
   function summaryMarkup(summary) {

@@ -6,6 +6,7 @@
 #include "fact_store.h"
 #include "kernel_api.h"
 #include <array>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -104,6 +105,22 @@ struct WindowPreviewSeeds {
 struct ScopePlan {
     std::vector<ScopeDescriptor> scopes;
     std::shared_ptr<const FrameDirectory> frames; // Compact full inventory for operations.
+    // Host-derived demand only; counts remain in the immutable FrameDirectory.
+    std::vector<std::uint8_t> comparison_count_only_frames;
+    std::vector<std::uint8_t> comparison_count_only_sources;
+    std::vector<std::string> comparison_count_only_operations; // Sorted exact identities.
+    std::map<std::pair<std::size_t,I>,std::vector<std::pair<I,I>>> comparison_count_only_ranges;
+    bool comparison_detail_required(std::size_t index) const {
+        return comparison_count_only_frames.empty()||!comparison_count_only_frames.at(index);
+    }
+    bool comparison_count_only(std::size_t source,I tid,I start,I end) const {
+        const auto found=comparison_count_only_ranges.find({source,tid});
+        if(found==comparison_count_only_ranges.end())return false;
+        const auto& ranges=found->second;
+        const auto it=std::upper_bound(ranges.begin(),ranges.end(),start,
+            [](I time,const auto& range){return time<range.first;});
+        return it!=ranges.begin()&&std::prev(it)->second>=end&&end>start;
+    }
     std::map<std::pair<std::size_t,I>,WindowPreviewSeeds> window_preview_seeds;
     Value metrics=Value::array();
     Value frame_inventory=Value::object(); // Inventory summary/coverage, not raw frame JSON.
@@ -301,7 +318,8 @@ ScopePlan plan_scopes(const SourceSet&,const Value& range_input,
 // SourceSet, policy, budget_state and cancellation storage outlive the port.
 // A query port never escapes its native execution unit or enters a receipt.
 std::unique_ptr<ScopeQueryPort> make_scope_queries(const SourceSet&,
-    const Value& query_policy,Value& budget_state,const ControlView&);
+    const Value& query_policy,Value& budget_state,const ControlView&,
+    const std::vector<std::uint8_t>* count_only_sources=nullptr);
 EvidenceSet measure_scopes(const ScopePlan&,ScopeQueryPort&,const ControlView&);
 InvestigationResults investigate_scopes(const SourceSet&,const ScopePlan&,
     const EvidenceSet&,const ComparisonPlan&,ScopeQueryPort&,

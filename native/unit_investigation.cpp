@@ -234,9 +234,16 @@ struct SourceQueryGeneration {
     I max_observed_cpu_frequency=0;
     std::mutex mutex;
 
-    explicit SourceQueryGeneration(const SourceEntry& source,const ControlView& owner_control)
-        :entry(&source),control(&owner_control) {
-        if(!source.store)return;
+    bool initialized=false;
+    std::exception_ptr initialization_error;
+    explicit SourceQueryGeneration(const SourceEntry& source,const ControlView& owner_control,bool deferred=false)
+        :entry(&source),control(&owner_control) {if(!deferred)initialize();}
+    void initialize() {
+        if(initialization_error)std::rethrow_exception(initialization_error);
+        if(initialized)return;
+        try {
+        const auto& source=*entry;
+        if(!source.store){initialized=true;return;}
         const auto& store=*source.store;
         std::size_t frequency_points=0;
         if(const auto family=store.point_families().find("cpu_frequencies");family!=store.point_families().end())
@@ -289,6 +296,8 @@ struct SourceQueryGeneration {
         if(status)throw std::runtime_error("native scheduler query index registration failed: "+std::to_string(status));
         const auto running_status=perfsage_running_source_from_states(state_source.value,&running_source.value);
         if(running_status)throw std::runtime_error("native Running query index registration failed: "+std::to_string(running_status));
+        initialized=true;
+        } catch(...) {initialization_error=std::current_exception();throw;}
     }
 
     void refresh_session() {
@@ -300,6 +309,7 @@ struct SourceQueryGeneration {
         session=std::move(replacement);session_dirty=false;
     }
     ThreadQueryIndex& thread(I tid,bool ensure_session=true) {
+        initialize();
         auto found=threads.find(tid);
         if(found!=threads.end()) {
             if(ensure_session&&session_dirty)refresh_session();
@@ -353,7 +363,8 @@ struct QueryStorage {
 
 class UnitQueryPort final:public ScopeQueryPort {
 public:
-    UnitQueryPort(const SourceSet& sources,const Value& policy,Value& budget,const ControlView& control)
+    UnitQueryPort(const SourceSet& sources,const Value& policy,Value& budget,const ControlView& control,
+            const std::vector<std::uint8_t>* count_only_sources=nullptr)
         :sources_(&sources),control_(control),explanation_policy_(member(policy,"analysis_policy")) {
         if(explanation_policy_.null())explanation_policy_=Object{};
         (void)budget;
@@ -362,7 +373,9 @@ public:
         buffer_dependencies_.resize(sources.entries.size());
         for(const auto& entry:sources.entries) {
             check_cancel(control_);
-            generations_.push_back(std::make_unique<SourceQueryGeneration>(entry,control_));
+            const auto index=generations_.size();
+            const bool deferred=count_only_sources&&index<count_only_sources->size()&&(*count_only_sources)[index];
+            generations_.push_back(std::make_unique<SourceQueryGeneration>(entry,control_,deferred));
         }
     }
     std::shared_ptr<const ScopeEvidence> query(const ScopeRequest& request) override;
@@ -2159,12 +2172,12 @@ ComparisonFrameWork query_comparison_frame_work(const SourceEntry& source,const 
 }
 
 std::unique_ptr<ScopeQueryPort> make_scope_queries(const SourceSet& sources,const Value& query_policy,
-        Value& budget_state,const ControlView& control) {
+        Value& budget_state,const ControlView& control,const std::vector<std::uint8_t>* count_only_sources) {
     (void)budget_state;
     check_cancel(control);
     if(!std::holds_alternative<Object>(query_policy.data)&&!query_policy.null())
         throw std::invalid_argument("query policy must be an object");
-    return std::make_unique<UnitQueryPort>(sources,query_policy,budget_state,control);
+    return std::make_unique<UnitQueryPort>(sources,query_policy,budget_state,control,count_only_sources);
 }
 
 EvidenceSet measure_scopes(const ScopePlan& plan,ScopeQueryPort& query,const ControlView& control) {

@@ -979,11 +979,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function renderOverviewOperations(){
     const host=document.getElementById('overviewOperationDistribution');if(!host)return;
-    const rows=(REPORT_DATA.overview?.operation_distribution||[])
-      .filter(row=>row.target_count>0||row.baseline_count>0)
-      .sort((a,b)=>(b.target_count??-1)-(a.target_count??-1));
+    const rows=[...(REPORT_DATA.overview?.operation_distribution||[])].sort((a,b)=>(b.target_count??-1)-(a.target_count??-1));
     const count=value=>Number.isFinite(value)?esc(value):'未记录';
-    host.innerHTML=rows.length?`<div class="resource-table"><div class="table-wrap"><table class="data-table"><thead><tr><th>应用</th><th>用例</th><th>操作</th><th>目标丢帧</th><th>基线丢帧</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${row.operation_ordinal!=null?`第${esc(row.operation_ordinal)}步 · `:''}${esc(row.operation_name)}</td><td>${count(row.target_count)}</td><td>${count(row.baseline_count)}</td></tr>`).join('')}</tbody></table></div><div class="core-issue-pager"><button class="pager-btn" type="button" data-resource-page="previous">上一页</button><span data-resource-page-status></span><button class="pager-btn" type="button" data-resource-page="next">下一页</button></div></div>`:'<p class="muted">暂无目标或基线存在丢帧的操作统计。</p>';
+    host.innerHTML=rows.length?`<div class="resource-table"><div class="table-wrap"><table class="data-table"><thead><tr><th>应用</th><th>用例</th><th>操作</th><th>目标丢帧</th><th>基线丢帧</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${row.operation_ordinal!=null?`第${esc(row.operation_ordinal)}步 · `:''}${esc(row.operation_name)}</td><td>${count(row.target_count)}</td><td>${count(row.baseline_count)}</td></tr>`).join('')}</tbody></table></div><div class="core-issue-pager"><button class="pager-btn" type="button" data-resource-page="previous">上一页</button><span data-resource-page-status></span><button class="pager-btn" type="button" data-resource-page="next">下一页</button></div></div>`:'<p class="muted">尚未保存可明确归属的操作统计。</p>';
     globalThis.PerfSageResourceTables?.mount(host);
   }
   function renderApplicationDonutChart(){

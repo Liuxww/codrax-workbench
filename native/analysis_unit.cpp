@@ -509,6 +509,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     memory.mark("frames_and_scopes_planned");
     enter("bind_observation_identities");
     bind_observation_identities(plan,sources);
+    enter("operation_detail_demand");
+    operation_analysis::apply_operation_detail_demand(plan,sources,range_input,control);
     enter("make_scope_queries");
     Value query_configuration=config;
     if(request.at("kind").text()=="startup") {
@@ -519,7 +521,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             query_configuration["analysis_policy"]["max_explanation_queries"]=maximum;
         }
     }
-    auto queries=make_scope_queries(sources,query_configuration,budget,control);
+    auto queries=make_scope_queries(sources,query_configuration,budget,control,&plan.comparison_count_only_sources);
     memory.mark("query_session_created");
     if(!queries)throw std::runtime_error("native unit query session unavailable");
     enter("measure_scopes");

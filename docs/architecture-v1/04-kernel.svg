@@ -12,18 +12,18 @@
 <!-- KernelClientPort -->
 <g id="node1" class="node">
 <title>KernelClientPort</title>
-<polygon fill="#f3f4f6" stroke="none" points="2081.04,-2696.6 2081.04,-2737.6 3251.63,-2737.6 3251.63,-2696.6 2081.04,-2696.6"/>
-<text xml:space="preserve" text-anchor="start" x="2634.69" y="-2720.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="2614.24" y="-2707" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelClientPort</text>
-<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2676.6" font-family="Consolas" font-size="12.00">+open(facts, context): SessionHandle</text>
-<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2646.2" font-family="Consolas" font-size="12.00">+analyze_batch(session, batch, cancel): ResultBatchRef</text>
-<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2615.8" font-family="Consolas" font-size="12.00">+close(session): void</text>
-<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2585.4" font-family="Consolas" font-size="12.00">+execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]</text>
-<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2555" font-family="Consolas" font-size="12.00">+execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2524.6" font-family="Consolas" font-size="12.00">+reduce_unit_receipts(ordered_refs, frozen_input, cancel, optional_progress): NativeUnitOutcome [serialized observational callback; fixed counters; no business output changes]</text>
-<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2494.2" font-family="Consolas" font-size="12.00">+tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="2080.04,-2696.6 2080.04,-2696.6 3252.63,-2696.6 3252.63,-2696.6 2080.04,-2696.6"/>
-<polygon fill="none" stroke="#9ca3af" points="2080.04,-2482.8 2080.04,-2738.6 3252.63,-2738.6 3252.63,-2482.8 2080.04,-2482.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="2081.04,-2711.6 2081.04,-2752.6 3251.63,-2752.6 3251.63,-2711.6 2081.04,-2711.6"/>
+<text xml:space="preserve" text-anchor="start" x="2634.69" y="-2735.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="2614.24" y="-2722" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelClientPort</text>
+<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2691.6" font-family="Consolas" font-size="12.00">+open(facts, context): SessionHandle</text>
+<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2661.2" font-family="Consolas" font-size="12.00">+analyze_batch(session, batch, cancel): ResultBatchRef</text>
+<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2630.8" font-family="Consolas" font-size="12.00">+close(session): void</text>
+<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2600.4" font-family="Consolas" font-size="12.00">+execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]</text>
+<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2570" font-family="Consolas" font-size="12.00">+execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2539.6" font-family="Consolas" font-size="12.00">+reduce_unit_receipts(ordered_refs, frozen_input, cancel, optional_progress): NativeUnitOutcome [serialized observational callback; fixed counters; no business output changes]</text>
+<text xml:space="preserve" text-anchor="start" x="2089.04" y="-2509.2" font-family="Consolas" font-size="12.00">+tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="2080.04,-2711.6 2080.04,-2711.6 3252.63,-2711.6 3252.63,-2711.6 2080.04,-2711.6"/>
+<polygon fill="none" stroke="#9ca3af" points="2080.04,-2497.8 2080.04,-2753.6 3252.63,-2753.6 3252.63,-2497.8 2080.04,-2497.8"/>
 </g>
 <!-- LocalKernelClient -->
 <g id="node2" class="node">
@@ -50,50 +50,51 @@
 <!-- LocalKernelClient&#45;&gt;KernelClientPort -->
 <g id="edge1" class="edge">
 <title>LocalKernelClient&#45;&gt;KernelClientPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M724.7,-1416.57C952.61,-1779.59 1383.99,-2466.7 1383.99,-2466.7 1383.99,-2466.7 1736.01,-2506.26 2071.03,-2543.91"/>
-<polygon fill="none" stroke="#6b7280" points="2070.67,-2546.69 2078.93,-2544.8 2071.3,-2541.12 2070.67,-2546.69"/>
-<text xml:space="preserve" text-anchor="middle" x="1278.29" y="-2402.35" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M723.12,-1416.6C950.6,-1783.23 1383.99,-2481.7 1383.99,-2481.7 1383.99,-2481.7 1736.01,-2521.26 2071.03,-2558.91"/>
+<polygon fill="none" stroke="#6b7280" points="2070.67,-2561.69 2078.93,-2559.8 2071.3,-2556.12 2070.67,-2561.69"/>
+<text xml:space="preserve" text-anchor="middle" x="1278.29" y="-2416.55" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
 </g>
 <!-- KernelSession -->
 <g id="node3" class="node">
 <title>KernelSession</title>
-<polygon fill="#f3f4f6" stroke="none" points="1384.99,-2408.6 1384.99,-2449.6 3947.68,-2449.6 3947.68,-2408.6 1384.99,-2408.6"/>
-<text xml:space="preserve" text-anchor="start" x="2644.05" y="-2432.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="2623.94" y="-2419" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelSession</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2388.6" font-family="Consolas" font-size="12.00">+query(request): FactView</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2358.2" font-family="Consolas" font-size="12.00">+resolve_fence_chains(markers, window, platform): DisjointStageScopes</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2327.8" font-family="Consolas" font-size="12.00">+resolve_startup_window(source, window): ranked owned&#45;work candidates; ambiguous and missing submission preserved</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2297.4" font-family="Consolas" font-size="12.00">+associate_window_desktop(scope cohort): shared unique same&#45;source click matching; preserve clipped startup association; no response before selected window</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2267" font-family="Consolas" font-size="12.00">+scope identity: recorded Trace thread/process names; explicit business application takes precedence</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2236.6" font-family="Consolas" font-size="12.00">+partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2206.2" font-family="Consolas" font-size="12.00">+associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2175.8" font-family="Consolas" font-size="12.00">+frame_preview_facts(final conclusions): select saved blocker paths before optional thread materialization; authoritative source&#45;scoped IDs and unchanged display caps</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2145.4" font-family="Consolas" font-size="12.00">+conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged&#45;explanation admission share objective policy</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2115" font-family="Consolas" font-size="12.00">+startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report&#45;side root decisions</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2084.6" font-family="Consolas" font-size="12.00">+analyze_batch(batch, cancel): ResultBatch</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2054.2" font-family="Consolas" font-size="12.00">+close(): void</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2023.8" font-family="Consolas" font-size="12.00">+resident_bytes(): uint64</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1993.4" font-family="Consolas" font-size="12.00">+execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1963" font-family="Consolas" font-size="12.00">+execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1932.6" font-family="Consolas" font-size="12.00">+frame correspondence: admitted observed baseline anomalies first, then original similarity/time; shared monotone one&#45;to&#45;one assignment; published score excludes ordering gain</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1902.2" font-family="Consolas" font-size="12.00">+native_phase diagnostics: execute stage durations on stderr, repeated rounds separate; no result/checkpoint fields</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1871.8" font-family="Consolas" font-size="12.00">+reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1841.4" font-family="Consolas" font-size="12.00">+plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1811" font-family="Consolas" font-size="12.00">+inventory_fragment_candidates(source batch): CompactCatalogueAndReusableAssets</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1780.6" font-family="Consolas" font-size="12.00">+plan_fragment_catalogues(verified refs, global budget): BoundedDiskMADPlan</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1750.2" font-family="Consolas" font-size="12.00">+project_source_summary(compact inventories): ActualCapabilitiesAndApplications; unknown counts remain unknown</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1719.8" font-family="Consolas" font-size="12.00">+promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1689.4" font-family="Consolas" font-size="12.00">+record_population_rounds(actual controller passes): OrderedRounds; finalize&#45;only is not a new extraction round</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1659" font-family="Consolas" font-size="12.00">+source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1628.6" font-family="Consolas" font-size="12.00">+reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata&#45;only receipt_index (native&#45;analysis&#45;unit&#45;receipt&#45;metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1598.2" font-family="Consolas" font-size="12.00">+reduce runtime: stage slots min(actual lease,2) &#45;&gt; ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1567.8" font-family="Consolas" font-size="12.00">+verified receipt reads: cooperative read/hash/UTF8/parse; restore native&#45;checkpoint&#45;shared&#45;fields/1 aliases before consumers; ordered values/errors; join before ABI returns; global merge stays ordered</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1537.4" font-family="Consolas" font-size="12.00">+plan_comparisons(fence&#45;gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1507" font-family="Consolas" font-size="12.00">+validate_population(fence&#45;gap): project completed independent&#45;window investigations; no representative/control/history requests</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1476.6" font-family="Consolas" font-size="12.00">+reduce_receipts(fence&#45;gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross&#45;window inference</text>
-<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1446.2" font-family="Consolas" font-size="12.00">+append_window_pre_frame_analyses(long selected frame): same&#45;source/thread nearest preceding frame; query uncovered gap through shared root engine; append explanations and bounded chart, preserve original cause/count/impact</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1383.99,-2408.6 1383.99,-2408.6 3948.68,-2408.6 3948.68,-2408.6 1383.99,-2408.6"/>
-<polygon fill="none" stroke="#9ca3af" points="1383.99,-1434.8 1383.99,-2450.6 3948.68,-2450.6 3948.68,-1434.8 1383.99,-1434.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="1384.99,-2423.8 1384.99,-2464.8 3947.68,-2464.8 3947.68,-2423.8 1384.99,-2423.8"/>
+<text xml:space="preserve" text-anchor="start" x="2644.05" y="-2447.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="2623.94" y="-2434.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">KernelSession</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2403.8" font-family="Consolas" font-size="12.00">+query(request): FactView</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2373.4" font-family="Consolas" font-size="12.00">+resolve_fence_chains(markers, window, platform): DisjointStageScopes</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2343" font-family="Consolas" font-size="12.00">+resolve_startup_window(source, window): ranked owned&#45;work candidates; ambiguous and missing submission preserved</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2312.6" font-family="Consolas" font-size="12.00">+associate_window_desktop(scope cohort): shared unique same&#45;source click matching; preserve clipped startup association; no response before selected window</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2282.2" font-family="Consolas" font-size="12.00">+scope identity: recorded Trace thread/process names; explicit business application takes precedence</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2251.8" font-family="Consolas" font-size="12.00">+partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2221.4" font-family="Consolas" font-size="12.00">+associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2191" font-family="Consolas" font-size="12.00">+frame_preview_facts(final conclusions): select saved blocker paths before optional thread materialization; authoritative source&#45;scoped IDs and unchanged display caps</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2160.6" font-family="Consolas" font-size="12.00">+conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged&#45;explanation admission share objective policy</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2130.2" font-family="Consolas" font-size="12.00">+startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report&#45;side root decisions</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2099.8" font-family="Consolas" font-size="12.00">+analyze_batch(batch, cancel): ResultBatch</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2069.4" font-family="Consolas" font-size="12.00">+close(): void</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2039" font-family="Consolas" font-size="12.00">+resident_bytes(): uint64</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-2008.6" font-family="Consolas" font-size="12.00">+execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1978.2" font-family="Consolas" font-size="12.00">+execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1947.8" font-family="Consolas" font-size="12.00">+frame correspondence: admitted observed baseline anomalies first, then original similarity/time; shared monotone one&#45;to&#45;one assignment; published score excludes ordering gain</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1917.4" font-family="Consolas" font-size="12.00">+native_phase diagnostics: execute stage durations on stderr, repeated rounds separate; no result/checkpoint fields</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1887" font-family="Consolas" font-size="12.00">+reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1856.6" font-family="Consolas" font-size="12.00">+plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1826.2" font-family="Consolas" font-size="12.00">+inventory_fragment_candidates(source batch): CompactCatalogueAndReusableAssets</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1795.8" font-family="Consolas" font-size="12.00">+plan_fragment_catalogues(verified refs, global budget): BoundedDiskMADPlan</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1765.4" font-family="Consolas" font-size="12.00">+project_source_summary(compact inventories): ActualCapabilitiesAndApplications; unknown counts remain unknown</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1735" font-family="Consolas" font-size="12.00">+promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1704.6" font-family="Consolas" font-size="12.00">+record_population_rounds(actual controller passes): OrderedRounds; finalize&#45;only is not a new extraction round</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1674.2" font-family="Consolas" font-size="12.00">+source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1643.8" font-family="Consolas" font-size="12.00">+reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata&#45;only receipt_index (native&#45;analysis&#45;unit&#45;receipt&#45;metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1613.4" font-family="Consolas" font-size="12.00">+reduce runtime: stage slots min(actual lease,2) &#45;&gt; ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1583" font-family="Consolas" font-size="12.00">+verified receipt reads: cooperative read/hash/UTF8/parse; restore native&#45;checkpoint&#45;shared&#45;fields/1 aliases before consumers; ordered values/errors; join before ABI returns; global merge stays ordered</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1552.6" font-family="Consolas" font-size="12.00">+plan_comparisons(fence&#45;gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1522.2" font-family="Consolas" font-size="12.00">+validate_population(fence&#45;gap): project completed independent&#45;window investigations; no representative/control/history requests</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1491.8" font-family="Consolas" font-size="12.00">+reduce_receipts(fence&#45;gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross&#45;window inference</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1461.4" font-family="Consolas" font-size="12.00">+append_window_pre_frame_analyses(long selected frame): same&#45;source/thread nearest preceding frame; query uncovered gap through shared root engine; append explanations and bounded chart, preserve original cause/count/impact</text>
+<text xml:space="preserve" text-anchor="start" x="1392.99" y="-1431" font-family="Consolas" font-size="12.00">+operation_detail_demand(target&#45;operation&#45;demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy&#45;operation baseline count&#45;only; defer source indexes; preserve unknowns and anomaly rules</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1383.99,-2423.8 1383.99,-2423.8 3948.68,-2423.8 3948.68,-2423.8 1383.99,-2423.8"/>
+<polygon fill="none" stroke="#9ca3af" points="1383.99,-1419.6 1383.99,-2465.8 3948.68,-2465.8 3948.68,-1419.6 1383.99,-1419.6"/>
 </g>
 <!-- LocalKernelClient&#45;&gt;KernelSession -->
 <g id="edge2" class="edge">
@@ -185,8 +186,8 @@
 <!-- KernelSession&#45;&gt;FactIndex -->
 <g id="edge3" class="edge">
 <title>KernelSession&#45;&gt;FactIndex</title>
-<path fill="none" stroke="#6b7280" d="M3919.02,-2454.57C3938.16,-2462.4 3948.68,-2466.7 3948.68,-2466.7 3948.68,-2466.7 3981.68,-3360.7 3981.68,-3360.7 3981.68,-3360.7 4914.18,-5177.7 4914.18,-5177.7 4914.18,-5177.7 4914.18,-5177.7 13112.53,-5177.7 13112.53,-5177.7 14126.67,-5144.7 14126.67,-5144.7 14126.67,-5144.7 14688.99,-4868.7 14688.99,-4868.7 14688.99,-4868.7 14701.47,-4860.14 14722.04,-4846.03"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3919,-2454.56 3913.35,-2455.71 3910.12,-2450.93 3915.77,-2449.78 3919,-2454.56"/>
+<path fill="none" stroke="#6b7280" d="M3920.33,-2469.77C3938.64,-2477.47 3948.68,-2481.7 3948.68,-2481.7 3948.68,-2481.7 3981.68,-3357.7 3981.68,-3357.7 3981.68,-3357.7 4914.18,-5177.7 4914.18,-5177.7 4914.18,-5177.7 4914.18,-5177.7 13112.53,-5177.7 13112.53,-5177.7 14126.67,-5144.7 14126.67,-5144.7 14126.67,-5144.7 14688.99,-4868.7 14688.99,-4868.7 14688.99,-4868.7 14701.47,-4860.14 14722.04,-4846.03"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3920.36,-2469.79 3914.69,-2470.88 3911.51,-2466.06 3917.18,-2464.98 3920.36,-2469.79"/>
 <text xml:space="preserve" text-anchor="middle" x="8277.31" y="-5181" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 index</text>
 </g>
 <!-- ScopePlanner -->
@@ -238,35 +239,35 @@
 <!-- KernelSession&#45;&gt;ScopePlanner -->
 <g id="edge4" class="edge">
 <title>KernelSession&#45;&gt;ScopePlanner</title>
-<path fill="none" stroke="#6b7280" d="M3919.02,-2454.57C3938.16,-2462.4 3948.68,-2466.7 3948.68,-2466.7 3948.68,-2466.7 3981.68,-3200.7 3981.68,-3200.7 3981.68,-3200.7 4305.79,-3502.7 4305.79,-3502.7 4305.79,-3502.7 4914.18,-4022.7 4914.18,-4022.7 4914.18,-4022.7 4914.18,-4022.7 8278.31,-4022.7 8278.31,-4022.7 8888.53,-4102.9 9474.77,-4179.95"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3919,-2454.56 3913.35,-2455.71 3910.12,-2450.93 3915.77,-2449.78 3919,-2454.56"/>
+<path fill="none" stroke="#6b7280" d="M3920.33,-2469.77C3938.64,-2477.47 3948.68,-2481.7 3948.68,-2481.7 3948.68,-2481.7 3981.68,-3199.7 3981.68,-3199.7 3981.68,-3199.7 4305.79,-3495.7 4305.79,-3495.7 4305.79,-3495.7 4914.18,-4022.7 4914.18,-4022.7 4914.18,-4022.7 4914.18,-4022.7 8278.31,-4022.7 8278.31,-4022.7 8888.53,-4102.9 9474.77,-4179.95"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3920.36,-2469.79 3914.69,-2470.88 3911.51,-2466.06 3917.18,-2464.98 3920.36,-2469.79"/>
 <text xml:space="preserve" text-anchor="middle" x="6976.68" y="-4026" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 planner</text>
 </g>
 <!-- MatchingEngine -->
 <g id="node11" class="node">
 <title>MatchingEngine</title>
-<polygon fill="#f3f4f6" stroke="none" points="7639.24,-3518.2 7639.24,-3559.2 8915.39,-3559.2 8915.39,-3518.2 7639.24,-3518.2"/>
-<text xml:space="preserve" text-anchor="start" x="8255.03" y="-3542.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="8227.53" y="-3528.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">MatchingEngine</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3498.2" font-family="Consolas" font-size="12.00">+match(target, baseline, model): MatchBatch</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3467.8" font-family="Consolas" font-size="12.00">+qualify_operation_catalog(side, directory, case, execution): source candidates (one&#45;to&#45;many)</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3437.4" font-family="Consolas" font-size="12.00">+assign_frames(catalogue, source clocks, half&#45;open frame bounds): shared operation bindings and diagnostics</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3407" font-family="Consolas" font-size="12.00">+perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3376.6" font-family="Consolas" font-size="12.00">+perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3346.2" font-family="Consolas" font-size="12.00">+candidate scope: application + case + execution + operation; source is provenance</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3315.8" font-family="Consolas" font-size="12.00">+plan_frame_matches(compact frame directory, frozen marker counts/batches): References</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3285.4" font-family="Consolas" font-size="12.00">+OH shared marker parser: JsUIAbility lifecycle &#45;&gt; existing phases; application DispatchTouchEvent DOWN/MOVE/UP/CANCEL &#45;&gt; per&#45;thread/pointer interaction anchors; provider precedence unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3255" font-family="Consolas" font-size="12.00">+complete_frame_comparisons(measured references): CoverageCheckedDeltas</text>
-<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3224.6" font-family="Consolas" font-size="12.00">+metric pairing and frame correspondence: independent contracts; reference scope uses real baseline bindings</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="7638.24,-3518.2 7638.24,-3518.2 8916.39,-3518.2 8916.39,-3518.2 7638.24,-3518.2"/>
-<polygon fill="none" stroke="#9ca3af" points="7638.24,-3213.2 7638.24,-3560.2 8916.39,-3560.2 8916.39,-3213.2 7638.24,-3213.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="7639.24,-3505.2 7639.24,-3546.2 8915.39,-3546.2 8915.39,-3505.2 7639.24,-3505.2"/>
+<text xml:space="preserve" text-anchor="start" x="8255.03" y="-3529.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="8227.53" y="-3515.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">MatchingEngine</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3485.2" font-family="Consolas" font-size="12.00">+match(target, baseline, model): MatchBatch</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3454.8" font-family="Consolas" font-size="12.00">+qualify_operation_catalog(side, directory, case, execution): source candidates (one&#45;to&#45;many)</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3424.4" font-family="Consolas" font-size="12.00">+assign_frames(catalogue, source clocks, half&#45;open frame bounds): shared operation bindings and diagnostics</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3394" font-family="Consolas" font-size="12.00">+perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3363.6" font-family="Consolas" font-size="12.00">+perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3333.2" font-family="Consolas" font-size="12.00">+candidate scope: application + case + execution + operation; source is provenance</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3302.8" font-family="Consolas" font-size="12.00">+plan_frame_matches(compact frame directory, frozen marker counts/batches): References</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3272.4" font-family="Consolas" font-size="12.00">+OH shared marker parser: JsUIAbility lifecycle &#45;&gt; existing phases; application DispatchTouchEvent DOWN/MOVE/UP/CANCEL &#45;&gt; per&#45;thread/pointer interaction anchors; provider precedence unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3242" font-family="Consolas" font-size="12.00">+complete_frame_comparisons(measured references): CoverageCheckedDeltas</text>
+<text xml:space="preserve" text-anchor="start" x="7647.24" y="-3211.6" font-family="Consolas" font-size="12.00">+metric pairing and frame correspondence: independent contracts; reference scope uses real baseline bindings</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="7638.24,-3505.2 7638.24,-3505.2 8916.39,-3505.2 8916.39,-3505.2 7638.24,-3505.2"/>
+<polygon fill="none" stroke="#9ca3af" points="7638.24,-3200.2 7638.24,-3547.2 8916.39,-3547.2 8916.39,-3200.2 7638.24,-3200.2"/>
 </g>
 <!-- KernelSession&#45;&gt;MatchingEngine -->
 <g id="edge14" class="edge">
 <title>KernelSession&#45;&gt;MatchingEngine</title>
-<path fill="none" stroke="#6b7280" d="M3919.02,-2454.57C3938.16,-2462.4 3948.68,-2466.7 3948.68,-2466.7 3948.68,-2466.7 3981.68,-2771.7 3981.68,-2771.7 3981.68,-2771.7 4305.79,-3308.7 4305.79,-3308.7 4305.79,-3308.7 6516,-3352.12 7638.38,-3374.17"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3919,-2454.56 3913.35,-2455.71 3910.12,-2450.93 3915.77,-2449.78 3919,-2454.56"/>
-<text xml:space="preserve" text-anchor="middle" x="6035" y="-3355.04" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 matcher</text>
+<path fill="none" stroke="#6b7280" d="M3920.33,-2469.77C3938.64,-2477.47 3948.68,-2481.7 3948.68,-2481.7 3948.68,-2481.7 3981.68,-2771.7 3981.68,-2771.7 3981.68,-2771.7 4305.79,-3308.7 4305.79,-3308.7 4305.79,-3308.7 6516,-3344.88 7638.38,-3363.26"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3920.36,-2469.79 3914.69,-2470.88 3911.51,-2466.06 3917.18,-2464.98 3920.36,-2469.79"/>
+<text xml:space="preserve" text-anchor="middle" x="6035" y="-3347.87" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 matcher</text>
 </g>
 <!-- RuleEngine -->
 <g id="node12" class="node">
@@ -318,9 +319,9 @@
 <!-- KernelSession&#45;&gt;DependencyInvestigator -->
 <g id="edge16" class="edge">
 <title>KernelSession&#45;&gt;DependencyInvestigator</title>
-<path fill="none" stroke="#6b7280" d="M3919.02,-2454.57C3938.16,-2462.4 3948.68,-2466.7 3948.68,-2466.7 3948.68,-2466.7 3981.68,-3037.7 3981.68,-3037.7 3981.68,-3037.7 4305.79,-3345.7 4305.79,-3345.7 4305.79,-3345.7 4914.18,-3609.7 4914.18,-3609.7 4914.18,-3609.7 4914.18,-3609.7 8278.31,-3609.7 8278.31,-3609.7 8916.39,-3576.7 8916.39,-3576.7 8916.39,-3576.7 9562.04,-3517.78 10038.55,-3474.29"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3919,-2454.56 3913.35,-2455.71 3910.12,-2450.93 3915.77,-2449.78 3919,-2454.56"/>
-<text xml:space="preserve" text-anchor="middle" x="6976.68" y="-3613" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 investigator</text>
+<path fill="none" stroke="#6b7280" d="M3920.33,-2469.77C3938.64,-2477.47 3948.68,-2481.7 3948.68,-2481.7 3948.68,-2481.7 3981.68,-3037.7 3981.68,-3037.7 3981.68,-3037.7 4305.79,-3343.7 4305.79,-3343.7 4305.79,-3343.7 4914.18,-3596.7 4914.18,-3596.7 4914.18,-3596.7 4914.18,-3596.7 8278.31,-3596.7 8278.31,-3596.7 8916.39,-3563.7 8916.39,-3563.7 8916.39,-3563.7 9562.04,-3509.95 10038.55,-3470.28"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3920.36,-2469.79 3914.69,-2470.88 3911.51,-2466.06 3917.18,-2464.98 3920.36,-2469.79"/>
+<text xml:space="preserve" text-anchor="middle" x="6976.68" y="-3600" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 investigator</text>
 </g>
 <!-- DifferenceInvestigator -->
 <g id="node14" class="node">
@@ -400,29 +401,29 @@
 <!-- KernelSession&#45;&gt;AnalysisBatch -->
 <g id="edge19" class="edge">
 <title>KernelSession&#45;&gt;AnalysisBatch</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3673.49,-1434.85C4012.15,-1263.91 4305.79,-1115.7 4305.79,-1115.7 4305.79,-1115.7 4610.26,-1058.65 4788.42,-1025.26"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3703.54,-1419.68C4029.33,-1255.24 4305.79,-1115.7 4305.79,-1115.7 4305.79,-1115.7 4610.26,-1058.65 4788.42,-1025.26"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4788.76,-1028.05 4796.1,-1023.82 4787.73,-1022.55 4788.76,-1028.05"/>
 <text xml:space="preserve" text-anchor="middle" x="4127.23" y="-1277.2" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">input</text>
 </g>
 <!-- ResultBatch -->
 <g id="node17" class="node">
 <title>ResultBatch</title>
-<polygon fill="#f3f4f6" stroke="none" points="6866.42,-2890.2 6866.42,-2931.2 7086.94,-2931.2 7086.94,-2890.2 6866.42,-2890.2"/>
-<text xml:space="preserve" text-anchor="start" x="6952.36" y="-2914.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="6940.12" y="-2900.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ResultBatch</text>
-<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2870.2" font-family="Consolas" font-size="12.00">+measurements: MeasurementBatch</text>
-<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2839.8" font-family="Consolas" font-size="12.00">+decisions: DecisionSet</text>
-<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2809.4" font-family="Consolas" font-size="12.00">+matching: MatchBatch</text>
-<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2779" font-family="Consolas" font-size="12.00">+quality: QualitySummary</text>
-<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2748.6" font-family="Consolas" font-size="12.00">+evidence: EvidenceTable</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="6865.42,-2890.2 6865.42,-2890.2 7087.94,-2890.2 7087.94,-2890.2 6865.42,-2890.2"/>
-<polygon fill="none" stroke="#9ca3af" points="6865.42,-2737.2 6865.42,-2932.2 7087.94,-2932.2 7087.94,-2737.2 6865.42,-2737.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="6866.42,-2893.2 6866.42,-2934.2 7086.94,-2934.2 7086.94,-2893.2 6866.42,-2893.2"/>
+<text xml:space="preserve" text-anchor="start" x="6952.36" y="-2917.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="6940.12" y="-2903.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ResultBatch</text>
+<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2873.2" font-family="Consolas" font-size="12.00">+measurements: MeasurementBatch</text>
+<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2842.8" font-family="Consolas" font-size="12.00">+decisions: DecisionSet</text>
+<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2812.4" font-family="Consolas" font-size="12.00">+matching: MatchBatch</text>
+<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2782" font-family="Consolas" font-size="12.00">+quality: QualitySummary</text>
+<text xml:space="preserve" text-anchor="start" x="6874.42" y="-2751.6" font-family="Consolas" font-size="12.00">+evidence: EvidenceTable</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="6865.42,-2893.2 6865.42,-2893.2 7087.94,-2893.2 7087.94,-2893.2 6865.42,-2893.2"/>
+<polygon fill="none" stroke="#9ca3af" points="6865.42,-2740.2 6865.42,-2935.2 7087.94,-2935.2 7087.94,-2740.2 6865.42,-2740.2"/>
 </g>
 <!-- KernelSession&#45;&gt;ResultBatch -->
 <g id="edge20" class="edge">
 <title>KernelSession&#45;&gt;ResultBatch</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3909.28,-2450.59C3934.56,-2460.93 3948.68,-2466.7 3948.68,-2466.7 3948.68,-2466.7 3981.68,-2571.7 3981.68,-2571.7 3981.68,-2571.7 5524.56,-2643.5 5524.56,-2643.5 5524.56,-2643.5 6508.75,-2773.18 6856.08,-2818.94"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="6855.62,-2821.71 6863.92,-2819.97 6856.35,-2816.15 6855.62,-2821.71"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3910.68,-2465.72C3935.08,-2475.98 3948.68,-2481.7 3948.68,-2481.7 3948.68,-2481.7 3981.68,-2571.7 3981.68,-2571.7 3981.68,-2571.7 5524.56,-2643.5 5524.56,-2643.5 5524.56,-2643.5 6508.75,-2775.21 6856.08,-2821.69"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="6855.62,-2824.46 6863.92,-2822.74 6856.36,-2818.91 6855.62,-2824.46"/>
 <text xml:space="preserve" text-anchor="middle" x="4915.18" y="-2646.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">output</text>
 </g>
 <!-- CancellationView -->
@@ -439,7 +440,7 @@
 <!-- KernelSession&#45;&gt;CancellationView -->
 <g id="edge21" class="edge">
 <title>KernelSession&#45;&gt;CancellationView</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3456.87,-1434.8C3876.13,-1165.09 4305.79,-888.7 4305.79,-888.7 4305.79,-888.7 4641.79,-851.14 4814.39,-831.85"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3480.26,-1419.75C3891.96,-1154.91 4305.79,-888.7 4305.79,-888.7 4305.79,-888.7 4641.79,-851.14 4814.39,-831.85"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4814.61,-834.65 4822.25,-830.97 4813.98,-829.08 4814.61,-834.65"/>
 <text xml:space="preserve" text-anchor="middle" x="4127.23" y="-1093.63" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded checks</text>
 </g>
@@ -521,7 +522,7 @@
 <!-- KernelSession&#45;&gt;NativeUnitRequest -->
 <g id="edge34" class="edge">
 <title>KernelSession&#45;&gt;NativeUnitRequest</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3146.96,-1435.03C3522.5,-1037.53 3981.68,-551.5 3981.68,-551.5 3981.68,-551.5 4272.79,-517.7 4272.79,-517.7 4272.79,-517.7 4305.79,-392.7 4305.79,-392.7 4305.79,-392.7 4388,-365.13 4491.98,-330.27"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3161.42,-1419.72C3534.19,-1025.16 3981.68,-551.5 3981.68,-551.5 3981.68,-551.5 4272.79,-517.7 4272.79,-517.7 4272.79,-517.7 4305.79,-392.7 4305.79,-392.7 4305.79,-392.7 4388,-365.13 4491.98,-330.27"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4492.67,-332.99 4499.36,-327.79 4490.89,-327.68 4492.67,-332.99"/>
 <text xml:space="preserve" text-anchor="middle" x="4127.23" y="-554.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">consume frozen input; no Python analysis callbacks</text>
 </g>
@@ -556,7 +557,7 @@
 <!-- KernelSession&#45;&gt;NativeUnitOutcome -->
 <g id="edge35" class="edge">
 <title>KernelSession&#45;&gt;NativeUnitOutcome</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3909.28,-2450.59C3934.56,-2460.93 3948.68,-2466.7 3948.68,-2466.7 3948.68,-2466.7 3981.68,-2652.7 3981.68,-2652.7 3981.68,-2652.7 4167.36,-2718.41 4373,-2791.19"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3910.68,-2465.72C3935.08,-2475.98 3948.68,-2481.7 3948.68,-2481.7 3948.68,-2481.7 3981.68,-2652.7 3981.68,-2652.7 3981.68,-2652.7 4167.36,-2718.41 4373,-2791.19"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4371.97,-2793.79 4380.45,-2793.82 4373.84,-2788.51 4371.97,-2793.79"/>
 <text xml:space="preserve" text-anchor="middle" x="4127.23" y="-2753.51" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">complete decisions and derived receipt; design</text>
 </g>
@@ -573,7 +574,7 @@
 <!-- KernelSession&#45;&gt;NativeFrameWorkFacts -->
 <g id="edge37" class="edge">
 <title>KernelSession&#45;&gt;NativeFrameWorkFacts</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3385.26,-1435.07C3677.88,-1228.17 3948.68,-1036.7 3948.68,-1036.7 3948.68,-1036.7 3981.68,-910.7 3981.68,-910.7 3981.68,-910.7 4305.79,-752.7 4305.79,-752.7 4305.79,-752.7 6512.43,-683.7 6512.43,-683.7 6512.43,-683.7 7605.24,-623.7 7605.24,-623.7 7605.24,-623.7 7790.05,-607.18 7965.71,-591.47"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3407.13,-1419.61C3691.23,-1218.73 3948.68,-1036.7 3948.68,-1036.7 3948.68,-1036.7 3981.68,-910.7 3981.68,-910.7 3981.68,-910.7 4305.79,-752.7 4305.79,-752.7 4305.79,-752.7 6512.43,-683.7 6512.43,-683.7 6512.43,-683.7 7605.24,-623.7 7605.24,-623.7 7605.24,-623.7 7790.05,-607.18 7965.71,-591.47"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="7965.9,-594.26 7973.62,-590.76 7965.4,-588.69 7965.9,-594.26"/>
 <text xml:space="preserve" text-anchor="middle" x="6035" y="-716.74" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded measured calls</text>
 </g>
@@ -594,7 +595,7 @@
 <!-- KernelSession&#45;&gt;NativeFrameLocalConclusion -->
 <g id="edge39" class="edge">
 <title>KernelSession&#45;&gt;NativeFrameLocalConclusion</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3196.25,-1435.17C3561.47,-1084.72 3981.68,-681.5 3981.68,-681.5 3981.68,-681.5 5524.56,-620.7 5524.56,-620.7 5524.56,-620.7 5533.31,-620.08 5548.5,-619.01"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3212.37,-1419.71C3573.72,-1072.97 3981.68,-681.5 3981.68,-681.5 3981.68,-681.5 5524.56,-620.7 5524.56,-620.7 5524.56,-620.7 5533.31,-620.08 5548.5,-619.01"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="5548.3,-621.83 5556.09,-618.47 5547.91,-616.24 5548.3,-621.83"/>
 <text xml:space="preserve" text-anchor="middle" x="4127.23" y="-684.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse computed absolute frame result; explicit publication domain</text>
 </g>
@@ -615,7 +616,7 @@
 <!-- KernelSession&#45;&gt;NativeExplanationProjection -->
 <g id="edge44" class="edge">
 <title>KernelSession&#45;&gt;NativeExplanationProjection</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3164.23,-1435.27C3536.43,-1055.18 3981.68,-600.5 3981.68,-600.5 3981.68,-600.5 4123.51,-586.23 4296.54,-568.83"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3179.26,-1419.93C3548.3,-1043.06 3981.68,-600.5 3981.68,-600.5 3981.68,-600.5 4123.51,-586.23 4296.54,-568.83"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4296.67,-571.63 4304.35,-568.04 4296.11,-566.06 4296.67,-571.63"/>
 <text xml:space="preserve" text-anchor="middle" x="4127.23" y="-603.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">publish complete decisions</text>
 </g>
@@ -637,7 +638,7 @@
 <!-- KernelSession&#45;&gt;SourceQueryGeneration -->
 <g id="edge63" class="edge">
 <title>KernelSession&#45;&gt;SourceQueryGeneration</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3948.68,-1916.47C4453.1,-1906.14 4914.18,-1896.7 4914.18,-1896.7 4914.18,-1896.7 4914.18,-1896.7 7524.08,-1896.7 7524.08,-1896.7 8916.39,-2202.7 8916.39,-2202.7 8916.39,-2202.7 9441.43,-2371.7 9441.43,-2371.7 9441.43,-2371.7 9474.43,-2480.7 9474.43,-2480.7 9474.43,-2480.7 11603.68,-2761.7 11603.68,-2761.7 11603.68,-2761.7 12096.39,-2903.7 12096.39,-2903.7 12096.39,-2903.7 12294.83,-2928.75 12516.15,-2956.68"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3948.68,-1916.47C4453.1,-1906.14 4914.18,-1896.7 4914.18,-1896.7 4914.18,-1896.7 4914.18,-1896.7 7524.08,-1896.7 7524.08,-1896.7 8916.39,-2202.7 8916.39,-2202.7 8916.39,-2202.7 9441.43,-2371.7 9441.43,-2371.7 9441.43,-2371.7 9474.43,-2480.7 9474.43,-2480.7 9474.43,-2480.7 11603.68,-2760.7 11603.68,-2760.7 11603.68,-2760.7 12096.39,-2903.7 12096.39,-2903.7 12096.39,-2903.7 12294.83,-2928.75 12516.15,-2956.68"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12515.58,-2959.43 12523.87,-2957.65 12516.28,-2953.88 12515.58,-2959.43"/>
 <text xml:space="preserve" text-anchor="middle" x="7523.08" y="-1900" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">per&#45;source query lifecycle</text>
 </g>
@@ -657,7 +658,7 @@
 <!-- KernelSession&#45;&gt;FrameExperienceIndex -->
 <g id="edge70" class="edge">
 <title>KernelSession&#45;&gt;FrameExperienceIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3909.28,-2450.59C3934.56,-2460.93 3948.68,-2466.7 3948.68,-2466.7 3948.68,-2466.7 3981.68,-5202.7 3981.68,-5202.7 3981.68,-5202.7 4139.96,-5220.69 4326.1,-5241.85"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3910.68,-2465.72C3935.08,-2475.98 3948.68,-2481.7 3948.68,-2481.7 3948.68,-2481.7 3981.68,-5202.7 3981.68,-5202.7 3981.68,-5202.7 4139.96,-5220.69 4326.1,-5241.85"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4325.78,-5244.63 4334.04,-5242.75 4326.41,-5239.07 4325.78,-5244.63"/>
 <text xml:space="preserve" text-anchor="middle" x="4127.23" y="-5237.32" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">selected same&#45;source frame context</text>
 </g>
@@ -711,16 +712,16 @@
 <!-- ScopePlanner&#45;&gt;FramePresentationIndex -->
 <g id="edge8" class="edge">
 <title>ScopePlanner&#45;&gt;FramePresentationIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11603.42,-4687.29C11877.24,-4781.95 12096.39,-4857.7 12096.39,-4857.7 12096.39,-4857.7 12133.85,-4862.98 12194.38,-4871.52"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11603.57,-4727.99C11624.82,-4736.15 11636.68,-4740.7 11636.68,-4740.7 11636.68,-4740.7 12096.39,-4857.7 12096.39,-4857.7 12096.39,-4857.7 12133.85,-4862.98 12194.38,-4871.52"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12193.67,-4874.24 12201.98,-4872.59 12194.45,-4868.7 12193.67,-4874.24"/>
-<text xml:space="preserve" text-anchor="middle" x="11850.04" y="-4845.94" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded actual producer associations</text>
+<text xml:space="preserve" text-anchor="middle" x="11850.04" y="-4850.99" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded actual producer associations</text>
 </g>
 <!-- ScopePlanner&#45;&gt;FramePresentationIndex -->
 <g id="edge12" class="edge">
 <title>ScopePlanner&#45;&gt;FramePresentationIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11603.5,-4579.95C11860.86,-4642.94 12063.39,-4692.5 12063.39,-4692.5 12063.39,-4692.5 12096.39,-4857.7 12096.39,-4857.7 12096.39,-4857.7 12133.85,-4862.98 12194.38,-4871.52"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11603.5,-4598.8C11860.86,-4666.35 12063.39,-4719.5 12063.39,-4719.5 12063.39,-4719.5 12096.39,-4857.7 12096.39,-4857.7 12096.39,-4857.7 12133.85,-4862.98 12194.38,-4871.52"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12193.67,-4874.24 12201.98,-4872.59 12194.45,-4868.7 12193.67,-4874.24"/>
-<text xml:space="preserve" text-anchor="middle" x="11850.04" y="-4695.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">validate existing frame identity without replacing root decisions</text>
+<text xml:space="preserve" text-anchor="middle" x="11850.04" y="-4722.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">validate existing frame identity without replacing root decisions</text>
 </g>
 <!-- InteractionLatencyResult -->
 <g id="node41" class="node">
@@ -948,9 +949,9 @@
 <!-- OptimizationEvidence&#45;&gt;ResourceSolution -->
 <g id="edge47" class="edge">
 <title>OptimizationEvidence&#45;&gt;ResourceSolution</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M13486.56,-2192.81C13775.59,-2233.85 14126.67,-2283.7 14126.67,-2283.7 14126.67,-2283.7 14159.67,-2645.7 14159.67,-2645.7 14159.67,-2645.7 14565.96,-2758.46 14842.37,-2835.18"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="14841.41,-2837.82 14849.87,-2837.26 14842.91,-2832.42 14841.41,-2837.82"/>
-<text xml:space="preserve" text-anchor="middle" x="14424.33" y="-2794.01" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">native bindings and bounded semantic input transformation</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M13486.56,-2192.81C13775.59,-2233.85 14126.67,-2283.7 14126.67,-2283.7 14126.67,-2283.7 14159.67,-2647.7 14159.67,-2647.7 14159.67,-2647.7 14564.17,-2759.1 14840.55,-2835.21"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="14839.59,-2837.85 14848.05,-2837.28 14841.08,-2832.45 14839.59,-2837.85"/>
+<text xml:space="preserve" text-anchor="middle" x="14424.33" y="-2794.89" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">native bindings and bounded semantic input transformation</text>
 </g>
 <!-- SourceSnapshotVerifier -->
 <g id="node37" class="node">
@@ -975,35 +976,35 @@
 <!-- MatchingEngine&#45;&gt;FactIndex -->
 <g id="edge24" class="edge">
 <title>MatchingEngine&#45;&gt;FactIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8916.21,-3526.43C9201.39,-3588.89 9474.43,-3648.7 9474.43,-3648.7 9474.43,-3648.7 12063.39,-3683.5 12063.39,-3683.5 12063.39,-3683.5 12096.39,-4260.7 12096.39,-4260.7 12096.39,-4260.7 14126.67,-4326.7 14126.67,-4326.7 14126.67,-4326.7 14442.7,-4413.38 14713.27,-4487.59"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8916.21,-3520.36C9201.39,-3585.92 9474.43,-3648.7 9474.43,-3648.7 9474.43,-3648.7 12063.39,-3683.5 12063.39,-3683.5 12063.39,-3683.5 12096.39,-4260.7 12096.39,-4260.7 12096.39,-4260.7 14126.67,-4326.7 14126.67,-4326.7 14126.67,-4326.7 14442.7,-4413.38 14713.27,-4487.59"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="14712.16,-4490.19 14720.61,-4489.6 14713.64,-4484.79 14712.16,-4490.19"/>
 <text xml:space="preserve" text-anchor="middle" x="11850.04" y="-3686.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">original facts</text>
 </g>
 <!-- ComparisonMeasurementBatch -->
 <g id="node45" class="node">
 <title>ComparisonMeasurementBatch</title>
-<polygon fill="#f3f4f6" stroke="none" points="10168.19,-3082.2 10168.19,-3123.2 10909.93,-3123.2 10909.93,-3082.2 10168.19,-3082.2"/>
-<text xml:space="preserve" text-anchor="start" x="10514.74" y="-3106.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="10443.4" y="-3092.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ComparisonMeasurementBatch</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-3062.2" font-family="Consolas" font-size="12.00">+analysis_unit.cpp &#45;&gt; measure_comparison_population; comparison&#45;measurements/1 binding</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-3031.8" font-family="Consolas" font-size="12.00">+all authorized normal/anomalous/unmeasured directory frames; unavailable is not zero</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-3001.4" font-family="Consolas" font-size="12.00">+count / exclusive Running / Runnable / waits / unit&#45;cost axes; existing postAndWait ownership</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2971" font-family="Consolas" font-size="12.00">+trusted &lt;=3N basic queries with exact reuse; no baseline =&gt; zero new foundation queries</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2940.6" font-family="Consolas" font-size="12.00">+M03 &lt;=512KiB/64KiB prepaid after M02, before U02, within shared8MiB/256KiB</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2910.2" font-family="Consolas" font-size="12.00">+ComparisonFrameWorkIndex source&#45;live fixed32MiB, borrowed candidates and zero&#45;point equivalence</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2879.8" font-family="Consolas" font-size="12.00">+actual frame_platform 0/1/2; directory64&#45;&gt;72B; source residency separate from derived cap</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2849.4" font-family="Consolas" font-size="12.00">+checked scalar sum only after typed source_disjoint_units_verified; inline legacy unknown</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2819" font-family="Consolas" font-size="12.00">+real saved unit refs and bounded pair authority &#45;&gt; existing prepared report cache and pure projection</text>
-<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2788.6" font-family="Consolas" font-size="12.00">+cancel unfinished unit via existing exception; completed immutable unit recovery, no new per&#45;frame checkpoint</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="10167.19,-3082.2 10167.19,-3082.2 10910.93,-3082.2 10910.93,-3082.2 10167.19,-3082.2"/>
-<polygon fill="none" stroke="#9ca3af" points="10167.19,-2777.2 10167.19,-3124.2 10910.93,-3124.2 10910.93,-2777.2 10167.19,-2777.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="10168.19,-3081.2 10168.19,-3122.2 10909.93,-3122.2 10909.93,-3081.2 10168.19,-3081.2"/>
+<text xml:space="preserve" text-anchor="start" x="10514.74" y="-3105.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="10443.4" y="-3091.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ComparisonMeasurementBatch</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-3061.2" font-family="Consolas" font-size="12.00">+analysis_unit.cpp &#45;&gt; measure_comparison_population; comparison&#45;measurements/1 binding</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-3030.8" font-family="Consolas" font-size="12.00">+all authorized normal/anomalous/unmeasured directory frames; unavailable is not zero</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-3000.4" font-family="Consolas" font-size="12.00">+count / exclusive Running / Runnable / waits / unit&#45;cost axes; existing postAndWait ownership</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2970" font-family="Consolas" font-size="12.00">+trusted &lt;=3N basic queries with exact reuse; no baseline =&gt; zero new foundation queries</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2939.6" font-family="Consolas" font-size="12.00">+M03 &lt;=512KiB/64KiB prepaid after M02, before U02, within shared8MiB/256KiB</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2909.2" font-family="Consolas" font-size="12.00">+ComparisonFrameWorkIndex source&#45;live fixed32MiB, borrowed candidates and zero&#45;point equivalence</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2878.8" font-family="Consolas" font-size="12.00">+actual frame_platform 0/1/2; directory64&#45;&gt;72B; source residency separate from derived cap</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2848.4" font-family="Consolas" font-size="12.00">+checked scalar sum only after typed source_disjoint_units_verified; inline legacy unknown</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2818" font-family="Consolas" font-size="12.00">+real saved unit refs and bounded pair authority &#45;&gt; existing prepared report cache and pure projection</text>
+<text xml:space="preserve" text-anchor="start" x="10176.19" y="-2787.6" font-family="Consolas" font-size="12.00">+cancel unfinished unit via existing exception; completed immutable unit recovery, no new per&#45;frame checkpoint</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="10167.19,-3081.2 10167.19,-3081.2 10910.93,-3081.2 10910.93,-3081.2 10167.19,-3081.2"/>
+<polygon fill="none" stroke="#9ca3af" points="10167.19,-2776.2 10167.19,-3123.2 10910.93,-3123.2 10910.93,-2776.2 10167.19,-2776.2"/>
 </g>
 <!-- MatchingEngine&#45;&gt;ComparisonMeasurementBatch -->
 <g id="edge67" class="edge">
 <title>MatchingEngine&#45;&gt;ComparisonMeasurementBatch</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8916.02,-3325.84C9186.93,-3299.99 9441.43,-3275.7 9441.43,-3275.7 9441.43,-3275.7 9474.43,-3208.7 9474.43,-3208.7 9474.43,-3208.7 9853.08,-3116.85 10158.53,-3042.76"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="10158.96,-3045.54 10166.08,-3040.93 10157.64,-3040.1 10158.96,-3045.54"/>
-<text xml:space="preserve" text-anchor="middle" x="9195.41" y="-3324.56" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">M03 frozen paired/all&#45;population measures (104r2 scoped engineering accepted; V01 full&#45;cache proof separate)</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8916.02,-3311.75C9186.93,-3285.43 9441.43,-3260.7 9441.43,-3260.7 9441.43,-3260.7 9474.43,-3208.7 9474.43,-3208.7 9474.43,-3208.7 9853.08,-3116.5 10158.53,-3042.12"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="10158.97,-3044.89 10166.08,-3040.28 10157.64,-3039.45 10158.97,-3044.89"/>
+<text xml:space="preserve" text-anchor="middle" x="9195.41" y="-3310.38" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">M03 frozen paired/all&#45;population measures (104r2 scoped engineering accepted; V01 full&#45;cache proof separate)</text>
 </g>
 <!-- RuleEngine&#45;&gt;OptimizationAdvisor -->
 <g id="edge6" class="edge">
@@ -1015,9 +1016,9 @@
 <!-- RuleEngine&#45;&gt;DependencyInvestigator -->
 <g id="edge22" class="edge">
 <title>RuleEngine&#45;&gt;DependencyInvestigator</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8555.36,-2565.18C8908.68,-2786.43 9474.43,-3140.7 9474.43,-3140.7 9474.43,-3140.7 9756.18,-3216.99 10029.65,-3291.04"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="10028.64,-3293.67 10037.1,-3293.05 10030.11,-3288.26 10028.64,-3293.67"/>
-<text xml:space="preserve" text-anchor="middle" x="9195.41" y="-3123.03" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">causal investigation</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8555.73,-2565.19C8909.08,-2786.15 9474.43,-3139.7 9474.43,-3139.7 9474.43,-3139.7 9756.18,-3216.25 10029.65,-3290.56"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="10028.64,-3293.19 10037.1,-3292.58 10030.11,-3287.78 10028.64,-3293.19"/>
+<text xml:space="preserve" text-anchor="middle" x="9195.41" y="-3122.06" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">causal investigation</text>
 </g>
 <!-- DependencyInvestigator&#45;&gt;BufferDependencyIndex -->
 <g id="edge10" class="edge">
@@ -1098,16 +1099,16 @@
 <!-- NativeUnitOutcome&#45;&gt;ResultBatch -->
 <g id="edge36" class="edge">
 <title>NativeUnitOutcome&#45;&gt;ResultBatch</title>
-<path fill="none" stroke="#6b7280" d="M5459.18,-2943.68C5940.5,-2909.09 6606.09,-2861.26 6865.74,-2842.6"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="5459.03,-2943.69 5454.47,-2947.23 5449.46,-2944.38 5454.01,-2940.84 5459.03,-2943.69"/>
-<text xml:space="preserve" text-anchor="middle" x="6035" y="-2938.13" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">preserve existing measurements and decision semantics</text>
+<path fill="none" stroke="#6b7280" d="M5459.18,-2944.47C5940.5,-2910.58 6606.09,-2863.72 6865.74,-2845.44"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="5459.03,-2944.48 5454.47,-2948.01 5449.46,-2945.15 5454.02,-2941.62 5459.03,-2944.48"/>
+<text xml:space="preserve" text-anchor="middle" x="6035" y="-2939.1" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">preserve existing measurements and decision semantics</text>
 </g>
 <!-- NativeUnitOutcome&#45;&gt;ScopeIdentityProjection -->
 <g id="edge76" class="edge">
 <title>NativeUnitOutcome&#45;&gt;ScopeIdentityProjection</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5448.55,-3001.15C6651.28,-3042.84 9474.43,-3140.7 9474.43,-3140.7 9474.43,-3140.7 11603.68,-3208.7 11603.68,-3208.7 11603.68,-3208.7 12096.39,-3279.7 12096.39,-3279.7 12096.39,-3279.7 12437.41,-3320.72 12723.94,-3355.19"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5448.55,-3001.04C6651.28,-3042.46 9474.43,-3139.7 9474.43,-3139.7 9474.43,-3139.7 11603.68,-3208.7 11603.68,-3208.7 11603.68,-3208.7 12096.39,-3279.7 12096.39,-3279.7 12096.39,-3279.7 12437.41,-3320.72 12723.94,-3355.19"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12723.48,-3357.96 12731.76,-3356.13 12724.15,-3352.4 12723.48,-3357.96"/>
-<text xml:space="preserve" text-anchor="middle" x="8277.31" y="-3123.85" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">compact Fence identity views; canonical window decision stays full</text>
+<text xml:space="preserve" text-anchor="middle" x="8277.31" y="-3122.97" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">compact Fence identity views; canonical window decision stays full</text>
 </g>
 <!-- NativeFrameLocalConclusion&#45;&gt;NativeFrameWorkFacts -->
 <g id="edge40" class="edge">
@@ -1312,50 +1313,50 @@
 <!-- IoAccessIndex -->
 <g id="node43" class="node">
 <title>IoAccessIndex</title>
-<polygon fill="#f3f4f6" stroke="none" points="14788.97,-2637 14788.97,-2678 15398.76,-2678 15398.76,-2637 14788.97,-2637"/>
-<text xml:space="preserve" text-anchor="start" x="15071.58" y="-2661.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="15050.7" y="-2647.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">IoAccessIndex</text>
-<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2617" font-family="Consolas" font-size="12.00">+requests / file_accesses: same&#45;thread exact half&#45;open scopes; explicit bounded truncation</text>
-<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2586.6" font-family="Consolas" font-size="12.00">+in_flight: only observed issue and completion; unknown endpoints remain unknown</text>
-<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2556.2" font-family="Consolas" font-size="12.00">+block device range is not a file offset; no inference of wait owner or pread result</text>
-<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2525.8" font-family="Consolas" font-size="12.00">+source&#45;local lifetime; cancellation; no raw Trace rescans</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="14787.97,-2637 14787.97,-2637 15399.76,-2637 15399.76,-2637 14787.97,-2637"/>
-<polygon fill="none" stroke="#9ca3af" points="14787.97,-2514.4 14787.97,-2679 15399.76,-2679 15399.76,-2514.4 14787.97,-2514.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="14788.97,-2625 14788.97,-2666 15398.76,-2666 15398.76,-2625 14788.97,-2625"/>
+<text xml:space="preserve" text-anchor="start" x="15071.58" y="-2649.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="15050.7" y="-2635.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">IoAccessIndex</text>
+<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2605" font-family="Consolas" font-size="12.00">+requests / file_accesses: same&#45;thread exact half&#45;open scopes; explicit bounded truncation</text>
+<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2574.6" font-family="Consolas" font-size="12.00">+in_flight: only observed issue and completion; unknown endpoints remain unknown</text>
+<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2544.2" font-family="Consolas" font-size="12.00">+block device range is not a file offset; no inference of wait owner or pread result</text>
+<text xml:space="preserve" text-anchor="start" x="14796.97" y="-2513.8" font-family="Consolas" font-size="12.00">+source&#45;local lifetime; cancellation; no raw Trace rescans</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="14787.97,-2625 14787.97,-2625 15399.76,-2625 15399.76,-2625 14787.97,-2625"/>
+<polygon fill="none" stroke="#9ca3af" points="14787.97,-2502.4 14787.97,-2667 15399.76,-2667 15399.76,-2502.4 14787.97,-2502.4"/>
 </g>
 <!-- IoAccessIndex&#45;&gt;NativeFactStore -->
 <g id="edge66" class="edge">
 <title>IoAccessIndex&#45;&gt;NativeFactStore</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M15353.58,-2514.44C15505.02,-2466.29 15702.16,-2403.6 15886.57,-2344.97"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="15887.4,-2347.64 15894.17,-2342.55 15885.7,-2342.3 15887.4,-2347.64"/>
-<text xml:space="preserve" text-anchor="middle" x="15680.63" y="-2462.21" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">build indexes once from existing facts</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M15361.16,-2502.41C15511.61,-2455.92 15705.35,-2396.05 15886.75,-2340"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="15887.39,-2342.74 15894.2,-2337.7 15885.73,-2337.38 15887.39,-2342.74"/>
+<text xml:space="preserve" text-anchor="middle" x="15680.63" y="-2454.09" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">build indexes once from existing facts</text>
 </g>
 <!-- SourceQueryGeneration&#45;&gt;NativeFactStore -->
 <g id="edge65" class="edge">
 <title>SourceQueryGeneration&#45;&gt;NativeFactStore</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M13697.69,-2957.84C13922.69,-2929.45 14126.67,-2903.7 14126.67,-2903.7 14126.67,-2903.7 14721.99,-2808.5 14721.99,-2808.5 14721.99,-2808.5 15465.73,-2694.7 15465.73,-2694.7 15465.73,-2694.7 15737.54,-2547.7 15993.22,-2409.42"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="15994.51,-2411.91 16000.22,-2405.64 15991.85,-2406.98 15994.51,-2411.91"/>
-<text xml:space="preserve" text-anchor="middle" x="15093.86" y="-2811.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">borrow immutable facts</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M13697.69,-2957.84C13922.69,-2929.45 14126.67,-2903.7 14126.67,-2903.7 14126.67,-2903.7 15465.73,-2682.7 15465.73,-2682.7 15465.73,-2682.7 15730.4,-2542.84 15983.07,-2409.32"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="15984.2,-2411.89 15989.96,-2405.68 15981.58,-2406.94 15984.2,-2411.89"/>
+<text xml:space="preserve" text-anchor="middle" x="15093.86" y="-2807.53" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">borrow immutable facts</text>
 </g>
 <!-- SourceQueryGeneration&#45;&gt;IoAccessIndex -->
 <g id="edge64" class="edge">
 <title>SourceQueryGeneration&#45;&gt;IoAccessIndex</title>
-<path fill="none" stroke="#6b7280" d="M13708.22,-2956.52C13929.01,-2928.65 14126.67,-2903.7 14126.67,-2903.7 14126.67,-2903.7 14159.67,-2628.5 14159.67,-2628.5 14159.67,-2628.5 14515.99,-2616.36 14788.27,-2607.08"/>
+<path fill="none" stroke="#6b7280" d="M13708.22,-2956.52C13929.01,-2928.65 14126.67,-2903.7 14126.67,-2903.7 14126.67,-2903.7 14159.67,-2630.5 14159.67,-2630.5 14159.67,-2630.5 14515.99,-2613.01 14788.27,-2599.65"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="13708.1,-2956.53 13703.74,-2960.31 13698.58,-2957.73 13702.94,-2953.96 13708.1,-2956.53"/>
-<text xml:space="preserve" text-anchor="middle" x="14424.33" y="-2631.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">lazy source&#45;local access evidence</text>
+<text xml:space="preserve" text-anchor="middle" x="14424.33" y="-2633.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">lazy source&#45;local access evidence</text>
 </g>
 <!-- ComparisonMeasurementBatch&#45;&gt;EvidenceMemoryReservation -->
 <g id="edge69" class="edge">
 <title>ComparisonMeasurementBatch&#45;&gt;EvidenceMemoryReservation</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M10910.76,-3000.59C11361.67,-3061.27 12063.39,-3155.7 12063.39,-3155.7 12063.39,-3155.7 12096.39,-3249.7 12096.39,-3249.7 12096.39,-3249.7 14764.72,-3262.62 15916.03,-3268.19"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M10910.76,-2999.59C11361.67,-3060.27 12063.39,-3154.7 12063.39,-3154.7 12063.39,-3154.7 12096.39,-3249.7 12096.39,-3249.7 12096.39,-3249.7 14764.72,-3262.62 15916.03,-3268.19"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="15915.77,-3270.99 15923.78,-3268.23 15915.79,-3265.39 15915.77,-3270.99"/>
 <text xml:space="preserve" text-anchor="middle" x="14424.33" y="-3265.55" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">M03 shared prepaid summary, not source residency (104r2 scoped engineering accepted; V01 full&#45;cache proof separate)</text>
 </g>
 <!-- ComparisonMeasurementBatch&#45;&gt;SourceQueryGeneration -->
 <g id="edge68" class="edge">
 <title>ComparisonMeasurementBatch&#45;&gt;SourceQueryGeneration</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M10910.74,-2962.38C11330.55,-2975.61 12020.48,-2997.35 12515.8,-3012.96"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="12515.68,-3015.76 12523.76,-3013.21 12515.85,-3010.16 12515.68,-3015.76"/>
-<text xml:space="preserve" text-anchor="middle" x="11850.04" y="-3001.76" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse compact indexed queries and joint work (source wired; newcandidate verification pending)</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M10910.74,-2961.53C11330.55,-2974.92 12020.48,-2996.93 12515.8,-3012.73"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="12515.67,-3015.53 12523.76,-3012.98 12515.85,-3009.93 12515.67,-3015.53"/>
+<text xml:space="preserve" text-anchor="middle" x="11850.04" y="-3001.34" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse compact indexed queries and joint work (source wired; newcandidate verification pending)</text>
 </g>
 <!-- ScopeIdentityProjection&#45;&gt;FrozenPlannedDecision -->
 <g id="edge75" class="edge">

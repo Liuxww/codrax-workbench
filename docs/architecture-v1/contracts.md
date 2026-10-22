@@ -4751,3 +4751,9 @@ operation_report.previews 可接收可选 work_measurements，调用方传既有
 ### 2026-10-22 操作时序事件标记
 
 `operation_frame_observations.events` 为原生保存的展示事实：source_id、side、operation_id、scope、thread_name、event_type、event_start_time_us（Trace 微秒）及可选 semantic_identity。C++ `project_operation_timeline_events` 与帧匹配复用同一个 observed_events 识别器，保留既有点击/滑动/手势、Activity Start/Resume/Pause/Stop、应用绑定与明确输入的导航/窗口焦点语义；不新增名称猜测规则。按已接纳来源、应用及操作半开区间保存，事件每操作最多256条，溢出独立保存 omitted。归约仅合并属于本单元的事件，按完整身份去重。Python只做来源/业务身份校验、既有时钟原点投影及SVG绘制，不查询Trace或分类原始调用。标记不参与重新选择帧对应、根因、异常窗口或影响统计；历史无events字段保持缺失，不补零或暗示事件未发生。
+
+### 正常帧按需求保留轻量数据（2026-10-22）
+
+`target-operation-demand/1` 在 C++ 绑定帧身份后、构建查询端口前，复用操作半开区间关联，确定逐操作取证需求。已确认目标操作无丢帧时，对应基线仅保留检测计数与必要的紧凑身份，不进行根因查询、工作统计、匹配特征补充和详细时间线投影。目标正常帧只投影前端所需的身份、线程、时间、时长、检测状态与操作范围，不进行函数、调度或资源的逐帧详细测量及正常对照调查；外部明确选定的异常观察保留。
+
+混合 batch 中，目标异常操作继续走共享根因规则及必要基线取证；目标缺失、未知检测状态、操作不可观测不能证明正常。完整 FrameDirectory 不裁剪或重排，丢帧计数保持检测事实，未请求详细测量以 count_only/unmeasured 表达，不伪造 observed 或零成本。纯计数来源延迟创建调度与 I/O 查询索引，实际查询时仍遵循原预算、取消和身份约定。Trace 解码及检测所需事实读取仍然存在。该需求是有意业务变化，不改变异常操作第一根因及其顺序。Python 仅增加运行指纹，不重新决定取证需求。

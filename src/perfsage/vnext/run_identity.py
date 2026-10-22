@@ -28,6 +28,7 @@ def _analysis_fingerprint(manifest,backend):
         implementation=dict(engine=ENGINE_VERSION,
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='exact-operation-population/4',
+            operation_detail_demand='target-operation-demand/1',
             oh_frame_events='arkui-touch-ability/1',
             case_execution_pipeline='local-working-set/1',
             target_admission=target_admission_version,

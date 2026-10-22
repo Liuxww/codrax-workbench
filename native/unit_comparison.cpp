@@ -1190,7 +1190,7 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
  if(!quota.take(12*1024,2048,kLiveDocuments))return;
  RangeIndex ranges(plan,frozen_selection,quota);I eligible=0;Key previous{};bool seen=false;
  if(plan.frames)for(const auto& f:plan.frames->rows){check_cancelled(control);if(f.end_ns<=f.start_ns||f.source_index>=sources.entries.size())throw std::invalid_argument("invalid foundation FrameDirectory row");
-  const auto k=key(f);if(seen&&k==previous)continue;if(seen&&k<previous)throw std::invalid_argument("foundation FrameDirectory must retain source/thread/source-call order");previous=k;seen=true;if(ranges.select(f).eligible)add(eligible,1);}
+  const auto k=key(f);if(seen&&k==previous)continue;if(seen&&k<previous)throw std::invalid_argument("foundation FrameDirectory must retain source/thread/source-call order");previous=k;seen=true;if(ranges.select(f).eligible&&plan.comparison_detail_required(std::size_t(&f-plan.frames->rows.data())))add(eligible,1);}
  FoundationQueries query(raw_query,evidence,control,quota,eligible);
  using DetailKey=std::tuple<std::size_t,I,I,I>;std::array<DetailKey,8> important{};std::array<ComparisonItem*,4> selected_items{};std::array<const V*,4> selected_matches{};std::size_t ni=0,nt=0;I formal_pairs=0;
  const auto* matching=get(comparisons.contract,"frame_matching");const auto* references=matching?array(get(*matching,"baseline_references")):nullptr;
@@ -1233,10 +1233,12 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
  seen=false;
  if(plan.frames)for(const auto& f:plan.frames->rows){check_cancelled(control);if(f.end_ns<=f.start_ns||f.source_index>=sources.entries.size())throw std::invalid_argument("invalid foundation FrameDirectory row");
   const auto k=key(f);if(seen&&k==previous)continue;if(seen&&k<previous)throw std::invalid_argument("foundation FrameDirectory must retain source/thread/source-call order");previous=k;seen=true;const auto selected=ranges.select(f);if(!selected.eligible)continue;
-  if(current_source!=f.source_index){flush();index.reset();current_source=f.source_index;
-   if(sources.entries[f.source_index].store)index=make_comparison_frame_work_index(sources.entries[f.source_index],index_budget,control);}
+  if(current_source!=f.source_index){flush();index.reset();current_source=f.source_index;}
+  const bool count_only=!plan.comparison_detail_required(std::size_t(&f-plan.frames->rows.data()));
   const auto& source=sources.entries[f.source_index];const auto side=first_string(source.descriptor,{"side","role"});auto& population=side=="target"?target:side=="baseline"?baseline:unknown;
   population.inventory(f);current.inventory(f);Measurement measured;
+  if(count_only){population.measured("count_only");current.measured("count_only");continue;}
+  if(source.store&&!index)index=make_comparison_frame_work_index(source,index_budget,control);
   if(!source.store)measured.reason="source_facts_unavailable";
   else if(selected.disjoint)measured.reason="disjoint_authorized_frame";
   else{
@@ -1291,7 +1293,8 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
  auto side_population=[&](const Counts& counts,I available,I missing){V out=counts.project();
   if(!ranges.complete||(available==0&&missing>0))for(auto& f:std::get<O>(out.data))f.second=V();
   out["coverage_status"]=!ranges.complete?"unmeasured":missing>0?available>0?"partial":"unmeasured":counts.eligible==0?"unmeasured":"observed";out["available_sources"]=available;out["unavailable_sources"]=missing;return out;};
- V summary=O{{"schema",kRevision},{"status",full?"observed":eligible?"partial":"unmeasured"},{"binding",std::move(fixed_binding)},
+ const I count_only=I(std::count(plan.comparison_count_only_frames.begin(),plan.comparison_count_only_frames.end(),std::uint8_t(1)));
+ V summary=O{{"schema",kRevision},{"measurement_policy","target-operation-demand/1"},{"count_only_frames",count_only},{"status",full?"observed":eligible?"partial":count_only?"count_only":"unmeasured"},{"binding",std::move(fixed_binding)},
   {"population",O{{"target",side_population(target,ta,tu)},{"baseline",side_population(baseline,ba,bu)},{"unavailable_sources",unavailable_sources},{"unknown_side_frames",unknown.eligible}}},
   {"sources",std::move(source_rows)},{"measurements",std::move(rows)},{"pair_comparisons",std::move(paired_comparisons)},{"query_budget",query.project(eligible)},
   {"completeness",O{{"measurement_rows_omitted",row_omitted},{"source_rows_omitted",source_omitted},{"work_rows_omitted",work_omitted},

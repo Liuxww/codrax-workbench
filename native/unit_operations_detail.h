@@ -17,7 +17,8 @@ struct OperationInventory {
 };
 
 OperationInventory build_operation_inventory(const SourceSet&,const ScopePlan&,const EvidenceSet&,
-    const V& comparison_input,const ControlView&);
+    const V& comparison_input,const ControlView&,bool bindings_only=false);
+void apply_operation_detail_demand(ScopePlan&,const SourceSet&,const V& comparison_input,const ControlView&);
 inline OperationInventory build_operation_inventory(const SourceSet& sources,const ScopePlan& plan,
         const V& comparison_input,const ControlView& control) {
     const EvidenceSet empty_evidence;

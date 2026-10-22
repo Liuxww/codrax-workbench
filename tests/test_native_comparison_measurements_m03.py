@@ -91,7 +91,7 @@ def test_no_baseline_has_no_new_foundation_queries_or_projection(tmp_path):
     assert 'comparison_foundation' not in outcome['receipt']['budget_receipt']
 
 
-def test_all_normal_target_and_baseline_anomaly_keep_full_foundation(tmp_path):
+def test_all_normal_target_only_counts_baseline_population(tmp_path):
     _, analysis, matching = run_raw(tmp_path, [
         ('target', 'target', [(41, 1., .01, ('BusinessPaint',)), (42, 1.4, .01, ('OtherWork',))]),
         ('baseline', 'baseline', [(901, 1., .08, ('BusinessPaint',)), (902, 1.4, .01, ('OtherWork',))])])
@@ -100,10 +100,11 @@ def test_all_normal_target_and_baseline_anomaly_keep_full_foundation(tmp_path):
     assert document['population']['target']['normal_frames'] == 2
     assert document['population']['target']['anomaly_frames'] == 0
     assert document['population']['baseline']['anomaly_frames'] == 1
-    assert document['population']['target']['observed_frames'] == 2
-    assert document['population']['baseline']['observed_frames'] == 2
-    assert document['query_budget']['granted_owner_queries'] == 12
-    assert document['query_budget']['attempted_owner_queries'] <= 12
+    assert document['status'] == 'count_only'
+    assert document['population']['target']['observed_frames'] == 0
+    assert document['population']['baseline']['observed_frames'] == 0
+    assert document['query_budget']['granted_owner_queries'] == 0
+    assert document['query_budget']['attempted_owner_queries'] == 0
 
 
 def test_failed_baseline_has_null_population_not_measured_zero(tmp_path):
@@ -123,7 +124,7 @@ def test_inserted_and_missing_frames_keep_formal_pair_cardinality(tmp_path):
     document = measurement(analysis)
     assert document['population']['target']['eligible_frames'] == 3
     assert document['population']['baseline']['eligible_frames'] == 1
-    assert document['population']['target']['observed_frames'] == 3
+    assert document['population']['target']['observed_frames'] == 2
     assert len({row['baseline_observation_id'] for row in matching['rows'] if row['status'] != 'unmatched'}) == 1
 
 
@@ -218,7 +219,7 @@ def test_saved_units_reduce_full_improvement_with_real_disjoint_source_proof(tmp
     assert global_doc['population']['target']['normal_frames'] == 2
     assert global_doc['population']['target']['anomaly_frames'] == 0
     assert global_doc['population']['baseline']['anomaly_frames'] == 2
-    assert global_doc['population']['target']['observed_frames'] == 2
+    assert global_doc['population']['target']['observed_frames'] == 0
     assert len(global_doc['unit_refs']) == 2
     assert all(row['asset_ref']['path'] and row['section'] == '/analysis/comparison_contract/comparison_measurements' for row in global_doc['unit_refs'])
 
@@ -265,7 +266,10 @@ def test_frame_kind_is_selected_platform_not_sys_container(tmp_path, selection, 
     assert document['population']['target']['eligible_frames'] == expected_count
     assert document['population']['baseline']['eligible_frames'] == expected_count
     assert all(row['frame_ref']['platform'] in ('aosp', 'harmony') for row in document['measurements'])
-    if expected_platform:
+    if selection == 'harmony':
+        assert document['status'] == 'count_only'
+        assert document['measurements'] == []
+    elif expected_platform:
         assert document['measurements']
         assert all(row['frame_ref']['platform'] == expected_platform for row in document['measurements'])
 

@@ -13,10 +13,8 @@
     <div id="rootEvidencePager" class="pagination"></div>
     <div id="rootEvidenceUngrouped"></div>
   </section>
-  {% set history = (report_data.saved_core_evidence | default({})).get('history', {}) %}
-  {% if history.get('selected_runs') %}
+  {% include "partials/root_measurements.html" %}
   {% include "partials/root_saved_evidence.html" %}
-  {% endif %}
   {% elif not report_data.overview.core_issues %}
   <section class="panel"><div class="empty-state">当前数据尚无可汇总的具体根因；已发现的跨帧规律会在应用分析中单独展示，不计作根因。</div></section>
   {% endif %}

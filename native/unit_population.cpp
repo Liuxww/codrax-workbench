@@ -623,6 +623,7 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
             const auto id=first_string(observation,{"observation_id"});
             const auto tid=int_at(observation,"thread_id"),start=int_at(observation,"start_ns"),end=int_at(observation,"end_ns");
             if(id.empty()||!tid||!start||!end||*end<=*start)throw std::logic_error("invalid native normal control observation");
+            if(scopes.comparison_count_only(source_index,*tid,*start,*end))continue;
             control_ids.emplace_back(id);
             auto row=observation;row["source_index"]=I(source_index);row["purpose"]="normal_control";
             control_rows.push_back(row);

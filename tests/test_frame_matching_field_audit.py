@@ -277,7 +277,7 @@ def test_normal_target_has_no_correspondence_rows_even_with_a_jank_baseline(tmp_
     assert audit['population']['complete'] is None and audit['mechanism_check_complete'] is None
     inventory = analysis['operation_frame_inventory']
     assert inventory['normal_frames'] >= 1 and inventory['anomaly_frames'] >= 1
-    assert any(row.get('metric_kind') == 'jank' and row.get('side') == 'baseline'
+    assert not any(row.get('metric_kind') == 'jank' and row.get('side') == 'baseline'
                for row in analysis['findings'])
 
 

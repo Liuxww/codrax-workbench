@@ -1245,7 +1245,6 @@ button,input,select{font:inherit}
 .root-category-grid>section{min-width:0;padding:12px;border:1px solid #e5eaf0;border-radius:6px}
 .root-category-grid h3{font-size:14px;margin:0 0 10px}
 .root-category-grid .data-table{width:100%;min-width:0}
-[data-root-distribution-kind="operation"] .data-table th:nth-child(3),[data-root-distribution-kind="operation"] .data-table td:nth-child(3){width:45%;min-width:240px;overflow-wrap:anywhere}
 .root-category-phenomenon,.root-category-advice{grid-column:1/-1}
 .root-bound-proposal+ .root-bound-proposal{border-top:1px solid #e5eaf0;padding-top:12px;margin-top:12px}
 @media(max-width:800px){.root-category-grid{grid-template-columns:minmax(0,1fr)}}
