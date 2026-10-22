@@ -1227,6 +1227,7 @@
     "ConsoleIntentRouter": {
       "kind": "module",
       "members": [
+        "server leaf directory: resolve_directory_name(store, root_id, literal leaf) after validated plan; unique bounded allowlisted directory search; resolved root-relative path -> existing preparation",
         "report follow-up: bounded published facts + allowlisted research excerpts; separate research and observed evidence",
         "command_plan(message, metadata): ConsoleCommand?",
         "literal_version_comparison(message): 1..2 complete literal labels per target/baseline side",

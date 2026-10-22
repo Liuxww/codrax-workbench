@@ -30,6 +30,11 @@ def requested_application(message,context=None):
     # A source filename may contain an app or the word 启动. It locates data,
     # never supplies the user's application selector.
     message=without_filenames(message,context)
+    # A shared source handle selects input, just as a filename does; it must
+    # not become an application selector when followed by “的丢帧”.
+    for offset,label,path,root in reversed(directory_candidates(message,(context or {}).get('roots',[]))):
+        end=message.find(path,offset)
+        if end>=0:message=message[:offset]+' 数据 '+message[end+len(path):]
     if not re.search(r'启动|丢帧|掉帧|卡顿|指定应用|应用名|应用包名|包名|应用是|应用为|\bjank\b',message,re.I):return None
     patterns=(
         r'(?:指定应用|应用名|应用包名|包名|应用是|应用为)\s*[:：=为是]?\s*[`“"]?([^\s`”"，,。]+)',
@@ -64,7 +69,7 @@ JOB_WORDS = (
 
 
 def directory_candidates(message,roots):
-    """One tokenizer for bare, quoted, UNC and registered physical paths."""
+    """Tokenize literal paths and server phrasing against registered roots."""
     labels={label for root in roots for label in
             ({root['id'],root.get('label','')} | set(root.get('aliases',[])))-{''}}
     text=re.sub(r'(?:和|与|vs)(?=(?:\\\\|//)?(?:'+ '|'.join(re.escape(label) for label in labels)+r')[/\\])',' ',message) if labels else message
@@ -73,12 +78,15 @@ def directory_candidates(message,roots):
         for label in labels & ({root['id'],root.get('label','')} | set(root.get('aliases',[]))):
             if text.strip()==label and label in root.get('aliases',[]):
                 found[(root['id'],'.')]=(0,label,'.',root['id']);continue
-            pattern=r'(?<![A-Za-z0-9_.])(?:\\\\|//)?'+re.escape(label)+r'[/\\]'
+            pattern=(r'(?<![A-Za-z0-9_.])(?:\\\\|//)?'+re.escape(label)+
+                     r'(?:[/\\]|\s*服务器\s*(?:上|中)?\s*的\s*)')
             for match in re.finditer(pattern,text):
                 before=text[:match.start()]
                 if before.split() and before.split()[-1].startswith(('http://','https://')):continue
                 quote=before[-1:] if before[-1:] in ('`','“','"') else ''
                 tail=text[match.end():]
+                if tail[:1] in ('`','“','"'):
+                    quote=tail[0];tail=tail[1:]
                 if quote:
                     end=tail.find('”' if quote=='“' else quote)
                     if end<0:continue

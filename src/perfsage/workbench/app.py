@@ -432,6 +432,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                                               **({'emit':emit} if emit else {}))
             except ValueError:
                 raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
+            draft=result.get('plan',{})
+            parameters=draft.get('parameters',{})
+            relative=parameters.get('relative_path','')
+            if (draft.get('action')=='import_directory' and '服务器' in value['message'] and
+                    relative and relative!='.' and not any(char in relative for char in '/\\')):
+                from .shared_directories import resolve_directory_name
+                parameters['relative_path']=await run_in_threadpool(
+                    resolve_directory_name,store,parameters['root_id'],relative)
             if context.get('report',{}).get('status')=='ready' and result.get('plan',{}).get('action')=='chat':
                 result['plan']['report_job_id']=context['report']['job_id']
             return result

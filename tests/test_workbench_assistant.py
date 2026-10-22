@@ -99,6 +99,45 @@ def test_bare_shared_path_and_unregistered_or_unsafe_sources():
     assert plan({},r'不要分析 1.0.0.1\global\trace',context=context)['plan']['action']!='import_directory'
 
 
+@pytest.mark.parametrize('source',[
+    '1.0.0.2服务器的ABC123_20261009005342',
+    '1.0.0.2 服务器上的 “ABC123_20261009005342”',
+    '1.0.0.2服务器中的global/trace/ABC123_20261009005342',
+])
+def test_server_source_wording_uses_registered_directory_without_inventing_app(model,source):
+    context={'roots':[{'id':'root-safe','label':'1.0.0.2'}]}
+    result=plan(model,'帮我分析'+source+'的丢帧问题',
+                lambda *args:pytest.fail('server source must not call model'),context)
+    assert result['source']=='builtin' and result['plan']['action']=='import_directory'
+    assert result['plan']['parameters']==dict(root_id='root-safe',
+        relative_path=('global/trace/' if 'global/' in source else '')+'ABC123_20261009005342',
+        side='target',analysis_kind='trace')
+    assert result['execution']=='review'
+
+
+def test_server_source_preserves_explicit_app_and_platform():
+    context={'roots':[{'id':'root-safe','label':'share','aliases':['1.0.0.2']}]}
+    result=plan({},'分析1.0.0.2服务器的ABC123_20261009005342，应用名 com.example.app，东湖丢帧，雷达',context=context)
+    assert result['plan']['action']=='import_directory'
+    assert result['plan']['parameters']['application_name']=='com.example.app'
+    assert result['plan']['parameters']['frame_platform']=='aosp'
+
+
+def test_server_source_rejects_unknown_ambiguous_unsafe_and_negated_requests():
+    message='帮我分析1.0.0.2服务器的ABC123_20261009005342的丢帧问题'
+    root={'id':'root-safe','label':'1.0.0.2'}
+    assert plan({},message,context={})['plan']['action']=='chat'
+    ambiguous={'roots':[root,dict(root,id='other')]}
+    assert plan({},message,context=ambiguous)['plan']['action']=='chat'
+    context={'roots':[root]}
+    for prefix in ('不要','取消','如何'):
+        assert plan({},prefix+message,context=context)['plan']['action']!='import_directory'
+    with pytest.raises(ValueError):
+        plan({},'分析1.0.0.2服务器的../private的丢帧问题',context=context)
+    multiple=message+'，以及1.0.0.2服务器的other的丢帧问题'
+    assert plan({},multiple,context=context)['plan']['action']=='chat'
+
+
 @pytest.mark.parametrize('message',['分析 1.0.0.1 版本的鸿蒙丢帧，雷达','分析版本号：1.0.0.1 的鸿蒙丢帧，雷达'])
 def test_literal_version_enters_analysis_flow_without_model(model,message):
     result=plan(model,message,lambda *args:pytest.fail('literal version must not invoke model'),{})

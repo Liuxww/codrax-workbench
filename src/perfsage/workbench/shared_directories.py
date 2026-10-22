@@ -67,6 +67,55 @@ def require_allowed(db, root_id):
         raise WorkbenchError('import_root_disabled', 409)
 
 
+def resolve_directory_name(store, root_id, name, *, max_directories=10000,
+                           max_entries=100000, timeout_seconds=5):
+    """Resolve one literal leaf within one allowed root; never read Trace data."""
+    from .inputs import resolve_relative, _linked
+    if (not isinstance(name,str) or not name or name in ('.','..') or
+            any(char in name for char in '/\\:') or any(ord(char)<32 for char in name)):
+        raise WorkbenchError('invalid_relative_path')
+    with store.db() as db:
+        require_allowed(db,root_id)
+        root=db.execute('SELECT path,revision FROM import_roots WHERE id=?',(root_id,)).fetchone()
+    if root is None:raise WorkbenchError('not_found',404)
+    base=resolve_relative(root['path'],'.')
+    pending=[base];matches=[];directories=0;entries=0
+    deadline=time.monotonic()+timeout_seconds
+    def check_budget():
+        if directories>max_directories or entries>max_entries or time.monotonic()>deadline:
+            raise WorkbenchError('directory_lookup_limit',422,
+                message='目录定位超过搜索范围，请提供来源根内的完整相对路径。')
+    try:
+        while pending:
+            check_budget()
+            current=pending.pop();directories+=1;check_budget()
+            with os.scandir(current) as children:
+                for entry in children:
+                    entries+=1;check_budget()
+                    if not entry.is_dir(follow_symlinks=False) or _linked(Path(entry.path)):continue
+                    relative=Path(entry.path).relative_to(base).as_posix()
+                    directory=resolve_relative(base,relative)
+                    pending.append(directory)
+                    if entry.name==name:
+                        matches.append(relative)
+                        if len(matches)>1:
+                            raise WorkbenchError('directory_name_ambiguous',422,
+                                message='共享来源内存在多个同名目录，请提供完整相对路径。')
+    except OSError:
+        raise WorkbenchError('input_unavailable',422,
+            message='共享目录暂时不可读，无法完整定位目录，请检查连接后重试。') from None
+    if not matches:
+        raise WorkbenchError('directory_name_not_found',422,
+            message='共享来源内未找到该目录，请核对目录名称或提供完整相对路径。')
+    with store.db() as db:
+        require_allowed(db,root_id)
+        current=db.execute('SELECT path,revision FROM import_roots WHERE id=?',(root_id,)).fetchone()
+    if current is None or tuple(current)!=tuple(root):
+        raise WorkbenchError('input_unavailable',409,message='共享来源已变更，请重新定位目录。')
+    resolve_relative(base,matches[0])
+    return matches[0]
+
+
 def public_roots(store, project=None):
     from .inputs import resolve_relative
     result = []
