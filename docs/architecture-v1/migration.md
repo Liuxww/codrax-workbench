@@ -2082,3 +2082,13 @@ presentation_claim=false，不把 swap 升级为显示已呈现。源码先行�
 ## 2026-10-21 内存观测落点
 
 原生计算阶段采样落在 analysis_unit.cpp，平台读取和无业务依赖的诊断封装在 unit_memory_observation.h；Python memory_observation.py 仅负责进程观测，native_unit.py 与 native_execution.py 在既有编排边界调用。没有 Python 重实现原生计算、接口变化或业务类迁移；不恢复暂停的底层改造。指标语义与局限见 contracts.md 的分阶段进程内存观测。
+
+
+### 2026-10-22 操作资源表局部原生统计
+
+操作资源由逐帧详情改成每个操作一张多帧中位数表。统计职责接入现有 decision_projection.cpp 窄数值内核，resource_sample_statistics.py 仅绑定；operation_resource_summary.py 装配去重已保存样本并格式化，不实现中位数或差异算法。用户明确改变显示口径；既有取证和分析输出保持，未恢复无关迁移。生产库须含 perfsage_resource_sample_medians；不以 Python/JS 计算作兼容回退。
+
+
+### 2026-10-22 报告逐执行统计与资产输入
+
+报告接线新增C++已保存操作清单汇总窄ABI；Python只编码已有来源、明确应用/操作范围、保存的物理执行身份，不复刻物理执行规则。原生计算和实际绑定已构建验证，既有canonical分析输出不修改。报告显示修复跨应用混合、只含丢帧操作与函数observed状态/无observation_id等断点。历史结果不重生；缺标签/缺资源事实保留未知。原生库默认路径同步了经验证的新库，旧库另行备份，未停止或重启正在执行的任务。

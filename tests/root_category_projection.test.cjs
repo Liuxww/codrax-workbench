@@ -15,11 +15,11 @@ const category={id:'native-one',category_index:0,native_category:true,title:'Sav
  goal:'核对保存的负载点',benefit_verified:false,estimated_gain_ns:null}]};
 const data={samples:{'only-load':load,'other':{...load,causes:[{title:'UnrelatedLockCause'}]}}};
 const html=ui.caseMarkup(category,data);
-for(const label of ['应用分布','问题现象','影响范围','优化建议','app-A','app-B','24.00 ms','OnlyBoundAdvice'])assert(html.includes(label));
+for(const label of ['应用分布','问题现象','影响范围','操作分布','app-A','app-B','24.00 ms'])assert(html.includes(label));
 assert(!html.includes('UnrelatedLockCause'));
 assert(html.includes('当前类别对应原因')&&!html.includes('原首条结论'));
 assert(!html.includes('逐机制检查与排除边界'));
-assert(html.includes('尚未验证优化收益')&&!html.includes('具备实施条件'));
+assert(!html.includes('OnlyBoundAdvice')&&!html.includes('<h3>优化建议</h3>'));
 assert(html.includes('跨应用出现不等于由同一处代码缺陷造成'));
 const missing=ui.caseMarkup({...category,binding_incomplete:true,sample_ids:[],proposals:[],contribution_union_ns:null},data);
 assert(missing.includes('部分保存证据暂未完整读取'));
@@ -52,3 +52,11 @@ const outcome=ui.caseMarkup({native_window_outcome:true,title:'已保存独立�
 assert(outcome.includes('1 个窗口')&&outcome.includes('窗口观测'));
 assert(!outcome.includes('应用分布')&&!outcome.includes('优化建议'));
 console.log('window directory: window units, exact card navigation, saved noncausal outcome retained');
+
+const distribution={id:'root-ops',operation_distribution:Array.from({length:12},(_,i)=>({app_name:'app',test_case_name:'case',operation_index:i,operation_name:'op-'+i,observation_count:12-i,source_count:1}))};
+assert(ui.rootDistribution(distribution,'operation').includes('op-4'));
+assert(!ui.rootDistribution(distribution,'operation').includes('op-5'));
+assert(ui.rootDistribution(distribution,'operation',1).includes('op-5'));
+assert(!ui.rootDistribution(distribution,'operation',1).includes('op-10'));
+assert(ui.rootDistribution(distribution,'operation',99).includes('op-11'));
+console.log('Root operation distribution: five-row pages and bounds passed');

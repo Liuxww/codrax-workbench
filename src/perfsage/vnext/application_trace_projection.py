@@ -1,0 +1,71 @@
+"""Application views of saved frame resources and explicit startup-scene labels."""
+from collections import defaultdict
+from ..analysis.decision_kernel import project_counts
+
+FRAME_LABELS={'cold':'冷启动期间丢帧','warm':'温启动期间丢帧','hot':'热启动期间丢帧',
+              'first_frame':'首帧','click_frame':'点击帧','scroll_frame':'滑动帧','background_frame':'后台帧'}
+
+
+def special_frame_table(rows):
+    from html import escape
+    html='<section class="operation-special-frames"><h3>特殊帧丢帧分布</h3>'
+    if not rows:return html+'<p>未保存可明确归属到当前操作的特殊帧类型标记，暂不统计。</p></section>'
+    html+='<div class="resource-table"><div class="table-wrap"><table class="data-table"><thead><tr><th>帧类型 / 场景</th><th>目标丢帧</th><th>基线丢帧</th><th>差值</th></tr></thead><tbody>'
+    for row in rows:
+        kind=row.get('frame_type') or row.get('startup_type')
+        html+='<tr><td>'+escape(FRAME_LABELS.get(kind,kind))+'</td>'
+        html+=''.join('<td>'+str(row[key] if row.get(key) is not None else '未记录')+'</td>' for key in ('target_count','baseline_count','delta'))
+        html+='</tr>'
+    return html+'</tbody></table></div><div class="core-issue-pager"><button type="button" class="pager-btn" data-resource-page="previous">上一页</button><span data-resource-page-status></span><button type="button" class="pager-btn" data-resource-page="next">下一页</button></div></div><p>仅统计当前操作已明确标记且已测量的帧，受保存采样范围限制；类型可重叠，不相加，不从操作名推断。未记录不当作0。</p></section>'
+
+
+def special_jank(result, *, by_operation=False):
+    groups={};identities={};records=[];sides=defaultdict(set)
+    for row in (result.get('operation_frame_observations') or {}).get('rows',[]):
+        scope=row.get('scope') or {}
+        kinds=[scope['startup_type']] if scope.get('startup_type') in ('cold','warm','hot') else []
+        tags=scope.get('frame_types',[])
+        if not isinstance(tags,list):tags=[]
+        tags=tags+[scope.get('frame_type')]
+        kinds+=list(dict.fromkeys(tag for tag in tags if isinstance(tag,str) and tag in ('first_frame','click_frame','scroll_frame','background_frame')))
+        app=scope.get('application_name') or scope.get('application')
+        side=row.get('side')
+        if not kinds or not app or side not in ('target','baseline'):continue
+        location=app
+        if by_operation:
+            from .operation_report import _display_ordinal
+            case=scope.get('test_case_name');ordinal=_display_ordinal(scope.get('operation_index'));name=scope.get('operation_name')
+            if any(value in (None,'') for value in (case,ordinal,name)):continue
+            location=(app,case,ordinal,name)
+        # Only explicit native frame verdicts enter observed jank counts.
+        if type(row.get('is_jank')) is not bool:continue
+        identity=(row.get('source_id'),row.get('thread_id'),row.get('start_ns'),row.get('end_ns'))
+        if any(value is None for value in identity):continue
+        ident=identities.setdefault(identity,len(identities));fault=int(row['is_jank'])
+        for kind in kinds:
+            key=(location,kind);group=groups.setdefault(key,len(groups));sides[key].add(side)
+            records.append((group,ident,fault if side=='target' else 0,
+                            fault if side=='baseline' else 0,fault if side=='target' else -fault))
+    if not records:return {}
+    counts=project_counts(records,len(groups),2)
+    if counts is None:return {}
+    output=defaultdict(list)
+    for (app,kind),index in groups.items():
+        present=sides[(app,kind)]
+        output[app].append(dict(**({'startup_type':kind} if kind in ('cold','warm','hot') else {'frame_type':kind}),
+            target_count=int(counts[index*3]) if 'target' in present else None,
+            baseline_count=int(counts[index*3+1]) if 'baseline' in present else None,
+            delta=int(counts[index*3+2]) if len(present)==2 else None))
+    return dict(output)
+
+
+def attach(report,result):
+    from .operation_report import _resource_groups
+    from .operation_resource_summary import summary_table
+    findings={row['observation_id']:row for row in result.get('findings',[]) if row.get('observation_id')}
+    applications=defaultdict(list)
+    for (app,_,_,_),samples in _resource_groups(result,findings).items():applications[app].extend(samples)
+    report['application_resource_previews']={app:summary_table(samples).replace('系统资源对比','应用帧样本资源对比').replace('本操作','本应用') for app,samples in applications.items()}
+    report['application_special_jank']=special_jank(result)
+    from .application_function_projection import project as function_projection
+    report['application_function_distribution']=function_projection(report,result)

@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const source=fs.readFileSync('static/report.js','utf8');
+const start=source.indexOf('    const distributions=[...root.querySelectorAll(\'[data-operation-case-distribution]\')]');
+assert(start>=0);
+const refresh=source.slice(source.indexOf('    const refresh=()=>{',start),source.indexOf('    const changeApp=()=>{',start));
+const distributions=[['app1','case1'],['app1','case2'],['app2','case1']].map(([a,c])=>({dataset:{distributionApp:a,distributionCase:c}}));
+const app={value:'app1'},testcase={value:'case1'},cards=[],charts=[],root={querySelector:()=>null};
+const buildDirectory=()=>{};
+const run=new Function('distributions','app','testcase','cards','charts','root','buildDirectory',refresh+'refresh();');
+const apply=()=>{run(distributions,app,testcase,cards,charts,root,buildDirectory);return distributions.map(x=>!x.hidden);};
+assert.deepEqual(apply(),[true,false,false]);
+testcase.value='case2';assert.deepEqual(apply(),[false,true,false]);
+app.value='app2';testcase.value='case1';assert.deepEqual(apply(),[false,false,true]);
+testcase.value='';assert.deepEqual(apply(),[false,false,false]);
+console.log('Case distribution filtering: case switch, app isolation, all-cases hide passed.');

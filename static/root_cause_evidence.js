@@ -1,6 +1,7 @@
 /* Existing native groups and saved checks; presentation never decides a cause. */
 (() => {
   'use strict';
+  const SHOW_OPTIMIZATION_SOLUTIONS=false;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const rows = value => Array.isArray(value) ? value : [];
   const number = value => typeof value === 'number' && Number.isFinite(value) ? String(value) : '未记录';
@@ -93,7 +94,7 @@
         return `<p>调查：${esc(word(row.status))}；是否已检查：${row.examined===true?'是':row.examined===false?'否':'未记录'}</p>`+
           table(['受限部分','记录数量'],Object.entries(row.gaps||{}).map(([key,tokens])=>[names[key]||'其他待确认部分',String(rows(tokens).length)]));
       }).join('')}</details>` : '')+
-      (proposals.length ? `<details class="root-sample-extra"><summary>本样本的方案状态</summary>${table(['方案','当前状态','已实施','收益已验证'],proposals.map((row,index)=>[
+      (SHOW_OPTIMIZATION_SOLUTIONS&&proposals.length ? `<details class="root-sample-extra"><summary>本样本的方案状态</summary>${table(['方案','当前状态','已实施','收益已验证'],proposals.map((row,index)=>[
         `方案 ${index+1}`,word(row.state),'未记录','未记录']))}${note('具备实施条件不是已实施，预估收益不是验证收益；具体处理步骤见帧详情。')}</details>` : '')+`</article>`;
   }
 
@@ -111,6 +112,19 @@
       row.app_name || '应用未记录',number(row.observation_count),number(row.source_count)])):note('未保存可明确归属的应用分布。'))+
       (pages>1?`<div class="pager"><button type="button" class="pager-btn" data-root-app-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>第 ${page+1} / ${pages} 页 · 共 ${applications.length} 个应用</span><button type="button" class="pager-btn" data-root-app-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'');
   }
+  function rootDistribution(item,kind,page=0){
+    if(item.distribution_status==='native_unavailable')return note('当前原生统计接口不可用，应用与操作分布暂未生成。');
+    const values=rows(item[kind+'_distribution']),size=5,pages=Math.max(1,Math.ceil(values.length/size));
+    page=Math.max(0,Math.min(page,pages-1));
+    const operations=kind==='operation',unit=item.observation_unit==='window'?'关联窗口':'关联目标帧观测';
+    return (values.length?table(operations?['应用','用例','操作',unit,'Trace来源']:['应用',unit,'Trace来源'],values.slice(page*size,(page+1)*size).map(row=>operations?
+      [row.app_name,row.test_case_name,`第${row.operation_index}步 ${row.operation_name}`,number(row.observation_count),number(row.source_count)]:
+      [row.app_name,number(row.observation_count),number(row.source_count)])):note('当前没有可明确归属的'+(operations?'操作':'应用')+'统计。'))+
+      (pages>1?`<div class="pager"><button type="button" class="pager-btn" data-root-dist-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>第 ${page+1} / ${pages} 页 · 共 ${values.length} 项</span><button type="button" class="pager-btn" data-root-dist-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'');
+  }
+  function rootDistributionSection(item,kind){
+    return `<section class="root-distribution"><h3>${kind==='operation'?'操作':'应用'}分布</h3><div data-root-distribution-case="${esc(item.id)}" data-root-distribution-kind="${kind}">${rootDistribution(item,kind)}</div></section>`;
+  }
   function proposalMarkup(proposal) {
     return `<section class="root-bound-proposal"><strong>${esc(proposal.title || '已保存的处理方向')}</strong>`+
       note(proposal.presentation_note || '候选处理方向；实施条件与收益尚需验证。')+
@@ -126,12 +140,12 @@
       `<p>${esc(mechanisms[item.mechanism]||'已保存的独立原因')} · ${esc(number(item.source_count))} 个Trace来源</p>`+
       note('同类机制与具体对象合并展示；跨应用出现不等于由同一处代码缺陷造成。一个观测可关联多个独立原因。')+
       `<div class="root-category-grid"><section><h3>应用分布</h3><div data-root-category-apps="${item.category_index}">${categoryApplications(item)}</div></section>`+
-      `<section><h3>影响范围</h3><p>关联 ${esc(number(item.member_count))} 个${unit} · ${esc(number(item.source_count))} 个Trace来源</p>`+
+      rootDistributionSection(item,'operation')+`<section><h3>影响范围</h3><p>关联 ${esc(number(item.member_count))} 个${unit} · ${esc(number(item.source_count))} 个Trace来源</p>`+
       (Number.isFinite(item.contribution_union_ns)&&item.contribution_union_status==='saved_exact_intervals'?`<p>影响时长 ${esc(ms(item.contribution_union_ns))}（按保存的来源和线程区间去重）</p>`:note('该类别的去重影响时长尚未单独完整量化。'))+`</section>`+
       `<section class="root-category-phenomenon"><h3>问题现象</h3>${samplesMarkup(item.sample_ids,data)}`+
       (item.binding_incomplete?note('部分保存证据暂未完整读取；仅展示可明确对应此原因的内容。'):'')+
       (item.samples_omitted?note('此处展示已保存代表记录，其余对应原因保留在帧详情中；不从代表样本推算总体。'):'')+`</section>`+
-      (rows(item.proposals).length?`<section class="root-category-advice"><h3>优化建议</h3>${rows(item.proposals).map(proposalMarkup).join('')}</section>`:'')+`</div></article>`;
+      (SHOW_OPTIMIZATION_SOLUTIONS&&rows(item.proposals).length?`<section class="root-category-advice"><h3>优化建议</h3>${rows(item.proposals).map(proposalMarkup).join('')}</section>`:'')+`</div></article>`;
   }
 
   function caseMarkup(item, data) {
@@ -141,11 +155,16 @@
     return `<article class="root-problem-dossier"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>${esc(number(item.member_count))} 个关联目标观测</strong></header>`+
       `<p class="root-evidence-location">${esc(mechanismName(item.mechanism))} · ${esc(item.validation_status==='single_source'?'当前仅单来源证据，复现范围有限':word(item.validation_status))}</p>`+
       (item.evidence ? `<p>${esc(item.evidence)}</p>` : '')+
+      rootDistributionSection(item,'application')+rootDistributionSection(item,'operation')+
       samplesMarkup(item.sample_ids,data)+
       (item.samples_omitted ? note(`此处展示代表样本，其余 ${item.samples_omitted} 个成员仍保留在帧分析中；不从代表样本推算总体。`) : '')+
-      (item.action ? `<section class="root-next-evidence"><strong>已保存的处理方向</strong><p>${esc(item.action)}</p></section>` : '')+`</article>`;
+      (SHOW_OPTIMIZATION_SOLUTIONS&&item.action ? `<section class="root-next-evidence"><strong>已保存的处理方向</strong><p>${esc(item.action)}</p></section>` : '')+`</article>`;
   }
 
+  function overallMarkup(data){
+    const cases=rows(data.cases).filter(item=>!item.native_window_outcome),max=Math.max(1,...cases.map(item=>Number(item.member_count)||0));
+    return `<h2>整体根因分布</h2><p>共 ${cases.length} 类根因 · 目标观测 ${esc(number(data.summary?.target_jank_frames))} 个</p><div class="root-overall-bars">${cases.map(item=>`<button type="button" class="root-overall-row" data-root-select="${esc(item.id)}"><span>${esc(title(item.title))}</span><i><b style="width:${Math.max(0,Number(item.member_count)||0)/max*100}%"></b></i><strong>${esc(number(item.member_count))}</strong></button>`).join('')}</div>`+note('每类按关联目标观测去重；同一观测可关联多个根因，各类数量不直接相加。')+(data.cases_omitted?note(`另有 ${data.cases_omitted} 类未在当前目录展开。`):'');
+  }
   function summaryMarkup(summary) {
     const cells = [['已分析Trace数',summary.analyzed],['通过验证的目标观测',summary.explained_union_frames],
       ['未获完整验证的目标观测',summary.unexplained_frames],['多原因重叠观测',summary.overlap_frames]];
@@ -175,10 +194,13 @@
       const pager = document.getElementById('rootEvidencePager');
       let page = 0;
       const all = rows(data.cases);
-      document.getElementById('rootEvidenceSummary').innerHTML = summaryMarkup(data.summary || {});
+      const category=document.getElementById('rootEvidenceCategory');
+      if(category)category.innerHTML=all.map(item=>`<option value="${esc(item.id)}">${esc(title(item.title))}</option>`).join('');
+      const overall=document.getElementById('rootEvidenceSummary');
+      overall.innerHTML = overallMarkup(data);
       const render = () => {
         const query = (search?.value || '').trim().toLocaleLowerCase();
-        const filtered = all.filter(item=>!query || JSON.stringify([item.title,item.mechanism,rows(item.application_distribution).map(row=>row.app_name),rows(item.sample_ids).map(id=>{
+        const filtered = all.filter(item=>!category?.value||String(item.id)===category.value).filter(item=>!query || JSON.stringify([item.title,item.mechanism,rows(item.application_distribution).map(row=>row.app_name),rows(item.operation_distribution).map(row=>[row.app_name,row.test_case_name,row.operation_name]),rows(item.sample_ids).map(id=>{
           const row=data.samples?.[id]||{};return [row.app_name,row.test_scene_name,row.operation,row.objects];
         })]).toLocaleLowerCase().includes(query));
         const pages = Math.max(1, Math.ceil(filtered.length/8));
@@ -193,6 +215,14 @@
       };
       if(host._rootApplicationPager)host.removeEventListener?.('click',host._rootApplicationPager);
       host._rootApplicationPager=event=>{
+        const distributionButton=event.target.closest?.('[data-root-dist-page]');
+        const distributionContainer=distributionButton?.closest('[data-root-distribution-case]');
+        if(distributionContainer&&distributionButton.dataset?.rootDistPage!==undefined&&distributionContainer.dataset?.rootDistributionCase!==undefined&&!distributionButton.disabled){
+          const item=all.find(row=>String(row.id)===distributionContainer.dataset.rootDistributionCase);
+          if(item)distributionContainer.innerHTML=rootDistribution(item,distributionContainer.dataset.rootDistributionKind,Number(distributionButton.dataset.rootDistPage));
+          return;
+        }
+
         const button=event.target.closest?.('[data-root-app-page]');
         const container=button?.closest('[data-root-category-apps]');
         if(!container||button.disabled)return;
@@ -200,6 +230,13 @@
         if(item)container.innerHTML=categoryApplications(item,Number(button.dataset.rootAppPage));
       };
       host.addEventListener?.('click',host._rootApplicationPager);
+      category?.addEventListener('change',()=>{page=0;if(search)search.value='';render();});
+      overall.onclick=event=>{
+        const button=event.target.closest?.('[data-root-select]');
+        if(!button||!category)return;
+        category.value=button.dataset.rootSelect;page=0;if(search)search.value='';render();
+        host.scrollIntoView?.({behavior:'smooth',block:'start'});
+      };
       search?.addEventListener('input',()=>{page=0;render();});
       render();
       const ungrouped=document.getElementById('rootEvidenceUngrouped');
@@ -220,7 +257,7 @@
       select.addEventListener('change',render);render();
     });
   }
-  globalThis.CodraxRootCauseEvidence = Object.freeze({mount,mountApplications,sampleMarkup,caseMarkup,summaryMarkup,categoryApplications});
+  globalThis.CodraxRootCauseEvidence = Object.freeze({mount,mountApplications,sampleMarkup,caseMarkup,summaryMarkup,categoryApplications,rootDistribution,overallMarkup});
   const init=()=>mount(document,typeof REPORT_DATA==='object'?REPORT_DATA.root_cause_evidence:null);
   if(typeof document!=='undefined'){
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();

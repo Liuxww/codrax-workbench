@@ -23,27 +23,26 @@ def fixture():
 
 
 
-def test_focus_counts_physical_executions_across_groups_and_traces():
+def test_focus_displays_saved_patterns_instead_of_root_counts():
     from perfsage.vnext.operation_report import _focus
-    frames=[dict(frame_key=identity,target=dict(analysis_results=[dict(
-        root_cause='高负载',root_cause_id='function_load')])) for identity in ('a','b','c')]
-    findings={identity:dict(scope=dict(test_case_execution_id='01'),
-        physical_execution_identity=physical,hypotheses=[])
-        for identity,physical in [('a','group-A/case/01'),('b','group-A/case/01'),
-                                   ('c','group-B/case/01')]}
-    page=_focus(frames,findings)
-    assert '3 个目标帧观测 · 2 次执行' in page
-    assert '3 次执行' not in page
+    candidate=dict(pattern_id='explicit_predecessor_backlog',status='needs_evidence',
+                   semantic_evidence=[dict(task='new',predecessor_task='old',queue='queue')],
+                   missing=['consumer'],counterevidence=[])
+    page=_focus([candidate])
+    assert '前序任务积压跨越后续帧' in page and '前序任务：old' in page
+    assert '模式候选，仍需补证据' in page and '尚未证明' in page
+    assert '当前未保存适用于本操作的跨帧规律' in _focus([])
 
 
-def test_focus_legacy_execution_label_does_not_prove_physical_count():
-    from perfsage.vnext.operation_report import _focus
-    frame=dict(frame_key='a',target=dict(analysis_results=[dict(root_cause='原因未明确')]))
-    page=_focus([frame],{'a':dict(scope=dict(test_case_execution_id='01'))})
-    assert '执行次数未确认（部分记录仅保存执行编号）' in page
-    assert '1 次执行' not in page
-
-
+def test_pattern_references_require_exact_target_source_and_operation():
+    from perfsage.vnext.operation_report import _operation_candidates
+    scope=dict(application_name='app',test_case_name='case',operation_index='1',operation_name='scroll')
+    finding=dict(side='target',source_id='real',scope=scope)
+    candidate=dict(scope_refs=[dict(side='target',source_id='wrong',observation_id='f')])
+    summary=dict(schema='cross-frame-opportunities/1',candidates=[candidate])
+    assert not _operation_candidates(summary,{'f':finding})
+    candidate['scope_refs'][0]['source_id']='real'
+    assert _operation_candidates(summary,{'f':finding})[('app','case',1,'scroll')]==[candidate]
 
 
 def test_local_catalog_aliases_reach_report_scope():

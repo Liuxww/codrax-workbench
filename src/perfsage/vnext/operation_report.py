@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 from html import escape
+from .operation_trace_details import operation_statistics, pattern_details
 
 
 def _display_ordinal(value):
@@ -33,37 +34,66 @@ def _coverage(rows,sources):
     return known,limits
 
 
-def _focus(frames,findings):
-    """Summarize displayed frame conclusions using local observation identities."""
-    buckets={}
-    for frame in frames:
-        identity=frame['frame_key'];finding=findings.get(identity,{})
-        supported={row.get('mechanism') for row in finding.get('hypotheses',[])
-                   if row.get('status')=='supported' and row.get('source') not in ('llm','codrax')}
-        for conclusion in frame.get('target',{}).get('analysis_results',[]):
-            title=conclusion.get('root_cause') or '原因未明确'
-            confirmed=conclusion.get('root_cause_id') in supported or conclusion.get('original_root_cause_id') in supported
-            key=(conclusion.get('root_cause_id'),conclusion.get('root_cause_scope','unresolved'),title,confirmed)
-            bucket=buckets.setdefault(key,dict(ids=set(),executions={},legacy_executions=set(),evidence=[]))
-            bucket['ids'].add(identity)
-            execution=(finding.get('scope') or {}).get('test_case_execution_id')
-            physical=finding.get('physical_execution_identity')
-            if physical:bucket['executions'][physical]=str(execution) if execution is not None else '未提供'
-            elif execution is not None:bucket['legacy_executions'].add(str(execution))
-            evidence=conclusion.get('evidence')
-            if evidence and evidence not in bucket['evidence']:bucket['evidence'].append(evidence)
+def _focus(candidates):
+    """Display saved native cross-frame candidates; never rediscover patterns."""
+    titles={
+        'same_effective_input_repeated_work':'相同输入在多帧重复执行相同工作',
+        'explicit_predecessor_backlog':'前序任务积压跨越后续帧',
+        'cross_operation_stale_work':'操作切换后旧任务仍在执行',
+    }
+    descriptions={
+        'same_effective_input_repeated_work':'比较多帧的输入代次、工作对象与消费者，检查是否重复执行可复用的工作。',
+        'explicit_predecessor_backlog':'沿已保存的前序关系检查任务积压，区分本帧工作与此前尚未完成的任务。',
+        'cross_operation_stale_work':'沿请求代次和操作边界检查旧任务，核对其是否仍有有效消费者或必要副作用。',
+    }
+    labels={'supported_pattern':'已有证据支持该模式','needs_evidence':'模式候选，仍需补证据','refuted':'已有反证，不作成立结论'}
+    text=lambda value:escape(str(value),quote=True)
     html='<section class="operation-focus"><h3>重点发现</h3>'
-    if not buckets:return html+'<p>当前没有已输出的目标帧结论；不能据此判断该操作正常。</p></section>'
-    for (_,_,title,confirmed),bucket in buckets.items():
-        label='已取证问题' if confirmed else '待确认结论 / 候选'
-        execution_text=('%d 次执行'%len(bucket['executions']) if bucket['executions'] else '执行次数未确认')
-        if bucket['legacy_executions']:execution_text+='（部分记录仅保存执行编号）'
-        html+='<div class="operation-finding" data-problem-title="%s"><h4>%s <small>%s</small></h4><p>%d 个目标帧观测 · %s</p>'%(escape(title,quote=True),escape(title),label,len(bucket['ids']),execution_text)
-        labels=set(bucket['executions'].values())|bucket['legacy_executions']
-        html+='<details><summary>查看证据摘要与执行记录</summary><p>执行 ID：%s</p>'%escape('、'.join(sorted(labels)) or '未提供')
-        html+=''.join('<p>%s</p>'%escape(str(evidence)) for evidence in bucket['evidence'][:3])
-        html+='</details></div>'
+    html+='<p>查看多帧之间的工作复用、任务积压与过期工作规律；模式成立不等于已证明丢帧原因或优化收益。</p>'
+    if not candidates:
+        return html+'<p>当前未保存适用于本操作的跨帧规律，不能据此判断不存在规律或该操作正常。</p></section>'
+    for candidate in candidates:
+        pattern=candidate.get('pattern_id');title=titles.get(pattern,'已保存跨帧模式')
+        status=labels.get(candidate.get('status'),'检查状态未记录')
+        html+='<div class="operation-finding" data-problem-title="%s"><h4>%s <small>%s</small></h4><p>%s</p>'%(text(title),text(title),text(status),text(descriptions.get(pattern,'仅展示已保存的模式证据。')))
+        html+='<details><summary>查看模式证据与验证边界</summary>'
+        for evidence in candidate.get('semantic_evidence',[]):
+            fields=[(label,evidence.get(field)) for field,label in (
+                ('work_kind','工作'),('target','目标对象'),('input_generation','输入代次'),
+                ('task','任务'),('request_generation','请求代次'),('predecessor_task','前序任务'),('queue','队列'),('consumer','消费者'),('consumer_present','存在消费者'),('required_work','必要工作'),('current_request_generation','当前请求代次')) if evidence.get(field) not in (None,'')]
+            if fields:html+='<p>'+text('；'.join('%s：%s'%item for item in fields))+'</p>'
+        html+=pattern_details(candidate)
+        if candidate.get('missing'):
+            html+='<p>待补证据：%s</p>'%text('；'.join(str(v) for v in candidate['missing']))
+        if candidate.get('counterevidence'):
+            html+='<p>已保存反证：%s</p>'%text('；'.join(str(v) for v in candidate['counterevidence']))
+        html+='<p>尚未证明该模式造成当前帧延迟；实际节省时长与实施收益需独立验证。</p></details></div>'
     return html+'</section>'
+
+
+def _operation_candidates(summary, findings):
+    """Index saved native references once; never infer across source identities."""
+    output=defaultdict(list)
+    if not isinstance(summary,dict) or summary.get('schema')!='cross-frame-opportunities/1':return output
+    for unit in summary.get('unit_summaries',[summary]):
+        if not isinstance(unit,dict) or unit.get('schema')!='cross-frame-opportunities/1':continue
+        for candidate in unit.get('candidates',[]):
+            keys=set()
+            for ref in candidate.get('scope_refs',[]):
+                finding=findings.get(ref.get('observation_id'))
+                if (finding is None or ref.get('side')!='target' or finding.get('side')!='target'
+                        or not ref.get('source_id') or finding.get('source_id')!=ref['source_id']):continue
+                key=_finding_operation(finding)
+                if all(value not in (None,'') for value in key):keys.add(key)
+            for key in keys:output[key].append(candidate)
+    return output
+
+
+def _finding_operation(finding):
+    scope=finding.get('scope') or {}
+    def take(*names):return next((scope[name] for name in names if scope.get(name) not in (None,'')),None)
+    return (take('application_name','application','app_name'),take('test_case_name','test_case','test_scene_name'),
+            _display_ordinal(take('operation_index','operation_ordinal')),take('operation_name','operation','atom_scene_operation'))
 
 
 def _operation_count(row, side):
@@ -113,6 +143,7 @@ def _distribution_summary(ordered, has_baseline):
 def _case_distributions(comparisons, operation_groups, source_operations, has_baseline):
     """Format existing native operation totals; never count sampled timeline rows."""
     text=lambda value:escape(str(value),quote=True)
+    source_operations={(sid,case,_display_ordinal(index),name):app for (sid,case,index,name),app in source_operations.items()}
     registered={(app,case,_display_ordinal(index),name) for app,case,index,name in operation_groups}
     saved={}
     for comparison in comparisons:
@@ -131,7 +162,6 @@ def _case_distributions(comparisons, operation_groups, source_operations, has_ba
         if key in registered:
             # Conflicting/duplicate aggregate ownership is not resolved by addition.
             saved[key]=None if key in saved else comparison
-    if not any(row is not None for row in saved.values()):return ''
     cases=defaultdict(list)
     for app,case,index,name in operation_groups:
         cases[(app,case)].append((index,name,saved.get((app,case,_display_ordinal(index),name))))
@@ -140,7 +170,7 @@ def _case_distributions(comparisons, operation_groups, source_operations, has_ba
     output=''
     for (app,case),rows in sorted(cases.items()):
         ordered=sorted(rows,key=lambda row:(count(row[2],'target') is None,-(count(row[2],'target') or 0)))
-        output+='<section data-operation-case-distribution data-distribution-app="%s" data-distribution-case="%s"><h3>%s · 各操作丢帧分布</h3>'%(text(app),text(case),text(case))
+        output+='<section hidden data-operation-case-distribution data-distribution-app="%s" data-distribution-case="%s"><h3>%s · 各操作丢帧分布</h3>'%(text(app),text(case),text(case))
         output+='<div class="table-wrap"><table class="data-table"><thead><tr><th>操作序号</th><th>操作</th><th>目标丢帧</th>'
         if has_baseline:output+='<th>基线丢帧</th>'
         output+='<th>待确认帧（目标%s）</th></tr></thead><tbody>'%(' / 基线' if has_baseline else '')
@@ -150,12 +180,48 @@ def _case_distributions(comparisons, operation_groups, source_operations, has_ba
             unknown=[number(row.get(side+'_unmeasured_frames') if count(row,side) is not None else None) for side in (('target','baseline') if has_baseline else ('target',))]
             output+='<td>%s</td></tr>'%' / '.join(unknown)
         output+='</tbody></table></div>'
+        for index,name,row in ordered:
+            if row:output+='<h4>第%s步 · %s</h4>'%(text(index),text(name))+operation_statistics(row,has_baseline)
         summary=_distribution_summary(ordered,has_baseline)
         output+='<p class="operation-distribution-summary">%s</p><p class="muted">数量来自已保存的原生操作执行汇总，不按时序图抽样计数；待确认帧不当作正常，数量分布不证明根因或收益。</p></section>'%text(summary)
     return output
 
 
-def previews(result, *, frame_items=()):
+
+def _resource_groups(result, findings):
+    """Bind existing native resource measurements and comparisons to operations."""
+    measurements={(row.get('side'),row.get('source_id'),row.get('observation_id')):row
+                  for row in result.get('native_scope_measurements',[])}
+    groups=defaultdict(list)
+    for item in result.get('operation_comparisons',[]):
+        comparison=item.get('comparison') or {}
+        identity=item.get('target_observation_id') or comparison.get('target_observation_id')
+        finding=findings.get(identity)
+        if not finding or finding.get('side')!='target':continue
+        key=_finding_operation(finding)
+        if any(value in (None,'') for value in key):continue
+        target=measurements.get(('target',finding.get('source_id'),identity))
+        if not target:continue
+        baselines=[];valid=True
+        for reference in comparison.get('baseline_observation_ids',[]):
+            baseline=findings.get(reference)
+            if not baseline or baseline.get('side')!='baseline' or _finding_operation(baseline)!=key:
+                valid=False;break
+            value=measurements.get(('baseline',baseline.get('source_id'),reference))
+            if not value:valid=False;break
+            baselines.append(value)
+        # A bad comparison cannot authorize use of another operation's resources.
+        groups[key].append(dict(identity=identity,execution=(finding.get('scope') or {}).get('test_case_execution_id'),
+            target=target,baselines=baselines if valid else [],comparison=comparison if valid else {}))
+    return groups
+
+
+def _resource_tables(samples):
+    from .operation_resource_summary import summary_table
+    return summary_table(samples)
+
+
+def previews(result, *, frame_items=(), work_measurements=None):
     """Reuse existing SVG overview; each capture keeps its own time origin."""
     from ..operation_timeline import STYLE,build_trial,_overview,_detail
     payload=result.get('operation_frame_observations')
@@ -168,6 +234,8 @@ def previews(result, *, frame_items=()):
     cover_groups=defaultdict(list)
     source_apps=defaultdict(set)
     for (sid,_),app in applications.items():source_apps[sid].add(app)
+    from .saved_report_inputs import source_applications
+    for sid,app in source_applications(result).items():source_apps[sid].add(app)
     def group_key(row):
         scope=row.get('scope')
         if not isinstance(scope,dict) or any(scope.get(field) in (None,'') for field in
@@ -177,27 +245,31 @@ def previews(result, *, frame_items=()):
             applications.get((row['source_id'],row.get('thread_id'))) or (next(iter(apps)) if len(apps)==1 else '应用未确认'),
             scope['test_case_name'],_display_ordinal(scope.get('operation_index')),scope['operation_name'])
     findings={row['observation_id']:row for row in result.get('findings',[]) if row.get('observation_id')}
-    frame_groups=defaultdict(dict)
-    for frame in frame_items.iter_summaries() if hasattr(frame_items,'iter_summaries') else frame_items:
-        key=(frame.get('app_name') or '应用未确认',frame.get('test_scene_name'),_display_ordinal(frame.get('operation_ordinal')),frame.get('atom_scene_operation'))
-        frame_groups[key][frame['frame_key']]={'frame_key':frame['frame_key'],
-            'target':{'analysis_results':frame.get('target',{}).get('analysis_results',[])}}
+    operation_candidates=_operation_candidates(result.get('cross_frame_opportunities'),findings)
+    operation_resources=_resource_groups(result,findings)
+    from .application_trace_projection import special_jank,special_frame_table
+    operation_special_frames=special_jank(result,by_operation=True)
+    from .application_function_projection import project as function_projection
+    from .operation_saved_evidence import project as evidence_projection,markup as evidence_markup
+    if work_measurements is None:
+        from .paired_frame_report import project_comparison_measurements
+        work_measurements=project_comparison_measurements(result)
+    operation_functions=function_projection(dict(comparison_work_measurements=work_measurements or {}),result,by_operation=True)
+    operation_evidence=evidence_projection(result)
     source_operations={}
-    def register_source(row,key):
-        location=(row['source_id'],key[1],key[2],key[3])
-        previous=source_operations.get(location,key[0])
-        source_operations[location]=key[0] if previous==key[0] else None
     for row in payload['rows']:
         key=group_key(row)
         if key is None:continue # Keep unscoped observations in data, not an invented operation.
         groups[key].append(row)
-        register_source(row,key)
+        location=(row['source_id'],key[1],_display_ordinal(key[2]),key[3])
+        source_operations[location]=None if location in source_operations and source_operations[location]!=key[0] else key[0]
     for row in payload.get('coverage',[]):
         if not (row.get('scope') or {}).get('operation_name'):continue
         key=group_key(row)
         if key is None:continue
         groups.setdefault(key,[]);cover_groups[key].append(row)
-        register_source(row,key)
+        location=(row['source_id'],key[1],_display_ordinal(key[2]),key[3])
+        source_operations[location]=None if location in source_operations and source_operations[location]!=key[0] else key[0]
     # Display only operations with saved target-side faults. Coverage counts
     # remain authoritative when bounded frame details omit those observations.
     problem_executions=defaultdict(set)
@@ -212,6 +284,7 @@ def previews(result, *, frame_items=()):
                     and row.get('status') in ('observed','truncated')
                     and type(count) is int and count>0):
                 problem_executions[key].add(str(row['scope']['test_case_execution_id']))
+    distribution_groups=dict(groups)
     groups={key:members for key,members in groups.items() if problem_executions[key]}
     if not groups:return None
     text=lambda value:escape(str(value),quote=True)
@@ -223,17 +296,20 @@ def previews(result, *, frame_items=()):
     body+='<section class="overview"><h2>操作帧耗时对比</h2><p>仅展示存在目标丢帧的操作及执行记录。同应用、用例、执行 ID 和操作的帧汇总展示。目标与基线分别按操作起点对齐，Trace 来源按需查看。</p>'
     body+='<details class="operation-sources"><summary>数据覆盖与标记说明</summary><p>图中时间对齐不代表已确认逐帧对应。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认；非帧耗时模式下未关联故障的帧不能判为正常。</p>'
     body+='<p>未关联帧 %d；超过展示上限省略 %d。按来源和操作分配展示名额；展示帧数不是完整影响统计。无数据不能解释为正常。</p></details>'%(payload['unscoped'],payload['omitted'])
-    body+=_case_distributions(result.get('operation_execution_comparisons',[]),groups,source_operations,result.get('analysis_mode')!='single_dataset')
+    body+=_case_distributions(result.get('_report_operation_comparisons',result.get('operation_execution_comparisons',[])),distribution_groups,source_operations,result.get('analysis_mode')!='single_dataset')
     body+='</section>'
     for (app,case,ordinal,operation),members in sorted(groups.items(),key=lambda pair:str(pair[0])):
         body+='<article data-app="%s" data-case="%s" data-toc-tail="%s"><h2>%s / %s / 第%s步 %s</h2>'%tuple(text(x) for x in (app,case,operation,app,case,ordinal,operation))
-        body+=_focus(frame_groups.get((app,case,ordinal,operation),{}).values(),findings)
+        body+=_focus(operation_candidates.get((app,case,ordinal,operation),()))
         for finding in payload.get('behavior_findings',[]):
             s=finding['scope']
             if s.get('test_case_name')==case and _display_ordinal(s.get('operation_index'))==ordinal and s.get('operation_name')==operation and (s.get('application_name') or s.get('application') or '应用未确认')==app and str(s.get('test_case_execution_id')) in problem_executions[(app,case,ordinal,operation)]:
                 execution=s.get('test_case_execution_id')
                 body+='<section class="operation-finding"><h4>%s</h4><p>执行 %s：目标 %d 帧 / 基线 %d 帧；其中接近或超过 33.3 ms 的帧：目标 %d / 基线 %d。该行为在这些帧内占用至少 1 ms 且占帧耗时至少 10%%；这是新增绘制负担的线索，不等同于已确认触发原因。</p></section>'%(
                     text(finding['title']),text(execution),finding['target_frame_count'],finding['baseline_frame_count'],finding['target_risk_count'],finding['baseline_risk_count'])
+        body+=special_frame_table(operation_special_frames.get((app,case,ordinal,operation),()))
+        body+=evidence_markup(operation_functions.get((app,case,ordinal,operation),{}),operation_evidence.get((app,case,ordinal,operation),{}))
+        body+=_resource_tables(operation_resources.get((app,case,ordinal,operation),()))
         executions=defaultdict(lambda: {'target':[], 'baseline':[]})
         for row in members:executions[str(row['scope']['test_case_execution_id'])][row['side']].append(row)
         for row in cover_groups[(app,case,ordinal,operation)]:

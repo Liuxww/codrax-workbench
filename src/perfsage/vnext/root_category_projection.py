@@ -294,13 +294,23 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6, window_f
             proposals.extend(view['proposals'])
         applications = [dict(app_name=_text(row.get('application')), observation_count=_number(row.get('observation_count')),
             source_count=_number(row.get('source_count'))) for row in _rows(category.get('application_distribution')) if isinstance(row, dict)]
+        from .root_distribution_projection import distributions
+        bound_members=[]
+        for position,bound in resolved.items():
+            finding=bound[0];member=members[position]
+            scope=dict(_obj(finding.get('scope')))
+            if member.get('application'):scope['application']=member['application']
+            identity=_obj(member.get('window_ref')).get('window_id') if window_domain else member.get('observation_id')
+            bound_members.append(dict(source_id=member.get('source_id'),observation_id=identity,scope=scope))
+        distribution=distributions(bound_members)
         cases.append(dict(id=_text(category.get('id')), native_category=True, category_index=category_index,
             title=_text(category.get('title')), mechanism=_text(category.get('mechanism')),
             observation_unit='window' if window_domain else 'target_observation',
             status='partial' if unresolved else 'supported', binding_incomplete=bool(unresolved),
             member_count=_number(category.get('observation_count')), source_count=_number(category.get('source_count')),
             sample_ids=ids, samples_omitted=max(0, len(members)-len(ids)),
-            application_distribution=applications, count_basis=category.get('count_basis'),
+            application_distribution=applications, operation_distribution=distribution['operation_distribution'],
+            distribution_status=distribution.get('distribution_status'),count_basis=category.get('count_basis'),
             contribution_union_ns=_number(category.get('contribution_union_ns')),
             contribution_union_status=category.get('contribution_union_status'),
             original_group_metric_counts=_rows(category.get('original_group_metric_counts')),

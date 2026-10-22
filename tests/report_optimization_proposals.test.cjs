@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');const vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
-const context={esc:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')};
+const context={SHOW_OPTIMIZATION_SOLUTIONS:true,esc:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')};
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf('  function optimizationProposalList('),source.indexOf('  function sourceCodeGuidance(')),context);
 const p={title:'<script>bad()</script>',change_target:'Callsite::initialize',readiness:'candidate',
@@ -26,3 +26,8 @@ assert.equal(JSON.stringify(p),before);
 assert(!source.includes('workMeasurementComparison('));
 assert(!source.includes('frameSolutionList('));
 console.log('Compact native-ready advice, no generic candidates, no work-measurement block: passed');
+
+assert(source.includes('const SHOW_OPTIMIZATION_SOLUTIONS = false;'));
+context.SHOW_OPTIMIZATION_SOLUTIONS=false;
+assert.equal(context.optimizationProposalList([ready]),'');
+console.log('Production advice output disabled, including ready proposals: passed');

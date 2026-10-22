@@ -1139,6 +1139,13 @@
       ],
       "implementation": "H01 current104r2 actual global_reduce consumes frozen summaries once; selected runs/revisions and registered assets remain bound; no live fallback. Twelve current closing scenarios independently passed; old extension-free /1 sample is synthetic, not a historical release archive. Missing metadata stays unknown; H02 differences remain separate."
     },
+    "ResourceSampleStatistics": {
+      "kind": "module",
+      "language": "C++",
+      "implementation": "native/decision_projection.cpp",
+      "members": ["perfsage_resource_sample_medians(rows, n, groups): target/base medians, delta, counts",
+        "perfsage_saved_operation_statistics(rows, n, groups): exact saved execution totals, duration medians, rates", "Consumes saved numeric samples only; no Trace query; no Python statistics fallback"]
+    },
     "ReportProjector": {
       "kind": "service",
       "members": [
@@ -3187,6 +3194,7 @@
         "ArchivePort",
         "HistoryComparison",
         "ReportProjector",
+        "ResourceSampleStatistics",
         "PreparedReportFrames",
         "HistoryComputePort",
         "LocalHistoryComputeClient",
@@ -3252,6 +3260,12 @@
           "ResultAsset",
           "dependency",
           "read only projections"
+        ],
+        [
+          "ReportProjector",
+          "ResourceSampleStatistics",
+          "dependency",
+          "native medians of saved operation frame resources"
         ],
         [
           "ReportProjector",

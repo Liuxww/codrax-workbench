@@ -32,13 +32,13 @@ def project_report(path,*,frame_rows=None):
     grouped_members={identity for group in result.get('groups',[]) for identity in group.get('members',[])}
     # Keep cohort identity, scope, hypotheses and accounting; charts and raw
     # functions are loaded only for the active pair, never all report frames.
-    for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns'))):
+    for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns','unknown_ns'))):
         facts=row.get('result') or {}
-        small={key:facts[key] for key in ('status','process_name','thread_name','states_ns') if key in facts}
+        small={key:facts[key] for key in ('status','process_name','thread_name','states_ns','unknown_ns') if key in facts}
         summaries.append(dict(row,result=small,scope=display['display_scopes'][position]))
     result['findings']=summaries
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
-    with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames:
+    with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames,JsonRows(directory=Path(path).parent) as work_rows,JsonRows(directory=Path(path).parent) as bound_work_rows:
         def project(findings,by_id,members,profile,unmatched,history):
             from .root_cause_report import frame_evidence_summary, MAX_SAMPLE_DETAILS
             # Separate display view: adding status/impact to the established
@@ -99,7 +99,10 @@ def project_report(path,*,frame_rows=None):
                 if len(result['_report_frame_evidence']) < MAX_SAMPLE_DETAILS:
                     result['_report_frame_evidence'].append(frame_evidence_summary(item))
             return frames
-        yield adapt(result,frame_projector=project),result
+        data=adapt(result,frame_projector=project)
+        from .saved_report_inputs import enrich_measurements
+        enrich_measurements(data,result,work_rows,bound_work_rows)
+        yield data,result
 
 
 def _frame_summary(frame):

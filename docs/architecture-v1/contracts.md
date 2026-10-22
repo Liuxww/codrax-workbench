@@ -4693,3 +4693,22 @@ Fence 缩略图保留黄色透明分析区间与原始函数／状态，已定�
 日志标签为 [native_memory] 或 memory_stage，包含 PID、操作、阶段、耗时、RSS 字节数及相邻采样增量。原生 observation 编号区分同进程调用，execute 带 unit 身份。Python 提供 USS（读取失败为 None）；Windows 原生额外记录 private_committed_bytes，Linux 原生额外记录 anonymous_resident_bytes，不支持/不可读的原生指标为 -1。这些指标口径不同，不能互换或跨平台直接相减。
 
 所有采样均为整个进程的边界快照，不是对象归属大小或连续峰值；同进程并发会互相影响，不累加各 unit 的阶段增量。查询索引有惰性创建，后续查询/根因阶段仍可能分配索引。分析结束时返回的结果仍需保留，检查点阶段另有序列化成本。对象析构后 RSS 未立即下降可能是分配器保留，不能仅凭此判断泄漏；应看多批相同任务释放后基线是否持续上升。观测不强制 GC、不清缓存、不序列化原始 Trace、不遍历全部对象，失败不改变业务分析结果。
+
+
+### 2026-10-22 操作资源多帧中位数展示
+
+Python 只按应用/用例/操作归属装配已保存 native-resource-measurements/1；目标和已匹配基线分别按 source_id + observation_id 去重。新增窄 C ABI perfsage_resource_sample_medians(double rows[n][3], n, groups, double output[groups][5])，每行 group/side/value；C++ 输出 target_median, baseline_median, target_minus_baseline, target_count, baseline_count。偶数样本取中间两数均值，空侧为 NaN；非法分组/side/非有限数拒绝，状态0成功/2输入无效/4分配失败。同步借用，不保留指针。统计仅消费有效已保存样本，不查询 Trace，不改变根因/预算/缓存；差值为两个中位数之差，不是逐帧差值中位数。Python 无统计回退；旧原生库缺接口显式显示不可用。资源表显示每项实际样本数，缺失对象不补0、频率单位不一致不合并；频率为帧内中位数的跨帧中位数，不是全操作频率中位数。
+
+
+### 2026-10-22 操作证据窄投影
+
+operation_report.previews 可接收可选 work_measurements，调用方传既有比较测量DTO，缺省仅投影保存 comparison_contract，不读取 Trace/资产。函数排他Running按应用/用例/规范步骤/操作名隔离；原生资源中位数接口共用于函数、状态、已保存IO影响、锁等待与显式持锁时长。输入是单侧source/observation范围内保存的数值；重复冲突排除，缺失不补0。特殊帧只消费明确 scope.frame_type/frame_types 的 first_frame/click_frame/scroll_frame/background_frame 及 startup_type=cold/warm/hot；可重叠并按分类独立去重，不按操作名推断，不改变检测结果。
+
+
+### 2026-10-22 正式保存结果与前端报告数据接线
+
+`external_report.project_report` 在已验证结果和显示快照基础上，读取比较合同内明确声明的单元资产引用。资产必须通过 SHA-256、schema 与 unit_identity 校验；流式只保留 `/analysis/comparison_contract/comparison_measurements`。报告层最多加载64个资产、总计256 MiB文件字节；达到上限/缺失/损坏只标记该报告输入不可用，不修改分析预算、取消、缓存或取证范围。测量流由上下文拥有的 JsonRows 承载，不复制完整 Trace；正常帧没有 observation_id 时仅按 source/thread/start/end 精确绑定原生操作清单与唯一应用身份。`observed` 且 unknown_ns=0 的排他 Running 可使用；已支持原生假设中显式保存的 exclusive_running_ns 同样可投影，不能由 inclusive/wall推算。两种来源按物理帧去重，冲突排除。
+
+新增 `perfsage_saved_operation_statistics(int64 rows[n][10], n, groups, double output[groups][16])` 窄接口：输入 group/side/保存的physical_execution_identity编号/来源区间编号/总帧/正常/异常/未知/操作起止；C++ 负责区间去重、物理执行去重、整数计数、中位操作时长、已测帧丢帧率与双侧差值。缺失时长用起止同时-1，空侧比率/中位数为NaN。输出前10格为执行/总帧/正常/异常/未知的目标基线交错值，后6格为目标中位数、基线中位数、时长差、目标率、基线率、率差。输入计数一致性与精确double整数边界拒绝；无Python统计回退。此为单独报告投影：不覆盖保存的operation_execution_comparisons或其统计基线。
+
+在线报告在脱敏前保留 IO 文件的不可逆身份，用于区分不同路径的同名文件；显示仍走既有脱敏，不以脱敏后的basename合并对象。特殊帧仅透传已保存明确标签或精确同帧的既有原生体验分类枚举，不在报告内扫描Trace/猜测操作名。原生未提供的后台/滑动标签维持未知。正式发布和Workbench在线投影共用相同接线，优化方案输出继续暂停。

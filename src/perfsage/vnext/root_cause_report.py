@@ -389,6 +389,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
         item['proposal_states'] = proposals[identity][:MAX_CAUSES]
         return item
 
+    from .root_distribution_projection import distributions
     cases = []
     for group in groups[:MAX_CASES]:
         group = _dict(group)
@@ -400,7 +401,8 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
             validation_status=_text(group.get('validation_status')),
             saved_affected_metric_count=_number(group.get('affected_metric_count')),
             member_count=len(members), sample_ids=members[:MAX_SAMPLES],
-            samples_omitted=max(0, len(members)-MAX_SAMPLES)))
+            samples_omitted=max(0, len(members)-MAX_SAMPLES),
+            **distributions(findings[identity] for identity in members)))
     coverage = _dict(result.get('coverage'))
     attribution = _dict(result.get('impact_attribution'))
     view = dict(schema=SCHEMA, cases=cases, cases_omitted=max(0, len(groups)-MAX_CASES),
@@ -429,3 +431,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
 
 def attach_to_report(report, result, *, frame_items=()):
     report['root_cause_evidence'] = project_root_cause_evidence(result, report, frame_items=frame_items)
+    from .application_trace_projection import attach as attach_application_trace
+    attach_application_trace(report,result)
+    from .root_distribution_projection import distributions
+    report['application_operation_distribution']=distributions(row for row in _rows(result.get('findings')) if row.get('side')=='target' and row.get('metric_kind')=='jank')['operation_distribution']
