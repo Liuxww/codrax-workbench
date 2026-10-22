@@ -8,6 +8,7 @@ def explicit_filenames(message):
     names=re.findall(r'[^\s`“”"，,]+\.'+extensions,message,re.I)
     names+=re.findall(r'[`“"]([^`”"]+\.'+extensions+r')[`”"]',message,re.I)
     names+=re.findall(r'(?:分析|检查|排查|对比|比较)\s+([^`“”"，,。]+?\.'+extensions+r')(?=[\s，,。]|$)',message,re.I)
+    names+=re.findall(r'(?:解析)\s*([^\s`“”"，,。]+?\.'+extensions+r')',message,re.I)
     return list(dict.fromkeys(names))
 
 
@@ -32,6 +33,7 @@ def requested_application(message,context=None):
     if not re.search(r'启动|丢帧|掉帧|卡顿|指定应用|应用名|应用包名|包名|应用是|应用为|\bjank\b',message,re.I):return None
     patterns=(
         r'(?:指定应用|应用名|应用包名|包名|应用是|应用为)\s*[:：=为是]?\s*[`“"]?([^\s`”"，,。]+)',
+        r'(?:的|里|中|内)\s*[`“"]?([^\s`”"，,。的]+?)[`”"]?\s*的\s*(?:连续|持续)?(?:启动|丢帧|掉帧|卡顿)',
         r'(?:分析|检查|排查)\s*(?:一下|下)?\s*(?:应用\s*)?(?:的\s*)?[`“"]?([^\s`”"，,。]+?)[`”"]?\s*(?:的)?(?:启动|丢帧|掉帧|卡顿)',
         r'(?:微信|WeChat|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?=\s*的?(?:启动|丢帧|掉帧|卡顿))',
         r'的\s*[`“"]?([^\s`”"，,。]+?)[`”"]?\s*的?(?:启动|丢帧|掉帧|卡顿)',
@@ -174,7 +176,7 @@ def command_plan(message,context):
     if not explicit_request(message):return None
     text=message.lower(); context=context or {}
     description=without_filenames(message,context)
-    analysis=r'(?:分析|对比|比较|检查|排查)'
+    analysis=r'(?:分析|解析|对比|比较|检查|排查)'
     destructive=r'(?:删除|释放|清理)'
     sequence=r'(?:并|然后|同时|接着|以及|且|\band\b|\bthen\b)'
     if re.search(analysis,description,re.I) and re.search(destructive,description,re.I) and re.search(sequence,description,re.I):
@@ -275,7 +277,7 @@ def command_plan(message,context):
         if re.search(pattern,text):
             if len(datasets)==1:return validate_plan(dict(action=action,parameters=dict(dataset_ids=[datasets[0]['id']])),message,context)
             return dict(action='chat',reply='请指定一份数据的名称或数据 ID；同名数据请使用 ID 区分。')
-    if re.search(r'分析|对比|比较|检查.*(?:丢帧|启动)|跑|\banaly[sz]e\b|\bcompare\b|\bvs\b',text) and datasets:
+    if re.search(r'分析|解析|对比|比较|检查.*(?:丢帧|启动)|跑|\banaly[sz]e\b|\bcompare\b|\bvs\b',text) and datasets:
         ids=[row['id'] for row in datasets]
         # A filename collision is not permission to select every matching dataset.
         for name in {name for row in datasets for name in row.get('files',[]) if name in message}:
@@ -352,7 +354,7 @@ def execution_mode(value,message,context):
     if action in ('job','reports','download','evidence','datasets','dataset_files','profiles','roots',
                   'resources','audit','accounts','account','agents','refresh','more_jobs','more_datasets',
                   'window_template','history','projects','model_info','browse_directory'):return 'auto'
-    if action=='submit_analysis' and parameters.get('dataset_ids') and (re.search(r'分析|对比|比较|跑|检查|\banaly[sz]e\b|\bcompare\b|\bvs\b',message,re.I) or any(message.strip()==version['version_id'] for row in (context or {}).get('datasets',[]) for version in row.get('versions',[]))):
+    if action=='submit_analysis' and parameters.get('dataset_ids') and (re.search(r'分析|解析|对比|比较|跑|检查|\banaly[sz]e\b|\bcompare\b|\bvs\b',message,re.I) or any(message.strip()==version['version_id'] for row in (context or {}).get('datasets',[]) for version in row.get('versions',[]))):
         if re.search(r'对比|比较|compare',message,re.I) and len(parameters['dataset_ids'])>2 and 'baseline' not in parameters.get('dataset_roles',{}).values():return 'review'
         if not analysis_is_determined(parameters):return 'review'
         return 'auto'

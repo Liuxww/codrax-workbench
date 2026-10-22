@@ -227,7 +227,7 @@ def attachment_draft(message, context):
     if not attachments or any(word in text for word in ('取消','停止','删除','不要','如何','为什么','能否','是不是','恢复','重跑','重新分析')):
         return None
     from .assistant_intents import requested_application
-    if not re.search(r'^(?:请|帮我|请帮我|麻烦)?\s*(?:分析|对比|比较)', text) and not requested_application(message,context):return None
+    if not re.search(r'^(?:请|帮我|请帮我|麻烦)?\s*(?:分析|解析|对比|比较)', text) and not requested_application(message,context):return None
     if len(attachments)>1 and not any(word in text for word in ('对比','比较','这些','两份','附件')):return None
     platform=requested_frame_platform(text)
     if not platform and '鸿蒙' in text and any(word in text for word in ('aosp','安卓','东湖','双框架')):return None
