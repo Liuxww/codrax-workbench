@@ -576,7 +576,13 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
     std::map<std::string,Demand> demand;
     bool target_seen=false,global_uncertain=false,global_problem=false;
     I target_frames=0;
-    std::set<std::tuple<std::size_t,I,I,I>> selected_target_frames;
+    std::set<std::tuple<std::size_t,I,I,I>> selected_target_frames,baseline_fault_frames;
+    for(const auto& scope:plan.scopes)if(source_side(sources,scope.source_index)=="baseline"&&
+            observation_metric_kind(scope.observation,scope.purpose)=="jank") {
+        baseline_fault_frames.emplace(scope.source_index,scope.tid,scope.start_ns,scope.end_ns);
+        for(const auto& link:scope.frame_links)
+            baseline_fault_frames.emplace(scope.source_index,link.tid,link.start_ns,link.end_ns);
+    }
     for(const auto& source:sources.entries)if(first_string(source.descriptor,{"side","role"})=="target") {
         target_seen=true;global_uncertain|=!source.store;
     }
@@ -618,9 +624,11 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
         const auto& key=bindings.frame_operation_keys[i];
         const bool healthy_operation=!key.empty()&&std::binary_search(plan.comparison_count_only_operations.begin(),
             plan.comparison_count_only_operations.end(),key);
-        const bool light=(side=="target"&&frame.detection_state==0&&!selected_target_frames.count(
+        const bool baseline_fault=side=="baseline"&&(frame.detection_state>0||baseline_fault_frames.count(
+            {frame.source_index,frame.tid,frame.start_ns,frame.end_ns}));
+        const bool light=!baseline_fault&&((side=="target"&&frame.detection_state==0&&!selected_target_frames.count(
             {frame.source_index,frame.tid,frame.start_ns,frame.end_ns}))||
-            ((side=="target"||side=="baseline")&&(healthy_operation||whole_normal));
+            ((side=="target"||side=="baseline")&&(healthy_operation||whole_normal)));
         if(!light)continue;
         plan.comparison_count_only_frames[i]=1;++count_only;
         plan.comparison_count_only_ranges[{frame.source_index,frame.tid}].push_back({frame.start_ns,frame.end_ns});
@@ -637,7 +645,7 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
     for(auto& scope:plan.scopes) {
         const auto metric=observation_metric_kind(scope.observation,scope.purpose);
         const bool skip=source_side(sources,scope.source_index)=="baseline"&&
-            (metric=="jank"||metric=="jank_control"||metric=="frame_population")&&
+            (metric=="jank_control"||metric=="frame_population")&&
             plan.comparison_count_only(scope.source_index,scope.tid,scope.start_ns,scope.end_ns);
         if(skip)continue;
         const auto old=scope.ordinal;scope.ordinal=retained.size();ordinals[I(old)]=I(scope.ordinal);

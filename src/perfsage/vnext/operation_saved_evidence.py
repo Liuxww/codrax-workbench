@@ -65,11 +65,16 @@ def _table(rows):
     return html+'</tbody></table></div><div class="core-issue-pager"><button type="button" class="pager-btn" data-resource-page="previous">上一页</button><span data-resource-page-status></span><button type="button" class="pager-btn" data-resource-page="next">下一页</button></div></div>'
 
 
-def markup(functions,evidence):
+def markup(functions,evidence, *, summary_out=None):
     sections={'Top函数排他Running':[dict(row,name=row.get('thread_role','')+' / '+row['name']) for row in functions.get('rows',[])],**evidence}
     for name in ('IO文件','负载与供给','锁与阻塞'):sections.setdefault(name,[])
-    html='<section class="operation-saved-comparisons"><h3>函数与资源证据对比</h3><p>使用当前操作已保存的目标与基线帧样本，按对象分别取跨帧中位数；差值为两侧中位数之差，各分组最多展示目标耗时最高的20项，不代表已确认因果关系。缺失不补0。</p>'
+    html='<section class="operation-saved-comparisons"><h3>函数与资源证据对比</h3><p>多帧中位数对比，每组展示目标耗时最高的20项。</p>'
     for name,rows in sections.items():
         rows=sorted(rows,key=lambda row:(row.get('target_ns') is None or not isfinite(row.get('target_ns',float('nan'))),-(row.get('target_ns') or 0)))
-        html+='<details open><summary>'+escape(name)+'</summary>'+(_table(rows) if rows else '<p>当前未载入可明确归属的对应测量，暂不推算。</p>')+'</details>'
-    return html+'<p>函数排他Running排除子调用，按线程角色与函数名汇总，非完整调用路径。Running是实际工作量，Runnable是等待CPU的时间；其他线程的Running不自动等于后台负载。锁等待影响不等于持锁时长，只有显式保存的持锁测量才展示为持锁时长。IO项仅覆盖已保存的文件证据。</p></section>'
+        changed=next((row for row in rows if type(row.get('delta_ns')) in (int,float) and isfinite(row['delta_ns']) and row['delta_ns']!=0),None)
+        if changed and summary_out is not None:
+            summary_out.append('%s：%s中位数%s%g ms（目标 %g ms，基线 %g ms）'%(name,changed['name'],
+                '增加' if changed['delta_ns']>0 else '减少',abs(changed['delta_ns'])/1e6,
+                changed['target_ns']/1e6,changed['baseline_ns']/1e6))
+        html+='<details open><summary>'+escape(name)+'</summary>'+(_table(rows) if rows else '<p>暂无对应测量。</p>')+'</details>'
+    return html+'<p>Running：实际CPU执行；Runnable：等待CPU。</p></section>'

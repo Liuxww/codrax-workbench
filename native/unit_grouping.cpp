@@ -726,4 +726,74 @@ void project_business_groups(V& analysis,const V& config) {
     analysis["grouping_coverage"]=O{{"selected",I(selected.size())},{"grouped",I(selected.size())},{"deferred",0},
         {"formally_validated",formal_count},{"pending_validation",I(selected.size())-formal_count},{"batch_size_hint",budget}};
 }
+V project_version_categories(const V& request) {
+    struct Counts {std::set<std::string> values[2];};
+    struct Row {std::string id,title,mechanism;bool trace_local=false;Counts count;std::map<std::string,Counts> apps;std::map<std::string,std::pair<V,Counts>> operations;};
+    std::vector<Row> output;std::map<std::string,std::size_t> positions;
+    std::set<std::string> observed[2],explained[2];bool complete[2]={false,false};V target_directory;
+    const auto& findings=rows(field(request,"findings"));
+    std::map<std::string,const V*> index;
+    for(const auto& finding:findings) {
+        const auto key=str(finding,"side")+'\0'+str(finding,"source_id")+'\0'+str(finding,"observation_id");
+        if(index.count(key))throw std::invalid_argument("duplicate saved comparison finding identity");
+        index[key]=&finding;
+    }
+    for(int side=0;side<2;++side) {
+        std::vector<const V*> selected;
+        const auto side_name=side==0?"target":"baseline";
+        for(const auto& finding:findings) {
+            if(str(finding,"side")!=side_name||str(finding,"metric_kind")!="jank"||num_at(finding,"count").value_or(0)<=0)continue;
+            if(str(finding,"source_id").empty()||str(finding,"observation_id").empty())throw std::invalid_argument("missing saved comparison finding identity");
+            selected.push_back(&finding);observed[side].insert(str(finding,"source_id")+'\0'+str(finding,"observation_id"));
+        }
+        const auto directory=root_categories(selected,A{});
+        if(side==0)target_directory=directory;
+        for(const auto& category:rows(field(directory,"categories"))) {
+            const auto id=str(category,"id");auto found=positions.find(id);
+            if(found==positions.end()) {found=positions.emplace(id,output.size()).first;Row row;row.id=id;row.title=str(category,"title");row.mechanism=str(category,"mechanism");output.push_back(std::move(row));}
+            auto& row=output[found->second];
+            const auto* signature=array(&field(category,"object_signature"));
+            row.trace_local=row.mechanism=="lock_contention"&&signature&&signature->size()==4&&
+                ((*signature)[1].text()=="lock_id"||(*signature)[1].text()=="lock_address"||(*signature)[1].text()=="address");
+            for(const auto& member:rows(field(category,"members"))) {
+                const auto key=str(member,"source_id")+'\0'+str(member,"observation_id");
+                row.count.values[side].insert(key);explained[side].insert(key);
+                const auto app=str(member,"application");if(app.empty())continue;
+                row.apps[app].values[side].insert(key);
+                const auto* finding=index.at(std::string(side_name)+'\0'+key);const auto& scope=field(*finding,"scope");
+                auto take=[&](std::initializer_list<const char*> names)->V {for(auto name:names)if(!field(scope,name).null()&&field(scope,name).json()!=V("").json())return field(scope,name);return V();};
+                const auto name=take({"operation_name","operation","atom_scene_operation"}),ordinal=take({"operation_index","operation_ordinal"}),test=take({"test_case_name","test_case","test_scene_name"});
+                if(name.null()||ordinal.null()||test.null())continue;
+                V location=O{{"app_name",app},{"test_case_name",test},{"operation_index",python_str(ordinal)},{"operation_name",name}};
+                auto& operation=row.operations[location.json()];operation.first=location;operation.second.values[side].insert(key);
+            }
+        }
+        const auto expected=int_at(field(request,"expected"),side_name);
+        complete[side]=expected&&*expected>=0&&I(observed[side].size())==*expected&&observed[side]==explained[side];
+    }
+    const auto counts=[&](const Counts& value,bool trace_local=false) {
+        const I target=I(value.values[0].size()),baseline=I(value.values[1].size());
+        const bool matched=!trace_local||(target>0&&baseline>0);
+        return V(O{{"target_count",complete[0]&&(!trace_local||target>0)?V(target):V()},
+            {"baseline_count",complete[1]&&(!trace_local||baseline>0)?V(baseline):V()},
+            {"target_observed_count",target},{"baseline_observed_count",baseline},
+            {"comparison_status",!matched?"unmatched_trace_local_object":complete[0]&&complete[1]?"comparable":"incomplete_population"},
+            {"delta",matched&&complete[0]&&complete[1]?V(target-baseline):V()}});
+    };
+    A result;
+    for(const auto& row:output) {
+        V item=counts(row.count,row.trace_local);item["id"]=row.id;item["title"]=row.title;item["mechanism"]=row.mechanism;
+        A apps,operations;
+        for(const auto& entry:row.apps) {auto app=counts(entry.second,row.trace_local);app["app_name"]=entry.first;apps.push_back(std::move(app));}
+        for(const auto& entry:row.operations) {auto operation=counts(entry.second.second,row.trace_local);for(const auto& part:*object(&entry.second.first))operation[part.first]=part.second;operations.push_back(std::move(operation));}
+        item["applications"]=std::move(apps);item["operations"]=std::move(operations);result.push_back(std::move(item));
+    }
+    O coverage;
+    for(int side=0;side<2;++side)coverage[side==0?"target":"baseline"]=O{{"complete",complete[side]},
+        {"observed",I(observed[side].size())},{"explained",I(explained[side].size())},
+        {"unclassified_observed",I(observed[side].size()-explained[side].size())},
+        {"expected",field(field(request,"expected"),side==0?"target":"baseline")}};
+    return O{{"schema","native-report-version-comparison/1"},{"rows",std::move(result)},
+        {"target_categories",std::move(target_directory)},{"coverage",std::move(coverage)}};
+}
 } // namespace perfsage::unit::grouping

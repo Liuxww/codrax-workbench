@@ -430,7 +430,13 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
 
 
 def attach_to_report(report, result, *, frame_items=()):
-    report['root_cause_evidence'] = project_root_cause_evidence(result, report, frame_items=frame_items)
+    comparison=report.get('root_version_comparison') or {}
+    # Reuse the native directory and its exact saved cause references when an
+    # older result lacks the current directory; never bind by a display name.
+    root_result=dict(result,root_cause_categories=comparison['target_categories']) if comparison.get('target_categories') else result
+    report['root_cause_evidence'] = project_root_cause_evidence(root_result, report, frame_items=frame_items)
+    from .report_version_comparison import attach_cases
+    report['root_version_comparison']=attach_cases(report['root_cause_evidence'],comparison)
     from .application_trace_projection import attach as attach_application_trace
     attach_application_trace(report,result)
     from .root_distribution_projection import distributions

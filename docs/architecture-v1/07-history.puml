@@ -74,8 +74,12 @@ class HistoryComparison <<value>> {
 class ReportProjector <<service>> {
   +project application_checks into overview; native absence/ambiguity keeps default results
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
+  +saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries
+  +application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first
   +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
+  +saved operation events: native shared observed_events -> half-open operation markers -> reduce -> SVG; source/app/execution isolated; display only, no rematching
   +render(view): ArtifactRef
+  +overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged
   +bind native calculations to frozen input rows; restore order including failed rows
   +Python envelope / audit graph only; no root, coverage or impact recomputation
   +root evidence: preserve scoped facts, separate supported dependency from other checks; internal reason codes only in bounded logs, no signature promotion
@@ -94,6 +98,12 @@ class ReportProjector <<service>> {
   +native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization
   +Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation
   +Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only
+}
+class ResourceSampleStatistics <<module>> {
+  +perfsage_resource_sample_medians(rows, n, groups): target/base medians, delta, counts
+  +perfsage_operation_target_fault_mask(rows, n, groups): saved target anomaly admission before operation statistics
+  +perfsage_saved_operation_statistics(rows, n, groups): exact saved execution totals, duration medians, rates
+  +Consumes saved numeric samples only; no Trace query; no Python statistics fallback
 }
 class PreparedReportFrames <<resource>> {
   +source_identity: ArtifactGeneration?
@@ -159,6 +169,7 @@ HistoryAnalysisService ..> ArchivePort : hydrate only if needed
 HistoryAnalysisService ..> HistoryComparison : result
 HistoryStorePort --> ResultAsset : 0..* immutable assets
 ReportProjector ..> ResultAsset : read only projections
+ReportProjector ..> ResourceSampleStatistics : native medians of saved operation frame resources
 ReportProjector ..> PreparedReportFrames : generation bound display handoff
 ReportProjector ..> HistoryComparison : read only projections
 HistoryAnalysisService ..> HistoryComputePort : bounded computation

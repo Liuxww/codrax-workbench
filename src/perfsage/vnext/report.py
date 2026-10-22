@@ -26,17 +26,21 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
     frame_items=data.get('frame',{}).get('items',[])
     from .report_operation_statistics import project as project_operation_statistics
     projected_statistics=project_operation_statistics(result)
-    if projected_statistics:result=dict(result,_report_operation_comparisons=projected_statistics)
+    statistics_known=isinstance(result.get('operation_frame_inventory'),dict)
+    if projected_statistics or statistics_known:result=dict(result,_report_operation_comparisons=projected_statistics)
     layout=dict(data.get('report_layout') or {})
     layout['pages']=[page for page in layout.get('pages',['overview','root-cause','application','operation','frame']) if page!='test-case']
     layout.update(show_case_distribution=False,show_operation_distribution=True)
     data['report_layout']=layout
-    if projected_statistics:
+    if projected_statistics or statistics_known:
+        data['application_operation_comparison']=projected_statistics
         data['overview']=dict(data.get('overview') or {},operation_distribution=[dict(
             app_name=row['business_identity']['application_name'],test_scene_name=row['business_identity']['test_case_name'],
             operation_ordinal=row['business_identity']['operation_index'],operation_name=row['business_identity']['operation_name'],
             target_count=row['target_anomaly_frames'] if row['target_execution_count'] else None,
             baseline_count=row['baseline_anomaly_frames'] if row['baseline_execution_count'] else None) for row in projected_statistics])
+    from .report_version_comparison import project as version_projection
+    data['root_version_comparison']=version_projection(data,result)
     operation_previews=previews(result,frame_items=frame_items,work_measurements=data.get('comparison_work_measurements'))
     if operation_previews is None and isinstance(result.get('operation_frame_observations'),dict):
         # An explicit saved inventory with no target faults owns this page;

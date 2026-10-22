@@ -11,6 +11,7 @@
 #include "unit_frame_matching.h"
 #include "unit_fragments.h"
 #include "unit_tools.h"
+#include "unit_grouping.h"
 #include "unit_source_projection.h"
 #include "unit_source_probe.h"
 #include "unit_work_evidence_budget.h"
@@ -922,7 +923,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         check(control);auto request=parse_json({bytes,size});check(control);
         memory.context(field(request,"unit_identity"));
         memory.mark("request_decoded");
-        if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
+        if(request.at("schema").text()=="native-report-version-comparison/1")publish(grouping::project_version_categories(request));
+        else if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
         else if(request.at("schema").text()=="native-fragment-plan-request/1") {
             auto plan=plan_fragment_catalogues(request,control);check(control);publish(std::move(plan));
         }

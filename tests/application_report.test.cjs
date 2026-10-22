@@ -64,3 +64,17 @@ assert(src.includes("`影响时长 ${issue.impact_exact?'':'至少 '}"));
 assert(!fs.readFileSync('templates/pages/application.html','utf8').includes('data-root-evidence-scope="application"'));
 assert(!fs.readFileSync('templates/partials/root_saved_evidence.html','utf8').includes('sceGapCollection'));
 console.log('application report: exact saved stats, app-only scope, absent baseline, real pagination, highlights, explicit OH, no empty pattern/internal ledger passed');
+
+// Complete app-owned category counts supersede a globally truncated top list.
+ctx.REPORT_DATA.root_cause_evidence={cases:[{title:'full-root',application_distribution:[{app_name:'A',observation_count:17}],
+ operation_distribution:[{app_name:'A',test_case_name:'case-full',operation_name:'tap',observation_count:4}]}]};
+summary=ctx.applicationRootSummary('A');
+assert(summary.includes('涉及 17 帧')&&!summary.includes('涉及 9 帧'));
+assert(summary.includes('tap（4 帧）'));
+ctx.REPORT_DATA.report_layout.has_baseline=true;
+ctx.REPORT_DATA.root_version_comparison={rows:[{title:'increased',applications:[{app_name:'A',target_count:6,baseline_count:2,delta:4}]},
+ {title:'reduced',applications:[{app_name:'A',target_count:1,baseline_count:4,delta:-3}]}]};
+summary=ctx.applicationSummaryView('A',{target_count:10,baseline_count:12});
+assert(summary.includes('减少 2 帧')&&summary.includes('increased（+4 帧）')&&summary.includes('reduced（-3 帧）'));
+assert(ctx.applicationDistributions('A').includes('<th>基线</th>'));
+console.log('application comparison: complete category counts and both increase/reduction summaries passed');

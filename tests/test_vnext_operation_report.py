@@ -30,8 +30,8 @@ def test_focus_displays_saved_patterns_instead_of_root_counts():
                    missing=['consumer'],counterevidence=[])
     page=_focus([candidate])
     assert '前序任务积压跨越后续帧' in page and '前序任务：old' in page
-    assert '模式候选，仍需补证据' in page and '尚未证明' in page
-    assert '当前未保存适用于本操作的跨帧规律' in _focus([])
+    assert '模式候选，仍需补证据' in page and '待补证据' in page
+    assert '暂无跨帧规律结论' in _focus([])
 
 
 def test_pattern_references_require_exact_target_source_and_operation():

@@ -8,6 +8,21 @@
 #include <unordered_set>
 #include <vector>
 #include <string>
+#include "operation_target_fault.h"
+
+// Ten-column saved operation inventory; return target-fault group admission
+// before callers allocate/compute medians for the retained operation groups.
+PERFSAGE_KERNEL int perfsage_operation_target_fault_mask(const int64_t* rows,size_t n,
+    size_t groups,std::uint8_t* output) try {
+    if((!rows&&n)||(!output&&groups))return 2;
+    if(groups)std::fill(output,output+groups,0);
+    for(size_t i=0;i<n;++i) {
+        const auto* row=rows+i*10;
+        if(row[0]<0||static_cast<size_t>(row[0])>=groups||(row[1]!=0&&row[1]!=1)||row[6]<0)return 2;
+        if(perfsage::operation_projection::target_fault(int(row[1]),row[6]))output[row[0]]=1;
+    }
+    return 0;
+} catch (...) {return 4;}
 
 // Compact saved-sample statistics. Rows: metric group, side (0/1), value.
 // Empty populations stay NaN; no missing sample is replaced with zero.

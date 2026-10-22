@@ -31,7 +31,7 @@ def test_resources_cannot_bind_baseline_from_another_operation():
 
 
 def test_no_resource_samples_stays_unknown():
-    assert '未保存可明确归属' in _resource_tables([])
+    assert '暂无资源样本' in _resource_tables([])
 
 
 def test_partial_and_absent_object_samples_are_not_zero_filled():
@@ -55,3 +55,71 @@ def test_frequency_samples_with_different_units_are_not_combined():
     html=_resource_tables([dict(target=row('t','kHz'),baselines=[row('b','MHz')])])
     assert '单位不一致，未汇总' in html
     assert '目标样本' not in html
+
+
+def test_system_resources_limit_competing_threads_to_top_ten_in_existing_table():
+    def row(side):
+        values={'worker-%02d'%i:i*1000000 for i in range(13)}
+        if side=='baseline':values={name:value/2 for name,value in values.items()}
+        return dict(source_id=side,observation_id=side,resource_measurements=dict(
+            schema='native-resource-measurements/1',summary=dict(competing_running_ns=values,io_duration_ns=3e6),
+            coverage=dict(competing_running_ns=dict(complete=True),io_duration_ns=dict(complete=True))))
+    samples=[dict(target=row('target'),baselines=[row('baseline')])]
+    before=deepcopy(samples);html=_resource_tables(samples)
+    assert html.count('<table ')==1 and html.count('<tr><td>CPU争用线程 Running / worker-')==10
+    assert html.index('worker-12')<html.index('worker-11')<html.index('worker-03')
+    assert 'worker-02' not in html and 'worker-00' not in html
+    assert 'worker-12</td><td>12</td><td>6</td><td>6</td>' in html
+    assert 'IO等待</td><td>3</td><td>3</td><td>0</td>' in html
+    assert samples==before
+
+
+def test_partial_coverage_is_distinguished_from_missing_measurements():
+    sample=dict(source_id='trace',observation_id='frame',resource_measurements=dict(
+        schema='native-resource-measurements/1',summary=dict(io_duration_ns=9000000),
+        coverage=dict(io_duration_ns=dict(complete=False,status='partial'))))
+    before=deepcopy(sample)
+    html=_resource_tables([dict(target=sample,baselines=[])])
+    assert 'IO等待</td><td>覆盖不完整</td><td>未测量</td><td>不可比较' in html
+    assert '0/1 · 0/0' in html and sample==before
+
+
+def test_resource_wiring_uses_same_application_binding_as_operation_timeline():
+    from test_operation_target_jank_filter import saved_result,append_execution
+    from perfsage.vnext.operation_report import previews
+    result=saved_result();append_execution(result,target=True,baseline=False)
+    result['native_scope_measurements']=[]
+    for side,value in (('target',4000000),('baseline',2000000)):
+        scope=deepcopy(result['operation_frame_observations']['rows'][0]['scope'])
+        # Application is stored separately from the operation scope, as in
+        # native saved findings. The timeline already resolves it by source/tid.
+        finding=dict(side=side,source_id=side,observation_id=side,thread_id=10,
+                     scope=dict(scope))
+        result['findings'].append(finding)
+        result['native_scope_measurements'].append(dict(side=side,source_id=side,
+            observation_id=side,resource_measurements=dict(schema='native-resource-measurements/1',
+                summary=dict(io_duration_ns=value),coverage=dict(io_duration_ns=dict(complete=True)))))
+        result['findings'].append(dict(side=side,source_id=side,thread_id=10,
+                                      scope=dict(application='app-A')))
+        del finding['scope']['application']
+    result['operation_comparisons']=[dict(target_observation_id='target',
+        comparison=dict(baseline_observation_ids=['baseline']))]
+    before=deepcopy(result)
+    page=previews(result)['pages']['operation']
+    assert 'IO等待</td><td>4</td><td>2</td><td>2</td><td>ms</td>' in page
+    assert result==before
+
+
+def test_resource_summary_uses_the_same_native_medians_and_keeps_missing_unknown():
+    from perfsage.vnext.operation_resource_summary import summary_table
+    def row(side,value):
+        return dict(source_id=side,observation_id=side,resource_measurements=dict(
+            schema='native-resource-measurements/1',summary=dict(io_duration_ns=value),
+            coverage=dict(io_duration_ns=dict(complete=True))))
+    summaries=[]
+    html=summary_table([dict(target=row('target',4e6),baselines=[row('baseline',2e6)])],summary_out=summaries)
+    assert summaries==['IO等待中位数由2变为4 ms（增加2 ms）']
+    assert 'IO等待</td><td>4</td><td>2</td><td>2</td>' in html
+    summaries=[]
+    summary_table([dict(target=row('target',4e6),baselines=[])],summary_out=summaries)
+    assert summaries==[]

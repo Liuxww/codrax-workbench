@@ -32,7 +32,7 @@ def test_foreign_events_and_exclusive_right_boundary_are_not_displayed():
         foreign.append(dict(event,**changes))
     result['operation_frame_observations']['events']=foreign
     page=previews(result)['pages']['operation']
-    assert 'class="timeline-event"' not in page and '未保存本执行' in page
+    assert 'class="timeline-event"' not in page and '暂无生命周期或输入事件标记' in page
 
 
 def test_saved_event_limit_is_visible_and_dense_marks_are_grouped():

@@ -5,6 +5,7 @@
 #include "unit_work_evidence_budget.h"
 #include "unit_history_differences.h"
 #include "unit_operations_detail.h"
+#include "operation_target_fault.h"
 #include "marker_semantics.h"
 #include "unit_json.h"
 #include "unit_completion.h"
@@ -736,6 +737,16 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
     std::set<std::string> seed_fact_ids;
     for(const auto& id:deep_ids)seed_fact_ids.insert(string(&id));
     for(const auto& reference:reference_ids)for(const auto& id:reference.at("baseline_observation_ids").items())seed_fact_ids.insert(string(&id));
+    // Baseline root distributions describe the entire detected population,
+    // independently of target representatives and frame correspondence. The
+    // original scope evidence is already measured; admit each baseline jank to
+    // the shared investigator without another extraction or a duplicate root.
+    for(const auto& row:rows) {
+        check_cancelled(control);
+        const auto& scope=scopes.scopes[row.index];
+        if(row.side!="baseline"||observation_metric_kind(scope.observation,scope.purpose)!="jank")continue;
+        seed_fact_ids.insert(row.id);
+    }
     A seed_fact_rows;for(const auto& id:seed_fact_ids)seed_fact_rows.emplace_back(id);
     output.deep_investigation=V(O{{"schema","deep-investigation-plan/1"},
         {"representative_target_ids",V(std::move(deep_ids))},
@@ -5197,8 +5208,47 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"history_dataset_id",manifest?copy(get(*manifest,"run_id")):V()},
         {"history_evidence_snapshot",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
 
+    // Decide after merging all shards: a baseline-only shard may belong to a
+    // target fault in another source of this exact case/execution/operation.
+    std::map<std::string,std::set<std::string>> operation_source_apps;
+    for(const auto* analysis:business_analyses)
+        if(const auto* sources=array(get(*analysis,"sources")))for(const auto& source:*sources)
+            if(const auto* apps=array(get(source,"frame_applications")))for(const auto& app:*apps)
+                if(!string(&app).empty())operation_source_apps[str(source,"source_id")].insert(string(&app));
+    const auto operation_scope=[&](const V& row) {
+        auto scope=copy(get(row,"scope"));if(!object(&scope))scope=V::object();
+        if(first_string(scope,{"application","application_name","app_name"}).empty()) {
+            const auto found=operation_source_apps.find(str(row,"source_id"));
+            if(found!=operation_source_apps.end()&&found->second.size()==1)scope["application"]=*found->second.begin();
+        }
+        return scope;
+    };
+    std::map<std::pair<std::string,std::string>,std::string> operation_cohort_cache;
+    const auto operation_cohort=[&](const V& row)->const std::string& {
+        const auto key=std::make_pair(str(row,"source_id"),str(row,"operation_id"));
+        const auto found=operation_cohort_cache.find(key);
+        if(found!=operation_cohort_cache.end())return found->second;
+        const auto scope=operation_scope(row);const auto identity=operation_identity(scope,"");
+        // Unknown/ambiguous applications may keep their own source context,
+        // but do not authorize borrowing another source/application's baseline.
+        const auto cohort=first_string(scope,{"application","application_name","app_name"}).empty()?
+            str(row,"source_id")+"|"+identity:identity;
+        return operation_cohort_cache.emplace(key,cohort).first->second;
+    };
+    std::set<std::string> target_fault_operations;
+    for(const auto& [key,op]:operations) {
+        if(str(op,"side")!="target")continue;
+        const auto found=operation_frames.find(key);if(found==operation_frames.end())continue;
+        for(const auto& frame:found->second)
+            if(operation_projection::target_fault(0,int_at(frame.second,"detection_state").value_or(-1))) {
+                const auto id=operation_cohort(op);if(!id.empty())target_fault_operations.insert(id);
+                break;
+            }
+    }
     A operation_rows,unassigned_rows;std::int64_t operation_frame_count=0,normal_frames=0,anomaly_frames=0,unknown_frames=0,assigned_frames=0;
     for(auto& [key,op]:operations) {
+        if(!target_fault_operations.count(operation_cohort(op)))continue;
+        op["selected_as_problem_operation"]=true;
         const auto frames=operation_frames.find(key);A rows;std::int64_t normal=0,anomaly=0,unknown=0;
         if(frames!=operation_frames.end())for(const auto& [frame_key,frame]:frames->second) {
             (void)frame_key;rows.push_back(frame);
@@ -5808,9 +5858,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     };
     std::map<std::string,ExecutionViewAggregate> execution_views;
     for(const auto& operation:operation_rows) {
-        const auto* scope=get(operation,"scope");
-        if(!scope||!object(scope))continue;
-        const auto canonical_key=operation_identity(*scope,"");
+        const auto scope=operation_scope(operation);
+        const auto canonical_key=operation_identity(scope,"");
         if(canonical_key.empty())continue;
         auto canonical=parse_json(canonical_key);
         const auto execution=str(canonical,"test_case_execution_id");
@@ -5839,7 +5888,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         const auto descriptor=manifest_source_descriptors.find(source);
         const V fallback_descriptor=O{{"source_id",source}};
         const auto& execution_source=descriptor==manifest_source_descriptors.end()?fallback_descriptor:*descriptor->second;
-        const auto execution_key=physical_execution_identity(execution_source,*scope);
+        const auto execution_key=physical_execution_identity(execution_source,scope);
         const auto frame_count=int_at(operation,"frame_count").value_or(0);
         const auto normal=int_at(operation,"normal_frames").value_or(0);
         const auto anomaly=int_at(operation,"anomaly_frames").value_or(0);
@@ -5910,10 +5959,14 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     A global_operation_observation_rows,global_operation_alignment,global_operation_coverage;
     std::int64_t operation_observation_unscoped=0;
     for(const auto& row:ordered_operation_observations) {
+        const auto operation=str(row,"operation_id");
+        if(!operation.empty()&&!target_fault_operations.count(operation_cohort(row)))continue;
         global_operation_observation_rows.push_back(row);
         if(first_string(row,{"operation_id"}).empty())++operation_observation_unscoped;
     }
-    for(const auto& [key,row]:operation_observation_coverage){(void)key;global_operation_coverage.push_back(row);}
+    for(const auto& [key,row]:operation_observation_coverage){
+        (void)key;if(target_fault_operations.count(operation_cohort(row)))global_operation_coverage.push_back(row);
+    }
     for(const auto& [source,aggregate]:operation_observation_alignment) {
         std::string side;bool bound=false;
         for(const auto& identity:source_identities)if(first_string(identity,{"source_id"})==source) {
@@ -5936,7 +5989,10 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         return li==ri?first_string(left,{"source_id"})<first_string(right,{"source_id"}):li<ri;
     });
     V operation_observations=O{{"schema","operation-frame-observations/1"},
-        {"events",[&](){A events;for(const auto& row:operation_timeline_events)events.push_back(row.second);return V(std::move(events));}()},
+        {"events",[&](){A events;for(const auto& row:operation_timeline_events)
+            if(target_fault_operations.count(operation_cohort(row.second)))events.push_back(row.second);
+            return V(std::move(events));}()},
+        {"retention","target_fault_operations"},
         {"rows",V(std::move(global_operation_observation_rows))},
         {"coverage",V(std::move(global_operation_coverage))},{"alignment",V(std::move(global_operation_alignment))},
         {"behavior_findings",A{}},{"omitted",0},{"unscoped",operation_observation_unscoped},
@@ -6060,11 +6116,13 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         global_history_reviews_value["status_scope"]="catalog_coverage_and_review_attempts";
         global_history_reviews_value["absence_is_not_resolution"]=true;
     }
+    const auto retained_operation_count=operation_rows.size();
     V operation_inventory_result=O{{"schema","operation-frame-inventory/1"},
+        {"retention","target_fault_operations"},
         {"operations",V(std::move(operation_rows))},{"unassigned_frame_observations",V(std::move(unassigned_rows))},
         {"operation_frame_observations",operation_observations},
         {"cross_execution_views",cross_execution_result},
-        {"operation_count",static_cast<std::int64_t>(operations.size())},
+        {"operation_count",static_cast<std::int64_t>(retained_operation_count)},
         {"frame_count",operation_frame_count},{"assigned_frames",assigned_frames},
         {"unassigned_frames",static_cast<std::int64_t>(unassigned_frames.size())},
         {"normal_frames",normal_frames},{"anomaly_frames",anomaly_frames},{"unknown_frames",unknown_frames}};

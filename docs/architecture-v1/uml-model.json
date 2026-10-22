@@ -501,7 +501,7 @@
         "validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests",
         "reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference",
         "append_window_pre_frame_analyses(long selected frame): same-source/thread nearest preceding frame; query uncovered gap through shared root engine; append explanations and bounded chart, preserve original cause/count/impact",
-        "operation_detail_demand(target-operation-demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy-operation baseline count-only; defer source indexes; preserve unknowns and anomaly rules"
+        "operation_detail_demand(target-operation-demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy-operation normal baseline count-only; all baseline janks enter shared root rules independently of target pairing; defer normal source indexes; preserve unknowns and anomaly rules"
       ]
     },
     "FactIndex": {
@@ -1147,17 +1147,24 @@
       "kind": "module",
       "language": "C++",
       "implementation": "native/decision_projection.cpp",
-      "members": ["perfsage_resource_sample_medians(rows, n, groups): target/base medians, delta, counts",
-        "perfsage_saved_operation_statistics(rows, n, groups): exact saved execution totals, duration medians, rates", "Consumes saved numeric samples only; no Trace query; no Python statistics fallback"]
+      "members": [
+        "perfsage_resource_sample_medians(rows, n, groups): target/base medians, delta, counts",
+        "perfsage_operation_target_fault_mask(rows, n, groups): saved target anomaly admission before operation statistics",
+        "perfsage_saved_operation_statistics(rows, n, groups): exact saved execution totals, duration medians, rates",
+        "Consumes saved numeric samples only; no Trace query; no Python statistics fallback"
+      ]
     },
     "ReportProjector": {
       "kind": "service",
       "members": [
         "project application_checks into overview; native absence/ambiguity keeps default results",
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
+        "saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries",
+        "application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first",
         "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
         "saved operation events: native shared observed_events -> half-open operation markers -> reduce -> SVG; source/app/execution isolated; display only, no rematching",
         "render(view): ArtifactRef",
+        "overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged",
         "bind native calculations to frozen input rows; restore order including failed rows",
         "Python envelope / audit graph only; no root, coverage or impact recomputation",
         "root evidence: preserve scoped facts, separate supported dependency from other checks; internal reason codes only in bounded logs, no signature promotion",

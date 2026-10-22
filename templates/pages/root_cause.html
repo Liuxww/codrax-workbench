@@ -1,5 +1,5 @@
 <section id="page-root-cause" class="report-page">
-  <div class="page-heading"><div><h1>根因分析</h1><p>从具体问题查看责任对象、逐帧证据、检查边界与下一步；同帧可以存在多个机制。</p></div></div>
+  <div class="page-heading"><div><h1>根因分析</h1><p>查看根因分布、影响范围及具体证据。</p></div></div>
   {% if report_data.root_cause_evidence %}
   <section class="panel root-evidence-panel" aria-label="根因证据与检查边界">
     <div id="rootEvidenceSummary" class="root-overall-distribution"></div>
@@ -25,7 +25,7 @@
   <section id="progressiveRootCausePanel" class="panel progressive-panel" hidden>
     <div class="panel-header"><div><div class="panel-kicker">跨帧取证</div>
       <h2>实际问题与处理办法</h2>
-      <p>按真实问题和证据机制归并，不按预设类别把不同原因混在一起。</p>
+      <p>查看具体问题与证据。</p>
     </div></div>
     <div id="progressiveRootCause"></div>
   </section>

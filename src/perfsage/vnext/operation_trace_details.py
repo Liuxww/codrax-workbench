@@ -9,6 +9,38 @@ def _number(value, scale=1, suffix=''):
     return escape(f'{value * scale:.3f}'.rstrip('0').rstrip('.') + suffix)
 
 
+def plotted_frame_statistics(sides):
+    """Describe exactly the samples passed to this execution's timeline."""
+    from ..analysis.decision_kernel import project_counts
+    from ..analysis.resource_sample_statistics import medians
+    records=[];durations=[]
+    labels=('绘制帧数','正常帧数','丢帧数','待确认帧数')
+    for side_index,side in enumerate(('target','baseline')):
+        for identity,row in enumerate(sides[side]):
+            verdict=row.get('is_jank')
+            flags=(1,int(verdict is False),int(verdict is True),int(type(verdict) is not bool))
+            for group,value in enumerate(flags):
+                records.append((group,identity,value if side_index==0 else 0,
+                                value if side_index==1 else 0,value if side_index==0 else -value))
+            durations.append((0,side_index,row['end_ns']-row['start_ns']))
+    counts=project_counts(records,len(labels),0)
+    html='<section class="operation-plotted-statistics"><h4>时序图绘制帧统计</h4>'
+    if counts is None:
+        return html+'<p>绘制帧统计暂不可用。</p></section>'
+    target,baseline,delta,_,_=medians(durations,1)[0]
+    comparable=bool(sides['target'] and sides['baseline'])
+    html+='<div class="table-wrap"><table class="data-table"><thead><tr><th>指标</th><th>目标</th><th>基线</th><th>差值（目标 − 基线）</th></tr></thead><tbody>'
+    for group,label in enumerate(labels):
+        values=counts[group*3:group*3+3]
+        html+='<tr><td>'+label+'</td><td>%d</td><td>%d</td><td>%s</td></tr>'%(
+            values[0],values[1],str(values[2]) if comparable else '不可比较')
+    html+='<tr><td>帧耗时中位数</td><td>%s</td><td>%s</td><td>%s</td></tr>'%(
+        _number(target,1e-6,' ms'),_number(baseline,1e-6,' ms'),
+        _number(delta,1e-6,' ms') if comparable else '不可比较')
+    html+='</tbody></table></div><p>统计范围：本执行时序图中的帧样本。</p></section>'
+    return html
+
+
 def operation_statistics(row, has_baseline):
     if not row:
         return ''
@@ -28,7 +60,7 @@ def operation_statistics(row, has_baseline):
     if has_baseline:
         html+='<p>丢帧率差值（目标 − 基线）：%s；操作执行时长中位数差值：%s。</p>'%(
             _number(row.get('anomaly_rate_delta'),100,' 个百分点'),_number(row.get('median_duration_delta_ns'),1e-6,' ms'))
-    html+='<p>丢帧率分母为正常帧与丢帧之和；待确认帧不计入分母。操作执行时长中位数不是帧耗时中位数。差值直接使用已保存结果。</p>'
+    html+='<p>丢帧率 = 丢帧数 /（正常帧数 + 丢帧数）。</p>'
     html+='<div class="resource-table"><div class="table-wrap"><table class="data-table"><thead><tr><th>版本</th><th>执行 ID</th><th>Trace 来源</th><th>操作区间（ms）</th><th>总帧</th><th>正常帧</th><th>丢帧</th><th>待确认帧</th></tr></thead><tbody>'
     for member in row.get('executions',[]):
         if member.get('side') not in sides:continue

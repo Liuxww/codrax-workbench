@@ -1,22 +1,29 @@
 """Application views of saved frame resources and explicit startup-scene labels."""
 from collections import defaultdict
+from math import isfinite
 from ..analysis.decision_kernel import project_counts
 
 FRAME_LABELS={'cold':'冷启动期间丢帧','warm':'温启动期间丢帧','hot':'热启动期间丢帧',
               'first_frame':'首帧','click_frame':'点击帧','scroll_frame':'滑动帧','background_frame':'后台帧'}
 
 
-def special_frame_table(rows):
+def special_frame_table(rows, *, summary_out=None):
     from html import escape
     html='<section class="operation-special-frames"><h3>特殊帧丢帧分布</h3>'
-    if not rows:return html+'<p>未保存可明确归属到当前操作的特殊帧类型标记，暂不统计。</p></section>'
+    if not rows:return html+'<p>暂无特殊帧类型数据。</p></section>'
     html+='<div class="resource-table"><div class="table-wrap"><table class="data-table"><thead><tr><th>帧类型 / 场景</th><th>目标丢帧</th><th>基线丢帧</th><th>差值</th></tr></thead><tbody>'
     for row in rows:
         kind=row.get('frame_type') or row.get('startup_type')
+        delta=row.get('delta')
+        if (summary_out is not None and type(delta) in (int,float) and isfinite(delta) and delta!=0 and
+                all(type(row.get(key)) in (int,float) and isfinite(row[key]) for key in ('target_count','baseline_count'))):
+            summary_out.append('%s由基线 %s 帧变为目标 %s 帧（%s %s 帧）'%(
+                FRAME_LABELS.get(kind,kind),row.get('baseline_count'),row.get('target_count'),
+                '增加' if delta>0 else '减少',abs(delta)))
         html+='<tr><td>'+escape(FRAME_LABELS.get(kind,kind))+'</td>'
         html+=''.join('<td>'+str(row[key] if row.get(key) is not None else '未记录')+'</td>' for key in ('target_count','baseline_count','delta'))
         html+='</tr>'
-    return html+'</tbody></table></div><div class="core-issue-pager"><button type="button" class="pager-btn" data-resource-page="previous">上一页</button><span data-resource-page-status></span><button type="button" class="pager-btn" data-resource-page="next">下一页</button></div></div><p>仅统计当前操作已明确标记且已测量的帧，受保存采样范围限制；类型可重叠，不相加，不从操作名推断。未记录不当作0。</p></section>'
+    return html+'</tbody></table></div><div class="core-issue-pager"><button type="button" class="pager-btn" data-resource-page="previous">上一页</button><span data-resource-page-status></span><button type="button" class="pager-btn" data-resource-page="next">下一页</button></div></div><p>帧类型可重叠。</p></section>'
 
 
 def special_jank(result, *, by_operation=False):

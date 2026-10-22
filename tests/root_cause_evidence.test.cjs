@@ -35,7 +35,7 @@ const row=ui.caseMarkup({id:'g',title:'原因待确认',status:'insufficient',sa
 assert(row.includes('当前证据尚未明确原因'));
 assert(!row.includes('原因待确认'));
 const nullSample=ui.sampleMarkup({observation_id:'o2',checks:[],causes:[]});
-assert(nullSample.includes('不能声称已排除其他机制'));
+assert(nullSample.includes('暂无机制检查记录'));
 assert(!nullSample.includes('证据支持</span>'));
 console.log('root cause evidence: saved statuses, scoped objects, escaping, unknown and drilldown passed');
 
@@ -54,12 +54,12 @@ const scoped={...sample,dependencies:[{thread_id:72,thread_name:'SavedWorker',st
 const scopedMarkup=ui.sampleMarkup(scoped);
 assert(!scopedMarkup.includes('native_updated_mechanism')&&!scopedMarkup.includes('priority_inversion'));
 assert(scopedMarkup.includes('31 段 Sleep')&&scopedMarkup.includes('调度覆盖完整'));
-assert(scopedMarkup.includes('未知 0.00 ms')&&scopedMarkup.includes('未保存函数点位'));
+assert(scopedMarkup.includes('未知 0.00 ms')&&scopedMarkup.includes('暂无函数点位'));
 assert(scopedMarkup.includes('check1')&&scopedMarkup.includes('check2')&&scopedMarkup.includes('check3'));
 assert(scopedMarkup.includes('原观测范围（未提供独立子区间）'));
 assert(scopedMarkup.includes('当前Trace')&&scopedMarkup.includes('Trace 2'));
 assert(scopedMarkup.indexOf('Original')<scopedMarkup.indexOf('其余机制检查与缺口'));
-assert(scopedMarkup.includes('不撤销上方已支持的样本结论'));
+assert(scopedMarkup.includes('调度状态覆盖不完整'));
 const duplicated=ui.sampleMarkup({...scoped,gaps:[scoped.gaps[0],scoped.gaps[0]]});
 assert.equal((duplicated.match(/check1/g)||[]).length,1);
 // Mount through the actual page entry, not just an isolated formatter.
@@ -95,9 +95,32 @@ assert(apps[0].innerHTML.includes('only-A')&&!apps[0].innerHTML.includes('foreig
 assert(apps[1].hidden&&apps[1].innerHTML==='');assert(apps[2].innerHTML.includes('only-B'));
 const mounted=apps.map(x=>x.innerHTML);ui.mountApplications(appDoc,appData);
 assert.deepEqual(apps.map(x=>x.innerHTML),mounted);assert.equal(JSON.stringify(appData),original);
-assert(apps[0].innerHTML.includes('30 个目标观测')&&apps[0].innerHTML.includes('代表样本'));
+assert(apps[0].innerHTML.includes('关联帧 30 个')&&apps[0].innerHTML.includes('only-A'));
 console.log('application evidence: exact identity, no foreign sample, late/repeated mount passed');
 
 const windowSummary=ui.summaryMarkup({analyzed:1,analyzed_window_count:3});
 assert(windowSummary.includes('已分析Trace数')&&windowSummary.includes('已分析窗口数'));
 assert(!ui.summaryMarkup({analyzed:1}).includes('已分析窗口数'));
+
+const versionRow={id:'v1',title:'same-root',target_count:5,baseline_count:2,delta:3,target_observed_count:5,baseline_observed_count:2,
+ applications:[{app_name:'A',target_count:5,baseline_count:2,delta:3}],operations:[]};
+const versionMarkup=ui.overallMarkup({cases:[],version_comparison:{coverage:{baseline:{expected:2}},rows:[versionRow]}});
+assert(versionMarkup.includes('版本对比')&&versionMarkup.includes('data-root-select="v1"'));
+assert(versionMarkup.includes('增加 3')&&versionMarkup.includes('<th>基线丢帧</th>'));
+const partialMarkup=ui.overallMarkup({cases:[],version_comparison:{coverage:{baseline:{expected:2}},rows:[{...versionRow,baseline_count:null,delta:null}]}});
+assert(partialMarkup.includes('≥2')&&partialMarkup.includes('不可比较')&&!partialMarkup.includes('目标新增'));
+assert(ui.rootDistribution({id:'v1',version_comparison:versionRow},'application').includes('<th>基线</th>'));
+console.log('root version comparison: dual counts, exact selection, partial unknowns passed');
+
+const manyVersions={cases:[],version_comparison:{coverage:{baseline:{expected:20}},rows:Array.from({length:12},(_,i)=>({...versionRow,id:'version-'+i,title:'root-'+i}))}};
+assert.equal((ui.overallMarkup(manyVersions).match(/data-root-select=/g)||[]).length,5);
+assert(ui.overallMarkup(manyVersions,1).includes('version-5'));
+assert(!ui.overallMarkup(manyVersions,1).includes('data-root-select="version-0"'));
+const unknownVersions=ui.overallMarkup({cases:[],version_comparison:{coverage:{target:{unclassified_observed:2},baseline:{expected:3,unclassified_observed:3}},rows:[]}});
+assert(unknownVersions.includes('暂无可比较根因')&&unknownVersions.includes('目标 2 帧'));
+console.log('root overview: independent five-row pages and all-unclassified state passed');
+
+assert(ui.caseMarkup({id:'v1',title:'same-root',sample_ids:[],member_count:5,version_comparison:versionRow}, {samples:{}}).includes('<th>基线丢帧</th>'));
+const localObject=ui.overallMarkup({cases:[],version_comparison:{coverage:{baseline:{expected:1}},rows:[{...versionRow,baseline_count:null,baseline_observed_count:0,delta:null,comparison_status:'unmatched_trace_local_object'}]}});
+assert(localObject.includes('对象未对应')&&!localObject.includes('目标新增'));
+console.log('root legacy detail and trace-local object correspondence states passed');

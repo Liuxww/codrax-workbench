@@ -31,4 +31,22 @@
 .scope-comparison details>summary{cursor:pointer;color:#446d9f}.scope-comparison .timeline-optional-detail{margin-top:12px}
 .scope-comparison .progressive-case{border-left-width:3px;box-shadow:none}.scope-comparison .capability-card{box-shadow:none;border-color:#e1e7ef}
 .scope-comparison .application-nav{border-color:#e1e7ef;border-radius:12px}.scope-comparison .application-nav button[aria-pressed=true]{background:#edf4ff;border-color:#c8daf2}
-@media(max-width:760px){.scope-comparison article,.scope-comparison .overview{padding:16px}.scope-comparison .scope-metrics{gap:7px}.scope-comparison .scope-metrics>span{padding:10px;font-size:11px}.scope-comparison .scope-metrics strong{font-size:22px}.scope-comparison .timeline-trial{padding:12px}.scope-comparison .scope-filters{gap:12px;padding:12px}}
+/* Operation modules share a clear boundary and enough space for dense tables. */
+.frame-timeline.scope-comparison>article{background:#f7f9fc;padding:24px}
+.frame-timeline.scope-comparison>article>section{border:1px solid #dbe3ed;border-radius:12px;background:#fff;padding:22px 24px;margin:0 0 24px;min-width:0}
+.frame-timeline.scope-comparison>article>section:last-child{margin-bottom:0}
+.frame-timeline.scope-comparison>article>.operation-focus{background:#f2f6fc;border-color:#d3dfed}
+.frame-timeline.scope-comparison>article>section>h3,.frame-timeline.scope-comparison>article>section>h4{margin:0 0 16px;line-height:1.5}
+.frame-timeline.scope-comparison>article>section>p{margin:10px 0 18px;color:#64748b;font-size:12px}
+.frame-timeline.scope-comparison>article>section>p:last-child{margin-bottom:0}
+.frame-timeline.scope-comparison .operation-saved-comparisons>details{border:1px solid #e3e9f1;border-radius:9px;padding:16px 18px;margin:16px 0;background:#fbfcfe}
+.frame-timeline.scope-comparison .operation-saved-comparisons>details>summary{color:#334155;font-size:13px;font-weight:600;line-height:1.6}
+.frame-timeline.scope-comparison .operation-saved-comparisons>details[open]>summary{margin-bottom:16px}
+.frame-timeline.scope-comparison .operation-plotted-statistics{border:1px solid #e3e9f1;border-radius:9px;background:#fbfcfe;padding:18px 20px;margin:20px 0 24px}
+.frame-timeline.scope-comparison .operation-plotted-statistics>h4{margin:0 0 14px}
+.frame-timeline.scope-comparison .operation-plotted-statistics>p{margin:14px 0 0;font-size:12px;color:#64748b}
+.frame-timeline.scope-comparison .resource-table{margin-top:14px}
+.frame-timeline.scope-comparison .table-wrap{border:1px solid #e7edf4;border-radius:8px;overflow-x:auto}
+.frame-timeline.scope-comparison .core-issue-pager{margin-top:14px;padding-top:4px}
+.frame-timeline.scope-comparison .timeline-optional-detail{border-top:1px solid #e3e9f1;padding-top:16px;margin-top:20px}
+@media(max-width:760px){.scope-comparison article,.scope-comparison .overview{padding:16px}.scope-comparison .scope-metrics{gap:7px}.scope-comparison .scope-metrics>span{padding:10px;font-size:11px}.scope-comparison .scope-metrics strong{font-size:22px}.scope-comparison .timeline-trial{padding:12px}.scope-comparison .scope-filters{gap:12px;padding:12px}.frame-timeline.scope-comparison>article{padding:14px}.frame-timeline.scope-comparison>article>section{padding:16px;margin-bottom:18px}.frame-timeline.scope-comparison .operation-saved-comparisons>details,.frame-timeline.scope-comparison .operation-plotted-statistics{padding:14px}}

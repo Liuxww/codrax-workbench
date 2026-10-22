@@ -48,7 +48,7 @@
       ` · 保存贡献 ${esc(ms(row.contribution_ns))}${row.sleep_segment_count!=null?` · ${esc(row.sleep_segment_count)} 段 Sleep`:''}</p>`+
       `<small>${esc(scopeText(row.scope,sources))}</small><p>${esc(coverageText(row.coverage))}</p>`+
       (Object.keys(row.states_ns||{}).length?table(['该阻塞线程已保存状态','时长'],Object.entries(row.states_ns).map(([key,value])=>[key,ms(value)])):'')+
-      (row.function_count===0?note('该取证范围未保存函数点位；这与上列调度状态覆盖是不同信息。'):row.function_count!=null?note(`该取证范围保存 ${row.function_count} 个函数点位。`):'')+`</section>`;
+      (row.function_count===0?note('暂无函数点位。'):row.function_count!=null?note(`该取证范围保存 ${row.function_count} 个函数点位。`):'')+`</section>`;
   }
 
   function sampleMarkup(sample) {
@@ -69,21 +69,21 @@
     const proposals = rows(sample.proposal_states);
     return `<article class="root-evidence-sample"><header><strong>${esc(sample.label || '当前观测')}</strong>`+
       (sample.frame_key ? `<button type="button" class="pager-btn" data-sce-frame="${esc(sample.frame_key)}">${sample.window_ref?'查看窗口':'查看这帧'}</button>` : '')+`</header>`+
-      `<p class="root-evidence-location">${esc(location || '范围归属未记录')} · ${sample.window_ref?'该窗口的已保存取证':sample.baseline_matched===true?'已有基线帧匹配（不等于因果成立）':sample.baseline_matched===false?'无可信逐帧配对':'未记录逐帧配对'}</p>`+
-      `<div class="root-object-list">${objects.length ? objects.map(object=>`<span><small>${esc(object.kind)}</small><strong>${esc(object.name)}</strong>${object.thread_id!=null?`<small>TID ${esc(object.thread_id)}</small>`:''}</span>`).join('') : note('具体责任对象未记录，不能从线程名或父函数猜测。')}</div>`+
+      `<p class="root-evidence-location">${esc(location || '范围归属未记录')} · ${sample.window_ref?'该窗口的已保存取证':sample.baseline_matched===true?'已匹配基线帧':sample.baseline_matched===false?'无可信逐帧配对':'未记录逐帧配对'}</p>`+
+      `<div class="root-object-list">${objects.length ? objects.map(object=>`<span><small>${esc(object.kind)}</small><strong>${esc(object.name)}</strong>${object.thread_id!=null?`<small>TID ${esc(object.thread_id)}</small>`:''}</span>`).join('') : note('责任对象未记录。')}</div>`+
       `<div class="root-cause-chain">${causes.length ? causes.map((cause,index)=>`<section><div><span class="root-check-status ${esc(cause.status)}">${esc(word(cause.status))}</span> <strong>${esc(title(cause.title))}</strong></div><p>${esc(cause.evidence || '未保存具体解释依据。')}</p><small>${sample.window_outcome?'窗口保存结论':sample.category_member?'当前类别对应原因':index===0?'原首条结论':'追加解释'} · ${esc(sample.category_member?(mechanisms[cause.mechanism]||'已保存的独立原因'):mechanismName(cause.mechanism))} · ${sample.category_member?'影响时长':'保存影响'} ${esc(ms(cause.impact_duration_ns))}</small></section>`).join('') : note('该样本没有保存根因结论，仍需继续调查。')}</div>`+
       (sample.category_member&&rows(sample.cause_intervals).length?`<details class="root-sample-extra"><summary>该原因已保存的时间范围</summary><p>当前Trace · TID ${esc(sample.root_thread_id)} · 半开区间</p>${table(['开始时间','结束时间'],sample.cause_intervals.map(row=>[ms(row.start_ns),ms(row.end_ns)]))}${sample.cause_intervals_omitted?note('其余保存区间请查看帧详情。'):''}</details>`:'')+
       (rows(sample.dependencies).length?`<details class="root-sample-extra" open><summary>已保存的阻塞链取证范围</summary>${rows(sample.dependencies).map(row=>dependencyMarkup(row,sources)).join('')}</details>`:'')+
       (sample.causes_omitted ? note(`另有 ${sample.causes_omitted} 条解释未在此展开，请查看帧详情。`) : '')+
       (sample.category_member?'':`<details class="root-sample-extra"><summary>逐机制检查与排除边界${checks.length ? `（展示 ${checks.length} 条）` : '（未记录）'}</summary>`+
-      note('有反证只针对所列样本与具体机制；不适用不等于反证，未列出也不代表已经检查。不同机制可以并存。')+
+      ''+
       (checks.length ? table(['具体机制','检查结果','检查依据','检查范围','保存覆盖','保存影响'],checks.map(check=>[
         mechanismName(check.mechanism),check.status_label,check.reason,scopeText(check.scope,sources),
         coverageText(Object.keys(check.coverage||{}).length?check.coverage:check.scope?.coverage),ms(check.impact_duration_ns)])) :
-        note('未保存逐机制检查记录，不能声称已排除其他机制。'))+
+        note('暂无机制检查记录。'))+
       (sample.checks_omitted ? note(`另有 ${sample.checks_omitted} 条已保存检查未在此展开。`) : '')+`</details>`)+
       (distinct.length ? `<section class="root-next-evidence"><strong>其余机制检查与缺口</strong>`+
-        note('以下限制只对应各条记录的机制与范围，不撤销上方已支持的样本结论。')+
+        ''+
         `<ul>${distinct.map(gap=>`<li><strong>${esc(mechanismName(gap.mechanism))} · ${esc(gap.reason)}</strong>：${esc(gap.next_step)}`+
           `<p>${esc(scopeText(gap.scope,sources))}</p><p>${esc(coverageText(Object.keys(gap.coverage||{}).length?gap.coverage:gap.scope?.coverage))}</p>`+
           (gap.source_status?`<small>原检查状态：${esc(word(gap.source_status))}</small>`:'')+
@@ -100,7 +100,7 @@
 
   function samplesMarkup(ids, data) {
     const samples = rows(ids).map(id=>data.samples?.[id]).filter(Boolean);
-    if (!samples.length) return note('没有保存可展示的代表样本；不代表不存在问题。');
+    if (!samples.length) return note('暂无代表帧样本。');
     return sampleMarkup(samples[0])+(samples.length>1?`<details class="root-more-samples"><summary>展开其他 ${samples.length-1} 个样本</summary>${samples.slice(1).map(sampleMarkup).join('')}</details>`:'');
   }
 
@@ -112,11 +112,31 @@
       row.app_name || '应用未记录',number(row.observation_count),number(row.source_count)])):note('未保存可明确归属的应用分布。'))+
       (pages>1?`<div class="pager"><button type="button" class="pager-btn" data-root-app-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>第 ${page+1} / ${pages} 页 · 共 ${applications.length} 个应用</span><button type="button" class="pager-btn" data-root-app-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'');
   }
+  function versionCount(row,side){
+    return Number.isFinite(row?.[side+'_count'])?String(row[side+'_count']):
+      Number(row?.[side+'_observed_count'])>0?'≥'+row[side+'_observed_count']:
+      row?.comparison_status==='unmatched_trace_local_object'?'对象未对应':'未测量';
+  }
+  function versionChange(row){
+    if(!Number.isFinite(row?.delta))return '待确认';
+    return row.delta>0?(row.baseline_count===0?'目标新增':'增加 '+row.delta):
+      row.delta<0?(row.target_count===0?'目标降至0':'减少 '+Math.abs(row.delta)):'持平';
+  }
+  function versionMetrics(row){
+    return table(['目标丢帧','基线丢帧','差值','变化'],[[versionCount(row,'target'),versionCount(row,'baseline'),
+      Number.isFinite(row.delta)?row.delta:'不可比较',versionChange(row)]]);
+  }
   function rootDistribution(item,kind,page=0){
-    if(item.distribution_status==='native_unavailable')return note('当前原生统计接口不可用，应用与操作分布暂未生成。');
-    const values=rows(item[kind+'_distribution']),size=5,pages=Math.max(1,Math.ceil(values.length/size));
+    if(item.distribution_status==='native_unavailable')return note('应用与操作分布暂不可用。');
+    const version=item.version_comparison;
+    const values=version?rows(version[kind==='operation'?'operations':'applications']):rows(item[kind+'_distribution']);
+    const size=5,pages=Math.max(1,Math.ceil(values.length/size));
     page=Math.max(0,Math.min(page,pages-1));
     const operations=kind==='operation',unit=item.observation_unit==='window'?'关联窗口':'关联目标帧观测';
+    if(version)return (values.length?table(operations?['应用','用例','操作','目标','基线','差值']:['应用','目标','基线','差值'],
+      values.slice(page*size,(page+1)*size).map(row=>[row.app_name,...(operations?[row.test_case_name,`第${row.operation_index}步 ${row.operation_name}`]:[]),
+        versionCount(row,'target'),versionCount(row,'baseline'),Number.isFinite(row.delta)?row.delta:'不可比较'])):note('暂无分布数据。'))+
+      (pages>1?`<div class="pager"><button type="button" class="pager-btn" data-root-dist-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>第 ${page+1} / ${pages} 页</span><button type="button" class="pager-btn" data-root-dist-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'');
     return (values.length?table(operations?['应用','用例','操作',unit]:['应用',unit,'Trace来源'],values.slice(page*size,(page+1)*size).map(row=>operations?
       [row.app_name,row.test_case_name,`第${row.operation_index}步 ${row.operation_name}`,number(row.observation_count)]:
       [row.app_name,number(row.observation_count),number(row.source_count)])):note('当前没有可明确归属的'+(operations?'操作':'应用')+'统计。'))+
@@ -136,36 +156,52 @@
   }
   function categoryMarkup(item, data) {
     const unit=item.observation_unit==='window'?'窗口':'目标观测';
-    return `<article class="root-problem-dossier" data-native-root-category="${esc(item.id)}"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>${esc(number(item.member_count))} 个关联${unit}</strong></header>`+
+    return `<article class="root-problem-dossier" data-native-root-category="${esc(item.id)}"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>${esc(item.version_comparison?versionCount(item.version_comparison,'target'):number(item.member_count))} 个关联${unit}</strong></header>`+
       `<p>${esc(mechanisms[item.mechanism]||'已保存的独立原因')} · ${esc(number(item.source_count))} 个Trace来源</p>`+
-      note('同类机制与具体对象合并展示；跨应用出现不等于由同一处代码缺陷造成。一个观测可关联多个独立原因。')+
-      `<div class="root-category-grid"><section><h3>应用分布</h3><div data-root-category-apps="${item.category_index}">${categoryApplications(item)}</div></section>`+
-      rootDistributionSection(item,'operation')+`<section><h3>影响范围</h3><p>关联 ${esc(number(item.member_count))} 个${unit} · ${esc(number(item.source_count))} 个Trace来源</p>`+
-      (Number.isFinite(item.contribution_union_ns)&&item.contribution_union_status==='saved_exact_intervals'?`<p>影响时长 ${esc(ms(item.contribution_union_ns))}（按保存的来源和线程区间去重）</p>`:note('该类别的去重影响时长尚未单独完整量化。'))+`</section>`+
+      ''+
+      (item.version_comparison?versionMetrics(item.version_comparison):'')+
+      `<div class="root-category-grid">`+(item.version_comparison?rootDistributionSection(item,'application'):
+        `<section><h3>应用分布</h3><div data-root-category-apps="${item.category_index}">${categoryApplications(item)}</div></section>`)+
+      rootDistributionSection(item,'operation')+`<section><h3>影响范围</h3><p>${item.version_comparison?`目标 ${esc(versionCount(item.version_comparison,'target'))} 帧 / 基线 ${esc(versionCount(item.version_comparison,'baseline'))} 帧`:`关联 ${esc(number(item.member_count))} 个${unit} · ${esc(number(item.source_count))} 个Trace来源`}</p>`+
+      (Number.isFinite(item.contribution_union_ns)&&item.contribution_union_status==='saved_exact_intervals'?`<p>影响时长 ${esc(ms(item.contribution_union_ns))}</p>`:note('该类别的去重影响时长尚未单独完整量化。'))+`</section>`+
       `<section class="root-category-phenomenon"><h3>问题现象</h3>${samplesMarkup(item.sample_ids,data)}`+
       (item.binding_incomplete?note('部分保存证据暂未完整读取；仅展示可明确对应此原因的内容。'):'')+
-      (item.samples_omitted?note('此处展示已保存代表记录，其余对应原因保留在帧详情中；不从代表样本推算总体。'):'')+`</section>`+
+      (item.samples_omitted?note('更多关联帧见帧分析。'):'')+`</section>`+
       (SHOW_OPTIMIZATION_SOLUTIONS&&rows(item.proposals).length?`<section class="root-category-advice"><h3>优化建议</h3>${rows(item.proposals).map(proposalMarkup).join('')}</section>`:'')+`</div></article>`;
   }
 
   function caseMarkup(item, data) {
+    if(item.comparison_only)return `<article class="root-problem-dossier"><h2>${esc(title(item.title))}</h2>${versionMetrics(item.version_comparison)}${rootDistributionSection(item,'application')}${rootDistributionSection(item,'operation')}</article>`;
     if(item.native_category)return categoryMarkup(item,data);
     if(item.native_window_outcome)return `<article class="root-problem-dossier root-window-outcome"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>1 个窗口</strong></header>`+
       note(item.causal_claim===false?'这是已保存的窗口观测，不作为已证实的因果责任或影响时长。':'这是该窗口保存的结论，尚未归入当前原因类别；原结论保持。')+samplesMarkup(item.sample_ids,data)+`</article>`;
     return `<article class="root-problem-dossier"><header><div><span class="root-check-status ${esc(item.status)}">${esc(word(item.status))}</span><h2>${esc(title(item.title))}</h2></div><strong>${esc(number(item.member_count))} 个关联目标观测</strong></header>`+
       `<p class="root-evidence-location">${esc(mechanismName(item.mechanism))} · ${esc(item.validation_status==='single_source'?'当前仅单来源证据，复现范围有限':word(item.validation_status))}</p>`+
       (item.evidence ? `<p>${esc(item.evidence)}</p>` : '')+
+      (item.version_comparison?versionMetrics(item.version_comparison):'')+
       rootDistributionSection(item,'application')+rootDistributionSection(item,'operation')+
       samplesMarkup(item.sample_ids,data)+
       (item.samples_omitted ? note(`此处展示代表样本，其余 ${item.samples_omitted} 个成员仍保留在帧分析中；不从代表样本推算总体。`) : '')+
       (SHOW_OPTIMIZATION_SOLUTIONS&&item.action ? `<section class="root-next-evidence"><strong>已保存的处理方向</strong><p>${esc(item.action)}</p></section>` : '')+`</article>`;
   }
 
-  function overallMarkup(data){
+  function overallMarkup(data,page=0){
+    const comparison=data.version_comparison;
+    if(comparison?.coverage?.baseline?.expected!=null){
+      const ordered=[...comparison.rows].sort((a,b)=>Math.abs(b.delta??0)-Math.abs(a.delta??0)||(b.target_observed_count||0)-(a.target_observed_count||0));
+      const pages=Math.max(1,Math.ceil(ordered.length/5));page=Math.max(0,Math.min(page,pages-1));
+      return `<h2>整体根因分布 · 版本对比</h2><div class="table-wrap"><table class="data-table"><thead><tr><th>根因</th><th>目标丢帧</th><th>基线丢帧</th><th>差值</th><th>变化</th></tr></thead><tbody>`+
+        ordered.slice(page*5,(page+1)*5).map(row=>`<tr><td><button type="button" class="pager-btn" data-root-select="${esc(row.id)}">${esc(title(row.title))}</button></td><td>${esc(versionCount(row,'target'))}</td><td>${esc(versionCount(row,'baseline'))}</td><td>${esc(Number.isFinite(row.delta)?row.delta:'不可比较')}</td><td>${esc(versionChange(row))}</td></tr>`).join('')+
+        (ordered.length?'':'<tr><td colspan="5">暂无可比较根因</td></tr>')+
+        `</tbody></table></div>`+(pages>1?`<div class="core-issue-pager"><button type="button" class="pager-btn" data-root-overall-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>${page+1} / ${pages} · 共 ${ordered.length} 类</span><button type="button" class="pager-btn" data-root-overall-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'')+
+        note('同一帧可关联多个根因。≥ 表示已定位数量，完整数量待确认。')+
+        ((comparison.coverage.target?.unclassified_observed||comparison.coverage.baseline?.unclassified_observed)?
+          note(`未归入可比根因：目标 ${number(comparison.coverage.target?.unclassified_observed)} 帧，基线 ${number(comparison.coverage.baseline?.unclassified_observed)} 帧。`):'');
+    }
     const cases=rows(data.cases).filter(item=>!item.native_window_outcome)
       .sort((a,b)=>(Number(b.member_count)||0)-(Number(a.member_count)||0));
     const max=Math.max(1,...cases.map(item=>Number(item.member_count)||0));
-    return `<h2>整体根因分布</h2><p>共 ${cases.length} 类根因 · 目标观测 ${esc(number(data.summary?.target_jank_frames))} 个</p><div class="root-overall-bars">${cases.map(item=>`<button type="button" class="root-overall-row" data-root-select="${esc(item.id)}"><span>${esc(title(item.title))}</span><i><b style="width:${Math.max(0,Number(item.member_count)||0)/max*100}%"></b></i><strong>${esc(number(item.member_count))}</strong></button>`).join('')}</div>`+note('每类按关联目标观测去重；同一观测可关联多个根因，各类数量不直接相加。')+(data.cases_omitted?note(`另有 ${data.cases_omitted} 类未在当前目录展开。`):'');
+    return `<h2>整体根因分布</h2><p>共 ${cases.length} 类根因 · 目标观测 ${esc(number(data.summary?.target_jank_frames))} 个</p><div class="root-overall-bars">${cases.map(item=>`<button type="button" class="root-overall-row" data-root-select="${esc(item.id)}"><span>${esc(title(item.title))}</span><i><b style="width:${Math.max(0,Number(item.member_count)||0)/max*100}%"></b></i><strong>${esc(number(item.member_count))}</strong></button>`).join('')}</div>`+note('同一帧可关联多个根因。')+(data.cases_omitted?note(`另有 ${data.cases_omitted} 类未在当前目录展开。`):'');
   }
   function summaryMarkup(summary) {
     const cells = [['已分析Trace数',summary.analyzed],['通过验证的目标观测',summary.explained_union_frames],
@@ -183,7 +219,7 @@
       const app=container.dataset.rootEvidenceApp,choice=directory.get(app);
       const ids=rows(choice?.sample_ids).filter(id=>data.samples?.[id]?.app_name===app);
       container.hidden=!ids.length;
-      const markup=ids.length?`<h4>应用证据与待核查项</h4>`+note(`已关联 ${number(choice.sample_count)} 个目标观测；以下仅为已保存代表样本。`)+samplesMarkup(ids,data):'';
+      const markup=ids.length?`<h4>应用证据与待核查项</h4>`+note(`关联帧 ${number(choice.sample_count)} 个`)+samplesMarkup(ids,data):'';
       if(container.innerHTML!==markup)container.innerHTML=markup;
     });
   }
@@ -234,6 +270,8 @@
       host.addEventListener?.('click',host._rootApplicationPager);
       category?.addEventListener('change',()=>{page=0;if(search)search.value='';render();});
       overall.onclick=event=>{
+        const next=event.target.closest?.('[data-root-overall-page]');
+        if(next&&!next.disabled){overall.innerHTML=overallMarkup(data,Number(next.dataset.rootOverallPage));return;}
         const button=event.target.closest?.('[data-root-select]');
         if(!button||!category)return;
         category.value=button.dataset.rootSelect;page=0;if(search)search.value='';render();
@@ -248,7 +286,7 @@
       const level=container.dataset.rootEvidenceScope;
       const choices=rows(data.scope_views?.[level]);
       const heading={application:'应用证据与待核查项','test-case':'用例证据与待核查项',operation:'操作证据与待核查项'}[level];
-      if(!choices.length){container.innerHTML=`<h2>${esc(heading)}</h2>${note('未保存可明确归属到此层级的目标样本证据；不将其他范围或全局证据当作本范围结论。')}`;return;}
+      if(!choices.length){container.innerHTML=`<h2>${esc(heading)}</h2>${note('暂无关联帧证据。')}`;return;}
       container.innerHTML=`<h2>${esc(heading)}</h2><label class="root-scope-select">选择范围 <select aria-label="证据范围">${choices.map((choice,index)=>`<option value="${index}">${esc(choice.label)}</option>`).join('')}</select></label><div class="root-scope-content"></div>`;
       const select=container.querySelector('select'),body=container.querySelector('.root-scope-content');
       const render=()=>{

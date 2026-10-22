@@ -4757,3 +4757,29 @@ operation_report.previews 可接收可选 work_measurements，调用方传既有
 `target-operation-demand/1` 在 C++ 绑定帧身份后、构建查询端口前，复用操作半开区间关联，确定逐操作取证需求。已确认目标操作无丢帧时，对应基线仅保留检测计数与必要的紧凑身份，不进行根因查询、工作统计、匹配特征补充和详细时间线投影。目标正常帧只投影前端所需的身份、线程、时间、时长、检测状态与操作范围，不进行函数、调度或资源的逐帧详细测量及正常对照调查；外部明确选定的异常观察保留。
 
 混合 batch 中，目标异常操作继续走共享根因规则及必要基线取证；目标缺失、未知检测状态、操作不可观测不能证明正常。完整 FrameDirectory 不裁剪或重排，丢帧计数保持检测事实，未请求详细测量以 count_only/unmeasured 表达，不伪造 observed 或零成本。纯计数来源延迟创建调度与 I/O 查询索引，实际查询时仍遵循原预算、取消和身份约定。Trace 解码及检测所需事实读取仍然存在。该需求是有意业务变化，不改变异常操作第一根因及其顺序。Python 仅增加运行指纹，不重新决定取证需求。
+
+### 2026-10-22 目标丢帧操作保留范围
+
+操作对比仅保留具有已确认目标丢帧的“应用、用例、执行ID、操作”组。C++归约在各分片及同源重复帧冲突合并后，按既有 detection_state>0 确认目标组，在操作帧计数、执行汇总、耗时中位数之前排除其余组；保留命中组的正常目标帧、其他同执行Trace片段和对应基线。来源唯一应用可补齐操作展示范围；应用不明确时只保留本源事实，不借用其他源的基线。最终 operation_frame_inventory、operation_frame_observations 的 rows/coverage/events 和 operation_execution_comparisons 使用同一保留范围，retention=target_fault_operations；operation_count/帧统计明确采用保留子集。完整 frame_inventory、来源统计、普通帧/启动/Fence根因和首因顺序不改变。
+
+跨分片是否有目标丢帧只能在全局归约确认，因此单元回执中的最小操作清单在此之前保留，以免提前丢弃其他分片的基线；不为零目标丢帧操作增加根因查询。已保存历史结果不覆写。历史报告接线新增 perfsage_operation_target_fault_mask(int64 rows[n][10], n, groups, uint8 mask[groups])，复用既有十列保存清单，C++只按目标side=0且anomaly_frames>0准入，Python按已返回掩码压紧组号，再调用既有统计ABI；未准入组不计算操作中位数。无默认Python判定回退。
+
+报告的用例分布、时序图与操作级资源/函数/特殊帧投影共用所选目标丢帧操作范围，不生成零目标丢帧操作分布行；缺数据、未知状态或只有基线丢帧不准入。新口径是用户明确要求的业务变化，不重生成冻结输出或删除原始Trace。
+
+### 2026-10-22 总览同名问题展示合并
+
+问题清单以完整问题名称与指标种类作为展示身份，关键证据及应用/用例/操作不再拆分同名条目；不同证据按原顺序去重并保留，范围名称汇集展示。仅存在一个条目时原样保留既有计数。需要合并时按保存的 metric_id（缺失时 observation_id）委托既有 C++ project_counts 按展示组去重并累计原始整数 count，再使用同指标分母投影占比；冲突计数报错，不静默择一。Python 只装配展示分组与成员映射，不增加内核规则。保留第一条 issue_id、原始标题、前三个代表帧；不修改分析 groups、逐帧结论、progressive 或根因目录。对外 issue_list 字段格式不变，evidence_summary 支持换行并继续转义。
+
+### 2026-10-22 报告双版本根因与差异总结
+
+新增只读 JSON 请求/结果 native-report-version-comparison/1，通过既有 ABI 1 execute 边界调用 grouping::project_version_categories；Python native_unit.report_versions 仅校验 schema、装配已保存 scope/身份/原因与预期丢帧数，不传 result、Trace 时间序列或重新查询 Trace。C++ 复用现有 root_categories 的原因准入、具体对象签名及标题，不在 Python 按名称重建根因规则。结果 rows 提供 id/title/mechanism、目标/基线完整数量与 observed 下界、delta、applications/operations 双侧分布；coverage 包含 expected/observed/explained/complete。计数按 side/source/observation 去重；多个原因可关联同帧，不相加为总体。只有某侧保存观测数量等于其预期数量且每个观测至少有已准入原因时，该侧完整计数可用，否则保留 null 和已定位下界；任一侧不完整时 delta=null，不认定新增、消失或改善。原始结论、顺序、分析 groups、已有分类目录和缓存语义均不修改。
+
+实际报告 _render_projected 与演示模板共用该入口。根因页展示双侧数量/差值/变化以及按应用和操作的双侧分布，含基线独有类别；绑定仅按原生类别 ID，不按显示标题合并不同对象。根因总体表每页5项。窗口报告计数域保持独立，不将窗口按普通帧比较。应用摘要改用完整 category.application_distribution，位置仅用于例示，不以全局 Top 操作推导应用总数；应用操作对比复用已保存的原生目标丢帧操作统计。资源及函数总结直接格式化已有原生中位数/差值，不再次聚合或作因果认定，保留缺失/覆盖不完整状态。操作时序图先展示，各执行筛选和目标丢帧保留规则不变。
+
+该只读结果还返回内部 target_categories，用原生精确 cause_ref 恢复旧保存结果的类别详情；Python 继续使用既有 resolve_cause 校验，不按标题拼接证据。完成绑定后从公开 ReportView 去掉内部目录，避免重复嵌入全部成员索引。coverage.unclassified_observed 明确未归入可比根因的已保存观测。仅含 Trace 内锁地址且另一侧无法对应的类别标为 unmatched_trace_local_object，缺少侧数量和 delta 保持 null，不输出新增/消失结论；跨侧即使 source_id/observation_id 相同也分别保留身份。
+
+### 2026-10-22 基线丢帧独立完成根因分析
+
+双版本根因/应用分布需要基线全体已检测丢帧的证据，不能以目标代表帧或是否配对作为基线根因的准入条件。此需求有意调整此前 target-operation-demand/1 的取证裁剪：基线检测异常帧及外部明确的基线 jank 范围不再降为 count_only，原始基线 jank scope 保留；原生 build_population_plans 将所有基线 jank 身份纳入既有 representative_fact_ids，由共用 investigate_scopes 执行完整规则。复用已测量 scope，不为准入重复查询或创建第二条业务 finding。正常基线仍按既有需求和配对预算处理；操作详情及操作统计仍只保留目标有丢帧的操作，根因/应用使用独立保留的全体基线 findings。
+
+原有每帧解释查询预算、取消、数据缺失与检测范围约束继续生效；完整准入不保证原因已证实，证据不足仍为待确认。未被原始检测/范围/材料化预算保留的帧不能由报告阶段补出；历史结果须重新分析才能获得缺失根因。新增计算主要为此前仅计数或浅分析的基线丢帧查询和共享根因分析，不是所有正常基线帧。缓存身份继续包含实际原生 artifact_sha256，旧结果不覆写。

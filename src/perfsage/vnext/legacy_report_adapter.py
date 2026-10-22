@@ -1260,6 +1260,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
 def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impact_total, comparison_summary):
     """Project validation groups and existing optimization recommendations."""
     issues = []
+    issue_entries = []
     progressive = []
     applications = defaultdict(lambda: [0, 0])
     for group in groups:
@@ -1294,6 +1295,7 @@ def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impa
                            atom_scene_operation=location['atom_scene_operation'], root_cause=title, owner_domain='待确认',
                            affected_frames=affected, total_frame_ratio=ratio, evidence_summary=detail,
                            representative_frame_keys=representatives))
+        issue_entries.append((issues[-1],rows,_number(group_total,impact_total)))
         status = ('confirmed' if group.get('id') in formal_ids else 'suspected')
         action = (optimization.get('change') if optimization else '')
         if optimization and optimization.get('source_evidence'):
@@ -1313,7 +1315,8 @@ def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impa
                                 comparison=comparison_summary,
                                 reproduction=dict(label='%d 个独立来源' % group.get('independent_sources', 0))))
         applications[location['app_name']][0] += affected
-    return GroupCases(issues, progressive, applications)
+    from .report_issue_projection import merge_named_issues
+    return GroupCases(merge_named_issues(issue_entries), progressive, applications)
 
 
 def _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=None):

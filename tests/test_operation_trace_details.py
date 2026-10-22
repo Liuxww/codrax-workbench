@@ -15,7 +15,7 @@ def test_saved_statistics_keep_native_values_units_and_unknowns():
     before=deepcopy(row)
     html=operation_statistics(row,True)
     assert '12.5%' in html and '123.45 ms' in html and '-2.5 个百分点' in html
-    assert '操作执行时长中位数' in html and '不是帧耗时中位数' in html
+    assert '操作执行时长中位数' in html and '丢帧率 = ' in html
     assert '未测量' in html and '&lt;script&gt;' in html and '<script>' not in html
     assert '<td>0</td><td>0</td><td>0</td><td>未测量</td>' in html
     assert row==before
@@ -38,3 +38,24 @@ def test_coverage_displays_saved_durations_without_filling_gaps():
     text=resource_coverage(target,[], 'io_duration_ns')
     assert '已覆盖 0 ms' in text and '未知 1 ms' in text
     assert resource_coverage({},[], 'io_duration_ns')=='未保存覆盖明细'
+
+
+def test_plotted_statistics_count_unknown_separately_and_compare_native_medians():
+    from perfsage.vnext.operation_trace_details import plotted_frame_statistics
+    def frame(duration,verdict):return dict(start_ns=1000000,end_ns=1000000+duration*1000000,is_jank=verdict)
+    sides=dict(target=[frame(10,False),frame(40,True),frame(20,None)],
+               baseline=[frame(12,False),frame(16,False)])
+    before=deepcopy(sides);html=plotted_frame_statistics(sides)
+    assert '绘制帧数</td><td>3</td><td>2</td><td>1</td>' in html
+    assert '正常帧数</td><td>1</td><td>2</td><td>-1</td>' in html
+    assert '丢帧数</td><td>1</td><td>0</td><td>1</td>' in html
+    assert '待确认帧数</td><td>1</td><td>0</td><td>1</td>' in html
+    assert '帧耗时中位数</td><td>20 ms</td><td>14 ms</td><td>6 ms</td>' in html
+    assert sides==before
+
+
+def test_plotted_statistics_missing_baseline_does_not_claim_improvement():
+    from perfsage.vnext.operation_trace_details import plotted_frame_statistics
+    html=plotted_frame_statistics(dict(target=[dict(start_ns=0,end_ns=40000000,is_jank=True)],baseline=[]))
+    assert '绘制帧数</td><td>1</td><td>0</td><td>不可比较</td>' in html
+    assert '帧耗时中位数</td><td>40 ms</td><td>未测量</td><td>不可比较</td>' in html

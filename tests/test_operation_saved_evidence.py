@@ -19,6 +19,6 @@ def test_saved_evidence_is_scoped_and_keeps_io_wait_and_lock_hold_distinct():
     assert rows['锁与阻塞'][1]['target_ns']==10e6
     assert result==before
     html=markup({},rows)
-    assert '锁等待影响不等于持锁时长' in html and '排他Running排除子调用' in html
+    assert '已保存等待影响' in html and '显式持锁时长' in html
     result['findings'][1]['scope']['operation_index']=2
     assert project(result)[('app','case',1,'tap')]['IO文件'][0]['baseline_samples']==0
