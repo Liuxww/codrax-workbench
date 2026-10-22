@@ -997,6 +997,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if (finding.get('side') != 'target' or finding['observation_id'] not in frame_members or
                 finding.get('metric_kind') != 'jank'):
             continue
+        from .report_io_projection import project_io_files
+        finding = project_io_files(finding, finding)
         hypothesis = _display_hypothesis(finding)
         scope = _scope(finding)
         from .paired_frame_report import frame_comparison
@@ -1131,7 +1133,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                    high_load_threads=[], priority_competitors=[]))
         from ..analysis.explanations import append_explanations
         target['analysis_results'] = append_explanations(target['analysis_results'],
-            list(mechanism_results.get(finding['observation_id'], []))+list(interval.get('explanations') or []),
+            project_io_files(list(mechanism_results.get(finding['observation_id'], [])),finding)+list(interval.get('explanations') or []),
             context=dict(finding,hypotheses=[hypothesis]))
         primary=target['analysis_results'][0]
         from ..analysis.explanations import is_unresolved_placeholder
@@ -1612,7 +1614,11 @@ def _saved_frame_explanations(findings,*,eligible_ids,audit_out,native_required=
 
 def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None, frame_projector=None):
     """Compose report projections without changing the native analysis."""
+    from .report_io_projection import project_io_files
     findings = result.get('findings', [])
+    io_findings = [project_io_files(row,row) for row in findings]
+    if any(projected is not original for projected,original in zip(io_findings,findings)):
+        findings = io_findings
     if any(is_llm_candidate(h) for row in findings for key in ('hypotheses','validation_hypotheses')
            for h in row.get(key) or []):
         findings = [separate_llm_candidates(row) for row in findings]

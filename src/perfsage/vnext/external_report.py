@@ -35,7 +35,8 @@ def project_report(path,*,frame_rows=None):
     for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns','unknown_ns'))):
         facts=row.get('result') or {}
         small={key:facts[key] for key in ('status','process_name','thread_name','states_ns','unknown_ns') if key in facts}
-        summaries.append(dict(row,result=small,scope=display['display_scopes'][position]))
+        from .report_io_projection import project_io_files
+        summaries.append(project_io_files(dict(row,result=small,scope=display['display_scopes'][position]),row))
     result['findings']=summaries
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
     with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames,JsonRows(directory=Path(path).parent) as work_rows,JsonRows(directory=Path(path).parent) as bound_work_rows:
