@@ -120,3 +120,17 @@ def test_matched_normal_baseline_still_runs_full_analysis(tmp_path):
     assert measured['population']['baseline']['observed_frames'] == 1
     assert measured['population']['target']['observed_frames'] == 1
     assert outcome['diagnostics']['scope_plan']['operation_detail_demand']['count_only_frames'] == 1
+
+
+def test_count_only_baselines_keep_timeline_frames_without_extra_deep_queries(tmp_path):
+    outcome,analysis,_=run_raw(tmp_path,[
+        ('target','target',[(41,1.,.01,('BusinessPaint',)),(42,1.4,.01,('NormalWork',))]),
+        ('baseline','baseline',[(901,1.,.01,('BusinessPaint',)),
+                                (902,1.4,.01,('OtherNormal',)),(903,1.8,.01,('MoreNormal',))])],operations=True)
+    observations=analysis['operation_frame_observations']
+    baseline=[row for row in observations['rows'] if row['side']=='baseline']
+    assert len(baseline)==3
+    assert all(row['is_jank'] is False for row in baseline)
+    assert observations['count_only_baseline_frames']==3
+    ledger=outcome['receipt']['payload']['query_request_ledger']
+    assert ledger==[]

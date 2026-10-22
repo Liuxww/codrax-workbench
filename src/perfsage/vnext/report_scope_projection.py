@@ -36,9 +36,30 @@ def prepare(result):
         annotations[key]=None if key in annotations and annotations[key]!=extra else extra
     payload=result.get('operation_frame_observations')
     if not isinstance(payload,dict):return result
+    # Older receipts retain count-only baseline frames in the compact operation
+    # inventory but omit them from the timeline rows. Project those saved facts
+    # only; no Trace access, duration detector, matching or root investigation.
+    frame_fields=('source_id','thread_id','frame_identity','source_call','start_ns','end_ns')
+    saved_rows=list(payload.get('rows',[]))
+    present={tuple(row.get(field) for field in frame_fields) for row in saved_rows}
+    for operation in (result.get('operation_frame_inventory') or {}).get('operations',[]):
+        if operation.get('status') not in ('observed','truncated'):continue
+        source=operation.get('source_id');side=operation.get('side')
+        if side not in ('target','baseline') or not source:continue
+        for frame in operation.get('frames',[]):
+            key=(source,*(frame.get(field) for field in frame_fields[1:]))
+            if key in present:continue
+            if (any(type(frame.get(field)) is not int for field in ('start_ns','end_ns'))
+                    or frame['end_ns']<=frame['start_ns']):continue
+            state=frame.get('detection_state')
+            if type(state) is not int:continue
+            row=dict(frame,source_id=source,side=side)
+            row.update(scope=operation.get('scope') or {},name=frame.get('name'),
+                       is_jank=None if state<0 else state>0)
+            saved_rows.append(row);present.add(key)
     rows=[];coverage=[]
     for name,destination in (('rows',rows),('coverage',coverage)):
-        for row in payload.get(name,[]):
+        for row in saved_rows if name=='rows' else payload.get(name,[]):
             scope=dict(row.get('scope') or {})
             app=scope.get('application_name') or scope.get('application') or apps.get(row.get('source_id'))
             if app:scope.update(application_name=app,application=app)

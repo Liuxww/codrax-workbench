@@ -56,6 +56,53 @@ def test_explicit_native_frame_scene_enum_uses_exact_frame_and_source_app():
     assert result==before
 
 
+def test_saved_count_only_baselines_project_without_trace_queries_and_duplicates():
+    result=fixture();operations=result['operation_frame_inventory']['operations']
+    for operation in operations:
+        operation['scope'].update(operation_start_us=0,operation_end_us=10000)
+        operation['frames']=[dict(thread_id=1,frame_identity=i,source_call=i,
+            start_ns=i*20000,end_ns=i*20000+10000,detection_state=1 if i<2 else 0)
+            for i in range(100)]
+    first=operations[0]
+    result['operation_frame_observations']=dict(rows=[dict(first['frames'][0],
+        source_id=first['source_id'],side=first['side'],scope=first['scope'],is_jank=True,name='saved')])
+    before=deepcopy(result);projected=prepare(result)
+    rows=projected['operation_frame_observations']['rows']
+    assert len(rows)==400 and rows[0]['name']=='saved'
+    assert sum(row['is_jank'] is False for row in rows)==392
+    assert sum(row['is_jank'] is True for row in rows)==8
+    assert len(prepare(projected)['operation_frame_observations']['rows'])==400
+    assert result==before
+
+
+def test_operation_aggregate_binds_sources_omitted_from_timeline():
+    from perfsage.vnext.operation_report import previews
+    result=fixture();target=result['operation_frame_inventory']['operations'][0]
+    scope=dict(target['scope'],application='app1',operation_start_us=0,operation_end_us=10000)
+    result['operation_frame_observations']=dict(rows=[dict(source_id=target['source_id'],
+        side='target',thread_id=1,frame_identity=1,start_ns=1,end_ns=2,
+        is_jank=True,name='saved',scope=scope)],coverage=[],unscoped=0,omitted=0)
+    result['_report_operation_comparisons']=project(result)
+    html=previews(result)['pages']['operation']
+    assert '<td>scroll</td><td>2</td><td>2</td><td>1 / 1</td>' in html
+
+
+def test_failed_baseline_source_does_not_become_a_zero_measurement():
+    from perfsage.vnext.operation_report import _coverage,_operation_count
+    result=fixture()
+    baseline=next(source for source in result['sources'] if source['source_id']=='baseline-app1')
+    baseline['status']='failed'
+    row=next(row for row in project(result) if row['business_identity']['application_name']=='app1')
+    assert row['target_anomaly_frames']==2
+    assert row['baseline_execution_count']==0 and _operation_count(row,'baseline') is None
+    known,limits=_coverage([dict(source_id='baseline-app1',side='baseline',status='observed',matched=0,omitted=0)],
+                           {'baseline-app1':baseline})
+    assert known==[] and limits==['Trace 来源解析失败或不可用']
+    baseline['status']='partial'
+    row=next(row for row in project(result) if row['business_identity']['application_name']=='app1')
+    assert row['baseline_execution_count']==1 and row['baseline_anomaly_frames']==2
+
+
 def test_saved_asset_hash_and_identity_are_verified_before_projecting():
     directory=Path('outputs/report-wiring-test-assets')/uuid.uuid4().hex;directory.mkdir(parents=True)
     path=directory/'unit.json'

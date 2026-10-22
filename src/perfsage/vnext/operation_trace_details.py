@@ -37,7 +37,7 @@ def plotted_frame_statistics(sides):
     html+='<tr><td>帧耗时中位数</td><td>%s</td><td>%s</td><td>%s</td></tr>'%(
         _number(target,1e-6,' ms'),_number(baseline,1e-6,' ms'),
         _number(delta,1e-6,' ms') if comparable else '不可比较')
-    html+='</tbody></table></div><p>统计范围：本执行时序图中的帧样本。</p></section>'
+    html+='</tbody></table></div><p>统计范围：本执行时序图中的帧样本。绘制帧数 = 正常帧数 + 丢帧数 + 待确认帧数。待确认表示已发现该帧，但缺少明确的丢帧判定；未进行详细根因分析不代表待确认。</p></section>'
     return html
 
 
@@ -60,7 +60,7 @@ def operation_statistics(row, has_baseline):
     if has_baseline:
         html+='<p>丢帧率差值（目标 − 基线）：%s；操作执行时长中位数差值：%s。</p>'%(
             _number(row.get('anomaly_rate_delta'),100,' 个百分点'),_number(row.get('median_duration_delta_ns'),1e-6,' ms'))
-    html+='<p>丢帧率 = 丢帧数 /（正常帧数 + 丢帧数）。</p>'
+    html+='<p>总帧数 = 正常帧数 + 丢帧数 + 待确认帧数。待确认表示已发现该帧，但缺少明确的丢帧判定；未进行详细根因分析不代表待确认。丢帧率 = 丢帧数 /（正常帧数 + 丢帧数）。</p>'
     html+='<div class="resource-table"><div class="table-wrap"><table class="data-table"><thead><tr><th>版本</th><th>执行 ID</th><th>Trace 来源</th><th>操作区间（ms）</th><th>总帧</th><th>正常帧</th><th>丢帧</th><th>待确认帧</th></tr></thead><tbody>'
     for member in row.get('executions',[]):
         if member.get('side') not in sides:continue

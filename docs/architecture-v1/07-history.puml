@@ -77,6 +77,7 @@ class ReportProjector <<service>> {
   +saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries
   +application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first
   +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
+  +operation timelines: project all saved assigned frame boundaries/states on both sides, including count-only baselines; historical compact inventory fills missing rows by exact source/thread/frame/call/interval identity; bind aggregate membership from full saved operation inventory
   +saved operation events: native shared observed_events -> half-open operation markers -> reduce -> SVG; source/app/execution isolated; display only, no rematching
   +render(view): ArtifactRef
   +overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged

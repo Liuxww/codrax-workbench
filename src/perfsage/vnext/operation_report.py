@@ -22,6 +22,8 @@ def _coverage(rows,sources):
         status=row.get('status')
         if not source or (source.get('side') or source.get('role'))!=row.get('side'):
             reason='操作来源尚未关联'
+        elif source.get('status') not in (None,'observed','discovered','partial'):
+            reason='Trace 来源解析失败或不可用'
         elif status in ('observed','truncated') and all(
                 type(row.get(field)) is int and row[field]>=0 for field in ('matched','omitted')):
             known.append(row)
@@ -246,6 +248,13 @@ def previews(result, *, frame_items=(), work_measurements=None):
             applications.get((row.get('source_id'),row.get('thread_id'))) or (next(iter(apps)) if len(apps)==1 else '应用未确认'),
             scope['test_case_name'],_display_ordinal(scope.get('operation_index')),scope['operation_name'])
     source_operations={}
+    # Full saved inventory owns aggregate membership, including sources whose
+    # lightweight frames were omitted from older timeline payloads.
+    for row in (result.get('operation_frame_inventory') or {}).get('operations',[]):
+        key=group_key(row)
+        if key is None:continue
+        location=(row['source_id'],key[1],_display_ordinal(key[2]),key[3])
+        source_operations[location]=None if location in source_operations and source_operations[location]!=key[0] else key[0]
     for row in payload['rows']:
         key=group_key(row)
         if key is None:continue # Keep unscoped observations in data, not an invented operation.

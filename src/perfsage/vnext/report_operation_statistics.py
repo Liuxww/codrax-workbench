@@ -17,7 +17,9 @@ def project(result):
         execution=scope.get('test_case_execution_id')
         if side not in ('target','baseline') or any(v in (None,'') for v in (app,case,ordinal,name,execution)):continue
         if row.get('status') not in ('observed','truncated'):continue
-        identity=sources.get(source,{}).get('physical_execution_identity')
+        descriptor=sources.get(source,{})
+        if descriptor.get('status') not in (None,'observed','discovered','partial'):continue
+        identity=descriptor.get('physical_execution_identity')
         if not isinstance(identity,str) or not identity:continue
         counts=[row.get(field) for field in ('frame_count','normal_frames','anomaly_frames','unmeasured_frames')]
         if any(type(v) is not int or v<0 for v in counts):continue

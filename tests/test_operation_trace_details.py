@@ -59,3 +59,20 @@ def test_plotted_statistics_missing_baseline_does_not_claim_improvement():
     html=plotted_frame_statistics(dict(target=[dict(start_ns=0,end_ns=40000000,is_jank=True)],baseline=[]))
     assert '绘制帧数</td><td>1</td><td>0</td><td>不可比较</td>' in html
     assert '帧耗时中位数</td><td>40 ms</td><td>未测量</td><td>不可比较</td>' in html
+
+
+def test_hundred_frames_partition_is_exact_and_unknown_is_not_untested():
+    from perfsage.vnext.operation_trace_details import plotted_frame_statistics
+    def frames(verdicts):
+        return [dict(start_ns=i*50000000,end_ns=i*50000000+10000000,is_jank=value)
+                for i,value in enumerate(verdicts)]
+    sides=dict(target=frames([False]*98+[True]*2),baseline=frames([False]*100))
+    html=plotted_frame_statistics(sides)
+    assert '绘制帧数</td><td>100</td><td>100</td><td>0</td>' in html
+    assert '正常帧数</td><td>98</td><td>100</td><td>-2</td>' in html
+    assert '丢帧数</td><td>2</td><td>0</td><td>2</td>' in html
+    assert '待确认帧数</td><td>0</td><td>0</td><td>0</td>' in html
+    sides['target']=frames([False]*75+[True]*2+[None]*23)
+    html=plotted_frame_statistics(sides)
+    assert '正常帧数</td><td>75</td>' in html
+    assert '待确认帧数</td><td>23</td>' in html
