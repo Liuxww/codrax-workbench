@@ -1,5 +1,12 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-22 Sleep 未确认根因展示收敛
+
+已迁移的 C++ grouping 展示投影在无法确认阻塞线程具体问题时，只输出已证实的
+“xxx被xxx阻塞”，保留已确认下游原因和递归关系。内部原始标签仍用于既有分组，
+展示不改写裁决、证据、首因顺序、计数、预算或缓存版本。Python只读取原生展示
+并增加分析身份；无职责迁移、跨语言接口或类图接口变化。冻结输出不重生成。
+
 ## 2026-10-22 OH 生命周期与点击帧匹配
 
 已迁移的 C++ 帧匹配与窗口首帧上下文共用 `oh_frame_events.h`，新增 JsUIAbility
@@ -2144,3 +2151,7 @@ pipeline_selection 使用既有字段保存实际触发阈值；接口和类图�
 新业务身份 display-period-slowest/1 与解析缓存分离；实际原生对照、边界及性能记录见维护记录。
 
 该只读结果还返回内部 target_categories，用原生精确 cause_ref 恢复旧保存结果的类别详情；Python 继续使用既有 resolve_cause 校验，不按标题拼接证据。完成绑定后从公开 ReportView 去掉内部目录，避免重复嵌入全部成员索引。coverage.unclassified_observed 明确未归入可比根因的已保存观测。仅含 Trace 内锁地址且另一侧无法对应的类别标为 unmatched_trace_local_object，缺少侧数量和 delta 保持 null，不输出新增/消失结论；跨侧即使 source_id/observation_id 相同也分别保留身份。
+
+## 2026-10-22 指定应用窗口未命中时恢复默认分析
+
+ScopePlanner 在 C++ 的实际 Fence 范围选择入口优先指定应用；无对应可分析帧时，复用未指定应用的有界时间候选和窗口自动排名，继续分析默认应用。显式 TID 约束不变。保留原生 application_check 说明未命中及 default_analysis，不以未找到结束。普通帧和启动沿既有选择及回退逻辑；无跨语言 ABI 或缓存版本变化，不恢复无关迁移，不重生冻结基线。

@@ -36,6 +36,7 @@ def _analysis_fingerprint(manifest,backend):
             fence_association=ASSOCIATION_VERSION,
             fence_submission='unlinked-fence-not-presented/1',
             fence_comp_admission='display-period-slowest/1',
+            sleep_display='blocker-relation-fallback/1',
             **({'capability_snapshot':evolution} if evolution is not None else {}),
             trace_facts=TRACE_FACT_VERSION,
             trace_parser=TRACE_PARSER_VERSION,

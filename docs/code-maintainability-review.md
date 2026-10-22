@@ -1,5 +1,30 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-22 Sleep 未确认根因只展示阻塞关系
+
+按用户指定文案，在已迁移的 C++ `unit_grouping.cpp` 展示投影中处理
+`synchronous_wait` 及未确认下游原因的 `sleep_dependency`，标题只保留
+“xxx被xxx阻塞”；已支持的具体下游原因继续追加。原始内部标签仍用于分组，
+不改首因、裁决、统计、函数身份、状态观测、贡献时长、查询范围或预算。
+Python仅增加 `sleep_display=blocker-relation-fallback/1` 分析身份，旧结果不重写，
+无跨语言 ABI／类图接口变化，无 Python 规则替代或冻结基线重生成。
+
+独立原生库的实际入口及报告投影相关测试 53 passed。C++ smoke 19 passed、
+1 failed（下面记录的既有操作清单断言），新增阻塞关系及冻结分组检查通过。
+同一合成 startup 样例的
+改动前后 finding 全字段对照只有 primary/result/hypotheses 三处原生展示标题变化，
+由“app-main被MapDataWorker阻塞，CPU执行”变为“app-main被MapDataWorker阻塞”；
+状态及贡献数据全等。最终库相关测试再次 53 passed（7.08 s）；各预热后 5 次测量
+中位 92.070→72.432 ms，仅为该合成样例
+的局部观测。日志及对照保存在 `outputs/sleep-blocker-fallback-20261022/`。
+
+完整 smoke 在 `native_analysis_unit_population_smoke.cpp:415` 的
+`source_b_rebased` 断言失败；保留其余当前源码和同一测试对象，只换回本次修改前
+的 grouping 标题实现后，同处复现。未修改该断言、冻结夹具或相关操作清单逻辑，
+未替换默认运行库或重启服务。构建期间曾有其他源码变化，变动中的候选被标准
+source snapshot 检查拒绝；随后独立库构建成功（75 个生产对象，73 命中、2 编译，
+120.227 s），通过源码与依赖摘要检查，产物为该目录的 `perfsage_vnext.dll`。
+
 ## 2026-10-22 优先级倒置详情字段接线
 
 `legacy_report_adapter._hypothesis_detail` 按既有原生合同读取父方
@@ -6351,3 +6376,11 @@ contracts.md、migration.md、uml-model.json 与04-kernel的PUML／DOT／SVG说�
 性能为每组预热1次加5次完整原生execute／预览投影小样本：原本仅主／渲染范围旧0.397s、新0.463s；原已准入最长合成旧0.412s、新0.409s，两个控制组范围与分支完全一致。新20ms样例旧0.144s、新0.453s，新增该帧CompThread真实根因调查，范围变化是本次需求的有意成本。存在主机波动，不据小样本声明4000份Trace吞吐验收。
 
 候选库、固定快照、对照JSON、代表报告结论和验证摘要位于 outputs/fence-comp-longest-20261022/；日志前缀 outputs/fence-comp-longest-20261022-。未替换运行服务原生库、未自动打开报告，加载新库并重跑后生效。
+
+### 2026-10-22 指定应用未命中时继续默认窗口分析
+
+在已迁移的 C++ ScopePlanner 范围选择入口实现：指定应用有可分析帧时保持优先；没有对应帧或未识别到应用时，复用未指定应用的有界时间候选与自动排名，继续默认分析。实际选中帧和线程决定 application_check，窗口输入的应用标签不作为已观测到该应用的证据；反查沿默认路径使用原输入标签。显式 TID 硬约束不变。普通帧和启动继续复用既有选择／回退。无新 ABI、缓存版本或默认 Python 回退，不重生冻结基线。
+
+新增真实 native-unit 对照用例覆盖缺失应用、包名尾缀、目标窗口无帧及显式 TID。契约与 ScopePlanner UML 权威模型、04-kernel 生成图同步。对话测试20项通过；工作台发布测试因当前 Python 缺少 fastapi 跳过。前三次原生构建因工作区其他原生源码在构建期间变化，被现有门禁拒绝发布，保留未完成验收状态；最终原生行为与性能结果待后续记录。
+
+本轮结束时原生验收仍未完成：第四次独立产物构建长时间未产生输出，已主动停止。unit_scopes.cpp 单元编译曾成功，但不能替代实际 ABI 行为及性能验证；默认运行库仍未更新。旧库对照复现新增回退用例失败，同时已有窗口选择用例也与旧库不匹配，不据此重生任何冻结基线。待其他并行原生修改稳定后，执行 scripts/build_vnext_native.py 的完整原生构建、tests/test_native_requested_application.py 与 tests/test_native_fence_application_load.py，并运行 tmp/benchmark_application_fallback.py 的默认/未命中对照，方可验收。

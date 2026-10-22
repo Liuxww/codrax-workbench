@@ -13,12 +13,13 @@ const context = {
   analysisResultList: rows => { received.push(rows); return '原始根因'; },
 };
 vm.createContext(context);
-vm.runInContext(helpers + frameCard, context);
+const analysisHelpers = script.slice(script.indexOf('  function targetFrameAnalysis('), start);
+vm.runInContext(helpers + analysisHelpers + frameCard, context);
 const roots = [{root_cause: '确定性结论'}];
 const candidate = {conclusion: '<script>候选</script>', reason: '<未知因果>', evidence_ids: ['fact<1>']};
 for (const matched of [true, false]) {
   const html = context.frameCard({target: {analysis_results: roots, llm_candidates: [candidate]},
-    baseline_match: {matched}, difference_results: roots}, 0);
+    baseline_match: {matched}, conclusion_mode: matched ? 'difference' : 'target', difference_results: roots}, 0);
   assert.equal(received.at(-1), roots);
   assert(html.includes('模型候选解释（待验证）'));
   assert(html.includes('不计入已确认影响统计'));

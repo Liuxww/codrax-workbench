@@ -414,12 +414,15 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
         if(!scope.observation.at("observed_application_name").null())
             return requested_application_name(text(scope.observation.at("observed_application_name")),requested)||
                 requested_application_thread(*entry.store,scope.tid,requested);
+        if(fence) {
+            if(const auto* candidates=array(application_field(planned_frame_decision(scope),"candidate_frames")))
+                for(const auto& frame:*candidates)if(requested_application_thread(*entry.store,frame.at("thread_id").integer(),requested))return true;
+            return requested_application_thread(*entry.store,scope.tid,requested);
+        }
         for(const auto* value:{&scope.observation,&scope.observation.at("scope"),
                 &application_field(scope.observation.at("metric"),"scope")})
             for(const auto* key:{"application_name","application","app_name"})
                 if(requested_application_name(text(application_field(*value,key)),requested))return true;
-        if(fence)if(const auto* candidates=array(application_field(planned_frame_decision(scope),"candidate_frames")))
-            for(const auto& frame:*candidates)if(requested_application_thread(*entry.store,frame.at("thread_id").integer(),requested))return true;
         return requested_application_thread(*entry.store,scope.tid,requested);
     };
     for(const auto& scope:plan.scopes)if(belongs(scope)&&
@@ -1707,6 +1710,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         }
     }
     Value application_selection;I application_tid=0;
+    bool default_application=text(policy.at("application_name")).empty();
     std::vector<const FrameRef*> admitted_frames;bool admitted_truncated=false;
     if((kind=="fence-gap"||kind=="fence-window")&&object(row)) {
         const auto source=source_by_identity(sources,row);I start=0,end=0,explicit_tid=0;
@@ -1744,6 +1748,16 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 if(application_tid>0) {
                     auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,application_tid);
                     admitted_truncated=temporal.truncated;admitted_frames=std::move(temporal.frames);
+                }
+                // An application preference only narrows a window when it has
+                // analyzable frames. Otherwise use the same bounded candidates
+                // and ranking as a request without an application preference.
+                if(admitted_frames.empty()) {
+                    default_application=true;
+                    auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control);
+                    admitted_truncated=temporal.truncated;admitted_frames=std::move(temporal.frames);
+                    application_selection=window_application_selection(store,admitted_frames,start,end,window_index,control);
+                    application_tid=application_selection.at("selected_thread_id").integer();
                 }
             } else {
                 application_selection=window_application_selection(store,admitted_frames,start,end,window_index,control);
@@ -1901,7 +1915,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         auto& index=(*content_indices)[*source];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(store,control);
         const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
-        const auto application_filter=text(policy.at("application_name")).empty()?text(row.at("application_name")):std::string();
+        const auto application_filter=default_application?text(row.at("application_name")):std::string();
         for(const auto& producer:index->reverse_fence(start,end,lookback,application_filter,control,&content_link_diagnostics,confirmed_application_pids)) {
             if(!application_selection.null()&&
                (application_tid<=0||!confirmed_application_pids.count(producer.pid)))continue;

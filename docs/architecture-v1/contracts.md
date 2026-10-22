@@ -43,6 +43,19 @@ frame_decision.threshold_ns 继续表示应用侧阈值；pipeline_selection.thr
 这是用户指定的业务变化；分析身份增加 `fence_submission=unlinked-fence-not-presented/1`，
 解析缓存版本、跨语言 ABI、类图接口、查询范围、预算和恢复协议不变。
 
+## 2026-10-22 Sleep 未确认根因的阻塞关系展示
+
+共用 C++ `grouping::project_cause_display`／`display_title` 对已保存阻塞线程的
+`synchronous_wait`、以及下游根因未获 supported 或无法形成具体结论的
+`sleep_dependency`，只展示“xxx被xxx阻塞”。不在标题追加“阻塞线程根因待确认”
+或调度状态摘要。已确认的下游具体原因继续追加，递归依赖保留已证实的阻塞关系。
+没有已保存阻塞线程时仍按原未知出口处理，不补造线程。
+
+状态覆盖、IO对象、贡献时长及诊断仍留在详情；原始裁决、首因顺序、分组身份、
+统计、查询范围与预算不变。Python读取原生保存的展示字段，旧保存结果不重写。
+这是用户要求的展示变化，分析身份增加 `sleep_display=blocker-relation-fallback/1`；
+解析缓存、跨语言 ABI 与类图接口不变，冻结基线不重生成。
+
 ## 2026-10-22 OH 帧事件关联扩展
 
 `native/oh_frame_events.h` 由原生帧匹配和 FrameExperienceIndex 共用，接纳完整同步
@@ -4640,8 +4653,9 @@ ScopePlanner 的应用帧发现恢复历史 `39e508e` 的窗口局部职责，C+
 不按全 Trace 负载或线程编号强选，不凭空补没有帧的主线程。source 缓存仅保存紧凑帧区间索引和真实 focus
 函数引用，窗口排名不缓存；索引构造和遍历保取消检查。
 
-明确配置的 application_name 或显式 TID 仍优先；真实显式应用无候选时保留未找到，禁止擦除显式意图后
-递归借用默认应用。输入行的人类 application_name 标签不擅自升级为进程身份过滤。
+明确配置的 application_name 或显式 TID 仍优先。2026-10-22 业务调整：指定应用无可分析帧时，
+使用未指定应用时相同的有界时间候选及自动排名，回执记录 default_analysis；不得直接结束为未找到。
+显式 TID 仍是硬范围约束，不受应用偏好回退影响。输入行的人类 application_name 标签不擅自升级为进程身份过滤。
 
 时间候选与实际管线应用帧按同来源、线程及精确起止去重；真实关联仅补充对应帧，不能删掉另一条时间候选。
 主代表、长短帧及帧起点间隔沿用既有 `perfsage_select_application_window`，撤回后加的 pipeline absolute／

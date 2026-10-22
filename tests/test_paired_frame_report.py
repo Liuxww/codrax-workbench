@@ -1,4 +1,5 @@
 from copy import deepcopy
+import pytest
 
 from perfsage.vnext.legacy_report_adapter import _frame_display_name, _project_frame_trace
 from perfsage.vnext.paired_frame_report import project_difference, conclusion_mode
@@ -38,7 +39,8 @@ def test_only_confirmed_causal_difference_can_avoid_target_fallback():
     assert conclusion_mode([{'status': 'supported', 'causal_claim': True}]) == 'difference'
 
 
-def test_report_falls_back_without_replacing_target_root():
+@pytest.mark.parametrize('baseline_jank', [False, True])
+def test_report_falls_back_without_replacing_target_root(baseline_jank):
     from perfsage.vnext.legacy_report_adapter import adapt
     target = _finding(10, 100_000_000)
     baseline = _finding(20, 2_000_000)
@@ -48,7 +50,12 @@ def test_report_falls_back_without_replacing_target_root():
                        scope=dict(application='test.app', platform='aosp', do_frame_vsync_id=frame))
     target['hypotheses'] = [dict(status='supported', mechanism='function_load', function='work',
         function_detail=dict(name='work', calls=1, exclusive_running_ns=90_000_000))]
-    target['comparison'] = dict(baseline_observation_id='b', frame_match_status='baseline_normal')
+    baseline['count'] = int(baseline_jank)
+    target['comparison'] = dict(baseline_observation_id='b',
+                               frame_match_status='baseline_jank' if baseline_jank else 'baseline_normal')
+    baseline['hypotheses'] = [dict(status='supported', mechanism='function_load', function='baseline_work',
+        function_detail=dict(name='baseline_work', calls=1, exclusive_running_ns=1_000_000))]
+    original = deepcopy((target, baseline))
     report = adapt(dict(findings=[target, baseline], metrics=[dict(metric_id='t', metric_kind='jank',
         side='target', count=1, scope=target['scope'])], groups=[dict(id='g', status='supported',
         mechanism='function_load', members=['t'], affected_metric_count=1)], formal_groups=[],
@@ -58,3 +65,18 @@ def test_report_falls_back_without_replacing_target_root():
     assert frame['target']['analysis_results'][0]['root_cause'] == 'work高负载'
     assert frame['comparison_measurements'][0]['causal_claim'] is False
     assert frame['baseline']['frame_display_name'] == 'doFrame 20'
+    assert frame['baseline']['analysis_results'][0]['root_cause'] == 'baseline_work高负载'
+    assert (target, baseline) == original
+
+
+def test_baseline_display_keeps_saved_primary_without_mutating_facts():
+    from perfsage.vnext.legacy_report_adapter import _saved_frame_conclusions
+    finding = dict(observation_id='baseline', thread_id=7, start_ns=0, end_ns=100_000_000,
+        hypotheses=[dict(status='supported', mechanism='function_load', function='baseline_work',
+            function_detail=dict(name='baseline_work', calls=1, exclusive_running_ns=50_000_000))])
+    original = deepcopy(finding)
+    rows = _saved_frame_conclusions(finding)
+    assert rows[0]['root_cause'] == 'baseline_work高负载'
+    assert rows[0]['rank'] == 1 and '50.00' in rows[0]['evidence']
+    assert finding == original
+    assert _saved_frame_conclusions(dict(observation_id='empty', hypotheses=[])) == []

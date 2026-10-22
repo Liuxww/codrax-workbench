@@ -71,6 +71,19 @@ def test_subject_source_is_current_source_not_prior_cache(tmp_path):
     assert subject["call_ref"]["source_id"] == "other-source"
 
 
+def test_unconfirmed_sleep_only_displays_observed_blocking_relation(tmp_path):
+    from perfsage.analysis.results import _hypothesis_title, wait_evidence_text
+    finding = _run(tmp_path, calls=False)
+    cause = next(row for row in finding["hypotheses"] if row["mechanism"] == "synchronous_wait")
+    assert cause["status"] == "insufficient"
+    detail = cause["sleep_detail"]
+    assert detail["blocker_state_observation"]["summary"] == "CPU执行"
+    assert cause["root_cause_display"]["title"] == "app-main被MapDataWorker阻塞"
+    assert _hypothesis_title(cause) == "app-main被MapDataWorker阻塞"
+    assert "CPU执行" in wait_evidence_text(cause)
+    assert detail["contribution_ns"] > 0
+
+
 def test_actual_native_execute_receipt_reduce_builds_cross_app_cause_directory(tmp_path):
     from contextlib import nullcontext
     from perfsage.vnext.native_checkpoints import _save_outcome
