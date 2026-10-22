@@ -54,9 +54,27 @@ assert(!outcome.includes('应用分布')&&!outcome.includes('优化建议'));
 console.log('window directory: window units, exact card navigation, saved noncausal outcome retained');
 
 const distribution={id:'root-ops',operation_distribution:Array.from({length:12},(_,i)=>({app_name:'app',test_case_name:'case',operation_index:i,operation_name:'op-'+i,observation_count:12-i,source_count:1}))};
+const operationTable=ui.rootDistribution(distribution,'operation');
+assert(!operationTable.includes('Trace来源'));
+assert.equal((operationTable.match(/<th>/g)||[]).length,4);
+assert.equal((operationTable.match(/<td>/g)||[]).length,20);
+assert(ui.rootDistribution(category,'application').includes('Trace来源'));
 assert(ui.rootDistribution(distribution,'operation').includes('op-4'));
 assert(!ui.rootDistribution(distribution,'operation').includes('op-5'));
 assert(ui.rootDistribution(distribution,'operation',1).includes('op-5'));
 assert(!ui.rootDistribution(distribution,'operation',1).includes('op-10'));
 assert(ui.rootDistribution(distribution,'operation',99).includes('op-11'));
 console.log('Root operation distribution: five-row pages and bounds passed');
+
+const overallData={cases:[
+  {id:'small',title:'Small',member_count:2},
+  {id:'large',title:'Large',member_count:12},
+  {id:'tie',title:'Tie',member_count:2},
+  {id:'window',title:'Window',member_count:99,native_window_outcome:true},
+  {id:'zero',title:'Zero'},
+]};
+const overallBefore=JSON.stringify(overallData),overallHtml=ui.overallMarkup(overallData);
+assert.deepEqual([...overallHtml.matchAll(/data-root-select="([^"]+)"/g)].map(match=>match[1]),['large','small','tie','zero']);
+assert.equal(JSON.stringify(overallData),overallBefore);
+assert(!ui.overallMarkup({cases:[]}).includes('root-overall-row'));
+console.log('Overall root distribution: descending member count, stable ties and saved input preserved');
