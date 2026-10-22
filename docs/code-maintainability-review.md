@@ -1,5 +1,30 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-22 Sleep 未确认根因只展示阻塞关系
+
+按用户指定文案，在已迁移的 C++ `unit_grouping.cpp` 展示投影中处理
+`synchronous_wait` 及未确认下游原因的 `sleep_dependency`，标题只保留
+“xxx被xxx阻塞”；已支持的具体下游原因继续追加。原始内部标签仍用于分组，
+不改首因、裁决、统计、函数身份、状态观测、贡献时长、查询范围或预算。
+Python仅增加 `sleep_display=blocker-relation-fallback/1` 分析身份，旧结果不重写，
+无跨语言 ABI／类图接口变化，无 Python 规则替代或冻结基线重生成。
+
+独立原生库的实际入口及报告投影相关测试 53 passed。C++ smoke 19 passed、
+1 failed（下面记录的既有操作清单断言），新增阻塞关系及冻结分组检查通过。
+同一合成 startup 样例的
+改动前后 finding 全字段对照只有 primary/result/hypotheses 三处原生展示标题变化，
+由“app-main被MapDataWorker阻塞，CPU执行”变为“app-main被MapDataWorker阻塞”；
+状态及贡献数据全等。最终库相关测试再次 53 passed（7.08 s）；各预热后 5 次测量
+中位 92.070→72.432 ms，仅为该合成样例
+的局部观测。日志及对照保存在 `outputs/sleep-blocker-fallback-20261022/`。
+
+完整 smoke 在 `native_analysis_unit_population_smoke.cpp:415` 的
+`source_b_rebased` 断言失败；保留其余当前源码和同一测试对象，只换回本次修改前
+的 grouping 标题实现后，同处复现。未修改该断言、冻结夹具或相关操作清单逻辑，
+未替换默认运行库或重启服务。构建期间曾有其他源码变化，变动中的候选被标准
+source snapshot 检查拒绝；随后独立库构建成功（75 个生产对象，73 命中、2 编译，
+120.227 s），通过源码与依赖摘要检查，产物为该目录的 `perfsage_vnext.dll`。
+
 ## 2026-10-22 优先级倒置详情字段接线
 
 `legacy_report_adapter._hypothesis_detail` 按既有原生合同读取父方

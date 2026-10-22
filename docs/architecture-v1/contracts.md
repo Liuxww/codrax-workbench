@@ -1,5 +1,18 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-22 Sleep 未确认根因的阻塞关系展示
+
+共用 C++ `grouping::project_cause_display`／`display_title` 对已保存阻塞线程的
+`synchronous_wait`、以及下游根因未获 supported 或无法形成具体结论的
+`sleep_dependency`，只展示“xxx被xxx阻塞”。不在标题追加“阻塞线程根因待确认”
+或调度状态摘要。已确认的下游具体原因继续追加，递归依赖保留已证实的阻塞关系。
+没有已保存阻塞线程时仍按原未知出口处理，不补造线程。
+
+状态覆盖、IO对象、贡献时长及诊断仍留在详情；原始裁决、首因顺序、分组身份、
+统计、查询范围与预算不变。Python读取原生保存的展示字段，旧保存结果不重写。
+这是用户要求的展示变化，分析身份增加 `sleep_display=blocker-relation-fallback/1`；
+解析缓存、跨语言 ABI 与类图接口不变，冻结基线不重生成。
+
 ## 2026-10-22 OH 帧事件关联扩展
 
 `native/oh_frame_events.h` 由原生帧匹配和 FrameExperienceIndex 共用，接纳完整同步

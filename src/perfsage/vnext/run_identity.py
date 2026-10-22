@@ -34,6 +34,7 @@ def _analysis_fingerprint(manifest,backend):
             target_admission=target_admission_version,
             public_mechanisms=public_mechanism_baseline()['version'],
             fence_association=ASSOCIATION_VERSION,
+            sleep_display='blocker-relation-fallback/1',
             **({'capability_snapshot':evolution} if evolution is not None else {}),
             trace_facts=TRACE_FACT_VERSION,
             trace_parser=TRACE_PARSER_VERSION,
