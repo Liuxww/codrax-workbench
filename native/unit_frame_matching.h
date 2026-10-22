@@ -10,6 +10,8 @@ struct FrameMatchPlan {
     std::vector<ScopeRequest> references;
     std::map<std::size_t,V> by_target_scope;
 };
+A project_operation_timeline_events(const SourceSet&,const ScopePlan&,
+    const OperationInventory&,const V& comparison_input,const ControlView&);
 // Narrow numerical/business contract, also used by synthetic parity tests.
 // Inputs are compact enriched frames, never serialized Trace event sets.
 V match_frame_population(const V& target,const V& baseline,const V& selected,

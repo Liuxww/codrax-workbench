@@ -4515,7 +4515,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     std::map<std::string,V> operations;
     std::map<std::string,std::map<std::string,V>> operation_frames;
     std::map<std::string,V> unassigned_frames;
-    std::map<std::string,V> operation_observation_rows;
+    std::map<std::string,V> operation_observation_rows,operation_timeline_events;
     std::map<std::string,V> operation_observation_coverage;
     std::map<std::string,OperationAlignmentAggregate> operation_observation_alignment;
     std::map<std::string,V> base_measurement_scopes,deep_initial_requests,selected_history_rows;
@@ -4821,6 +4821,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         if(!operation_observations&&operation_inventory)
             operation_observations=get(*operation_inventory,"operation_frame_observations");
         if(operation_observations&&object(operation_observations)) {
+            if(const auto* events=array(get(*operation_observations,"events")))for(const auto& event:*events) {
+                if(belongs_to_unit(event))operation_timeline_events.emplace(event.json(),event);
+            }
             if(operation_observation_mode.empty())operation_observation_mode=str(*operation_observations,"mode");
             if(const auto* rows=array(get(*operation_observations,"rows")))for(const auto& source_row:*rows) {
                 auto row=source_row;const auto source=first_string(row,{"source_id"});
@@ -5932,6 +5935,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         return li==ri?first_string(left,{"source_id"})<first_string(right,{"source_id"}):li<ri;
     });
     V operation_observations=O{{"schema","operation-frame-observations/1"},
+        {"events",[&](){A events;for(const auto& row:operation_timeline_events)events.push_back(row.second);return V(std::move(events));}()},
         {"rows",V(std::move(global_operation_observation_rows))},
         {"coverage",V(std::move(global_operation_coverage))},{"alignment",V(std::move(global_operation_alignment))},
         {"behavior_findings",A{}},{"omitted",0},{"unscoped",operation_observation_unscoped},

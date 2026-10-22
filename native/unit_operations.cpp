@@ -1,4 +1,5 @@
 #include "unit_operations_detail.h"
+#include "unit_frame_matching.h"
 
 #include <filesystem>
 #include <map>
@@ -523,6 +524,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     const V* config=manifest?get(*manifest,"config"):nullptr;
     const auto mode=config?first_string(get(*config,"jank_detection")?*get(*config,"jank_detection"):V::object(),{"mode"}):std::string();
     V observations=V(O{{"schema","operation-frame-observations/1"},
+        {"events",project_operation_timeline_events(sources,plan,result,comparison_input,control)},
         {"rows",V(std::move(operation_frame_rows))},{"coverage",V(std::move(operation_coverage))},
         {"alignment",V(std::move(alignment))},{"behavior_findings",V::array()},
         {"omitted",0},{"unscoped",static_cast<std::int64_t>(frame_count-assigned_count)},

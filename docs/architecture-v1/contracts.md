@@ -4712,3 +4712,7 @@ operation_report.previews 可接收可选 work_measurements，调用方传既有
 新增 `perfsage_saved_operation_statistics(int64 rows[n][10], n, groups, double output[groups][16])` 窄接口：输入 group/side/保存的physical_execution_identity编号/来源区间编号/总帧/正常/异常/未知/操作起止；C++ 负责区间去重、物理执行去重、整数计数、中位操作时长、已测帧丢帧率与双侧差值。缺失时长用起止同时-1，空侧比率/中位数为NaN。输出前10格为执行/总帧/正常/异常/未知的目标基线交错值，后6格为目标中位数、基线中位数、时长差、目标率、基线率、率差。输入计数一致性与精确double整数边界拒绝；无Python统计回退。此为单独报告投影：不覆盖保存的operation_execution_comparisons或其统计基线。
 
 在线报告在脱敏前保留 IO 文件的不可逆身份，用于区分不同路径的同名文件；显示仍走既有脱敏，不以脱敏后的basename合并对象。特殊帧仅透传已保存明确标签或精确同帧的既有原生体验分类枚举，不在报告内扫描Trace/猜测操作名。原生未提供的后台/滑动标签维持未知。正式发布和Workbench在线投影共用相同接线，优化方案输出继续暂停。
+
+### 2026-10-22 操作时序事件标记
+
+`operation_frame_observations.events` 为原生保存的展示事实：source_id、side、operation_id、scope、thread_name、event_type、event_start_time_us（Trace 微秒）及可选 semantic_identity。C++ `project_operation_timeline_events` 与帧匹配复用同一个 observed_events 识别器，保留既有点击/滑动/手势、Activity Start/Resume/Pause/Stop、应用绑定与明确输入的导航/窗口焦点语义；不新增名称猜测规则。按已接纳来源、应用及操作半开区间保存，事件每操作最多256条，溢出独立保存 omitted。归约仅合并属于本单元的事件，按完整身份去重。Python只做来源/业务身份校验、既有时钟原点投影及SVG绘制，不查询Trace或分类原始调用。标记不参与重新选择帧对应、根因、异常窗口或影响统计；历史无events字段保持缺失，不补零或暗示事件未发生。

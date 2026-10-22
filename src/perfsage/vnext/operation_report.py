@@ -317,9 +317,13 @@ def previews(result, *, frame_items=(), work_measurements=None):
         for execution,sides in sorted(executions.items()):
             if execution not in problem_executions[(app,case,ordinal,operation)]:continue
             from .frame_comparison_scope import operation_origins
-            mapped={}
+            mapped={};event_rows={};event_omitted=0
+            from .operation_event_report import for_execution
             for side,frames in sides.items():
                 origins=operation_origins(frames,sources)
+                event_rows[side],omitted=for_execution(payload.get('events',[]),frames,origins,
+                    app=app,case=case,ordinal=ordinal,operation=operation,execution=execution,side=side)
+                event_omitted+=omitted
                 mapped[side]=[dict(frame_id=frame['source_id']+':'+str(index),
                     frame_start_time_us=frame['start_ns']/1000-origins[frame['source_id']],
                     frame_duration_ms=(frame['end_ns']-frame['start_ns'])/1e6,
@@ -327,6 +331,12 @@ def previews(result, *, frame_items=(), work_measurements=None):
                     _jank=frame['is_jank'],function_name=frame['name'],trace_id=frame['source_id'])
                     for index,frame in enumerate(frames)]
             model=build_trial(mapped['target'],mapped['baseline'])
+            # Markers use each side's real operation-relative time. They do not
+            # alter saved frame correspondence or select different zoom windows.
+            from ..operation_timeline import _prepare,event_legend
+            for side in sides:model[side]['events']=_prepare(mapped[side],event_rows[side])['events']
+            for window in model['windows']:
+                for side in sides:window[side+'_events']=model[side]['events']
             body+='<section class="timeline-trial operation-execution" data-operation-capture="%s"><h3>执行 %s</h3>'%(text(execution),text(execution))
             covered=[row for row in cover_groups[(app,case,ordinal,operation)] if str(row['scope']['test_case_execution_id'])==execution]
             labels=[]
@@ -355,7 +365,9 @@ def previews(result, *, frame_items=(), work_measurements=None):
                             '，匹配总数尚未确认。' if known else '，匹配帧数尚未确认。')
                     if not sides[side]:message+='未保留可展示帧，不能判断正常。'
                     body+='<p class="operation-coverage">%s：%s</p>'%(label,escape(message))
-            body+=_overview(model,execution)
+            body+=event_legend(model)+_overview(model,execution)
+            if not any(event_rows.values()):body+='<p class="timeline-empty">未保存本执行的生命周期或输入事件标记，不能据此判断事件未发生。</p>'
+            if event_omitted:body+='<p class="timeline-empty">事件标记超过保存上限，省略 %d 个。</p>'%event_omitted
             body+='<details class="operation-sources"><summary>查看来源片段</summary>'
             for side,frames in sides.items():
                 names=list(dict.fromkeys(sources.get(f['source_id'],{}).get('capture_name') or f['source_id'] for f in frames))

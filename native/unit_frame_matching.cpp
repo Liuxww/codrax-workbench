@@ -476,10 +476,15 @@ V provider_for(const V& input,const std::string& source_id,const std::string& si
     }}
     return result;
 }
-void annotate_events(A& frames,const V& source_events,const facts::Store& store,const std::string& app,const std::set<std::int64_t>& frame_threads,double origin,bool operation) {
+A observed_events(const V& source_events,const facts::Store& store,const std::string& app,const std::set<std::int64_t>& frame_threads,double origin,bool operation,const A* extracted=nullptr) {
     A events;if(const auto* rows=array(&source_events))for(const auto& row:*rows){auto kind=first_string(row,{"event_type","type","status"});if(kind=="lifecycle"||kind=="interaction"||kind=="input")kind=first_string(row,{"status","type"});if(kind!="click"&&kind!="swipe"&&kind!="gesture"&&kind!="bind"&&kind!="start"&&kind!="resume"&&kind!="pause"&&kind!="stop"&&kind!="navigation"&&kind!="window_focus")continue;const auto t=num_at(row,"event_start_time_us").value_or(value(row,"timestamp",std::numeric_limits<double>::quiet_NaN()));if(!std::isfinite(t)||str(row,"thread_name")!=app)continue;events.emplace_back(O{{"kind",kind},{"timestamp",t-(operation?origin:0.)},{"meaning",first_string(row,{"semantic_identity","activity_name","component_name"})}});}
     const auto interaction=[](const std::string& kind){return kind=="click"||kind=="swipe"||kind=="gesture";};
     const auto append_extracted=[&](const std::string& kind,double stamp){for(const auto& previous:events)if(((interaction(kind)&&interaction(str(previous,"kind")))||kind==str(previous,"kind"))&&std::abs(value(previous,"timestamp")-stamp)<=1000.)return;events.emplace_back(O{{"kind",kind},{"timestamp",stamp},{"meaning",""}});};
+    if(extracted) {
+        for(const auto& event:*extracted)append_extracted(str(event,"kind"),value(event,"timestamp"));
+        std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});
+        return events;
+    }
     std::set<std::int64_t> selected=frame_threads;for(const auto& p:store.thread_names())if(p.second==app||(p.second.size()>=8&&app.size()>=p.second.size()&&app.compare(app.size()-p.second.size(),p.second.size(),p.second)==0))selected.insert(p.first);
     static const std::regex lifecycle("^Activity(Start|Resume|Pause|Pasue|Stop)$",std::regex::icase),action("ACTION_(DOWN|MOVE|UP|CANCEL)",std::regex::icase);
     for(const auto tid:selected){int moves=-1;for(const auto& call:store.function_rows(tid)){std::string kind;std::smatch match;if(std::regex_match(call.name,match,lifecycle)){kind=match[1].str();std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});if(kind=="pasue")kind="pause";}else if(call.name=="bindApplication")kind="bind";else if(std::regex_search(call.name,match,action)){auto act=match[1].str();std::transform(act.begin(),act.end(),act.begin(),[](unsigned char c){return char(std::toupper(c));});if(act=="DOWN")moves=0;else if(act=="MOVE"&&moves>=0)++moves;else if(act=="CANCEL")moves=-1;else if(act=="UP"&&moves>=0){kind=moves?"swipe":"click";moves=-1;}}if(!kind.empty())append_extracted(kind,double(call.start)/1000.-(operation?origin:0.));}}
@@ -489,13 +494,67 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
     for(const auto& thread:store.function_threads()){const auto* name=store.thread_name(thread.first);if(!name||name->find("InputDispatcher")==std::string::npos)continue;for(const auto& call:thread.second){std::smatch match;if(!std::regex_search(call.name,match,publish))continue;auto channel=match[1].str();auto lower=channel;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});if(lower.find(app_lower)==std::string::npos)continue;try{numeric.push_back({double(call.start)/1000.-(operation?origin:0.),thread.first,channel,std::stoi(match[2].str())});}catch(const std::out_of_range&){}}}
     std::sort(numeric.begin(),numeric.end(),[](const auto& x,const auto& y){return std::tie(x.stamp,x.tid,x.channel,x.action)<std::tie(y.stamp,y.tid,y.channel,y.action);});std::map<std::pair<std::int64_t,std::string>,int> gestures;
     for(const auto& m:numeric){const auto id=std::make_pair(m.tid,m.channel);if(m.action==0)gestures[id]=0;else if(m.action==2&&gestures.count(id))++gestures[id];else if(m.action==1||m.action==3){const auto previous=gestures.find(id);if(previous==gestures.end())continue;if(m.action==1)append_extracted(previous->second?"gesture":"click",m.stamp);gestures.erase(previous);}}
-    std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});std::map<double,std::size_t> duplicates;for(const auto& e:events)++duplicates[value(e,"timestamp")];std::map<std::string,int> ordinal;A annotated;for(auto& e:events){const auto kind=str(e,"kind");e["ordinal"]=++ordinal[kind];annotated.push_back(e);}
+    std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});
+    return events;
+}
+void annotate_events(A& frames,const V& source_events,const facts::Store& store,const std::string& app,const std::set<std::int64_t>& frame_threads,double origin,bool operation) {
+    auto events=observed_events(source_events,store,app,frame_threads,origin,operation);
+    const auto interaction=[](const std::string& kind){return kind=="click"||kind=="swipe"||kind=="gesture";};
+    std::map<double,std::size_t> duplicates;for(const auto& e:events)++duplicates[value(e,"timestamp")];std::map<std::string,int> ordinal;A annotated;for(auto& e:events){const auto kind=str(e,"kind");e["ordinal"]=++ordinal[kind];annotated.push_back(e);}
     std::map<double,std::size_t> input_duplicates,lifecycle_duplicates;for(const auto& e:events)++(interaction(str(e,"kind"))?input_duplicates:lifecycle_duplicates)[value(e,"timestamp")];
     const bool ambiguous_input=std::any_of(input_duplicates.begin(),input_duplicates.end(),[](const auto& p){return p.second>1;});
     std::map<std::string,int> semantic_ordinals;A semantic;for(const auto& e:annotated)if(!str(e,"meaning").empty()&&duplicates[value(e,"timestamp")]==1){const auto kind=str(e,"kind"),meaning=str(e,"meaning");semantic.emplace_back(O{{"identity",A{kind,meaning,++semantic_ordinals[kind+"\n"+meaning]}},{"offset_us",operation?value(e,"timestamp"):value(e,"timestamp")-origin}});}
     for(auto& f:frames){const auto stamp=value(f,"kernel_time");const V* input=nullptr,*phase=nullptr;for(const auto& e:annotated){const auto t=value(e,"timestamp");const auto kind=str(e,"kind");if((kind=="click"||kind=="swipe"||kind=="gesture")&&t<stamp)input=&e;if((kind=="bind"||kind=="start"||kind=="resume"||kind=="pause"||kind=="stop")&&t<=stamp)phase=&e;}
         if(input&&!ambiguous_input){std::size_t frame_gap=0;for(const auto& previous:frames)if(value(previous,"kernel_time")>value(*input,"timestamp")&&value(previous,"kernel_time")<stamp)++frame_gap;f["_interaction_v2"]=O{{"anchor",A{str(*input,"kind"),copy(get(*input,"ordinal"))}},{"offset_us",stamp-value(*input,"timestamp")},{"frame_gap",std::int64_t(frame_gap)}};}if(phase&&lifecycle_duplicates[value(*phase,"timestamp")]==1){f["_lifecycle_anchor"]=A{str(*phase,"kind"),copy(get(*phase,"ordinal"))};f["_lifecycle_offset_us"]=stamp-value(*phase,"timestamp");if(!str(*phase,"meaning").empty())f["_lifecycle_semantic_identity"]=str(*phase,"meaning");}A active;std::map<std::string,V> latest;for(const auto& e:semantic)if(value(e,"offset_us")<=value(f,"_operation_offset_us")){const auto* id=array(get(e,"identity"));latest[string(&(*id)[0])+"\n"+string(&(*id)[1])]=e;}for(const auto& p:latest)active.push_back(p.second);std::stable_sort(active.begin(),active.end(),[](const V& x,const V& y){return value(x,"offset_us")<value(y,"offset_us");});if(active.size()>16)active.erase(active.begin(),active.end()-16);f["_semantic_events"]=std::move(active);}
 }
+}
+
+A project_operation_timeline_events(const SourceSet& sources,const ScopePlan& plan,
+        const OperationInventory& inventory,const V& input,const ControlView& control) {
+    A result;
+    // Cache extracted Trace events once per source/application, without copying Trace facts.
+    std::map<std::pair<std::size_t,std::string>,A> extracted;
+    std::map<std::pair<std::size_t,std::string>,std::set<std::int64_t>> source_app_threads;
+    if(plan.frames)for(const auto& frame:plan.frames->rows)
+        if(frame.application_code>=0&&std::size_t(frame.application_code)<plan.frames->applications.size())
+            source_app_threads[{frame.source_index,plan.frames->applications[std::size_t(frame.application_code)]}].insert(frame.tid);
+    std::map<std::pair<std::size_t,std::string>,std::set<std::int64_t>> operation_threads;
+    for(std::size_t i=0;i<inventory.frame_operation_keys.size();++i)
+        operation_threads[{plan.frames->rows[i].source_index,inventory.frame_operation_keys[i]}].insert(plan.frames->rows[i].tid);
+    for(const auto& operation:inventory.operations) {
+        check_cancelled(control);
+        if(!operation.start_ns||!operation.end_ns||operation.source_index>=sources.entries.size())continue;
+        const auto& source=sources.entries[operation.source_index];if(!source.store)continue;
+        auto app=first_string(operation.scope,{"application","application_name","app_name"});
+        const auto& tids=operation_threads[{operation.source_index,operation.identity}];
+        const auto* counts=array(get(plan.frame_inventory,"source_counts"));
+        if(app.empty()&&counts)for(const auto& row:*counts) {
+            if(str(row,"source_id")!=operation.source_id)continue;
+            const auto* apps=array(get(row,"applications"));
+            if(apps&&apps->size()==1)app=string(&apps->front());
+        }
+        if(app.empty())continue;
+        const auto key=std::make_pair(operation.source_index,app);
+        auto found=extracted.find(key);
+        if(found==extracted.end())found=extracted.emplace(key,observed_events(V::array(),*source.store,app,source_app_threads[key],0,false)).first;
+        // Provider events retain exact case/execution/operation admission.
+        auto events=observed_events(provider_for(input,operation.source_id,operation.side,operation.scope),
+            *source.store,app,tids,0,false,&found->second);
+        // Common provider precedence and 1 ms duplicate policy; no second classifier.
+        std::size_t saved=0,omitted=0;
+        for(const auto& event:events) {
+            const auto stamp=value(event,"timestamp");
+            if(stamp<double(*operation.start_ns)/1000.||stamp>=double(*operation.end_ns)/1000.)continue;
+            if(saved==256){++omitted;continue;}
+            result.emplace_back(O{{"source_id",operation.source_id},{"side",operation.side},
+                {"operation_id",operation.identity},{"scope",operation.scope},{"thread_name",app},
+                {"event_type",str(event,"kind")},{"event_start_time_us",stamp},
+                {"semantic_identity",str(event,"meaning")}});++saved;
+        }
+        if(omitted)result.emplace_back(O{{"source_id",operation.source_id},{"side",operation.side},
+            {"operation_id",operation.identity},{"scope",operation.scope},{"omitted",std::int64_t(omitted)}});
+    }
+    return result;
 }
 
 FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan,const OperationInventory& operations,const V& input,const ControlView& control) {

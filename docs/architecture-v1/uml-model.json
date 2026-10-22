@@ -1152,6 +1152,7 @@
         "project application_checks into overview; native absence/ambiguity keeps default results",
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
         "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
+        "saved operation events: native shared observed_events -> half-open operation markers -> reduce -> SVG; source/app/execution isolated; display only, no rematching",
         "render(view): ArtifactRef",
         "bind native calculations to frozen input rows; restore order including failed rows",
         "Python envelope / audit graph only; no root, coverage or impact recomputation",

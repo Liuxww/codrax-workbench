@@ -9,15 +9,16 @@ from .timeline_windows import select_timeline_windows
 from .timeline_axis import TimeAxis
 
 
-COLORS = dict(click='#7c3aed', swipe='#0f9d8a', start='#16a34a', resume='#22c55e',
-              pause='#f59e0b', stop='#64748b')
-LABELS = dict(click='点击', swipe='滑动', start='生命周期 Start', resume='生命周期 Resume',
-              pause='生命周期 Pause', stop='生命周期 Stop')
+COLORS = dict(click='#7c3aed', swipe='#0f9d8a', gesture='#0f9d8a', bind='#0891b2', start='#16a34a', resume='#22c55e',
+              pause='#f59e0b', stop='#64748b',navigation='#db2777',window_focus='#2563eb')
+LABELS = dict(click='点击', swipe='滑动', gesture='手势', bind='应用绑定', start='生命周期 Start', resume='生命周期 Resume',
+              pause='生命周期 Pause', stop='生命周期 Stop',navigation='页面导航',window_focus='窗口焦点切换')
 LEFT, WIDTH, BINS = 105, 820, 80
 STYLE = """
 .frame-timeline .timeline-trial{border:1px solid #dbe3ec;border-radius:8px;padding:12px;margin:14px 0;background:#fff}
 .frame-timeline .timeline-heading{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;font-size:13px}
 .frame-timeline .timeline-heading strong{font-size:13px}.frame-timeline .timeline-heading .regression{color:#c62828;font-weight:700}
+.frame-timeline .timeline-legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px;margin:8px 0}.frame-timeline .timeline-legend span{display:inline-flex;gap:5px;align-items:center}.frame-timeline .timeline-swatch{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--legend-color,#64748b)}
 .frame-timeline .timeline-traces{margin-left:auto;position:relative;font-size:12px}
 .frame-timeline .timeline-traces summary{cursor:pointer;color:#2456a6;padding:6px}
 .frame-timeline .timeline-traces ul{position:absolute;right:0;top:100%;z-index:2;min-width:240px;max-width:420px;max-height:260px;overflow:auto;list-style:none;margin:0;padding:10px;background:white;border:1px solid #dbe3ec;border-radius:6px;box-shadow:0 4px 14px #0002}
@@ -234,10 +235,22 @@ def _event_marks(events, origin, start, end, y, axis=None):
         stamp = members[0]['_t']-origin
         x = axis.x(stamp) if axis else LEFT+WIDTH*(stamp-start)/max(.001, end-start)
         hint = '%s · %.2f ms' % (LABELS.get(kind, kind), stamp)
+        meanings=list(dict.fromkeys(str(event.get('semantic_identity')) for event in members if event.get('semantic_identity')))
+        if meanings:hint+=' · '+'、'.join(meanings)
         if len(members)>1:
             hint += '～%.2f ms · %d 个事件' % (members[-1]['_t']-origin, len(members))
-        html += '<circle class="timeline-event" cx="%.2f" cy="%d" r="3" fill="%s"><title>%s</title></circle>' % (x, y, COLORS.get(kind, '#334155'), text(hint))
+        color=COLORS.get(kind,'#334155')
+        html+='<g class="timeline-event" data-event-kind="%s" role="img" aria-label="%s"><title>%s</title><line x1="%.2f" x2="%.2f" y1="%d" y2="%d" stroke="%s" stroke-dasharray="2 2"/>'%(text(kind),text(hint),text(hint),x,x,y-24,y-4,color)
+        html+='<circle cx="%.2f" cy="%d" r="4" fill="%s"/></g>'%(x,y,color)
     return html
+
+
+def event_legend(model):
+    kinds=dict.fromkeys(event['_kind'] for side in ('target','baseline') for event in model[side]['events'])
+    if not kinds:return ''
+    return '<div class="timeline-legend" aria-label="事件标记图例">'+''.join(
+        '<span><i class="timeline-swatch" style="--legend-color:%s"></i>%s</span>'%(COLORS.get(kind,'#334155'),text(LABELS.get(kind,kind)))
+        for kind in kinds)+'</div><p class="timeline-fold-note">圆点与虚线表示已记录事件的位置；悬停查看类型、操作内时间与组件。密集同类标记按显示位置合并，不表示逐帧对应。</p>'
 
 
 def _overview(model, trial):
@@ -263,7 +276,6 @@ def _overview(model, trial):
             unknown=any(row.get('_jank') is None for row in rows)
             color='#c65d51' if count else '#d6a545' if unknown else '#477ac0' if side=='target' else '#a4b1c2'
             html += '<rect class="timeline-frame" x="%.2f" y="%d" width="%.2f" height="16" rx="2" fill="%s"><title>%s</title></rect>' % (x,y,max(1,axis.x(end)-axis.x(start)),color,text(_hint(rows)))
-        html += _event_marks(lane['events'], 0, 0, span, y+23, axis)
     for index, window in enumerate(model['windows']):
         for side, top in (('target', 29), ('baseline', 89)):
             segment = window['segment']
@@ -280,6 +292,8 @@ def _overview(model, trial):
                 continue
             x, width = axis.x(start), max(3, axis.x(end)-axis.x(start))
             html += '<g class="timeline-window" role="button" tabindex="0" data-timeline-select="%d" aria-label="查看区间 %d"><rect class="difference-window" data-kind="%s" data-trial="%s" x="%.2f" y="%d" width="%.2f" height="51" fill="#f6c86d" fill-opacity=".20" stroke="none"/><title>区间 %d · %s</title></g>' % (index, index+1, window['kind'], text(trial), x, top, width, index+1, text(segment['label']))
+    for side,y in (('target',83),('baseline',143)):
+        html+=_event_marks(model[side]['events'],0,0,span,y,axis)
     return html+axis.marks(28,145)+'</svg></div>'+axis.note()
 
 
@@ -332,6 +346,7 @@ def _detail(window, index):
                     continue
                 height = max(2, 45*max(row['_d'] for row in items)/peak)
                 html += '<rect class="timeline-frame" x="%.2f" y="%.2f" width="3" height="%.2f" fill="%s"><title>%s</title></rect>' % (min(LEFT+WIDTH-3,axis.x(min(r['_t'] for r in items)-origin)+shift), y-height, height, color, text(_hint(items)))
+        html += _event_marks(window.get(side+'_events',()),origin,low,high,y+25,axis)
         html += '<text x="105" y="%d" font-size="11" fill="#64748b">%d 帧 · 丢帧 %d 帧 · 最大耗时 %.2f ms</text>' % (y+17, len(rows), sum(bool(r['_jank']) for r in rows), max(r['_d'] for r in rows))
     html += '<text x="925" y="35" text-anchor="end" font-size="11" fill="#64748b">柱高：帧耗时（共同上限 %.2f ms）</text>' % peak
     if axes['target'] is axes['baseline']:
