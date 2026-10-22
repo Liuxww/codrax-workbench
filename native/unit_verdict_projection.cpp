@@ -408,7 +408,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const perfsage::analysis::EvidencePacket& packet,const PerfsageFrameOutput& output,
         const PerfsageFrameNode& node,const PerfsageRunningResult* running,
         const Value& query_metadata,const Value& policy,
-        const std::vector<FunctionDelta>* function_deltas) {
+        const std::vector<FunctionDelta>* function_deltas,I impact_minimum) {
     const auto duration=std::max<I>(0,scope.end_ns-scope.start_ns);
     const auto primary_state=output.plans[0];
     if(primary_state<0||primary_state>=5)throw std::runtime_error("native frame returned invalid primary state");
@@ -442,7 +442,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto role=link.role;
         if(role=="render"||role=="renderthread"||role=="render_thread")render_tid=link.tid;
     }
-    const auto required=perfsage::unit::scoped_impact_threshold(scope);
+    const auto required=impact_minimum>=0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
     evidence_value["public_mechanisms"]=packet.public_explanations(scope.start_ns,scope.end_ns,
         I(required),scope.tid,frame_identity,scope.tid,render_tid);
     const bool running_function_unconfirmed=!no_positive_pair&&primary_state==0&&

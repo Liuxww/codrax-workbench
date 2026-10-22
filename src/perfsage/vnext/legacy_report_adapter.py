@@ -610,7 +610,7 @@ def _mark_supplementary_frame_causes(window,finding,causes,primary_rank=1):
     return window
 
 
-def _hypothesis_detail(hypothesis):
+def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
     from .report_units import duration_text_ms
     if hypothesis.get('network_detail'):return duration_text_ms(hypothesis.get('reason'))
     if hypothesis.get('source') in ('window_observation','window_execution'):
@@ -631,18 +631,20 @@ def _hypothesis_detail(hypothesis):
     if hypothesis.get('mechanism')=='lock_contention':
         detail=hypothesis.get('wait_detail') or {}
         from ..analysis.result_formatting import impact_text
+        impact=(dict(impact_duration_ns=impact_override_ns) if impact_override_ns is not None else detail)
         if detail.get('lock_kind')=='java_monitor':
             return 'Java锁等待：%s，影响时长 %s' % (
-                detail.get('caller') or '位置未知',impact_text(detail,hypothesis))
+                detail.get('caller') or '位置未知',impact_text(impact,hypothesis))
         return '%s：影响时长 %s' % (
-            normalize_caller_symbol(detail.get('caller')) or '未知caller',impact_text(detail,hypothesis))
+            normalize_caller_symbol(detail.get('caller')) or '未知caller',impact_text(impact,hypothesis))
     if hypothesis.get('mechanism')=='io_blocking':
         detail=hypothesis.get('io_detail') or {}
         from ..analysis.result_formatting import impact_text,io_object_label
+        impact=(dict(impact_duration_ns=impact_override_ns) if impact_override_ns is not None else detail)
         return 'IO对象：%s；%s；影响时长 %s' % (
             io_object_label(detail) or '未记录文件路径或 dev/ino',
             '%s次'%detail['count'] if detail.get('count') is not None else '次数未记录',
-            impact_text(detail,hypothesis))
+            impact_text(impact,hypothesis))
     if hypothesis.get('mechanism')=='priority_insufficiency':
         detail=hypothesis.get('priority_detail') or {}
         durations=detail.get('durations') or []
@@ -689,10 +691,11 @@ def _hypothesis_detail(hypothesis):
     detail=hypothesis.get('function_detail') or {}
     if hypothesis.get('mechanism')=='function_load' and detail:
         exclusive_ms=_number(detail.get('exclusive_running_ns'))/1e6
+        impact_ms=exclusive_ms if impact_override_ns is None else _number(impact_override_ns)/1e6
         return ('%s：Running %.2f ms，调用 %d 次，影响时长 %.2f ms' % (
             detail.get('name') or hypothesis.get('function') or '线程',
             exclusive_ms,
-            int(_number(detail.get('calls'))),exclusive_ms))
+            int(_number(detail.get('calls'))),impact_ms))
     return duration_text_ms(hypothesis.get('reason')) or '证据不足'
 
 
@@ -965,6 +968,8 @@ def _ordered_difference_causes(finding,profile):
     if not profile.get('problem_overview_enabled'):return None
     from ..analysis.impact import measured_impact_order
     upstream=(finding.get('comparison') or {}).get('investigation') or {}
+    if upstream.get('schema') == 'native-frame-difference/1':
+        return upstream.get('causes') or []
     return [dict(cause,rank=index+1) for index,cause in
             enumerate(measured_impact_order(upstream.get('causes') or []))]
 

@@ -703,7 +703,8 @@
         "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
         "select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness",
         "reduce_candidate_batch(raw_pairs, raw_candidate_measures): Decisions and source codes",
-        "publish_final_pair_verdict(measurements, witnesses): OrderedDifferenceResult"
+        "publish_final_pair_verdict(measurements, witnesses): OrderedDifferenceResult",
+        "append_frame_differences: concrete matched frame, fresh shared-kernel witnesses; exclusive Running, target full-supply deadline, priority/competitor, blocker, lock and IO positive deltas; missing baseline point=0; 1ns floor"
       ]
     },
     "StatisticsProjector": {

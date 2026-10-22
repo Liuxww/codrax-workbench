@@ -8,6 +8,7 @@
 #include "unit_business.h"
 #include "unit_optimization_advisor.h"
 #include "unit_investigation.h"
+#include "unit_frame_difference.h"
 #include "unit_frame_matching.h"
 #include "unit_fragments.h"
 #include "unit_tools.h"
@@ -612,6 +613,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         refresh_fence_window_contributions(investigation,plan);
     };
     investigate_new(initial_requests);
+    const auto investigate_differences=[&]() {
+        enter("frame_difference_investigation");
+        append_frame_differences(sources,plan,evidence,comparisons,*queries,root_policy,budget,control,investigation);
+        check(control);
+    };
+    if(request.at("kind").text()!="trace")investigate_differences();
     const auto prepare_scoped_explanations=[&]() {
         // Trace results are projected after population validation. Window and
         // startup details snapshot their findings during validation, so invoke
@@ -651,6 +658,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 throw std::runtime_error("native population finalization requested additional evidence");
         }
     }
+    // Ordinary root promotions own the existing dependency-query receipts.
+    // Difference witnesses can reuse those receipts, but must not populate
+    // them first for roots whose ordinary projection has yet to run.
+    if(request.at("kind").text()=="trace")investigate_differences();
     // Keep only rounds actually executed by this controller, including a final
     // no-request round. Neither the reducer nor publication invents iterations.
     if(!independent_windows) {

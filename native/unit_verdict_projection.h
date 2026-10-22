@@ -18,6 +18,7 @@ ProjectedFrame project_frame(const ScopeDescriptor&,const ScopeEvidence&,
     const perfsage::analysis::EvidencePacket&,const PerfsageFrameOutput&,
     const PerfsageFrameNode&,const PerfsageRunningResult*,
     const Value& query_metadata,const Value& policy,
-    const std::vector<FunctionDelta>* function_deltas=nullptr);
+    const std::vector<FunctionDelta>* function_deltas=nullptr,
+    I impact_minimum=-1);
 
 } // namespace perfsage::unit

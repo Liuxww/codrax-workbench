@@ -80,3 +80,26 @@ def test_baseline_display_keeps_saved_primary_without_mutating_facts():
     assert rows[0]['rank'] == 1 and '50.00' in rows[0]['evidence']
     assert finding == original
     assert _saved_frame_conclusions(dict(observation_id='empty', hypotheses=[])) == []
+
+
+def test_native_difference_keeps_state_order_and_formats_saved_competitor():
+    from perfsage.vnext.paired_frame_report import project_causes
+    from perfsage.vnext.legacy_report_adapter import _ordered_difference_causes
+    causes = [dict(mechanism='cpu_scheduling_delay', root_cause_id='cpu_scheduling_delay',
+                   status='supported', causal_claim=True, state='runnable',
+                   impact_duration_ns=100, target_contribution_ns=200,
+                   baseline_contribution_ns=100, contribution_delta_ns=100,
+                   priority_detail=dict(competitors=[dict(thread_name='Worker', running_ns=200,
+                       baseline_running_ns=100, running_delta_ns=100)])),
+              dict(mechanism='function_load', root_cause_id='function_load', function='Added',
+                   status='supported', causal_claim=True, state='running',
+                   impact_duration_ns=200, target_contribution_ns=200,
+                   baseline_contribution_ns=0, contribution_delta_ns=200)]
+    finding = dict(comparison=dict(investigation=dict(schema='native-frame-difference/1', causes=causes)))
+    original = deepcopy(finding)
+    assert _ordered_difference_causes(finding, dict(problem_overview_enabled=True)) == causes
+    projected = project_causes(finding, {})
+    assert [row['mechanism'] for row in projected] == ['cpu_scheduling_delay', 'function_load']
+    assert '竞争线程 Worker' in projected[0]['evidence']
+    assert projected[1]['root_cause'] == 'Added高负载'
+    assert finding == original

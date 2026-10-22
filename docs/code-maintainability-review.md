@@ -1,5 +1,30 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-22 18441c0a 普通提升与差异取证顺序
+
+现场任务的 `native_unit_rejected` 起初标为 frame_preview；细化既有错误阶段后，
+相同原始输入复现于 frame_local_conclusion_projection。合成六组已配对 Sleep 帧
+进一步复现 frame_causal_function_projection 空结论：差异 witness 先填入普通帧
+后续提升会访问的依赖缓存，缓存命中不再调用 root.project，留下空的本次投影。
+
+修复直接落在 C++ execute_unit 的组合顺序：Trace 先完成全部 population 轮次及
+末轮已授权提升，再追加具体帧对的差异取证。沿用共用规则、现有依赖预算和缓存，
+不增加图查询、不通过 Python 替代、不用空值吞错、不重生冻结输出。非 Trace
+顺序不变；没有跨模块接口、C ABI 或 UML 类型关系变化。
+
+合成回归在修复前稳定重现 native_unit_rejected，修复候选的原生调用、双侧差异
+与原生因果预览／报告测试共 15 passed（25.54s）。匹配生产对象的完整原生 smoke
+中 query 用例通过，population 用例在既存的 source_b_rebased 断言失败；
+该用例直接调用 reduce_receipts，不执行本次改变的 execute_unit 顺序。修复前后
+DLL 的对应公共归约探针输出完全一致，均按 target_fault_operations 保留策略返回
+空正常操作清单。本次未放宽断言、修改归约或重生基线，完整 smoke 不记为通过。
+
+现场原始两份 Trace 使用修复 DLL 经实际原生调用成功，21条 finding，299.079秒；
+保存结果再沿 trace_result → adapt → ReportRenderer 成功生成5条帧记录的独立报告，
+未自动打开。空闲确认后切换本地服务到独立修复部署目录；首次30秒健康等待超时，
+随后 /health 返回 ok，服务已启动。原任务失败记录保留，内核身份改变后需要重新分析；
+当前无可用的已登录工作台页面，未代用户创建账户下的新任务。
+
 ## 2026-10-22 服务器末级目录自动定位与真实准备验收
 
 修正上次仅识别语句却未解析嵌套目录的问题。输入接入职责保留Python：已验证的
@@ -6593,3 +6618,55 @@ psutil_windows 缺少 heap_info，一项为大报告夹具的重复观测身份�
 UML 模型、07-history PUML/DOT/SVG 的全部成员一致，SVG XML 有效；原生打包清单
 146个文件均存在、无重复且已跟踪。未重建或替换原生库，未打开报告或重启服务。
 提交仅包含明确列出的代码、测试、配置及文档，临时测试目录、依赖和 outputs 均不纳入。
+
+## 2026-10-22 已匹配帧的调度差异根因（有意业务变化）
+
+普通 Trace 的可信 frame_match（baseline_normal / baseline_jank）在原始单帧调查后，
+由 C++ append_frame_differences 对具体目标帧及 baseline_frame_reference 调用共用调查内核。
+调用内 witness 模式复用事实 owner、函数测量、供给反事实、优先级及等待链规则；
+不读取已发布结论来判定差异，不生成预览或执行上下文扩张。Python 只按单帧标题和详情
+模板投影原生比较结论。新增 comparison.investigation.schema=native-frame-difference/1，
+causes、state_deltas_ns、state_order、minimum_difference_ns 与配对观察身份持久保存。
+原始第一根因、hypotheses、验证与总体统计保留；新增差异不进入原根因统计。
+
+按五状态正增量降序调查，相等按原五状态顺序。取消 10%／1ms 解释门槛，仅要求正整数
+纳秒差异；不要求所有状态都劣化或整帧净耗时差大于某比例。Running 先对目标完整墙钟
+做满供给反事实，包含非 Running 时间，只以该帧真实 threshold_ms 判定是否仍丢帧；
+基线缺频率点不否定目标供给事实。不能消除丢帧时按同名完整函数的排他 Running 正差
+选择最大者，排除帧外壳与 Binder 传输包装。Runnable 优先比较同优先级语义下实际
+优先级变化，否则比较 Runnable 期间竞争线程的 Running 增量；不使用整个帧窗口负载
+代替。Sleep 比较锁等待及已验证唤醒依赖的阻塞贡献；IO 按文件，D 按 caller 对比。
+结论名称复用单帧模板，时长和次数进入详情。
+
+已匹配基线帧中没有目标观测点时，该点基线值按 0 比较，包括函数、锁、IO、竞争线程
+及阻塞线程；缺一类点位不取消其他已知轴。整份基线来源／作用域不可用、身份不明或
+约束排除仍显式记录，不虚构匹配。未知频率不能证明供给不足，未知优先级不能当作
+优先级 0。差异原因由原生内核写入 causes，报告不因该字段原先未接通而静默回退。
+这不是结构重构的输出等价声明，冻结 golden 不重写。ABI、事实缓存版本和既有查询
+预算保持；新增生产源及打包清单必须同步，实际原生构建／smoke／ftrace 回放验收。
+
+
+### 双帧差异根因验证收口（2026-10-22）
+
+候选 `outputs/frame-difference-20261022/perfsage.dll` 使用实际生产 76 个 C++ 源，
+Clang C++17 / O3 / Wall / Wextra / Werror 严格构建；最终库与清单全部源／头摘要一致。
+新增纯原生差异 smoke、实际 ftrace 的五状态／缺点为零／嵌套排他 Running／优先级
+优先／供给反事实及报告展示均执行。最终针对回归39 passed，合并扩大检查108 passed、
+1 failed。全21组C++ smoke独立执行20 passed、1 failed；最后数值身份修正后重跑差异、
+共用调查和依赖内核三组均通过。UML权威源与04-kernel的puml/dot/svg已同步生成验证。
+
+保留两项既有失败，不更新冻结预期：population smoke 的 source_b_rebased（415行）；
+M03全正常目标人口状态实际partial、预期count_only。使用同一生产对象、仅删除新增
+frame_difference_investigation调用的原生参考候选，两项同样复现。该参考只用于验证，
+不是生产回退或第二套分析规则。测试日志与reference来源说明均在上述outputs目录附近。
+
+同一合成帧对，两侧函数／原始首因／validation_hypotheses／ledgers的完整core对照一致。
+8个暖样本中新增阶段约2–3ms；不同并发验证负载下的逐轮墙钟、CPU和新阶段耗时均保留在
+`outputs/frame-difference-perf-20261022/`，不据此声称4000份Trace已通过规模验收。
+早先before/after引用较旧源码代次，不作为本次行为等价依据；有效对照为before-current
+与after-final，前者只省略新增阶段。最终摘要为`outputs/frame-difference-20261022/verification.json`。
+
+等待图已完成时复用原查询身份的预算收据及原始等待证明，只刷新当前帧数值内核；
+不能依赖缓存命中时不会再执行的投影回调，也不能更换身份领取另一份等待图预算。
+差异模板读取原生impact_duration_ns展示增量贡献，目标排他Running仍单独显示，
+防止把目标全部耗时当作新增影响；旧单帧模板的默认参数与输出保持。

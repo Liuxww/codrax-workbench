@@ -99,7 +99,7 @@ def main(argv=None):
         'interval_ops.cpp','interval_sets.cpp','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','text_replacements.cpp','sequence_matching.cpp','decision_projection.cpp','diagnostic_counters.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fence_chain.cpp','trace_lexer.cpp','sys_decoder.cpp','fact_store.cpp','analysis_evidence.cpp','analysis_dependencies.cpp','analysis_session.cpp')]
     if not (args.reference_decisions or args.reference_kernels):
         unit_names=('analysis_unit.cpp','unit_json.cpp','unit_clock.cpp','unit_business.cpp','unit_continuation.cpp','unit_sources.cpp','unit_source_projection.cpp','unit_source_probe.cpp','unit_scopes.cpp',
-                    'unit_investigation.cpp','unit_comparison_frame_work.cpp','unit_work_evidence.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_cross_frame_opportunities.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
+                    'unit_investigation.cpp','unit_frame_difference.cpp','unit_comparison_frame_work.cpp','unit_work_evidence.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_cross_frame_opportunities.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
                     'unit_operations.cpp','unit_population.cpp','unit_fragments.cpp',
                     'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
                     'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
@@ -170,7 +170,7 @@ def main(argv=None):
                    'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
                    'native_content_paths','native_record_merge','native_receipt_io','native_analysis_dependencies_smoke','native_optimization_advisor',
                    'native_list_solution_rs2','native_io_solution_rs2_index','native_work_evidence_u02','native_render_ui_rt_r12',
-                   'native_frame_experience','native_window_pre_frame')
+                   'native_frame_experience','native_window_pre_frame','native_frame_difference')
             test_sources=[tests/(name+'.cpp') for name in names]
             for source in test_sources:
                 if not source.is_file():raise FileNotFoundError('native smoke source unavailable: '+str(source))
