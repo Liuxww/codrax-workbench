@@ -530,13 +530,19 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function analysisResultList(results, title, evidenceFacts, matched){
-    const rows=Array.isArray(results)?results.slice(0,5):[];
+    const seen=new Set();
+    // Compare conclusion text only; retain the first row and its original evidence rank.
+    const rows=Array.isArray(results)?results.filter(r=>{
+      if(seen.has(r.root_cause))return false;
+      seen.add(r.root_cause);
+      return true;
+    }).slice(0,5):[];
     if(!rows.length)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
     return `<div class="analysis-result-group">
       <div class="analysis-result-group-title">${esc(title)}</div>
       <div class="analysis-result-list">
-        ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??idx+1));return `<article class="analysis-result-item">
+        ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));return `<article class="analysis-result-item">
           <div class="analysis-result-index">${idx+1}</div>
           <div class="analysis-result-body">
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
