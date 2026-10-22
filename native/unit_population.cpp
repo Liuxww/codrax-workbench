@@ -2155,7 +2155,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             const bool submitted=str(window.submission,"submission_classification")=="submitted";
             content_primary=O{{"source","window_observation"},{"mechanism","window_presentation"},
                 {"status",submitted?"supported":"insufficient"},{"summary",conclusion},
-                {"reason",submitted?"已观察到应用 Buffer 提交，实际送显状态尚未确认":"本窗口的候选帧提交关联尚未确认"},
+                {"reason",submitted?"已观察到应用 Buffer 提交，但未关联到本窗口 Fence，按窗口口径判定应用未送显":"本窗口的候选帧提交关联尚未确认"},
                 {"submission_classification",copy(get(window.submission,"submission_classification"))},
                 {"conclusion_scope","observed_candidate_application_frames"},{"causal_claim",false},{"presentation_claim",false}};
         }

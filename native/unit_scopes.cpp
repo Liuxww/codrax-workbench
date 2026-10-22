@@ -2076,22 +2076,79 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const auto comp_role=[](const std::string& role) {
         return role=="composition"||role=="aosp_composition"||role=="rs_composition"||role=="commit";
     };
+    const auto render_role=[](const std::string& role) {
+        return role=="render"||role=="render_thread"||role=="rs_render";
+    };
+    // Compare only one exact parent frame's linked wall ranges. Cache lazily
+    // so short/context-only compositions do not add work to the common path.
+    struct FrameWallCost {
+        bool computed=false,valid=true;
+        std::map<I,I> threads;
+        I render_max=0;
+    };
+    std::vector<FrameWallCost> frame_wall(costs.size());
+    const auto composition_is_longest=[&](std::size_t index,I tid) {
+        if(index>=costs.size()||index>=frames.size())return false;
+        auto& wall=frame_wall[index];const auto& frame=frames[index];
+        if(!wall.computed) {
+            wall.computed=true;
+            // pipeline_work has already unioned nested/overlapping intervals
+            // on each physical thread; never add nested commit twice.
+            for(const auto& range:costs[index].ranges) {
+                check_cancelled(control);
+                if(range.tid<=0||range.start_ns<0||range.end_ns<=range.start_ns){wall.valid=false;break;}
+                const I duration=range.end_ns-range.start_ns;
+                auto& total=wall.threads[range.tid];
+                if(duration>(std::numeric_limits<I>::max)()-total){wall.valid=false;break;}
+                total+=duration;
+            }
+            if(wall.valid)for(const auto& range:costs[index].ranges) {
+                check_cancelled(control);
+                const auto role=pipeline_role(frame,range);
+                bool renderer=render_role(role);
+                // A dual-role physical thread must retain its render comparator.
+                for(const auto& path:pipeline_paths)if(same_frame(path.at("application_frame"),frame)) {
+                    if(object(path.at("render"))&&path.at("render").at("thread_id").integer(-1)==range.tid)renderer=true;
+                    if(const auto* stages=array(path.at("pipeline_stages")))for(const auto& stage:*stages) {
+                        const auto saved_role=text(stage.at("role"));
+                        if(stage.at("thread_id").integer(-1)==range.tid&&
+                            render_role(saved_role))renderer=true;
+                    }
+                }
+                if(renderer)wall.render_max=std::max(wall.render_max,wall.threads.at(range.tid));
+            }
+        }
+        const I a=frame.at("start_ns").integer(-1),b=frame.at("end_ns").integer(-1);
+        const auto found=wall.threads.find(tid);
+        return wall.valid&&a>=0&&b>a&&found!=wall.threads.end()&&
+            found->second>b-a&&found->second>wall.render_max;
+    };
+    const auto admit_pipeline_stage=[&](const std::string& role,const Value& parent,I tid) {
+        if(!comp_role(role))return true;
+        if(indices[0]<0||std::size_t(indices[0])>=frames.size())return false;
+        return same_frame(parent,frames[std::size_t(indices[0])])&&
+            composition_is_longest(std::size_t(indices[0]),tid);
+    };
     bool stage_promoted=false;
-    I selected_stage_duration=0;
+    I selected_stage_duration=0,selected_stage_threshold=threshold;
+    const I composition_threshold=threshold_from_rate(row,policy.at("jank_detection"),true);
     if(indices[0]<0) {
         std::tuple<bool,I,I,I> best{false,-1,-1,-1};
         for(std::size_t i=0;i<costs.size();++i)for(const auto& range:costs[i].ranges) {
             check_cancelled(control);
             const auto role=pipeline_role(frames[i],range);
-            if(role!="render"&&!comp_role(role))continue;
+            if(!render_role(role)&&!comp_role(role))continue;
             // Preserve real complete bounds, including equality at window end.
             // A neighbouring or unfinished stage cannot classify this window.
             if(range.start_ns>=end||range.end_ns<=start||range.end_ns>end)continue;
             const I duration=range.end_ns-range.start_ns;
-            if(duration<=threshold)continue;
+            const bool composition=comp_role(role);
+            const I stage_threshold=composition?composition_threshold:threshold;
+            if(duration<=stage_threshold||(composition&&!composition_is_longest(i,range.tid)))continue;
             const auto key=std::make_tuple(columns[i*6+3]==0,columns[i*6+5],duration,range.end_ns);
             if(!stage_promoted||key>best) {
-                best=key;indices[0]=I(i);selected_stage_duration=duration;stage_promoted=true;
+                best=key;indices[0]=I(i);selected_stage_duration=duration;
+                selected_stage_threshold=stage_threshold;stage_promoted=true;
             }
         }
         if(stage_promoted)for(std::size_t i=0;i<frames.size();++i) {
@@ -2101,44 +2158,6 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                     std::make_pair(columns[indices[3]*6+1],columns[indices[3]*6+2]))indices[3]=I(i);
         }
     }
-    // pipeline_work already unions overlapping intervals per physical thread.
-    // Sum its disjoint pieces once, without counting nested commit twice.
-    std::map<I,I> selected_wall;I selected_render_max=0;bool selected_wall_valid=true;
-    if(indices[0]>=0&&std::size_t(indices[0])<costs.size()) {
-        const auto& frame=frames[std::size_t(indices[0])];
-        for(const auto& range:costs[std::size_t(indices[0])].ranges) {
-            check_cancelled(control);
-            if(range.tid<=0||range.start_ns<0||range.end_ns<=range.start_ns){selected_wall_valid=false;break;}
-            const I duration=range.end_ns-range.start_ns;
-            auto& total=selected_wall[range.tid];
-            if(duration>(std::numeric_limits<I>::max)()-total){selected_wall_valid=false;break;}
-            total+=duration;
-        }
-        if(selected_wall_valid)for(const auto& range:costs[std::size_t(indices[0])].ranges) {
-            const auto role=pipeline_role(frame,range);
-            bool renderer=role=="render"||role=="render_thread"||role=="rs_render";
-            // A physical thread with both proven roles must not lose its
-            // renderer comparison just because composition has role priority.
-            for(const auto& path:pipeline_paths)if(same_frame(path.at("application_frame"),frame)) {
-                if(object(path.at("render"))&&path.at("render").at("thread_id").integer(-1)==range.tid)renderer=true;
-                if(const auto* stages=array(path.at("pipeline_stages")))for(const auto& stage:*stages) {
-                    const auto saved_role=text(stage.at("role"));
-                    if(stage.at("thread_id").integer(-1)==range.tid&&
-                        (saved_role=="render"||saved_role=="render_thread"||saved_role=="rs_render"))renderer=true;
-                }
-            }
-            if(renderer)selected_render_max=std::max(selected_render_max,selected_wall.at(range.tid));
-        }
-    }
-    const auto admit_pipeline_stage=[&](const std::string& role,const Value& parent,I tid) {
-        if(!comp_role(role))return true;
-        if(indices[0]<0||std::size_t(indices[0])>=frames.size()||!selected_wall_valid)return false;
-        const auto& selected=frames[std::size_t(indices[0])];
-        if(!same_frame(parent,selected))return false;
-        const I a=selected.at("start_ns").integer(-1),b=selected.at("end_ns").integer(-1);
-        const auto found=selected_wall.find(tid);
-        return a>=0&&b>a&&found!=selected_wall.end()&&found->second>b-a&&found->second>selected_render_max;
-    };
     std::set<std::tuple<I,I,I>> associated_frames;
     if(matched_fence_pipeline)for(const auto& path:fence_match.at("paths").items()) {
         const auto& app=path.at("application_frame");
@@ -2163,7 +2182,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             (stage_promoted||has_frame_pipeline(frames[std::size_t(indices[0])]))) {
         selected_pipeline=costs[std::size_t(indices[0])];
         pipeline_selection=Object{{"basis",stage_promoted?"pipeline_stage_duration":"matched_frame_pipeline"},{"duration_ns",selected_pipeline.duration_ns},
-            {"stage_mask",I(selected_pipeline.stages)},{"threshold_ns",threshold},{"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
+            {"stage_mask",I(selected_pipeline.stages)},{"threshold_ns",stage_promoted?selected_stage_threshold:threshold},{"accounting","stage_wall_interval_union"},{"presentation_claim",false}};
         if(stage_promoted)pipeline_selection["trigger_duration_ns"]=selected_stage_duration;
     }
     const bool selected_pipeline_association=indices[0]>=0?

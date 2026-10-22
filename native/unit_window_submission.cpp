@@ -323,7 +323,7 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
     const char* code=classification==1?"application_not_submitted":classification==2?"preceding_not_submitted":classification==3?"submitted":"unknown";
     result["submission_classification"]=code;result["renderthread_submission"]=std::move(swaps);
     if(classification==1){result["conclusion"]="应用未送显";result["diagnostic_reason"]="no_buffer_submission_observed";}
-    else if(classification==3){result["conclusion"]="应用已提交Buffer，送显状态待确认";result["diagnostic_reason"]="buffer_submitted_fence_cause_unlinked";}
+    else if(classification==3){result["conclusion"]="应用未送显";result["diagnostic_reason"]="buffer_submitted_fence_cause_unlinked";}
     else if(classification==2) {
         Array earlier;I first=-1;
         bool ordered=true;for(std::size_t i=0;i<frames.size();++i) {
@@ -336,7 +336,7 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
                 {"frame_ids",std::move(earlier)},{"first_submitted_frame_id",frame_id(frames[std::size_t(first)])},
                 {"last_submitted_frame_id",frame_id(frames.back())},{"association","same_process_renderthread_frame_vsync_id"}};
             result["conclusion"]="前序帧未送显";result["diagnostic_reason"]="frame_sequence_observed";
-        } else {classification=3;result["submission_classification"]="submitted";result["conclusion"]="应用已提交Buffer，送显状态待确认";
+        } else {classification=3;result["submission_classification"]="submitted";result["conclusion"]="应用未送显";
             result["diagnostic_reason"]="buffer_submitted_fence_cause_unlinked";}
     }
     // Empty earlier doFrames are a separate progress observation. Require a

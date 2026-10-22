@@ -105,7 +105,7 @@ class ScopePlanner <<C++>> {
   +select_application_window(raw frame markers): WindowPlan
   +Fence selection: chronological three-period candidates capped256 before auto app selection; longest overlap retained, latest prior fills spare slots; pipelines only enrich admitted exact frames; representative-owned provenance and original Fence boundaries
   +Fence explicit TID constrains frame candidates; observation interval is not the application work scope
-  +Fence representative: original callback long frame first; otherwise any single exact linked DrawFrame/composition task strictly over threshold admits its parent; no short-stage union or relative promotion; previous.end-to-current.end retained
+  +Fence representative: main priority; render platform threshold; composition one display period and strictly slowest in same exact frame; no short-stage union/cross-frame sums; previous.end-to-current.end retained
   +select_legacy_fence(application frames, endpoint streams): WindowPlan
   +select_fence_application_range(marker catalogue, application frames): BoundedProducerRange
   +busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan

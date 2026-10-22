@@ -2126,3 +2126,21 @@ pipeline_work 中单个 DrawFrame／CompThread 阶段的实际时长触发 long_
 `target-operation-demand/1` 在 C++ 绑定帧身份后、构建查询端口前，复用操作半开区间关联，确定逐操作取证需求。已确认目标操作无丢帧时，对应基线仅保留检测计数与必要的紧凑身份，不进行根因查询、工作统计、匹配特征补充和详细时间线投影。目标正常帧只投影前端所需的身份、线程、时间、时长、检测状态与操作范围，不进行函数、调度或资源的逐帧详细测量及正常对照调查；外部明确选定的异常观察保留。
 
 混合 batch 中，目标异常操作继续走共享根因规则及必要基线取证；目标缺失、未知检测状态、操作不可观测不能证明正常。完整 FrameDirectory 不裁剪或重排，丢帧计数保持检测事实，未请求详细测量以 count_only/unmeasured 表达，不伪造 observed 或零成本。纯计数来源延迟创建调度与 I/O 查询索引，实际查询时仍遵循原预算、取消和身份约定。Trace 解码及检测所需事实读取仍然存在。该需求是有意业务变化，不改变异常操作第一根因及其顺序。Python 仅增加运行指纹，不重新决定取证需求。
+
+## 2026-10-22 已提交 Buffer 未关联 Fence 的业务结论
+
+WindowSubmissionIndex 在 C++ 将既有 submitted／buffer_submitted_fence_cause_unlinked
+兜底名称改为应用未送显；PopulationBuilder 的详情保存明确的提交与 Fence 关联缺口。
+不改变提交事实、调查范围、长帧与已有进度优先级；Python 只装配分析身份及投影已存结论。
+无职责迁移、跨语言 ABI 或类图接口变化；冻结输出不重生，真实原生与报告行为验证见维护记录。
+
+## 2026-10-22 Fence 同帧最长 CompThread 的阈值衔接
+
+C++ ScopePlanner 在阶段提升与独立调查入口共用按精确父帧懒计算的墙钟成本。
+CompThread 使用显示一周期门槛，必须严格慢于主帧及所有已关联渲染线程；
+非最长与相等情形仍只关注应用／渲染。渲染角色别名共用同一规则，补通 OH rs_render。
+不改变 IPC／时间关联、主帧优先级、预览事实与原真实阻塞链调查，不新增 Python 业务实现。
+pipeline_selection 使用既有字段保存实际触发阈值；接口和类图结构未变，模型说明同步。
+新业务身份 display-period-slowest/1 与解析缓存分离；实际原生对照、边界及性能记录见维护记录。
+
+该只读结果还返回内部 target_categories，用原生精确 cause_ref 恢复旧保存结果的类别详情；Python 继续使用既有 resolve_cause 校验，不按标题拼接证据。完成绑定后从公开 ReportView 去掉内部目录，避免重复嵌入全部成员索引。coverage.unclassified_observed 明确未归入可比根因的已保存观测。仅含 Trace 内锁地址且另一侧无法对应的类别标为 unmatched_trace_local_object，缺少侧数量和 delta 保持 null，不输出新增/消失结论；跨侧即使 source_id/observation_id 相同也分别保留身份。

@@ -1,5 +1,48 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-22 Fence 合成阶段独立周期与同帧最长准入
+
+窗口的应用主帧、RenderThread 保持现有平台阈值：guest／AOSP 两个刷新周期，
+OH 应用／RS 渲染一个周期。CompThread 合成阶段使用窗口显示刷新率的一周期预算，
+沿用已有 refresh_hz → fence_refresh_hz → 默认策略的解析和校验，不复用 guest
+应用侧两周期门槛。60Hz 合成阈值为16666667ns，严格超过才可提升；相等不提升。
+本节只修 Fence 窗口的阶段耗时选择，不修改普通帧 DeliveryCycle 的实际 RS VSync
+机会判定、不插值缺失信号、不声明 Buffer 已物理呈现。
+
+长帧提升及两个独立 stage 调查入口共用 C++ composition_is_longest：必须关联同源
+同一个精确应用父帧；按该帧各物理线程的阶段墙钟并集比较，合成严格大于主帧原始
+完整耗时及每个已关联有效渲染线程耗时。相等或更短不提升、不创建独立 CompThread
+scope，继续主线程／渲染线程路径；不得累计窗口中其他帧的 CompThread。嵌套 commit
+不重复计时，同物理线程的渲染角色不可丢失；缺少渲染关联不伪称其为0。IPC 关联
+优先与原绘制后首个合成帧时间兜底保持原顺序、证据和拒绝边界。已有主线程长帧
+代表优先级保持，不以另一短候选的合成阶段替换主线程代表。
+
+render／render_thread／rs_render 共用渲染角色准入，OH 的真实已关联长 RS Render
+可提升所属应用帧；较短 CompThread 只保留预览。阶段仍须与半开窗口相交且完整结束
+不晚于窗末。未准入合成的 pipeline_stages、Fence marker 与固定预览不删除；主线程
+原有真实阻塞依赖不受独立 stage 门禁改写。
+
+frame_decision.threshold_ns 继续表示应用侧阈值；pipeline_selection.threshold_ns 保存
+实际触发阶段的阈值，trigger_duration_ns 保存该阶段自身耗时，报告直接投影。
+同帧比较按候选懒计算并复用，不新增事实查询、Trace 复制、全局状态、ABI 或公开接口。
+这是明确业务修复，分析身份加入 fence_comp_admission=display-period-slowest/1；
+预算、取消／恢复、解析缓存、普通帧与启动行为不变，冻结输出不重生成。
+
+## 2026-10-22 Buffer 已提交但 Fence 未关联的窗口口径
+
+本节覆盖历史“应用已提交Buffer，送显状态待确认”的兜底结论。Fence 多短帧窗口
+已有原生 `submission_classification=submitted`，但只能给出
+`buffer_submitted_fence_cause_unlinked` 提交观察时，窗口业务结论为“应用未送显”，
+详情明确已观察到 Buffer 提交、未关联到本窗口 Fence；不再输出送显状态待确认。
+保留 submitted、逐帧提交次数、原始 marker 与诊断，不能把已提交事实改为未提交。
+保留 `causal_claim=false`、`presentation_claim=false`：窗口业务分类不伪造逐 Buffer
+物理呈现事实。未知提交、缺帧号且只有未归属候选帧的 swap、范围覆盖不足仍沿原诊断。
+
+长帧选择与首因、已支持根因、前序帧未送显、未绘制及绘制空白的既有优先级不变。
+报告与总览只投影保存的原生结论，不在 Python 重判；旧保存结果不改写，冻结基线不重生。
+这是用户指定的业务变化；分析身份增加 `fence_submission=unlinked-fence-not-presented/1`，
+解析缓存版本、跨语言 ABI、类图接口、查询范围、预算和恢复协议不变。
+
 ## 2026-10-22 OH 帧事件关联扩展
 
 `native/oh_frame_events.h` 由原生帧匹配和 FrameExperienceIndex 共用，接纳完整同步
