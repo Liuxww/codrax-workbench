@@ -75,6 +75,25 @@ def test_small_arrival_starts_while_bulk_still_running(store,monkeypatch):
     assert sum(item['workers'] for item in scheduler.active.values())==4
 
 
+@pytest.mark.parametrize('workers,bulk_grant,small_reserve',[(10,9,1),(24,21,3),(32,28,4)])
+def test_bulk_uses_ninety_percent_and_late_small_jobs_use_reserve(
+        store,monkeypatch,workers,bulk_grant,small_reserve):
+    scheduler,launched=harness(store,monkeypatch,workers)
+    enqueue(store,'bulk',2*workers);scheduler.tick()
+    assert launched==[('bulk',bulk_grant)]
+    enqueue(store,'bulk2',2*workers)
+    for i in range(small_reserve):enqueue(store,'small'+str(i),1)
+    scheduler.tick()
+    assert launched==[('bulk',bulk_grant)]+[('small'+str(i),1) for i in range(small_reserve)]
+    assert sum(item['workers'] for item in scheduler.active.values())==workers
+
+
+@pytest.mark.parametrize('workers,bulk_grant',[(2,1),(4,3),(9,8),(10,9),(11,9),(20,18),(21,18),(24,21),(32,28)])
+def test_ten_percent_reserve_rounds_up_to_whole_workers(workers,bulk_grant):
+    assert available('bulk',workers,{'bulk':0})==bulk_grant
+    assert available('bulk',workers,{'bulk':bulk_grant})==0
+
+
 def test_small_queue_cannot_starve_bulk(store,monkeypatch):
     scheduler,launched=harness(store,monkeypatch,4)
     enqueue(store,'bulk',20)

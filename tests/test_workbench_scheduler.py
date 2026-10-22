@@ -202,10 +202,10 @@ def test_old_small_profile_uses_deployment_bulk_share(store,monkeypatch):
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
     scheduler.tick()
-    assert allocations==[12]  # Bulk preserves four workers for arriving small jobs.
+    assert allocations==[14]  # Bulk reserves ceil(16 * 10%) = two workers for small jobs.
     job(store,'b',request=encode(request))
     scheduler.tick()
-    assert allocations==[12]
+    assert allocations==[14]
 
 
 def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):

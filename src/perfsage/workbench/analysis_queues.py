@@ -13,6 +13,6 @@ def classify(store,request,workers):
 
 def available(lane,workers,used):
     if workers==1:return max(0,1-sum(used.values()))
-    # Reserve a quarter for arriving small jobs, and at least one for bulk.
-    limit=workers-max(1,(workers+3)//4) if lane=='bulk' else workers-1
+    # Reserve 10% (rounded up) for arriving small jobs, and at least one for bulk.
+    limit=workers-max(1,(workers+9)//10) if lane=='bulk' else workers-1
     return max(0,limit-used.get(lane,0))
