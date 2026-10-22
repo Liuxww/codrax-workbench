@@ -6444,3 +6444,11 @@ contracts.md、migration.md、uml-model.json 与04-kernel的PUML／DOT／SVG说�
 新增真实 native-unit 对照用例覆盖缺失应用、包名尾缀、目标窗口无帧及显式 TID。契约与 ScopePlanner UML 权威模型、04-kernel 生成图同步。对话测试20项通过；工作台发布测试因当前 Python 缺少 fastapi 跳过。前三次原生构建因工作区其他原生源码在构建期间变化，被现有门禁拒绝发布，保留未完成验收状态；最终原生行为与性能结果待后续记录。
 
 本轮结束时原生验收仍未完成：第四次独立产物构建长时间未产生输出，已主动停止。unit_scopes.cpp 单元编译曾成功，但不能替代实际 ABI 行为及性能验证；默认运行库仍未更新。旧库对照复现新增回退用例失败，同时已有窗口选择用例也与旧库不匹配，不据此重生任何冻结基线。待其他并行原生修改稳定后，执行 scripts/build_vnext_native.py 的完整原生构建、tests/test_native_requested_application.py 与 tests/test_native_fence_application_load.py，并运行 tmp/benchmark_application_fallback.py 的默认/未命中对照，方可验收。
+
+### 2026-10-22 操作基线时序图跨分片缺帧
+
+合成 ftrace 实际 execute/reduce 复现：首分片同操作目标与基线均正常并 count_only，另一分片目标丢帧；旧库归约保留操作计数，但 baseline 展示 rows 为零。修复已关联基线的轻量帧投影，保持正常帧无详细查询和全局目标丢帧操作筛选。新增回归验证最终基线有一条正常帧且 HTML 不再含无帧数据。构建和回归结果待本次验证完成追加。
+
+本次验证补充：首轮严格构建完成相关编译后因源码代次变更拒绝发布；最终重建75个生产单元依赖扫描/对象摘要验证、链接与发布成功（290.659秒，75个经校验缓存命中），候选 outputs/baseline-display-fix/perfsage.dll，SHA256=69e881f8dfce2655213fbe8b2cef45d2afb2db5b820b1b6340ba2af6266ab3a0。显式绑定该库的7个相关模块为69 passed、1 failed、3 deselected（51.52秒）；新增跨分片用例旧默认库实际失败于baseline rows=0，新库通过，确认同片正常目标/基线均count_only且query_request_ledger为空，另一片目标丢帧归约后基线正常帧与HTML恢复。唯一本轮集合失败为opaque_acquired_path输入接入，环境psutil_windows缺heap_info；3项排除前另跑报告集合为39 passed/3 failed，两项Jinja2缺pass_eval_context，一项旧SAVED_FUNCTION_LOAD展示断言失败。未改这些无关断言或冻结基线，不能宣称全项目通过。
+
+实际原生小样本：双侧各200正常帧，预热1次后3次中位execute及Python解码旧0.646秒/新0.962秒；基线展示帧0→200，查询请求均0、count_only均400；完整JSON载荷约0.877→1.517MB。样本不同轮受整机负载影响，保留帧导致的投影/序列化成本客观存在，不宣称4000份Trace吞吐达标。记录和前后摘要位于outputs/baseline-display-fix/，不含内部数据。UML权威模型与04-kernel文本说明同步，SVG通过XML解析；本机缺@viz-js/viz，未重新布局或宣称完整图册渲染。未替换默认运行库、未重启服务、未自动打开报告；内部任务加载修复原生库并重跑后才生效。

@@ -134,3 +134,48 @@ def test_native_reduce_keeps_cross_shard_baseline_and_normal_context_only_for_ta
                     if row.get('side')=='baseline' and row.get('metric_kind')=='jank']
     assert {row['source_id'] for row in baseline_janks}=={'baseline-fault','orphan','foreign-app'}
     assert all(row['analysis_depth']=='deep' for row in baseline_janks)
+
+
+def test_count_only_baseline_display_survives_fault_in_another_shard(tmp_path):
+    from contextlib import nullcontext
+    from perfsage import native_unit
+    from perfsage.vnext.native_execution import _request
+    from perfsage.vnext.native_checkpoints import _save_outcome
+    from test_native_operation_binding import source, operation
+    from test_native_parallel_1_sources_scopes import _config
+    config=_config();config['frame_platform']='guest'
+    identity=native_unit.implementation_identity();sources=[];operations=[];receipts=[]
+    for shard, members in enumerate((('normal-target','baseline'),('fault-target',))):
+        local_sources=[];local_operations=[]
+        for key in members:
+            desc,stamp=source(tmp_path,key,side='baseline' if key=='baseline' else 'target')
+            if key!='fault-target':
+                # Keep the same frame identity, shorten its outer frame to normal.
+                from pathlib import Path
+                import hashlib
+                path=Path(desc['path'])
+                path.write_text(''.join([
+                    'swapper-0 (0) [000] .... 0.990000000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120\n',
+                    'com.example.app-100 (100) [000] .... 1.000000000: print: B|100|Choreographer#doFrame 42\n',
+                    'com.example.app-100 (100) [000] .... 1.008000000: print: E\n']),encoding='utf-8')
+                desc['sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+            local_sources.append(desc);local_operations.append(operation(desc,stamp,source_id=key))
+        manifest=dict(run_id='display-shards',config=config,sources=local_sources,metrics=[],local_scopes=local_operations)
+        request=_request(manifest,'display-%d'%shard,'display-shards',identity)
+        request['input_assets']=[dict(desc,cache_directory=str(tmp_path/'facts'/desc['source_id'])) for desc in local_sources]
+        outcome=native_unit.execute(request)
+        if shard==0:
+            assert outcome['diagnostics']['scope_plan']['operation_detail_demand']['count_only_frames']==2
+            assert not outcome['receipt']['payload']['query_request_ledger']
+        receipts.append(_save_outcome(tmp_path/'receipts',request,outcome,nullcontext,lambda:False))
+        sources.extend(local_sources);operations.extend(local_operations)
+    manifest=dict(run_id='display-shards',config=config,sources=sources,metrics=[],local_scopes=operations)
+    result=native_unit.reduce(dict(schema='native-analysis-unit-reduce/1',receipts=receipts,
+        frozen_input=dict(manifest=manifest,analysis_fingerprint='display-shards',implementation=identity,kind='trace')))
+    rows=result['operation_frame_observations']['rows']
+    baseline=[row for row in rows if row['side']=='baseline']
+    assert len(baseline)==1 and baseline[0]['is_jank'] is False
+    from perfsage.vnext.operation_report import previews
+    html=previews(result)['pages']['operation']
+    assert '基线 展示 1 帧' in html
+    assert '无帧数据' not in html

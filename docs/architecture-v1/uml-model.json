@@ -501,7 +501,7 @@
         "validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests",
         "reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference",
         "append_window_pre_frame_analyses(long selected frame): same-source/thread nearest preceding frame; query uncovered gap through shared root engine; append explanations and bounded chart, preserve original cause/count/impact",
-        "operation_detail_demand(target-operation-demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy-operation normal baseline count-only; all baseline janks enter shared root rules independently of target pairing; defer normal source indexes; preserve unknowns and anomaly rules"
+        "operation_detail_demand(target-operation-demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy-operation normal baseline count-only queries; keep assigned timeline facts through global retention; all baseline janks enter shared root rules independently of target pairing; defer normal source indexes; preserve unknowns and anomaly rules"
       ]
     },
     "FactIndex": {

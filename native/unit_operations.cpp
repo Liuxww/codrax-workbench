@@ -432,9 +432,6 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 {"thread_id",frame.tid},{"frame_identity",frame.frame_identity},
                 {"source_call",frame.source_call},{"start_ns",frame.start_ns},
                 {"end_ns",frame.end_ns},{"detection_state",frame.detection_state}};
-            if(operation.side=="baseline"&&!plan.comparison_detail_required(index)) {
-                frame_ids.emplace_back(std::move(item));continue;
-            }
             O projected{{"source_id",source},{"source_index",static_cast<std::int64_t>(frame.source_index)},
                 {"side",operation.side},{"operation_id",operation.identity},{"thread_id",frame.tid},
                 {"frame_identity",frame.frame_identity},{"source_call",frame.source_call},
@@ -445,12 +442,15 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 {"scope",operation.scope},{"operation_alignment",O{{"status","matched"},{"reason","matched"}}}};
             const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
             projected["name"]=name==frame_names.end()?V():V(name->second);
-            if(name==frame_names.end()&&frame.source_index<sources.entries.size()&&sources.entries[frame.source_index].store&&frame.source_call>=0) {
+            if(name==frame_names.end()&&(operation.side!="baseline"||plan.comparison_detail_required(index))&&frame.source_index<sources.entries.size()&&sources.entries[frame.source_index].store&&frame.source_call>=0) {
                 const auto& calls=sources.entries[frame.source_index].store->function_rows(frame.tid);
                 if(std::size_t(frame.source_call)<calls.size())projected["name"]=calls[std::size_t(frame.source_call)].name;
             }
-            if(operation.side!="baseline"||plan.comparison_detail_required(index))
-                operation_frame_rows.emplace_back(std::move(projected));
+            // Timeline samples need only saved frame boundaries and detector
+            // state. Count-only baselines must remain visible without asking
+            // for function/state evidence or changing detail demand.
+            // Target faults in other shards are known only at global reduction.
+            operation_frame_rows.emplace_back(std::move(projected));
             frame_ids.emplace_back(std::move(item));
 
         }
@@ -547,7 +547,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         {"rows",V(std::move(operation_frame_rows))},{"coverage",V(std::move(operation_coverage))},
         {"alignment",V(std::move(alignment))},{"behavior_findings",V::array()},
         {"omitted",0},{"unscoped",static_cast<std::int64_t>(frame_count-assigned_count)},
-        {"display_sampling",count_only_baseline?"target_and_detailed_baseline":"none_all_observations"},
+        {"display_sampling",count_only_baseline?"all_assigned_and_detailed_unassigned":"none_all_observations"},
         {"count_only_baseline_frames",count_only_baseline},{"basis","native_frame_directory"},
         {"mode",mode.empty()?V("native"):V(mode)}});
     result.document=V(O{{"schema","operation-frame-inventory/1"},
