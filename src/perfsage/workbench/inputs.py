@@ -79,12 +79,8 @@ def _disk_error(exc):
 
 def _project_asset_sizes(db, project_id):
     """Charge a live stored path once, not once per historical dataset reference."""
-    return {row['storage_path']: row['size'] for row in db.execute(
-        "SELECT a.storage_path,MAX(a.size) AS size FROM assets a "
-        "JOIN datasets d ON d.id=a.dataset_id "
-        "WHERE a.project_id=? AND (a.available=1 OR d.status IN ('deleting','deletion_failed','cleanup_pending')) "
-        "AND a.root_id IS NULL AND d.status!='cleaned' "
-        "GROUP BY a.storage_path", (project_id,))}
+    from .local_input_inventory import project_asset_sizes
+    return project_asset_sizes(db,project_id)
 
 
 def validate_portal_upload_type(name,kind):

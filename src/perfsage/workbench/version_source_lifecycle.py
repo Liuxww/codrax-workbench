@@ -57,6 +57,8 @@ class VersionSourceLifecycle:
     def _plan(self):
         from .dataset_roles import apply_role
         from .worker import frozen_inputs
+        from .local_input_inventory import reconcile_local_inputs,project_asset_sizes
+        reconcile_local_inputs(self.store,project_id=self.job['project_id'],owner_job_id=self.job['id'])
         with self.store.db() as db:
             datasets=[]
             for key in self.request['dataset_ids']:
@@ -65,10 +67,11 @@ class VersionSourceLifecycle:
                 datasets.append(dict(data))
             limits=[json.loads(row['request']).get('limits',{}).get('max_project_bytes',2*1024**3) for row in datasets]
             owned={row['id'] for row in datasets if json.loads(row['request']).get('version_groups')}
-            occupied=sum(row['size'] for row in db.execute('SELECT size,kind,dataset_id FROM assets WHERE project_id=? AND available=1',(self.job['project_id'],))
-                         if row['kind']!='trace' or row['dataset_id'] not in owned)
+            occupied=sum(project_asset_sizes(db,self.job['project_id'],exclude_trace_datasets=owned).values())
         self.residency_limit=min(limits)-occupied
-        if self.residency_limit<=0:raise WorkbenchError('capacity_exceeded',507)
+        if self.residency_limit<=0:
+            raise WorkbenchError('capacity_exceeded',507,message=
+                f'项目输入配额不足：数据集保存上限 {min(limits)} 字节，其他输入占用 {occupied} 字节；此值不是磁盘剩余空间。')
         for data in datasets:
             frozen=json.loads(data['request'])
             from .dataset_deletion import require_available

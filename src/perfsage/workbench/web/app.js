@@ -22,12 +22,12 @@ async function loadVersionDatasets(generation=state.generation) {
   const box=$('version-registered');box.replaceChildren();
   for(const row of state.versionDatasets) {
     const item=node('div',undefined,'row');
-    item.append(node('span',`${row.name} · ${labels[row.status] || row.status}`),button('放弃并清理',()=>releaseVersion(row.dataset_id)));
+    item.append(node('span',`${row.name} · ${datasetStatusLabel(row)}`),button('放弃并清理',()=>releaseVersion(row.dataset_id)));
     box.append(item);
   }
   if(!state.versionDatasets.length) box.append(node('p','尚无版本数据。'));
   $('version-capacity-status').textContent=state.versionDatasets.length
-    ? `已登记 ${state.versionDatasets.length} 份版本数据；每份在分析完成后自动清理原始文件。`
+    ? `已登记 ${state.versionDatasets.length} 份版本数据；原始文件保留供复用，可按需放弃并清理。`
     : '';
 }
 async function releaseVersion(datasetId) {
@@ -261,6 +261,7 @@ const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_c
 Object.assign(errors,{provider_unavailable:'内部数据工具不可用，请检查 version_source 配置与服务连接。',snapshot_expired:'查询快照已变化，请重新选择产品和版本。',version_query_expired:'查询已过期，请重新加载产品和版本。',version_data_not_ready:'版本数据尚未全部准备成功，请查看下载准备任务。',version_content_changed:'下载内容与选择时的文件身份不符，已停止准备。',version_preparation_failed:'所选版本数据包含不能准备的文件，未作为完整测试发布。'});
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
 Object.assign(errors,{input_unavailable:'输入文件暂时不可用，请检查共享目录连接后重试。'});
+Object.assign(errors,{input_missing:'原始输入文件已缺失，请重新接入数据；历史报告仍保留。'});
 let noticeTimer;
 function notice(message = '') {
   clearTimeout(noticeTimer);
@@ -568,14 +569,18 @@ function renderDatasetManager() {
     const row=node('tr');const name=node('td');name.append(node('strong',datasetName(data)),node('p',datasetDescription(data),'muted'));
     if(data.error_code)name.append(node('p',errors[data.error_code] || data.error_code,'muted'));
     const actions=node('td');const remove=button(data.status==='deletion_failed'?'重试删除':data.status==='deleting'?'继续删除':'删除',()=>deleteDataset(data));
-    actions.append(remove);row.append(name,node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',labels[data.status] || data.status),actions);body.append(row);
+    actions.append(remove);row.append(name,node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',datasetStatusLabel(data)),actions);body.append(row);
   }
   table.append(body);container.append(table);
   $('dataset-count').textContent=`已接入 ${body.children.length} 份`;
   if(!body.children.length)container.append(node('p','尚未接入数据。'));
   const more=button('加载更多',()=>loadDatasets(true));more.hidden=!state.datasetCursor;container.append(more);
 }
+  function datasetStatusLabel(data) {
+    return data.input_availability==='missing'?'原始输入缺失，请重新接入':labels[data.status] || data.status;
+  }
   function datasetCanAnalyze(data) {
+    if(data.input_availability==='missing')return false;
     return ['ready','completed'].includes(data.status) ||
       (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
@@ -1240,7 +1245,7 @@ async function applyAssistantPlan(plan, generation) {
     if(action === 'upload') {if(plan.parameters?.kind) {if(!['trace','windows'].includes(plan.parameters.kind)) throw new Error('当前上传入口仅支持 Trace / ZIP 和 Excel 时间窗。');$('upload-kind').value=plan.parameters.kind;}}
     assistantMessage(action === 'version' ? '已打开按版本获取。选择产品和版本后纳入全部 Trace，无需选择文件。' : '已打开数据接入，请选择文件或确认登记目录内的相对路径。');return;
   }
-  if(action === 'datasets' || action === 'more_datasets') {tab('datasets');await loadDatasets(action === 'more_datasets');if(generation !== state.generation) return;const answer=assistantMessage(`当前加载 ${state.datasets.length} 个数据集。`);for(const data of state.datasets) answer.append(node('p',`${data.id} · ${labels[data.status] || data.status} · ${(data.assets || []).map(x=>x.name).join('、')}`));return;}
+  if(action === 'datasets' || action === 'more_datasets') {tab('datasets');await loadDatasets(action === 'more_datasets');if(generation !== state.generation) return;const answer=assistantMessage(`当前加载 ${state.datasets.length} 个数据集。`);for(const data of state.datasets) answer.append(node('p',`${data.id} · ${datasetStatusLabel(data)} · ${(data.assets || []).map(x=>x.name).join('、')}`));return;}
   if(action === 'dataset_files') {
     const ids=plan.parameters?.dataset_ids || [];
     tab('datasets');await loadAssistantDatasets(ids);if(generation !== state.generation) return;

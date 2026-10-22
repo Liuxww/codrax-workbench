@@ -234,6 +234,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def version_dataset_list(request:Request):
         user(request)
         from .version_lifecycle import listing
+        with store.db() as db:registered=listing(db)
+        from .local_input_inventory import reconcile_local_inputs
+        reconcile_local_inputs(store,dataset_ids=[row['dataset_id'] for row in registered['datasets']])
         with store.db() as db:return listing(db)
 
     @app.get(API+'/version-capacity')
@@ -259,7 +262,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             frozen=json.loads(data['request'])
             from .dataset_deletion import require_available
-            require_available(db,{},dataset_id)
+            require_available(db,{},dataset_id,allow_missing_inputs=True)
             if not frozen.get('version_groups'):raise WorkbenchError('action_unavailable',409)
             if frozen.get('version_cleanup',{}).get('status')=='released':return {'accepted':True}
             for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
@@ -572,6 +575,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         user(request);limit,cursor=page(request)
         with store.db() as db:
             rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?", (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
+        from .local_input_inventory import reconcile_local_inputs
+        reconcile_local_inputs(store,dataset_ids=[row['id'] for row in rows[:limit]])
+        with store.db() as db:
+            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?", (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
             from .dataset_views import public_dataset
             result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
@@ -649,6 +656,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/projects/{project}/datasets')
     def datasets(project:str,request:Request):
         auth.authorize(user(request),project,'read');limit,cursor=page(request)
+        with store.db() as db:
+            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?",(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
+        from .local_input_inventory import reconcile_local_inputs
+        reconcile_local_inputs(store,dataset_ids=[row['id'] for row in rows[:limit]])
         with store.db() as db:
             rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?",(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
             from .dataset_views import public_dataset
@@ -912,6 +923,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             value['windows']=[dict(asset_id=original['asset_id'],**{key:item for key,item in row.items() if key not in ('trace','trace_url','asset_id')}) for original,row in zip(value['windows'],normalized)]
         from .analysis_reuse import submission_identity,reusable_job,reusable_job_id,remember_job,verified_report_paths,defer_shared_identity
         deferred_identity=await run_in_threadpool(defer_shared_identity,store,project,value['dataset_ids'])
+        if not deferred_identity:
+            from .local_input_inventory import reconcile_local_inputs
+            await run_in_threadpool(reconcile_local_inputs,store,dataset_ids=value['dataset_ids'])
+            from .dataset_deletion import require_available
+            with store.db() as db:require_available(db,value)
         reuse_config,reuse_key,historical_job=await run_in_threadpool(submission_identity,store,project,value,analysis_revision,workers=quota['workers']) if schedule_value is None and not deferred_identity else (None,None,None)
         verified_paths=await run_in_threadpool(verified_report_paths,store,reuse_key,historical_job)
         with store.db(write=True) as db:

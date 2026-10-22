@@ -958,6 +958,10 @@ async function main() {
   assert.match(text(get('app-check-progress')),/已检查微信.*保留默认分析结果/);
   run("state.detailJob='last';$('job-detail').hidden=false;$('job-detail-backdrop').hidden=false;signedOut()");
   assert.equal(run('state.detailJob'),null);assert.equal(run('state.selectedJob'),null);assert.equal(get('job-detail-backdrop').hidden,true);
+  assert.equal(run("datasetCanAnalyze({status:'ready',input_availability:'missing'})"),false);
+  assert.equal(run("datasetCanAnalyze({status:'ready'})"),true);
+  run("state.datasets=[{id:'missing-input',name:'Synthetic missing input',status:'ready',input_availability:'missing',source_type:'upload'}];renderDatasetManager()");
+  assert.match(text(get('data-manager')),/原始输入缺失/);
   console.log('UI behavior checks passed: restart recovery, release fencing and existing flows');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

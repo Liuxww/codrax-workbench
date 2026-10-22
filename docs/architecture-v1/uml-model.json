@@ -99,6 +99,8 @@
     "MetadataPreparation": {
       "kind": "service",
       "members": [
+        "local_input_inventory.reconcile_local_inputs: local ENOENT only, outside SQL IO, active/path-alias fencing, CAS unavailable + revision; preserve history; list projections mark missing",
+        "local_input_inventory.project_asset_sizes: local stored path deduplication; shared refs excluded; deletion-pending bytes retained; no filesystem IO in chunk admission",
         "prepare(selection, actor): ManifestRef",
         "prepare_inventory(selection): ManifestRef",
         "collect_operations(manifest): CaseMetadataRef",
@@ -277,6 +279,7 @@
     "VersionSourceLifecycle": {
       "kind": "service",
       "members": [
+        "before plan: reconcile project local inputs excluding own job protection; occupied via shared project_asset_sizes excluding selected version traces; retain actual unrelated local quota, exclude all shared refs",
         "residency_limit: int",
         "validate(sources): void",
         "acquire(sources, check): SourceList",

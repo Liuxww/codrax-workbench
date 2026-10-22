@@ -10,6 +10,9 @@ def public_dataset(db, row):
     value['comparison_capabilities']=metadata.get('comparison_capabilities')
     value['preparation_warnings']=metadata.get('warnings',[])
     request=json.loads(value.pop('request', None) or '{}')
+    missing=request.get('input_reconciliation',{}).get('missing_asset_ids',[])
+    value['input_availability']='missing' if missing else 'registered'
+    value['missing_asset_count']=len(missing)
     from .case_selection import choices
     if not value.get('manifest'):
         saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(row['id'],)).fetchone()

@@ -112,6 +112,7 @@ interface BatchSourceLifecycle <<interface>> {
   +acquire receives one admitted case source list; ordered results, bounded frozen download pool
 }
 class VersionSourceLifecycle <<service>> {
+  +before plan: reconcile project local inputs excluding own job protection; occupied via shared project_asset_sizes excluding selected version traces; retain actual unrelated local quota, exclude all shared refs
   +residency_limit: int
   +validate(sources): void
   +acquire(sources, check): SourceList

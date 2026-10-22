@@ -1,5 +1,31 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-22 本地输入盘点与容量口径
+
+Python local_input_inventory.project_asset_sizes(db,project_id,exclude_trace_datasets=())
+统一上传与版本驻留预算的目录登记投影：仅本地资产、同storage_path取最大登记大小并
+去重；共享root_id引用不计项目本地输入字节，不论是否被本job选中。版本驻留预算只
+排除本次选中版本自身的Trace，以便按用例准入；其他真实本地资产仍扣减，实际下载
+继续通过UploadSink的项目总量、单文件与落盘检查，不能把整项目配额改成本job独占。
+删除失败／待清理字节沿原规则保守计入；不改数据集保存的配额，也不等同磁盘free。
+
+reconcile_local_inputs(store,project_id?,dataset_ids?,owner_job_id?)先读取登记快照，
+关闭SQL连接后检查受控projects/<id>内的本地路径。仅可读且无重解析点的项目根内
+确定ENOENT可判缺失；权限错误、根不可读、外部路径和共享引用不改状态。活跃任务
+及其同路径别名受保护；版本worker只在开始获取前允许排除自身任务的保护。
+短写事务复核dataset全部字段、资产快照、活跃任务和路径别名后，将缺失资产available
+置0，增加dataset revision，保存input_reconciliation.missing_asset_ids及审计。
+不删除文件、登记、manifest、历史报告，不改内容摘要，不把重新出现的文件自动信任。
+
+数据列表按当前分页盘点；版本列表盘点已登记版本；版本分析规划前盘点所在项目，
+非共享分析提交前盘点所选数据。共享POST保留既有metadata-only后台身份路径。
+GET数据列表增加input_availability=registered|missing与missing_asset_count，版本
+列表增加同一可用性字段。missing显示原始输入缺失并禁选；分析/恢复返回input_missing，
+需重新接入验证，明确删除／放弃清理仍可执行。登记与任务历史继续可见，不伪装成已删除。
+盘点只在这些边界运行，观察缓存仅限当次盘点，分块写入仍只查询既有容量SQL，不逐块stat。
+本地输入与存储管理不迁入C++，不改根因、缓存版本、原生ABI、取证或计算预算。
+
+
 ## 2026-10-22 普通帧提升先于差异取证
 
 Trace 的 `append_frame_differences` 在普通根因的所有 population 轮次及最后一次

@@ -89,7 +89,8 @@ def listing(db):
         groups=request.get('version_groups',[])
         name='；'.join('%s / %s'%(group.get('product_id','未记录'),group.get('version_id','未记录')) for group in groups)
         result.append(dict(dataset_id=data['id'],name=name or data['id'],status=data['status'],
-                           created=data['created'],cleanup=request.get('version_cleanup',{}).get('status','')))
+                           created=data['created'],cleanup=request.get('version_cleanup',{}).get('status',''),
+                           input_availability='missing' if request.get('input_reconciliation',{}).get('missing_asset_ids') else 'registered'))
     return {'datasets':result}
 
 
