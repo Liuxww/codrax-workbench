@@ -108,7 +108,18 @@ const versionMarkup=ui.overallMarkup({cases:[],version_comparison:{coverage:{bas
 assert(versionMarkup.includes('版本对比')&&versionMarkup.includes('data-root-select="v1"'));
 assert(versionMarkup.includes('增加 3')&&versionMarkup.includes('<th>基线丢帧</th>'));
 const partialMarkup=ui.overallMarkup({cases:[],version_comparison:{coverage:{baseline:{expected:2}},rows:[{...versionRow,baseline_count:null,delta:null}]}});
-assert(partialMarkup.includes('≥2')&&partialMarkup.includes('不可比较')&&!partialMarkup.includes('目标新增'));
+assert(partialMarkup.includes('<td>5</td><td>2</td>')&&partialMarkup.includes('不可比较')&&!partialMarkup.includes('目标新增'));
+assert(!partialMarkup.includes('≥')&&!partialMarkup.includes('>='));
+for(const side of ['target','baseline']){
+  for(const observed of [0,undefined]){
+    const zeroRow={...versionRow,[side+'_count']:null,[side+'_observed_count']:observed,delta:null};
+    const zeroMarkup=ui.overallMarkup({cases:[],version_comparison:{coverage:{baseline:{expected:2}},rows:[zeroRow]}});
+    const cells=side==='target'?'<td>0</td><td>2</td>':'<td>5</td><td>0</td>';
+    assert(zeroMarkup.includes(cells));
+    assert(!zeroMarkup.includes('≥')&&!zeroMarkup.includes('未测量'));
+    assert(zeroMarkup.includes('不可比较')&&!zeroMarkup.includes('目标新增'));
+  }
+}
 assert(ui.rootDistribution({id:'v1',version_comparison:versionRow},'application').includes('<th>基线</th>'));
 console.log('root version comparison: dual counts, exact selection, partial unknowns passed');
 

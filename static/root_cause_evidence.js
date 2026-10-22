@@ -114,10 +114,10 @@
   }
   function versionCount(row,side){
     return Number.isFinite(row?.[side+'_count'])?String(row[side+'_count']):
-      Number(row?.[side+'_observed_count'])>0?'≥'+row[side+'_observed_count']:
-      row?.comparison_status==='unmatched_trace_local_object'?'对象未对应':'未测量';
+      Number.isFinite(row?.[side+'_observed_count'])?String(row[side+'_observed_count']):'0';
   }
   function versionChange(row){
+    if(row?.comparison_status==='unmatched_trace_local_object')return '对象未对应';
     if(!Number.isFinite(row?.delta))return '待确认';
     return row.delta>0?(row.baseline_count===0?'目标新增':'增加 '+row.delta):
       row.delta<0?(row.target_count===0?'目标降至0':'减少 '+Math.abs(row.delta)):'持平';
@@ -194,7 +194,7 @@
         ordered.slice(page*5,(page+1)*5).map(row=>`<tr><td><button type="button" class="pager-btn" data-root-select="${esc(row.id)}">${esc(title(row.title))}</button></td><td>${esc(versionCount(row,'target'))}</td><td>${esc(versionCount(row,'baseline'))}</td><td>${esc(Number.isFinite(row.delta)?row.delta:'不可比较')}</td><td>${esc(versionChange(row))}</td></tr>`).join('')+
         (ordered.length?'':'<tr><td colspan="5">暂无可比较根因</td></tr>')+
         `</tbody></table></div>`+(pages>1?`<div class="core-issue-pager"><button type="button" class="pager-btn" data-root-overall-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>${page+1} / ${pages} · 共 ${ordered.length} 类</span><button type="button" class="pager-btn" data-root-overall-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button></div>`:'')+
-        note('同一帧可关联多个根因。≥ 表示已定位数量，完整数量待确认。')+
+        note('同一帧可关联多个根因。数量按已记录的该类问题丢帧数展示；未记录该类问题时显示 0。')+
         ((comparison.coverage.target?.unclassified_observed||comparison.coverage.baseline?.unclassified_observed)?
           note(`未归入可比根因：目标 ${number(comparison.coverage.target?.unclassified_observed)} 帧，基线 ${number(comparison.coverage.baseline?.unclassified_observed)} 帧。`):'');
     }
