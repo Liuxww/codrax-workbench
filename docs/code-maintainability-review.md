@@ -1,5 +1,19 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-22 优先级倒置详情字段接线
+
+`legacy_report_adapter._hypothesis_detail` 按既有原生合同读取父方
+`priority_relation.waiting_priority/blocker_priority`，Runnable 读取 child 的
+`observed_ns`，不使用 parent impact 冒充状态时长。缺失显示未记录，真实零值保留；
+无 relation 的历史结果继续读取原有 priority_detail 字段。仅修改 Python 报告投影，
+不新增跨语言接口、不改原生判定、优先顺序、取证、预算或缓存版本。
+
+新增6项回归涵盖字段冲突、嵌套详情、缺失/零值、历史格式及实际 native ABI 到文本；
+连同报告 UX 和原生优先级语义共26项通过。实际合成原生结果显示52.0/20.0与78.00ms。
+报告适配冻结合同另有2项失败（empty完整哈希、provisional evidence）；在内存中换回
+HEAD原始格式化函数仍复现相同失败，冻结基线未更新。未提供具体报告的保存结果，
+因此不据此宣称其原始证据完整，也未自动改写或打开已有报告。
+
 ## 2026-10-22 OH 生命周期和触摸事件的帧关联
 
 按用户要求在已迁移的 C++ 增补 OH 生命周期和点击帧匹配；窄解析帮助函数
