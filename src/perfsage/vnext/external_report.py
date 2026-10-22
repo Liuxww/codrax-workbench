@@ -31,10 +31,14 @@ def project_report(path,*,frame_rows=None):
     result=reader.read_metadata(exclude=('receipt_index',));summaries=[];display=asset.read_metadata()
     grouped_members={identity for group in result.get('groups',[]) for identity in group.get('members',[])}
     # Keep cohort identity, scope, hypotheses and accounting; charts and raw
-    # functions are loaded only for the active pair, never all report frames.
-    for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns','unknown_ns'))):
+    # function trees are loaded only for the active pair. The population keeps
+    # only compact saved per-function measurements for resource tables.
+    for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns','unknown_ns','functions'))):
         facts=row.get('result') or {}
         small={key:facts[key] for key in ('status','process_name','thread_name','states_ns','unknown_ns') if key in facts}
+        if facts.get('unknown_ns')==0:
+            small['functions']=[{key:fn[key] for key in ('name','exclusive_running_ns','measurement_complete') if key in fn}
+                                for fn in facts.get('functions') or []]
         from .report_io_projection import project_io_files
         summaries.append(project_io_files(dict(row,result=small,scope=display['display_scopes'][position]),row))
     result['findings']=summaries

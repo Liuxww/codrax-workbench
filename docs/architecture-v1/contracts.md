@@ -1,5 +1,20 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-22 共享目录任务先接收、后台身份计算
+
+共享目录 POST 只读取选中数据集的服务元数据、验证请求并登记队列，202 收据不等待
+submission_identity、共享盘 stat 或历史任务目录查找。请求冻结服务端
+submission_identity=background-shared/1，不能由客户端指定；同请求 key 的幂等保持。
+worker 按冻结请求、引擎身份、dataset revision 及完整 manifest 内容摘要缓存分析
+身份；不可变共享输入以准备清单的 fingerprint 为权威，不再为复用判定逐文件 stat。
+清单、配置或引擎改变使缓存失效，不改变原分析语义键或原生缓存版本。
+
+后台只复用同项目、同身份且仍有本地报告和有效引擎映射的 completed 结果；当前任务
+保留自己的接收 ID、attempt、取消与发布围栏，活动旧任务不被接管或等待。未命中
+按原精确清单提交分析，不扫描历史任务目录。共享旧结果没有索引时重新分析；
+非共享旧入口保留历史兼容回填。辅助文件每次冻结按规范路径只读一次；登记 Trace
+变为目录时拒绝，不递归扩展。根因、范围、预算、统计和冻结输出不变。
+
 ## 2026-10-22 操作资源测量的独立质量证明
 
 系统资源覆盖率仍由 C++ `analysis_evidence::resource_measurements` 产生，Python 报告
@@ -18,21 +33,6 @@ ftrace 空 comm、有效非负 TID 的完整头部现在保留事件，名称
 缺陷修复。comm 内的非数字 `[` 不再被误认作 CPU 括号而丢弃整条事件。
 持久格式版本、解析缓存版本、C ABI、查询预算和范围均不变。旧缓存没有
 完整告警计数时不冒充已补证，需新解析才能获得新的完整证明。
-
-## 2026-10-22 共享目录任务先接收、后台身份计算
-
-共享目录 POST 只读取选中数据集的服务元数据、验证请求并登记队列，202 收据不等待
-submission_identity、共享盘 stat 或历史任务目录查找。请求冻结服务端
-submission_identity=background-shared/1，不能由客户端指定；同请求 key 的幂等保持。
-worker 按冻结请求、引擎身份、dataset revision 及完整 manifest 内容摘要缓存分析
-身份；不可变共享输入以准备清单的 fingerprint 为权威，不再为复用判定逐文件 stat。
-清单、配置或引擎改变使缓存失效，不改变原分析语义键或原生缓存版本。
-
-后台只复用同项目、同身份且仍有本地报告和有效引擎映射的 completed 结果；当前任务
-保留自己的接收 ID、attempt、取消与发布围栏，活动旧任务不被接管或等待。未命中
-按原精确清单提交分析，不扫描历史任务目录。共享旧结果没有索引时重新分析；
-非共享旧入口保留历史兼容回填。辅助文件每次冻结按规范路径只读一次；登记 Trace
-变为目录时拒绝，不递归扩展。根因、范围、预算、统计和冻结输出不变。
 
 ## 2026-10-22 Fence 合成阶段独立周期与同帧最长准入
 
@@ -62,6 +62,19 @@ frame_decision.threshold_ns 继续表示应用侧阈值；pipeline_selection.thr
 这是明确业务修复，分析身份加入 fence_comp_admission=display-period-slowest/1；
 预算、取消／恢复、解析缓存、普通帧与启动行为不变，冻结输出不重生成。
 
+## 2026-10-22 Sleep 未确认根因的阻塞关系展示
+
+共用 C++ `grouping::project_cause_display`／`display_title` 对已保存阻塞线程的
+`synchronous_wait`、以及下游根因未获 supported 或无法形成具体结论的
+`sleep_dependency`，只展示“xxx被xxx阻塞”。不在标题追加“阻塞线程根因待确认”
+或调度状态摘要。已确认的下游具体原因继续追加，递归依赖保留已证实的阻塞关系。
+没有已保存阻塞线程时仍按原未知出口处理，不补造线程。
+
+状态覆盖、IO对象、贡献时长及诊断仍留在详情；原始裁决、首因顺序、分组身份、
+统计、查询范围与预算不变。Python读取原生保存的展示字段，旧保存结果不重写。
+这是用户要求的展示变化，分析身份增加 `sleep_display=blocker-relation-fallback/1`；
+解析缓存、跨语言 ABI 与类图接口不变，冻结基线不重生成。
+
 ## 2026-10-22 Buffer 已提交但 Fence 未关联的窗口口径
 
 本节覆盖历史“应用已提交Buffer，送显状态待确认”的兜底结论。Fence 多短帧窗口
@@ -76,19 +89,6 @@ frame_decision.threshold_ns 继续表示应用侧阈值；pipeline_selection.thr
 报告与总览只投影保存的原生结论，不在 Python 重判；旧保存结果不改写，冻结基线不重生。
 这是用户指定的业务变化；分析身份增加 `fence_submission=unlinked-fence-not-presented/1`，
 解析缓存版本、跨语言 ABI、类图接口、查询范围、预算和恢复协议不变。
-
-## 2026-10-22 Sleep 未确认根因的阻塞关系展示
-
-共用 C++ `grouping::project_cause_display`／`display_title` 对已保存阻塞线程的
-`synchronous_wait`、以及下游根因未获 supported 或无法形成具体结论的
-`sleep_dependency`，只展示“xxx被xxx阻塞”。不在标题追加“阻塞线程根因待确认”
-或调度状态摘要。已确认的下游具体原因继续追加，递归依赖保留已证实的阻塞关系。
-没有已保存阻塞线程时仍按原未知出口处理，不补造线程。
-
-状态覆盖、IO对象、贡献时长及诊断仍留在详情；原始裁决、首因顺序、分组身份、
-统计、查询范围与预算不变。Python读取原生保存的展示字段，旧保存结果不重写。
-这是用户要求的展示变化，分析身份增加 `sleep_display=blocker-relation-fallback/1`；
-解析缓存、跨语言 ABI 与类图接口不变，冻结基线不重生成。
 
 ## 2026-10-22 OH 帧事件关联扩展
 
@@ -4843,12 +4843,6 @@ operation_report.previews 可接收可选 work_measurements，调用方传既有
 
 `operation_frame_observations.events` 为原生保存的展示事实：source_id、side、operation_id、scope、thread_name、event_type、event_start_time_us（Trace 微秒）及可选 semantic_identity。C++ `project_operation_timeline_events` 与帧匹配复用同一个 observed_events 识别器，保留既有点击/滑动/手势、Activity Start/Resume/Pause/Stop、应用绑定与明确输入的导航/窗口焦点语义；不新增名称猜测规则。按已接纳来源、应用及操作半开区间保存，事件每操作最多256条，溢出独立保存 omitted。归约仅合并属于本单元的事件，按完整身份去重。Python只做来源/业务身份校验、既有时钟原点投影及SVG绘制，不查询Trace或分类原始调用。标记不参与重新选择帧对应、根因、异常窗口或影响统计；历史无events字段保持缺失，不补零或暗示事件未发生。
 
-### 正常帧按需求保留轻量数据（2026-10-22）
-
-`target-operation-demand/1` 在 C++ 绑定帧身份后、构建查询端口前，复用操作半开区间关联，确定逐操作取证需求。已确认目标操作无丢帧时，对应基线仅保留检测计数与必要的紧凑身份，不进行根因查询、工作统计、匹配特征补充和详细时间线投影。目标正常帧只投影前端所需的身份、线程、时间、时长、检测状态与操作范围，不进行函数、调度或资源的逐帧详细测量及正常对照调查；外部明确选定的异常观察保留。
-
-混合 batch 中，目标异常操作继续走共享根因规则及必要基线取证；目标缺失、未知检测状态、操作不可观测不能证明正常。完整 FrameDirectory 不裁剪或重排，丢帧计数保持检测事实，未请求详细测量以 count_only/unmeasured 表达，不伪造 observed 或零成本。纯计数来源延迟创建调度与 I/O 查询索引，实际查询时仍遵循原预算、取消和身份约定。Trace 解码及检测所需事实读取仍然存在。该需求是有意业务变化，不改变异常操作第一根因及其顺序。Python 仅增加运行指纹，不重新决定取证需求。
-
 ### 2026-10-22 目标丢帧操作保留范围
 
 操作对比仅保留具有已确认目标丢帧的“应用、用例、执行ID、操作”组。C++归约在各分片及同源重复帧冲突合并后，按既有 detection_state>0 确认目标组，在操作帧计数、执行汇总、耗时中位数之前排除其余组；保留命中组的正常目标帧、其他同执行Trace片段和对应基线。来源唯一应用可补齐操作展示范围；应用不明确时只保留本源事实，不借用其他源的基线。最终 operation_frame_inventory、operation_frame_observations 的 rows/coverage/events 和 operation_execution_comparisons 使用同一保留范围，retention=target_fault_operations；operation_count/帧统计明确采用保留子集。完整 frame_inventory、来源统计、普通帧/启动/Fence根因和首因顺序不改变。
@@ -4857,9 +4851,18 @@ operation_report.previews 可接收可选 work_measurements，调用方传既有
 
 报告的用例分布、时序图与操作级资源/函数/特殊帧投影共用所选目标丢帧操作范围，不生成零目标丢帧操作分布行；缺数据、未知状态或只有基线丢帧不准入。新口径是用户明确要求的业务变化，不重生成冻结输出或删除原始Trace。
 
+
+### 正常帧按需求保留轻量数据（2026-10-22）
+
+`target-operation-demand/1` 在 C++ 绑定帧身份后、构建查询端口前，复用操作半开区间关联，确定逐操作取证需求。已确认目标操作无丢帧时，对应基线仅保留检测计数与必要的紧凑身份，不进行根因查询、工作统计、匹配特征补充和详细时间线投影。目标正常帧只投影前端所需的身份、线程、时间、时长、检测状态与操作范围，不进行函数、调度或资源的逐帧详细测量及正常对照调查；外部明确选定的异常观察保留。
+
+混合 batch 中，目标异常操作继续走共享根因规则及必要基线取证；目标缺失、未知检测状态、操作不可观测不能证明正常。完整 FrameDirectory 不裁剪或重排，丢帧计数保持检测事实，未请求详细测量以 count_only/unmeasured 表达，不伪造 observed 或零成本。纯计数来源延迟创建调度与 I/O 查询索引，实际查询时仍遵循原预算、取消和身份约定。Trace 解码及检测所需事实读取仍然存在。该需求是有意业务变化，不改变异常操作第一根因及其顺序。Python 仅增加运行指纹，不重新决定取证需求。
+
+
 ### 2026-10-22 总览同名问题展示合并
 
 问题清单以完整问题名称与指标种类作为展示身份，关键证据及应用/用例/操作不再拆分同名条目；不同证据按原顺序去重并保留，范围名称汇集展示。仅存在一个条目时原样保留既有计数。需要合并时按保存的 metric_id（缺失时 observation_id）委托既有 C++ project_counts 按展示组去重并累计原始整数 count，再使用同指标分母投影占比；冲突计数报错，不静默择一。Python 只装配展示分组与成员映射，不增加内核规则。保留第一条 issue_id、原始标题、前三个代表帧；不修改分析 groups、逐帧结论、progressive 或根因目录。对外 issue_list 字段格式不变，evidence_summary 支持换行并继续转义。
+
 
 ### 2026-10-22 报告双版本根因与差异总结
 
@@ -4869,6 +4872,7 @@ operation_report.previews 可接收可选 work_measurements，调用方传既有
 
 该只读结果还返回内部 target_categories，用原生精确 cause_ref 恢复旧保存结果的类别详情；Python 继续使用既有 resolve_cause 校验，不按标题拼接证据。完成绑定后从公开 ReportView 去掉内部目录，避免重复嵌入全部成员索引。coverage.unclassified_observed 明确未归入可比根因的已保存观测。仅含 Trace 内锁地址且另一侧无法对应的类别标为 unmatched_trace_local_object，缺少侧数量和 delta 保持 null，不输出新增/消失结论；跨侧即使 source_id/observation_id 相同也分别保留身份。
 
+
 ### 2026-10-22 基线丢帧独立完成根因分析
 
 双版本根因/应用分布需要基线全体已检测丢帧的证据，不能以目标代表帧或是否配对作为基线根因的准入条件。此需求有意调整此前 target-operation-demand/1 的取证裁剪：基线检测异常帧及外部明确的基线 jank 范围不再降为 count_only，原始基线 jank scope 保留；原生 build_population_plans 将所有基线 jank 身份纳入既有 representative_fact_ids，由共用 investigate_scopes 执行完整规则。复用已测量 scope，不为准入重复查询或创建第二条业务 finding。正常基线仍按既有需求和配对预算处理；操作详情及操作统计仍只保留目标有丢帧的操作，根因/应用使用独立保留的全体基线 findings。
@@ -4877,7 +4881,18 @@ operation_report.previews 可接收可选 work_measurements，调用方传既有
 
 ### 2026-10-22 跨分片操作基线展示完整性
 
+操作函数表也接受已保存的 `result.functions` 中 `measurement_complete=true` 且帧
+`unknown_ns=0` 的 `exclusive_running_ns`，与既有工作测量及已支持函数详情共用原生
+中位数投影和物理帧去重，不要求函数本身成为首条根因。只读报告摘要保留这些紧凑字段，
+不加载函数树或重新查询 Trace。锁对象优先读取内核既有 `wait_detail.caller`，兼容旧
+`marker`；IO 对象复用应用/根因页的 `saved_io_objects`，覆盖阻塞线程状态、合并解释、
+state_hypothesis 与 io_objects，不只读取顶层 io_detail。脱敏前保留这些分支的文件身份，
+避免同名文件混合。没有已保存对象或测量时仍不补零。不增加 C ABI 或 UML 接口。
+文件身份保护与 `saved_io_objects` 使用相同的根因深度语义；sleep、阻塞观测及
+components 等结构容器不消耗根因层级，最深可读取 IO 仍保留脱敏前的独立身份。
+
 count_only 约束详细取证，不代表操作时序图无帧。单元阶段保留已关联基线帧的既有身份、半开区间、检测状态与操作范围，避免当前分片目标正常、其他分片同操作目标丢帧时，最终只剩基线计数而丢失展示帧。C++ 全局归约继续统一执行 target_fault_operations 保留规则。轻量帧不为补充函数名访问函数行，不新增函数、调度或资源查询；无操作归属的基线仍沿用既有裁剪。display_sampling=all_assigned_and_detailed_unassigned 表明全部已归属操作帧与详细未归属帧；count_only_baseline_frames 仍表示未详细取证数量，不能当成展示省略数量。无 C ABI、字段形状、首因、检测口径或预算变化；旧结果已丢弃的展示帧需重新分析。
+
 
 ### 2026-10-22 操作帧统计与轻量基线展示修正
 

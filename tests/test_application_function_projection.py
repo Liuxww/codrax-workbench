@@ -27,3 +27,18 @@ def test_ambiguous_source_and_missing_exclusive_time_are_not_inferred():
     work=report['comparison_work_measurements']['measurements'][0]['work'][0]
     work.pop('exclusive_running_ns');work['inclusive_running_ns']=99
     assert project(report,result)=={}
+
+
+def test_saved_function_measurements_do_not_require_a_supported_function_cause():
+    scope=dict(application='app',test_case_name='case',operation_index=1,operation_name='tap')
+    finding=dict(side='target',source_id='s',observation_id='o',scope=scope,
+        result=dict(unknown_ns=0,functions=[
+            dict(name='work',measurement_complete=True,exclusive_running_ns=7),
+            dict(name='partial',measurement_complete=False,exclusive_running_ns=99),
+            dict(name='inclusive-only',measurement_complete=True,inclusive_running_ns=88)]))
+    before=deepcopy(finding)
+    rows=project({},dict(findings=[finding]),by_operation=True)[('app','case',1,'tap')]['rows']
+    assert len(rows)==1 and rows[0]['name']=='work' and rows[0]['target_ns']==7
+    assert finding==before
+    finding['result']['unknown_ns']=1
+    assert project({},dict(findings=[finding]))=={}

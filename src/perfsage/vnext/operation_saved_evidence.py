@@ -8,6 +8,7 @@ from ..analysis.resource_sample_statistics import medians
 def project(result):
     from .operation_report import _finding_operation
     from ..analysis.model_candidates import is_llm_candidate
+    from ..analysis.result_formatting import saved_io_objects
     measurements={(r.get('side'),r.get('source_id'),r.get('observation_id')):r for r in result.get('native_scope_measurements',[])}
     groups={};samples={}
     def add(scope,section,label,side,source,obs,value,object_identity=None):
@@ -26,17 +27,15 @@ def project(result):
                 value=(saved.get('states_ns') or {}).get(key)
                 add(scope,'负载与供给',label,side,source,obs,value)
         for hypothesis in finding.get('hypotheses',[]):
+            if hypothesis.get('status')=='supported' and not is_llm_candidate(hypothesis):
+                for io in saved_io_objects(hypothesis):
+                    add(scope,'IO文件',io['file']+' · 已保存IO影响',side,source,obs,
+                        io.get('impact_duration_ns'),io.get('report_file_identity'))
             current=hypothesis
             for _ in range(4):
                 if not isinstance(current,dict) or is_llm_candidate(current) or current.get('status')!='supported':break
-                io=current.get('io_detail') or {}
-                file=io.get('file_path') or io.get('file')
-                if file:add(scope,'IO文件',str(file)+' · 已保存IO影响',side,source,obs,io.get('impact_duration_ns'),io.get('report_file_identity'))
-                for row in io.get('other_files',[]):
-                    file=row.get('file_path') or row.get('file')
-                    if file:add(scope,'IO文件',str(file)+' · 已保存IO影响',side,source,obs,row.get('impact_duration_ns'),row.get('report_file_identity'))
                 wait=current.get('wait_detail') or {}
-                marker=wait.get('marker')
+                marker=wait.get('caller') or wait.get('marker')
                 mechanism=current.get('mechanism','')
                 if marker and ('lock' in mechanism or 'monitor' in mechanism):
                     owner=wait.get('owner_thread_name')

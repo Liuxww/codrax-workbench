@@ -22,3 +22,17 @@ def test_saved_evidence_is_scoped_and_keeps_io_wait_and_lock_hold_distinct():
     assert '已保存等待影响' in html and '显式持锁时长' in html
     result['findings'][1]['scope']['operation_index']=2
     assert project(result)[('app','case',1,'tap')]['IO文件'][0]['baseline_samples']==0
+
+
+def test_operation_uses_shared_io_projection_for_saved_application_evidence():
+    from perfsage.analysis.result_formatting import saved_io_objects
+    cause=dict(status='supported',mechanism='sleep_dependency',sleep_detail=dict(
+        blocker_state_observation=dict(schema='native-blocker-state-observation/1',components=[
+            dict(io_detail=dict(dev='8,0',ino_text='123',impact_duration_ns=4_000_000))])))
+    finding=dict(side='target',source_id='s',observation_id='o',
+        scope=dict(application='app',test_case_name='case',operation_index=1,operation_name='tap'),
+        hypotheses=[cause])
+    expected=saved_io_objects(cause)
+    row=project(dict(findings=[finding]))[('app','case',1,'tap')]['IO文件'][0]
+    assert expected[0]['file'] in row['name'] and row['target_ns']==4_000_000
+    assert row['baseline_samples']==0

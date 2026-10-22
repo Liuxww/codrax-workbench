@@ -76,6 +76,7 @@ class ReportProjector <<service>> {
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
   +saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries
   +application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first
+  +operation saved measurements: complete result.functions exclusive Running retained in compact report summaries; shared saved_io_objects for nested/merged/blocker IO; wait_detail.caller labels; opaque file identity survives redaction; no Trace queries or kernel recomputation
   +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
   +operation timelines: project all saved assigned frame boundaries/states on both sides, including count-only baselines; historical compact inventory fills missing rows by exact source/thread/frame/call/interval identity; bind aggregate membership from full saved operation inventory
   +saved operation events: native shared observed_events -> half-open operation markers -> reduce -> SVG; source/app/execution isolated; display only, no rematching

@@ -129,6 +129,35 @@ def test_online_redaction_does_not_merge_different_files_with_same_basename():
     assert all('/one/' not in row['name'] and '/two/' not in row['name'] for row in rows)
 
 
+@pytest.mark.parametrize('branch', ['io_objects','blocker_state_observation','state_hypothesis','merged_explanations'])
+@pytest.mark.parametrize('depth', [0, 16])
+def test_shared_operation_io_branches_preserve_private_object_identity(branch, depth):
+    from perfsage.vnext.report_scope_projection import private_object_identities
+    from perfsage.vnext.operation_saved_evidence import project as evidence
+    from perfsage.workbench.artifacts import _project
+    findings=[]
+    for index,path in enumerate(('/one/shared.db','/two/shared.db')):
+        detail=dict(file=path,impact_duration_ns=1000000)
+        child=dict(io_detail=detail)
+        cause=dict(status='supported',mechanism='sleep_dependency')
+        if branch=='io_objects':cause[branch]=[detail]
+        elif branch=='blocker_state_observation':cause[branch]=dict(schema='native-blocker-state-observation/1',components=[child])
+        elif branch=='state_hypothesis':cause[branch]=child
+        else:cause[branch]=[child]
+        # state_hypothesis and merged_explanations already consume one cause
+        # level; sleep/root_cause wrappers must preserve the reader's limit.
+        for _ in range(depth - (depth>0 and branch in ('state_hypothesis','merged_explanations'))):
+            cause=dict(status='supported',mechanism='sleep_dependency',sleep_detail=dict(root_cause=cause))
+        findings.append(dict(side='target',source_id='s',observation_id=str(index),
+            scope=dict(application='app',test_case_name='case',operation_index=1,operation_name='tap'),hypotheses=[cause]))
+    result=dict(findings=findings);before=deepcopy(result)
+    clean=_project(private_object_identities(result))
+    rows=evidence(clean)[('app','case',1,'tap')]['IO文件']
+    assert len(rows)==2 and rows[0]['name']!=rows[1]['name']
+    assert all('/one/' not in row['name'] and '/two/' not in row['name'] for row in rows)
+    assert result==before
+
+
 def test_native_counts_preserve_physical_execution_identity_and_unknown_rates():
     from perfsage.analysis.resource_sample_statistics import operation_statistics
     from math import isnan
