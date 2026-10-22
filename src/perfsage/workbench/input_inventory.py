@@ -5,7 +5,14 @@ from ..vnext.importer import TRACE_EXTENSIONS
 
 
 def _raw_operation_file(path):
-    return path.parent.name.lower()=='casesteptime' and path.name.lower().endswith('_stepinfo.txt')
+    return path.parent.name.lower()=='casesteptime' and operation_case_name(path) is not None
+
+
+def operation_case_name(path):
+    """Only the suffix is case-insensitive; preserve the exact business name."""
+    name=PurePosixPath(str(path).replace('\\','/')).name
+    suffix='_stepinfo.txt'
+    return name[:-len(suffix)] if name.lower().endswith(suffix) and len(name)>len(suffix) else None
 
 
 def auxiliary_kind(path):
@@ -27,11 +34,11 @@ def input_kind(path):
 
 
 def shared_directory_kind(path):
-    """Raw shared intake: hitrace/.sys, casesteptime/*_stepinfo.txt, inode."""
+    """Raw shared intake: hitrace/.sys, named operation TXT anywhere, inode."""
     path=PurePosixPath(str(path).replace('\\','/'))
-    if _raw_operation_file(path):
+    if operation_case_name(path) is not None:
         return 'operations'
-    # StepInfo is a legacy explicit/derived input, not a raw directory source.
+    # Other StepInfo-derived formats remain explicit/legacy inputs only.
     if auxiliary_kind(path)=='io_map':return 'io_map'
     return 'trace' if path.parent.name.lower()=='hitrace' and path.suffix.lower()=='.sys' else None
 
@@ -47,9 +54,18 @@ def auxiliary_directory(path):
 
 def attach_inventory(entries):
     """Freeze exact auxiliary paths per side and execution; never scan here."""
-    scopes={}
+    from ..vnext.case_identity import from_trace_path
+    scopes={};named_operations={}
+    def selection(entry):
+        return entry['side'],entry.get('root_id'),entry.get('selection_root'),entry.get('context_key')
     for entry in entries:
         if entry['kind'] not in ('operations','io_map'):continue
+        name=operation_case_name(entry['path']) if entry['kind']=='operations' else None
+        if name and entry.get('selection_root'):
+            named_operations.setdefault((selection(entry),name),[]).append(entry['path'])
+            # Centralized named files require an exact case match. Retain the
+            # historical local casesteptime layout for existing datasets.
+            if Path(entry['path']).parent.name.lower()!='casesteptime':continue
         directory=str(auxiliary_directory(entry['path']))
         scopes.setdefault((entry['side'],directory),[]).append(entry)
     for entry in entries:
@@ -62,8 +78,14 @@ def attach_inventory(entries):
         if not rows:
             rows=next((scopes[(entry['side'],str(parent))] for parent in directory.parents
                        if (entry['side'],str(parent)) in scopes),[])
+        identity=from_trace_path(entry['path'])
+        named=named_operations.get((selection(entry),identity['test_case_name']),[]) if identity else []
+        local_operations=[row['path'] for row in rows if row['kind']=='operations' and
+                          (not row.get('selection_root') or
+                           (selection(row)==selection(entry) and
+                            (not operation_case_name(row['path']) or auxiliary_directory(row['path'])==directory)))]
         entry['prepared_context']=dict(data_directory=str(directory),
-            operation_files=[row['path'] for row in rows if row['kind']=='operations'],
+            operation_files=list(dict.fromkeys(named or local_operations)),
             io_map_files=[row['path'] for row in rows if row['kind']=='io_map'])
         maps=entry['prepared_context']['io_map_files']
         if len(maps)==1:entry['prepared_context']['io_map_file']=maps[0]

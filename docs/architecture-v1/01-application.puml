@@ -53,6 +53,7 @@ class MetadataPreparation <<service>> {
   +prepare(selection, actor): ManifestRef
   +prepare_inventory(selection): ManifestRef
   +collect_operations(manifest): CaseMetadataRef
+  +attach_inventory: exact case from *_stepinfo.txt within side/root/selection/context; adapter validates execution identity; retain legacy local auxiliaries
   +operation_coverage(manifest): DirectoryPreparationStatus
   +scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?): ordered leaf observations; shared directory hitrace/.sys plus existing auxiliaries
 }

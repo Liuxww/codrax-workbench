@@ -17,7 +17,8 @@ from perfsage.workbench.input_inventory import shared_directory_kind,input_kind,
     ('hitrace/nested/one.sys',None),('foo_hitrace/one.sys',None),
     ('hitrace/one.ftrace',None),('hitrace/one.sys.gz',None),('one.sys',None),
     ('case/casesteptime/raw_stepinfo.txt','operations'),('case/CaseStepTime/case_stepinfo.TXT','operations'),
-    ('case/casesteptime/nested/x_stepinfo.txt',None),('case/foo_casesteptime/x_stepinfo.txt',None),
+    ('case/casesteptime/nested/x_stepinfo.txt','operations'),('case/foo_casesteptime/x_stepinfo.txt','operations'),
+    ('central/anywhere/music_stepinfo.txt','operations'),('_stepinfo.txt',None),
     ('case/casesteptime/a.json',None),('case/casesteptime/notes.txt',None),
     ('case/casesteptime/stepinfo.txt',None),('case/casesteptime/x_stepinfo.txt.gz',None),('case/stepinfo/raw.data',None),
     ('case/stepinfo_extra.json',None),('case/inode/nested/raw.data','io_map'),('case/inode-map.csv','io_map'),
@@ -34,10 +35,11 @@ def discover(store,sources,events=None,**kwargs):
 
 def test_shared_filters_before_leaf_stat_and_keeps_directory_auxiliaries(environment,monkeypatch):
     store,root=environment
-    accepted=['a/hitrace/one.sys','b/HiTrace/two.SYS','a/casesteptime/raw_stepinfo.TXT','a/inode/nested/map.bin']
+    accepted=['a/hitrace/one.sys','b/HiTrace/two.SYS','a/casesteptime/raw_stepinfo.TXT','a/inode/nested/map.bin',
+              'a/foo_casesteptime/raw_stepinfo.txt','a/casesteptime/nested/x_stepinfo.txt']
     rejected=['one.sys','foo_hitrace/one.sys','hitrace/nested/one.sys','a/hitrace/one.ftrace',
               'a/report.html','a/note.json','a/operations.xlsx','outputs/hitrace/hidden.sys',
-              'a/stepinfo/derived.txt','a/foo_casesteptime/raw_stepinfo.txt','a/casesteptime/nested/x_stepinfo.txt','a/casesteptime/not.json',
+              'a/stepinfo/derived.txt','a/casesteptime/not.json',
               'a/casesteptime/notes.txt','a/casesteptime/stepinfo.txt','a/casesteptime/x_stepinfo.txt.gz']
     for name in accepted+rejected:
         path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'synthetic')
@@ -49,7 +51,7 @@ def test_shared_filters_before_leaf_stat_and_keeps_directory_auxiliaries(environ
     events=[];manifest=discover(store,[dict(root_id='root',relative_path='.')],events)
     assert {str(Path(row['path']).relative_to(root)).replace('\\','/') for row in manifest['candidates']}==set(accepted)
     progress=events[-1]['execution_progress']
-    assert (progress['found_operations'],progress['found_inode'],progress['found_sys'])==(1,1,2)
+    assert (progress['found_operations'],progress['found_inode'],progress['found_sys'])==(3,1,2)
     assert not {'scanned_files','scanned_directories'}.intersection(progress)
 
 
