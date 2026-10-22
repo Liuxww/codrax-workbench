@@ -1,4 +1,5 @@
 #include "unit_frame_experience.h"
+#include "oh_frame_events.h"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -9,7 +10,7 @@
 namespace perfsage::unit {
 namespace {
 using facts::Function;using facts::Object;
-enum Flag:unsigned {first_draw=1,prediction=2,down=4,move=8,up=16,lifecycle=32};
+enum Flag:unsigned {first_draw=1,prediction=2,down=4,move=8,up=16,lifecycle=32,cancel=64};
 char lower(unsigned char c){return c>='A'&&c<='Z'?char(c-'A'+'a'):char(c);}
 bool word(unsigned char c){return c>=128||std::isalnum(c)||c=='_';}
 bool same_at(const std::string& text,std::size_t at,const char* token) {
@@ -41,6 +42,13 @@ unsigned tags(const std::string& text) {
             if(same_at(text,at,name)&&bounded(text,at,size))result|=lifecycle;
         }
     }
+    const auto oh=oh_frame_events::parse(text);
+    if(*oh.phase)result|=lifecycle;
+    using Touch=oh_frame_events::Touch;
+    if(oh.touch==Touch::down)result|=down;
+    if(oh.touch==Touch::move)result|=move;
+    if(oh.touch==Touch::up)result|=up;
+    if(oh.touch==Touch::cancel)result|=cancel;
     return result;
 }
 std::string event_name(const std::string& text) {
@@ -48,6 +56,9 @@ std::string event_name(const std::string& text) {
         const auto size=std::char_traits<char>::length(name);
         if(same_at(text,at,name)&&bounded(text,at,size))return text.substr(at,size);
     }
+    const auto oh=oh_frame_events::parse(text);
+    if(*oh.phase)return oh.lifecycle_name;
+    if(oh.touch==oh_frame_events::Touch::up)return "DispatchTouchEvent UP";
     return {};
 }
 bool frame_start(const std::string& text) {
@@ -140,7 +151,7 @@ Value FrameExperienceIndex::classify(const Value& input,I start,I end,const Cont
                     }
                     if(!intervening) {
                         const auto name=event_name(anchor->name);
-                        const bool clicked=same_at(name,0,"ACTION_UP");
+                        const bool clicked=same_at(name,0,"ACTION_UP")||name=="DispatchTouchEvent UP";
                         return result("contextual","first_frame_after_event",name+(clicked?"点击事件":"生命周期")+"后的第一帧",
                             "同一主线程在 "+anchor->name+" 后的第一帧；不能据此排除响应延迟");
                     }
@@ -156,15 +167,21 @@ Value FrameExperienceIndex::classify(const Value& input,I start,I end,const Cont
         for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start<=start;++cursor)
             if((cursor->flags&down)&&(!latest||cursor->call->start>latest->start))latest=cursor->call;
         if(!latest)continue;
+        const auto initial_oh=oh_frame_events::parse(latest->name);
+        const bool oh_touch=initial_oh.touch==oh_frame_events::Touch::down;
         std::size_t moves=0,scanned=0;I first_move=-1;bool released=false;
         for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start<end;++cursor) {
             if((scanned++&1023u)==0)check(control);
             if(cursor->call->start<latest->start)continue;
-            if(cursor->flags&up)released=true;
+            const auto marker=oh_frame_events::parse(cursor->call->name);
+            if(oh_touch?(marker.touch==oh_frame_events::Touch::none||marker.pointer!=initial_oh.pointer):
+                         marker.touch!=oh_frame_events::Touch::none)continue;
+            if(cursor->flags&(up|cancel))released=true;
             if(cursor->flags&move){++moves;if(first_move<0)first_move=cursor->call->start;}
         }
         if(moves>=1&&moves<=3&&!released&&first_move-latest->start<=200000000)
             return result("contextual","click_first_frame","点击首帧（ACTION_DOWN 后初始滑动）",
+                oh_touch?"同一应用帧线程观察到 DispatchTouchEvent DOWN 后前"+std::to_string(moves)+"次 MOVE，未见 UP 或 CANCEL；按触摸初始阶段口径归类，不代表已排除响应延迟":
                 "同一应用帧线程观察到 ACTION_DOWN 后前"+std::to_string(moves)+"次 ACTION_MOVE，未见 ACTION_UP；按触摸初始阶段口径归类，不代表已排除响应延迟");
     }
     if(contains(prediction,nullptr)&&frames->size()<=1)return result("likely_low","isolated_prediction_error",

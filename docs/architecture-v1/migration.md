@@ -1,5 +1,12 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-22 OH 生命周期与点击帧匹配
+
+已迁移的 C++ 帧匹配与窗口首帧上下文共用 `oh_frame_events.h`，新增 JsUIAbility
+生命周期与应用侧 DispatchTouchEvent 序列。沿用既有应用/线程准入、provider
+优先级、评分和预算，不引入 Python 业务实现；详见 [范围与验证](../oh-frame-events.md)。
+此次新增事件可改变帧对应，作为有意业务变化验证，不重生冻结输出。
+
 ## 2026-10-22 基线异常帧优先与对比计时
 
 用户要求的匹配策略直接修改已迁移的 C++ match_frame_population：先按既有条件

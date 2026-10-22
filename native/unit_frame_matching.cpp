@@ -1,6 +1,7 @@
 #include "unit_frame_matching.h"
 #include "unit_frame_explanations.h"
 #include "unit_json.h"
+#include "oh_frame_events.h"
 #include <numeric>
 #include <iomanip>
 #include <sstream>
@@ -494,7 +495,34 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
     }
     std::set<std::int64_t> selected=frame_threads;for(const auto& p:store.thread_names())if(p.second==app||(p.second.size()>=8&&app.size()>=p.second.size()&&app.compare(app.size()-p.second.size(),p.second.size(),p.second)==0))selected.insert(p.first);
     static const std::regex lifecycle("^Activity(Start|Resume|Pause|Pasue|Stop)$",std::regex::icase),action("ACTION_(DOWN|MOVE|UP|CANCEL)",std::regex::icase);
-    for(const auto tid:selected){int moves=-1;for(const auto& call:store.function_rows(tid)){std::string kind;std::smatch match;if(std::regex_match(call.name,match,lifecycle)){kind=match[1].str();std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});if(kind=="pasue")kind="pause";}else if(call.name=="bindApplication")kind="bind";else if(std::regex_search(call.name,match,action)){auto act=match[1].str();std::transform(act.begin(),act.end(),act.begin(),[](unsigned char c){return char(std::toupper(c));});if(act=="DOWN")moves=0;else if(act=="MOVE"&&moves>=0)++moves;else if(act=="CANCEL")moves=-1;else if(act=="UP"&&moves>=0){kind=moves?"swipe":"click";moves=-1;}}if(!kind.empty())append_extracted(kind,double(call.start)/1000.-(operation?origin:0.));}}
+    for(const auto tid:selected) {
+        int moves=-1;
+        // Never join Android/OH streams, different threads or pointer IDs.
+        std::map<std::string,int> oh_moves;
+        for(const auto& call:store.function_rows(tid)) {
+            std::string kind;std::smatch match;
+            if(std::regex_match(call.name,match,lifecycle)) {
+                kind=match[1].str();std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});
+                if(kind=="pasue")kind="pause";
+            } else if(call.name=="bindApplication")kind="bind";
+            else if(std::regex_search(call.name,match,action)) {
+                auto act=match[1].str();std::transform(act.begin(),act.end(),act.begin(),[](unsigned char c){return char(std::toupper(c));});
+                if(act=="DOWN")moves=0;else if(act=="MOVE"&&moves>=0)++moves;
+                else if(act=="CANCEL")moves=-1;else if(act=="UP"&&moves>=0){kind=moves?"swipe":"click";moves=-1;}
+            } else if(call.closed&&!call.asynchronous&&call.start>=0&&call.end>=call.start) {
+                const auto marker=oh_frame_events::parse(call.name);
+                kind=marker.phase;
+                using Touch=oh_frame_events::Touch;
+                if(marker.touch==Touch::down)oh_moves[marker.pointer]=0;
+                else if(marker.touch==Touch::cancel)oh_moves.erase(marker.pointer);
+                else if(const auto found=oh_moves.find(marker.pointer);found!=oh_moves.end()) {
+                    if(marker.touch==Touch::move)++found->second;
+                    else if(marker.touch==Touch::up){kind=found->second?"swipe":"click";oh_moves.erase(found);}
+                }
+            }
+            if(!kind.empty())append_extracted(kind,double(call.start)/1000.-(operation?origin:0.));
+        }
+    }
     static const std::regex publish("^publishMotionEvent\\(inputChannel=(.*?),\\s*action=([0-9]+)\\)",std::regex::icase);
     struct Motion {double stamp;std::int64_t tid;std::string channel;int action;};std::vector<Motion> numeric;
     std::string app_lower=app;std::transform(app_lower.begin(),app_lower.end(),app_lower.begin(),[](unsigned char c){return char(std::tolower(c));});

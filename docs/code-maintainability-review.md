@@ -1,5 +1,33 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-22 OH 生命周期和触摸事件的帧关联
+
+按用户要求在已迁移的 C++ 增补 OH 生命周期和点击帧匹配；窄解析帮助函数
+`oh_frame_events.h` 由帧匹配及窗口首帧说明共用，未增加 Python 判定或默认回退。
+JsUIAbility 阶段映射既有生命周期，ArkUI TouchType 按线程/触点识别点击、滑动与取消；
+应用准入和 provider 优先级仍属于 observed_events，首帧范围仍属于 FrameExperienceIndex。
+契约、迁移记录和权威 UML 及 04-kernel 派生图同步，冻结基线不重生。
+
+完整原生候选 `build/perfsage-oh-events-20261022.dll` 已构建，SHA-256
+`c66756c32cadc5eff9a945118c9b274e0d88a2582c8a894a092c43a16cb4488a`，
+产物与全部编译源/头文件摘要已核对一致。实际 ftrace→native ABI 新增25例全部通过；
+默认原生库已更新为同一已验证产物，旧库及构建摘要备份为
+`build/perfsage-before-oh-events-20261022.dll`；移除显式选库环境变量后再跑25例全部通过。
+新共享头已进入 wheel 原生源码清单，避免安装态构建缺头文件。
+加上窗口上下文、M02帧匹配、帧匹配对照、操作事件、Python旧上下文，共77例通过。
+扩展窗口/报告回归另有23例通过、9例失败；修改前默认库复跑同一组也为23通过/9失败，
+失败为已有窗口 detail_count 与报告预览断言，不修改冻结预期掩盖失败。
+日志位于 `build/oh-events-verified.log`、`oh-events-regression.log` 和
+`oh-events-before-regression.log`。完整范围、点位来源及边界见 [实施说明](oh-frame-events.md)。
+
+性能使用每侧2002个合成调用、双侧生产 execute 和 continuation；无OH事件时
+新旧匹配 status/score/全部分量完全一致。初次7次中位源请求340.4→318.3ms、
+continuation 226.0→263.1ms；独立21次 continuation 中位297.3→321.0ms，
+样本范围248–425ms，存在明显环境波动，不据此宣称提速或4000份吞吐达标。
+原始记录保存在 `build/oh-events-performance*.json`；同进程交替各15次的
+continuation 中位266.1→274.8ms（+3.3%），范围218–370ms。未新增全Trace复制、
+序列化或查询，以上仅为合成路径成本观测，不能证明真实规模无回退。
+
 ## 2026-10-22 基线异常帧优先与对比耗时观测
 
 按用户要求直接修改 C++ 帧匹配：原准入内优先最大化基线已观测异常帧对应数，

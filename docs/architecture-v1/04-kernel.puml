@@ -185,6 +185,7 @@ class MatchingEngine <<C++>> {
   +perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity
   +candidate scope: application + case + execution + operation; source is provenance
   +plan_frame_matches(compact frame directory, frozen marker counts/batches): References
+  +OH shared marker parser: JsUIAbility lifecycle -> existing phases; application DispatchTouchEvent DOWN/MOVE/UP/CANCEL -> per-thread/pointer interaction anchors; provider precedence unchanged
   +complete_frame_comparisons(measured references): CoverageCheckedDeltas
   +metric pairing and frame correspondence: independent contracts; reference scope uses real baseline bindings
 }
@@ -476,6 +477,7 @@ class ComparisonMeasurementBatch <<value>> {
 }
 class FrameExperienceIndex <<C++>> {
   +index(Store, ControlView): same-source compact marker pointers per thread; stable event-end order
+  +native/oh_frame_events.h shared with correspondence: completed synchronous OH lifecycle and application touch markers; same-thread first frame <=500ms; no intervening frame
   +classify(selected_frames, start_ns, end_ns, cancel): mature FIRST_DRAW / traced event first frame / initial DOWN-MOVE / prediction / unknown context
   +context only: no operation-name proof, no replacement of root or presentation claim; half-open ranges and cancellation preserved
 }

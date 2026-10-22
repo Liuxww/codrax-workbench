@@ -1,5 +1,14 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-22 OH 帧事件关联扩展
+
+`native/oh_frame_events.h` 由原生帧匹配和 FrameExperienceIndex 共用，接纳完整同步
+JsUIAbility 生命周期和应用侧 DispatchTouchEvent。生命周期映射既有 start/resume/
+pause/stop；触摸按线程及触点 ID 配对 DOWN/MOVE/UP/CANCEL，不借用 MMI 或其他应用。
+既有 provider 优先级、半开范围、预算、首因、统计及解析缓存版本不变；新增证据可
+有意改变帧对应，分析身份加入 arkui-touch-ability/1。具体点位、拒绝边界和验收见
+[OH 帧事件契约](../oh-frame-events.md)。不新增跨语言 ABI 或 Python 业务判断。
+
 ## 2026-10-22 基线异常帧优先与对比阶段计时
 
 C++ 帧匹配在原有准入之内优先最大化已观测基线异常帧对应数，再按相似度／时间
