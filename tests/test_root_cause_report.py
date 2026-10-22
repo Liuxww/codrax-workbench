@@ -342,3 +342,25 @@ def test_single_sided_measurement_panel_hidden_and_real_pair_remains_queryable()
     assert '证据读取边界' not in saved and 'sceLimitationsPanel' not in saved
     assert '人口' not in (root/'static/report.js').read_text(encoding='utf-8')
     assert '人口' not in (root/'static/root_cause_evidence.js').read_text(encoding='utf-8')
+
+
+def test_root_page_removes_measurement_details_and_requires_explicit_history_selection():
+    from jinja2 import Environment, FileSystemLoader
+    root = Path(__file__).resolve().parents[1]
+    env = Environment(loader=FileSystemLoader(str(root/'templates')), autoescape=True)
+    template = env.get_template('pages/root_cause.html')
+    for history, visible in [(None, False), ({}, False),
+            ({'selected_runs': [], 'cohorts': [{'id': 'stale'}]}, False),
+            ({'selected_runs': ['chosen-run'], 'cohorts': []}, True)]:
+        data = dict(root_cause_evidence={'schema': 'root-cause-evidence/1'},
+            overview={'core_issues': []}, comparison_work_measurements={'status': 'recorded'})
+        if history is not None:
+            data['saved_core_evidence'] = {'history': history}
+        for has_baseline in [False, True]:
+            html = template.render(report_data=data, layout={'has_baseline': has_baseline})
+            assert '双侧测量完整性与保存明细' not in html
+            assert 'comparison-work-measurements' not in html
+            assert ('历史修订、调查缺口与补证记录' in html) is visible
+            assert ('sceHistoryPanel' in html) is visible
+            assert ('sceResponsibilityPanel' in html) is visible
+            assert 'rootEvidenceCases' in html
