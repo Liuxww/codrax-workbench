@@ -143,7 +143,7 @@ def test_shared_anchor_original_refs_components_method_and_normal_control(tmp_pa
     group, = document['matching_audit']['groups']
     assert row['match_audit_group_id'] == group['group_id']
     method = group['algorithm_detail']
-    assert method['name'] == 'dual_route_frame_correspondence/2'
+    assert method['name'] == 'dual_route_frame_correspondence/3'
     assert method['minimum_similarity'] > 0 and method['time_sigma_us'] > 0
     assert method['population_model']['supervised_pair_count'] == 0
     reference, = document['baseline_references']

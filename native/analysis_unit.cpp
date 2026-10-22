@@ -19,6 +19,7 @@
 #include "unit_memory_observation.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -30,6 +31,25 @@ namespace perfsage::unit {
 namespace {
 using facts::Array;
 using facts::Object;
+// Execution diagnostics only. Each transition finishes the preceding stage;
+// repeated population rounds retain their individual records. No fact/result
+// serialization or persistent checkpoint fields are added.
+class StageTiming {
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point started_=Clock::now();
+    const char* name_="request_validation";
+    std::string unit_="null";
+    int exceptions_=std::uncaught_exceptions();
+    void finish() const noexcept {
+        const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
+        std::fprintf(stderr,"[native_phase] unit=%s phase=%s status=%s elapsed_ms=%.3f\n",
+            unit_.c_str(),name_,std::uncaught_exceptions()>exceptions_?"failed":"completed",ms);
+    }
+public:
+    void context(const Value& unit){unit_=unit.json();}
+    void enter(const char* name) noexcept {finish();name_=name;started_=Clock::now();}
+    ~StageTiming(){finish();}
+};
 class Cancelled final:public std::runtime_error {
 public:Cancelled():std::runtime_error("native analysis unit cancelled"){}
 };
@@ -391,15 +411,18 @@ Value investigation_policy(const Value& config,const std::string& kind){
 Value execute_unit(const Value& request,const ControlView& input_control){
     MemoryObservation memory("execute");
     const char* stage="request_validation";
+    StageTiming timing;
+    const auto enter=[&](const char* name){timing.enter(name);stage=name;};
     try {
     auto control=execution_control(request,input_control);
     validate_request(request);check(control);
     memory.context(request.at("unit_identity"));
+    timing.context(request.at("unit_identity"));
     const auto& planning_mode=field(request,"planning_mode");
     if(!planning_mode.null()&&
        ((text(planning_mode,"planning_mode")!="fragment_inventory"&&planning_mode.text()!="source_probe")||request.at("kind").text()!="trace"))
         throw std::invalid_argument("unsupported native planning mode");
-    stage="configuration";
+    enter("configuration");
     const auto started=std::chrono::steady_clock::now();
     const auto& manifest=request.at("manifest");
     Value config=manifest.at("config");
@@ -428,7 +451,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value budget=request.at("budget_receipt");
     // These are frozen data sections, not a service locator. Every stage owns
     // only its declared computation; no intermediate stage crosses Python.
-    stage="load_sources";
+    enter("load_sources");
     auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),config,control);check(control);
     memory.mark("trace_loaded");
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
@@ -444,7 +467,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         // its durable fact assets and release all Store ownership on return.
         // The global planner consumes bounded JSON summaries, never Stores.
         const bool probing=planning_mode.text()=="source_probe";
-        stage=planning_mode.text()=="source_probe"?"source_probe":"fragment_catalogue";
+        enter(planning_mode.text()=="source_probe"?"source_probe":"fragment_catalogue");
         auto candidates=probing?source_probe(sources,range_input,control):
             collect_fragment_candidates(sources,range_input,config,control);check(control);
         Array descriptors,recovery_assets,source_diagnostics;std::size_t observed=0,unavailable=0;
@@ -481,12 +504,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 {"source_diagnostics",std::move(source_diagnostics)},{"scopes",I(0)},
                 {"planning_mode",planning_mode}}}};
     }
-    stage="plan_scopes";
+    enter("plan_scopes");
     auto plan=plan_scopes(sources,range_input,config,control);check(control);
     memory.mark("frames_and_scopes_planned");
-    stage="bind_observation_identities";
+    enter("bind_observation_identities");
     bind_observation_identities(plan,sources);
-    stage="make_scope_queries";
+    enter("make_scope_queries");
     Value query_configuration=config;
     if(request.at("kind").text()=="startup") {
         const auto& startup=field(config,"startup_analysis");
@@ -499,11 +522,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     auto queries=make_scope_queries(sources,query_configuration,budget,control);
     memory.mark("query_session_created");
     if(!queries)throw std::runtime_error("native unit query session unavailable");
-    stage="measure_scopes";
+    enter("measure_scopes");
     auto evidence=measure_scopes(plan,*queries,control);check(control);
     memory.mark("initial_queries_measured");
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
-    stage="plan_comparisons";
+    enter("plan_comparisons");
     auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
     // Fixed identity field is covered by the producer's prepaid audit header.
     const bool independent_windows=request.at("kind").text()=="fence-gap";
@@ -511,13 +534,13 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         const auto* unit_ref=std::get_if<std::string>(&request.at("unit_identity").data);
         (*audit)["unit_ref"]=unit_ref&&unit_ref->size()<=256?Value(*unit_ref):Value();
     }
-    stage="comparison_contract";
+    enter("comparison_contract");
     // The comparison planner already composes the canonical metric contract
     // with frame correspondence; do not calculate metric pairing twice.
-    stage="comparison_evidence";
+    enter("comparison_evidence");
     auto initial_requests=materialize_requests(comparisons.evidence_requests,*queries,evidence,control);
     operation_analysis::complete_frame_comparisons(comparisons,evidence,control);
-    stage="comparison_measurements";
+    enter("comparison_measurements");
     // Bind to the frozen original configuration and actual loaded artifact.
     // No caller-provided allowance or previously saved JSON grants basic work.
     const Value comparison_selection=Object{{"kind",request.at("kind")}};
@@ -542,20 +565,20 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // rounds query contrast/control scopes; they do not change the immutable
     // facts of these roots. Replaying root investigation would consume the
     // same dependency-node budget again and could degrade an earlier verdict.
-    stage="investigation_policy";
+    enter("investigation_policy");
     const auto root_policy=investigation_policy(config,request.at("kind").text());
-    stage="investigate_scopes";
+    enter("investigate_scopes");
     auto investigation=investigate_scopes(sources,plan,evidence,comparisons,*queries,root_policy,budget,control);
     check(control);
     if(independent_windows) {
-        stage="window_pre_frame_analysis";
+        enter("window_pre_frame_analysis");
         append_window_pre_frame_analyses(sources,plan,*queries,root_policy,budget,control,investigation);
         check(control);
-        stage="window_raw_preview";
+        enter("window_raw_preview");
         append_window_raw_previews(sources,plan,*queries,investigation,control);
         check(control);
     }
-    stage="finding_projection";
+    enter("finding_projection");
     memory.mark("root_causes_investigated");
     project_finding_envelopes(investigation,plan,sources,comparisons);
     std::map<std::string,const Value*> operation_bindings;
@@ -579,7 +602,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
     const auto investigate_new=[&](const std::vector<ScopeRequest>& requests){
         if(requests.empty())return;
-        stage="investigate_requested_scopes";
+        enter("investigate_requested_scopes");
         auto additional=investigate_requested_scopes(sources,plan,evidence,comparisons,*queries,
             root_policy,budget,requests,control);check(control);
         merge_investigation(investigation,std::move(additional),requests);
@@ -603,13 +626,13 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         validation_policy["_native_execution"]["round"]=round;
         validation_policy["_native_execution"]["last_round"]=round+1==rounds;
         prepare_scoped_explanations();
-        stage="validate_population";
+        enter("validate_population");
         population=validate_population(plan,evidence,comparisons,investigation,*queries,validation_policy,budget,control);check(control);
         if(!independent_windows)if(const auto* recorded=std::get_if<Array>(&population.analysis_fields.at("deep_investigation_plan").at("rounds").data))
             for(const auto& row:*recorded)population_rounds.push_back(row);
         if(population.complete)break;
         if(population.next_requests.empty())throw std::runtime_error("native population did not return a terminal coverage receipt");
-        stage="additional_evidence";
+        enter("additional_evidence");
         auto new_requests=materialize_requests(population.next_requests,*queries,evidence,control);
         investigate_new(new_requests);
         if(round+1==rounds) {
@@ -618,7 +641,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             // round or silently marking unresolved evidence complete.
             validation_policy["_native_execution"]["finalize_only"]=true;
             prepare_scoped_explanations();
-            stage="finalize_population";
+            enter("finalize_population");
             population=validate_population(plan,evidence,comparisons,investigation,*queries,
                 validation_policy,budget,control);check(control);
             if(!population.complete||!population.next_requests.empty())
@@ -631,7 +654,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
         population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
     }
-    stage="result_projection";
+    enter("result_projection");
     memory.mark("population_rounds_complete");
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
@@ -737,7 +760,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         else identity(analysis,"kind",request.at("kind"));
     }
     analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
-    stage="work_evidence";
+    enter("work_evidence");
     WorkIdentityView work_identities;
     work_identities.prior_reservation=combine_evidence_reservations(
         comparisons.audit_reservation,comparisons.measurement_reservation);
@@ -797,7 +820,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     auto completed_optional_reservation=combine_evidence_reservations(
         combine_evidence_reservations(work_identities.prior_reservation,work_projection_reservation),o04_live);
     if(work_projection_reservation.derived_bytes&&request.at("kind").text()=="startup"&&std::holds_alternative<Object>(analysis.at("startup_calculations").data)) {
-        stage="startup_evidence";
+        enter("startup_evidence");
         const auto startup_projection=append_startup_observations(sources,
             analysis["startup_calculations"],completed_optional_reservation,control);
         completed_optional_reservation=combine_evidence_reservations(

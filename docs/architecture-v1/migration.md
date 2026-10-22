@@ -1,5 +1,14 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-22 基线异常帧优先与对比计时
+
+用户要求的匹配策略直接修改已迁移的 C++ match_frame_population：先按既有条件
+准入，再优先选择已观测基线异常帧，继续共用单调一对一内核；正常帧作为后备。
+内部排序增益不进入报告相似度；Python 只升级分析身份，解析缓存版本不变。
+正式 execute_unit 增加既有阶段的 stderr 计时；Python 日志脚本只汇总观测，
+不查询 Trace、不重算业务。现场内部数据未提供，不能声称已定位两小时差额。
+细节与验证见 [实施记录](../baseline-priority-and-comparison-timing.md)。
+
 ## 2026-10-21 完成结果的无损共享字段与事实保留边界
 
 Python 在存储边界对同一 outcome 的 analysis／receipt.payload 中类型和内容完全一致的

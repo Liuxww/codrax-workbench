@@ -1,5 +1,17 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-22 基线异常帧优先与对比阶段计时
+
+C++ 帧匹配在原有准入之内优先最大化已观测基线异常帧对应数，再按相似度／时间
+执行原单调一对一分配；无合格异常帧仍匹配正常帧。同级歧义继续拒绝。检测状态
+沿用原检测器，不新增时长阈值，不以异常状态单独授权对应关系。报告分数不含
+内部排序增益。此为用户指定业务变化，分析身份 exact-operation-population/4；
+解析缓存、C ABI、预算和首因规则不变，不重生成冻结输出。
+
+execute_unit 在既有阶段边界输出 native_phase stderr 计时，重复轮次分别记录；
+不增加结果或检查点字段。汇总区分累计工作、嵌套阶段、归约、等待和执行窗口。
+现场限制及验证见 [基线优先与计时排查](../baseline-priority-and-comparison-timing.md)。
+
 ## 2026-10-21 Fence 固定 PresentFence 预览来源补齐
 
 窗口固定 PresentFence 除已有 pipeline_stages／fence_markers 外，也读取同一 decision.pipeline_stage_resolution.present_fence_wait。必须以显式相同 source_id 或 containing_native_source 证明绑定当前源，并以 refkind、tid、Store source_call_index、source_line、原始 start_ns/end_ns、closed 和 SQLite rowid（适用时）逐项验证原 Function。仅物化与既有显示范围相交的真实等待及祖先，在原8线程／80调用预算内 pin；不扩显示范围、不补造调用或唤醒、不创建调查 scope、不改变根因及 CompThread 调查准入。
