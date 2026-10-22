@@ -92,7 +92,11 @@ def save_projection(store,job_id,attempt,phase,**values):
 def reconcile_mapping(store,job):
     """The engine owns the request mapping; service stores only its projection."""
     workspace=execution_workspace(store,job)
-    status=tasks.lookup_task(workspace,job['engine_request_id']) if job['engine_request_id'] else None
+    projection=json.loads(job['projection'] or '{}')
+    request_id=projection.get('reused_engine_request_id') or job['engine_request_id']
+    status=tasks.lookup_task(workspace,request_id) if request_id else None
+    if projection.get('reused_engine_request_id') and status and status['run_id']!=job['engine_run_id']:
+        raise WorkbenchError('invalid_reused_engine_mapping')
     if status:
         with store.db(write=True) as db:
             db.execute('UPDATE jobs SET engine_run_id=?,updated=? WHERE id=?',
@@ -415,6 +419,26 @@ def execute_job(store,job_id,attempt):
                     lambda:cancellation_requested(store,job_id,attempt),
                     progress)
             status=reconcile_mapping(store,job)
+            if status is None and request.get('submission_identity')=='background-shared/1':
+                progress('submit',submission_identity='background')
+                from .analysis_reuse import background_shared_identity
+                from ..vnext.window_tasks import _engine_revision
+                previous=background_shared_identity(store,job,request,_engine_revision())
+                if previous:
+                    candidate=tasks.lookup_task(execution_workspace(store,job),previous['engine_request_id'])
+                    if candidate and candidate['run_id']==previous['engine_run_id'] and candidate['status']=='completed' and not candidate.get('cancel_requested'):
+                        # Persist the alias before publication so recovery uses
+                        # the same completed engine mapping after a worker exit.
+                        with store.db(write=True) as db:
+                            current=db.execute('SELECT attempt,cancel_requested,projection FROM jobs WHERE id=?',(job_id,)).fetchone()
+                            if not current or current['attempt']!=attempt or current['cancel_requested']:
+                                raise WorkbenchError('cancelled',409)
+                            projection=json.loads(current['projection'] or '{}')
+                            projection.update(reused_engine_request_id=previous['engine_request_id'])
+                            db.execute('UPDATE jobs SET engine_run_id=?,projection=? WHERE id=? AND attempt=?',
+                                (candidate['run_id'],encode(projection),job_id,attempt))
+                        status=candidate
+                        progress('submit',reused_job_id=previous['id'])
             if status is None:
                 if source_lifecycle is not None:
                     progress.flush()

@@ -74,6 +74,16 @@ def _input_identity(path,configuration):
     return digest(path)
 
 
+def _snapshot_files(snapshots,paths):
+    """Read each exact auxiliary file once per submission, across all contexts."""
+    resolved={}
+    for path in paths:
+        key=str(path)
+        if key not in resolved:resolved[key]=str(Path(path).resolve())
+        canonical=resolved[key]
+        if canonical not in snapshots:snapshots[canonical]=digest(canonical)
+
+
 def submit_window_task(workspace,request_id,rows,*,kind,configuration):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     if kind not in ('fence-gap','startup'):raise ValueError('unsupported window kind')
@@ -106,9 +116,8 @@ def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None
     sources=validate_plan(sources)
     if not any(row['side']=='target' for row in sources):raise ValueError('source plan needs target inputs')
     snapshots={}
-    for context in (configuration.get('source_contexts') or {}).values():
-        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
-            snapshots[str(Path(path).resolve())]=digest(path)
+    _snapshot_files(snapshots,(path for context in (configuration.get('source_contexts') or {}).values()
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else [])))
     for row in sources:
         if not row.get('acquisition_ref'):snapshots[row['path']]=_input_identity(row['path'],configuration)
     if configuration.get('local_tool_directory'):
@@ -135,8 +144,12 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         for value in values:
             if not isinstance(value,str) or not value:raise ValueError('input path must be a string')
             root=Path(value).resolve()
-            if not root.exists():raise ValueError('input path missing')
-            paths=[root] if root.is_file() else _directory_candidates(root,configuration.get('trace_conversion'))
+            registered=((configuration.get('source_contexts') or {}).get(str(Path(value).absolute())) or {}).get('file_identity')
+            if root.is_file():paths=[root]
+            elif registered:raise ValueError('registered input is no longer a file')
+            else:
+                if not root.exists():raise ValueError('input path missing')
+                paths=_directory_candidates(root,configuration.get('trace_conversion'))
             found.extend(str(p) for p in paths if _trace_candidate(p,configuration.get('trace_conversion')))
         if not found:raise ValueError('input has no Trace files')
         return list(dict.fromkeys(found))
@@ -149,9 +162,8 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         for path,row in source_bindings.items():
             if row['sha256']!=sources[path] or row['side']!=('target' if path in targets else 'baseline'):
                 raise ValueError('registered source content or role changed')
-    for context in (configuration.get('source_contexts') or {}).values():
-        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
-            sources[str(Path(path).resolve())]=digest(path)
+    _snapshot_files(sources,(path for context in (configuration.get('source_contexts') or {}).values()
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else [])))
     if configuration.get('local_tool_directory'):
         for name in ('scope_catalog.py','io_file_map.py'):
             script=Path(configuration['local_tool_directory'])/name
@@ -167,9 +179,8 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         if (not isinstance(acquisition_metadata,dict) or set(acquisition_metadata)!={'source_contexts','prepared_local_tools'}
                 or set(acquisition_metadata['source_contexts'])!=set(targets+baselines)):
             raise ValueError('acquisition metadata must cover exact input sources')
-        for context in acquisition_metadata['source_contexts'].values():
-            for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else []):
-                sources[str(Path(path).resolve())]=digest(path)
+        _snapshot_files(sources,(path for context in acquisition_metadata['source_contexts'].values()
+            for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else [])))
         request['acquisition_metadata']=acquisition_metadata
     return _submit(workspace,request_id,request)
 

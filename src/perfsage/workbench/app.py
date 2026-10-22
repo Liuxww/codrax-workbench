@@ -902,8 +902,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             try:normalized=validate_window_rows([dict(window,trace=window['asset_id']) for window in value['windows']])
             except ValueError:raise WorkbenchError('invalid_windows') from None
             value['windows']=[dict(asset_id=original['asset_id'],**{key:item for key,item in row.items() if key not in ('trace','trace_url','asset_id')}) for original,row in zip(value['windows'],normalized)]
-        from .analysis_reuse import submission_identity,reusable_job,reusable_job_id,remember_job,verified_report_paths
-        reuse_config,reuse_key,historical_job=await run_in_threadpool(submission_identity,store,project,value,analysis_revision,workers=quota['workers']) if schedule_value is None else (None,None,None)
+        from .analysis_reuse import submission_identity,reusable_job,reusable_job_id,remember_job,verified_report_paths,defer_shared_identity
+        deferred_identity=await run_in_threadpool(defer_shared_identity,store,project,value['dataset_ids'])
+        reuse_config,reuse_key,historical_job=await run_in_threadpool(submission_identity,store,project,value,analysis_revision,workers=quota['workers']) if schedule_value is None and not deferred_identity else (None,None,None)
         verified_paths=await run_in_threadpool(verified_report_paths,store,reuse_key,historical_job)
         with store.db(write=True) as db:
             profile=db.execute('SELECT * FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',(value['profile_id'],project)).fetchone()
@@ -911,8 +912,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from ..analysis_execution_policy import deterministic_configuration
             frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=deterministic_configuration(json.loads(profile['config']));frozen['profile_revision']=profile['revision']
             frozen['execution_policy']='deterministic-native/1'
+            if deferred_identity:frozen['submission_identity']='background-shared/1'
             frozen['configuration']['workers']=quota['workers']
             old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
+            if old and 'submission_identity' not in json.loads(old['request']):
+                frozen.pop('submission_identity',None)
             # Replays remain valid after the reservation time has passed.
             scheduled_at=execution_time(schedule_value,replay=bool(old))
             digest=request_digest(dict(frozen,scheduled_at=scheduled_at) if scheduled_at is not None else frozen)

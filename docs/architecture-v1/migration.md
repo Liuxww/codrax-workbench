@@ -1,5 +1,16 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-22 共享目录提交身份移出 HTTP
+
+输入接入和任务编排继续由 Python 负责。共享目录 POST 以选中数据集服务元数据
+识别后台身份路径，先返回202；worker 从准备 manifest 内容摘要及 revision 缓存
+分析身份，不重新访问 CIFS 的逐文件 stat，也不全局查历史目录。复用完成结果时
+仍走当前 attempt 的引擎状态确认和既有发布围栏。跨模块冻结请求增加服务端
+submission_identity=background-shared/1；AnalysisApplication UML 与行为测试同步。
+辅助文件快照在原组合点按规范路径去重，不增第二套校验/根因规则或 C++ 包装。
+不改缓存版本、预算、首因和冻结结果；未恢复其他迁移。详见
+[共享提交记录](../shared-submission-performance.md)。
+
 ## 2026-10-22 Sleep 未确认根因展示收敛
 
 已迁移的 C++ grouping 展示投影在无法确认阻塞线程具体问题时，只输出已证实的

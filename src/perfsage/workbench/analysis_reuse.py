@@ -7,6 +7,41 @@ from .contracts import request_digest
 from .storage import encode
 
 
+def defer_shared_identity(store, project, dataset_ids):
+    """Classify registered selections using service metadata only."""
+    with store.db() as db:
+        for dataset_id in dataset_ids:
+            row=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
+                           (dataset_id,project)).fetchone()
+            sources=json.loads(row[0]).get('sources',[]) if row else []
+            if not sources or not all(source.get('root_id') for source in sources):return False
+    return True
+
+
+def background_shared_identity(store, job, request, engine_revision):
+    """Cache immutable prepared identities by exact manifest revision/content.
+
+    No file stat: shared preparation is the immutable observation authority.
+    Only completed local results may be reused; active tasks retain their owners.
+    """
+    with store.db() as db:
+        rows=[db.execute('SELECT revision,manifest,status FROM datasets WHERE id=? AND project_id=?',
+                         (key,job['project_id'])).fetchone() for key in request['dataset_ids']]
+        if any(row is None or row['status']!='ready' for row in rows):return None
+        cache='shared-manifest-identity:'+request_digest([job['project_id'],engine_revision,request,
+            [(row['revision'],request_digest(row['manifest'] or '')) for row in rows]])
+        saved=db.execute('SELECT value FROM settings WHERE key=?',(cache,)).fetchone()
+        key=json.loads(saved[0]) if saved else analysis_identity(db,job['project_id'],request,engine_revision,verify_files=False)
+        previous=reusable_job(db,key) if key else None
+    if key:
+        with store.db(write=True) as db:
+            db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(cache,encode(key)))
+            remember_job(db,key,job)
+    if previous and previous['id']!=job['id'] and previous['status']=='completed' and previous['engine_run_id']:
+        return previous
+    return None
+
+
 def submission_identity(store, project, value, engine_revision,*,workers=None):
     """Potentially slow file checks run without holding a catalog write lock."""
     with store.db() as db:
@@ -17,6 +52,14 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
         from ..analysis_execution_policy import deterministic_configuration
         configuration = deterministic_configuration(json.loads(profile['config']))
         if workers is not None:configuration['workers']=workers
+        # Shared preparation already froze exact observations. A new submission
+        # needs no mount IO or legacy history search unless the reuse index hits.
+        if defer_shared_identity(store,project,value['dataset_ids']):
+            request = dict(value, configuration=configuration)
+            key = analysis_identity(db, project, request, engine_revision, verify_files=False)
+            if key and reusable_job(db, key):
+                key = analysis_identity(db, project, request, engine_revision)
+            return configuration, key, None
         key = analysis_identity(db, project, dict(value, configuration=configuration), engine_revision)
         historical = None
         if key and reusable_job(db, key):
@@ -54,7 +97,7 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
         return configuration, key, historical
 
 
-def analysis_identity(db, project, request, engine_revision):
+def analysis_identity(db, project, request, engine_revision, *, verify_files=True):
     assets = {}
     inputs = []
     for dataset_id in request['dataset_ids']:
@@ -71,15 +114,17 @@ def analysis_identity(db, project, request, engine_revision):
             entry = apply_role(entry, request, dataset_id)
             # A content identity is usable only while its frozen file still exists.
             path = Path(entry['path'])
-            try:
-                stat = path.stat()
-            except OSError:
-                return None
             fingerprint = entry.get('fingerprint')
-            if not entry.get('sha256') or stat.st_size != entry['size']:
+            if not entry.get('sha256') or not fingerprint:
                 return None
-            if not fingerprint or fingerprint != [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]:
-                return None
+            if verify_files:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    return None
+                from ..source_identity import fingerprint as file_fingerprint
+                if stat.st_size != entry['size'] or fingerprint != file_fingerprint(stat):
+                    return None
             from ..vnext.case_identity import from_trace_path
             case = from_trace_path(path)
             if case:

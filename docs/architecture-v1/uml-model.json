@@ -39,6 +39,7 @@
       "kind": "service",
       "members": [
         "submit(request, actor): TaskRef",
+        "shared submit: metadata-only acceptance; worker resolves prepared manifest identity cache and completed-result reuse",
         "job_names.display_name(metadata): source label frozen at submission; read-only legacy projection",
         "cancel(task, actor): CancelReceipt",
         "resume(task, actor): TaskRef",
