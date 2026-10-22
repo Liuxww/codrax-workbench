@@ -91,7 +91,7 @@ class FactIndex <<C++>> {
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
   +requested_application(native existing plan): full name/comm suffix15; startup discovery ignores inherited hard filter; prefer observed startup identity over window input labels; app-only scopes or per-window default restoration; remap selected associations; per-source application_check with ambiguous/incomplete states
-  +select_fence_application(window temporal candidates): historical single/focus/intersection-union Running rank; zero/tie unresolved; explicit application/TID wins; no default app substitution; source index caches references only
+  +select_fence_application(window temporal candidates): historical single/focus/intersection-union Running rank; zero/tie unresolved; requested application with frames wins, otherwise restore default window selection; explicit TID stays binding; source index caches references only
   +append_desktop_response(unique click, existing first-frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference
   +ContentPathIndex: shared UI/independent producer associations, existing root rules
   +bind_observation_identity(source, input window, exact frame scope): StableObservationId

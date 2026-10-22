@@ -7,7 +7,7 @@ from perfsage import native_unit
 from perfsage.vnext.native_execution import _request
 from perfsage.vnext.application_checks import application_checks
 from test_native_parallel_1_sources_scopes import _source,_config,STARTUP_TRACE
-from test_native_fence_application_load import trace
+from test_native_fence_application_load import trace,window_trace
 
 
 def execute(tmp_path,path,app=None,kind='trace',rows=(),configuration=None):
@@ -149,18 +149,49 @@ def test_fence_window_requested_app_overrides_busiest_other_app(tmp_path):
 
 
 @pytest.mark.parametrize('package',['com.tencent.mm','com.example.verylongapplication'])
-def test_fence_window_without_requested_frames_does_not_borrow_another_application(tmp_path,package):
+def test_fence_window_without_requested_frames_restores_default_analysis(tmp_path,package):
     path=trace(tmp_path/'fallback-window.db',wechat_load=20_000_000)
     with sqlite3.connect(path) as db:
         db.execute('UPDATE thread SET name=? WHERE tid=1000',(package[-15:],))
         db.execute('UPDATE process SET name=? WHERE pid=1000',(package[-15:],))
         db.execute('UPDATE callstack SET dur=20000000 WHERE id=11')
-    result=execute(tmp_path,path,package,'fence-gap',[window_row(1110,1120)])
+    rows=[window_row(1110,1120)]
+    before=execute(tmp_path,path,kind='fence-gap',rows=rows)
+    result=execute(tmp_path,path,package,'fence-gap',rows)
     decision=result['window_calculations'][0]['frame_decision']
-    assert decision['candidate_frames']==[]
-    assert decision['application_selection']['selected_thread_id']==1000
+    assert decision==before['window_calculations'][0]['frame_decision']
+    assert {r['thread_id'] for r in decision['candidate_frames']}=={2000}
+    assert result['findings']==before['findings']
     assert check(result)['selection']=='default_analysis'
     assert check(result)['status']=='no_application_frame_in_window'
+
+
+@pytest.mark.parametrize('label',['自动识别','com.missing.app'])
+def test_fence_window_missing_application_restores_default_analysis(tmp_path,label):
+    path=window_trace(tmp_path/'missing-window.db')
+    rows=[dict(window_row(),application_name=label)]
+    before=execute(tmp_path,path,kind='fence-gap',rows=rows)
+    after=execute(tmp_path,path,'com.missing.app','fence-gap',rows)
+    assert before['findings']
+    assert before['window_calculations'][0]['frame_decision']['candidate_frames']
+    assert after['window_calculations']==before['window_calculations']
+    assert after['findings']==before['findings']
+    assert check(after)['status']=='application_not_observed'
+    assert check(after)['selection']=='default_analysis'
+
+
+def test_fence_window_application_fallback_preserves_explicit_thread(tmp_path):
+    path=trace(tmp_path/'explicit-thread.db')
+    with sqlite3.connect(path) as db:
+        db.execute('UPDATE callstack SET dur=20000000 WHERE id=11')
+    rows=[dict(window_row(1110,1120),thread_id=1000)]
+    before=execute(tmp_path,path,kind='fence-gap',rows=rows)
+    after=execute(tmp_path,path,'com.missing.app','fence-gap',rows)
+    decision=after['window_calculations'][0]['frame_decision']
+    assert decision['candidate_frames']==[]
+    assert decision['application_selection']['selected_thread_id']==1000
+    assert decision['application_selection']['method']=='explicit_thread'
+    assert after['findings']==before['findings']
 
 
 def test_system_thread_name_is_not_admitted_as_requested_application(tmp_path):

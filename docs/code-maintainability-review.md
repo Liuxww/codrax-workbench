@@ -6315,3 +6315,11 @@ DLL 行为回归、普通模式对照及有界成本收据由 tmp/window-direct-
 ### 2026-10-22 报告 IO 文件名称映射
 
 将已保存的 IO 转换回复接入报告文件显示，按当前来源和 dev/inode 精确关联，兼容十六进制 inode；主因、嵌套阻塞、其他文件和操作报告摘要复用显示投影。保留原始事实、统计及缓存，不全量替换 Trace 或重新运行映射。相关验证 37 passed；冻结断言的已有失败与缺少 ijson 的环境限制见 [验证记录](report-io-file-names.md)。
+
+### 2026-10-22 指定应用未命中时继续默认窗口分析
+
+在已迁移的 C++ ScopePlanner 范围选择入口实现：指定应用有可分析帧时保持优先；没有对应帧或未识别到应用时，复用未指定应用的有界时间候选与自动排名，继续默认分析。实际选中帧和线程决定 application_check，窗口输入的应用标签不作为已观测到该应用的证据；反查沿默认路径使用原输入标签。显式 TID 硬约束不变。普通帧和启动继续复用既有选择／回退。无新 ABI、缓存版本或默认 Python 回退，不重生冻结基线。
+
+新增真实 native-unit 对照用例覆盖缺失应用、包名尾缀、目标窗口无帧及显式 TID。契约与 ScopePlanner UML 权威模型、04-kernel 生成图同步。对话测试20项通过；工作台发布测试因当前 Python 缺少 fastapi 跳过。前三次原生构建因工作区其他原生源码在构建期间变化，被现有门禁拒绝发布，保留未完成验收状态；最终原生行为与性能结果待后续记录。
+
+本轮结束时原生验收仍未完成：第四次独立产物构建长时间未产生输出，已主动停止。unit_scopes.cpp 单元编译曾成功，但不能替代实际 ABI 行为及性能验证；默认运行库仍未更新。旧库对照复现新增回退用例失败，同时已有窗口选择用例也与旧库不匹配，不据此重生任何冻结基线。待其他并行原生修改稳定后，执行 scripts/build_vnext_native.py 的完整原生构建、tests/test_native_requested_application.py 与 tests/test_native_fence_application_load.py，并运行 tmp/benchmark_application_fallback.py 的默认/未命中对照，方可验收。
