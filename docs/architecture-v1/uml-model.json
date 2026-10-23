@@ -44,7 +44,7 @@
         "cancel(task, actor): CancelReceipt",
         "resume(task, actor): TaskRef",
         "window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write",
-        "TaskHeartbeat: independently owned Python process renews live-owner CAS leases without analysis GIL; EOF/close stops child; bounded contention retry; expired owners cannot publish",
+        "TaskHeartbeat: independent process confirms first committed live-owner renewal before analysis; source-root priority; bounded contention retry and timing diagnostics; EOF/close reaps child; expired owners cannot publish",
         "run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative"
       ],
       "implementation": "production workbench.app + worker/tasks; jobs/job_intents single authority; native execution; sprint external client/observation input pending"

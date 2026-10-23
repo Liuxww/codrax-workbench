@@ -184,7 +184,9 @@ def test_heartbeat_never_revives_expired_lease_after_real_writer_lock(tmp_path,m
         observed.append(True)
         cancelled()  # The authoritative task invocation must fail visibly.
     monkeypatch.setattr(mode_execution,'run_rows',working)
-    with pytest.raises(RuntimeError):tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    with pytest.raises(RuntimeError) as failure:tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    assert 'phase=' in str(failure.value) and 'contention_retries=' in str(failure.value)
+    assert 'since_renewal_s=' in str(failure.value) and 'database_wait_s=' in str(failure.value)
     assert observed==[True]
     with closing(sqlite3.connect(str(database))) as db:
         assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)
@@ -268,5 +270,45 @@ def test_heartbeat_process_crash_blocks_publication_and_marks_task_failed(tmp_pa
     with pytest.raises(RuntimeError,match='heartbeat process exited with code'):
         tasks.execute_window_task(workspace,run_id,defer_retention=True)
     assert children[0].poll() is not None and children[0].stdout.closed
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)
+
+
+def test_heartbeat_activation_confirms_committed_renewal_before_interval(tmp_path):
+    from perfsage.vnext.task_heartbeat import TaskHeartbeat
+    workspace,run_id,database=submitted(tmp_path);errors=[]
+    with TaskHeartbeat() as heartbeat:
+        heartbeat.prepare()
+        before=time.time()+2
+        update(database,"UPDATE window_task SET status='running',owner='test-owner',lease_until=? WHERE run_id=?",
+               (before,run_id))
+        # An interpreter 'ready' greeting is not confirmation of a committed lease.
+        heartbeat.activate(database,run_id,'test-owner',before,lease_seconds=2,
+            interval=60,retry=.01,lock_wait=.04,on_error=errors.append)
+        with closing(sqlite3.connect(str(database))) as db:
+            after=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        assert after>before and not errors
+    assert heartbeat.process.poll() is not None
+
+
+def test_unconfirmed_heartbeat_never_starts_analysis_and_is_reaped(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution,task_heartbeat
+    workspace,run_id,database=submitted(tmp_path);entered=[];children=[]
+    launch=task_heartbeat.subprocess.Popen
+    def unresponsive(command,**kwargs):
+        command=command[:2]+['-c',
+            "import sys,time; print('ready',flush=True); sys.stdin.readline(); time.sleep(.5)"]
+        process=launch(command,**kwargs);children.append(process);return process
+    monkeypatch.setattr(task_heartbeat.subprocess,'Popen',unresponsive)
+    prepare=task_heartbeat.TaskHeartbeat.prepare
+    def short_confirmation(self):
+        prepare(self)
+        monkeypatch.setattr(task_heartbeat,'STARTUP_TIMEOUT_SECONDS',.05)
+    monkeypatch.setattr(task_heartbeat.TaskHeartbeat,'prepare',short_confirmation)
+    def working(*args,**kwargs):entered.append(True);return {'status':'completed'}
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    with pytest.raises(RuntimeError,match='did not confirm first renewal before analysis'):
+        tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    assert not entered and children[0].poll() is not None
     with closing(sqlite3.connect(str(database))) as db:
         assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)

@@ -10,6 +10,7 @@ from threading import Event, Thread
 from time import time,monotonic
 
 LOG=logging.getLogger(__name__)
+STARTUP_TIMEOUT_SECONDS=10
 
 
 class TaskHeartbeat:
@@ -27,7 +28,8 @@ class TaskHeartbeat:
         executable=getattr(sys,'_base_executable',None) if os.name=='nt' else None
         command=[executable or sys.executable,'-B','-m',__name__]
         environment=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',
-                         PYTHONPATH=os.pathsep.join(str(path) for path in sys.path))
+                         PYTHONPATH=os.pathsep.join([str(Path(__file__).resolve().parents[2])]+
+                                                  [str(path) for path in sys.path]))
         self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,text=True,encoding='utf-8',
             env=environment,
@@ -37,17 +39,27 @@ class TaskHeartbeat:
             response.append(self.process.stdout.readline().strip());ready.set()
         reader=Thread(target=startup,name='task-heartbeat-startup',daemon=True)
         reader.start()
-        if not ready.wait(10) or response!=['ready']:
+        if not ready.wait(STARTUP_TIMEOUT_SECONDS) or response!=['ready']:
             raise RuntimeError('task heartbeat process could not start')
 
     def activate(self,catalog,run_id,owner,until,*,lease_seconds,interval,retry,lock_wait,on_error):
         self.process.stdin.write(json.dumps(dict(database=str(catalog),run_id=run_id,owner=owner,
             until=until,lease_seconds=lease_seconds,interval=interval,retry=retry,lock_wait=lock_wait))+'\n')
         self.process.stdin.flush()
+        confirmed=Event();failures=[]
+        def failed(error):
+            failures.append(error)
+            try:on_error(error)
+            finally:confirmed.set()
         def monitor():
             try:
                 for line in self.process.stdout:
                     message=json.loads(line)
+                    if message.get('event') in ('activated','inactive'):
+                        if message.get('run_id')!=run_id:
+                            raise RuntimeError('task heartbeat confirmed a different task')
+                        confirmed.set()
+                        continue
                     if message.get('event')=='delayed':
                         try:LOG.warning('window_task lease_renewal_delayed run_id=%s remaining_s=%.3f error_type=%s',
                             run_id,message['remaining'],message['type'])
@@ -55,15 +67,23 @@ class TaskHeartbeat:
                         continue
                     error_class=getattr(sqlite3,message['type'],RuntimeError)
                     if not isinstance(error_class,type) or not issubclass(error_class,Exception):error_class=RuntimeError
-                    on_error(error_class(message['reason']))
+                    context=message.get('context') or {}
+                    details=' '.join('%s=%s'%(key,value) for key,value in context.items())
+                    failed(error_class(message['reason']+(' ['+details+']' if details else '')))
                     return
                 code=self.process.wait()
-                if code and not self.stopping.is_set():
-                    on_error(RuntimeError('task heartbeat process exited with code %s'%code))
+                if not self.stopping.is_set():
+                    if code:failed(RuntimeError('task heartbeat process exited with code %s'%code))
+                    elif not confirmed.is_set():failed(RuntimeError('task heartbeat exited before first renewal'))
             except Exception as error:
-                if not self.stopping.is_set():on_error(error)
+                if not self.stopping.is_set():failed(error)
         self.reader=Thread(target=monitor,name='task-heartbeat-monitor',daemon=True)
         self.reader.start()
+        if not confirmed.wait(min(STARTUP_TIMEOUT_SECONDS,max(0,until-time()))):
+            error=RuntimeError('task heartbeat did not confirm first renewal before analysis')
+            failed(error)
+            raise error
+        if failures:raise failures[0]
 
     def close(self):
         if self.closed:return
@@ -100,35 +120,55 @@ def _serve():
         os.read(sys.stdin.fileno(),1)
         stopped.set()
     Thread(target=parent_control,name='task-heartbeat-parent',daemon=True).start()
-    until=control['until'];delay=control['interval'];last_warning=None
+    until=control['until'];delay=0;last_warning=None
+    started=monotonic();wall_started=time();expected_wake=started
+    renewals=0;last_renewal=started;contention_retries=0
     while not stopped.wait(delay):
+        attempt_started=monotonic();wake_lag=max(0,attempt_started-expected_wake)
+        phase='before_database';database_wait=0.
         try:
             if time()>=until:raise RuntimeError('task lease expired during heartbeat')
+            phase='database_wait'
             with catalog.db() as db:
+                database_wait=monotonic()-attempt_started;phase='lease_check'
                 if stopped.is_set():return
                 now=time()
                 row=db.execute('SELECT cancel_requested,owner,status,lease_until FROM window_task WHERE run_id=?',
                     (control['run_id'],)).fetchone()
                 if row is None:raise ValueError('unknown window task')
                 cancelled,owner,state,observed_until=row
-                if cancelled or owner!=control['owner'] or state!='running':return
+                if cancelled or owner!=control['owner'] or state!='running':
+                    print(json.dumps(dict(event='inactive',run_id=control['run_id'])),flush=True)
+                    return
                 if observed_until<=now:raise RuntimeError('task lease expired during heartbeat')
                 renewed_until=now+control['lease_seconds']
                 changed=db.execute("UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=? "
                     "AND status='running' AND cancel_requested=0 AND lease_until>?",
                     (renewed_until,control['run_id'],control['owner'],now)).rowcount
                 if changed!=1:raise RuntimeError('task lease superseded or cancelled during heartbeat')
+                phase='commit'
             until=renewed_until;delay=control['interval']
+            renewals+=1;last_renewal=monotonic()
+            if renewals==1:
+                print(json.dumps(dict(event='activated',run_id=control['run_id'])),flush=True)
         except Exception as error:
             remaining=until-time()
             if not is_database_contention(error) or remaining<=0:
-                print(json.dumps(dict(type=type(error).__name__,reason=str(error))),flush=True)
+                now=monotonic()
+                context=dict(phase=phase,renewals=renewals,contention_retries=contention_retries,
+                    elapsed_s=round(now-started,3),since_renewal_s=round(now-last_renewal,3),
+                    wake_lag_s=round(wake_lag,3),
+                    database_wait_s=round(now-attempt_started if phase=='database_wait' else database_wait,3),
+                    clock_shift_s=round((time()-wall_started)-(now-started),3),remaining_s=round(remaining,3))
+                print(json.dumps(dict(type=type(error).__name__,reason=str(error),context=context)),flush=True)
                 return
+            contention_retries+=1
             now=monotonic()
             if last_warning is None or now-last_warning>=5:
                 print(json.dumps(dict(event='delayed',type=type(error).__name__,remaining=remaining)),flush=True)
                 last_warning=now
             delay=min(control['retry'],remaining)
+        expected_wake=monotonic()+delay
 
 
 if __name__=='__main__':_serve()

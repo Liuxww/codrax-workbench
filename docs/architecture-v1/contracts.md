@@ -4964,6 +4964,14 @@ SQLite 的 live-owner CAS、120 秒租约、20 秒间隔、锁竞争重试和发
 Python 搜索路径，避免只终止 venv 启动器而留下续租进程。该进程属于现有 worker
 后代资源计量，不获得额外计算槽位，不放宽预算。真正过期的租约不能恢复续期或发布。
 
+首次分析前，子进程立即执行一次 live-owner 续租事务，并在提交成功后回传 run_id
+确认；仅解释器 ready 不代表可续租。父进程等待至多 10 秒且不超过原租约剩余时间，
+确认失败不得进入分析；取消／接管则回传 inactive，继续由原任务状态约束处理。
+子进程源码根目录优先于继承的搜索路径，避免同一 venv 的旧安装包遮蔽当前源码。
+失败原因附带 phase、renewals、contention_retries、elapsed_s、since_renewal_s、
+wake_lag_s、database_wait_s、clock_shift_s、remaining_s，区分启动、写锁、调度和
+时钟偏移。诊断不放宽租约、重试或发布条件，不等同已确认现场过期根因。
+
 `run_store.append_event` 仅是非权威的 `events.jsonl` 进度日志。成功返回 true；日志文件
 写入或日志 payload 编码失败时返回 false，并尽力输出有界警告，不改变分析成功与否。
 检查点、分析结果、取消请求、任务状态及 `Catalog.stage` 的可靠事务不使用该降级规则。
