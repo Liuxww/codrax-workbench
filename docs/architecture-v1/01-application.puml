@@ -166,6 +166,43 @@ class UploadSessions <<service>> {
   +complete(): verify full hash / delegate UploadSink / replay asset receipt
   +cancel(): session gate / remove owned unpublished part / release quota
 }
+class ConsoleChatGateway <<module>> {
+  +public modes: platform assistant (task) | inquiry (langchain); no framework branding in UI
+  +platform assistant -> existing intent / action executor; inquiry -> bounded read-only process
+  +actor authentication + CSRF; per-tool session validation and independent capacity
+  +retired conversations project to current modes without deleting transcripts
+  +retired deployment key ignored; no LibreChat routes, launcher or service dependency
+}
+class AgentProcessBoundary <<module>> {
+  +one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft
+  +1GiB/child; one allowed logical CPU; lower priority; 30 CPU seconds; 120 wall seconds
+  +Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied
+  +cancel/timeout/revocation closes and reaps child; no scheduler or Store passed
+  +bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent-side
+  +observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup
+}
+class LangChainRuntime <<module>> {
+  +reply(config, model, message, history, mode, authorized_handlers): async events
+  +inquiry: read tools only; task: existing planner draft, confirmation required
+  +2 concurrent at gateway; 120s; 4 model calls; 6 tools; LangSmith tracing disabled
+  +operator MCP read-only allowlist; no task credentials forwarded
+  +parallel prepare_task: one delegated draft per run; every call counts toward tool budget
+  +MCP aliases: bounded dedicated namespace + identity digest; reject duplicate names
+  +cold dependency loading off event loop; included in total 120s deadline
+  +MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget
+}
+class AgentQueryTools <<module>> {
+  +resources(store, authorize, selection, message): bounded existing metadata
+  +read_report(store, authorize, job, question): published artifact identity and hash
+  +one report/run, at most 64MiB; no Trace parse or batch scheduling
+  +report_context max_read_bytes optional; legacy reader behavior preserved
+}
+class AgentMCPTransport <<module>> {
+  +validate server-owned HTTP/stdio config; command/args/type/name/timeout milliseconds
+  +tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session
+  +static command/argv only; explicit env expansion; no full service environment forwarded
+  +startup/tool timeout caps; close sessions before final result; no task executors or Store
+}
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
 AnalysisApplication ..> TaskRepository : submit / cancel
@@ -196,4 +233,9 @@ ConsoleActionExecutor ..> AssistantOperationPlan : C12/C13 confirmed recoverable
 AssistantOperationPlan ..> AnalysisApplication : reuse original business authority (target)
 UploadSessions ..> UploadSink : reserved byte admission and atomic publication
 AnalysisApplication ..> UploadSessions : parallel HTTP chunk intake; no analysis decisions
+ConsoleChatGateway ..> ConsoleIntentRouter : task mode only
+ConsoleChatGateway ..> AgentProcessBoundary : owned bounded dialogue process
+AgentProcessBoundary ..> LangChainRuntime : spawn; bounded events and authorized tool RPC
+ConsoleChatGateway ..> AgentQueryTools : authorized read handlers
+LangChainRuntime ..> AgentMCPTransport : bounded HTTP or owned stdio tools
 @enduml

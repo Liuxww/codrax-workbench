@@ -159,19 +159,22 @@ class ReportExcerpts(HTMLParser):
         return [{'reference':index,'text':text} for index,text in enumerate(texts[:24],1)]
 
 
-def report_context(store,job,question):
+def report_context(store,job,question,*,max_read_bytes=None):
     with store.db() as db:
         row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(job['id'],)).fetchone()
     if not row:return dict(status='pending' if job['status'] not in ('completed','partial','failed','cancelled') else 'unavailable',job_id=job['id'],excerpts=[])
     if row['state']!='published':return dict(status='archived',job_id=job['id'],excerpts=[])
     from .artifacts import _controlled
     path=_controlled(store,job['project_id'],row['path'])
-    parser=ReportExcerpts(question);digest=hashlib.sha256();scanned=0;limit=64*1024*1024
+    parser=ReportExcerpts(question);digest=hashlib.sha256();scanned=0;limit=64*1024*1024;read_bytes=0
     import codecs
     decoder=codecs.getincrementaldecoder('utf-8')('replace')
     try:
         with path.open('rb') as stream:
             for chunk in iter(lambda:stream.read(65536),b''):
+                read_bytes+=len(chunk)
+                if max_read_bytes is not None and read_bytes>max_read_bytes:
+                    raise WorkbenchError('report_budget_exceeded',422,message='报告超过本轮读取预算，请在报告页查看。')
                 digest.update(chunk)
                 if scanned<limit:parser.feed(decoder.decode(chunk));scanned+=len(chunk)
     except FileNotFoundError:return dict(status='missing',job_id=job['id'],excerpts=[])

@@ -1,0 +1,40 @@
+"""Read-only dialogue projections over existing workbench query contracts."""
+import re
+
+from .contracts import WorkbenchError
+MAX_REPORT_BYTES = 64 * 1024 * 1024
+
+
+def resources(store, authorize, selected_job_id, message):
+    from .assistant_actions import resource_context
+    context = resource_context(store, selected_job_id, [], message)
+    context.pop('accounts', None)
+    with store.db() as db:
+        for item in context['jobs']:
+            row = db.execute('SELECT project_id FROM jobs WHERE id=?', (item['id'],)).fetchone()
+            authorize(row['project_id'], 'report.read')
+        for item in context['datasets']:
+            row = db.execute('SELECT project_id FROM datasets WHERE id=?', (item['id'],)).fetchone()
+            authorize(row['project_id'], 'read')
+    return context
+
+
+def read_report(store, authorize, job_id, question):
+    if not re.fullmatch(r'job-[a-f0-9]{32}', job_id) or not 1 <= len(question) <= 2048:
+        raise WorkbenchError('invalid_agent_query')
+    with store.db() as db:
+        row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+        if not row:
+            raise WorkbenchError('not_found', 404)
+        job = dict(row)
+        artifact = db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'", (job_id,)).fetchone()
+    authorize(job['project_id'], 'report.read')
+    if artifact and artifact['state'] == 'published':
+        from .artifacts import _controlled
+        path = _controlled(store, job['project_id'], artifact['path'])
+        # Reuse the existing verified report reader within a small foreground IO budget.
+        if path.is_file() and path.stat().st_size > MAX_REPORT_BYTES:
+            return dict(status='budget_exceeded', job_id=job_id,
+                        message='报告超过本轮64MiB读取预算，请在报告页面查看；未重新解析Trace。')
+    from .report_answers import report_context
+    return report_context(store, job, question, max_read_bytes=MAX_REPORT_BYTES)

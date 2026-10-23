@@ -10,8 +10,9 @@ requires-python = ">=3.8"
 dependencies = ["jsonschema>=4", "numpy>=1.21,<3", "Jinja2>=2.11", "psutil>=5.9,<7"]
 
 [project.optional-dependencies]
-workbench = ["fastapi>=0.100,<0.116", "uvicorn>=0.22,<0.34", "argon2-cffi>=23.1,<24", "pandas>=1.3,<3", "openpyxl>=3.1,<4", "ijson>=3.2,<4"]
+workbench = ["fastapi>=0.100,<0.116", "uvicorn>=0.22,<0.34", "argon2-cffi>=23.1,<24", "pandas>=1.3,<3", "openpyxl>=3.1,<4", "ijson>=3.2,<4", "httpx>=0.24,<1"]
 report = []
+agent = ["langchain==1.4.7", "langchain-openai==1.7.2", "langchain-mcp-adapters==0.3.2", "mcp==1.30.0"]
 dev = ["pytest>=7"]
 statistics = ["scipy>=1.10,<2"]
 performance = []

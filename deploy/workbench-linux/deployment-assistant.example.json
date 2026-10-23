@@ -5,6 +5,23 @@
   "secure_cookies": false,
   "trace_open_url_prefix": "",
   "shared_directories": [],
+  "agent_chat": {
+    "enabled": false,
+    "mcp_servers": {
+      "performance": {
+        "type": "stdio",
+        "command": "REPLACE_WITH_MCP_COMMAND",
+        "args": [
+          "--REPLACE_PARAM_1", "REPLACE_VALUE_1",
+          "--REPLACE_PARAM_2", "REPLACE_VALUE_2",
+          "--REPLACE_NAME_PARAM", "REPLACE_MCP_NAME",
+          "--REPLACE_TRANSPORT_PARAM", "stdio"
+        ],
+        "timeout": 30000,
+        "read_only": true
+      }
+    }
+  },
   "assistant_model": {
     "enabled": false,
     "timeout_seconds": 20,

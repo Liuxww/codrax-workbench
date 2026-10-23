@@ -41,7 +41,7 @@ class DispatcherLock:
 
 class WindowsJob:
     """Kernel job ownership includes grandchildren before the worker gate opens."""
-    def __init__(self,process_limit=0):
+    def __init__(self,process_limit=0,*,memory_bytes=0,cpu_seconds=0):
         import ctypes
         from ctypes import wintypes as w
         self.ctypes=ctypes
@@ -65,11 +65,29 @@ class WindowsJob:
         if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
         limits=Extended();limits.basic.flags=0x2000 # KILL_ON_JOB_CLOSE; no breakaway
         if process_limit:limits.basic.flags|=0x8;limits.basic.active=process_limit
+        if memory_bytes:limits.basic.flags|=0x200;limits.job_memory=memory_bytes
+        if cpu_seconds:limits.basic.flags|=0x2;limits.basic.process_time=int(cpu_seconds*10000000)
         if not self.kernel.SetInformationJobObject(self.handle,9,ctypes.byref(limits),ctypes.sizeof(limits)):
             self.close();raise ctypes.WinError(ctypes.get_last_error())
     def assign(self,process):
         if not self.kernel.AssignProcessToJobObject(self.handle,int(process._handle)):
             raise self.ctypes.WinError(self.ctypes.get_last_error())
+    def assign_pid(self,pid):
+        """Adopt a gated interpreter created by a Windows venv launcher."""
+        from ctypes import wintypes as w
+        open_process=self.kernel.OpenProcess
+        open_process.argtypes=[w.DWORD,w.BOOL,w.DWORD];open_process.restype=w.HANDLE
+        inside=self.kernel.IsProcessInJob
+        inside.argtypes=[w.HANDLE,w.HANDLE,self.ctypes.POINTER(w.BOOL)];inside.restype=w.BOOL
+        handle=open_process(0x1000|0x100|0x1,False,pid)
+        if not handle:raise self.ctypes.WinError(self.ctypes.get_last_error())
+        try:
+            member=w.BOOL()
+            if not inside(handle,self.handle,self.ctypes.byref(member)):
+                raise self.ctypes.WinError(self.ctypes.get_last_error())
+            if not member.value and not self.kernel.AssignProcessToJobObject(self.handle,handle):
+                raise self.ctypes.WinError(self.ctypes.get_last_error())
+        finally:self.kernel.CloseHandle(handle)
     def terminate(self):self.kernel.TerminateJobObject(self.handle,1)
     def active_processes(self):
         import ctypes

@@ -88,12 +88,12 @@
       </div>
       <section id="tab-assistant">
         <div id="assistant-panel" class="chat-workspace" data-empty="true" aria-label="Codrax 对话">
-          <div class="chat-main"><div class="assistant-heading"><strong id="assistant-title">对话</strong><span id="assistant-status" role="status">性能分析工作台</span></div>
+          <div class="chat-main"><div class="assistant-heading"><strong id="assistant-title">对话</strong><label class="assistant-provider-label">对话模式<select id="assistant-provider" aria-label="切换对话模式"><option value="task">平台助手</option><option value="langchain">追问模式</option></select></label><span id="assistant-status" role="status">性能分析工作台</span></div>
             <div id="assistant-messages" class="assistant-messages" role="log" aria-live="polite"><div class="chat-welcome"><h2>今天需要分析什么？</h2><p>上传 Trace，告诉我你想查找、分析或对比的问题。</p></div></div>
             <div class="chat-composer"><button id="assistant-scroll-latest" class="chat-scroll-latest" type="button" aria-label="跳到最新消息" title="跳到最新消息" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button><div class="assistant-shortcuts"><button type="button" data-assistant="查看正在运行的任务">运行中的任务</button><button type="button" data-assistant="查看 Agent 状态">Agent 状态</button><button type="button" data-assistant="新建分析">新建分析</button></div>
               <div id="assistant-attachments" aria-live="polite"></div>
               <form id="assistant-form"><label class="sr-only" for="assistant-input">发送消息</label><textarea id="assistant-input" rows="1" maxlength="4096" placeholder="描述问题，或添加 Trace 开始分析" required></textarea><div class="chat-composer-actions"><button id="assistant-attach" type="button" aria-label="添加附件" title="添加附件"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 15 7-7a3 3 0 0 0-4-4L5 11a5 5 0 0 0 7 7l7-7"/></svg></button><input id="assistant-files" type="file" multiple accept=".sys,.ftrace,.systrace,.trace,.perfetto-trace,.zip,.xlsx" hidden aria-label="添加分析附件"><span>Enter 发送 · Shift+Enter 换行</span><button type="submit" aria-label="发送消息" title="发送消息"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div></form>
-              <p class="assistant-help">原始 Trace 不发送给对话模型 · 提交分析前需确认</p>
+              <p class="assistant-help" id="assistant-help">原始 Trace 不发送给对话模型 · 提交分析前需确认</p>
             </div>
           </div>
         </div>

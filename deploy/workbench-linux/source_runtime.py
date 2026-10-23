@@ -92,8 +92,11 @@ def requirements(project):
         if not isinstance(values,list) or not all(isinstance(v,str) for v in values):
             raise ValueError('Dependency metadata must contain literal strings.')
         return values
-    return list(dict.fromkeys(array('project','dependencies')+
-                             array('project.optional-dependencies','workbench')))
+    values=array('project','dependencies')+array('project.optional-dependencies','workbench')
+    deployment=Path(project)/'runtime/config/deployment.json'
+    if deployment.is_file() and json.loads(deployment.read_text(encoding='utf-8-sig')).get('agent_chat',{}).get('enabled'):
+        values+=array('project.optional-dependencies','agent')
+    return list(dict.fromkeys(values))
 
 
 def ensure_dependencies(project,venv,env,runner,wheelhouse=None):

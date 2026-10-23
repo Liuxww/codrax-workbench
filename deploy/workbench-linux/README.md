@@ -77,6 +77,13 @@ update核验项目归属，检查活动任务，正常停服、备份结果与�
 
 ## 日常管理
 
+对话框提供平台助手与追问模式；追问依赖随已启用的 agent 配置安装，不再部署聊天平台或 MongoDB。
+
+曾安装试验版 LibreChat 的服务器，应停用其专用 `perfsage-librechat`、`perfsage-chat-mongo`
+服务，并移除原安装器标记的 `perfsage.service.d/20-librechat.conf` 启动关联后执行
+`systemctl daemon-reload`；不要操作共享 MongoDB 或删除私人数据库。旧部署 JSON 的
+`librechat` 字段会被忽略，后续配置维护时可移除。未安装试验版的服务器无需此步骤。
+
 ```bash
 systemctl start perfsage
 systemctl stop perfsage

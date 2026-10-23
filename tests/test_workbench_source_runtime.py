@@ -36,6 +36,21 @@ def test_failed_dependencies_do_not_write_success_marker(tmp_path):
     assert not (venv/'perfsage-source-dependencies.sha256').exists()
 
 
+def test_agent_dependencies_are_optional_and_follow_private_configuration(tmp_path):
+    project=source_project(tmp_path/'source')
+    metadata=project/'pyproject.toml'
+    text=metadata.read_text(encoding='utf-8')
+    if '\nagent =' not in text:
+        text=text.replace('[project.optional-dependencies]', '[project.optional-dependencies]\nagent = ["langchain==1.4.7"]')
+        metadata.write_text(text,encoding='utf-8')
+    assert not any(item.startswith('langchain') for item in requirements(project))
+    config=project/'runtime/config/deployment.json';config.parent.mkdir(parents=True,exist_ok=True)
+    config.write_text(json.dumps({'agent_chat':{'enabled':True}}))
+    assert 'langchain==1.4.7' in requirements(project)
+    config.write_text(json.dumps({'agent_chat':{'enabled':False}}))
+    assert not any(item.startswith('langchain') for item in requirements(project))
+
+
 def test_service_conversion_preserves_flags_and_is_idempotent(tmp_path):
     project=source_project(tmp_path);venv=project/'runtime/venv';workspace=project/'runtime/data'
     unit=service_unit(project,venv,workspace)

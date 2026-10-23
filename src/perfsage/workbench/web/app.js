@@ -387,8 +387,9 @@ async function busy(form, action) {
   try {return await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
+  state.assistantProvider='task';
   if(analysisDialogContext) closeAnalysisDialog();
-  for(const item of assistantConversations) clearTimeout(item.saveTimer);
+  for(const item of assistantConversations) {clearTimeout(item.saveTimer);if(item.provider==='langchain') item.controller?.abort();}
   clearTimeout(state.conversationSearchTimer);state.conversationListing=[];
   $('version-registered').replaceChildren();$('version-download').disabled=false;
   versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
@@ -1435,6 +1436,10 @@ async function fillAssistantDirectory(parameters) {
 }
 async function sendAssistant(message, shortcut) {
   if(!state.user || $('assistant-form').dataset.busy || state.assistantMutationBusy) return;
+  if(state.assistantProvider==='langchain') {
+    if(shortcut) {notice('请切换到平台助手执行平台操作。');return;}
+    return sendInquiry(message);
+  }
   if(!state.assistantConversation) {
     const selectedJob=state.selectedJob;
     newAssistantConversation();
@@ -1481,6 +1486,7 @@ async function sendAssistant(message, shortcut) {
       if(generation !== state.generation || conversation.cancelled || conversation.deleted) return;
       // The verified report belongs to this conversation, including when its
       // response arrives while another conversation is visible.
+      if(result.reply && !result.plan) result.plan={action:'chat',reply:result.reply};
       if(result.plan?.action==='chat' && result.plan.report_job_id) {
         conversation.selectedJob=result.plan.report_job_id;
         if(state.assistantConversation===conversation.id) state.selectedJob=conversation.selectedJob;
@@ -1495,6 +1501,69 @@ async function sendAssistant(message, shortcut) {
     finally {if(previewFrame!==null) cancelAnimationFrame(previewFrame);if(preview) preview.hidden=true;state.assistantExecuting=false;conversation.busy=false;activity.finish();if(state.assistantConversation===conversation.id) {saveAssistantConversation();updateAssistantComposer();}else guarded(()=>persistConversation(conversation));}
 }
 $('assistant-toggle').addEventListener('click',() => openAssistant(true));
+async function sendInquiry(message) {
+  const provider='langchain';
+  if(!state.assistantConversation) newAssistantConversation(provider);
+  const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
+  if(!conversation || conversation.busy || (conversation.provider || 'task')!==provider) return;
+  const generation=state.generation;
+  conversation.lastUser=message;
+  if(conversation.title==='新对话') {conversation.title=message.slice(0,24);$('assistant-title').textContent=conversation.title;renderConversationList();}
+  assistantMessage(message,true);
+  conversation.busy=true;conversation.cancelled=false;
+  conversation.controller=new AbortController();
+  const activity=assistantActivity(conversation);
+  updateAssistantComposer();
+  let preview=null;
+  try {
+    const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
+    const result=await request('/agent/chat'+(streaming?'':'?stream=false'),{
+      method:'POST',signal:conversation.controller.signal,timeout_ms:125000,
+      body:{message,history:conversation.history || [],mode:'inquiry',...(state.selectedJob?{selected_job_id:state.selectedJob}:{})},
+      ...(streaming?{onEvent:event=>{
+        if(generation!==state.generation || conversation.cancelled || state.assistantConversation!==conversation.id) return;
+        if(event.type==='status') activity.update(event.message,undefined,undefined,event.phase);
+        if(event.type==='text') {
+          if(!preview) {preview=conversationMessage('');preview.setAttribute('aria-busy','true');$('assistant-messages').append(preview);}
+          renderChatText(preview.children[0],event.text);
+        }
+      }}:{})
+    });
+    if(generation!==state.generation || conversation.cancelled || conversation.deleted) return;
+    if(result.provider!==provider || result.plan || typeof result.reply!=='string') throw new Error('追问回答内容无效。');
+    conversation.history=[...(conversation.history || []),{role:'user',content:message},{role:'assistant',content:result.reply}].slice(-40);
+    while(conversation.history.length>2 && new TextEncoder().encode(JSON.stringify(conversation.history)).length>120000) conversation.history.splice(0,2);
+    if(state.assistantConversation!==conversation.id) {conversation.pendingResult=result;return;}
+    state.assistantHistory=conversation.history;
+    assistantMessage(result.reply);
+  } catch(error) {activity.update(error.message);}
+  finally {
+    if(preview) preview.hidden=true;
+    conversation.busy=false;activity.finish();
+    if(state.assistantConversation===conversation.id) {saveAssistantConversation();updateAssistantComposer();}
+    else guarded(()=>persistConversation(conversation));
+  }
+}
+$('assistant-provider').addEventListener('change',async event=>{
+  const provider=event.target.value;
+  const selectedJob=state.selectedJob;
+  const current=assistantConversations.find(item=>item.id===state.assistantConversation);
+  if(current?.busy || state.assistantMutationBusy) {updateAssistantComposer();return;}
+  saveAssistantConversation();
+  state.assistantProvider=provider;
+  const existing=assistantConversations.find(item=>!item.archived && !item.unloaded && (item.provider || 'task')===provider);
+  if(existing) selectAssistantConversation(existing.id);else newAssistantConversation(provider);
+  if(!existing && provider==='langchain' && selectedJob) {
+    state.selectedJob=selectedJob;
+    assistantConversations.find(item=>item.id===state.assistantConversation).selectedJob=selectedJob;
+  }
+  if(provider==='langchain') {
+    try {
+      const status=await request('/agent/status');
+      if(state.assistantProvider===provider && (!status.enabled || !status.installed)) $('assistant-status').textContent='追问模式尚未启用或未安装';
+    } catch(error) {notice(error.message);}
+  }
+});
 $('assistant-close').addEventListener('click',() => openAssistant(false));
 $('assistant-panel').addEventListener('keydown',event => {if(event.key === 'Escape') openAssistant(false);});
 $('assistant-form').addEventListener('submit',event => {event.preventDefault();if($('assistant-form').dataset.busy || state.assistantMutationBusy) return;const message = $('assistant-input').value.trim();if(message) {$('assistant-input').value = '';sendAssistant(message);}});
@@ -1643,8 +1712,17 @@ async function appendReportCard(answer,jobId,generation=state.generation) {
 }
 function conversationSnapshot(item) {
   const messages=(item.transcript || item.messages || []).filter(x=>x.className==='assistant-question' || x.className==='assistant-answer').map(x=>({role:x.className==='assistant-question'?'user':'assistant',content:((x.statisticsRef || x.reportRef)?(x.children[0].dataset.rawText ?? x.children[0].textContent):[...x.children].filter(c=>c.className!=='chat-message-tools').map(c=>c.dataset.rawText ?? c.textContent).join('\n')).slice(0,32768),...(x.statisticsRef?{statistics:x.statisticsRef}:{}),...(x.reportRef?{report_job_id:x.reportRef}:{})}));
-  if(item.pendingResult) {const result=item.pendingResult,content=result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768)});}
-  return {title:item.title,messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,draft:(item.input || '').slice(0,4096)};
+  if(item.pendingResult) {const result=item.pendingResult,content=result.provider==='langchain'?result.reply:result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768)});}
+  const snapshot={title:item.title,provider:item.provider || 'task',messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,draft:(item.input || '').slice(0,4096)};
+  if(snapshot.provider==='langchain') {
+    snapshot.history=snapshot.history.slice();
+    while(new TextEncoder().encode(JSON.stringify(snapshot)).length>190000) {
+      if(snapshot.messages.length>2) snapshot.messages.splice(0,2);
+      else if(snapshot.history.length>2) snapshot.history.splice(0,2);
+      else break;
+    }
+  }
+  return snapshot;
 }
 function scheduleConversationSave(item) {
   clearTimeout(item.saveTimer);item.saveTimer=setTimeout(()=>{if(state.assistantConversation===item.id) saveAssistantConversation(false);guarded(()=>persistConversation(item));},600);
@@ -1686,7 +1764,7 @@ async function openSavedConversation(id) {
       }
       return message;
     });
-    Object.assign(item,{...data,title:value.title,transcript,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || [...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id || null,unloaded:false,conflict:false});
+    Object.assign(item,{...data,title:value.title,transcript,provider:value.provider || 'task',messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || [...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id || null,unloaded:false,conflict:false});
   if(item.selectedJob) {const link=node('div',undefined,'assistant-answer');link.append(node('p','此会话关联的分析任务'),button('查看任务',()=>openAssistantJob(item.selectedJob)));item.messages.push(link);}
   }
   selectAssistantConversation(id);
@@ -1706,9 +1784,16 @@ function renderConversationList() {
 function updateAssistantComposer() {
   const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
   const busy=!!conversation?.busy;
+  const provider=conversation?.provider || state.assistantProvider || 'task';
+  const inquiry=provider==='langchain';
+  if($('assistant-provider')) {$('assistant-provider').value=provider;$('assistant-provider').disabled=busy || !!state.assistantMutationBusy;}
+  $('assistant-panel').dataset.provider=provider;
+  $('assistant-input').placeholder=inquiry?'追问已分析结果（不提交分析任务）':'描述问题，或添加 Trace 开始分析';
+  $('assistant-attach').disabled=busy || inquiry;
+  if($('assistant-help')) $('assistant-help').textContent=inquiry?'只读调查已发布结果；启动分析请切换到平台助手。':'原始 Trace 不发送给对话模型 · 提交分析前需确认';
   if(busy) $('assistant-form').dataset.busy='true';else delete $('assistant-form').dataset.busy;
   for(const control of $('assistant-form').querySelectorAll('button[type=submit]')) control.disabled=busy;
-  $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':'性能分析工作台';
+  $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':inquiry?'追问模式 · 只读调查':'平台助手';
 }
 function assistantActivity(conversation) {
   let timer,finished=false,stopped=false,phase='received',phaseStarted=Date.now(),transient=true;
@@ -1716,7 +1801,7 @@ function assistantActivity(conversation) {
   const cancel=button('停止等待',()=>{
     stopped=true;transient=false;clearTimeout(timer);
     conversation.cancelled=true;conversation.controller?.abort();
-    label.textContent='已停止等待；已提交的分析任务不受影响。';
+    label.textContent=conversation.provider==='langchain'?'已停止本轮追问。':'已停止等待；已提交的分析任务不受影响。';
     cancel.disabled=true;
   });
   answer.className='assistant-answer chat-activity';answer.append(label,bar,elapsed,cancel);
@@ -1766,11 +1851,11 @@ async function openAssistantJob(id) {
 function updateAssistantJobs() {
   for(const item of state.assistantJobNodes || []) {const job=state.jobs.find(x=>x.id===item.id);if(job) renderAssistantJobProgress(item.box,job);}
 }
-function newAssistantConversation() {
+function newAssistantConversation(provider=state.assistantProvider || 'task') {
   if(state.assistantMutationBusy) return;
   if(assistantConversations.length>=200) {notice('最多保存 200 个会话，请删除不再需要的对话。');return;}
   saveAssistantConversation();
-  const conversation={id:randomId(),owner:state.user?.id,title:'新对话',messages:[],history:[],attachments:[],input:'',selectedJob:null};
+  const conversation={id:randomId(),owner:state.user?.id,title:'新对话',provider,messages:[],history:[],attachments:[],input:'',selectedJob:null};
   assistantConversations.unshift(conversation);selectAssistantConversation(conversation.id);
 }
 function saveAssistantConversation(persist=true) {
@@ -1781,14 +1866,15 @@ function selectAssistantConversation(id) {
   if(state.assistantMutationBusy) return;
   saveAssistantConversation();const conversation=assistantConversations.find(x=>x.id===id);if(!conversation) return;
   state.assistantConversation=id;state.assistantHistory=conversation.history;state.assistantAttachments=conversation.attachments;
+  state.assistantProvider=conversation.provider || 'task';
   state.selectedJob=conversation.selectedJob;
   $('assistant-input').value=conversation.input;$('assistant-messages').replaceChildren(...conversation.messages);
-  if(!conversation.messages.length) {const welcome=node('div',undefined,'chat-welcome');welcome.append(node('h2','今天需要分析什么？'),node('p','上传 Trace，告诉我你想查找、分析或对比的问题。'));$('assistant-messages').append(welcome);}
+  if(!conversation.messages.length) {const welcome=node('div',undefined,'chat-welcome');const inquiry=state.assistantProvider==='langchain';welcome.append(node('h2',inquiry?'想追问哪个分析结果？':'今天需要分析什么？'),node('p',inquiry?'打开已分析任务后提问，或指定任务 ID；这里不会提交分析任务。':'上传 Trace，告诉我你想查找、分析或对比的问题。'));$('assistant-messages').append(welcome);}
   $('assistant-title').textContent=conversation.title;
   updateConversationPresentation();
   renderConversationList();
   renderAssistantAttachments();openAssistant(true);updateAssistantComposer();
-  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(result.provider==='langchain' && typeof result.reply==='string' && !result.plan) {assistantMessage(result.reply);saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
 }
 function renderAssistantAttachments() {
   const list=$('assistant-attachments');list.replaceChildren();
@@ -1915,7 +2001,7 @@ async function uploadAssistantAttachments(generation,attachments=state.assistant
     }
   }
 }
-$('assistant-new').addEventListener('click',newAssistantConversation);
+$('assistant-new').addEventListener('click',()=>newAssistantConversation());
 $('assistant-attach').addEventListener('click',()=>{if(!$('assistant-form').dataset.busy) $('assistant-files').click();});
 $('assistant-files').addEventListener('change',()=>{
   if($('assistant-form').dataset.busy) return;

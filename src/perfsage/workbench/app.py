@@ -21,7 +21,7 @@ from .storage import Store, audit, encode, identity, is_write_admission_timeout
 from .job_names import display_name, catalog_version_name
 
 
-def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None, trace_open_url_prefix=""):
+def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None, trace_open_url_prefix="", agent_chat=None):
     from .trace_links import validate_prefix
     trace_open_url_prefix=validate_prefix(trace_open_url_prefix)
     store=Store(workspace).initialize(); quota=runtime_limits(limits)
@@ -50,6 +50,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     upload_sessions=UploadSessions(store,quota)
     upload_capacity=BoundedSemaphore(MAX_ACTIVE_CHUNKS)
     assistant_capacity=BoundedSemaphore(2)
+    from . import agent_chat as agent_runtime
+    agent_config=agent_runtime.validate_config(agent_chat)
+    agent_capacity=BoundedSemaphore(2)
     from .conversations import Conversations, validate_snapshot
     conversations=Conversations(store)
     from .version_provider import create_provider,VersionCatalog
@@ -488,6 +491,79 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 task.add_done_callback(lambda done:done.exception() if not done.cancelled() else None)
         return StreamingResponse(stream(),media_type='application/x-ndjson',
             headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
+
+    @app.get(API+'/agent/status')
+    def agent_status(request:Request):
+        user(request)
+        return dict(enabled=agent_config['enabled'], installed=agent_runtime.available(),
+                    provider='langchain', modes=['inquiry','task'], inquiry_task_submission=False)
+
+    @app.post(API+'/agent/chat')
+    async def agent_chat_reply(request:Request, stream:bool=True):
+        user(request,True)
+        value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids'),('message',))
+        message,history=agent_runtime.validate_message(value)
+        mode=value.get('mode','inquiry')
+        if mode=='inquiry' and value.get('attachment_ids'):
+            raise WorkbenchError('invalid_agent_query',message='追问模式不接收待分析附件。')
+        if not agent_config['enabled'] or not agent_runtime.available():
+            raise WorkbenchError('agent_unavailable',503,message='追问模式尚未启用或未安装，请使用平台助手。')
+        if not agent_capacity.acquire(blocking=False):
+            raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
+        def check_session():return user(request,True)
+        def authorize(project,capability):auth.authorize(check_session(),project,capability)
+        from .agent_queries import resources as query_resources, read_report as query_report
+        async def list_resources():
+            return await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),message)
+        report_reads=0
+        async def read_report(job_id,question):
+            nonlocal report_reads
+            if report_reads>=1:return dict(status='budget_exceeded',message='本轮已读取一份报告，请依据已有摘录回答或在下一轮缩小调查问题。')
+            report_reads+=1
+            return await run_in_threadpool(query_report,store,authorize,job_id,question)
+        async def prepare_task():
+            if mode!='task':raise WorkbenchError('agent_read_only',403)
+            request.state.assistant_value={k:value[k] for k in ('message','profile_id','selected_job_id','attachment_ids') if k in value}
+            request.state.assistant_value['history']=[dict(row,content=row['content'][:4096]) for row in history[-6:]]
+            result=await assistant_plan(request)
+            return dict(result,execution='confirm',message='以下为经原助手校验的操作建议，请核对后在界面确认。')
+        released=False
+        def release():
+            nonlocal released
+            if not released:released=True;agent_capacity.release()
+        async def events():
+            try:
+                yield dict(type='status',phase='processing',message='正在调查…')
+                from .agent_process import reply as isolated_agent_reply
+                source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,
+                    dict(list_resources=list_resources,read_report=read_report,**({'prepare_task':prepare_task} if mode=='task' else {})),check_session)
+                try:
+                    async for event in source:yield event
+                finally:await source.aclose()
+            except WorkbenchError as exc:
+                yield dict(type='error',error_code=exc.code,message=exc.message)
+            finally:release()
+        async def encoded():
+            iterator=events()
+            try:
+                async for event in iterator:yield json.dumps(event,ensure_ascii=False)+'\n'
+            finally:await iterator.aclose()
+        if not stream:
+            iterator=events()
+            try:
+                async for event in iterator:
+                    if event['type']=='error':raise WorkbenchError(event['error_code'],503,message=event['message'])
+                    if event['type']=='result':return event['result']
+            finally:await iterator.aclose()
+        output=encoded()
+        class AgentResponse(StreamingResponse):
+            async def __call__(self,scope,receive,send):
+                try:await super().__call__(scope,receive,send)
+                finally:
+                    try:await output.aclose()
+                    finally:release()
+        return AgentResponse(output,media_type='application/x-ndjson',
+                             headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
 
     @app.get(API+'/jobs/{job_id}/statistics')
     async def job_statistics(job_id:str, request:Request):

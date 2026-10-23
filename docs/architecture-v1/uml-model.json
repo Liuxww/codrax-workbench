@@ -1869,6 +1869,63 @@
         "write_checkpoint: bounded stream consumes owner; close on success/cancel/error",
         "Python retains validation header, not the complete result"
       ]
+    },
+    "ConsoleChatGateway": {
+      "kind": "module",
+      "implementation": "workbench/app.py + web/app.js; implemented phase 1",
+      "members": [
+        "public modes: platform assistant (task) | inquiry (langchain); no framework branding in UI",
+        "platform assistant -> existing intent / action executor; inquiry -> bounded read-only process",
+        "actor authentication + CSRF; per-tool session validation and independent capacity",
+        "retired conversations project to current modes without deleting transcripts",
+        "retired deployment key ignored; no LibreChat routes, launcher or service dependency"
+      ]
+    },
+    "AgentProcessBoundary": {
+      "kind": "module",
+      "implementation": "workbench/agent_process.py + processes.WindowsJob",
+      "members": [
+        "one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft",
+        "1GiB/child; one allowed logical CPU; lower priority; 30 CPU seconds; 120 wall seconds",
+        "Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied",
+        "cancel/timeout/revocation closes and reaps child; no scheduler or Store passed",
+        "bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent-side",
+        "observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup"
+      ]
+    },
+    "LangChainRuntime": {
+      "kind": "module",
+      "implementation": "workbench/agent_chat.py",
+      "members": [
+        "reply(config, model, message, history, mode, authorized_handlers): async events",
+        "inquiry: read tools only; task: existing planner draft, confirmation required",
+        "2 concurrent at gateway; 120s; 4 model calls; 6 tools; LangSmith tracing disabled",
+        "operator MCP read-only allowlist; no task credentials forwarded",
+        "parallel prepare_task: one delegated draft per run; every call counts toward tool budget",
+        "MCP aliases: bounded dedicated namespace + identity digest; reject duplicate names",
+        "cold dependency loading off event loop; included in total 120s deadline",
+        "MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget"
+      ]
+    },
+    "AgentQueryTools": {
+      "kind": "module",
+      "implementation": "workbench/agent_queries.py + report_answers.py",
+      "members": [
+        "resources(store, authorize, selection, message): bounded existing metadata",
+        "read_report(store, authorize, job, question): published artifact identity and hash",
+        "one report/run, at most 64MiB; no Trace parse or batch scheduling",
+        "report_context max_read_bytes optional; legacy reader behavior preserved"
+      ]
+    },
+    "AgentMCPTransport": {
+      "kind": "module",
+      "implementation": "workbench/agent_mcp.py",
+      "members": [
+        "validate server-owned HTTP/stdio config; command/args/type/name/timeout milliseconds",
+        "tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session",
+        "static command/argv only; explicit env expansion; no full service environment forwarded",
+        "startup/tool timeout caps; close sessions before final result; no task executors or Store"
+      ]
     }
   },
   "views": [
@@ -1999,7 +2056,12 @@
         "BusinessObservationImport",
         "AssistantKnowledgeQuery",
         "AssistantOperationPlan",
-        "UploadSessions"
+        "UploadSessions",
+        "ConsoleChatGateway",
+        "AgentProcessBoundary",
+        "LangChainRuntime",
+        "AgentQueryTools",
+        "AgentMCPTransport"
       ],
       "edges": [
         [
@@ -2181,6 +2243,36 @@
           "UploadSessions",
           "dependency",
           "parallel HTTP chunk intake; no analysis decisions"
+        ],
+        [
+          "ConsoleChatGateway",
+          "ConsoleIntentRouter",
+          "dependency",
+          "task mode only"
+        ],
+        [
+          "ConsoleChatGateway",
+          "AgentProcessBoundary",
+          "dependency",
+          "owned bounded dialogue process"
+        ],
+        [
+          "AgentProcessBoundary",
+          "LangChainRuntime",
+          "dependency",
+          "spawn; bounded events and authorized tool RPC"
+        ],
+        [
+          "ConsoleChatGateway",
+          "AgentQueryTools",
+          "dependency",
+          "authorized read handlers"
+        ],
+        [
+          "LangChainRuntime",
+          "AgentMCPTransport",
+          "dependency",
+          "bounded HTTP or owned stdio tools"
         ]
       ]
     },

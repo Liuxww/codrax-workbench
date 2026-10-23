@@ -14,8 +14,23 @@ def _identity(identity):
     if not isinstance(identity,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}',identity):raise WorkbenchError('invalid_conversation')
 
 
+def migrate_snapshot(value):
+    """Project retired modes without deleting or rewriting saved transcripts."""
+    provider=value.get('provider','task')
+    if provider=='librechat':
+        return dict(value,provider='langchain')
+    if provider=='langchain-task':
+        from .chat_input import validate_history
+        history=validate_history(value.get('history',[]))
+        return dict(value,provider='task',history=[dict(row,content=row['content'][:4096]) for row in history[-6:]])
+    return value
+
+
 def validate_snapshot(value):
-    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft'}:raise WorkbenchError('invalid_conversation')
+    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft','provider'}:raise WorkbenchError('invalid_conversation')
+    value=migrate_snapshot(value)
+    provider=value.get('provider','task')
+    if provider not in ('task','langchain'):raise WorkbenchError('invalid_conversation')
     title=value.get('title','新对话')
     if not isinstance(title,str) or not 1<=len(title.strip())<=128:raise WorkbenchError('invalid_conversation')
     messages=value.get('messages',[])
@@ -28,7 +43,10 @@ def validate_snapshot(value):
             if row['role']!='assistant' or not isinstance(ref,dict) or set(ref)!={'job_id','group','metric','side','chart'} or not isinstance(ref['job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',ref['job_id']):raise WorkbenchError('invalid_conversation')
             from .statistics import validate_query
             validate_query(**{key:ref[key] for key in ('group','metric','side','chart')})
-    from .assistant import validate_history
+    if provider=='langchain':
+        from .chat_input import validate_history
+    else:
+        from .assistant import validate_history
     history=validate_history(value.get('history',[]))
     # A credential entered accidentally must not be persisted as a conversation.
     if any(re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',row['content'],re.I) for row in messages if row['role']=='user'):raise WorkbenchError('assistant_sensitive_input')
@@ -42,6 +60,7 @@ def validate_snapshot(value):
     if not isinstance(draft,str) or len(draft)>4096:raise WorkbenchError('invalid_conversation')
     if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',draft,re.I):raise WorkbenchError('assistant_sensitive_input')
     snapshot=dict(title=title.strip(),messages=messages,history=history,attachments=attachments,selected_job_id=selected,draft=draft)
+    if 'provider' in value:snapshot['provider']=provider
     encoded=encode(snapshot)
     if len(encoded.encode('utf-8'))>MAX_BYTES:raise WorkbenchError('conversation_too_large',413)
     return snapshot,encoded
@@ -61,7 +80,7 @@ class Conversations:
         _identity(identity)
         with self.store.db() as db:row=db.execute('SELECT * FROM assistant_conversations WHERE id=? AND owner=?',(identity,owner)).fetchone()
         if not row:raise WorkbenchError('not_found',404)
-        return dict(id=row['id'],revision=row['revision'],pinned=bool(row['pinned']),archived=bool(row['archived']),updated=row['updated'],snapshot=json.loads(row['snapshot']))
+        return dict(id=row['id'],revision=row['revision'],pinned=bool(row['pinned']),archived=bool(row['archived']),updated=row['updated'],snapshot=migrate_snapshot(json.loads(row['snapshot'])))
 
     def save(self,owner,identity,revision,value):
         _identity(identity)
