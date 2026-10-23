@@ -142,7 +142,7 @@ def _saved(root, request, *, resume):
     # Integrity is verified while native reduction reads the immutable bytes.
     return reference
 
-def _load_outcome(reference,*,cancelled=lambda:False):
+def _load_outcome(reference,*,cancelled=lambda:False,resume_only=False):
     from perfsage.json_stream import read_json_chunks
     with Path(reference['path']).open('rb') as stream:
         digest=hashlib.sha256();size=0
@@ -162,7 +162,7 @@ def _load_outcome(reference,*,cancelled=lambda:False):
         if parse_error is not None:
             raise native_unit.NativeUnitRejected('native checkpoint contains invalid UTF-8/JSON') from parse_error
     if not isinstance(value,dict):raise native_unit.NativeUnitRejected('native checkpoint is not an outcome object')
-    value=decode_checkpoint(value)
+    value=decode_checkpoint(value,resume_only=resume_only)
     receipt=value.get('receipt') or {}
     if not isinstance(receipt,dict):
         raise native_unit.NativeUnitRejected('native checkpoint receipt is not an object')
@@ -177,7 +177,7 @@ def _load_outcome(reference,*,cancelled=lambda:False):
     return value
 
 def _resume_state(reference):
-    value=_load_outcome(reference)
+    value=_load_outcome(reference,resume_only=True)
     return dict(previous=value.get('continuation') or {}, completed_analysis=value.get('analysis') or {})
 
 def completed_kernel_matches(run):

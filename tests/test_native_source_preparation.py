@@ -1,5 +1,7 @@
 """Preparation remains IO; native identity/coverage cannot be silently weakened."""
 from perfsage.vnext import native_execution as execution
+from perfsage.vnext.source_preparation import prepare_sources
+from perfsage.vnext.native_checkpoints import _request_identity
 import os
 from pathlib import Path
 import sqlite3
@@ -7,6 +9,13 @@ import struct
 import subprocess
 import sys
 import pytest
+
+
+def prepare_assets(run,unit,sources,config,cancelled):
+    return prepare_sources(run,unit,sources,max_trace_bytes=config['budgets']['max_trace_bytes'],
+        event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),
+        trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),
+        cancelled=cancelled)
 
 
 @pytest.mark.parametrize('container',['zip','html','gzip'])
@@ -23,7 +32,7 @@ def test_container_preparation_materializes_only_bounded_payload(tmp_path,monkey
     else:source.write_bytes(gzip.compress(payload))
     row=dict(source_id='s',path=str(source),format=formats[container],status='observed',sha256='frozen')
     monkeypatch.setattr(case_working_set,'stage_sources',lambda *args:[row])
-    assets,_=execution._prepare_assets(tmp_path/'run','unit',[row],load_configuration(),lambda:False)
+    assets,_=prepare_assets(tmp_path/'run','unit',[row],load_configuration(),lambda:False)
     assert assets[0]['format']=='text_ftrace'
     # Existing HTML adapter strips the script body's boundary newlines.
     expected=payload.strip(b'\r\n') if container=='html' else payload
@@ -42,7 +51,7 @@ def test_official_tool_identity_participates_in_checkpoint_identity(monkeypatch)
     first=execution._request(manifest,'u','fp',{})
     current[0]=['export/1','tool','digest-b']
     second=execution._request(manifest,'u','fp',{})
-    assert execution._request_identity(first)!=execution._request_identity(second)
+    assert _request_identity(first)!=_request_identity(second)
 
 
 def test_official_export_passes_raw_supplement_identity_without_python_fact_parsing(tmp_path,monkeypatch):
@@ -54,7 +63,7 @@ def test_official_export_passes_raw_supplement_identity_without_python_fact_pars
     monkeypatch.setattr(trace_streamer,'executable',lambda config:tmp_path/'tool')
     monkeypatch.setattr(trace_streamer,'prepare',lambda *args,**kwargs:tmp_path/'export.db')
     monkeypatch.setattr(trace_streamer,'identity',lambda config:['export/1','tool','binary-and-config-digest'])
-    assets,_=execution._prepare_assets(tmp_path,'unit',[source],{'budgets':{'max_trace_bytes':1000}},lambda:False)
+    assets,_=prepare_assets(tmp_path,'unit',[source],{'budgets':{'max_trace_bytes':1000}},lambda:False)
     assert assets[0]['format']=='openharmony_sys_export'
     assert assets[0]['trace_streamer_identity']==['export/1','tool','binary-and-config-digest']
     assert assets[0]['source_supplement']=={key:source[key] for key in
@@ -134,7 +143,7 @@ def test_default_sys_preparation_never_invokes_trace_streamer(tmp_path,monkeypat
                 sha256='frozen',status='observed',side='target')
     monkeypatch.setattr(case_working_set,'stage_sources',lambda *a,**k:[dict(source)])
     for config in (bundled,deterministic_configuration(dict(bundled,trace_streamer=dict(enabled=True)))):
-        assets,_=execution._prepare_assets(tmp_path/'run','unit',[source],config,lambda:False)
+        assets,_=prepare_assets(tmp_path/'run','unit',[source],config,lambda:False)
         assert assets[0]['format']=='openharmony_sys'
         assert 'source_supplement' not in assets[0]
     assert trace_streamer.executable({}) is None

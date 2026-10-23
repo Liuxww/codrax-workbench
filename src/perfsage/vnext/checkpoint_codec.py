@@ -70,7 +70,12 @@ def encode(outcome,cancelled):
     return compact
 
 
-def decode(outcome):
+def decode(outcome,*,resume_only=False):
+    """Resume consumes analysis/continuation and discards the receipt payload.
+
+    Validate every alias in either mode. Only the full outcome reader needs
+    independently mutable copies of payload and budget fields on both sides.
+    """
     if not isinstance(outcome,dict) or 'checkpoint_codec' not in outcome:return outcome
     codec=outcome['checkpoint_codec']
     analysis=outcome.get('analysis');receipt=outcome.get('receipt')
@@ -93,8 +98,10 @@ def decode(outcome):
                 'budget_receipt' in continuation or not isinstance(receipt.get('budget_receipt'),(dict,list))):
             raise native_unit.NativeUnitRejected('native checkpoint shared-field budget reference is invalid')
     restored=dict(outcome,receipt=dict(receipt,payload=dict(payload)))
-    for key in keys:restored['receipt']['payload'][key]=copy.deepcopy(analysis[key])
+    if not resume_only:
+        for key in keys:restored['receipt']['payload'][key]=copy.deepcopy(analysis[key])
     if budget_shared:
-        restored['continuation']=dict(continuation,budget_receipt=copy.deepcopy(receipt['budget_receipt']))
+        budget=receipt['budget_receipt'] if resume_only else copy.deepcopy(receipt['budget_receipt'])
+        restored['continuation']=dict(continuation,budget_receipt=budget)
     del restored['checkpoint_codec']
     return restored

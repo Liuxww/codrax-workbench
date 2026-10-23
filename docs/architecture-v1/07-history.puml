@@ -132,7 +132,7 @@ class PublicationService <<service>> {
   +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
   +workbench.trace_links: project prefix + download URL for online/download reports
   +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
-  +checkpoint_codec: v1 analysis/receipt.payload aliases; v2 adds exact continuation budget alias from receipt; independent recovery objects, old files readable
+  +checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable
   +native checkpoint stream: complete durable v1/v2 bytes, Python hash during write, original identity validation and atomic gate; metadata header only for validation
 }
 class FrameExplanationPipeline <<module>> {
