@@ -7051,3 +7051,16 @@ FULL 的逐笔提交同步。参考 SQLite 官方 synchronous 与 WAL 文档，�
 证据位于 G:/codrax_test/outputs/batch-runtime-20261023-01/normal-lease-tests.xml 与
 full-sync-old-repro.xml。未部署或重启本机服务；原生库沿用已验证 G 盘产物。
 依据：https://www.sqlite.org/pragma.html#pragma_synchronous 与 https://www.sqlite.org/wal.html。
+
+## 2026-10-23：报告截止与大结果传输修复
+
+用户明确接受少量 Trace 异常，优先在目标时间内产出报告。Python 只处理交付预算、
+输入可用性、资源停止、检查点 IO 和报告登记；原生 reducer 仍拥有部分结果、根因和统计。
+复用标准库 Timer、已有取消/原生流式接口、ijson 和 psutil，不另建调度或租约框架。
+预算默认从无限改为 8 小时（允许显式禁用），恢复获得新预算；这是有意运行策略变化，
+对应行为测试同步更新，没有重生成冻结分析输出。
+
+回归覆盖原生流式窗口、完整回调、检查点恢复、无结果失败报告、截止/内存停止、
+缺失窗口来源、DB 故障独立停止、后代清理和未知 USS 暂停准入。心跳故障测试把极短
+启动租约改为启动后明确制造过期，保留慢提交/过期不可续约的断言，减少负载影响。
+实测与局限见 docs/stability-performance-memory-review-20261023.md；4000 份吞吐尚未验收。

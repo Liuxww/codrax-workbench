@@ -2,7 +2,8 @@
 import json
 import os
 import shutil
-from threading import Event,Thread,RLock
+from threading import Event,Thread,RLock,Timer
+import weakref
 import time
 from .contracts import runtime_limits,WorkbenchError
 from .storage import encode,identity
@@ -32,6 +33,7 @@ class Scheduler:
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
         self.observed_memory=0
+        self.memory_sample_complete=True
         self.last_analysis_lane=None
         from .output_sampler import OutputSizeSampler
         self.output_sampler=OutputSizeSampler(self.limits['workers'],lambda roots:_output_size(roots))
@@ -127,11 +129,59 @@ class Scheduler:
         if status['status'] in ('completed','partial') or status.get('cancel_requested'):return True
         outcome=tasks.cancel_task(workspace,status['run_id'])
         return bool(outcome and (outcome.get('cancel_requested') or outcome.get('status') in ('completed','partial')))
+    def _arm_stop(self,item,job_id):
+        """The OS stop must not wait behind catalog commits or engine cancellation."""
+        if item.get('cancel_begin') is not None:return
+        item['cancel_begin']=time.monotonic();owner=weakref.ref(item['tree'])
+        import logging
+        logging.getLogger(__name__).warning('Task %s OS stop armed grace_seconds=%s',job_id,self.limits['stop_grace_seconds'])
+        def stop():
+            tree=owner()
+            if tree is None:return
+            try:
+                if tree.process.poll() is not None and (not hasattr(tree,'stopped') or tree.stopped()):return
+                tree.terminate()
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('owned worker stop failed')
+        timer=Timer(self.limits['stop_grace_seconds'],stop);timer.daemon=True
+        item['stop_timer']=timer;timer.start()
+    def _resource_diagnostic(self,item,sample,total_uss):
+        """Evaluate the owned tree before any catalog or telemetry operation."""
+        delivery=item.get('delivery_policy') or {}
+        time_used=(max(0,time.time()-delivery['accepted_at']) if delivery else sample['elapsed_seconds'])
+        timed_out=(time.time()>=delivery['deadline'] if delivery else
+            self.limits['task_timeout_seconds'] is not None and time_used>self.limits['task_timeout_seconds'])
+        if total_uss>self.limits['max_tree_rss_bytes']:
+            return dict(resource_limit_kind='memory',memory_budget_bytes=self.limits['max_tree_rss_bytes'],
+                        memory_observed_bytes=total_uss,memory_metric='uss')
+        if self.process_limit>0 and sample['process_count']>self.process_limit:
+            return dict(resource_limit_kind='process_count',resource_limit_value=self.process_limit,
+                        resource_observed_value=sample['process_count'])
+        if timed_out:
+            return dict(resource_limit_kind='wall_time',time_budget_seconds=self.limits['task_timeout_seconds'],
+                        time_observed_seconds=time_used)
+        if sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')):
+            return dict(resource_limit_kind='cpu_time',resource_limit_value=self.limits['task_cpu_seconds'],
+                        resource_observed_value=sample['cpu_seconds'])
+        if sample.get('disk_free_bytes',float('inf'))<self.limits.get('min_free_disk_bytes',0):
+            return dict(resource_limit_kind='disk_free',resource_limit_value=self.limits['min_free_disk_bytes'],
+                        resource_observed_value=sample['disk_free_bytes'])
+        output_limit=self.limits.get('max_output_bytes')
+        if output_limit is not None and item.get('output_bytes',0)>output_limit:
+            return dict(resource_limit_kind='output_size',resource_limit_value=output_limit,
+                        resource_observed_value=item['output_bytes'])
+        return {}
     def _poll(self):
         samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
         total_uss=sum(sample['uss_bytes'] for sample in samples.values())
         self.observed_memory=total_uss
+        self.memory_sample_complete=all(sample.get('memory_sample_complete',True) for sample in samples.values())
         total_rss=sum(sample['rss_bytes'] for sample in samples.values())
+        # Arm every over-budget owner first. Failure/slow IO for one job must
+        # not leave the other owned workers without their OS stop deadline.
+        for job_id,item in list(self.active.items()):
+            if self._resource_diagnostic(item,samples[job_id],total_uss):self._arm_stop(item,job_id)
         for job_id,item in list(self.active.items()):
             tree=item['tree']
             with self.store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
@@ -140,6 +190,7 @@ class Scheduler:
                 # This tree remains ours, but no longer owns the row. Stop only
                 # that registered tree; never project its exit onto a new owner.
                 if tree.process.poll() is None:tree.terminate()
+                if item.get('stop_timer'):item['stop_timer'].cancel()
                 tree.close();self.output_sampler.discard((job_id,owner_attempt))
                 del self.active[job_id];continue
             sample=samples[job_id];sample['global_tree_uss_bytes']=total_uss
@@ -159,6 +210,9 @@ class Scheduler:
             job=with_progress(self.store.root,job)
             telemetry=item.setdefault('progress_writer',ProgressWriter(self.store.root,job_id,job['attempt'],'monitor'))
             projection=json.loads(job['projection'] or '{}');phase=projection.get('phase',job['kind'])
+            item['delivery_policy']=projection.get('delivery_policy')
+            diagnostic=self._resource_diagnostic(item,sample,total_uss)
+            if diagnostic:self._arm_stop(item,job_id)
             progress_values={}
             if job['kind']=='analysis' and job['engine_run_id'] and job['status'] not in TERMINAL and phase!='publication':
                 from ..vnext.tasks import task_progress
@@ -180,35 +234,11 @@ class Scheduler:
             stage['cpu_seconds']+=max(0,sample['cpu_seconds']-item.get('last_cpu',0))
             item['last_elapsed']=sample['elapsed_seconds'];item['last_cpu']=sample['cpu_seconds']
             telemetry(phase,resources=sample,stage_resources=stages,**progress_values)
-            process_exceeded=self.process_limit>0 and sample['process_count']>self.process_limit
-            exceeded=(process_exceeded or total_uss>self.limits['max_tree_rss_bytes'] or
-                      (self.limits['task_timeout_seconds'] is not None and
-                       sample['elapsed_seconds']>self.limits['task_timeout_seconds']) or
-                      sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')) or
-                      sample['disk_free_bytes']<self.limits.get('min_free_disk_bytes',0) or
-                      (output_limit is not None and sample['output_bytes']>output_limit))
-            diagnostic={}
-            if total_uss>self.limits['max_tree_rss_bytes']:
-                diagnostic=dict(resource_limit_kind='memory',
-                                memory_budget_bytes=self.limits['max_tree_rss_bytes'],memory_observed_bytes=total_uss,memory_metric='uss')
-            elif process_exceeded:
-                diagnostic=dict(resource_limit_kind='process_count',
-                                resource_limit_value=self.process_limit,resource_observed_value=sample['process_count'])
-            elif self.limits['task_timeout_seconds'] is not None and sample['elapsed_seconds']>self.limits['task_timeout_seconds']:
-                diagnostic=dict(resource_limit_kind='wall_time',
-                                time_budget_seconds=self.limits['task_timeout_seconds'],time_observed_seconds=sample['elapsed_seconds'])
-            elif sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')):
-                diagnostic=dict(resource_limit_kind='cpu_time',
-                                resource_limit_value=self.limits['task_cpu_seconds'],resource_observed_value=sample['cpu_seconds'])
-            elif sample['disk_free_bytes']<self.limits.get('min_free_disk_bytes',0):
-                diagnostic=dict(resource_limit_kind='disk_free',
-                                resource_limit_value=self.limits['min_free_disk_bytes'],resource_observed_value=sample['disk_free_bytes'])
-            elif output_limit is not None and sample['output_bytes']>output_limit:
-                diagnostic=dict(resource_limit_kind='output_size',
-                                resource_limit_value=output_limit,resource_observed_value=sample['output_bytes'])
+            exceeded=bool(diagnostic)
             with self.store.db() as db:permitted=authorized(db,job)
             if diagnostic:telemetry(phase,**diagnostic)
             if job['status'] not in TERMINAL and (exceeded or job['cancel_requested'] or not permitted):
+                self._arm_stop(item,job_id)
                 if not job['cancel_requested'] or job['status'] not in ('stopping','cancelled'):
                     with self.store.db(write=True) as db:
                         current=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job_id,job['attempt'])).fetchone()
@@ -221,22 +251,23 @@ class Scheduler:
                 with self.store.db() as db:
                     current=db.execute('SELECT status,attempt FROM jobs WHERE id=?',(job_id,)).fetchone()
                 if not current or current['attempt']!=job['attempt'] or current['status'] in TERMINAL:continue
-                if item.get('cancel_begin') is None:
-                    item['cancel_begin']=time.monotonic()
-                    import logging
-                    logging.getLogger(__name__).warning('Task %s stopping: resource_limit=%s, cancel_requested=%s, authorized=%s; resources=%s',job_id,exceeded,bool(job['cancel_requested']),permitted,sample)
                 self._cancel_engine(job)
                 if tree.process.poll() is None and time.monotonic()-item['cancel_begin']>=self.limits['stop_grace_seconds']:
                     tree.terminate()
             code=tree.process.poll()
             if code is not None:
+                if hasattr(tree,'stopped') and not tree.stopped():
+                    tree.terminate()
+                    if not tree.stopped():raise RuntimeError('worker tree exit is not confirmed')
                 telemetry.flush()
                 progress=read_progress(self.store.root,job_id,job['attempt'])
                 with self.store.db(write=True) as db:
                     record_process_exit(db,job_id,job['attempt'],code,progress)
                 self.output_sampler.discard((job_id,job['attempt']))
+                if item.get('stop_timer'):item['stop_timer'].cancel()
                 tree.close();del self.active[job_id]
     def _queue(self,kind):
+        if not self.memory_sample_complete:return []
         with self.store.db() as db:
             rows=db.execute("SELECT * FROM jobs WHERE kind=? AND status IN ('accepted','queued','ready') ORDER BY created,id",(kind,)).fetchall()
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
@@ -331,6 +362,12 @@ class Scheduler:
             from .analysis_queues import classify
             lane,count=classify(self.store,validate_request(job),self.limits['workers'])
             queue_projection=dict(analysis_queue=lane,analysis_trace_count=count,analysis_queue_threshold=2*self.limits['workers'])
+            budget=self.limits['task_timeout_seconds']
+            queue_projection['delivery_policy']=None
+            if budget is not None:
+                accepted=job['updated'] if job['explicit_resume'] else job['created']
+                queue_projection['delivery_policy']=dict(deadline=accepted+budget,accepted_at=accepted,
+                    reserve_seconds=min(1800,budget/10))
         token=identity('gate')
         with self.store.db(write=True) as db:
             admission=dict(directory=str(self.store.root/'parse-admission'),
@@ -354,7 +391,8 @@ class Scheduler:
                 if not bind_process(db,job['id'],attempt,tree.pid,tree.identity,authorized=authorized):
                     raise RuntimeError('worker launch cancelled or superseded before gate')
             workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
-            self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt)
+            self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt,
+                                       delivery_policy=queue_projection.get('delivery_policy'))
             tree.release(token)
         except Exception:
             if 'tree' in locals():tree.terminate();tree.close();self.active.pop(job['id'],None)
@@ -425,6 +463,7 @@ class Scheduler:
     def stop(self):
         self.stop_event.set()
         self.wake_event.set()
+        for job_id,item in list(self.active.items()):self._arm_stop(item,job_id)
         if self.thread and self.thread is not __import__('threading').current_thread():self.thread.join(timeout=5)
         with self.guard:
             # Shutdown is an interruption requiring explicit resume, not a rerun.

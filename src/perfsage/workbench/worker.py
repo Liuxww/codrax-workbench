@@ -472,15 +472,15 @@ def execute_job(store,job_id,attempt):
                 if status=='failed':error_code=failure['analysis_error_code']
             if cancellation_requested(store,job_id,attempt):
                 tasks.cancel_task(workspace,result['run_id']);status='cancelled'
-            elif status in ('completed','partial'):
+            elif status in ('completed','partial') or (status=='failed' and result.get('artifacts',{}).get('report.html')):
                 from .artifacts import publish_job
-                print('报告发布：分析已完成，正在校验并登记报告',flush=True)
+                print('报告发布：正在校验并登记分析报告',flush=True)
                 progress('publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
                 summary=optional_input_summary(store,request)
                 if request.get('application_name'):
                     summary['application_checks']=application_check_summary(store,job,result)
                 progress('publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
-                if summary.get('input_error_count'):status='partial'
+                if status in ('completed','partial') and summary.get('input_error_count'):status='partial'
                 progress.flush()
                 from .job_progress import read_progress
                 published=publish_job(store,job_id,result,attempt=attempt,outcome_status=status,
@@ -530,8 +530,12 @@ def main():
     store=Store(workspace)
     with store.db() as db:
         job=db.execute('SELECT projection FROM jobs WHERE id=?',(job_id,)).fetchone()
-    admission=(json.loads(job['projection'] or '{}') if job else {}).get('parse_admission')
+    projection=json.loads(job['projection'] or '{}') if job else {}
+    admission=projection.get('parse_admission')
     if admission:os.environ['PERFSAGE_PARSE_ADMISSION']=json.dumps(admission)
+    if projection.get('delivery_policy'):
+        os.environ['CODRAX_DELIVERY_POLICY']=json.dumps(projection['delivery_policy'])
+    else:os.environ.pop('CODRAX_DELIVERY_POLICY',None)
     execute_job(store,job_id,int(number))
 
 

@@ -153,7 +153,9 @@
         "continue-as-new retains sealed plans and committed units; drains active handles first",
         "continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier",
         "cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect",
-        "Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk"
+        "Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk",
+        "Workbench delivery cutoff: freeze deadline/reserve; drain producers; reduce only committed refs with explicit excluded sources",
+        "Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes"
       ]
     },
     "WorkPlanner": {
@@ -210,7 +212,9 @@
         "retain_residency(lease, resident_manifest): GrantRef",
         "quarantine(worker, unresolved_grants): void",
         "workbench admission: small Trace count < 2*workers; bulk >= 2*workers or unknown",
-        "shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk"
+        "shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk",
+        "Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof",
+        "Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution"
       ]
     },
     "ResourceBudgetPort": {

@@ -388,7 +388,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 result=run_rows(request['rows'],run,kind=request['kind'],configuration=config,
                     workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
                     resume=resume,completed_batches=completed,completed_records=completed_records,
-                    on_batch=commit if request['kind']=='fence-gap' else None)
+                    on_batch=commit if request['kind']=='fence-gap' else None,allow_partial=True)
         check_heartbeat()
         terminal=str(result.get('status','completed')).lower()
         final=('cancelled' if is_cancelled() or terminal=='cancelled' else

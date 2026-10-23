@@ -160,16 +160,17 @@ def test_heartbeat_retries_real_writer_contention_within_live_lease(tmp_path,mon
 def test_heartbeat_never_revives_expired_lease_after_real_writer_lock(tmp_path,monkeypatch):
     from perfsage.vnext import mode_execution
     workspace,run_id,database=submitted(tmp_path);observed=[]
-    monkeypatch.setattr(tasks,'TASK_LEASE_SECONDS',.15)
+    monkeypatch.setattr(tasks,'TASK_LEASE_SECONDS',2)
     monkeypatch.setattr(tasks,'HEARTBEAT_INTERVAL_SECONDS',.02)
     monkeypatch.setattr(tasks,'HEARTBEAT_RETRY_SECONDS',.01)
     monkeypatch.setattr(catalog_module,'LOCK_WAIT_SECONDS',.04)
     def working(rows,run,*,publication_guard,cancelled,**kwargs):
         with closing(sqlite3.connect(str(database))) as writer:
             writer.execute('BEGIN IMMEDIATE')
-            before=writer.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+            before=time.time()+.15
+            writer.execute('UPDATE window_task SET lease_until=? WHERE run_id=?',(before,run_id))
             try:time.sleep(.3)
-            finally:writer.rollback()
+            finally:writer.commit()
         deadline=time.monotonic()+1
         while True:
             try:cancelled()
@@ -310,7 +311,7 @@ class Connection:
         # A FULL WAL commit synchronizes storage each time. Model that wait
         # only for FULL/EXTRA, after activation, while executing real SQLite.
         if self.renewals>=2 and self.db.execute('PRAGMA synchronous').fetchone()[0]>=2:
-            time.sleep(.65)
+            time.sleep(2.65)
     def close(self):self.db.close()
 sqlite3.connect=Connection
 runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
@@ -319,10 +320,10 @@ runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
     monkeypatch.setattr(task_heartbeat.subprocess,'Popen',delayed)
     with task_heartbeat.TaskHeartbeat() as heartbeat:
         heartbeat.prepare()
-        before=time.time()+.4
+        before=time.time()+2
         update(database,"UPDATE window_task SET status='running',owner='sync-test',lease_until=? WHERE run_id=?",
                (before,run_id))
-        heartbeat.activate(database,run_id,'sync-test',before,lease_seconds=.4,
+        heartbeat.activate(database,run_id,'sync-test',before,lease_seconds=2,
             interval=.02,retry=.01,lock_wait=.04,on_error=errors.append)
         time.sleep(1)
         assert not errors
@@ -343,7 +344,7 @@ runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
 def test_heartbeat_rejects_non_wal_database_before_renewing(tmp_path):
     from perfsage.vnext.task_heartbeat import TaskHeartbeat
     workspace,run_id,database=submitted(tmp_path);errors=[]
-    before=time.time()+2
+    before=time.time()+120
     update(database,"UPDATE window_task SET status='running',owner='wal-test',lease_until=? WHERE run_id=?",
            (before,run_id))
     with closing(sqlite3.connect(str(database))) as db:
@@ -405,10 +406,10 @@ class Connection:
         return result
     def commit(self):
         self.db.commit()
-        if SLOW=='commit' and self.renewed and renewals==2:time.sleep(.65)
+        if SLOW=='commit' and self.renewed and renewals==2:time.sleep(2.65)
     def close(self):
         self.db.close()
-        if SLOW=='close' and self.renewed and renewals>=2:time.sleep(.65)
+        if SLOW=='close' and self.renewed and renewals>=2:time.sleep(2.65)
 sqlite3.connect=Connection
 runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
 '''.replace('SLOW',repr(slow_operation))
@@ -416,10 +417,10 @@ runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
     monkeypatch.setattr(task_heartbeat.subprocess,'Popen',delayed)
     with task_heartbeat.TaskHeartbeat() as heartbeat:
         heartbeat.prepare()
-        before=time.time()+.4
+        before=time.time()+2
         update(database,"UPDATE window_task SET status='running',owner='slow-storage',lease_until=? WHERE run_id=?",
                (before,run_id))
-        heartbeat.activate(database,run_id,'slow-storage',before,lease_seconds=.4,
+        heartbeat.activate(database,run_id,'slow-storage',before,lease_seconds=2,
             interval=.02,retry=.01,lock_wait=.04,on_error=errors.append)
         if slow_operation=='close':
             time.sleep(1)
@@ -428,7 +429,7 @@ runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
                 until=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
             assert until>time.time() and until>before+.7
         else:
-            deadline=time.monotonic()+2
+            deadline=time.monotonic()+5
             while not errors and time.monotonic()<deadline:time.sleep(.01)
             assert len(errors)==1
             assert 'phase=committed' in str(errors[0]) and 'renewals=1 ' in str(errors[0])

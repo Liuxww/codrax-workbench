@@ -142,15 +142,26 @@ def _saved(root, request, *, resume):
     # Integrity is verified while native reduction reads the immutable bytes.
     return reference
 
-def _load_outcome(reference):
-    data=Path(reference['path']).read_bytes()
-    if type(reference.get('bytes')) is not int or len(data)!=reference['bytes'] or hashlib.sha256(data).hexdigest()!=reference['sha256']:
-        raise native_unit.NativeUnitRejected('native checkpoint integrity check failed')
-    try:value=json.loads(data.decode('utf-8'))
-    except (UnicodeError,ValueError) as exc:
-        raise native_unit.NativeUnitRejected('native checkpoint contains invalid UTF-8/JSON') from exc
+def _load_outcome(reference,*,cancelled=lambda:False):
+    from perfsage.json_stream import read_json_chunks
+    with Path(reference['path']).open('rb') as stream:
+        digest=hashlib.sha256();size=0
+        class VerifiedReader:
+            def read(self,count=-1):
+                nonlocal size
+                _check(cancelled)
+                block=stream.read(count);digest.update(block);size+=len(block)
+                return block
+        reader=VerifiedReader();parse_error=None
+        try:value=read_json_chunks(reader,cancelled)
+        except (UnicodeError,ValueError) as exc:parse_error=exc
+        # Preserve integrity-error priority even if malformed JSON ended early.
+        for block in iter(lambda:reader.read(65536),b''):pass
+        if type(reference.get('bytes')) is not int or size!=reference['bytes'] or digest.hexdigest()!=reference['sha256']:
+            raise native_unit.NativeUnitRejected('native checkpoint integrity check failed')
+        if parse_error is not None:
+            raise native_unit.NativeUnitRejected('native checkpoint contains invalid UTF-8/JSON') from parse_error
     if not isinstance(value,dict):raise native_unit.NativeUnitRejected('native checkpoint is not an outcome object')
-    del data  # Release transport bytes before expanding independent shared fields.
     value=decode_checkpoint(value)
     receipt=value.get('receipt') or {}
     if not isinstance(receipt,dict):

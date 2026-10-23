@@ -78,7 +78,7 @@ def _scope_index(value,paths,*,descriptors=False):
 def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome_progress=None):
     """Publication is atomic with cancellation/permission revalidation."""
     from .worker import authorized
-    if engine_status.get('status') not in ('completed','partial') or engine_status.get('cancel_requested'):return
+    if engine_status.get('status') not in ('completed','partial','failed') or engine_status.get('cancel_requested'):return
     with store.db() as db:
         job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
         if not job or job['cancel_requested'] or not authorized(db,job):return
@@ -129,7 +129,7 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
             db.executemany('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)',evidence_rows)
         if outcome_status is not None:
             from .job_authority import record_worker_outcome
-            if outcome_status not in ('completed','partial'):raise ValueError('invalid publication outcome')
+            if outcome_status not in ('completed','partial','failed'):raise ValueError('invalid publication outcome')
             if not record_worker_outcome(db,job_id,attempt,outcome_status,outcome_progress or {},authorized=authorized):
                 raise RuntimeError('publication owner changed inside transaction')
         if outcome_status in ('completed','partial'):

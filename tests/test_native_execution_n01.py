@@ -37,7 +37,7 @@ def test_version_aggregate_stages_derived_data_and_publishes_native_result(tmp_p
     monkeypatch.setattr(native_unit, 'implementation_identity', lambda: implementation)
     parts=[dict(schema='case-checkpoint-receipt/1', unit='case-1', status='partial')]
     captured=[]
-    def reduce(request, *, cancelled, progress=None):
+    def reduce(request, *, cancelled, progress=None, workspace=None):
         assert not cancelled()
         reference=request['receipts'][0]
         data=Path(reference['path']).read_bytes()
@@ -49,7 +49,7 @@ def test_version_aggregate_stages_derived_data_and_publishes_native_result(tmp_p
         assert request['frozen_input']['manifest']['selected_history']==[{'revision_id':'old'}]
         captured.append(request)
         return _calculation(context.manifest, context.analysis_fingerprint)
-    monkeypatch.setattr(native_unit, 'reduce', reduce)
+    monkeypatch.setattr(native_unit, 'reduce_streamed', reduce)
     publications=[]
     def publish(result, history):
         publications.append((result,history))
@@ -77,7 +77,7 @@ def test_aggregate_failure_never_calls_publication(tmp_path,monkeypatch,failure)
     def reduce(*args,**kwargs):
         reduced.append(True)
         raise native_unit.NativeUnitRejected('invalid unit')
-    monkeypatch.setattr(native_unit,'reduce',reduce)
+    monkeypatch.setattr(native_unit,'reduce_streamed',reduce)
     parts=([dict(schema='native-analysis-unit-reference/1',analysis_fingerprint='old')]
         if failure=='foreign_lineage' else [dict(schema='case-checkpoint-receipt/1')])
     expected=native_unit.NativeUnitCancelled if failure=='cancelled' else native_unit.NativeUnitRejected

@@ -339,7 +339,7 @@ def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(stor
 
 
 @pytest.mark.parametrize('timeout,cancelled',[(None,False),(3600,True)])
-def test_large_comparison_only_times_out_when_explicitly_configured(store,monkeypatch,timeout,cancelled):
+def test_explicit_timeout_override_can_disable_delivery_limit(store,monkeypatch,timeout,cancelled):
     job(store,'long',status='running',attempt=1,engine_run_id='r')
     class Process:
         def poll(self):return None
@@ -347,8 +347,7 @@ def test_large_comparison_only_times_out_when_explicitly_configured(store,monkey
         process=Process()
         def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=100000)
         def terminate(self):pytest.fail('must allow cancellation grace')
-    limits=dict(max_tree_rss_bytes=1000)
-    if timeout is not None:limits['task_timeout_seconds']=timeout
+    limits=dict(max_tree_rss_bytes=1000,task_timeout_seconds=timeout)
     scheduler=Scheduler(store,limits)
     scheduler.active['long']=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=2)
     called=[];monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))

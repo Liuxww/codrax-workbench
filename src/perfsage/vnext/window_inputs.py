@@ -249,7 +249,7 @@ def validate_window_rows(rows, *, default_application=None, trace_root=None):
 
 
 def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
-                   max_bytes=2 * 1024 * 1024 * 1024,cancelled=lambda:False,max_total_bytes=None):
+                   max_bytes=2 * 1024 * 1024 * 1024,cancelled=lambda:False,max_total_bytes=None,allow_partial=False):
     """Resolve local paths and bounded concurrent downloads, once per URL."""
     cache_root = Path(cache_root).resolve()
     cache_root.mkdir(parents=True, exist_ok=True)
@@ -345,7 +345,15 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
         futures = {pool.submit(obtain, trace): trace for trace in unique}
         for completed, future in enumerate(as_completed(futures), 1):
             trace = futures[future]
-            results[trace] = future.result()
+            from urllib.error import URLError
+            from .delivery_control import DeliveryCutoffReached
+            try:results[trace] = future.result()
+            except (FileNotFoundError,URLError,TimeoutError,DeliveryCutoffReached) as error:
+                if not allow_partial:raise
+                key=hashlib.sha256(trace.encode('utf-8')).hexdigest()
+                results[trace]=dict(path=str(cache_root/('unavailable-'+key+'.ftrace')),
+                    downloaded=False,cache_hit=False,size_bytes=0,acquisition_error=str(error),
+                    acquisition_error_code=error.reason if isinstance(error,DeliveryCutoffReached) else 'trace_unavailable')
             item = results[trace]
             LOG.warning('stage=trace_acquire progress=%d/%d cache_hit=%s size_bytes=%d',
                         completed, len(unique), item['cache_hit'], item['size_bytes'])
@@ -357,4 +365,6 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
     return [dict({key: value for key, value in row.items() if key != 'trace'},
                  trace_key=hashlib.sha256(row['trace'].encode('utf-8')).hexdigest()[:16],
                  local_trace=results[row['trace']]['path'],
+                 **{key:results[row['trace']][key] for key in ('acquisition_error','acquisition_error_code')
+                    if key in results[row['trace']]},
                  download_cache_hit=results[row['trace']]['cache_hit']) for row in rows]

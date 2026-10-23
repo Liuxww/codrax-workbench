@@ -7,19 +7,21 @@ def empty_sample():
                 unmeasured_processes=0,memory_sample_complete=True,memory_metric='uss')
 
 
-def sample_tree(pid,*,include_cpu=True):
+def sample_tree(pid,*,include_cpu=True,known=(),on_process=None):
     """Sum private resident bytes; unreadable USS is explicit, never RSS fallback."""
     result=empty_sample()
+    processes=[]
     try:
-        root=psutil.Process(pid)
+        root=psutil.Process(pid) if pid is not None else None
+        if root is None:raise psutil.NoSuchProcess(-1)
         try:processes=[root]+root.children(recursive=True)
         except psutil.AccessDenied:
             processes=[root];result['memory_sample_complete']=False
-        except psutil.NoSuchProcess:return result
-    except psutil.NoSuchProcess:return result
+        except psutil.NoSuchProcess:processes=[]
+    except psutil.NoSuchProcess:pass
     except psutil.AccessDenied:
         result.update(process_count=1,unmeasured_processes=1,memory_sample_complete=False)
-        return result
+    processes.extend(known)
     seen=set()
     for process in processes:
         if process.pid in seen:continue
@@ -28,6 +30,7 @@ def sample_tree(pid,*,include_cpu=True):
             if not process.is_running():continue
         except psutil.NoSuchProcess:continue
         except psutil.AccessDenied:pass
+        if on_process is not None:on_process(process)
         result['process_count']+=1
         try:
             memory=process.memory_full_info()

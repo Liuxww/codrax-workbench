@@ -33,11 +33,16 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         if source_lifecycle is None:raise ValueError('deferred sources require their acquisition owner')
         source_lifecycle.validate(manifest['sources'])
     analysis_fingerprint=_analysis_fingerprint(manifest,backend)
+    from .delivery_control import delivery_policy,check_cutoff,DeliveryCutoffReached
+    policy=delivery_policy()
     snapshot_errors={}
     with PhaseProgress('source_validation',run_id=manifest['run_id'],finished=0,total=len(manifest.get('sources',[]))) as progress:
         for position,row in enumerate(manifest.get('sources',[]),1):
             progress.update(side=row.get('side'),current=row.get('path'))
-            snapshot_errors[row['source_id']]=_source_snapshot_error(row)
+            try:check_cutoff(policy)
+            except DeliveryCutoffReached:
+                snapshot_errors[row['source_id']]='source validation stopped at delivery cutoff'
+            else:snapshot_errors[row['source_id']]=_source_snapshot_error(row)
             progress.update(finished=position)
     snapshot_errors={key:value for key,value in snapshot_errors.items() if value}
     existing_path=run/'analysis.json'

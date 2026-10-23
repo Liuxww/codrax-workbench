@@ -67,7 +67,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             # re-running any native analysis or downloading the source again.
             if on_unit is not None:
                 with timing.phase('checkpoint_replay',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                    on_unit(job,durable_outcome(_load_outcome(saved)))
+                    on_unit(job,durable_outcome(_load_outcome(saved,cancelled=stopped)))
             if tools is not None:tools.skip(order[id(job)])
             return dict(working,reference=saved,committed=True,release_safe=False,
                         stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_unit_checkpoint',
@@ -90,13 +90,13 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         streamed_reference=None
         try:
             with timing.phase('native_execute',request['unit_identity'],slots,len(request['manifest']['sources'])):
-                if checkpoint_stream and tools is None and on_unit is None and request['kind']=='trace' and not request.get('planning_mode'):
+                if checkpoint_stream and tools is None and not request.get('planning_mode'):
                     with ExitStack() as stream_phases:
                         def stream_started():
                             complete_compute()
                             stream_phases.enter_context(timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])))
                         streamed_reference,outcome=_save_native_checkpoint(root,request,guard,stopped,on_stream=stream_started)
-                elif checkpoint_stream and tools is not None and on_unit is None and request['kind']=='trace' and not request.get('planning_mode'):
+                elif checkpoint_stream and tools is not None and not request.get('planning_mode'):
                     outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped))
                 else:outcome=native_unit.execute(request,cancelled=stopped)
         except native_unit.NativeUnitCancelled:
@@ -147,11 +147,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if streamed_reference is None:
             with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                 if isinstance(outcome,native_unit.NativeOwnedOutcome):
-                    reference,outcome=_save_native_checkpoint(root,request,guard,stopped,producer=outcome.write_checkpoint)
+                    owned=outcome
+                    reference,outcome=_save_native_checkpoint(root,request,guard,stopped,producer=owned.write_checkpoint)
+                    owned.close()
                 else:reference=_save_outcome(root,request,outcome,guard,stopped)
         else:reference=streamed_reference
         memory.mark("checkpoint_saved_result_retained")
-        if on_unit is not None:on_unit(job,durable_outcome(outcome))
+        if on_unit is not None:
+            on_unit(job,durable_outcome(_load_outcome(reference,cancelled=stopped) if checkpoint_stream else outcome))
         return dict(working,reference=reference,committed=True,
                     stage_metric=dict(stage=stage,cache_hit=False,
                         cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
@@ -285,7 +288,10 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                      batch for batch in batches if batch['case_identities']]
         order={row['source_id']: index for index, row in enumerate(admitted)}
         batches.sort(key=lambda batch: min(order[row['source_id']] for row in batch['sources']))
+    from .delivery_control import delivery_policy,computation_check,DeliveryCutoffReached,recover_committed
+    policy=delivery_policy();delivery_excluded=[];stop_reason=None
     def check(): _raise_if_cancelled(run, 'native_unit')
+    check_compute=computation_check(check,run,context.workers,policy)
     if context.source_lifecycle is not None:
         from .case_scheduler import resident_batch_bytes
         for batch in batches:
@@ -301,47 +307,56 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         if 'selected_history_catalog' in history_input:
             manifest=dict(manifest,selected_history_catalog=history_input['selected_history_catalog'])
         marker_history=freeze_marker_history(run)
-        fragment_plan=None;planning_assets={};planning_metrics=[]
-        if unlabelled:
-            inventory_jobs=[]
-            for source in admitted:
-                part=dict(manifest,sources=[source],metrics=batch_metrics(metric_records,[source],index=metric_index))
-                identity=stable_id('fragment-inventory',[fingerprint,source['source_id']])
-                request=_request(part,identity,fingerprint,implementation)
-                request['planning_mode']='fragment_inventory'
-                inventory_jobs.append(dict(batch=dict(sources=[source]),request=request))
-            catalogues=_execute_jobs(run,inventory_jobs,context.config,context.workers,
-                context.publication_guard,lambda:(check() or False),resume=resume,
-                lifecycle=context.source_lifecycle,can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=planning_metrics)
-            check()
-            planning_started=perf_counter()
-            fragment_plan=native_unit.plan_fragments(dict(schema='native-fragment-plan-request/1',
-                catalog_refs=catalogues,budgets=context.config['budgets'],
-                work_directory=str(run/'native-fragment-planning')),cancelled=lambda:(check() or False))
-            planning_metrics.append(dict(stage='fragment_global_plan',
-                elapsed_ms=round((perf_counter()-planning_started)*1000,3),cache_hit=False))
-            if fragment_plan.get('schema')!='native-fragment-plan/1':
-                raise native_unit.NativeUnitRejected('native fragment planner omitted its plan identity')
-            with context.publication_guard():
-                check();atomic_json(run/'native-fragment-plan.json',fragment_plan,ensure_ascii=False)
-            for reference in catalogues:
-                for asset in _load_outcome(reference)['continuation'].get('assets',[]):
-                    planning_assets[asset['source_id']]=asset
-        for batch in batches:
-            unit_id=stable_id('case-batch', [fingerprint, [row['source_id'] for row in batch['sources']]])
-            part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(metric_records, batch['sources'], index=metric_index),
-                      selected_history=history,**marker_history)
-            if fragment_plan is not None:part['fragment_plan']=fragment_plan
-            request=_request(part, unit_id, fingerprint, implementation)
-            assets=[planning_assets[source['source_id']] for source in batch['sources']
-                    if source['source_id'] in planning_assets]
-            if len(assets)==len(batch['sources']):request['continuation']=dict(previous=dict(assets=assets))
-            jobs.append(dict(batch=batch, request=request, saved=_saved(root, request, resume=resume)))
+        fragment_plan=None;planning_assets={};planning_metrics=[];stage_metrics=[]
+        try:
+            check_compute()
+            if unlabelled:
+                inventory_jobs=[]
+                for source in admitted:
+                    part=dict(manifest,sources=[source],metrics=batch_metrics(metric_records,[source],index=metric_index))
+                    identity=stable_id('fragment-inventory',[fingerprint,source['source_id']])
+                    request=_request(part,identity,fingerprint,implementation)
+                    request['planning_mode']='fragment_inventory'
+                    inventory_jobs.append(dict(batch=dict(sources=[source]),request=request))
+                catalogues=_execute_jobs(run,inventory_jobs,context.config,context.workers,
+                    context.publication_guard,lambda:(check_compute() or False),resume=resume,
+                    lifecycle=context.source_lifecycle,can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=planning_metrics)
+                check_compute()
+                planning_started=perf_counter()
+                fragment_plan=native_unit.plan_fragments(dict(schema='native-fragment-plan-request/1',
+                    catalog_refs=catalogues,budgets=context.config['budgets'],
+                    work_directory=str(run/'native-fragment-planning')),cancelled=lambda:(check_compute() or False))
+                planning_metrics.append(dict(stage='fragment_global_plan',
+                    elapsed_ms=round((perf_counter()-planning_started)*1000,3),cache_hit=False))
+                if fragment_plan.get('schema')!='native-fragment-plan/1':
+                    raise native_unit.NativeUnitRejected('native fragment planner omitted its plan identity')
+                with context.publication_guard():
+                    check_compute();atomic_json(run/'native-fragment-plan.json',fragment_plan,ensure_ascii=False)
+                for reference in catalogues:
+                    for asset in _load_outcome(reference)['continuation'].get('assets',[]):
+                        planning_assets[asset['source_id']]=asset
+            for batch in batches:
+                unit_id=stable_id('case-batch', [fingerprint, [row['source_id'] for row in batch['sources']]])
+                part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(metric_records, batch['sources'], index=metric_index),
+                          selected_history=history,**marker_history)
+                if fragment_plan is not None:part['fragment_plan']=fragment_plan
+                request=_request(part, unit_id, fingerprint, implementation)
+                assets=[planning_assets[source['source_id']] for source in batch['sources']
+                        if source['source_id'] in planning_assets]
+                if len(assets)==len(batch['sources']):request['continuation']=dict(previous=dict(assets=assets))
+                jobs.append(dict(batch=batch, request=request, saved=_saved(root, request, resume=resume)))
 
-        stage_metrics=list(planning_metrics)
-        references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
-            lambda: (check() or False),resume=resume,lifecycle=context.source_lifecycle,
-            parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True)
+            stage_metrics=list(planning_metrics)
+            references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
+                lambda: (check_compute() or False),resume=resume,lifecycle=context.source_lifecycle,
+                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True)
+        except DeliveryCutoffReached as stop:
+            check()
+            stop_reason=stop.reason
+            references,delivery_excluded=recover_committed(root,jobs,admitted,reason=stop.reason)
+            excluded=list(excluded)+delivery_excluded
+            LOG.warning('run_id=%s stage=delivery_cutoff completed_units=%d unprocessed_sources=%d',
+                run.name,len(references),len(delivery_excluded))
         check()
         with context.publication_guard():
             check()
@@ -361,6 +376,8 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
         result['stage_metrics']=stage_metrics
+        if policy or delivery_excluded:result['delivery']=dict(policy,completed_units=len(references),
+            unprocessed_sources=len(delivery_excluded),cutoff_reached=stop_reason=='delivery_deadline',stop_reason=stop_reason)
         result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
             boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
         record_marker_profiles(result)
@@ -398,7 +415,7 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
 
         cancelled=lambda:cancellation_requested(context.run),excluded=excluded,workers=context.workers,workspace=context.run,
 
-        extra=dict(receipt_lineage=lineage),
+        extra=dict(receipt_lineage=lineage),streamed=True,
         **({'history_summary':history_input['history_summary_input']} if history_input else {}))
 
     result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)

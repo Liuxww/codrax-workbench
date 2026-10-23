@@ -14,6 +14,7 @@ from .run_store import read_json
 from .run_admission import create_run
 from .run_publication import publish_mode_result
 from .history_snapshots import freeze_history, history_reduction_input, history_order_identity
+from .delivery_control import delivery_policy,computation_check,DeliveryCutoffReached,recover_committed
 
 
 def _window_source_aliases(input_rows, prepared):
@@ -58,16 +59,28 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
     config['_workspace']=str(run)
     config['_native_window_execution']={'allow_partial':bool(allow_partial)}
     input_rows=validate_window_rows(rows)
+    policy=delivery_policy()
+    acquire_check=computation_check(lambda:_check(cancelled),run,workers,policy)
     gate=PublicationGate(run.parent, run.name, filename='native-execution.lock')
     with gate.hold():
         prepared=acquire_traces(input_rows, run/'trace-downloads', workers=workers if download_workers is None else download_workers,
-                                max_bytes=int(config['budgets']['max_trace_bytes']), cancelled=cancelled)
+                                max_bytes=int(config['budgets']['max_trace_bytes']),
+                                cancelled=(lambda:(acquire_check() or False)) if allow_partial else cancelled,
+                                allow_partial=allow_partial)
         aliases=_window_source_aliases(input_rows,prepared)
         by_path={}
         for row in prepared: by_path.setdefault(row['local_trace'], []).append(row)
         # Preserve source/input row order. Native reduction restores window order.
-        sources=[row.to_dict() for row in scan(list(by_path), workers=workers,
+        failures={row['local_trace']:row for row in prepared if row.get('acquisition_error')}
+        valid_paths=[path for path in by_path if path not in failures]
+        sources=([row.to_dict() for row in scan(valid_paths, workers=workers,
                  max_bytes=int(config['budgets']['max_trace_bytes']), trace_conversion=config.get('trace_conversion'))]
+                 if valid_paths else [])
+        sources.extend(dict(source_id=stable_id('unavailable-window-source',path),path=path,format='text_ftrace',
+            side='target',status='failed',error=row['acquisition_error'],error_code=row['acquisition_error_code'])
+            for path,row in failures.items())
+        source_order={path:index for index,path in enumerate(by_path)}
+        sources.sort(key=lambda source:source_order[source['path']])
         # Freeze the same bound rows in the aggregate manifest and per-source
         # requests; the reducer validates these identities byte-for-byte.
         identities={source['path']:source['source_id'] for source in sources}
@@ -133,13 +146,22 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
             with progress_lock:
                 finished[0]+=1
                 if on_progress is not None:on_progress(dict(stage='native_unit',finished=finished[0],total=len(jobs),unit='traces'))
-        references=_execute_jobs(run,jobs,config,workers,publication_guard,cancelled,resume=resume,on_unit=committed)
+        policy=delivery_policy();delivery_excluded=[]
+        compute_check=computation_check(lambda:_check(cancelled),run,workers,policy)
+        def compute_cancelled():
+            compute_check();return False
+        try:
+            references=_execute_jobs(run,jobs,config,workers,publication_guard,compute_cancelled,
+                resume=resume,on_unit=committed,checkpoint_stream=True)
+        except DeliveryCutoffReached as stop:
+            _check(cancelled)
+            references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)
         with publication_guard():
             _check(cancelled)
             atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
                 analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
                 **history_order_identity(history_input)),ensure_ascii=False)
-        result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,
+        result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
             **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('result.json','analysis.json') if kind=='startup' else ('result.json',))
         if on_result is not None: on_result(result)
@@ -187,13 +209,22 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
                 from perfsage.startup_checkpoint import decode_decision
                 for item in outcome['receipt']['payload'].get('startup_decisions',[]):
                     on_record(item['record'],decode_decision(item['decision']))
-        references=_execute_jobs(run,jobs,config,workers,publication_guard,cancelled,resume=resume,on_unit=committed)
+        policy=delivery_policy();delivery_excluded=[]
+        compute_check=computation_check(lambda:_check(cancelled),run,workers,policy)
+        def compute_cancelled():
+            compute_check();return False
+        try:
+            references=_execute_jobs(run,jobs,config,workers,publication_guard,compute_cancelled,
+                resume=resume,on_unit=committed,checkpoint_stream=True)
+        except DeliveryCutoffReached as stop:
+            _check(cancelled)
+            references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)
         with publication_guard():
             _check(cancelled)
             atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
                 analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
                 **history_order_identity(history_input)),ensure_ascii=False)
-        result=_reduce(manifest,references,fingerprint,implementation,kind='startup',cancelled=cancelled,workers=workers,workspace=run,
+        result=_reduce(manifest,references,fingerprint,implementation,kind='startup',cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
             **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         publish_mode_result(run,result,'startup',publication_guard,cancelled,result_names=('analysis.json','result.json'))
     return result

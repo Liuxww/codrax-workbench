@@ -37,9 +37,9 @@ def _clear_cancellation(run,run_id):
     return True
 
 def memory_headroom(run, workers):
-    from ..parse_admission import settings,memory_sample
+    from ..parse_admission import settings,memory_observation
     policy=settings(run.parent,workers=workers)
     budget=policy.get('memory_bytes')
     if budget is None:return True
-    used,available=memory_sample(policy.get('root_pid'))
-    return available>0 and used<budget
+    observed=memory_observation(policy.get('root_pid'))
+    return observed['memory_sample_complete'] and observed['available_bytes']>0 and observed['uss_bytes']<budget

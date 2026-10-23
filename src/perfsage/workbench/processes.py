@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from threading import RLock
 
 
 def process_identity(pid):
@@ -146,6 +147,7 @@ def _resume_windows_process(pid):
 
 class ProcessTree:
     def __init__(self,command,*,log_path,memory_bytes=0,process_limit=0):
+        self.stop_lock=RLock();self.closed=False;self.members={}
         self.memory_budget_bytes=memory_bytes
         self.log=Path(log_path).open('ab');self.job=None;self.peak_rss=0;self.peak_uss=0;self.started=time.monotonic()
         try:
@@ -165,9 +167,15 @@ class ProcessTree:
         self.process.stdin.write((json.dumps({'gate':token})+'\n').encode());self.process.stdin.flush()
         self.process.stdin.close()
     def sample(self):
-        from ..process_resources import sample_tree,empty_sample
-        sample=(sample_tree(self.pid) if process_alive(self.pid,self.identity) else
-                empty_sample())
+        from ..process_resources import sample_tree
+        def remember(process):
+            import psutil
+            if process.pid==self.pid:return
+            try:self.members[(process.pid,process.create_time())]=process
+            except (psutil.NoSuchProcess,psutil.AccessDenied):pass
+        self.members={key:process for key,process in self.members.items() if process.is_running()}
+        sample=sample_tree(self.pid if process_alive(self.pid,self.identity) else None,
+            known=tuple(self.members.values()),on_process=remember)
         self.peak_rss=max(self.peak_rss,sample['rss_bytes'])
         self.peak_uss=max(self.peak_uss,sample['uss_bytes'])
         sample.update(peak_rss_bytes=self.peak_rss,peak_uss_bytes=self.peak_uss,
@@ -175,12 +183,25 @@ class ProcessTree:
                       elapsed_seconds=time.monotonic()-self.started)
         return sample
     def terminate(self):
-        if self.job:self.job.terminate()
-        elif process_alive(self.pid,self.identity):os.killpg(self.pid,signal.SIGKILL)
-        self.process.wait(timeout=10)
+        with self.stop_lock:
+            if self.closed:return
+            if self.job:self.job.terminate()
+            elif process_alive(self.pid,self.identity):os.killpg(self.pid,signal.SIGKILL)
+            if not self.job and self.members:
+                import psutil
+                owned=list(self.members.values())
+                for member in reversed(owned):
+                    try:
+                        for child in member.children(recursive=True):child.kill();owned.append(child)
+                        member.kill()
+                    except psutil.NoSuchProcess:pass
+                _,alive=psutil.wait_procs(owned,timeout=2)
+                if alive:raise RuntimeError('owned worker descendants did not exit')
+            self.process.wait(timeout=10)
     def stopped(self):
         if self.process.poll() is None:return False
         if self.job:return self.job.active_processes()==0
+        if any(process.is_running() for process in self.members.values()):return False
         # A vanished root alone does not prove descendants are gone. Do not
         # signal a potentially reused process group when the owner has exited.
         try:os.killpg(self.pid,0)
@@ -188,8 +209,10 @@ class ProcessTree:
         except PermissionError:return False
         return False
     def close(self):
-        if self.job:self.job.close();self.job=None
-        if getattr(self,'log',None):self.log.close()
+        with self.stop_lock:
+            self.closed=True
+            if self.job:self.job.close();self.job=None
+            if getattr(self,'log',None):self.log.close()
 
 
 def worker_command(store,job_id,attempt,token):

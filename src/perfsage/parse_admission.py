@@ -28,9 +28,15 @@ def _lock(path):
 
 
 def memory_sample(root_pid=None):
+    observed=memory_observation(root_pid)
+    return observed['uss_bytes'],observed['available_bytes']
+
+
+def memory_observation(root_pid=None):
     from .process_resources import sample_tree
     observed=sample_tree(root_pid or os.getpid(),include_cpu=False)
-    return observed['uss_bytes'],psutil.virtual_memory().available
+    observed['available_bytes']=psutil.virtual_memory().available
+    return observed
 
 
 def settings(directory,config=None,*,workers=None):
@@ -78,12 +84,17 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
                         else:
                             active+=1
                     try:
-                        uss,available=sample(policy.get('root_pid'))
-                        headroom=available>0
+                        complete=True
+                        if sample is memory_sample:
+                            observed=memory_observation(policy.get('root_pid'))
+                            uss,available=observed['uss_bytes'],observed['available_bytes']
+                            complete=observed['memory_sample_complete']
+                        else:uss,available=sample(policy.get('root_pid'))
+                        headroom=(complete or budget is None) and available>0
                         if budget is not None:
                             headroom=headroom and uss<budget
                         status=dict(active=active,uss=uss,
-                                    reason='parser_slots' if free is None else 'memory_headroom')
+                                    reason='memory_unknown' if not complete else 'parser_slots' if free is None else 'memory_headroom')
                         if free is not None and headroom:
                             free.seek(1);free.truncate()
                             free.write(json.dumps(dict(pid=os.getpid())).encode('utf8'))
