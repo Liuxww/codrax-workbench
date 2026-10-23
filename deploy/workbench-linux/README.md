@@ -69,6 +69,7 @@ update核验项目归属，检查活动任务，正常停服、备份结果与�
 清单仍受 32 MiB 格式保护，重复成员、越界路径、校验不符和无效数据库仍拒绝恢复。
 服务器需安装支持 C++17 的 g++ 或 clang++。只需执行上述 update 命令，无需单独编译或重启。
 新库在 runtime/build/updates 的本次更新目录编译，加载检查通过后替换项目 build/libperfsage_vnext.so；
+替换前检查必需的 interval/unit/transport/stream ABI 和流式、owned outcome 入口；已有库启动时也在服务账号下检查。不匹配时错误指明库路径与失败入口，保留旧库并停止更新。
 编译或加载失败保持服务停止、保留旧库。该目录保存 update.log 和已有旧库的 libperfsage_vnext.so.before 副本。
 失败保留数据、日志与备份，不宣称恢复旧源码，不误停其他项目服务。
 同一项目相同内容的unit副本可备份后修复登记；不自动覆盖不同的服务配置。

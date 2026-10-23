@@ -5,6 +5,7 @@ import sys
 from types import SimpleNamespace
 import pytest
 from source_deployment_fixture import source_project, service_unit
+from native_deployment import NATIVE_CHECK
 
 SCRIPT=Path(__file__).resolve().parents[1]/'deploy/workbench-linux/update.py'
 spec=importlib.util.spec_from_file_location('workbench_update',SCRIPT)
@@ -82,7 +83,7 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure,backup
             assert values[values.index('--cache-dir')+1]==str(tmp_path/'runtime/build/native-cache')
             if failure=='compile':raise subprocess.CalledProcessError(2,values)
             if failure!='missing_library':Path(values[-1]).write_bytes(b'new library')
-        if 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' in values and failure=='load':
+        if NATIVE_CHECK in values and failure=='load':
             raise subprocess.CalledProcessError(2,values)
         if failure and failure in values:raise subprocess.CalledProcessError(2,values)
     def ready(path):
@@ -106,7 +107,7 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure,backup
         module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],ready=ready,backup_enabled=backup_enabled)
         stop=calls.index(['systemctl','stop','perfsage']);start=calls.index(['systemctl','start','perfsage'])
         compile_step=next(index for index,row in enumerate(calls) if 'perfsage.vnext.build_native' in row)
-        load_step=next(index for index,row in enumerate(calls) if 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' in row)
+        load_step=next(index for index,row in enumerate(calls) if NATIVE_CHECK in row)
         install=next(index for index,row in enumerate(calls) if 'install' in row)
         assert stop < install < compile_step < load_step < start
         if backup_enabled:

@@ -12,7 +12,7 @@ import uuid
 from render import render
 from source_runtime import source_environment
 from update import wait_ready
-from native_deployment import build_native
+from native_deployment import build_native, NATIVE_CHECK
 
 HERE = Path(__file__).resolve().parent
 
@@ -92,7 +92,7 @@ def start(args):
             build_native(project,stage,venv/'bin/python',env,native_run,smoke_tests=True)
         # Verify readability and dynamic loading as the actual service account.
         run(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],venv/'bin/python',
-             '-c','import ctypes,sys; ctypes.CDLL(sys.argv[1])',project/'build/libperfsage_vnext.so'])
+             '-c',NATIVE_CHECK,project/'build/libperfsage_vnext.so'])
         if native_pending.exists():native_pending.unlink()
         target = Path(args.nginx_conf_dir)/'perfsage.conf'
         write_nginx(runtime/'config/perfsage.nginx.conf', target)

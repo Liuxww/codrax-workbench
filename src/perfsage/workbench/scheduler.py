@@ -129,12 +129,14 @@ class Scheduler:
         if status['status'] in ('completed','partial') or status.get('cancel_requested'):return True
         outcome=tasks.cancel_task(workspace,status['run_id'])
         return bool(outcome and (outcome.get('cancel_requested') or outcome.get('status') in ('completed','partial')))
-    def _arm_stop(self,item,job_id):
+    def _arm_stop(self,item,job_id,*,diagnostic=None):
         """The OS stop must not wait behind catalog commits or engine cancellation."""
+        if diagnostic:item.setdefault('resource_diagnostic',diagnostic)
         if item.get('cancel_begin') is not None:return
         item['cancel_begin']=time.monotonic();owner=weakref.ref(item['tree'])
         import logging
-        logging.getLogger(__name__).warning('Task %s OS stop armed grace_seconds=%s',job_id,self.limits['stop_grace_seconds'])
+        logging.getLogger(__name__).warning('Task %s OS stop armed grace_seconds=%s diagnostic=%s',
+            job_id,self.limits['stop_grace_seconds'],diagnostic or {})
         def stop():
             tree=owner()
             if tree is None:return
@@ -143,7 +145,7 @@ class Scheduler:
                 tree.terminate()
             except Exception:
                 import logging
-                logging.getLogger(__name__).exception('owned worker stop failed')
+                logging.getLogger(__name__).exception('owned worker stop failed job=%s',job_id)
         timer=Timer(self.limits['stop_grace_seconds'],stop);timer.daemon=True
         item['stop_timer']=timer;timer.start()
     def _resource_diagnostic(self,item,sample,total_uss):
@@ -181,7 +183,14 @@ class Scheduler:
         # Arm every over-budget owner first. Failure/slow IO for one job must
         # not leave the other owned workers without their OS stop deadline.
         for job_id,item in list(self.active.items()):
-            if self._resource_diagnostic(item,samples[job_id],total_uss):self._arm_stop(item,job_id)
+            diagnostic=self._resource_diagnostic(item,samples[job_id],total_uss)
+            if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
+        if samples:
+            free_disk=shutil.disk_usage(self.store.root).free
+            for job_id,item in list(self.active.items()):
+                samples[job_id]['disk_free_bytes']=free_disk
+                diagnostic=self._resource_diagnostic(item,samples[job_id],total_uss)
+                if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
         for job_id,item in list(self.active.items()):
             tree=item['tree']
             with self.store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
@@ -189,14 +198,15 @@ class Scheduler:
             if job is None or job['attempt']!=owner_attempt:
                 # This tree remains ours, but no longer owns the row. Stop only
                 # that registered tree; never project its exit onto a new owner.
-                if tree.process.poll() is None:tree.terminate()
+                tree.terminate()
+                if hasattr(tree,'stopped') and not tree.stopped():
+                    raise RuntimeError('superseded worker tree exit is not confirmed')
                 if item.get('stop_timer'):item['stop_timer'].cancel()
                 tree.close();self.output_sampler.discard((job_id,owner_attempt))
                 del self.active[job_id];continue
             sample=samples[job_id];sample['global_tree_uss_bytes']=total_uss
             sample['global_tree_rss_bytes']=total_rss
             sample['memory_budget_bytes']=self.limits['max_tree_rss_bytes']
-            sample['disk_free_bytes']=shutil.disk_usage(self.store.root).free
             output_limit=self.limits.get('max_output_bytes')
             if output_limit is not None:
                 workspace=execution_workspace(self.store,job)
@@ -211,8 +221,8 @@ class Scheduler:
             telemetry=item.setdefault('progress_writer',ProgressWriter(self.store.root,job_id,job['attempt'],'monitor'))
             projection=json.loads(job['projection'] or '{}');phase=projection.get('phase',job['kind'])
             item['delivery_policy']=projection.get('delivery_policy')
-            diagnostic=self._resource_diagnostic(item,sample,total_uss)
-            if diagnostic:self._arm_stop(item,job_id)
+            diagnostic=item.get('resource_diagnostic') or self._resource_diagnostic(item,sample,total_uss)
+            if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
             progress_values={}
             if job['kind']=='analysis' and job['engine_run_id'] and job['status'] not in TERMINAL and phase!='publication':
                 from ..vnext.tasks import task_progress
