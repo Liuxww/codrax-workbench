@@ -149,6 +149,32 @@ def admit(store, sources, limits=None):
     return 'dataset'
 
 
+@pytest.mark.parametrize('max_files,allowed', [(None,True),(12000,True),(11999,False)])
+def test_shared_registration_across_batches_above_old_file_limit(environment,max_files,allowed):
+    store,root=environment
+    trace=root/'new.ftrace';trace.write_bytes(TRACE)
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO datasets(id,project_id,creator,status,request,created) "
+                   "VALUES('previous','project','user','ready','{}',0)")
+        db.executemany('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,size,side,kind,root_id) '
+                       'VALUES(?,?,?,?,?,?,?,?,?)',
+                       [('old-'+str(i),'previous','project','old.ftrace',str(root/'old.ftrace'),
+                         len(TRACE),'target','trace','root') for i in range(11999)])
+    limits=None if max_files is None else dict(max_files=max_files)
+    dataset=admit(store,[dict(root_id='root',relative_path='new.ftrace')],limits)
+    if allowed:
+        manifest=prepare_dataset(store,dataset)
+        assert len(manifest['entries'])==1 and not manifest['errors']
+        with store.db() as db:
+            assert db.execute('SELECT COUNT(*) FROM assets WHERE available=1').fetchone()[0]==12000
+    else:
+        with pytest.raises(WorkbenchError,match='file_limit_exceeded'):
+            prepare_dataset(store,dataset)
+        with store.db() as db:
+            assert db.execute('SELECT COUNT(*) FROM assets WHERE available=1').fetchone()[0]==11999
+    assert trace.read_bytes()==TRACE
+
+
 def test_shared_directory_size_and_file_size_do_not_consume_upload_quota(environment):
     store,root=environment
     (root/'hitrace').mkdir();root=root/'hitrace'

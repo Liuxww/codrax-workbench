@@ -612,7 +612,7 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                     external=bool(source.get('root_id'))
                     if not external:total += info.st_size
                     if len(candidates)>=limits['max_files']:
-                        raise WorkbenchError('file_limit_exceeded' if directory_input else 'capacity_exceeded',507)
+                        raise WorkbenchError('file_limit_exceeded',507)
                     if not external and (info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes']):
                         raise WorkbenchError('capacity_exceeded', 507)
                     upload = None
@@ -805,7 +805,9 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                     for entry in new_entries:
                         if entry.get('root_id'):continue
                         sizes[entry['path']] = max(sizes.get(entry['path'], 0), entry['size'])
-                    if active_count + len(new_entries) > limits['max_files'] or sum(sizes.values()) > limits['max_project_bytes']:
+                    if active_count + len(new_entries) > limits['max_files']:
+                        raise WorkbenchError('file_limit_exceeded', 507)
+                    if sum(sizes.values()) > limits['max_project_bytes']:
                         raise WorkbenchError('capacity_exceeded', 507)
                     for entry in entries:
                         db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
