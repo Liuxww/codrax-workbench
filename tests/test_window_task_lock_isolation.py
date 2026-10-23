@@ -1,5 +1,7 @@
 """Actual SQLite contention must not make each publication a shared writer."""
 from contextlib import closing
+import ctypes
+import os
 import json
 import sqlite3
 import time
@@ -184,5 +186,87 @@ def test_heartbeat_never_revives_expired_lease_after_real_writer_lock(tmp_path,m
     monkeypatch.setattr(mode_execution,'run_rows',working)
     with pytest.raises(RuntimeError):tasks.execute_window_task(workspace,run_id,defer_retention=True)
     assert observed==[True]
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)
+
+
+def test_heartbeat_failure_exposes_original_cause_and_still_blocks_checkpoint(
+        tmp_path,monkeypatch,caplog):
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path)
+    monkeypatch.setattr(tasks,'HEARTBEAT_INTERVAL_SECONDS',.01)
+    def working(rows,run,*,publication_guard,**kwargs):
+        update(database,'ALTER TABLE window_task RENAME TO unavailable_task')
+        deadline=time.monotonic()+2
+        try:
+            while time.monotonic()<deadline:
+                if any('heartbeat_failed' in record.message for record in caplog.records):break
+                time.sleep(.01)
+            else:pytest.fail('heartbeat failure was not logged')
+        finally:update(database,'ALTER TABLE unavailable_task RENAME TO window_task')
+        with publication_guard():pytest.fail('failed heartbeat published')
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    with pytest.raises(RuntimeError,match='heartbeat failed before publication: OperationalError: no such table: window_task') as failure:
+        tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    assert isinstance(failure.value.__cause__,sqlite3.OperationalError)
+    record=next(record for record in caplog.records if 'heartbeat_failed' in record.message)
+    assert 'reason=no such table: window_task' in record.message
+    assert record.exc_info[1] is failure.value.__cause__
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)
+
+
+def test_heartbeat_renews_while_analysis_interpreter_holds_gil(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution
+    from perfsage.vnext.task_heartbeat import TaskHeartbeat
+    workspace,run_id,database=submitted(tmp_path)
+    monkeypatch.setattr(tasks,'TASK_LEASE_SECONDS',.5)
+    monkeypatch.setattr(tasks,'HEARTBEAT_INTERVAL_SECONDS',.02)
+    children=[];prepare=TaskHeartbeat.prepare
+    def track(self):
+        prepare(self);children.append(self.process)
+    monkeypatch.setattr(TaskHeartbeat,'prepare',track)
+    # PyDLL deliberately retains the GIL, unlike the production CDLL call.
+    # This models uninterruptible Python C extensions and large JSON decoding.
+    library=ctypes.PyDLL('kernel32') if os.name=='nt' else ctypes.PyDLL(None)
+    block=library.Sleep if os.name=='nt' else library.usleep
+    block.argtypes=(ctypes.c_uint32,);block.restype=None if os.name=='nt' else ctypes.c_int
+    def working(rows,run,*,publication_guard,cancelled,**kwargs):
+        with closing(sqlite3.connect(str(database))) as db:
+            before=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        block(1200 if os.name=='nt' else 1200000)
+        with closing(sqlite3.connect(str(database))) as db:
+            after=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        assert after>before and after>time.time()
+        assert not cancelled()
+        with publication_guard():pass
+        return {'status':'completed'}
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    assert tasks.execute_window_task(workspace,run_id,defer_retention=True)['status']=='completed'
+    assert len(children)==1 and children[0].poll() is not None
+    assert children[0].stdin.closed and children[0].stdout.closed
+
+
+def test_heartbeat_process_crash_blocks_publication_and_marks_task_failed(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution
+    from perfsage.vnext.task_heartbeat import TaskHeartbeat
+    workspace,run_id,database=submitted(tmp_path)
+    children=[];prepare=TaskHeartbeat.prepare
+    def track(self):
+        prepare(self);children.append(self.process)
+    monkeypatch.setattr(TaskHeartbeat,'prepare',track)
+    def working(rows,run,*,publication_guard,cancelled,**kwargs):
+        children[0].terminate();children[0].wait(timeout=3)
+        deadline=time.monotonic()+2
+        while time.monotonic()<deadline:
+            try:cancelled()
+            except RuntimeError:break
+            time.sleep(.01)
+        else:pytest.fail('heartbeat crash was not surfaced')
+        with publication_guard():pytest.fail('failed heartbeat published')
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    with pytest.raises(RuntimeError,match='heartbeat process exited with code'):
+        tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    assert children[0].poll() is not None and children[0].stdout.closed
     with closing(sqlite3.connect(str(database))) as db:
         assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)

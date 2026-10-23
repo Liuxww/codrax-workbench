@@ -404,6 +404,17 @@ int main() {
     const Value two_source_manifest=Object{{"sources",Array{
         Object{{"source_id","source-a"},{"side","target"}},
         Object{{"source_id","source-b"},{"side","target"}}}}};
+    // Normal operations are intentionally omitted under target_fault_operations.
+    // Verify that contract separately before testing indices of retained rows.
+    const auto normal_only=reduce_receipts(Array{source_a_receipt,source_b_receipt},
+        Object{{"manifest",two_source_manifest}},control);
+    assert(normal_only.at("operation_frame_inventory").at("operations").items().empty());
+    assert(normal_only.at("operation_frame_inventory").at("retention").text()=="target_fault_operations");
+    for(auto* receipt:{&source_a_receipt,&source_b_receipt}) {
+        auto& operation=(*receipt)["payload"]["operation_frame_inventory"]["operations"].items().front();
+        operation["frames"].items().front()["detection_state"]=1;
+        operation["normal_frames"]=0;operation["anomaly_frames"]=1;
+    }
     const auto rebased=reduce_receipts(Array{source_a_receipt,source_b_receipt},
         Object{{"manifest",two_source_manifest}},control);
     const auto& rebased_inventory=rebased.at("operation_frame_inventory");

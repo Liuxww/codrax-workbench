@@ -6945,3 +6945,35 @@ Linux仍未实机验收，现有RLIMIT_AS对Node/V8的虚拟内存兼容需现�
 Job绑定；新增继承管道PID握手，实际解释器纳入Job后才开放启动门。两平台均记录后代身份，
 退出时补充清理已知辅助进程；Windows继续检查Job活动计数，不以PID存在性判断仍在执行。
 内存探针同样先回报解释器PID，取消专项重复三次覆盖启动竞态；不更改调查预算或分析内核。
+
+### 2026-10-23 窗口任务心跳失败诊断
+
+`window_tasks.check_heartbeat` 的统一 RuntimeError 现在附带原始异常类型及原因，
+保留异常因果链；heartbeat_failed 日志补充原因和原始 traceback。只修改 Python
+运行编排的错误诊断，不改变续租、锁竞争重试、过期发布拦截、分析内核或缓存版本。
+新增后台非锁数据库异常测试，验证发布被拒绝、失败状态落库及原因在外层错误和日志中可见。
+使用 G 盘现有原生库和 Python 环境，源码态运行 test_window_task_lock_isolation、
+test_window_task_protocol、test_window_task_cancel_probe：18 passed（23.17 秒）。
+缓存与临时目录分别在 G:/codrax_test/cache/heartbeat-diagnostics-20261023 和
+G:/codrax_test/tmp/heartbeat-diagnostics-20261023。尚未取得用户现场心跳原始异常，
+因此本次仅确认诊断缺口修复，不宣称现场续租故障已解决；未部署、未重启服务。
+
+### 2026-10-23 心跳独立续租与首版实际数据验证
+
+后续异常确认是 task lease expired during heartbeat／before publication。
+受控测试令分析解释器持有 GIL 超过租约：Git HEAD 旧实现复现相同过期异常，
+TaskHeartbeat 独立进程续租后通过。控制进程在领取租约前启动，只接收路径、owner
+及租约参数，不传递 Trace；保留原 live-owner CAS、120 秒租约和发布时只读校验。
+父进程 EOF、正常／异常结束回收进程和管道，Windows 启动实际解释器避免遗留启动器
+后代，子进程异常退出显式失败。非锁异常继续暴露原因；真正过期的任务不能发布。
+不修改 Python／C++ 根因规则、冻结输出或缓存版本，也不声明所有过期都由 GIL 导致。
+
+固定源码快照的心跳／协议／取消 20 项测试通过；配套原生库 20 组 smoke 全部通过。
+原生人口 smoke 初轮全正常操作与 target_fault_operations 契约矛盾，补充正常排除和
+异常保留前提，保留来源重编号及原其他断言，不改原生规则或重生成输出基线。
+完整扩大回归首轮 73 passed／15 failed，其中快照遗漏 templates/static 导致发布失败，
+已补齐验证环境；原始日志保留。64 份合成输入完成 32 个检查点并恢复生成报告，但
+app-main comm 不满足现有应用线程准入，结果为空，未算验收通过。真实批量数据、
+Linux 及完整发布回归尚未完成，不能宣称批量可用或吞吐达标。
+证据位于 G:/codrax_test/outputs/batch-runtime-20261023-01；输入与日志不提交。
+按用户要求先推送本次租约修复供实际数据验证；未部署或重启本机服务。

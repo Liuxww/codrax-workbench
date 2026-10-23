@@ -12,7 +12,7 @@ class AnalysisApplication <<service>> {
   +cancel(task, actor): CancelReceipt
   +resume(task, actor): TaskRef
   +window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write
-  +heartbeat: committed live-owner CAS renewal; bounded contention retry; expired owners cannot publish
+  +TaskHeartbeat: independently owned Python process renews live-owner CAS leases without analysis GIL; EOF/close stops child; bounded contention retry; expired owners cannot publish
   +run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative
 }
 class ActorContext <<value>> {
