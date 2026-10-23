@@ -4988,6 +4988,14 @@ UPDATE／COMMIT 完成后立即核对新到期时间；已过期的提交不得�
 错误补充 last_database_wait_s、last_update_s、last_commit_s、last_transaction_s、
 last_lease_remaining_s，保留上轮数据库操作耗时，避免下一轮 before_database 覆盖证据。
 
+2026-10-23 提交同步修正：仅心跳专用连接使用 SQLite `WAL + synchronous=NORMAL`，
+启动时验证 journal_mode 已是 WAL，否则明确失败，不修改模式或静默降级。该连接只更新
+有效 owner 的 lease_until；不承接领取、取消、终态、分析结果或检查点事务。其他连接
+保留原同步级别。NORMAL 减少逐笔提交的 WAL 同步等待，但不保证存储写入的硬实时上限。
+断电／系统崩溃后近期续租可能回退到更早的截止时间，不能借此恢复过期 owner；接管和
+发布仍核对原权威 CAS 与门禁。此为租约续期的持久化策略变化，不变更分析输出和缓存。
+依据：[SQLite synchronous](https://www.sqlite.org/pragma.html#pragma_synchronous)。
+
 `run_store.append_event` 仅是非权威的 `events.jsonl` 进度日志。成功返回 true；日志文件
 写入或日志 payload 编码失败时返回 false，并尽力输出有界警告，不改变分析成功与否。
 检查点、分析结果、取消请求、任务状态及 `Catalog.stage` 的可靠事务不使用该降级规则。

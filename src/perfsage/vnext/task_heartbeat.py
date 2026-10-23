@@ -120,9 +120,18 @@ def _serve():
     # The claiming parent already initialized this database. Keep one connection
     # for this lease: closing each renewal may run SQLite's last-connection WAL
     # checkpoint. Analysis/catalog writers retain their normal checkpoint policy.
-    with closing(sqlite3.connect(control['database'],isolation_level=None)) as db:
-        db.execute('PRAGMA wal_autocheckpoint=0')
-        _renew(control,stopped,db)
+    try:
+        with closing(sqlite3.connect(control['database'],isolation_level=None)) as db:
+            if db.execute('PRAGMA journal_mode').fetchone()[0].lower()!='wal':
+                raise RuntimeError('task heartbeat requires WAL journal mode')
+            # Only renewal deadlines may be lost on a host crash (earlier expiry).
+            # Claims, cancellation and terminal state keep their durable writers.
+            # NORMAL avoids the per-commit WAL sync; never use this for other data.
+            db.execute('PRAGMA synchronous=NORMAL')
+            db.execute('PRAGMA wal_autocheckpoint=0')
+            _renew(control,stopped,db)
+    except Exception as error:
+        print(json.dumps(dict(type=type(error).__name__,reason=str(error))),flush=True)
 
 
 def _renew(control,stopped,db):

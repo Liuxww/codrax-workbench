@@ -7033,3 +7033,21 @@ since_renewal_s=20、wake_lag_s=0、database_wait_s=0、clock_shift_s=0、remain
 内存超限未解决，不将这些租约回归等同完整批量验收通过。
 使用既有 G 盘已构建原生库的来源／检查点实际调用回归 12 passed（5.46 秒），
 证据 persistent-native-tests.xml；无 C++ 实现变化，无服务部署或重启。
+
+### 2026-10-23 心跳提交同步策略
+
+现场 committed 异常：renewals=2、elapsed_s=195、since_renewal_s=150、remaining_s=-55、
+last_update_s=0.008、last_commit_s=130、last_transaction_s=130、last_lease_remaining_s=-10.1，
+无锁竞争、唤醒延迟或墙钟偏移。数据库提交阶段阻塞已明确，具体内核调用尚未采样。
+用户确认 Linux 使用本机机械盘或云盘。上一版只消除了逐轮关闭和误计成功，未消除
+FULL 的逐笔提交同步。参考 SQLite 官方 synchronous 与 WAL 文档，复用 WAL/NORMAL
+能力，仅心跳连接调整；非 WAL 数据库启动失败并返回具体原因，其他写入仍原同步级别。
+该连接仅延长 lease_until，断电丢失最近续租只会更早过期；不放宽 owner、取消、接管和
+发布保护。不使用 OFF、不延长租约、不增加进程或替换任务框架。NORMAL 仍不能保证
+底层文件写入不会阻塞；Linux 现场须验证，完整批量内存验收仍未通过。
+新增真实子进程／SQLite 的条件 FULL 提交等待模型，在 0ab94f2 复现 phase=committed；
+该模型不是实际 fsync 注入或断电实验。新实现连同非 WAL 拒绝、其他写入同步级别、
+取消、接管、过期拒绝、进程回收及实际原生来源／检查点，共 38 passed（72.76 秒）。
+证据位于 G:/codrax_test/outputs/batch-runtime-20261023-01/normal-lease-tests.xml 与
+full-sync-old-repro.xml。未部署或重启本机服务；原生库沿用已验证 G 盘产物。
+依据：https://www.sqlite.org/pragma.html#pragma_synchronous 与 https://www.sqlite.org/wal.html。

@@ -12,7 +12,7 @@ class AnalysisApplication <<service>> {
   +cancel(task, actor): CancelReceipt
   +resume(task, actor): TaskRef
   +window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write
-  +TaskHeartbeat: independent process owns persistent lease connection and short CAS transactions; first live commit confirms analysis; reject expired commits; retain database timings; EOF/close reaps child; expired owners cannot publish
+  +TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish
   +run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative
 }
 class ActorContext <<value>> {

@@ -291,6 +291,73 @@ def test_heartbeat_activation_confirms_committed_renewal_before_interval(tmp_pat
     assert heartbeat.process.poll() is not None
 
 
+def test_heartbeat_full_sync_delay_does_not_block_renewal_or_change_durable_writers(tmp_path,monkeypatch):
+    from perfsage.vnext import task_heartbeat
+    workspace,run_id,database=submitted(tmp_path);errors=[]
+    launch=task_heartbeat.subprocess.Popen
+    bootstrap='''
+import sqlite3,time,runpy
+connect=sqlite3.connect
+class Connection:
+    def __init__(self,*args,**kwargs):self.db=connect(*args,**kwargs);self.renewals=0
+    def __getattr__(self,name):return getattr(self.db,name)
+    def execute(self,sql,*args):
+        result=self.db.execute(sql,*args)
+        if sql.startswith('UPDATE window_task SET lease_until'):self.renewals+=1
+        return result
+    def commit(self):
+        self.db.commit()
+        # A FULL WAL commit synchronizes storage each time. Model that wait
+        # only for FULL/EXTRA, after activation, while executing real SQLite.
+        if self.renewals>=2 and self.db.execute('PRAGMA synchronous').fetchone()[0]>=2:
+            time.sleep(.65)
+    def close(self):self.db.close()
+sqlite3.connect=Connection
+runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
+'''
+    def delayed(command,**kwargs):return launch(command[:2]+['-c',bootstrap],**kwargs)
+    monkeypatch.setattr(task_heartbeat.subprocess,'Popen',delayed)
+    with task_heartbeat.TaskHeartbeat() as heartbeat:
+        heartbeat.prepare()
+        before=time.time()+.4
+        update(database,"UPDATE window_task SET status='running',owner='sync-test',lease_until=? WHERE run_id=?",
+               (before,run_id))
+        heartbeat.activate(database,run_id,'sync-test',before,lease_seconds=.4,
+            interval=.02,retry=.01,lock_wait=.04,on_error=errors.append)
+        time.sleep(1)
+        assert not errors
+        store=catalog_module.Catalog(database)
+        with store.db() as db:
+            assert db.execute('PRAGMA synchronous').fetchone()[0]>=2
+            until,owner,status=db.execute('SELECT lease_until,owner,status FROM window_task WHERE run_id=?',
+                (run_id,)).fetchone()
+            assert until>time.time() and until>before+.7
+            assert (owner,status)==('sync-test','running')
+            db.execute('UPDATE window_task SET cancel_requested=1 WHERE run_id=?',(run_id,))
+    with store.db(write=False) as db:
+        assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+        assert db.execute('SELECT cancel_requested FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]==1
+    assert heartbeat.process.poll() is not None
+
+
+def test_heartbeat_rejects_non_wal_database_before_renewing(tmp_path):
+    from perfsage.vnext.task_heartbeat import TaskHeartbeat
+    workspace,run_id,database=submitted(tmp_path);errors=[]
+    before=time.time()+2
+    update(database,"UPDATE window_task SET status='running',owner='wal-test',lease_until=? WHERE run_id=?",
+           (before,run_id))
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('PRAGMA journal_mode=DELETE').fetchone()[0]=='delete'
+    with TaskHeartbeat() as heartbeat:
+        heartbeat.prepare()
+        with pytest.raises(RuntimeError,match='requires WAL journal mode'):
+            heartbeat.activate(database,run_id,'wal-test',before,lease_seconds=2,
+                interval=.02,retry=.01,lock_wait=.04,on_error=errors.append)
+    assert len(errors)==1 and heartbeat.process.poll() is not None
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]==before
+
+
 def test_unconfirmed_heartbeat_never_starts_analysis_and_is_reaped(tmp_path,monkeypatch):
     from perfsage.vnext import mode_execution,task_heartbeat
     workspace,run_id,database=submitted(tmp_path);entered=[];children=[]
