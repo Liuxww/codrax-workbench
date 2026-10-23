@@ -7003,3 +7003,22 @@ Linux现场再次报告约300秒租约过期，配置指向项目src；直接ven
 confirmed-native-tests.xml、confirmation-old-repro.xml。未进行 Linux 实机验证。
 此提交修复已验证的启动准入缺口并补齐诊断，不宣称现场 300 秒过期已彻底解决；
 真实批量内存失败仍是未完成项，不据此宣称部署后批量可用。
+
+### 2026-10-23 慢数据库操作与过期续租误计
+
+现场新诊断：phase=before_database、renewals=2、contention_retries=0、elapsed_s=226、
+since_renewal_s=20、wake_lag_s=0、database_wait_s=0、clock_shift_s=0、remaining_s=-86.423。
+此组合指向此前数据库操作在计算续租时间之后耗时很长，而完成时间被记成成功续租。
+旧实现使用 Catalog.db，每轮初始化、打开、提交并关闭连接；关闭可能触发 WAL
+检查点，提交也可能阻塞。旧字段不能区分具体阻塞步骤，不据此认定现场唯一原因。
+新实现复用租约专用连接，显式短事务保留 owner/state/cancel/expiry CAS；仅心跳连接
+禁用自动 WAL 检查点，保留 SQLite 同步持久化及其余 Catalog 检查点策略。SELECT 后
+刷新时间，提交后核对到期时间，过期不得计为成功、确认或恢复。记录上轮等待、更新、
+提交、事务总耗时及提交后剩余租约。EOF 和终态继续回收连接、子进程、控制管道。
+两项测试使用真实子进程和 SQLite 事务，在第二次续租注入慢关闭／慢提交；9ccb4e6
+均失败，旧末行复现 renewals=2、无重试、before_database、刚记录续租却已过期。
+修复后心跳／协议／取消 24 passed（44.17 秒）；证据位于 G 盘 batch-runtime-20261023-01
+的 persistent-lease-tests.xml、slow-old-repro.xml。Linux 实机仍待用户验证；此前批量
+内存超限未解决，不将这些租约回归等同完整批量验收通过。
+使用既有 G 盘已构建原生库的来源／检查点实际调用回归 12 passed（5.46 秒），
+证据 persistent-native-tests.xml；无 C++ 实现变化，无服务部署或重启。

@@ -4972,6 +4972,14 @@ Python 搜索路径，避免只终止 venv 启动器而留下续租进程。该�
 wake_lag_s、database_wait_s、clock_shift_s、remaining_s，区分启动、写锁、调度和
 时钟偏移。诊断不放宽租约、重试或发布条件，不等同已确认现场过期根因。
 
+心跳进程在整个租约期间复用一个专用 SQLite 连接，每轮仍为独立短事务；不重复执行
+Catalog 初始化或逐轮关闭连接。仅此连接关闭 wal_autocheckpoint，其他 Catalog 写入
+的检查点策略及 SQLite 同步持久化级别不变；进程终止时关闭连接。BEGIN 使用至多
+100 ms 的单次 busy 等待并沿用有效租约内重试，不延长租约。SELECT 返回后重新取时间，
+UPDATE／COMMIT 完成后立即核对新到期时间；已过期的提交不得确认或计入成功续租。
+错误补充 last_database_wait_s、last_update_s、last_commit_s、last_transaction_s、
+last_lease_remaining_s，保留上轮数据库操作耗时，避免下一轮 before_database 覆盖证据。
+
 `run_store.append_event` 仅是非权威的 `events.jsonl` 进度日志。成功返回 true；日志文件
 写入或日志 payload 编码失败时返回 false，并尽力输出有界警告，不改变分析成功与否。
 检查点、分析结果、取消请求、任务状态及 `Catalog.stage` 的可靠事务不使用该降级规则。

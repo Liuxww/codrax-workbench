@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from threading import Event, Thread
 from time import time,monotonic
 
@@ -107,51 +108,70 @@ class TaskHeartbeat:
 
 def _serve():
     # No native library, analysis engine, frozen payload or application container.
-    from .catalog import Catalog,is_database_contention
     print('ready',flush=True)
     line=sys.stdin.readline()
     if not line:return
     control=json.loads(line)
-    from . import catalog as catalog_module
-    catalog_module.LOCK_WAIT_SECONDS=control['lock_wait']
-    catalog=Catalog(Path(control['database']))
     stopped=Event()
     def parent_control():
         os.read(sys.stdin.fileno(),1)
         stopped.set()
     Thread(target=parent_control,name='task-heartbeat-parent',daemon=True).start()
+    # The claiming parent already initialized this database. Keep one connection
+    # for this lease: closing each renewal may run SQLite's last-connection WAL
+    # checkpoint. Analysis/catalog writers retain their normal checkpoint policy.
+    with closing(sqlite3.connect(control['database'],isolation_level=None)) as db:
+        db.execute('PRAGMA wal_autocheckpoint=0')
+        _renew(control,stopped,db)
+
+
+def _renew(control,stopped,db):
+    from .catalog import is_database_contention
     until=control['until'];delay=0;last_warning=None
     started=monotonic();wall_started=time();expected_wake=started
     renewals=0;last_renewal=started;contention_retries=0
+    previous={}
     while not stopped.wait(delay):
         attempt_started=monotonic();wake_lag=max(0,attempt_started-expected_wake)
         phase='before_database';database_wait=0.
         try:
             if time()>=until:raise RuntimeError('task lease expired during heartbeat')
             phase='database_wait'
-            with catalog.db() as db:
-                database_wait=monotonic()-attempt_started;phase='lease_check'
-                if stopped.is_set():return
-                now=time()
-                row=db.execute('SELECT cancel_requested,owner,status,lease_until FROM window_task WHERE run_id=?',
-                    (control['run_id'],)).fetchone()
-                if row is None:raise ValueError('unknown window task')
-                cancelled,owner,state,observed_until=row
-                if cancelled or owner!=control['owner'] or state!='running':
-                    print(json.dumps(dict(event='inactive',run_id=control['run_id'])),flush=True)
-                    return
-                if observed_until<=now:raise RuntimeError('task lease expired during heartbeat')
-                renewed_until=now+control['lease_seconds']
-                changed=db.execute("UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=? "
-                    "AND status='running' AND cancel_requested=0 AND lease_until>?",
-                    (renewed_until,control['run_id'],control['owner'],now)).rowcount
-                if changed!=1:raise RuntimeError('task lease superseded or cancelled during heartbeat')
-                phase='commit'
+            db.execute('PRAGMA busy_timeout='+str(int(min(.1,control['lock_wait'],max(0,until-time()))*1000)))
+            db.execute('BEGIN IMMEDIATE')
+            database_wait=monotonic()-attempt_started;phase='lease_check'
+            if stopped.is_set():db.rollback();return
+            row=db.execute('SELECT cancel_requested,owner,status,lease_until FROM window_task WHERE run_id=?',
+                (control['run_id'],)).fetchone()
+            if row is None:raise ValueError('unknown window task')
+            cancelled,owner,state,observed_until=row
+            if cancelled or owner!=control['owner'] or state!='running':
+                db.rollback()
+                print(json.dumps(dict(event='inactive',run_id=control['run_id'])),flush=True)
+                return
+            now=time()
+            if observed_until<=now:raise RuntimeError('task lease expired during heartbeat')
+            renewed_until=now+control['lease_seconds']
+            phase='update';update_started=monotonic()
+            changed=db.execute("UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=? "
+                "AND status='running' AND cancel_requested=0 AND lease_until>?",
+                (renewed_until,control['run_id'],control['owner'],now)).rowcount
+            if changed!=1:raise RuntimeError('task lease superseded or cancelled during heartbeat')
+            update_seconds=monotonic()-update_started
+            phase='commit';commit_started=monotonic()
+            db.commit()
+            previous=dict(last_database_wait_s=round(database_wait,3),last_update_s=round(update_seconds,3),
+                last_commit_s=round(monotonic()-commit_started,3),
+                last_transaction_s=round(monotonic()-attempt_started,3),
+                last_lease_remaining_s=round(renewed_until-time(),3))
+            phase='committed'
+            if time()>=renewed_until:raise RuntimeError('task lease expired during heartbeat')
             until=renewed_until;delay=control['interval']
             renewals+=1;last_renewal=monotonic()
             if renewals==1:
                 print(json.dumps(dict(event='activated',run_id=control['run_id'])),flush=True)
         except Exception as error:
+            if db.in_transaction:db.rollback()
             remaining=until-time()
             if not is_database_contention(error) or remaining<=0:
                 now=monotonic()
@@ -160,6 +180,7 @@ def _serve():
                     wake_lag_s=round(wake_lag,3),
                     database_wait_s=round(now-attempt_started if phase=='database_wait' else database_wait,3),
                     clock_shift_s=round((time()-wall_started)-(now-started),3),remaining_s=round(remaining,3))
+                context.update(previous)
                 print(json.dumps(dict(type=type(error).__name__,reason=str(error),context=context)),flush=True)
                 return
             contention_retries+=1

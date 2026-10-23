@@ -312,3 +312,58 @@ def test_unconfirmed_heartbeat_never_starts_analysis_and_is_reaped(tmp_path,monk
     assert not entered and children[0].poll() is not None
     with closing(sqlite3.connect(str(database))) as db:
         assert db.execute('SELECT status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()==('failed',0)
+
+
+@pytest.mark.parametrize('slow_operation',['close','commit'])
+def test_heartbeat_slow_database_completion_keeps_live_lease_or_rejects_expiry(
+        tmp_path,monkeypatch,slow_operation):
+    from perfsage.vnext import task_heartbeat
+    workspace,run_id,database=submitted(tmp_path);errors=[]
+    launch=task_heartbeat.subprocess.Popen
+    # Use real SQLite transactions in the real child. Model a slow WAL close or
+    # durable commit after the second renewal, without a BUSY/LOCKED exception.
+    bootstrap='''
+import sqlite3,time,runpy
+connect=sqlite3.connect
+renewals=0
+class Connection:
+    def __init__(self,*args,**kwargs):
+        self.db=connect(*args,**kwargs);self.renewed=False
+    def __getattr__(self,name):return getattr(self.db,name)
+    def execute(self,sql,*args):
+        global renewals
+        result=self.db.execute(sql,*args)
+        if sql.startswith('UPDATE window_task SET lease_until'):
+            renewals+=1;self.renewed=True
+        return result
+    def commit(self):
+        self.db.commit()
+        if SLOW=='commit' and self.renewed and renewals==2:time.sleep(.65)
+    def close(self):
+        self.db.close()
+        if SLOW=='close' and self.renewed and renewals>=2:time.sleep(.65)
+sqlite3.connect=Connection
+runpy.run_module('perfsage.vnext.task_heartbeat',run_name='__main__')
+'''.replace('SLOW',repr(slow_operation))
+    def delayed(command,**kwargs):return launch(command[:2]+['-c',bootstrap],**kwargs)
+    monkeypatch.setattr(task_heartbeat.subprocess,'Popen',delayed)
+    with task_heartbeat.TaskHeartbeat() as heartbeat:
+        heartbeat.prepare()
+        before=time.time()+.4
+        update(database,"UPDATE window_task SET status='running',owner='slow-storage',lease_until=? WHERE run_id=?",
+               (before,run_id))
+        heartbeat.activate(database,run_id,'slow-storage',before,lease_seconds=.4,
+            interval=.02,retry=.01,lock_wait=.04,on_error=errors.append)
+        if slow_operation=='close':
+            time.sleep(1)
+            assert not errors
+            with closing(sqlite3.connect(str(database))) as db:
+                until=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+            assert until>time.time() and until>before+.7
+        else:
+            deadline=time.monotonic()+2
+            while not errors and time.monotonic()<deadline:time.sleep(.01)
+            assert len(errors)==1
+            assert 'phase=committed' in str(errors[0]) and 'renewals=1 ' in str(errors[0])
+            assert 'last_commit_s=' in str(errors[0]) and 'last_lease_remaining_s=-' in str(errors[0])
+    assert heartbeat.process.poll() is not None
