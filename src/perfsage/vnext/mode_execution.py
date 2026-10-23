@@ -139,7 +139,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
             atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
                 analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
                 **history_order_identity(history_input)),ensure_ascii=False)
-        result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,
+        result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,
             **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('result.json','analysis.json') if kind=='startup' else ('result.json',))
         if on_result is not None: on_result(result)
@@ -193,7 +193,7 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
             atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
                 analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
                 **history_order_identity(history_input)),ensure_ascii=False)
-        result=_reduce(manifest,references,fingerprint,implementation,kind='startup',cancelled=cancelled,workers=workers,
+        result=_reduce(manifest,references,fingerprint,implementation,kind='startup',cancelled=cancelled,workers=workers,workspace=run,
             **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         publish_mode_result(run,result,'startup',publication_guard,cancelled,result_names=('analysis.json','result.json'))
     return result

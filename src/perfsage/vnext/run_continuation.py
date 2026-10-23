@@ -160,7 +160,7 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
                 nullcontext,cancelled,resume=True))
         journal['receipts']=references
         atomic_json(journal_path,journal,ensure_ascii=False)
-        result=_reduce(manifest,references,fingerprint,implementation,cancelled=cancelled,
+        result=_reduce(manifest,references,fingerprint,implementation,cancelled=cancelled,workspace=run,
             extra=dict(continuation_request=dict(command,generation=journal['generation']),prior_result=metadata),
             **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         if result.get('analysis_generation')!=journal['generation']:

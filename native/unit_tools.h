@@ -2,6 +2,7 @@
 #include "unit_json.h"
 #include "unit_business.h"
 #include "unit_completion.h"
+#include "native_result_transport.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -16,6 +17,31 @@ inline const A& rows(const V& v){static const A empty;const auto* p=std::get_if<
 inline const V& get(const V& v,const char* key){static const V missing;return std::holds_alternative<O>(v.data)?v.at(key):missing;}
 inline bool yes(const V& v){const auto* p=std::get_if<bool>(&v.data);return p&&*p;}
 inline void require(bool ok,const char* why){if(!ok)throw std::invalid_argument(why);}
+inline bool same_transport_value(const Value& left,const Value& right,const volatile std::uint32_t* stop,std::size_t& visits){
+    if(++visits%1024==0&&stop&&*stop)throw facts::ResultEncodingCancelled();
+    if(left.data.index()!=right.data.index())return false;
+    if(const auto* a=std::get_if<A>(&left.data)){
+        const auto& b=std::get<A>(right.data);if(a->size()!=b.size())return false;
+        for(std::size_t i=0;i<a->size();++i)if(!same_transport_value((*a)[i],b[i],stop,visits))return false;
+        return true;
+    }
+    if(const auto* a=std::get_if<O>(&left.data)){
+        const auto& b=std::get<O>(right.data);if(a->size()!=b.size())return false;
+        auto other=b.begin();for(const auto& item:*a){
+            if(item.first!=other->first||!same_transport_value(item.second,other->second,stop,visits))return false;
+            ++other;
+        }return true;
+    }
+    if(const auto* a=std::get_if<std::string>(&left.data))return *a==std::get<std::string>(right.data);
+    if(const auto* a=std::get_if<I>(&left.data))return *a==std::get<I>(right.data);
+    if(const auto* a=std::get_if<bool>(&left.data))return *a==std::get<bool>(right.data);
+    if(const auto* a=std::get_if<double>(&left.data)){
+        const auto b=std::get<double>(right.data);return *a==b&&std::signbit(*a)==std::signbit(b);
+    }
+    if(const auto* a=std::get_if<facts::IdentityInteger>(&left.data))
+        return a->decimal==std::get<facts::IdentityInteger>(right.data).decimal;
+    return true;
+}
 inline V plan(const V& outcome,V state){
     const auto& receipt=outcome.at("receipt");const auto& analysis=outcome.at("analysis");
     require(outcome.at("schema").text()=="native-analysis-unit-result/1","tool parent is not a unit result");
@@ -177,6 +203,34 @@ inline V apply(V outcome,const V& reservation,const V& replies){
 inline V execute(const V& request){
     const auto& outcome=request.at("outcome");
     if(request.at("action").text()=="plan")return plan(outcome,request.at("state"));
+    if(request.at("action").text()=="apply_updates"){
+        // Run the same native decision/validation path; only transport changes.
+        auto updated=apply(outcome,request.at("plan"),request.at("replies"));
+        O summary;for(const auto* key:{"codrax","llm","io_conversion","status","acceptance_status","execution_status"})
+            summary[key]=updated.at("analysis").at(key);
+        A findings;std::size_t index=0,visits=0;
+        for(const auto& finding:rows(updated.at("analysis").at("findings"))){
+            const auto& before=rows(outcome.at("analysis").at("findings")).at(index++);
+            const auto* original=std::get_if<O>(&before.data);
+            O fields,result;
+            const auto* object=std::get_if<O>(&finding.data);
+            for(const auto* key:{"codrax_eligibility","codrax","hypotheses","model_candidates","kernel_wait_context"})
+                if(object&&object->count(key)&&(!original||!original->count(key)||
+                    !same_transport_value(finding.at(key),before.at(key),nullptr,visits)))fields[key]=finding.at(key);
+            const auto* nested=std::get_if<O>(&finding.at("result").data);
+            const auto* old_result=std::get_if<O>(&get(before,"result").data);
+            for(const auto* key:{"kernel_wait_context","model_candidates"})
+                if(nested&&nested->count(key)&&(!old_result||!old_result->count(key)||
+                    !same_transport_value(finding.at("result").at(key),old_result->at(key),nullptr,visits)))
+                    result[key]=finding.at("result").at(key);
+            findings.emplace_back(O{{"observation_id",finding.at("observation_id")},
+                {"fields",std::move(fields)},{"result",std::move(result)}});
+        }
+        return O{{"schema","native-tool-updates/1"},{"unit_identity",outcome.at("receipt").at("unit_identity")},
+            {"analysis_fingerprint",outcome.at("receipt").at("analysis_fingerprint")},
+            {"analysis",std::move(summary)},{"findings",std::move(findings)},
+            {"external_tools",updated.at("receipt").at("external_tools")}};
+    }
     require(request.at("action").text()=="apply","unknown native tool operation");
     return apply(outcome,request.at("plan"),request.at("replies"));
 }

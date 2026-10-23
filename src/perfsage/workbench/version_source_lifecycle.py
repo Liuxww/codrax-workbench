@@ -27,6 +27,7 @@ class VersionSourceLifecycle:
         self.cancelled,self.progress=cancelled,progress
         self.cases=selected_cases(request)
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
+        self.prefetcher=None
         allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
         self.download_workers=max(1,int(allocation))
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
@@ -43,7 +44,21 @@ class VersionSourceLifecycle:
     def close(self):
         self.stop.set();self.pool.shutdown(wait=True)
 
-    def _cancelled(self):return self.stop.is_set() or self.cancelled()
+    def _cancelled(self):
+        return (self.stop.is_set() or self.cancelled() or
+                (self.prefetcher is not None and self.prefetcher.stop.is_set()))
+
+    def prefetch(self,jobs,workers,check,needed):
+        from contextlib import contextmanager
+        from ..vnext.source_prefetch import SourcePrefetch
+        @contextmanager
+        def session():
+            prefetch=SourcePrefetch(jobs,workers,self.residency_limit,self._acquire_batch,check,needed)
+            self.prefetcher=prefetch
+            try:
+                with prefetch:yield prefetch
+            finally:self.prefetcher=None
+        return session()
 
     def _scan(self,path,side,identity=None,prepared_format=None):
         config=self.request['configuration'];path=str(Path(path).resolve())
@@ -153,6 +168,12 @@ class VersionSourceLifecycle:
         return actual
 
     def acquire(self,sources,check):
+        if self.prefetcher is not None and self.prefetcher.contains(sources):
+            check();self.validate(sources)
+            return self.prefetcher.acquired(sources)
+        return self._acquire_batch(sources,check)
+
+    def _acquire_batch(self,sources,check):
         provider=self.validate(sources)
         def acquire_source(row):
             try:return self._acquire(row,provider,check)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kernel_api.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -27,6 +29,8 @@ std::string bounded_result_json(const Value&,const std::uint32_t* cancelled=null
 } // namespace perfsage::facts
 
 struct PerfsageAnalysisUnitResult;
+// Additive capability; ABI-1 callers without a codec keep the original bytes.
+PERFSAGE_KERNEL int perfsage_analysis_unit_transport_abi();
 namespace perfsage::unit {
 using ResultProgressObserver=void (*)(void*,const char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,std::uint64_t) noexcept;

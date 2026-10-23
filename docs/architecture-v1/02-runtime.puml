@@ -21,6 +21,7 @@ class AnalysisWorkflow <<service>> {
   +own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown
   +prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume
   +completion-driven case compute leases; residency held until ordered release
+  +native completion releases excess compute slots; retain one completion slot and bound original pending weights to capacity plus per-unit limit
   +per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently
   +Temporal orchestration transports IDs only; database commits arbitrate status
   +continue-as-new retains sealed plans and committed units; drains active handles first
@@ -103,6 +104,7 @@ class AnalysisWorker <<service>> {
   +candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending
   +coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]
   +native case admission max_job_slots=4 within lease; unit_phase occupancy and admission wait logs, not CPU utilization
+  +ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: int
@@ -118,6 +120,7 @@ class VersionSourceLifecycle <<service>> {
   +acquire(sources, check): SourceList
   +release(sources): void
   +close(): void
+  +prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, shared resident bytes through ordered retire; checkpoint recovery acquires on demand
   +download_workers: allocated Trace workers (no fixed cap)
   +acquire receives one admitted case source list; ordered results, bounded frozen download pool
   +release retires case occupancy only; prepared bytes remain reusable until explicit dataset release
@@ -130,7 +133,7 @@ class PublicationService <<service>> {
   +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
   +workbench.trace_links: project prefix + download URL for online/download reports
   +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
-  +checkpoint_codec: store identical large analysis/receipt.payload fields once; Python recovery and C++ verified readers restore full business objects
+  +checkpoint_codec: v1 analysis/receipt.payload aliases; v2 adds exact continuation budget alias from receipt; independent recovery objects, old files readable
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef
@@ -240,6 +243,12 @@ class UploadSessions <<service>> {
   +complete(): verify full hash / delegate UploadSink / replay asset receipt
   +cancel(): session gate / remove owned unpublished part / release quota
 }
+class SourcePrefetch <<service>> {
+  +ready(job): bool; acquired(sources): ordered source descriptors
+  +release(job): release resident byte reservation after ordered consumption
+  +close: stop admission, cancel queued acquisition and drain active producers
+  +raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection
+}
 ClusterMonitor ..> TaskRepository : read-only node/grant projection
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
@@ -271,4 +280,5 @@ AnalysisWorker ..> ParseExecution : case slot bounded submissions
 AnalysisWorker ..> RootCalculations : prepare pure roots; ordered external decisions
 ResourceScheduler ..> OutputSizeSampler : optional scan outside dispatcher
 UploadSessions ..> UploadSink : reserved byte admission and atomic publication
+VersionSourceLifecycle *-- SourcePrefetch : scoped raw acquisition; ordered source references
 @enduml

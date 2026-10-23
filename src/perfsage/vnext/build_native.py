@@ -100,7 +100,7 @@ def main(argv=None):
     if not (args.reference_decisions or args.reference_kernels):
         unit_names=('analysis_unit.cpp','unit_json.cpp','unit_clock.cpp','unit_business.cpp','unit_continuation.cpp','unit_sources.cpp','unit_source_projection.cpp','unit_source_probe.cpp','unit_scopes.cpp',
                     'unit_investigation.cpp','unit_frame_difference.cpp','unit_comparison_frame_work.cpp','unit_work_evidence.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_cross_frame_opportunities.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
-                    'unit_operations.cpp','unit_population.cpp','unit_fragments.cpp',
+                    'unit_operations.cpp','unit_population.cpp','unit_reduction_inputs.cpp','unit_fragments.cpp',
                     'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
                     'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
                     'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',

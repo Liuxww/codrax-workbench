@@ -98,11 +98,11 @@ def test_transport_resume_retries_failed_reply_and_reuses_success(tmp_path,monke
         return dict(result=dict(status='unknown',conclusions=[]))
     monkeypatch.setattr(codrax_runner,'_execute',execute_tool)
     run=tmp_path/'transport'
-    first=ToolSession(run,config,lambda:False).run(0,outcome,assets)
+    first=ToolSession(run,codrax=config['codrax'],io_conversion={},cancelled=lambda:False).run(0,outcome,assets)
     assert first['analysis']['codrax']['failed']==1
-    second=ToolSession(run,config,lambda:False).run(0,outcome,assets)
+    second=ToolSession(run,codrax=config['codrax'],io_conversion={},cancelled=lambda:False).run(0,outcome,assets)
     assert second['analysis']['codrax']['succeeded']==1
-    third=ToolSession(run,config,lambda:False).run(0,outcome,assets)
+    third=ToolSession(run,codrax=config['codrax'],io_conversion={},cancelled=lambda:False).run(0,outcome,assets)
     assert third['analysis']['codrax']['succeeded']==1
     assert len(calls)==2
     assert first['analysis']['findings'][0]['primary_conclusion']==third['analysis']['findings'][0]['primary_conclusion']
@@ -119,6 +119,6 @@ def test_transport_cancelled_reply_is_not_published(tmp_path,monkeypatch):
     monkeypatch.setattr(codrax_runner,'_execute',late)
     run=tmp_path/'cancelled-transport'
     with pytest.raises(native_unit.NativeUnitCancelled):
-        ToolSession(run,config,lambda:cancelled[0]).run(0,outcome,[])
+        ToolSession(run,codrax=config['codrax'],io_conversion={},cancelled=lambda:cancelled[0]).run(0,outcome,[])
     assert not list(run.rglob('codrax-0.json'))
     assert (run/'native-tool-admission.json').is_file()

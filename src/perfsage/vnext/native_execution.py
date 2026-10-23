@@ -4,6 +4,7 @@ This module does not parse Trace events, find frames, query facts, match
 operations, decide causes, validate mechanisms or calculate population impacts.
 """
 from pathlib import Path
+from contextlib import ExitStack
 from threading import Event
 from time import perf_counter
 from uuid import uuid4
@@ -50,8 +51,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     order={id(job):index for index,job in enumerate(jobs)}
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers)
-    def prepare_impl(job,slots,memory):
+    def prepare_impl(job,slots,memory,complete_compute):
         started=perf_counter()
+        completion_workers=1 if parallel and workers>1 else slots
         check();request=job['request']
         # Probe under the execution lock: another process may have committed
         # while this caller waited for the gate.
@@ -59,11 +61,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if saved and any(_source_snapshot_error(row) for row in request['manifest']['sources']): saved=None
         working=dict(unit_id=request['unit_identity'],manifest=request['manifest'],sources=[],committed=False)
         if saved and saved.get('reusable'):
+            complete_compute()
             # Replay publication/checkpoint callbacks after a crash between the
             # durable native outcome and its outer task callback, without
             # re-running any native analysis or downloading the source again.
             if on_unit is not None:
-                with timing.phase('checkpoint_replay',request['unit_identity'],slots,len(request['manifest']['sources'])):
+                with timing.phase('checkpoint_replay',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                     on_unit(job,durable_outcome(_load_outcome(saved)))
             if tools is not None:tools.skip(order[id(job)])
             return dict(working,reference=saved,committed=True,release_safe=False,
@@ -97,6 +100,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             LOG.exception('run_id=%s stage=native_unit status=failed unit=%s sources=%d source_ids=%s error_type=%s',
                 request['manifest']['run_id'],request['unit_identity'],len(failed_sources),source_ids,type(exc).__name__)
             raise
+        complete_compute()
         if tools is not None and request['kind']=='trace' and not request.get('planning_mode'):
             def resolve_tool_asset(source_id):
                 source=next((row for row in request['manifest']['sources'] if row['source_id']==source_id),None)
@@ -108,7 +112,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     cancelled=stopped,lifecycle=lifecycle)
                 working['sources'].extend(owned)
                 return prepared[0]
-            with timing.phase('tool_transport',request['unit_identity'],slots,len(request['manifest']['sources'])):
+            with timing.phase('tool_transport',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                 outcome=tools.run(order[id(job)],outcome,assets,resolve_asset=resolve_tool_asset)
         elif tools is not None:tools.skip(order[id(job)])
         inventory=outcome.get('analysis',{}).get('operation_frame_observations') or {}
@@ -131,7 +135,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 LOG.warning('run_id=%s stage=native_sys_decode source=%s mode=%s scanned=%s payload=%s header_only=%s',
                     request['manifest']['run_id'],row.get('source_id'),decoding.get('mode'),
                     decoding.get('records_scanned'),decoding.get('payload_attempts'),decoding.get('header_only_attempts'))
-        with timing.phase('checkpoint_write',request['unit_identity'],slots,len(request['manifest']['sources'])):
+        with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
             reference=_save_outcome(root,request,outcome,guard,stopped)
         memory.mark("checkpoint_saved_result_retained")
         if on_unit is not None:on_unit(job,durable_outcome(outcome))
@@ -140,12 +144,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                         cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
                         elapsed_ms=round((perf_counter()-started)*1000,3)),
                     release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
-    def prepare(job,slots):
+    def prepare(job,slots,complete_compute):
         from ..memory_observation import MemoryObservation
         memory=MemoryObservation('native_job',job['request']['unit_identity'])
         memory.mark('before_prepare')
         try:
-            result=prepare_impl(job,slots,memory)
+            result=prepare_impl(job,slots,memory,complete_compute)
         except BaseException:
             memory.mark('job_scope_failed')
             raise
@@ -159,12 +163,35 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             return release_sources(run,value,lifecycle)
         finally:
             memory.mark('source_release_finished')
-    with timing,prepared_batches(jobs,workers,prepare,release,check,
+    def needs_acquisition(job):
+        request=job['request']
+        if not any(row.get('acquisition_ref') for row in request['manifest']['sources']):return False
+        saved=_saved(root,request,resume=resume)
+        if saved and not any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+            # Recovery resolves its own durable assets once inside prepare.
+            # Do not decode a large checkpoint again merely to speculate IO.
+            return False
+        previous=request.get('continuation',{}).get('previous') or {}
+        recovered=previous.get('assets') or []
+        needed={row['source_id'] for row in request['manifest']['sources']}
+        return not (recovered and {row.get('source_id') for row in recovered}==needed and
+                    all(Path(row['path']).is_file() for row in recovered))
+    with timing,ExitStack() as stack:
+        prefetch_factory=getattr(lifecycle,'prefetch',None)
+        acquisition_needed={id(job):needs_acquisition(job) for job in jobs} if prefetch_factory else {}
+        prefetch=(stack.enter_context(prefetch_factory(jobs,workers,check,lambda job:acquisition_needed[id(job)]))
+                  if prefetch_factory is not None else None)
+        completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
             # The source-loading contract caps each unit at four workers.
             # Reserving its full source count left other case units idle even
             # though the kernel could not use those extra reserved slots.
-            max_job_slots=4,can_admit=can_admit) as completed:
+            max_job_slots=4,completion_slots=1,can_admit=can_admit,run_id=run.name,
+            # Ordered tool/callback waits retain large outcomes. Do not let
+            # later waiters consume memory needed to admit their predecessor.
+            ready_bypass=tools is None and on_unit is None,
+            ready=prefetch.ready if prefetch is not None else lambda job:True,
+            retire=prefetch.release if prefetch is not None else lambda job:None))
         try:
             for job,working in completed:
                 check();references.append(working['reference'])
@@ -173,12 +200,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                              finished=len(references),total=len(jobs),unit_identity=working['unit_id'])
                 LOG.warning('run_id=%s stage=native_unit status=completed progress=%d/%d unit=%s',
                     working['manifest']['run_id'],len(references),len(jobs),working['unit_id'])
-        finally:abort.set()
+        finally:
+            abort.set()
+            if prefetch is not None:prefetch.stop.set()
     _check(cancelled)
     return references
 
 
-def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1):
+def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None):
     from ..memory_observation import MemoryObservation
     memory=MemoryObservation('native_reduce',manifest['run_id'])
     memory.mark('before_reduce')
@@ -188,6 +217,7 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     request=dict(schema='native-analysis-unit-reduce/1', receipts=references, execution_slots=slots,
                  frozen_input=dict(manifest=manifest, kind=kind, analysis_fingerprint=fingerprint,
                                    implementation=implementation, excluded_sources=list(excluded)))
+    if workspace is not None:request['reduction_workspace']=str(Path(workspace).resolve())
     if extra:request['frozen_input'].update(extra)
     if history_summary is not None:request['frozen_input']['history_summary_input']=history_summary
     from .phase_progress import PhaseProgress
@@ -312,7 +342,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,selected_history=history,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=_reduce(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,
+                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,workspace=run,
                        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
         result['stage_metrics']=stage_metrics
@@ -351,7 +381,7 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
         reduction_manifest['selected_history_catalog']=history_input['selected_history_catalog']
     result=_reduce(reduction_manifest,references,context.analysis_fingerprint,implementation,
 
-        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,workers=context.workers,
+        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,workers=context.workers,workspace=context.run,
 
         extra=dict(receipt_lineage=lineage),
         **({'history_summary':history_input['history_summary_input']} if history_input else {}))

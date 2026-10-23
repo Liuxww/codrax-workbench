@@ -202,6 +202,9 @@ facts::Value parse_json(std::string_view input){
     if(!facts::valid_utf8(std::string(input)))throw std::invalid_argument("native unit JSON must be UTF-8");
     return Parser(input).parse();
 }
+facts::Value parse_verified_json(std::string_view input,const ControlView& control){
+    return Parser(input,&control).parse();
+}
 std::string stable_identity(std::string_view prefix,const facts::Value& value){
     // Keep Python json.dumps(..., ensure_ascii=False, sort_keys=True,
     // separators=(',', ':')) string escaping, including control characters.
@@ -294,9 +297,26 @@ facts::Value restore_checkpoint(facts::Value value,const ControlView* control){
     auto* receipt_fields=receipt==fields->end()?nullptr:std::get_if<facts::Object>(&receipt->second.data);
     auto* payload=receipt_fields&&receipt_fields->count("payload")?
         std::get_if<facts::Object>(&receipt_fields->at("payload").data):nullptr;
-    if(!table||table->size()!=2||codec->second.at("schema").text()!="native-checkpoint-shared-fields/1"||
-            value.at("schema").text()!="native-analysis-unit-result/1"||!keys||keys->empty()||!business||!payload)
+    const auto schema=codec->second.at("schema").text();
+    const bool budget_shared=schema=="native-checkpoint-shared-fields/2";
+    if(!table||table->size()!=(budget_shared?3u:2u)||
+            (schema!="native-checkpoint-shared-fields/1"&&!budget_shared)||
+            value.at("schema").text()!="native-analysis-unit-result/1"||!keys||
+            (keys->empty()&&!budget_shared)||!business||!payload)
         throw std::invalid_argument("native checkpoint shared-field codec is invalid");
+    facts::Object* continuation=nullptr;
+    const facts::Value* budget=nullptr;
+    if(budget_shared) {
+        const auto flag=table->find("continuation_budget_from_receipt");
+        const auto* enabled=flag==table->end()?nullptr:std::get_if<bool>(&flag->second.data);
+        const auto next=fields->find("continuation");
+        continuation=next==fields->end()?nullptr:std::get_if<facts::Object>(&next->second.data);
+        const auto source=receipt_fields->find("budget_receipt");
+        budget=source==receipt_fields->end()?nullptr:&source->second;
+        if(!enabled||!*enabled||!continuation||continuation->count("budget_receipt")||!budget||
+                (!std::holds_alternative<facts::Object>(budget->data)&&!std::holds_alternative<facts::Array>(budget->data)))
+            throw std::invalid_argument("native checkpoint shared-field budget reference is invalid");
+    }
     std::set<std::string> seen;
     for(const auto& key:*keys){
         receipt_poll(control);
@@ -308,11 +328,16 @@ facts::Value restore_checkpoint(facts::Value value,const ControlView* control){
             throw std::invalid_argument("native checkpoint shared-field reference is invalid");
         payload->emplace(*name,source);
     }
+    if(budget_shared) {
+        receipt_poll(control);
+        continuation->emplace("budget_receipt",*budget);
+    }
     fields->erase(codec);
     receipt_poll(control);
     return value;
 }
-facts::Value read_receipt(const facts::Value& reference,const ControlView* control){
+facts::Value read_receipt(const facts::Value& reference,const ControlView* control,
+        const std::function<void(std::string_view)>& snapshot={}){
     receipt_poll(control);
     if(!std::holds_alternative<facts::Object>(reference.data))throw std::invalid_argument("invalid receipt reference");
     const auto path=reference.at("path").text(),digest=reference.at("sha256").text();
@@ -349,7 +374,9 @@ facts::Value read_receipt(const facts::Value& reference,const ControlView* contr
             throw std::invalid_argument("native unit JSON must be UTF-8");
         begin=end;
     }
-    return restore_checkpoint(Parser(raw,control).parse(),control);
+    auto result=restore_checkpoint(Parser(raw,control).parse(),control);
+    if(snapshot)snapshot(raw);
+    return result;
 }
 }
 facts::Value read_verified_receipt(const facts::Value& reference){
@@ -357,5 +384,12 @@ facts::Value read_verified_receipt(const facts::Value& reference){
 }
 facts::Value read_verified_receipt(const facts::Value& reference,const ControlView& control){
     return read_receipt(reference,&control);
+}
+facts::Value read_verified_receipt(const facts::Value& reference,const ControlView& control,
+        const std::function<void(std::string_view)>& snapshot){
+    return read_receipt(reference,&control,snapshot);
+}
+facts::Value parse_verified_checkpoint(std::string_view input,const ControlView& control){
+    return restore_checkpoint(Parser(input,&control).parse(),&control);
 }
 }

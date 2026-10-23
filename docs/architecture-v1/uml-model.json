@@ -147,6 +147,7 @@
         "own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown",
         "prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume",
         "completion-driven case compute leases; residency held until ordered release",
+        "native completion releases excess compute slots; retain one completion slot and bound original pending weights to capacity plus per-unit limit",
         "per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently",
         "Temporal orchestration transports IDs only; database commits arbitrate status",
         "continue-as-new retains sealed plans and committed units; drains active handles first",
@@ -264,7 +265,8 @@
         "population_ref immutable small projection: first publication verifies full receipt; later budget reads do not reopen it",
         "candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending",
         "coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]",
-        "native case admission max_job_slots=4 within lease; unit_phase occupancy and admission wait logs, not CPU utilization"
+        "native case admission max_job_slots=4 within lease; unit_phase occupancy and admission wait logs, not CPU utilization",
+        "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged"
       ]
     },
     "BatchSourceLifecycle": {
@@ -286,6 +288,7 @@
         "acquire(sources, check): SourceList",
         "release(sources): void",
         "close(): void",
+        "prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, shared resident bytes through ordered retire; checkpoint recovery acquires on demand",
         "download_workers: allocated Trace workers (no fixed cap)",
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
         "release retires case occupancy only; prepared bytes remain reusable until explicit dataset release"
@@ -302,7 +305,7 @@
         "workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction",
         "workbench.trace_links: project prefix + download URL for online/download reports",
         "native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics",
-        "checkpoint_codec: store identical large analysis/receipt.payload fields once; Python recovery and C++ verified readers restore full business objects"
+        "checkpoint_codec: v1 analysis/receipt.payload aliases; v2 adds exact continuation budget alias from receipt; independent recovery objects, old files readable"
       ]
     },
     "ArtifactRepository": {
@@ -465,10 +468,13 @@
         "ordered durable receipts; replay committed callback without recomputation",
         "freeze explicit historical revisions once; resume uses the same snapshot",
         "ToolSession: ordered durable admission journal and cancellable transport; replay successful replies",
+        "tool_transport projects narrow context; C++ apply_updates returns identity-bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged",
+        "ABI-1 capability transport_abi=1: transient shared-fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged",
         "tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]",
         "production dispatch has no Python analysis-controller fallback; recorded oracle artifacts are read-only",
         "retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units",
-        "Python owns input acquisition, durable recovery and report presentation only"
+        "Python owns input acquisition, durable recovery and report presentation only",
+        "reduce transient reduction_workspace = task run directory; outside frozen/cache identity"
       ]
     },
     "KernelSession": {
@@ -640,6 +646,8 @@
         "register_frame_compositions(marker catalogue, platform): CompositionIndex",
         "match_frame_compositions(index, exact frames): OptionalThreadScopes",
         "plan_unlabelled_fragments(global candidate summaries, MAD, representative budget): FragmentPlan",
+        "fragment candidate membership stays complete; hydrate retained candidates only; frozen plan/control paths reuse statistics without thread aggregates",
+        "global catalogue spool reuses recently used cohort handles within unchanged 32-file budget; preserve record bytes and order",
         "window_startup(input boundary, activation, endpoint): SeparateBounds",
         "project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces",
         "physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity",
@@ -1807,6 +1815,37 @@
         "canonical_scope/request_identity(value, known Fence context): safe object validation; legacy full/ref exactness",
         "window_scope_identity: fence-window-scope-ref/2 internal binding only; formal business IDs unchanged"
       ]
+    },
+    "SourcePrefetch": {
+      "kind": "service",
+      "members": [
+        "ready(job): bool; acquired(sources): ordered source descriptors",
+        "release(job): release resident byte reservation after ordered consumption",
+        "close: stop admission, cancel queued acquisition and drain active producers",
+        "raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection"
+      ]
+    },
+    "ReductionInputStore": {
+      "kind": "cpp",
+      "implementation": "native/unit_reduction_inputs.cpp; native Trace registered-file reduction only",
+      "members": [
+        "capture(position, verified_bytes, verified_digest): private immutable snapshot; SHA routes candidates, sequential bytes prove equality",
+        "load(position): owned current unit; original shared-field validation",
+        "reduction_input(position): receipt payload + metadata + matching contract; no recovery budget/full findings",
+        "analysis(position, fields): owned field view; no source query",
+        "close on success/error/cancel; read v1/v2 immutable checkpoints; compact reduction omits recovery budget, complete conflict view restores v2",
+        "identical_bytes(first, second): exact chunk comparison AFTER full verification; unequal bytes keep original conflict checks",
+        "runtime workspace -> exclusive delete-on-close/unlinked file; no inherited handle; IO failure explicit"
+      ]
+    },
+    "ReductionAnalyses": {
+      "kind": "cpp",
+      "implementation": "native/unit_reduction_inputs.cpp",
+      "members": [
+        "read(index, fields): synchronous owned or borrowed analysis",
+        "select(fields): ordered iteration; releases current document before next",
+        "preserve embedded/derived/startup/window ownership contract"
+      ]
     }
   },
   "views": [
@@ -2153,7 +2192,8 @@
         "ParseExecution",
         "RootCalculations",
         "OutputSizeSampler",
-        "UploadSessions"
+        "UploadSessions",
+        "SourcePrefetch"
       ],
       "edges": [
         [
@@ -2341,6 +2381,12 @@
           "UploadSink",
           "dependency",
           "reserved byte admission and atomic publication"
+        ],
+        [
+          "VersionSourceLifecycle",
+          "SourcePrefetch",
+          "composition",
+          "scoped raw acquisition; ordered source references"
         ]
       ]
     },
@@ -2488,7 +2534,9 @@
         "ComparisonMeasurementBatch",
         "FrameExperienceIndex",
         "FrozenPlannedDecision",
-        "ScopeIdentityProjection"
+        "ScopeIdentityProjection",
+        "ReductionInputStore",
+        "ReductionAnalyses"
       ],
       "edges": [
         [
@@ -2946,6 +2994,24 @@
           "ScopeIdentityProjection",
           "dependency",
           "compact Fence identity views; canonical window decision stays full"
+        ],
+        [
+          "LocalKernelClient",
+          "ReductionInputStore",
+          "composition",
+          "call-scoped verified byte snapshots; no all-input tree"
+        ],
+        [
+          "ReductionAnalyses",
+          "ReductionInputStore",
+          "association",
+          "current document or selected fields only"
+        ],
+        [
+          "ReductionInputStore",
+          "NativeUnitOutcome",
+          "dependency",
+          "verified checkpoint sections; original durable bytes unchanged"
         ]
       ]
     },

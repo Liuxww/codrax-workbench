@@ -3,7 +3,7 @@
 
 def bounded_record(value):
     """Probe only a small block before choosing CPython's one-shot encoder."""
-    pending=[value];seen=set();nodes=256;characters=32768
+    pending=[value];seen=set();nodes=2048;characters=32768
     while pending:
         current=pending.pop();nodes-=1
         if nodes<0:return False

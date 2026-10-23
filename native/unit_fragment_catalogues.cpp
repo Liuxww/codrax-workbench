@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <list>
 #include <queue>
 #include <type_traits>
 
@@ -54,18 +55,31 @@ struct Work {
     ~Work() {std::error_code ignored;fs::remove_all(path,ignored);}
 };
 struct WriterPool {
-    std::map<fs::path,std::unique_ptr<std::ofstream>> streams;
+    struct Writer {
+        std::unique_ptr<std::ofstream> stream;
+        std::list<fs::path>::iterator recent;
+    };
+    std::map<fs::path,Writer> streams;
+    std::list<fs::path> recent;
     void append(const fs::path& path,const Record& record) {
         auto found=streams.find(path);
         if(found==streams.end()) {
-            if(streams.size()>=kMergeFiles) {streams.begin()->second->flush();if(!*streams.begin()->second)throw std::runtime_error("fragment spool flush failed");streams.erase(streams.begin());}
+            if(streams.size()>=kMergeFiles) {
+                // Reuse hot cohort handles within the SAME 32-file budget.
+                // Lexical eviction repeatedly closed active small-name files.
+                const auto victim=streams.find(recent.back());
+                victim->second.stream->flush();
+                if(!*victim->second.stream)throw std::runtime_error("fragment spool flush failed");
+                streams.erase(victim);recent.pop_back();
+            }
             auto stream=std::make_unique<std::ofstream>(path,std::ios::binary|std::ios::app);
             if(!*stream)throw std::runtime_error("cannot create fragment spool");
-            found=streams.emplace(path,std::move(stream)).first;
-        }
-        write_record(*found->second,record);
+            recent.push_front(path);
+            found=streams.emplace(path,Writer{std::move(stream),recent.begin()}).first;
+        } else recent.splice(recent.begin(),recent,found->second.recent);
+        write_record(*found->second.stream,record);
     }
-    void close() {for(auto& row:streams){row.second->flush();if(!*row.second)throw std::runtime_error("fragment spool flush failed");}streams.clear();}
+    void close() {for(auto& row:streams){row.second.stream->flush();if(!*row.second.stream)throw std::runtime_error("fragment spool flush failed");}streams.clear();recent.clear();}
 };
 template<class Less>
 fs::path external_sort(const fs::path& input,const fs::path& directory,const std::string& prefix,

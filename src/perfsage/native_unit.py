@@ -2,6 +2,8 @@
 import ctypes
 import json
 import sys
+import logging
+from time import perf_counter
 from threading import Thread
 from .memory_observation import MemoryObservation
 
@@ -26,6 +28,7 @@ class _Result(ctypes.Structure):
 # builds, even when size_t and Py_ssize_t are 64-bit.  Keep the ABI transport
 # within the common safe bound; a large native document is not copied in parts.
 _MAX_RESULT_BYTES = min(sys.maxsize, (1 << (ctypes.sizeof(ctypes.c_int) * 8 - 1)) - 1)
+LOG=logging.getLogger('perfsage.vnext')
 
 
 def _validate_result(result):
@@ -65,8 +68,18 @@ def _invoke(request, operation, cancelled, progress=None):
     memory = MemoryObservation(operation, request.get("unit_identity") if isinstance(request, dict) else None)
     memory.mark("before_request_encode")
     library = available_library()
-    encoded = json.dumps(request, ensure_ascii=False, allow_nan=False,
+    encode_started=perf_counter()
+    transport=request
+    if request.get('schema')=='native-analysis-unit-request/1':
+        capability=getattr(library,'perfsage_analysis_unit_transport_abi',None)
+        if capability is None:
+            raise NativeUnitUnavailable('原生结果去重传输能力未编入运行库；需要重新构建原生库')
+        capability.argtypes=();capability.restype=ctypes.c_int
+        if capability()!=1:raise NativeUnitUnavailable('原生结果传输能力版本不匹配')
+        transport=dict(request,transport_codec='native-checkpoint-shared-fields/1')
+    encoded = json.dumps(transport, ensure_ascii=False, allow_nan=False,
                          separators=(',', ':')).encode('utf-8')
+    encode_s=perf_counter()-encode_started
     memory.mark('request_encoded')
     flag = ctypes.c_uint32()
     errors = []
@@ -113,8 +126,10 @@ def _invoke(request, operation, cancelled, progress=None):
     completed={}
     def compute():
         try:
+            started=perf_counter()
             args=(encoded,len(encoded),ctypes.byref(flag),ctypes.byref(result))
             completed['code']=call(*args,observer,None) if observer is not None else call(*args)
+            completed['elapsed_s']=perf_counter()-started
         except BaseException as exc:completed['error']=exc
     # Keep the calling thread responsive to Ctrl+C even when a synchronous
     # ctypes call would otherwise defer Python's signal handler until return.
@@ -139,23 +154,33 @@ def _invoke(request, operation, cancelled, progress=None):
         # native JSON allocation before building the much larger Python tree.
         # Keep cancellation/error cleanup single-owner even if decoding fails.
         try:
+            copy_started=perf_counter()
             raw = ctypes.string_at(result.data, size)
         except (OverflowError, SystemError) as exc:
             raise NativeUnitRejected('native unit result transport copy rejected') from exc
         if result.owner:
             owner=result.owner;result.owner=None;release(owner)
         memory.mark('native_buffer_released_transport_copy_retained')
+        copy_s=perf_counter()-copy_started
         try:
+            decode_started=perf_counter()
             decoded=raw.decode('utf-8')
             del raw
             document = json.loads(decoded)
             del decoded
             memory.mark('python_result_decoded')
+            LOG.warning('stage=native_transport operation=%s action=%s unit=%s request_bytes=%d result_bytes=%d '
+                'encode_s=%.6f native_call_s=%.6f copy_release_s=%.6f decode_s=%.6f',
+                operation,request.get('action'),request.get('unit_identity'),len(encoded),size,
+                encode_s,completed['elapsed_s'],copy_s,perf_counter()-decode_started)
         except (UnicodeError,ValueError) as exc:
             raise NativeUnitRejected('native unit returned invalid UTF-8/JSON') from exc
         if not isinstance(document, dict): raise NativeUnitRejected('native unit returned a non-object result')
         if code:
             raise NativeUnitRejected(document.get('error', 'native analysis unit failed: %s' % code))
+        if 'checkpoint_codec' in document:
+            from .vnext.checkpoint_codec import decode
+            document=decode(document)
         return document
     except BaseException:
         flag.value=1

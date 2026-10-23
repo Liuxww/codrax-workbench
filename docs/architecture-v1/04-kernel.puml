@@ -24,10 +24,13 @@ class LocalKernelClient <<adapter>> {
   +ordered durable receipts; replay committed callback without recomputation
   +freeze explicit historical revisions once; resume uses the same snapshot
   +ToolSession: ordered durable admission journal and cancellable transport; replay successful replies
+  +tool_transport projects narrow context; C++ apply_updates returns identity-bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged
+  +ABI-1 capability transport_abi=1: transient shared-fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged
   +tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]
   +production dispatch has no Python analysis-controller fallback; recorded oracle artifacts are read-only
   +retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units
   +Python owns input acquisition, durable recovery and report presentation only
+  +reduce transient reduction_workspace = task run directory; outside frozen/cache identity
 }
 class KernelSession <<C++>> {
   +query(request): FactView
@@ -119,6 +122,8 @@ class ScopePlanner <<C++>> {
   +register_frame_compositions(marker catalogue, platform): CompositionIndex
   +match_frame_compositions(index, exact frames): OptionalThreadScopes
   +plan_unlabelled_fragments(global candidate summaries, MAD, representative budget): FragmentPlan
+  +fragment candidate membership stays complete; hydrate retained candidates only; frozen plan/control paths reuse statistics without thread aggregates
+  +global catalogue spool reuses recently used cohort handles within unchanged 32-file budget; preserve record bytes and order
   +window_startup(input boundary, activation, endpoint): SeparateBounds
   +project_window_execution(windows, source identities): window_execution_status + trace_count + invalid_traces
   +physical_execution_identity(acquisition group, canonical case, execution): SharedConservativeIdentity
@@ -495,6 +500,20 @@ class ScopeIdentityProjection <<C++>> {
   +canonical_scope/request_identity(value, known Fence context): safe object validation; legacy full/ref exactness
   +window_scope_identity: fence-window-scope-ref/2 internal binding only; formal business IDs unchanged
 }
+class ReductionInputStore <<C++>> {
+  +capture(position, verified_bytes, verified_digest): private immutable snapshot; SHA routes candidates, sequential bytes prove equality
+  +load(position): owned current unit; original shared-field validation
+  +reduction_input(position): receipt payload + metadata + matching contract; no recovery budget/full findings
+  +analysis(position, fields): owned field view; no source query
+  +close on success/error/cancel; read v1/v2 immutable checkpoints; compact reduction omits recovery budget, complete conflict view restores v2
+  +identical_bytes(first, second): exact chunk comparison AFTER full verification; unequal bytes keep original conflict checks
+  +runtime workspace -> exclusive delete-on-close/unlinked file; no inherited handle; IO failure explicit
+}
+class ReductionAnalyses <<C++>> {
+  +read(index, fields): synchronous owned or borrowed analysis
+  +select(fields): ordered iteration; releases current document before next
+  +preserve embedded/derived/startup/window ownership contract
+}
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
@@ -571,4 +590,7 @@ DependencyInvestigator ..> FrozenPlannedDecision : borrow full frozen decision; 
 DependencyInvestigator ..> ScopeIdentityProjection : promotion and continuation exact guards
 ScopeIdentityProjection ..> FrozenPlannedDecision : cached content reference; full legacy normalization
 NativeUnitOutcome ..> ScopeIdentityProjection : compact Fence identity views; canonical window decision stays full
+LocalKernelClient *-- ReductionInputStore : call-scoped verified byte snapshots; no all-input tree
+ReductionAnalyses --> ReductionInputStore : current document or selected fields only
+ReductionInputStore ..> NativeUnitOutcome : verified checkpoint sections; original durable bytes unchanged
 @enduml

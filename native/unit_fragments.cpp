@@ -121,7 +121,7 @@ std::string normalize_anomaly_name(const std::string& value) {return normalize(v
 
 namespace {
 std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& sources,const Value& range_input,
-        const Value& range_policy,const ControlView& control,bool force_candidates=false) {
+        const Value& range_policy,const ControlView& control,bool force_candidates=false,bool details=true) {
     using namespace operation_analysis;
     std::vector<Fragment> fragments;
     const bool allowed=force_candidates||(str(range_input,"kind")=="trace"&&str(range_policy.at("jank_detection"),"mode")=="external"&&
@@ -134,16 +134,14 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
         for(const auto& thread:source.store->function_threads()) {
             const auto* thread_name=source.store->thread_name(thread.first);
             if(thread_name&&lower(*thread_name)=="android.anim")continue;
-            auto signal_value=aggregate_signal(*source.store,thread.first);
-            const auto signal=signal_value.null()?std::shared_ptr<const V>{}:std::make_shared<const V>(std::move(signal_value));
             for(std::size_t index=0;index<thread.second.size();++index) {
                 if((index&4095u)==0)check_cancelled(control);
                 const auto& function=thread.second[index];
                 Fragment row;row.source=source_index;row.index=source.store->metadata.at("source_ref_kind").text()=="sqlite_row_id"?function.line:I(index);
                 row.tid=thread.first;row.function=&function;
                 row.source_id=str(source.descriptor,"source_id");row.side=str(source.descriptor,"side");
-                row.key=std::to_string(row.tid)+":"+std::to_string(row.index);row.name=normalize(function.name);
-                row.duration=std::max<I>(0,function.end-function.start);row.signal=signal;
+                row.key=std::to_string(row.tid)+":"+std::to_string(row.index);
+                row.duration=std::max<I>(0,function.end-function.start);
                 if(frame_like(function.name)) {candidates.push_back(std::move(row));fallback.clear();}
                 else if(candidates.empty()) {
                     // Only twenty fallback representatives can ever be used.
@@ -157,6 +155,23 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
         }
         if(candidates.empty()) {
             candidates=std::move(fallback);
+        }
+        // The global plan already owns population statistics. Formal replay
+        // and normal controls need only candidate membership, not another
+        // whole-thread state aggregation. Hydrate details only for retained
+        // candidates, never for every discarded Trace function.
+        if(details) {
+            std::map<I,std::shared_ptr<const V>> signals;
+            for(auto& row:candidates) {
+                check_cancelled(control);row.name=normalize(row.function->name);
+                auto found=signals.find(row.tid);
+                if(found==signals.end()) {
+                    auto value=aggregate_signal(*source.store,row.tid);
+                    found=signals.emplace(row.tid,value.null()?std::shared_ptr<const V>{}:
+                        std::make_shared<const V>(std::move(value))).first;
+                }
+                row.signal=found->second;
+            }
         }
         fragments.insert(fragments.end(),std::make_move_iterator(candidates.begin()),std::make_move_iterator(candidates.end()));
     }
@@ -176,7 +191,8 @@ void append_fragment(ScopePlan& plan,const SourceSet& sources,const Fragment& ro
         {"side",row.side},{"thread_id",row.tid},{"metric_id",V()},{"metric_kind","basic_investigation"},{"count",0},
         {"scope",O{{"frame_phase",roles.first},{"frame_role",roles.second}}},{"start_ns",function.start},{"end_ns",function.end},
         {"evidence_refs",A{path,A{function.line,function.end_line}}},{"analysis_depth","shallow"},
-        {"selection_hint",selection},{"selection",selection},{"normalized_function",row.name}};
+        {"selection_hint",selection},{"selection",selection},
+        {"normalized_function",row.name.empty()?normalize(function.name):row.name}};
     plan.scopes.push_back(std::move(scope));
 }
 } // namespace
@@ -244,7 +260,7 @@ Value normal_control_observations(const SourceEntry& source,const Value& metrics
         if(merged.empty()||window.first>merged.back().second)merged.push_back(window);else merged.back().second=std::max(merged.back().second,window.second);
     }
     SourceSet one;one.entries.push_back(source);ScopePlan empty;empty.metrics=V::array();
-    auto candidates=collect_rows(empty,one,V::object(),V::object(),control,true);
+    auto candidates=collect_rows(empty,one,V::object(),V::object(),control,true,false);
     candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const Fragment& row) {
         if(!threads.empty()&&!threads.count(row.tid))return true;
         const auto& function=*row.function;if(function.end<=function.start)return true;
@@ -284,7 +300,9 @@ void plan_unlabelled_scopes(ScopePlan& plan,const SourceSet& sources,const Value
     if(maximum_value&&!integer(maximum_value))throw std::invalid_argument("max_unlabelled_observations must be a positive integer");
     const auto maximum=integer(maximum_value).value_or(2000);
     if(maximum<1)throw std::invalid_argument("max_unlabelled_observations must be a positive integer");
-    auto fragments=collect_rows(plan,sources,range_input,range_policy,control);
+    const auto* frozen_plan=get(range_input,"fragment_plan");
+    auto fragments=collect_rows(plan,sources,range_input,range_policy,control,false,
+        !(frozen_plan&&object(frozen_plan)));
     if(const auto* frozen=get(range_input,"fragment_plan");frozen&&object(frozen)) {
         if(str(*frozen,"schema")!="native-fragment-plan/1"||str(*frozen,"plan_identity").empty())
             throw std::invalid_argument("global fragment plan identity is missing");

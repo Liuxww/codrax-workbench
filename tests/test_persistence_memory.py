@@ -1,5 +1,5 @@
 """Storage bytes and publication gates survive bounded JSON transport."""
-from contextlib import nullcontext
+from contextlib import nullcontext,contextmanager
 from copy import deepcopy
 import hashlib
 import json
@@ -128,16 +128,16 @@ def test_checkpoint_cancellation_cleans_spool_and_preserves_previous_artifacts(t
         state['calls']+=1
         return state['cancel'] or (phase=='encode' and state['calls']>=3)
     def guard():
-        state['cancel']=phase=='gate'
+        state['cancel']=state['cancel'] or phase=='gate'
         return nullcontext()
     if phase=='publish':
-        original=native_checkpoints.atomic_binary
-        def atomic(path,write):
-            def cancel_during_write(destination):
+        original=native_checkpoints._spooled
+        @contextmanager
+        def cancel_before_publish(*args):
+            with original(*args) as prepared:
                 state['cancel']=True
-                return write(destination)
-            return original(path,cancel_during_write)
-        monkeypatch.setattr(native_checkpoints,'atomic_binary',atomic)
+                yield prepared
+        monkeypatch.setattr(native_checkpoints,'_spooled',cancel_before_publish)
     with pytest.raises(native_unit.NativeUnitCancelled):
         native_checkpoints._save_outcome(tmp_path,value,result,guard,cancelled)
     assert {path.name:path.read_bytes() for path in tmp_path.iterdir()}==before

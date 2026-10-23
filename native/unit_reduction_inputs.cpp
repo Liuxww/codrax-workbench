@@ -1,0 +1,286 @@
+#include "unit_reduction_inputs.h"
+#include "unit_json.h"
+#include "native_io_path.h"
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <random>
+#include <stdexcept>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace perfsage::unit {
+namespace {
+void check(const ControlView& control){
+    const volatile std::uint32_t* flag=control.cancelled;
+    if(flag&&*flag)throw std::runtime_error("native receipt loading cancelled");
+}
+struct Span {std::uint64_t offset=0;std::size_t size=0;};
+using Fields=std::map<std::string,Span>;
+
+// Structural indexing only, AFTER the authoritative JSON parser accepted the
+// same bytes. It neither interprets evidence nor accepts a new JSON dialect.
+class Indexer {
+    std::string_view raw_;const ControlView& control_;std::size_t next_poll_=0;
+    void poll(std::size_t at){if(at>=next_poll_){check(control_);next_poll_=at+65536;}}
+    void space(std::size_t& at){while(at<raw_.size()&&std::string_view(" \r\n\t").find(raw_[at])!=std::string_view::npos){poll(at);++at;}}
+    std::size_t quoted(std::size_t at){
+        ++at;
+        while(at<raw_.size()) {poll(at);const auto c=raw_[at++];if(c=='"')return at;if(c=='\\')++at;}
+        throw std::logic_error("verified snapshot string index failed");
+    }
+    std::size_t value(std::size_t at){
+        const char first=raw_.at(at);
+        if(first=='"')return quoted(at);
+        if(first=='{'||first=='['){
+            std::size_t depth=1;++at;
+            while(at<raw_.size()) {
+                poll(at);const char c=raw_[at];
+                if(c=='"'){at=quoted(at);continue;}
+                ++at;if(c=='{'||c=='[')++depth;
+                else if((c=='}'||c==']')&&!--depth)return at;
+            }
+        } else {
+            while(at<raw_.size()&&std::string_view(",]} \r\n\t").find(raw_[at])==std::string_view::npos){poll(at);++at;}
+            return at;
+        }
+        throw std::logic_error("verified snapshot value index failed");
+    }
+public:
+    Indexer(std::string_view raw,const ControlView& control):raw_(raw),control_(control){}
+    Fields object(std::size_t at){
+        next_poll_=0;check(control_);
+        space(at);if(at>=raw_.size()||raw_[at]!='{')return {};
+        Fields fields;++at;space(at);
+        if(raw_[at]=='}')return fields;
+        for(;;){
+            const auto key_begin=at;const auto key_end=quoted(at);
+            auto key=parse_verified_json(raw_.substr(key_begin,key_end-key_begin),control_).text();
+            at=key_end;space(at);++at;space(at);
+            const auto begin=at;at=value(at);fields.emplace(std::move(key),Span{begin,at-begin});
+            space(at);if(raw_[at++]=='}')break;space(at);
+        }
+        return fields;
+    }
+};
+
+std::FILE* temporary_file(const std::filesystem::path& workspace){
+#ifdef _WIN32
+    // CRT tmpfile may target a drive root. Use the user's temporary directory,
+    // exclusive creation, no inheritance and OS deletion even after a crash.
+    const auto root=workspace.empty()?std::filesystem::temp_directory_path():workspace;std::random_device random;
+    for(unsigned attempt=0;attempt<32;++attempt){
+        const auto path=root/(L"perfsage-reduce-"+std::to_wstring(random())+L"-"+std::to_wstring(random())+L".tmp");
+        int fd=-1;
+        if(_wsopen_s(&fd,path.c_str(),_O_RDWR|_O_CREAT|_O_EXCL|_O_BINARY|_O_TEMPORARY|_O_NOINHERIT,
+                _SH_DENYRW,_S_IREAD|_S_IWRITE)!=0)continue;
+        auto* file=_fdopen(fd,"w+b");if(file)return file;
+        _close(fd);throw std::runtime_error("native reduction snapshot stream unavailable");
+    }
+#else
+    std::FILE* file=nullptr;
+    if(workspace.empty())file=std::tmpfile();
+    else {
+        const auto name=(workspace/".perfsage-reduce-XXXXXX").u8string();
+        std::vector<char> writable(name.begin(),name.end());writable.push_back('\0');
+        const auto fd=::mkstemp(writable.data());
+        if(fd<0)throw std::runtime_error("native reduction workspace storage unavailable");
+        if(::unlink(writable.data())!=0){::close(fd);throw std::runtime_error("native reduction snapshot unlink failed");}
+        file=::fdopen(fd,"w+b");if(!file)::close(fd);
+    }
+    if(file) {
+        if(::fcntl(::fileno(file),F_SETFD,FD_CLOEXEC)==0)return file;
+        std::fclose(file);
+    }
+#endif
+    throw std::runtime_error("native reduction snapshot storage unavailable");
+}
+std::uint64_t tell(std::FILE* file){
+#ifdef _WIN32
+    const auto at=_ftelli64(file);
+#else
+    const auto at=ftello(file);
+#endif
+    if(at<0)throw std::runtime_error("native reduction snapshot position failed");
+    return std::uint64_t(at);
+}
+void seek(std::FILE* file,std::uint64_t offset){
+    if(offset>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))throw std::runtime_error("native reduction snapshot offset overflow");
+#ifdef _WIN32
+    const auto status=_fseeki64(file,std::int64_t(offset),SEEK_SET);
+#else
+    const auto status=fseeko(file,static_cast<off_t>(offset),SEEK_SET);
+#endif
+    if(status)throw std::runtime_error("native reduction snapshot seek failed");
+}
+}
+struct ReductionInputStore::Impl {
+    struct Document {
+        std::uint64_t base=0;std::size_t bytes=0,identity_root=0;Fields fields,analysis,receipt,payload;
+        std::vector<std::string> shared;bool budget_shared=false,payload_object=false,captured=false;
+    };
+    ControlView control;std::filesystem::path workspace;mutable std::mutex mutex;std::FILE* file=nullptr;std::vector<Document> documents;
+    std::map<std::string,std::vector<std::size_t>> byte_candidates;
+    Impl(std::size_t count,const ControlView& view,std::string_view directory):control(view),documents(count){
+        if(!directory.empty()) {
+            const std::string path(directory);
+            if(path.find('\0')!=std::string::npos||!std::filesystem::u8path(path).is_absolute())
+                throw std::invalid_argument("invalid native reduction workspace");
+            workspace=perfsage::native_io_path(path);
+        }
+    }
+    ~Impl(){if(file)std::fclose(file);}
+    std::string bytes(const Document& doc,const Span& span)const {
+        check(control);seek(file,doc.base+span.offset);std::string raw(span.size,'\0');
+        for(std::size_t at=0;at<raw.size();) {
+            check(control);const auto size=std::min<std::size_t>(65536,raw.size()-at);
+            if(std::fread(raw.data()+at,1,size,file)!=size)throw std::runtime_error("native reduction snapshot read failed");
+            at+=size;
+        }
+        return raw;
+    }
+    const Document& document(std::size_t position)const {
+        const auto& doc=documents.at(position);
+        if(!doc.captured)throw std::logic_error("native reduction snapshot missing verified input");
+        return doc;
+    }
+};
+ReductionInputStore::ReductionInputStore(std::size_t count,const ControlView& control,std::string_view workspace):impl_(std::make_unique<Impl>(count,control,workspace)){}
+ReductionInputStore::~ReductionInputStore()=default;
+void ReductionInputStore::capture(std::size_t position,std::string_view raw,std::string_view verified_digest){
+    auto& state=*impl_;Indexer index(raw,state.control);
+    auto fields=index.object(0);Fields analysis,receipt,payload;std::vector<std::string> shared;bool budget_shared=false,payload_object=false;
+    if(const auto found=fields.find("analysis");found!=fields.end())analysis=index.object(std::size_t(found->second.offset));
+    if(const auto found=fields.find("receipt");found!=fields.end())receipt=index.object(std::size_t(found->second.offset));
+    if(const auto found=receipt.find("payload");found!=receipt.end()) {
+        payload_object=raw[std::size_t(found->second.offset)]=='{';
+        if(payload_object)payload=index.object(std::size_t(found->second.offset));
+    }
+    if(const auto found=fields.find("checkpoint_codec");found!=fields.end()) {
+        const auto codec=parse_verified_json(raw.substr(std::size_t(found->second.offset),found->second.size),state.control);
+        for(const auto& key:std::get<facts::Array>(codec.at("receipt_payload_from_analysis").data))shared.push_back(key.text());
+        budget_shared=codec.at("schema").text()=="native-checkpoint-shared-fields/2";
+    }
+    std::lock_guard<std::mutex> guard(state.mutex);
+    auto& doc=state.documents.at(position);
+    if(doc.captured)throw std::logic_error("native reduction snapshot captured twice");
+    if(!state.file)state.file=temporary_file(state.workspace);
+    // Captures run only during the validation pass; readers start afterwards.
+    const auto base=tell(state.file);
+    std::size_t identity_root=position;
+    const std::string digest(verified_digest);
+    // The digest only selects candidates. Prove equality against the current
+    // verified bytes while they are still in memory, reading each candidate
+    // sequentially. Never alternate thousands of seeks between two large
+    // records, and never substitute hash equality for byte equality.
+    if(const auto bucket=state.byte_candidates.find(digest);bucket!=state.byte_candidates.end()) {
+        std::array<char,65536> buffer;
+        for(const auto candidate:bucket->second) {
+            const auto& previous=state.document(candidate);
+            if(previous.bytes!=raw.size())continue;
+            seek(state.file,previous.base);bool equal=true;
+            for(std::size_t at=0;at<raw.size();) {
+                check(state.control);const auto count=std::min(buffer.size(),raw.size()-at);
+                if(std::fread(buffer.data(),1,count,state.file)!=count)
+                    throw std::runtime_error("native reduction snapshot read failed");
+                if(!std::equal(buffer.begin(),buffer.begin()+count,raw.data()+at)){equal=false;break;}
+                at+=count;
+            }
+            if(equal){identity_root=previous.identity_root;break;}
+        }
+        seek(state.file,base);
+    }
+    for(std::size_t at=0;at<raw.size();) {
+        check(state.control);const auto size=std::min<std::size_t>(65536,raw.size()-at);
+        if(std::fwrite(raw.data()+at,1,size,state.file)!=size)throw std::runtime_error("native reduction snapshot write failed");
+        at+=size;
+    }
+    doc.base=base;doc.bytes=raw.size();doc.identity_root=identity_root;
+    doc.fields=std::move(fields);doc.analysis=std::move(analysis);
+    doc.receipt=std::move(receipt);doc.payload=std::move(payload);doc.shared=std::move(shared);
+    doc.budget_shared=budget_shared;
+    doc.payload_object=payload_object;doc.captured=true;
+    if(identity_root==position)state.byte_candidates[digest].push_back(position);
+}
+Value ReductionInputStore::load(std::size_t position)const {
+    auto& state=*impl_;std::lock_guard<std::mutex> guard(state.mutex);const auto& doc=state.document(position);
+    std::string raw="{";bool first=true;
+    // The v2 codec also restores continuation's budget. Include the original
+    // continuation for this complete conflict-check view; reduction_input()
+    // deliberately reads only receipt/payload and never expands that budget.
+    for(const auto* name:{"schema","analysis","receipt","continuation","checkpoint_codec"}) {
+        if(std::string_view(name)=="continuation"&&!doc.budget_shared)continue;
+        const auto found=doc.fields.find(name);if(found==doc.fields.end())continue;
+        if(!first)raw+=',';first=false;
+        raw+='"';raw+=name;raw+="\":";raw+=state.bytes(doc,found->second);
+    }
+    raw+='}';return parse_verified_checkpoint(raw,state.control);
+}
+Value ReductionInputStore::analysis(std::size_t position,const std::vector<std::string>& fields)const {
+    auto& state=*impl_;std::lock_guard<std::mutex> guard(state.mutex);const auto& doc=state.document(position);
+    if(fields.empty()) {
+        const auto found=doc.fields.find("analysis");
+        return found==doc.fields.end()?Value():parse_verified_json(state.bytes(doc,found->second),state.control);
+    }
+    std::string raw="{";bool first=true;
+    for(const auto& name:fields) {
+        const auto found=doc.analysis.find(name);if(found==doc.analysis.end())continue;
+        if(!first)raw+=',';first=false;
+        raw+=Value(name).json();raw+=':';raw+=state.bytes(doc,found->second);
+    }
+    raw+='}';return parse_verified_json(raw,state.control);
+}
+Value ReductionInputStore::reduction_input(std::size_t position)const {
+    auto& state=*impl_;std::lock_guard<std::mutex> guard(state.mutex);const auto& doc=state.document(position);
+    std::string raw="{\"analysis\":{";bool first=true;
+    const auto append=[&](const std::string& key,const Span& span) {
+        if(!first)raw+=',';first=false;raw+=Value(key).json();raw+=':';raw+=state.bytes(doc,span);
+    };
+    if(const auto found=doc.analysis.find("comparison_contract");found!=doc.analysis.end())append(found->first,found->second);
+    raw+="},\"receipt\":{";first=true;
+    for(const auto* key:{"schema","unit_identity","analysis_unit_identity","analysis_fingerprint","kind","run_id","source_identities"})
+        if(const auto found=doc.receipt.find(key);found!=doc.receipt.end())append(found->first,found->second);
+    if(const auto found=doc.receipt.find("payload");found!=doc.receipt.end()) {
+        if(!doc.payload_object)append(found->first,found->second); // Preserve invalid business-input errors.
+        else {
+            if(!first)raw+=',';raw+="\"payload\":{";first=true;
+            for(const auto& field:doc.payload)append(field.first,field.second);
+            // The authoritative reader already checked these aliases. This
+            // pass owns only the receipt view, so no second analysis copy is
+            // needed to materialize the same immutable payload fields.
+            for(const auto& key:doc.shared)append(key,doc.analysis.at(key));
+            raw+='}';
+        }
+    }
+    raw+="}}";return parse_verified_json(raw,state.control);
+}
+bool ReductionInputStore::identical_bytes(std::size_t first,std::size_t second)const {
+    auto& state=*impl_;std::lock_guard<std::mutex> guard(state.mutex);
+    const auto& left=state.document(first);const auto& right=state.document(second);
+    check(state.control);return left.identity_root==right.identity_root;
+}
+std::shared_ptr<const Value> ReductionAnalyses::read(std::size_t index,const std::vector<std::string>& fields)const {
+    const auto& entry=entries_.at(index);
+    if(store_)return std::make_shared<const Value>(store_->analysis(entry.position,fields));
+    return {entry.value,[](const Value*){}};
+}
+const Value* ReductionAnalyses::Range::Iterator::operator*()const {
+    if(!current)current=range->source->read(position,range->fields);
+    return current.get();
+}
+ReductionAnalyses::Range ReductionAnalyses::select(std::initializer_list<const char*> fields)const {
+    Range range{this,{}};for(const auto* field:fields)range.fields.emplace_back(field);return range;
+}
+}

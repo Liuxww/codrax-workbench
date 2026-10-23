@@ -11,11 +11,15 @@ import json
 
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
+from .tool_transport import context,apply_updates,restore_preanalysis,application_plan
 
 
 def _native(action,outcome,cancelled,**fields):
-    return native_unit.tools(dict(schema='native-analysis-tools-request/1',action=action,
-                                   outcome=outcome,**fields),cancelled=cancelled)
+    if action=='apply':fields=dict(fields,plan=application_plan(fields['plan']))
+    result=native_unit.tools(dict(schema='native-analysis-tools-request/1',
+        action='apply_updates' if action=='apply' else action,
+        outcome=context(outcome,applying=action=='apply'),**fields),cancelled=cancelled)
+    return apply_updates(outcome,result) if action=='apply' else restore_preanalysis(outcome,result)
 
 
 class ToolSession:

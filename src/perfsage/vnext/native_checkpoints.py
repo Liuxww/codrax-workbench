@@ -131,6 +131,7 @@ def _load_outcome(reference):
     except (UnicodeError,ValueError) as exc:
         raise native_unit.NativeUnitRejected('native checkpoint contains invalid UTF-8/JSON') from exc
     if not isinstance(value,dict):raise native_unit.NativeUnitRejected('native checkpoint is not an outcome object')
+    del data  # Release transport bytes before expanding independent shared fields.
     value=decode_checkpoint(value)
     receipt=value.get('receipt') or {}
     if not isinstance(receipt,dict):

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from threading import Condition, Thread
 import logging
 from time import monotonic
+from time import sleep
 from .source_lifecycle import SourceCapacityError
 
 LOG=logging.getLogger('perfsage.vnext')
@@ -21,28 +22,44 @@ def resident_batch_bytes(sources, byte_capacity):
 
 @contextmanager
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
-                     byte_capacity=None, can_admit=lambda: True, max_job_slots=None):
-    """Return compute slots on completion; keep raw bytes until ordered release."""
+                     byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
+                     ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
+                     completion_slots=None):
+    """Bound compute/completion overlap; retain raw bytes until ordered release.
+
+    Phased callers receive an idempotent callback after native computation.
+    Completion retains its own CPU allowance and a bounded residency window.
+    """
     capacity = max(1, capacity)
     if max_job_slots is not None and (type(max_job_slots) is not int or max_job_slots<1):
         raise ValueError('max_job_slots must be a positive integer')
+    if completion_slots is not None and (type(completion_slots) is not int or completion_slots<1):
+        raise ValueError('completion_slots must be a positive integer')
     job_limit=capacity if max_job_slots is None else min(capacity,max_job_slots)
+    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s',
+                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity)
     if not parallel or capacity == 1:
         def serial():
             for job in jobs:
                 check()
                 resident_batch_bytes(job['batch']['sources'],byte_capacity)
-                result=prepare(job,job_limit)
+                while not ready(job):check();sleep(.05)
+                result=(prepare(job,job_limit,lambda:None) if completion_slots is not None else
+                        prepare(job,job_limit))
                 try:
                     check();yield job,result
-                finally:release(result)
+                finally:
+                    try:release(result)
+                    finally:retire(job)
         iterator=serial()
         try:yield iterator
         finally:iterator.close()
         return
     pool=ThreadPoolExecutor(max_workers=capacity,thread_name_prefix='case-prepare')
-    guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0
+    guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0;pending_slots=0
+    submitted=set();order={id(job):index for index,job in enumerate(jobs)}
     stopped=False;admission_error=None
+    peak_slots=0;peak_units=0
     wait_reason=None;wait_started=0.
 
     def record_wait(reason):
@@ -50,36 +67,65 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         if reason==wait_reason:return
         now=monotonic()
         if wait_reason is not None:
-            LOG.warning('stage=case_admission_wait status=ended reason=%s elapsed_s=%.6f '
-                'capacity=%d reserved_slots=%d resident_bytes=%d',wait_reason,now-wait_started,
+            LOG.warning('stage=case_admission_wait status=ended reason=%s elapsed_s=%.6f run_id=%s '
+                'capacity=%d reserved_slots=%d resident_bytes=%d',wait_reason,now-wait_started,run_id,
                 capacity,reserved,resident_bytes)
         wait_reason=reason;wait_started=now
         if reason is not None:
-            LOG.warning('stage=case_admission_wait status=waiting reason=%s '
-                'capacity=%d reserved_slots=%d resident_bytes=%d',reason,capacity,reserved,resident_bytes)
+            LOG.warning('stage=case_admission_wait status=waiting reason=%s run_id=%s '
+                'capacity=%d reserved_slots=%d resident_bytes=%d',reason,run_id,capacity,reserved,resident_bytes)
 
     def coordinate():
-        nonlocal cursor,reserved,resident_bytes,admission_error
+        nonlocal cursor,reserved,resident_bytes,pending_slots,admission_error,peak_slots,peak_units
         try:
             with guard:
                 while not stopped:
                     for future in list(active):
-                        if future.done():reserved-=active.pop(future)
+                        if future.done():
+                            lease=active.pop(future);reserved-=lease['held'];lease['held']=0
                     while cursor<len(jobs) and reserved<capacity and not stopped:
                         check()
+                        # Ready later units may compute while an earlier raw
+                        # transfer is slow. Leave enough room for that earlier
+                        # unit: ordered tool admission can otherwise deadlock
+                        # when all slots belong to later units waiting for it.
+                        head_ready=ready(jobs[cursor])
+                        head_slots=0 if head_ready else min(job_limit,max(1,len(jobs[cursor]['batch']['sources'])))
+                        room=capacity-reserved-head_slots
+                        candidate=(next((index for index in range(cursor,len(jobs))
+                                        if index not in submitted and ready(jobs[index])),None)
+                                   if ready_bypass else cursor if head_ready else None)
+                        if candidate is None or room<1:
+                            record_wait('source_prefetch');break
+                        if completion_slots is not None:
+                            room=min(room,capacity+job_limit-pending_slots-head_slots)
+                            if room<1:
+                                record_wait('completion_backpressure');break
+                        job=jobs[candidate]
                         if not can_admit():
                             record_wait('memory_headroom');break
-                        job=jobs[cursor]
                         weight=resident_batch_bytes(job['batch']['sources'],byte_capacity)
                         if byte_capacity is not None:
                             if resident_bytes+weight>byte_capacity:
                                 record_wait('resident_storage');break
                         record_wait(None)
-                        slots=min(capacity-reserved,job_limit,max(1,len(job['batch']['sources'])))
-                        future=pool.submit(prepare,job,slots)
-                        active[future]=slots;reserved+=slots;resident_bytes+=weight
-                        pending.append((job,future,weight));cursor+=1
+                        slots=min(room,job_limit,max(1,len(job['batch']['sources'])))
+                        lease={'held':slots}
+                        def complete_compute(lease=lease,retained=min(slots,completion_slots or slots)):
+                            nonlocal reserved
+                            with guard:
+                                returned=max(0,lease['held']-retained)
+                                lease['held']-=returned;reserved-=returned
+                                guard.notify_all()
+                        future=(pool.submit(prepare,job,slots,complete_compute) if completion_slots is not None else
+                                pool.submit(prepare,job,slots))
+                        active[future]=lease;reserved+=slots;resident_bytes+=weight;pending_slots+=slots
+                        peak_slots=max(peak_slots,reserved);peak_units=max(peak_units,len(active))
+                        pending.append((job,future,weight,slots));pending.sort(key=lambda item:order[id(item[0])])
+                        submitted.add(candidate)
+                        while cursor in submitted:cursor+=1
                         guard.notify_all()
+                    if cursor<len(jobs) and reserved>=capacity:record_wait('compute_slots')
                     if cursor==len(jobs) and not active:return
                     guard.wait(.05)
         except BaseException as exc:
@@ -89,30 +135,38 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
 
     owner=Thread(target=coordinate,name='case-admission',daemon=True);owner.start()
     def consume():
-        nonlocal resident_bytes
+        nonlocal resident_bytes,pending_slots
+        expected=0
         while True:
             with guard:
-                while not pending:
+                while not pending or order[id(pending[0][0])]!=expected:
                     if admission_error is not None:raise admission_error
-                    if cursor==len(jobs):return
+                    if cursor==len(jobs) and not pending:return
                     guard.wait(.05);check()
-                job,future,weight=pending[0]
+                job,future,weight,slots=pending[0]
             while not future.done():
                 wait([future],timeout=.1);check()
             result=future.result()
-            with guard:pending.pop(0)
+            with guard:pending.pop(0);expected+=1
             try:
                 check();yield job,result
             finally:
-                release(result)
-                with guard:resident_bytes-=weight;guard.notify_all()
+                try:release(result)
+                finally:
+                    retire(job)
+                    with guard:
+                        resident_bytes-=weight;pending_slots-=slots;guard.notify_all()
     iterator=consume()
     try:yield iterator
     finally:
         iterator.close()
         with guard:stopped=True;guard.notify_all()
         owner.join()
-        for _,future,_ in pending:future.cancel()
+        for _,future,_,_ in pending:future.cancel()
         pool.shutdown(wait=True)
-        for _,future,_ in pending:
-            if not future.cancelled() and future.exception() is None:release(future.result())
+        for job,future,_,_ in pending:
+            try:
+                if not future.cancelled() and future.exception() is None:release(future.result())
+            finally:retire(job)
+        LOG.warning('stage=case_admission status=finished run_id=%s capacity=%d parallel=%s admitted=%d peak_units=%d peak_reserved_slots=%d',
+                    run_id,capacity,parallel,cursor,peak_units,peak_slots)

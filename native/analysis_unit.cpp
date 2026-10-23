@@ -2,6 +2,7 @@
 #include "unit_cross_frame_opportunities.h"
 #include "analysis_unit_contract.h"
 #include "native_result_transport.h"
+#include "unit_reduction_inputs.h"
 #include "unit_json.h"
 #include "unit_completion.h"
 #include "unit_finding_projection.h"
@@ -911,15 +912,40 @@ Value execute_unit(const Value& request,const ControlView& input_control){
 
 namespace {
 struct Output {std::string text;};
+void compact_transport(Value& value,const std::uint32_t* stop){
+    auto* fields=std::get_if<Object>(&value.data);
+    if(!fields||value.at("schema").text()!="native-analysis-unit-result/1")return;
+    const auto a=fields->find("analysis"),r=fields->find("receipt");
+    if(a==fields->end()||r==fields->end())return;
+    auto* analysis=std::get_if<Object>(&a->second.data);
+    auto* receipt=std::get_if<Object>(&r->second.data);
+    if(!analysis||!receipt)return;
+    const auto p=receipt->find("payload");if(p==receipt->end())return;
+    auto* payload=std::get_if<Object>(&p->second.data);if(!payload)return;
+    Array shared;std::size_t visits=0;
+    for(auto it=payload->begin();it!=payload->end();){
+        const auto found=analysis->find(it->first);
+        const auto* array=std::get_if<Array>(&it->second.data);
+        const auto* object=std::get_if<Object>(&it->second.data);
+        if(found!=analysis->end()&&((array&&!array->empty())||(object&&!object->empty()))&&
+                external_tools::same_transport_value(it->second,found->second,stop,visits)){
+            shared.emplace_back(it->first);it=payload->erase(it);
+        }else ++it;
+    }
+    if(!shared.empty())value["checkpoint_codec"]=Object{{"schema","native-checkpoint-shared-fields/1"},
+        {"receipt_payload_from_analysis",std::move(shared)}};
+}
 } // namespace
 int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
         PerfsageAnalysisUnitResult* result,bool reduce,std::size_t limit,
         ResultProgressObserver observer,void* observer_context) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
+    bool shared_transport=false;
     const auto publish=[&](Value value,bool observe_cancellation=true){
         auto owner=std::make_unique<Output>();
         const auto* stop=observe_cancellation?cancelled:nullptr;
+        if(shared_transport&&observe_cancellation)compact_transport(value,stop);
         owner->text=facts::bounded_result_json(value,stop,
             observe_cancellation?limit:facts::result_transport_limit);
         facts::check_result_append(0,owner->text.size(),facts::result_transport_limit);
@@ -932,6 +958,9 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         ReductionProgress progress;progress.callback=observer;progress.context=observer_context;
         ControlView control{cancelled};control.progress=observer?&progress:nullptr;
         check(control);auto request=parse_json({bytes,size});check(control);
+        const auto codec=field(request,"transport_codec").text();
+        if(!codec.empty()&&codec!="native-checkpoint-shared-fields/1")throw std::invalid_argument("unsupported native result transport codec");
+        shared_transport=!codec.empty();
         memory.context(field(request,"unit_identity"));
         memory.mark("request_decoded");
         if(request.at("schema").text()=="native-report-version-comparison/1")publish(grouping::project_version_categories(request));
@@ -943,7 +972,9 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             if(text(field(request,"schema"),"reduce.schema")!="native-analysis-unit-reduce/1")throw std::invalid_argument("invalid native reduce schema");
             const auto& references=field(request,"receipts");array(references,"receipts");
             control=execution_control(request,control);
-            auto output=reduce_receipts(references,field(request,"frozen_input"),control);check(control);
+            const auto workspace=request.at("reduction_workspace").null()?std::string():
+                text(request.at("reduction_workspace"),"reduction_workspace");
+            auto output=reduce_receipts_in_workspace(references,field(request,"frozen_input"),control,workspace);check(control);
             memory.mark("receipts_reduced");
             if(control.progress)control.progress->enter("output_encoding");
             publish(std::move(output));
@@ -971,6 +1002,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
 } // namespace perfsage::unit
 
 PERFSAGE_KERNEL int perfsage_analysis_unit_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_analysis_unit_transport_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
     return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
         perfsage::facts::result_transport_limit);

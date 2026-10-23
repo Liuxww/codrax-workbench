@@ -1,5 +1,143 @@
 # PerfSage 接口契约与验收 V1
 
+## 2026-10-23 计算槽位与完成阶段解耦（方案 06）
+
+Python prepared_batches 的可选 completion_slots 契约向 prepare 提供幂等的
+complete_compute 回调。原生整单元 execute 返回后，或复用已完成检查点时调用；
+计算失败由 future 完成统一回收，不提前归还。生产调用保留一个完成阶段槽位供
+工具调用、编码和检查点写入，其他槽位允许后续整单元使用。用例及目标／基线来源
+集合不拆分，工具准入、预算、结果消费和发布顺序不变。
+
+提前归还不释放来源和驻留字节；它们仍在原有序消费后的 release/retire 点释放。
+尚未释放的单元初始槽位权重总和不超过 capacity + max_job_slots，并为未就绪的
+队首保留准入空间；实际内存 can_admit 与驻留字节预算仍逐次检查。
+取消／失败先停止接纳、排空计算与完成阶段，再回收资源。共享缓存和单 worker
+继续串行。未提供新参数的 prepare(job, slots) 调用保持原行为，无持久格式变化。
+
+## 2026-10-23 规划重复计算消除（方案 05）
+
+实际 Trace 路径的 fragment inventory 已保存完整原生事实，正式分析通过原有
+native-fact-asset/1 恢复，不再新增第二套转换缓存。C++ unit_fragments 的候选成员扫描
+仍完整保留；只对最终保留的候选生成归一化名称，并按保留候选的线程汇总状态提示。
+有冻结全局计划的正式分析复用原计划统计，正常对照只需要候选成员，两者不再重新
+汇总整个线程的 aggregate_signal；选中观测仍产生原来的 normalized_function。
+不信任全局计划中的未验证候选，来源身份、成员、时长、预算和缺失选择校验保持。
+候选顺序、fallback 前 20、排除 android.anim、MAD／优先级和完整输出保持。
+无跨语言 ABI、事实缓存版本、持久格式或新增 Python 分析规则。
+全局候选目录的临时分组写入复用最近使用的文件句柄；同时打开的上限仍为 32，
+每组记录字节和到达顺序不变，不改变外部排序、全局统计及完整选择验证。
+
+## 2026-10-23 检查点预算无损引用（方案 03）
+
+持久存储 codec 新增 `native-checkpoint-shared-fields/2`：保留原
+`receipt_payload_from_analysis`，允许空列表，且必须包含布尔真值
+`continuation_budget_from_receipt`。仅当 receipt.budget_receipt 与
+continuation.budget_receipt 是逐类型、逐值完全相同且编码至少 512 字节的非空容器时，
+存储一次 receipt.budget_receipt，省略 continuation 的副本。不同数值类型、有符号零、
+顺序不同的数组或未知扩展字段差异均不合并；不裁剪预算、事实或等待树。
+
+Python 存储编码／恢复属于 IO；C++ verified reader 负责本身读取边界的严格 codec 校验。
+两端继续读取无 codec 和 v1 文件；v2 拒绝未知元数据、无效布尔值、缺失或非容器来源、
+已有目标字段，恢复独立可变对象。完整结果、匹配范围、规则优先级、预算、事实缓存版本
+和原生 ABI 不变。文件字节、大小、SHA256 和链接该文件的 asset_ref 摘要会自然改变。
+v1 传输 codec 不变，v2 仅用于持久检查点；旧原生库不能读取 v2，必须配套部署新库，
+不自动改写已有检查点。恢复仍执行完整 SHA256／身份检查和原发布门禁。
+
+有界汇总 ReductionInputStore 保留已验证 v2 字节及共享字段索引；常规归并不展开恢复预算。
+完整重复冲突比较视图按需加载 continuation 以还原 v2，再比较原完整 receipt/analysis，
+不能仅凭引用、SHA 或共享标记认定不同业务内容相同。
+
+## 2026-10-22 结果工具传输与原始输入预取
+
+普通 native-analysis-unit-request/1 的 Python 绑定在传输副本上声明
+transport_codec=native-checkpoint-shared-fields/1，不修改持久请求及其身份。
+C++ 在 JSON 编码前按类型和完整值比较，移除 receipt.payload 与 analysis 完全一致的
+非空容器，复用已有共享字段 codec；Python 接收时恢复独立可变对象，返回结构完全一致。
+新增可查询能力 perfsage_analysis_unit_transport_abi()=1，未构建能力时报错，不静默回退。
+原 ABI-1 入口未声明 codec 的调用者仍收到原完整编码；结果字节上限、取消与所有权保持。
+检查点读取在展开共享字段之前释放原始传输字节；流式 JSON 的有界 C 编码探测扩大到
+2048 节点，字符探测额度及每个 UTF-8 输出块最大64KiB不变，磁盘字节和顺序保持。
+
+外部工具继续由 C++ unit_tools 的同一 plan/apply 规则执行准入、预算、绑定校验与结果
+应用。Python tool_transport 仅投影工具所需的 sources、metrics、findings、操作质量与
+比较契约，以及 receipt 的身份、配置和 candidate_facts；未知扩展、其他分析数据、
+continuation 不进入工具往返且保留原值。apply_updates 返回 native-tool-updates/1：
+按原 finding 顺序与 observation_id 绑定的更新字段、result 的 model_candidates /
+kernel_wait_context 两个叶字段、原生完成状态及工具汇总、receipt.external_tools。
+plan不传每个finding的result、hypotheses和非IO等待图；原生选定请求后，Python按原生
+observation_id恢复原完整preanalysis，不选择候选。apply传输计划省略原生校验明确忽略
+的preanalysis，完整计划身份、来源、初步结论及IO记录仍校验；工具实际接收内容与原来一致。
+仅返回实际变化的 finding 字段，比较在 C++ 完成。Python 验证身份、数量、字段集合后
+组装，不能选择候选或重算状态。apply 的 preanalysis
+不参与原生计划复核，传输仅保留可更新的 result 叶；plan 仍提供完整 preanalysis。
+旧显式 plan/apply 路径作为行为对照保留；不新增静默回退。原生 ABI、分析输出、预算、
+匹配范围、检查点格式及缓存版本不变；需要部署包含 apply_updates 的原生构建。
+
+VersionSourceLifecycle.prefetch(jobs,workers,check,needed) 是进程内可选获取能力，非
+业务规则扩展。SourcePrefetch 在独立线程中通过既有有界下载池获取原始输入和来源描述，
+不创建解析事实或改变分组。原始输入按既有 resident_batch_bytes 保守计重，所有在途与
+已就绪单元共用 residency_limit，额度到有序 retire 才归还；实际 UploadSink 项目容量、
+单文件限制和校验保持。prepared_batches 仅对 ready 单元预约计算槽位，下载等待不占
+槽位。已保存单元不投机获取或预解码大检查点，恢复仍由原路径读取资产、预算和续点；
+工具恢复需要原始输入时仍通过既有 acquire 路径获取。取消停止预取、排空生产者，不删除
+可恢复输入；原始输入保留至显式释放。无预取能力的调用者保持原获取方式。
+
+无有序工具／提交回调时，前序下载未就绪可接纳后序ready单元计算，消费顺序仍保持。后序接纳
+始终给最早未接纳单元留下不超过原每单元上限的启动空间，防止所有计算槽位被等待
+前序的后序单元占满。该空间不是下载占用的计算租约；ready后沿原额度启动。
+有序工具／回调路径保留输入顺序接纳，避免后序等待者持有大结果耗尽前序启动所需内存；
+原始输入预取仍独立并行，不在Python维持另一套预算或改变工具准入顺序。
+
+case_admission 日志记录 run_id、实际 capacity、parallel、每单元槽位上限、单元数、
+峰值单元与槽位；等待区分 source_prefetch / memory_headroom / resident_storage /
+compute_slots。native_transport 分别记录请求编码、原生调用、拷贝释放、解码耗时和
+输入输出字节，时间仍可嵌套，不与 native_execute 相加；槽位占用不表示 CPU 利用率。
+
+# 2026-10-23：有界 Trace 汇总输入与离线体积分析
+
+本轮只处理检查点体积诊断与汇总输入驻留，不裁剪分析结果、匹配范围、预算或恢复状态。
+`checkpoint_profile.profile_checkpoint`／`scripts/profile_native_checkpoints.py` 以 64 KiB
+读取缓冲统计原 JSON UTF-8 字段跨度、数组数量和大字段的精确字节重复候选；数组成员按
+`[]` 合并路径，路径表设上限。父子字段大小有包含关系，不能相加；相同字节仅是诊断，
+不授权删除。工具不解析 Trace、不修改输入，不推断生产 355 MB 检查点的字段分布。
+
+生产多单元 `kind=trace` 且全部为 `native-analysis-unit-reference/1` 时，C++ `ReductionInputStore`
+在既有散列／UTF-8／JSON／共享字段验证阶段保存同一批已验证字节，建立 analysis 字段跨度。
+临时快照私有、不可继承、自动删除，后续不重开公共检查点或 Trace；输入在验证后被改动
+不影响本次冻结视图。所有文件／头部验证仍先于业务归并，异常和结果按原输入顺序交付。
+
+Python 汇总组合入口通过 transient `reduction_workspace` 传入任务工作区绝对路径，
+不放进 frozen_input、配置、缓存身份或持久收据。原生层在该位置独占创建临时文件，
+POSIX 创建后立即 unlink 并设置 close-on-exec；Windows 使用不继承与 delete-on-close。
+不让生产路径默认落到可能为 tmpfs 的系统临时目录。未提供该字段的旧 ABI 调用仍使用
+其显式默认临时位置；指定位置不可用时明确失败，不转用其他盘或静默退回内存驻留。
+这不是新缓存或持久检查点格式，不改变 SHA-256、身份、continuation 或恢复收据。
+
+验证结束后只长期保留后续摘要消费者需要的 comparison_measurements、工作证据摘要、
+跨帧机会摘要及单元身份。主归并一次读取一个单元的收据 payload、身份和匹配契约，
+不读取其 findings、configuration 或恢复预算；共享字段直接装配到该只读 payload 视图，
+避免为恢复别名同时构造一份完整 analysis。重复单元必要时读取两份完整快照
+进行原完整冲突判断。`ReductionAnalyses` 的迭代器只拥有当前业务文档，库存、来源、匹配
+契约、片段和正向证据等后续阶段按字段读取；最终业务投影仍保留未知扩展字段和原去重规则。
+匹配、根因、统计、optional evidence 的准入／预算仍由原内核实现裁决。
+
+正向证据补充阶段仅保留原消费者读取的 scope_identity／两组 hypotheses 及应用关联
+完整性，完整 finding 用不可变单元／行位置定位；遇到重复 observation 才读取原行做原有
+完整 legacy 业务投影比较。result、等待树和 native_frame_work_facts 不因该索引再次长期
+驻留。全局统计去重、冲突处理和第一条结论规则不变。
+
+捕获阶段用已经验证的 SHA-256 选择候选，趁当前原始字节仍在内存时顺序读取候选、逐块
+精确比较；散列只负责路由，不代替相等验证，也不在两个大文件位置间逐块反复跳读。
+所有原头部和文件验证仍然执行。只有完整屏障结束、fingerprint 相同，业务阶段才使用
+已证明的完整字节相等性，避免同时展开两份大文档。不同字节仍执行原完整业务冲突判断，
+空白、键顺序或仅 continuation 的差别不会新增业务冲突。每个 64 KiB 块检查取消。
+
+单输入已经有界，保留原路径避免额外 IO。显式嵌入／派生旧收据及 startup/window 的既有输入所有权契约不改，不把它们当作错误时
+的静默回退。新路径资源模型为最大当前单元（重复比较时两份）＋全局归并／最终输出＋
+已保留摘要，而不是所有完整单元结果之和；并不承诺最终输出自身固定内存或所有输入模式
+均已外存化。临时磁盘需求与检查点总字节数相关，IO 失败明确失败，不跳过校验或降级分析。
+成功、异常和取消均关闭快照；原检查点不动，恢复可重新执行同一汇总。
+
 ## 2026-10-22 本地输入盘点与容量口径
 
 Python local_input_inventory.project_asset_sizes(db,project_id,exclude_trace_datasets=())
