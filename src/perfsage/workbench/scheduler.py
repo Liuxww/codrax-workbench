@@ -375,9 +375,10 @@ class Scheduler:
             budget=self.limits['task_timeout_seconds']
             queue_projection['delivery_policy']=None
             if budget is not None:
+                from ..vnext.delivery_control import report_reserve_seconds
                 accepted=job['updated'] if job['explicit_resume'] else job['created']
                 queue_projection['delivery_policy']=dict(deadline=accepted+budget,accepted_at=accepted,
-                    reserve_seconds=min(1800,budget/10))
+                    reserve_seconds=report_reserve_seconds(budget))
         token=identity('gate')
         with self.store.db(write=True) as db:
             admission=dict(directory=str(self.store.root/'parse-admission'),

@@ -223,8 +223,13 @@ def test_heartbeat_renews_while_analysis_interpreter_holds_gil(tmp_path,monkeypa
     from perfsage.vnext import mode_execution
     from perfsage.vnext.task_heartbeat import TaskHeartbeat
     workspace,run_id,database=submitted(tmp_path)
-    monkeypatch.setattr(tasks,'TASK_LEASE_SECONDS',.5)
     monkeypatch.setattr(tasks,'HEARTBEAT_INTERVAL_SECONDS',.02)
+    # Audit actual writes during the GIL stall; helper startup uses the normal
+    # admission lease, independently of the runtime renewal being tested.
+    with closing(sqlite3.connect(str(database))) as db:
+        db.executescript('CREATE TABLE heartbeat_audit(renewed_at REAL); '
+            'CREATE TRIGGER audit_heartbeat AFTER UPDATE OF lease_until ON window_task '
+            "BEGIN INSERT INTO heartbeat_audit VALUES((julianday('now')-2440587.5)*86400); END;")
     children=[];prepare=TaskHeartbeat.prepare
     def track(self):
         prepare(self);children.append(self.process)
@@ -237,9 +242,13 @@ def test_heartbeat_renews_while_analysis_interpreter_holds_gil(tmp_path,monkeypa
     def working(rows,run,*,publication_guard,cancelled,**kwargs):
         with closing(sqlite3.connect(str(database))) as db:
             before=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        began=time.time()
         block(1200 if os.name=='nt' else 1200000)
+        ended=time.time()
         with closing(sqlite3.connect(str(database))) as db:
             after=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+            assert db.execute('SELECT COUNT(*) FROM heartbeat_audit WHERE renewed_at>? AND renewed_at<?',
+                (began+.05,ended-.05)).fetchone()[0]>0
         assert after>before and after>time.time()
         assert not cancelled()
         with publication_guard():pass

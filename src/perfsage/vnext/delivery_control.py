@@ -11,6 +11,11 @@ class DeliveryCutoffReached(RuntimeError):
         super().__init__(message);self.reason=reason
 
 
+def report_reserve_seconds(budget):
+    """Reserve useful publication time even for short deployment deadlines."""
+    return min(1800,budget/2,max(30,budget/10))
+
+
 def delivery_policy():
     value=json.loads(os.environ.get('CODRAX_DELIVERY_POLICY','{}'))
     if not isinstance(value,dict):raise ValueError('invalid delivery deadline policy')

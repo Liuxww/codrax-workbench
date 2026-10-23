@@ -9,7 +9,6 @@ from . import problem_identity
 
 
 SCHEMA='''
-PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS run(run_id TEXT PRIMARY KEY,status TEXT,created REAL,updated REAL,config TEXT,input_manifest TEXT);
 CREATE TABLE IF NOT EXISTS stage(run_id TEXT,stage TEXT,status TEXT,artifact TEXT,error TEXT,elapsed_ms REAL,updated REAL,PRIMARY KEY(run_id,stage));
 CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT,stage TEXT,status TEXT,payload TEXT,created REAL);
@@ -70,15 +69,24 @@ class Catalog:
         connection=sqlite3.connect(str(self.path),timeout=30)
         try:
             deadline=monotonic()+LOCK_WAIT_SECONDS
-            while True:
-                connection.execute('PRAGMA busy_timeout='+str(int(min(.1,max(0,deadline-monotonic()))*1000)))
-                try:
-                    connection.executescript(SCHEMA+problem_identity.SCHEMA+extra_schema)
-                    break
-                except sqlite3.OperationalError as exc:
-                    if not is_database_contention(exc) or monotonic()>=deadline:raise
-                    connection.rollback();sleep(.02)
-            _acquire_transaction(connection)
+            # executescript commits a pending Python transaction first. Put
+            # BEGIN inside the script, after the journal-mode configuration,
+            # so all DDL, migrations and version markers commit together.
+            for operation in (
+                lambda:connection.execute('PRAGMA journal_mode=WAL'),
+                lambda:connection.executescript('BEGIN IMMEDIATE;\n'+SCHEMA+problem_identity.SCHEMA+extra_schema),
+            ):
+                while True:
+                    connection.execute('PRAGMA busy_timeout='+str(int(min(.1,max(0,deadline-monotonic()))*1000)))
+                    try:
+                        operation()
+                        break
+                    except sqlite3.OperationalError as exc:
+                        # A started migration is never replayed after a body
+                        # error. The outer rollback removes all its changes.
+                        if connection.in_transaction or not is_database_contention(exc) or monotonic()>=deadline:raise
+                        sleep(min(.02,max(0,deadline-monotonic())))
+            connection.execute('PRAGMA busy_timeout=30000')
             problem_identity.migrate(connection)
             connection.execute('CREATE TABLE IF NOT EXISTS catalog_initialized(version TEXT PRIMARY KEY)')
             connection.executemany('INSERT OR IGNORE INTO catalog_initialized(version) VALUES(?)',[(version,) for version in required])

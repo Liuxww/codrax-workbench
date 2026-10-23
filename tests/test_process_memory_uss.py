@@ -101,7 +101,8 @@ while True:
     tree=ProcessTree([sys.executable,str(script),str(source)],log_path=tmp_path/'owned.log',
                      memory_bytes=256*1024*1024,process_limit=12)
     try:
-        deadline=time.monotonic()+10
+        # This is interpreter startup, not the USS sampling-cost measurement.
+        deadline=time.monotonic()+60
         while not (tmp_path/'parent.ready').exists() and time.monotonic()<deadline:
             assert tree.process.poll() is None
             time.sleep(.05)
@@ -117,6 +118,7 @@ while True:
                               processes=sample['process_count'],sample_ms=timings)))
     finally:
         if tree.process.poll() is None:tree.terminate()
+        assert tree.stopped()
         tree.close()
 
 
