@@ -2411,7 +2411,7 @@ V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
         if(!array(get(analysis,field)))analysis[field]=V::array();
     return V(O{{"receipt",std::move(receipt)},{"analysis",std::move(analysis)}});
 }
-V compose_business_result(const ReductionAnalyses& analyses,const V& reduction,const V& frozen_input) {
+V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V& frozen_input) {
     if(analyses.empty()) {
         V result=O{};
         const auto* manifest=get(frozen_input,"manifest");
@@ -2435,7 +2435,7 @@ V compose_business_result(const ReductionAnalyses& analyses,const V& reduction,c
                 "formal_groups","scope_views","coverage","grouping_coverage","operation_frame_inventory",
                 "operation_comparisons","cross_frame_patterns","operation_frame_observations",
                 "operation_execution_comparisons","history_reviews"})
-            if(const auto* value=get(reduction,field))result[field]=*value;
+            if(auto* value=get(reduction,field))result[field]=std::move(*value);
         if(!has(result,"groups"))result["groups"]=V::array();
         if(!has(result,"formal_groups"))result["formal_groups"]=V::array();
         if(!has(result,"scope_views"))result["scope_views"]=V::array();
@@ -2560,7 +2560,7 @@ V compose_business_result(const ReductionAnalyses& analyses,const V& reduction,c
             "formal_groups","scope_views","coverage","grouping_coverage","operation_frame_inventory",
             "operation_comparisons","cross_frame_patterns","operation_frame_observations",
             "operation_execution_comparisons","history_reviews"})
-        if(const auto* value=get(reduction,field))result[field]=*value;
+        if(auto* value=get(reduction,field))result[field]=std::move(*value);
     if(const auto* status=get(reduction,"status")) {
         const auto value=string(status);
         if(value=="partial"||value=="failed"||value=="cancelled")result["status"]=value;
@@ -4565,7 +4565,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     std::map<std::string,V> operation_observation_rows,operation_timeline_events;
     std::map<std::string,V> operation_observation_coverage;
     std::map<std::string,OperationAlignmentAggregate> operation_observation_alignment;
-    std::map<std::string,V> base_measurement_scopes,deep_initial_requests,selected_history_rows;
+    ReductionRowMap base_measurement_scopes(control,workspace,bounded_inputs);
+    ReductionRowMap deep_initial_requests(control,workspace,bounded_inputs);
+    std::map<std::string,V> selected_history_rows;
     std::string operation_observation_mode;
     std::map<std::string,V> saved_legacy_patterns;
     std::vector<V> history_review_shards;
@@ -4589,7 +4591,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     std::set<std::string> materialized_validation_ids;
     std::set<std::string> deferred_target_ids,normal_control_ids;
     std::map<std::string,V> deep_observations,deep_reference_rows,representative_population;
-    std::map<std::string,V> grouped_rows,scope_view_rows;
+    std::map<std::string,V> grouped_rows;
+    ReductionRowMap scope_view_rows(control,workspace,bounded_inputs);
     std::set<std::string> conflicting_group_identities;
     std::map<std::string,std::set<std::string>> grouped_members;
     A query_request_ledger;
@@ -4751,11 +4754,11 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             rebase_source_index(row,source_id,manifest_source_order);
             auto key=source_id+"|"+first_string(row,{"observation_id"});
             if(key=="|")key=unit+"|scope:"+string(get(row,"scope_index"));
-            const auto found=scope_view_rows.find(key);
-            if(found==scope_view_rows.end())scope_view_rows.emplace(key,row);
-            else if(found->second.json()!=row.json()) {
-                found->second["measurement_status"]="conflicting_duplicate_observation";
-                found->second["comparison"]=V();
+            auto found=scope_view_rows.get(key);
+            if(!found)scope_view_rows.put(key,row);
+            else if(found->json()!=row.json()) {
+                (*found)["measurement_status"]="conflicting_duplicate_observation";
+                (*found)["comparison"]=V();scope_view_rows.put(key,*found);
             }
         }
         if(const auto* ids=array(get(*payload,"target_observation_ids")))
@@ -4847,9 +4850,12 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                     rebase_source_index(row,source,manifest_source_order);
                     auto key=source+"|"+first_string(row,{"observation_id"});
                     if(key=="|")key=unit+"|scope:"+string(get(row,"scope_index"));
-                    const auto [found,inserted]=base_measurement_scopes.emplace(key,row);
-                    if(!inserted&&found->second.json()!=row.json())
-                        found->second["merge_status"]="conflicting_duplicate_scope_identity";
+                    auto found=base_measurement_scopes.get(key);
+                    if(!found)base_measurement_scopes.put(key,row);
+                    else if(found->json()!=row.json()) {
+                        (*found)["merge_status"]="conflicting_duplicate_scope_identity";
+                        base_measurement_scopes.put(key,*found);
+                    }
                 }
             if(const auto* request_plan=get(*plan,"deep_request_plan"))
                 if(const auto* requests=array(get(*request_plan,"requests")))for(const auto& source_row:*requests) {
@@ -4857,9 +4863,12 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                     rebase_source_index(row,source,manifest_source_order);
                     const auto* identity=get(row,"identity");
                     const auto key=identity&&object(identity)?identity->json():row.json();
-                    const auto [found,inserted]=deep_initial_requests.emplace(key,row);
-                    if(!inserted&&found->second.json()!=row.json())
-                        found->second["merge_status"]="conflicting_duplicate_request_identity";
+                    auto found=deep_initial_requests.get(key);
+                    if(!found)deep_initial_requests.put(key,row);
+                    else if(found->json()!=row.json()) {
+                        (*found)["merge_status"]="conflicting_duplicate_request_identity";
+                        deep_initial_requests.put(key,*found);
+                    }
                 }
             if(const auto* catalog=get(*plan,"selected_history_catalog")) {
                 const auto* frozen_catalog=manifest?get(*manifest,"selected_history_catalog"):nullptr;
@@ -5188,6 +5197,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     A global_base_scopes,global_deep_requests,global_selected_history,global_selected_history_runs;
     for(const auto& [key,row]:base_measurement_scopes){(void)key;global_base_scopes.push_back(row);}
     for(const auto& [key,row]:deep_initial_requests){(void)key;global_deep_requests.push_back(row);}
+    base_measurement_scopes.clear();deep_initial_requests.clear();
     std::set<std::string> selected_run_ids;
     if(const auto* rows=array(frozen_selected_history))for(const auto& selected:*rows) {
         const auto revision=first_string(selected,{"revision_id"});
@@ -6213,9 +6223,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"status",result_status},{"unit_count",static_cast<std::int64_t>(seen.size())},
         {"units",V(std::move(units))},{"source_identities",V(std::move(source_identities))},
         {"target_source_count",target_source_count},{"baseline_source_count",baseline_source_count},
-        {"population_discovery",population},{"representative_plan",representative_plan},
-        {"deep_investigation_plan",deep_plan},{"hypothesis_validation",validation},
-        {"impact_attribution",impact},{"pattern_impact_attribution",pattern_attribution},
+        {"population_discovery",std::move(population)},{"representative_plan",std::move(representative_plan)},
+        {"deep_investigation_plan",std::move(deep_plan)},{"hypothesis_validation",std::move(validation)},
+        {"impact_attribution",std::move(impact)},{"pattern_impact_attribution",std::move(pattern_attribution)},
         {"cross_frame_patterns",V(std::move(global_cross_frame_patterns))},
         {"history_reviews",std::move(global_history_reviews_value)},
         {"groups",V(std::move(global_groups))},{"formal_groups",V(std::move(global_formal_groups))},
@@ -6283,6 +6293,14 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         reduction["receipt_index"]=project_receipt_index();return reduction;
     }
     if(progress)progress->enter("business_projection");
+    // Global decisions are frozen above. These mutable aggregation rows are
+    // no longer consumers; release them before constructing complete output.
+    scope_view_rows.clear();candidates.clear();representative_groups.clear();
+    comparison_by_target.clear();validation_matrix.clear();hypotheses.clear();unkeyed_receipts.clear();
+    operations.clear();operation_frames.clear();unassigned_frames.clear();
+    operation_observation_rows.clear();operation_timeline_events.clear();operation_observation_coverage.clear();
+    grouped_rows.clear();deep_observations.clear();deep_reference_rows.clear();representative_population.clear();
+    saved_legacy_patterns.clear();history_review_shards.clear();
     auto result=compose_business_result(business_analyses,reduction,frozen_input);
     if(str(frozen_input,"kind")=="startup"&&object(get(result,"startup_calculations"))) {
         const auto startup_projection=merge_startup_observations(startup_evidence_units.view(),

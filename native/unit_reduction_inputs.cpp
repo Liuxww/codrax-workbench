@@ -1,6 +1,7 @@
 #include "unit_reduction_inputs.h"
 #include "unit_json.h"
 #include "native_io_path.h"
+#include "native_result_transport.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -126,6 +127,69 @@ void seek(std::FILE* file,std::uint64_t offset){
     if(status)throw std::runtime_error("native reduction snapshot seek failed");
 }
 }
+struct ReductionRowMap::Impl {
+    struct Row {Span span;Value memory;};
+    ControlView control;std::filesystem::path workspace;bool spill;
+    mutable std::FILE* file=nullptr;
+    std::map<std::string,Row> rows;
+    mutable std::vector<const std::pair<const std::string,Row>*> order;
+    Impl(const ControlView& view,std::string_view directory,bool disk):control(view),spill(disk){
+        if(!directory.empty()) {
+            if(directory.find('\0')!=std::string_view::npos||!std::filesystem::u8path(directory).is_absolute())
+                throw std::invalid_argument("invalid native reduction row workspace");
+            workspace=perfsage::native_io_path(std::string(directory));
+        }
+    }
+    ~Impl(){if(file)std::fclose(file);}
+    Value read(const Row& row)const {
+        check(control);if(!spill)return row.memory;
+        seek(file,row.span.offset);std::string raw(row.span.size,'\0');
+        for(std::size_t at=0;at<raw.size();) {
+            check(control);const auto n=std::min<std::size_t>(65536,raw.size()-at);
+            if(std::fread(raw.data()+at,1,n,file)!=n)throw std::runtime_error("native reduction row read failed");
+            at+=n;
+        }
+        return parse_verified_json(raw,control);
+    }
+};
+ReductionRowMap::ReductionRowMap(const ControlView& control,std::string_view workspace,bool spill):
+    impl_(std::make_unique<Impl>(control,workspace,spill)){}
+ReductionRowMap::~ReductionRowMap()=default;
+std::optional<Value> ReductionRowMap::get(const std::string& key)const {
+    const auto found=impl_->rows.find(key);
+    if(found==impl_->rows.end())return {};
+    return impl_->read(found->second);
+}
+void ReductionRowMap::put(const std::string& key,const Value& value){
+    auto& state=*impl_;check(state.control);Impl::Row row;
+    if(state.spill) {
+        if(!state.file)state.file=temporary_file(state.workspace);
+        if(std::fseek(state.file,0,SEEK_END))throw std::runtime_error("native reduction row append failed");
+        const auto raw=facts::bounded_result_json(value,state.control.cancelled);
+        row.span={tell(state.file),raw.size()};
+        for(std::size_t at=0;at<raw.size();) {
+            check(state.control);const auto n=std::min<std::size_t>(65536,raw.size()-at);
+            if(std::fwrite(raw.data()+at,1,n,state.file)!=n)throw std::runtime_error("native reduction row write failed");
+            at+=n;
+        }
+    } else row.memory=value;
+    state.rows[key]=std::move(row);state.order.clear();
+}
+void ReductionRowMap::clear(){impl_->order.clear();impl_->rows.clear();if(impl_->file){std::fclose(impl_->file);impl_->file=nullptr;}}
+ReductionRowMap::Iterator ReductionRowMap::begin()const {
+    auto& state=*impl_;state.order.clear();state.order.reserve(state.rows.size());
+    for(const auto& row:state.rows)state.order.push_back(&row);
+    return {this,0,{}};
+}
+ReductionRowMap::Iterator ReductionRowMap::end()const{return {this,impl_->rows.size(),{}};}
+const std::pair<std::string,Value>& ReductionRowMap::Iterator::operator*()const {
+    if(!current) {
+        const auto& row=*source->impl_->order.at(position);
+        current.emplace(row.first,source->impl_->read(row.second));
+    }
+    return *current;
+}
+
 struct ReductionInputStore::Impl {
     struct Document {
         std::uint64_t base=0;std::size_t bytes=0,identity_root=0;Fields fields,analysis,receipt,payload;

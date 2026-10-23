@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 from perfsage import native_unit
 from perfsage.json_stream import utf8_chunks
 from perfsage.report_recovery import atomic_json, staged_binary
@@ -58,7 +58,7 @@ def _request_identity(request):
     for chunk in utf8_chunks(values,_ENCODER):digest.update(chunk)
     return digest.hexdigest()
 
-def _save_outcome(root, request, outcome, guard, cancelled):
+def _save_outcome(root, request, outcome, guard, cancelled, *, prepared=None):
     expected=(request['unit_identity'], request['analysis_fingerprint'], request['attempt'])
     if outcome.get('schema') != 'native-analysis-unit-result/1' or tuple(
             outcome.get(key) for key in ('unit_identity', 'analysis_fingerprint', 'attempt')) != expected:
@@ -79,7 +79,9 @@ def _save_outcome(root, request, outcome, guard, cancelled):
     if not isinstance(analysis, dict) or not isinstance(_execution_status(analysis), str):
         raise native_unit.NativeUnitRejected('native unit omitted its business result/status')
     destination=root/(request['unit_identity']+'.json')
-    with _spooled(encode_checkpoint(durable_outcome(outcome),cancelled),cancelled,destination) as (commit,digest,size):
+    spool=(_spooled(encode_checkpoint(durable_outcome(outcome),cancelled),cancelled,destination)
+           if prepared is None else nullcontext(prepared))
+    with spool as (commit,digest,size):
         sources=analysis.get('sources')
         reusable=(all(row.get('status')=='observed' or row.get('analysis_skipped') for row in sources)
                   if isinstance(sources, list) and sources else
@@ -107,6 +109,23 @@ def _save_outcome(root, request, outcome, guard, cancelled):
             commit()
             atomic_json(destination.with_suffix('.reference.json'), reference, ensure_ascii=False)
         return reference
+
+
+def _save_native_checkpoint(root,request,guard,cancelled,*,on_stream=None,producer=None):
+    """Native-authored complete checkpoint, one encoding/write and original gate."""
+    destination=root/(request['unit_identity']+'.json')
+    with staged_binary(destination) as (stream,commit):
+        digest=hashlib.sha256();size=0
+        def write(chunk):
+            nonlocal size
+            _check(cancelled);stream.write(chunk);digest.update(chunk);size+=len(chunk)
+        outcome=(producer(write,cancelled=cancelled,on_stream=on_stream) if producer is not None else
+                 native_unit.execute_checkpoint(request,write,cancelled=cancelled,on_stream=on_stream))
+        if size<=0 or size!=outcome.get('streamed_bytes'):
+            raise native_unit.NativeUnitRejected('native checkpoint stream length mismatch')
+        reference=_save_outcome(root,request,outcome,guard,cancelled,
+                               prepared=(commit,digest.hexdigest(),size))
+    return reference,outcome
 
 def _saved(root, request, *, resume):
     path=root/(request['unit_identity']+'.reference.json')

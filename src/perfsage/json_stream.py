@@ -76,3 +76,37 @@ def utf8_chunks(value, encoder):
                 length = 0
     if pending:
         yield ''.join(pending).encode('utf-8')
+def read_json_chunks(stream,cancelled=lambda:False):
+    """Build one JSON object without a whole-file UTF-8/text transport copy."""
+    import ijson
+    from decimal import Decimal
+    from .native_unit import NativeUnitCancelled
+    def check():
+        if cancelled():raise NativeUnitCancelled('stream decoding cancelled')
+    class Reader:
+        def read(self,size=-1):
+            check();return stream.read(size)
+    # Let the parser construct containers directly. Python callbacks for every
+    # JSON event were materially slower on complete native result documents.
+    missing=object();document=missing
+    try:
+        for value in ijson.items(Reader(),'',use_float=False,buf_size=65536):
+            if document is not missing:raise ValueError('multiple JSON documents')
+            document=value
+    except ijson.JSONError as exc:raise ValueError('invalid JSON stream') from exc
+    if document is missing:raise ValueError('empty JSON document')
+    def entries(value):
+        return iter(value.items()) if isinstance(value,dict) else iter(enumerate(value))
+    stack=[(document,entries(document))] if isinstance(document,(dict,list)) else []
+    visits=0
+    while stack:
+        container,iterator=stack[-1]
+        try:key,value=next(iterator)
+        except StopIteration:
+            stack.pop();continue
+        visits+=1
+        if visits%1024==0:check()
+        if isinstance(value,Decimal):container[key]=float(value)
+        elif isinstance(value,(dict,list)):stack.append((value,entries(value)))
+    check()
+    return float(document) if isinstance(document,Decimal) else document

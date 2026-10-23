@@ -3,8 +3,30 @@
 #include <initializer_list>
 #include <memory>
 #include <vector>
+#include <optional>
 
 namespace perfsage::unit {
+// Global row payloads are immutable private spill records. Only sorted keys
+// and offsets survive between passes; an iterator owns one decoded row.
+class ReductionRowMap {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+public:
+    ReductionRowMap(const ControlView&,std::string_view workspace,bool spill);
+    ~ReductionRowMap();
+    std::optional<Value> get(const std::string&)const;
+    void put(const std::string&,const Value&);
+    void clear();
+    struct Iterator {
+        const ReductionRowMap* source;std::size_t position;
+        mutable std::optional<std::pair<std::string,Value>> current;
+        const std::pair<std::string,Value>& operator*()const;
+        Iterator& operator++(){current.reset();++position;return *this;}
+        bool operator!=(const Iterator& other)const{return position!=other.position;}
+    };
+    Iterator begin()const;
+    Iterator end()const;
+};
 // Private immutable byte snapshots, not facts or a new checkpoint format.
 // The verification barrier captures the exact verified bytes before releasing
 // a parsed input. Later passes cannot observe changes to the public checkpoint.

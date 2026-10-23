@@ -152,7 +152,8 @@
         "Temporal orchestration transports IDs only; database commits arbitrate status",
         "continue-as-new retains sealed plans and committed units; drains active handles first",
         "continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier",
-        "cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect"
+        "cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect",
+        "Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk"
       ]
     },
     "WorkPlanner": {
@@ -305,7 +306,8 @@
         "workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction",
         "workbench.trace_links: project prefix + download URL for online/download reports",
         "native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics",
-        "checkpoint_codec: v1 analysis/receipt.payload aliases; v2 adds exact continuation budget alias from receipt; independent recovery objects, old files readable"
+        "checkpoint_codec: v1 analysis/receipt.payload aliases; v2 adds exact continuation budget alias from receipt; independent recovery objects, old files readable",
+        "native checkpoint stream: complete durable v1/v2 bytes, Python hash during write, original identity validation and atomic gate; metadata header only for validation"
       ]
     },
     "ArtifactRepository": {
@@ -474,7 +476,8 @@
         "production dispatch has no Python analysis-controller fallback; recorded oracle artifacts are read-only",
         "retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units",
         "Python owns input acquisition, durable recovery and report presentation only",
-        "reduce transient reduction_workspace = task run directory; outside frozen/cache identity"
+        "reduce transient reduction_workspace = task run directory; outside frozen/cache identity",
+        "stream ABI 1: bounded 64KiB JSON writer; execute checkpoint to controlled file; reduce through incremental JSON decoding; same size/cancel/ownership contract"
       ]
     },
     "KernelSession": {
@@ -1846,6 +1849,26 @@
         "select(fields): ordered iteration; releases current document before next",
         "preserve embedded/derived/startup/window ownership contract"
       ]
+    },
+    "ReductionRowMap": {
+      "kind": "cpp",
+      "implementation": "native/unit_reduction_inputs.cpp; validated multi-unit Trace global row payloads",
+      "members": [
+        "put/get(key): private immutable spill rows; original sorted keys and full conflict checks",
+        "iterator owns one decoded row; scope views/base scopes/deep requests retain complete unknown fields",
+        "controlled workspace; delete-on-close; cancellation and IO failures preserve original checkpoints",
+        "clear completed payload/index before final business projection; final result still owns its complete object"
+      ]
+    },
+    "NativeOwnedOutcome": {
+      "kind": "adapter",
+      "implementation": "src/perfsage/native_unit.py + native/analysis_unit.cpp",
+      "members": [
+        "explicit call-owned native Value; no global registry or fact cache",
+        "plan_tools/apply_tools: same native tools rules and selected preanalysis",
+        "write_checkpoint: bounded stream consumes owner; close on success/cancel/error",
+        "Python retains validation header, not the complete result"
+      ]
     }
   },
   "views": [
@@ -2536,7 +2559,9 @@
         "FrozenPlannedDecision",
         "ScopeIdentityProjection",
         "ReductionInputStore",
-        "ReductionAnalyses"
+        "ReductionAnalyses",
+        "ReductionRowMap",
+        "NativeOwnedOutcome"
       ],
       "edges": [
         [
@@ -3012,6 +3037,18 @@
           "NativeUnitOutcome",
           "dependency",
           "verified checkpoint sections; original durable bytes unchanged"
+        ],
+        [
+          "LocalKernelClient",
+          "ReductionRowMap",
+          "composition",
+          "global row payload spill; stable sorted key index"
+        ],
+        [
+          "LocalKernelClient",
+          "NativeOwnedOutcome",
+          "composition",
+          "tool units retain one complete native result until checkpoint stream"
         ]
       ]
     },

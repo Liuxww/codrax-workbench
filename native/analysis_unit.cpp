@@ -31,6 +31,7 @@
 #include <utility>
 
 namespace perfsage::unit {
+struct OwnedUnitOutcome {facts::Value value;};
 namespace {
 using facts::Array;
 using facts::Object;
@@ -912,6 +913,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
 
 namespace {
 struct Output {std::string text;};
+const Value* get(const Value& value,const char* key){
+    const auto* fields=std::get_if<Object>(&value.data);if(!fields)return nullptr;
+    const auto found=fields->find(key);return found==fields->end()?nullptr:&found->second;
+}
 void compact_transport(Value& value,const std::uint32_t* stop){
     auto* fields=std::get_if<Object>(&value.data);
     if(!fields||value.at("schema").text()!="native-analysis-unit-result/1")return;
@@ -935,19 +940,76 @@ void compact_transport(Value& value,const std::uint32_t* stop){
     if(!shared.empty())value["checkpoint_codec"]=Object{{"schema","native-checkpoint-shared-fields/1"},
         {"receipt_payload_from_analysis",std::move(shared)}};
 }
+Value checkpoint_header(const Value& value){
+    Object header;
+    for(const auto* name:{"schema","unit_identity","analysis_fingerprint","attempt","diagnostics"})
+        if(const auto* v=get(value,name))header[name]=*v;
+    Object receipt;
+    for(const auto* name:{"schema","unit_identity","analysis_unit_identity","analysis_fingerprint",
+            "kind","run_id","configuration","source_identities"})
+        if(const auto* v=get(value.at("receipt"),name))receipt[name]=*v;
+    header["receipt"]=std::move(receipt);Object analysis;
+    for(const auto* name:{"status","execution_status"})
+        if(const auto* v=get(value.at("analysis"),name))analysis[name]=*v;
+    Array sources;
+    if(const auto* rows=std::get_if<Array>(&value.at("analysis").at("sources").data))
+        for(const auto& source:*rows) {
+            Object row;for(const auto* name:{"status","analysis_skipped"})if(const auto* v=get(source,name))row[name]=*v;
+            sources.emplace_back(std::move(row));
+        }
+    analysis["sources"]=std::move(sources);
+    if(const auto* alignment=get(value.at("analysis").at("operation_frame_observations"),"alignment"))
+        analysis["operation_frame_observations"]=Object{{"alignment",*alignment}};
+    header["analysis"]=std::move(analysis);
+    header["continuation"]=Object{{"investigation",Object{{"eligible_observation_ids",
+        value.at("continuation").at("investigation").at("eligible_observation_ids")}}}};
+    return header;
+}
+void compact_checkpoint(Value& value,const std::uint32_t* stop){
+    compact_transport(value,stop);
+    auto* receipt=std::get_if<Object>(&value["receipt"].data);
+    auto* continuation=std::get_if<Object>(&value["continuation"].data);
+    if(!receipt||!continuation)return;
+    const auto a=receipt->find("budget_receipt"),b=continuation->find("budget_receipt");
+    if(a==receipt->end()||b==continuation->end())return;
+    const auto* rows=std::get_if<Array>(&a->second.data);const auto* fields=std::get_if<Object>(&a->second.data);
+    std::size_t visits=0;
+    if(!((rows&&!rows->empty())||(fields&&!fields->empty()))||
+            !external_tools::same_transport_value(a->second,b->second,stop,visits))return;
+    // The dedup threshold must not allocate/encode the complete budget again.
+    try {if(facts::bounded_result_json(a->second,stop,512).size()<512)return;}
+    catch(const facts::ResultTooLarge&){} // Already enough bytes for the existing codec threshold.
+    if(value.at("checkpoint_codec").null())value["checkpoint_codec"]=Object{{"receipt_payload_from_analysis",Array{}}};
+    value["checkpoint_codec"]["schema"]="native-checkpoint-shared-fields/2";
+    value["checkpoint_codec"]["continuation_budget_from_receipt"]=true;
+    continuation->erase(b);
+}
 } // namespace
 int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
         PerfsageAnalysisUnitResult* result,bool reduce,std::size_t limit,
-        ResultProgressObserver observer,void* observer_context) noexcept {
+        ResultProgressObserver observer,void* observer_context,PerfsageResultWriter writer,void* writer_context,
+        OwnedUnitOutcome* borrowed,OwnedUnitOutcome** retained) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
+    if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
-    bool shared_transport=false;
+    bool shared_transport=false,checkpoint_storage=false;
     const auto publish=[&](Value value,bool observe_cancellation=true){
         auto owner=std::make_unique<Output>();
         const auto* stop=observe_cancellation?cancelled:nullptr;
-        if(shared_transport&&observe_cancellation)compact_transport(value,stop);
-        owner->text=facts::bounded_result_json(value,stop,
-            observe_cancellation?limit:facts::result_transport_limit);
+        if(writer&&observe_cancellation) {
+            auto header=checkpoint_storage?checkpoint_header(value):Value(Object{{"schema","native-stream-result/1"}});
+            if(checkpoint_storage) {
+                std::get<Object>(value.data).erase("diagnostics");compact_checkpoint(value,stop);
+            } else if(shared_transport)compact_transport(value,stop);
+            const auto count=facts::stream_result_json(value,[&](const char* data,std::size_t n){
+                if(writer(writer_context,data,n))throw std::runtime_error("native result stream writer failed");
+            },stop,limit);
+            header["streamed_bytes"]=I(count);owner->text=facts::bounded_result_json(header,stop,limit);
+        } else {
+            if(shared_transport&&observe_cancellation)compact_transport(value,stop);
+            owner->text=facts::bounded_result_json(value,stop,
+                observe_cancellation?limit:facts::result_transport_limit);
+        }
         facts::check_result_append(0,owner->text.size(),facts::result_transport_limit);
         const volatile std::uint32_t* stop_flag=stop;
         if(stop_flag&&*stop_flag)throw facts::ResultEncodingCancelled();
@@ -961,9 +1023,29 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         const auto codec=field(request,"transport_codec").text();
         if(!codec.empty()&&codec!="native-checkpoint-shared-fields/1")throw std::invalid_argument("unsupported native result transport codec");
         shared_transport=!codec.empty();
+        const auto storage=field(request,"result_storage").text();
+        if(!storage.empty()&&(storage!="checkpoint"||!writer||reduce))throw std::invalid_argument("invalid native result storage mode");
+        checkpoint_storage=storage=="checkpoint";
         memory.context(field(request,"unit_identity"));
         memory.mark("request_decoded");
         if(request.at("schema").text()=="native-report-version-comparison/1")publish(grouping::project_version_categories(request));
+        else if(borrowed) {
+            if(borrowed->value.null())throw std::invalid_argument("native outcome was already consumed");
+            if(request.at("schema").text()=="native-owned-checkpoint-request/1") {
+                if(!writer||!checkpoint_storage)throw std::invalid_argument("owned checkpoint requires a controlled stream");
+                auto current=std::move(borrowed->value);borrowed->value=Value{};
+                publish(std::move(current));
+            } else {
+                if(request.at("schema").text()!="native-analysis-tools-request/1")throw std::invalid_argument("invalid owned tool request");
+                const auto action=request.at("action").text();
+                if(action=="plan")publish(external_tools::plan(borrowed->value,request.at("state")));
+                else if(action=="apply") {
+                    auto current=std::move(borrowed->value);borrowed->value=Value{};
+                    borrowed->value=external_tools::apply(std::move(current),request.at("plan"),request.at("replies"));
+                    publish(checkpoint_header(borrowed->value));
+                } else throw std::invalid_argument("invalid owned tool action");
+            }
+        }
         else if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
         else if(request.at("schema").text()=="native-fragment-plan-request/1") {
             auto plan=plan_fragment_catalogues(request,control);check(control);publish(std::move(plan));
@@ -979,6 +1061,11 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             if(control.progress)control.progress->enter("output_encoding");
             publish(std::move(output));
             if(control.progress)control.progress->enter("native_completed");
+        }else if(retained) {
+            if(request.at("schema").text()!="native-analysis-unit-request/1"||request.at("kind").text()!="trace"||
+                    !request.at("planning_mode").null())throw std::invalid_argument("invalid owned analysis request");
+            auto owned=std::make_unique<OwnedUnitOutcome>();owned->value=execute_unit(request,control);
+            publish(checkpoint_header(owned->value));*retained=owned.release();
         }else publish(execute_unit(request,control));
         return 0;
     }catch(const Cancelled& error){try{publish(Object{{"error_code","cancelled"},{"error",error.what()}},false);}catch(...){}return 5;}
@@ -1003,6 +1090,43 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
 
 PERFSAGE_KERNEL int perfsage_analysis_unit_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_analysis_unit_transport_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_analysis_unit_stream_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit_owned(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void** outcome){
+    if(!outcome)return 2;
+    perfsage::unit::OwnedUnitOutcome* retained=nullptr;
+    const auto code=perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_transport_limit,nullptr,nullptr,nullptr,nullptr,nullptr,&retained);
+    *outcome=retained;return code;
+}
+PERFSAGE_KERNEL int perfsage_native_outcome_tools(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void* outcome){
+    if(!outcome)return 2;
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_transport_limit,nullptr,nullptr,nullptr,nullptr,
+        static_cast<perfsage::unit::OwnedUnitOutcome*>(outcome));
+}
+PERFSAGE_KERNEL int perfsage_native_outcome_checkpoint(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void* outcome,PerfsageResultWriter writer,void* context){
+    if(!outcome||!writer)return 2;
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_transport_limit,nullptr,nullptr,writer,context,
+        static_cast<perfsage::unit::OwnedUnitOutcome*>(outcome));
+}
+PERFSAGE_KERNEL void perfsage_native_outcome_free(void* outcome){delete static_cast<perfsage::unit::OwnedUnitOutcome*>(outcome);}
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit_stream(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,PerfsageResultWriter writer,void* context){
+    if(!writer)return 2;
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_transport_limit,nullptr,nullptr,writer,context);
+}
+PERFSAGE_KERNEL int perfsage_reduce_analysis_units_stream(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,PerfsageResultWriter writer,void* context,
+        PerfsageReduceProgressCallback observer,void* observer_context){
+    if(!writer)return 2;
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,true,
+        perfsage::facts::result_transport_limit,observer,observer_context,writer,context);
+}
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
     return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
         perfsage::facts::result_transport_limit);

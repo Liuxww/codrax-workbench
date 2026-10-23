@@ -64,7 +64,8 @@ def implementation_identity():
     return dict(abi=1, artifact_sha256=digest)
 
 
-def _invoke(request, operation, cancelled, progress=None):
+def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkpoint=False, on_stream=None,
+            owned=None,retained=None):
     memory = MemoryObservation(operation, request.get("unit_identity") if isinstance(request, dict) else None)
     memory.mark("before_request_encode")
     library = available_library()
@@ -77,6 +78,7 @@ def _invoke(request, operation, cancelled, progress=None):
         capability.argtypes=();capability.restype=ctypes.c_int
         if capability()!=1:raise NativeUnitUnavailable('原生结果传输能力版本不匹配')
         transport=dict(request,transport_codec='native-checkpoint-shared-fields/1')
+    if checkpoint:transport=dict(transport,result_storage='checkpoint')
     encoded = json.dumps(transport, ensure_ascii=False, allow_nan=False,
                          separators=(',', ':')).encode('utf-8')
     encode_s=perf_counter()-encode_started
@@ -123,12 +125,50 @@ def _invoke(request, operation, cancelled, progress=None):
         call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),
             ctypes.POINTER(_Result),callback_type,ctypes.c_void_p)
         call.restype=ctypes.c_int
+    writer=None;streamed_bytes=0
+    if stream is not None:
+        capability=getattr(library,'perfsage_analysis_unit_stream_abi',None)
+        if capability is None:raise NativeUnitUnavailable('原生分块结果能力未编入运行库；需要配套构建')
+        capability.argtypes=();capability.restype=ctypes.c_int
+        if capability()!=1:raise NativeUnitUnavailable('原生分块结果能力版本不匹配')
+        reducing=operation=='perfsage_reduce_analysis_units'
+        name=('perfsage_native_outcome_checkpoint' if owned is not None else
+              'perfsage_reduce_analysis_units_stream' if reducing else 'perfsage_execute_analysis_unit_stream')
+        if not hasattr(library,name):raise NativeUnitUnavailable('原生结果所有权能力未编入运行库；需要配套构建')
+        call=getattr(library,name)
+        writer_type=ctypes.CFUNCTYPE(ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_size_t)
+        def write(context,data,size):
+            nonlocal streamed_bytes
+            try:
+                if not data or not 0<size<=65536:raise NativeUnitRejected('invalid native stream chunk')
+                if streamed_bytes==0 and on_stream is not None:on_stream()
+                stream(ctypes.string_at(data,size));streamed_bytes+=size
+                return 0
+            except BaseException as exc:
+                errors.append(exc);flag.value=1;return 1
+        writer=writer_type(write)
+        call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(_Result))+((ctypes.c_void_p,) if owned is not None else ())+(writer_type,ctypes.c_void_p)+((ctypes.c_void_p,ctypes.c_void_p) if reducing else ())
+        call.restype=ctypes.c_int
+    elif owned is not None or retained is not None:
+        name='perfsage_native_outcome_tools' if owned is not None else 'perfsage_execute_analysis_unit_owned'
+        if not hasattr(library,name):raise NativeUnitUnavailable('原生结果所有权能力未编入运行库；需要配套构建')
+        call=getattr(library,name)
+        call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(_Result),
+            ctypes.c_void_p if owned is not None else ctypes.POINTER(ctypes.c_void_p))
+        call.restype=ctypes.c_int
     completed={}
     def compute():
         try:
             started=perf_counter()
             args=(encoded,len(encoded),ctypes.byref(flag),ctypes.byref(result))
-            completed['code']=call(*args,observer,None) if observer is not None else call(*args)
+            if writer is not None:
+                extra=(ctypes.cast(observer,ctypes.c_void_p) if observer is not None else None,None) if reducing else ()
+                owner_arg=(owned._pointer(),) if owned is not None else ()
+                completed['code']=call(*args,*owner_arg,writer,None,*extra)
+            elif owned is not None:completed['code']=call(*args,owned._pointer())
+            elif retained is not None:completed['code']=call(*args,ctypes.byref(retained))
+            else:completed['code']=call(*args,observer,None) if observer is not None else call(*args)
             completed['elapsed_s']=perf_counter()-started
         except BaseException as exc:completed['error']=exc
     # Keep the calling thread responsive to Ctrl+C even when a synchronous
@@ -178,6 +218,8 @@ def _invoke(request, operation, cancelled, progress=None):
         if not isinstance(document, dict): raise NativeUnitRejected('native unit returned a non-object result')
         if code:
             raise NativeUnitRejected(document.get('error', 'native analysis unit failed: %s' % code))
+        if stream is not None and document.get('streamed_bytes')!=streamed_bytes:
+            raise NativeUnitRejected('native stream length does not match receipt')
         if 'checkpoint_codec' in document:
             from .vnext.checkpoint_codec import decode
             document=decode(document)
@@ -204,6 +246,71 @@ def execute(request, *, cancelled=lambda: False):
 
 def reduce(request, *, cancelled=lambda: False, progress=None):
     return _invoke(request, 'perfsage_reduce_analysis_units', cancelled, progress)
+
+
+def execute_checkpoint(request, write, *, cancelled=lambda:False,on_stream=None):
+    if request.get('schema')!='native-analysis-unit-request/1':
+        raise NativeUnitRejected('checkpoint stream requires an analysis unit request')
+    return _invoke(request,'perfsage_execute_analysis_unit',cancelled,stream=write,checkpoint=True,on_stream=on_stream)
+
+
+class NativeOwnedOutcome:
+    """One explicit native result owner, never a Trace/fact cache or registry."""
+    def __init__(self,pointer,header,library):
+        self._handle=pointer;self.header=header;self._library=library
+    def _pointer(self):
+        if not self._handle.value:raise NativeUnitRejected('native outcome is closed')
+        return self._handle
+    def close(self):
+        if self._handle.value:
+            release=self._library.perfsage_native_outcome_free
+            release.argtypes=(ctypes.c_void_p,);release.restype=None
+            release(self._handle);self._handle.value=None
+    def __enter__(self):return self
+    def __exit__(self,*exc):self.close()
+    def __del__(self):self.close()
+    def get(self,key,default=None):return self.header.get(key,default)
+    def __getitem__(self,key):return self.header[key]
+    def plan_tools(self,state,cancelled):
+        return _invoke(dict(schema='native-analysis-tools-request/1',action='plan',state=state),
+            'perfsage_execute_analysis_unit',cancelled,owned=self)
+    def apply_tools(self,plan,replies,cancelled):
+        self.header=_invoke(dict(schema='native-analysis-tools-request/1',action='apply',plan=plan,replies=replies),
+            'perfsage_execute_analysis_unit',cancelled,owned=self)
+        return self
+    def write_checkpoint(self,write,*,cancelled,on_stream=None):
+        self.header=_invoke(dict(schema='native-owned-checkpoint-request/1'),
+            'perfsage_execute_analysis_unit',cancelled,owned=self,stream=write,checkpoint=True,on_stream=on_stream)
+        return self.header
+
+
+def execute_owned(request,*,cancelled=lambda:False):
+    pointer=ctypes.c_void_p();library=available_library()
+    required=('perfsage_execute_analysis_unit_owned','perfsage_native_outcome_tools',
+              'perfsage_native_outcome_checkpoint','perfsage_native_outcome_free')
+    if any(not hasattr(library,name) for name in required):
+        raise NativeUnitUnavailable('原生结果所有权能力未编入运行库；需要配套构建')
+    try:
+        header=_invoke(request,'perfsage_execute_analysis_unit',cancelled,retained=pointer)
+        if not pointer.value:raise NativeUnitRejected('native outcome owner is missing')
+        return NativeOwnedOutcome(pointer,header,library)
+    except BaseException:
+        if pointer.value:NativeOwnedOutcome(pointer,{},library).close()
+        raise
+
+
+def reduce_streamed(request, *, workspace,cancelled=lambda:False,progress=None):
+    from tempfile import TemporaryFile
+    from .json_stream import read_json_chunks
+    with TemporaryFile(mode='w+b',dir=workspace) as stream:
+        metadata=_invoke(request,'perfsage_reduce_analysis_units',cancelled,progress,stream=stream.write)
+        if metadata.get('schema')!='native-stream-result/1':raise NativeUnitRejected('invalid native stream receipt')
+        stream.seek(0)
+        try:value=read_json_chunks(stream,cancelled)
+        except (ValueError,UnicodeError) as exc:
+            raise NativeUnitRejected('native stream returned invalid UTF-8/JSON') from exc
+        if not isinstance(value,dict):raise NativeUnitRejected('native stream returned a non-object calculation')
+        return value
 
 
 def plan_fragments(request, *, cancelled=lambda: False):

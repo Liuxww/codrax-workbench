@@ -31,6 +31,7 @@ class LocalKernelClient <<adapter>> {
   +retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units
   +Python owns input acquisition, durable recovery and report presentation only
   +reduce transient reduction_workspace = task run directory; outside frozen/cache identity
+  +stream ABI 1: bounded 64KiB JSON writer; execute checkpoint to controlled file; reduce through incremental JSON decoding; same size/cancel/ownership contract
 }
 class KernelSession <<C++>> {
   +query(request): FactView
@@ -514,6 +515,18 @@ class ReductionAnalyses <<C++>> {
   +select(fields): ordered iteration; releases current document before next
   +preserve embedded/derived/startup/window ownership contract
 }
+class ReductionRowMap <<C++>> {
+  +put/get(key): private immutable spill rows; original sorted keys and full conflict checks
+  +iterator owns one decoded row; scope views/base scopes/deep requests retain complete unknown fields
+  +controlled workspace; delete-on-close; cancellation and IO failures preserve original checkpoints
+  +clear completed payload/index before final business projection; final result still owns its complete object
+}
+class NativeOwnedOutcome <<adapter>> {
+  +explicit call-owned native Value; no global registry or fact cache
+  +plan_tools/apply_tools: same native tools rules and selected preanalysis
+  +write_checkpoint: bounded stream consumes owner; close on success/cancel/error
+  +Python retains validation header, not the complete result
+}
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
@@ -593,4 +606,6 @@ NativeUnitOutcome ..> ScopeIdentityProjection : compact Fence identity views; ca
 LocalKernelClient *-- ReductionInputStore : call-scoped verified byte snapshots; no all-input tree
 ReductionAnalyses --> ReductionInputStore : current document or selected fields only
 ReductionInputStore ..> NativeUnitOutcome : verified checkpoint sections; original durable bytes unchanged
+LocalKernelClient *-- ReductionRowMap : global row payload spill; stable sorted key index
+LocalKernelClient *-- NativeOwnedOutcome : tool units retain one complete native result until checkpoint stream
 @enduml

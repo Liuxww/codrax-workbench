@@ -15,7 +15,7 @@ from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
-from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, stage_derived_receipts, durable_outcome
+from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, stage_derived_receipts, durable_outcome, _save_native_checkpoint
 from .source_preparation import prepare_sources, release_sources
 from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
@@ -39,7 +39,7 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 
 
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
-                  parallel=True,can_admit=lambda:True,on_unit=None,stage_metrics=None):
+                  parallel=True,can_admit=lambda:True,on_unit=None,stage_metrics=None,checkpoint_stream=False):
     from .case_scheduler import prepared_batches
     abort=Event();root=run/'native-unit-checkpoints';references=[]
     stage='fragment_inventory' if jobs and all(job['request'].get('planning_mode') for job in jobs) else 'native_unit'
@@ -51,7 +51,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     order={id(job):index for index,job in enumerate(jobs)}
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers)
-    def prepare_impl(job,slots,memory,complete_compute):
+    def prepare_impl(job,slots,memory,complete_compute,resources):
         started=perf_counter()
         completion_workers=1 if parallel and workers>1 else slots
         check();request=job['request']
@@ -87,9 +87,18 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
         LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
             request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),slots)
+        streamed_reference=None
         try:
             with timing.phase('native_execute',request['unit_identity'],slots,len(request['manifest']['sources'])):
-                outcome=native_unit.execute(request,cancelled=stopped)
+                if checkpoint_stream and tools is None and on_unit is None and request['kind']=='trace' and not request.get('planning_mode'):
+                    with ExitStack() as stream_phases:
+                        def stream_started():
+                            complete_compute()
+                            stream_phases.enter_context(timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])))
+                        streamed_reference,outcome=_save_native_checkpoint(root,request,guard,stopped,on_stream=stream_started)
+                elif checkpoint_stream and tools is not None and on_unit is None and request['kind']=='trace' and not request.get('planning_mode'):
+                    outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped))
+                else:outcome=native_unit.execute(request,cancelled=stopped)
         except native_unit.NativeUnitCancelled:
             raise
         except Exception as exc:
@@ -125,7 +134,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 alignment.get('catalog_records'),alignment.get('bound_records'),alignment.get('eligible_records'),
                 alignment.get('clock_status'),alignment.get('clock_origin'),alignment.get('offset_ns'),
                 alignment.get('uncertainty_ns'),alignment.get('reasons'))
-        diagnostics=outcome.get('diagnostics') if isinstance(outcome,dict) else None
+        diagnostics=outcome.get('diagnostics') if isinstance(outcome,(dict,native_unit.NativeOwnedOutcome)) else None
         source_diagnostics=diagnostics.get('source_diagnostics',[]) if isinstance(diagnostics,dict) else []
         for row in source_diagnostics if isinstance(source_diagnostics,list) else []:
             if not isinstance(row,dict) or not isinstance(row.get('diagnostics'),dict):continue
@@ -135,8 +144,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 LOG.warning('run_id=%s stage=native_sys_decode source=%s mode=%s scanned=%s payload=%s header_only=%s',
                     request['manifest']['run_id'],row.get('source_id'),decoding.get('mode'),
                     decoding.get('records_scanned'),decoding.get('payload_attempts'),decoding.get('header_only_attempts'))
-        with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-            reference=_save_outcome(root,request,outcome,guard,stopped)
+        if streamed_reference is None:
+            with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                if isinstance(outcome,native_unit.NativeOwnedOutcome):
+                    reference,outcome=_save_native_checkpoint(root,request,guard,stopped,producer=outcome.write_checkpoint)
+                else:reference=_save_outcome(root,request,outcome,guard,stopped)
+        else:reference=streamed_reference
         memory.mark("checkpoint_saved_result_retained")
         if on_unit is not None:on_unit(job,durable_outcome(outcome))
         return dict(working,reference=reference,committed=True,
@@ -149,7 +162,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         memory=MemoryObservation('native_job',job['request']['unit_identity'])
         memory.mark('before_prepare')
         try:
-            result=prepare_impl(job,slots,memory,complete_compute)
+            with ExitStack() as resources:
+                result=prepare_impl(job,slots,memory,complete_compute,resources)
         except BaseException:
             memory.mark('job_scope_failed')
             raise
@@ -207,7 +221,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     return references
 
 
-def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None):
+def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None,streamed=False):
     from ..memory_observation import MemoryObservation
     memory=MemoryObservation('native_reduce',manifest['run_id'])
     memory.mark('before_reduce')
@@ -224,7 +238,8 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     checkpoint_bytes=sum(row['bytes'] for row in references if type(row.get('bytes')) is int and row['bytes']>=0)
     with PhaseProgress('native_reduce',run_id=manifest['run_id'],units=len(references),
             checkpoint_bytes=checkpoint_bytes,verified_units=0,reduced_units=0,total_units=len(references)) as progress:
-        result=native_unit.reduce(request, cancelled=cancelled,progress=progress.observe)
+        result=(native_unit.reduce_streamed(request,workspace=workspace,cancelled=cancelled,progress=progress.observe)
+                if streamed else native_unit.reduce(request, cancelled=cancelled,progress=progress.observe))
     memory.mark('reduction_returned')
     if not isinstance(result,dict):raise native_unit.NativeUnitRejected('native reduction returned a non-object calculation')
     if kind=='trace' and (result.get('run_id') != manifest['run_id'] or
@@ -326,7 +341,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         stage_metrics=list(planning_metrics)
         references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
             lambda: (check() or False),resume=resume,lifecycle=context.source_lifecycle,
-            parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics)
+            parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True)
         check()
         with context.publication_guard():
             check()
@@ -342,7 +357,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,selected_history=history,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=_reduce(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,workspace=run,
+                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,workspace=run,streamed=True,
                        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
         result['stage_metrics']=stage_metrics

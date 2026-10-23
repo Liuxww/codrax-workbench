@@ -27,6 +27,7 @@ class AnalysisWorkflow <<service>> {
   +continue-as-new retains sealed plans and committed units; drains active handles first
   +continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier
   +cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect
+  +Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk
 }
 class WorkPlanner <<service>> {
   +plan(manifest, scope): WorkUnitStream
@@ -134,6 +135,7 @@ class PublicationService <<service>> {
   +workbench.trace_links: project prefix + download URL for online/download reports
   +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
   +checkpoint_codec: v1 analysis/receipt.payload aliases; v2 adds exact continuation budget alias from receipt; independent recovery objects, old files readable
+  +native checkpoint stream: complete durable v1/v2 bytes, Python hash during write, original identity validation and atomic gate; metadata header only for validation
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef

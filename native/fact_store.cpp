@@ -104,6 +104,27 @@ struct ResultStringSink {
     void append(const std::string& value){append(value.data(),value.size());}
     void put(char value){ensure(1);text.push_back(value);}
 };
+struct ResultStreamSink {
+    const std::function<void(const char*,std::size_t)>& write;
+    const std::uint32_t* cancelled;std::size_t limit,total=0;
+    std::string buffer;
+    void checkpoint()const {
+        const volatile std::uint32_t* flag=cancelled;
+        if(flag&&*flag)throw ResultEncodingCancelled();
+    }
+    void ensure(std::size_t size)const {checkpoint();check_result_append(total,size,limit);}
+    void flush(){checkpoint();if(!buffer.empty()){write(buffer.data(),buffer.size());buffer.clear();}}
+    void append(const char* bytes,std::size_t size){
+        ensure(size);total+=size;
+        while(size) {
+            const auto n=std::min<std::size_t>(65536-buffer.size(),size);
+            buffer.append(bytes,n);bytes+=n;size-=n;
+            if(buffer.size()==65536)flush();
+        }
+    }
+    void append(const std::string& value){append(value.data(),value.size());}
+    void put(char value){append(&value,1);}
+};
 template<class Sink> void quote(Sink& out,const std::string& value){
     constexpr char hex[]="0123456789abcdef";out.put('"');
     // The encoded value cannot be shorter than its raw UTF-8 byte sequence.
@@ -145,6 +166,11 @@ std::string Value::json()const{JsonStringSink out;facts::json(out,*this);return 
 std::string bounded_result_json(const Value& value,const std::uint32_t* cancelled,std::size_t limit){
     ResultStringSink out{{},cancelled,std::min(limit,result_transport_limit)};
     out.checkpoint();json(out,value);out.checkpoint();return std::move(out.text);
+}
+std::size_t stream_result_json(const Value& value,const std::function<void(const char*,std::size_t)>& write,
+        const std::uint32_t* cancelled,std::size_t limit){
+    ResultStreamSink out{write,cancelled,std::min(limit,result_transport_limit),0,{}};
+    out.buffer.reserve(65536);out.checkpoint();json(out,value);out.flush();return out.total;
 }
 static void validate_value(const Value&,int);
 

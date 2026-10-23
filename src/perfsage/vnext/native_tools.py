@@ -16,6 +16,9 @@ from .tool_transport import context,apply_updates,restore_preanalysis,applicatio
 
 def _native(action,outcome,cancelled,**fields):
     if action=='apply':fields=dict(fields,plan=application_plan(fields['plan']))
+    if isinstance(outcome,native_unit.NativeOwnedOutcome):
+        return (outcome.plan_tools(fields['state'],cancelled) if action=='plan' else
+                outcome.apply_tools(fields['plan'],fields['replies'],cancelled))
     result=native_unit.tools(dict(schema='native-analysis-tools-request/1',
         action='apply_updates' if action=='apply' else action,
         outcome=context(outcome,applying=action=='apply'),**fields),cancelled=cancelled)
