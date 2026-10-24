@@ -389,6 +389,7 @@ struct PerfsageAnalysisUnitResult {
 };
 PERFSAGE_KERNEL int perfsage_analysis_unit_abi();
 PERFSAGE_KERNEL int perfsage_analysis_unit_tool_pipeline_abi();
+PERFSAGE_KERNEL int perfsage_analysis_unit_io_mapping_abi();
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char*,std::size_t,
     const std::uint32_t*,PerfsageAnalysisUnitResult*);
 PERFSAGE_KERNEL int perfsage_reduce_analysis_units(const char*,std::size_t,

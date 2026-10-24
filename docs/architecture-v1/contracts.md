@@ -40,6 +40,19 @@ prepare／reserve 为窄元数据动作，仅保留 RSS 和耗时诊断，明确
 不为每次控制调用扫描完整进程 USS。该选择只影响 MemoryObservation 的诊断采样，
 默认计算／materialize／apply 仍采 USS，process_resources 及准入／硬上限守卫不变。
 
+### 目录 IO 映射独立于工具准入
+
+目录映射模式在 trace 批量执行启动前按 data_directory 加载一次已有映射；所有用例
+共用任务内的只读 DirectoryMaps，查询不读文件、不启动转换程序，不进入预算顺序锁。
+原生 io_plan 复用 materialize 的同一身份／occurrence 收集函数，计划身份保持原规则；
+独立能力 perfsage_analysis_unit_io_mapping_abi()==1 必须存在，旧库明确拒绝。
+IO-only 批次不创建 ToolSession，不写无用途的 admission journal；native apply 保留原
+绑定校验、资格投影、映射质量、首因、统计和 external_tools 收据。没有 agent 预算消费。
+启用 agent 的混合任务先独立查表，保留原始 preanalysis，待原顺序预算和 agent 回复后
+统一 native apply，不能提前修改 agent 输入。显式 batch_requests 兼容适配器保持原行为。
+新增 io_map_load、io_mapping、io_mapping_apply 计时，表的生命周期止于该批次，不使用
+进程全局缓存。验证、部署及回退见 ../io-map-admission-20261024.md。
+
 ## 2026-10-24 追问慢模型等待时限
 
 本节覆盖此前追问链的 120 秒墙钟约束。受控模型请求使用已有

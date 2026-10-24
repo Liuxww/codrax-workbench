@@ -126,6 +126,39 @@ inline V reserve(const V& prepared,V state){
     V response=O{};response["state"]=std::move(state);response["reservation"]=std::move(reservation);
     return response;
 }
+inline V io_request(const V& analysis){
+    std::map<std::string,const V*> sources,findings;
+    for(const auto& source:rows(analysis.at("sources")))sources.emplace(source.at("source_id").text(),&source);
+    for(const auto& finding:rows(analysis.at("findings")))findings.emplace(finding.at("observation_id").text(),&finding);
+    std::map<std::string,V> io;
+    for(const auto& entry:findings){const auto& f=*entry.second;const auto sid=f.at("source_id").text();
+        if(!sources.count(sid))continue;const auto& source=*sources.at(sid);
+        for(const auto& raw:rows(get(get(f,"kernel_wait_context"),"io_requests"))){
+            V identity=O{{"dev",raw.at("dev")},{"ino",raw.at("ino_text").null()?raw.at("ino"):raw.at("ino_text")}};
+            const auto id=stable_identity("io",A{sid,identity});
+            if(!io.count(id)){
+                V record=O{{"conversion_id",id},{"source_id",sid},{"trace_id",source.at("trace_id")},
+                    {"trace_path",source.at("path")},{"source_sha256",source.at("sha256")},
+                    {"data_directory",source.at("data_directory")},{"raw_identity",identity},{"occurrences",A{}}};
+                for(const auto* key:{"io_map_file","io_map_files","io_map_prepared"})if(!source.at(key).null())record[key]=source.at(key);
+                io.emplace(id,std::move(record));
+            }
+            io[id]["occurrences"].push(O{{"observation_id",entry.first},{"issuer_tid",raw.at("issuer_tid")},
+                {"timestamp_ns",raw.at("timestamp_ns")}});
+        }
+    }
+    A records;for(auto& entry:io)records.push_back(std::move(entry.second));
+    return O{{"schema","perfsage-io-conversion-request/1"},{"records",std::move(records)}};
+}
+inline V tool_plan(const V& outcome,V requests,const V& admitted_ids,const std::string& binding){
+    const auto& receipt=outcome.at("receipt");
+    V result=O{{"schema","native-unit-tool-plan/1"},{"unit_identity",receipt.at("unit_identity")},
+        {"analysis_fingerprint",receipt.at("analysis_fingerprint")},{"parent_binding",binding},
+        {"codrax",std::move(requests)},{"io",io_request(outcome.at("analysis"))}};
+    result["plan_identity"]=stable_identity("tool-plan",A{binding,admitted_ids,result.at("io")});
+    return result;
+}
+inline V io_plan(const V& outcome){return tool_plan(outcome,A{},A{},parent_binding(outcome));}
 inline V materialize(const V& outcome,const V& reservation){
     const auto& receipt=outcome.at("receipt");const auto& analysis=outcome.at("analysis");
     const auto unit=receipt.at("unit_identity").text(),fingerprint=receipt.at("analysis_fingerprint").text();
@@ -159,29 +192,7 @@ inline V materialize(const V& outcome,const V& reservation){
             {"required_result_schema","perfsage-codrax-frame-result/1"}};
         requests.push_back(O{{"id",id},{"request",std::move(request)}});
     }
-    std::map<std::string,V> io;
-    for(const auto& entry:findings){const auto& f=*entry.second;const auto sid=f.at("source_id").text();
-        if(!sources.count(sid))continue;const auto& source=*sources.at(sid);
-        for(const auto& raw:rows(get(get(f,"kernel_wait_context"),"io_requests"))){
-            V identity=O{{"dev",raw.at("dev")},{"ino",raw.at("ino_text").null()?raw.at("ino"):raw.at("ino_text")}};
-            const auto id=stable_identity("io",A{sid,identity});
-            if(!io.count(id)){
-                V record=O{{"conversion_id",id},{"source_id",sid},{"trace_id",source.at("trace_id")},
-                    {"trace_path",source.at("path")},{"source_sha256",source.at("sha256")},
-                    {"data_directory",source.at("data_directory")},{"raw_identity",identity},{"occurrences",A{}}};
-                for(const auto* key:{"io_map_file","io_map_files","io_map_prepared"})if(!source.at(key).null())record[key]=source.at(key);
-                io.emplace(id,std::move(record));
-            }
-            io[id]["occurrences"].push(O{{"observation_id",entry.first},{"issuer_tid",raw.at("issuer_tid")},
-                {"timestamp_ns",raw.at("timestamp_ns")}});
-        }
-    }
-    A io_records;for(auto& entry:io)io_records.push_back(std::move(entry.second));
-    V result=O{{"schema","native-unit-tool-plan/1"},{"unit_identity",unit},{"analysis_fingerprint",fingerprint},
-        {"parent_binding",binding},{"codrax",std::move(requests)},
-        {"io",O{{"schema","perfsage-io-conversion-request/1"},{"records",std::move(io_records)}}}};
-    result["plan_identity"]=stable_identity("tool-plan",A{binding,V(admitted_ids),result.at("io")});
-    return result;
+    return tool_plan(outcome,std::move(requests),admitted_ids,binding);
 }
 inline V plan(const V& outcome,V state){
     auto admitted=reserve(prepare(outcome),std::move(state));
@@ -258,6 +269,7 @@ inline V apply(V outcome,const V& reservation,const V& replies){
 inline V execute(const V& request){
     if(request.at("action").text()=="reserve")return reserve(request.at("prepared"),request.at("state"));
     const auto& outcome=request.at("outcome");
+    if(request.at("action").text()=="io_plan")return io_plan(outcome);
     if(request.at("action").text()=="prepare")return prepare(outcome);
     if(request.at("action").text()=="materialize")return materialize(outcome,request.at("reservation"));
     if(request.at("action").text()=="plan")return plan(outcome,request.at("state"));

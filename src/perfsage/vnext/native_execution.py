@@ -46,8 +46,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     def stopped(): return abort.is_set() or cancelled()
     def check(): _check(stopped)
     from .native_tools import ToolSession
+    trace_jobs=[job for job in jobs if job['request'].get('kind')=='trace' and not job['request'].get('planning_mode')]
+    io_config=config.get('io_conversion',{})
+    directory_io=bool(trace_jobs and io_config.get('enabled') and io_config.get('mode')=='directory_map')
+    maps=None
     tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=config.get('io_conversion',{}),cancelled=stopped,guard=guard) if
-           config.get('codrax',{}).get('enabled') or config.get('io_conversion',{}).get('enabled') else None)
+           trace_jobs and (config.get('codrax',{}).get('enabled') or
+                          (io_config.get('enabled') and not directory_io)) else None)
+    postprocess=bool(tools is not None or directory_io)
     order={id(job):index for index,job in enumerate(jobs)}
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
@@ -90,13 +96,13 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         streamed_reference=None
         try:
             with timing.phase('native_execute',request['unit_identity'],slots,len(request['manifest']['sources'])):
-                if checkpoint_stream and tools is None and not request.get('planning_mode'):
+                if checkpoint_stream and not postprocess and not request.get('planning_mode'):
                     with ExitStack() as stream_phases:
                         def stream_started():
                             complete_compute()
                             stream_phases.enter_context(timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])))
                         streamed_reference,outcome=_save_native_checkpoint(root,request,guard,stopped,on_stream=stream_started)
-                elif checkpoint_stream and tools is not None and not request.get('planning_mode'):
+                elif checkpoint_stream and postprocess and not request.get('planning_mode'):
                     outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped))
                 else:outcome=native_unit.execute(request,cancelled=stopped)
         except native_unit.NativeUnitCancelled:
@@ -110,6 +116,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 request['manifest']['run_id'],request['unit_identity'],len(failed_sources),source_ids,type(exc).__name__)
             raise
         complete_compute()
+        io_plan=None;io_replies=None
+        if maps is not None and request['kind']=='trace' and not request.get('planning_mode'):
+            from .native_io_mapping import resolve
+            with timing.phase('io_mapping',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                io_plan,io_replies=resolve(outcome,maps,stopped)
         if tools is not None and request['kind']=='trace' and not request.get('planning_mode'):
             def resolve_tool_asset(source_id):
                 source=next((row for row in request['manifest']['sources'] if row['source_id']==source_id),None)
@@ -122,8 +133,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 working['sources'].extend(owned)
                 return prepared[0]
             with timing.phase('tool_transport',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                outcome=tools.run(order[id(job)],outcome,assets,resolve_asset=resolve_tool_asset)
+                outcome=tools.run(order[id(job)],outcome,assets,resolve_asset=resolve_tool_asset,io_replies=io_replies)
         elif tools is not None:tools.skip(order[id(job)])
+        elif io_plan is not None:
+            from .native_tools import _native
+            with timing.phase('io_mapping_apply',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                outcome=_native('apply',outcome,stopped,plan=io_plan,
+                    replies=dict(plan_identity=io_plan['plan_identity'],codrax=[],io=io_replies))
+        # The durable result owns the applied fields; do not retain a second
+        # IO occurrence plan while writing a potentially large checkpoint.
+        io_plan=None;io_replies=None
         inventory=outcome.get('analysis',{}).get('operation_frame_observations') or {}
         for alignment in inventory.get('alignment',[]):
             LOG.warning('run_id=%s stage=operation_alignment_execution source_id=%s side=%s '
@@ -197,6 +216,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         return not (recovered and {row.get('source_id') for row in recovered}==needed and
                     all(Path(row['path']).is_file() for row in recovered))
     with timing,ExitStack() as stack:
+        if directory_io:
+            from .io_converter import DirectoryMaps
+            native_unit.require_io_mapping()
+            sources=[source for job in trace_jobs for source in job['request']['manifest']['sources']]
+            with timing.phase('io_map_load','run',1,len(sources)):
+                maps=DirectoryMaps(run,sources,io_config,cancelled=stopped)
+            LOG.warning('stage=io_map_load status=completed run_id=%s directories=%d errors=%d',
+                run.name,len(maps.maps),len(maps.errors))
         prefetch_factory=getattr(lifecycle,'prefetch',None)
         acquisition_needed={id(job):needs_acquisition(job) for job in jobs} if prefetch_factory else {}
         prefetch=(stack.enter_context(prefetch_factory(jobs,workers,check,lambda job:acquisition_needed[id(job)]))

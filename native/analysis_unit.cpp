@@ -1074,6 +1074,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
                 if(action=="plan")publish(external_tools::plan(borrowed->value,request.at("state")));
                 else if(action=="prepare")publish(external_tools::prepare(borrowed->value));
                 else if(action=="materialize")publish(external_tools::materialize(borrowed->value,request.at("reservation")));
+                else if(action=="io_plan")publish(external_tools::io_plan(borrowed->value));
                 else if(action=="apply") {
                     auto current=std::move(borrowed->value);borrowed->value=Value{};
                     borrowed->value=external_tools::apply(std::move(current),request.at("plan"),request.at("replies"));
@@ -1135,6 +1136,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
 
 PERFSAGE_KERNEL int perfsage_analysis_unit_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_analysis_unit_tool_pipeline_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_analysis_unit_io_mapping_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_analysis_unit_transport_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_analysis_unit_stream_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit_owned(const char* bytes,std::size_t size,

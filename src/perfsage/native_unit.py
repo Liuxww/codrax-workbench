@@ -79,7 +79,7 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
             owned=None,retained=None):
     request_metadata = request if isinstance(request, dict) else {}
     metadata_only=(request_metadata.get('schema')=='native-analysis-tools-request/1' and
-                   request_metadata.get('action') in ('prepare','reserve'))
+                   request_metadata.get('action') in ('prepare','reserve','io_plan'))
     # These narrow control messages must not scan the entire retained Trace
     # working set per boundary. RSS/timing remain; resource guards still use USS.
     memory = MemoryObservation(operation, request_metadata.get("unit_identity"),full=not metadata_only)
@@ -292,6 +292,16 @@ def require_tool_pipeline():
         raise NativeUnitUnavailable('原生工具流水线 ABI 不匹配；需要配套构建')
 
 
+def require_io_mapping():
+    library=available_library()
+    capability=getattr(library,'perfsage_analysis_unit_io_mapping_abi',None)
+    if capability is None:
+        raise NativeUnitUnavailable('原生独立 IO 映射能力未编入运行库；需要配套构建')
+    capability.argtypes=();capability.restype=ctypes.c_int
+    if capability()!=1:
+        raise NativeUnitUnavailable('原生独立 IO 映射 ABI 不匹配；需要配套构建')
+
+
 class NativeOwnedOutcome:
     """One explicit native result owner, never a Trace/fact cache or registry."""
     def __init__(self,pointer,header,library):
@@ -324,6 +334,10 @@ class NativeOwnedOutcome:
         self.header=_invoke(dict(schema='native-analysis-tools-request/1',action='apply',plan=plan,replies=replies),
             'perfsage_execute_analysis_unit',cancelled,owned=self)
         return self
+    def plan_io(self,cancelled):
+        require_io_mapping()
+        return _invoke(dict(schema='native-analysis-tools-request/1',action='io_plan'),
+            'perfsage_execute_analysis_unit',cancelled,owned=self)
     def write_checkpoint(self,write,*,cancelled,on_stream=None):
         self.header=_invoke(dict(schema='native-owned-checkpoint-request/1'),
             'perfsage_execute_analysis_unit',cancelled,owned=self,stream=write,checkpoint=True,on_stream=on_stream)

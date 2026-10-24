@@ -26,11 +26,13 @@ def _native(action,outcome,cancelled,**fields):
                                      cancelled=cancelled)
             status='completed';return result
         if action=='prepare':native_unit.require_tool_pipeline()
+        if action=='io_plan':native_unit.require_io_mapping()
         if action=='apply':fields=dict(fields,plan=application_plan(fields['plan']))
         if isinstance(outcome,native_unit.NativeOwnedOutcome):
             if action=='prepare':result=outcome.prepare_tools(cancelled)
             elif action=='materialize':result=outcome.materialize_tools(fields['reservation'],cancelled)
             elif action=='plan':result=outcome.plan_tools(fields['state'],cancelled)
+            elif action=='io_plan':result=outcome.plan_io(cancelled)
             else:result=outcome.apply_tools(fields['plan'],fields['replies'],cancelled)
         else:
             result=native_unit.tools(dict(schema='native-analysis-tools-request/1',
@@ -67,7 +69,7 @@ class ToolSession:
                 self._check();self.condition.wait(.2)
             self.next+=1;self.condition.notify_all()
 
-    def run(self,index,outcome,assets,*,resolve_asset=None):
+    def run(self,index,outcome,assets,*,resolve_asset=None,io_replies=None):
         self._check()
         prepared=_native('prepare',outcome,self.cancelled)
         started=monotonic();last_log=started;unit=outcome.get('unit_identity','unknown')
@@ -107,6 +109,7 @@ class ToolSession:
         folder=self.root/plan['plan_identity'].replace(':','-')
         folder.mkdir(parents=True,exist_ok=True)
         replies=dict(plan_identity=plan['plan_identity'],codrax=[],io=[])
+        if io_replies is not None:replies['io']=io_replies
         from . import codrax_runner,io_converter
         for ordinal,item in enumerate(plan['codrax']):
             self._check();saved=folder/('codrax-%d.json'%ordinal)
@@ -132,7 +135,7 @@ class ToolSession:
                     self._check();atomic_json(saved,reply,ensure_ascii=False)
             replies['codrax'].append(reply)
         request=json.loads(json.dumps(plan['io']))
-        if self.io_conversion.get('enabled') and request['records']:
+        if io_replies is None and self.io_conversion.get('enabled') and request['records']:
             self._check();saved=folder/'io.json'
             converted=json.loads(saved.read_text(encoding='utf8')) if saved.is_file() else {}
             pending=[row for row in request['records'] if converted.get(row['conversion_id'],{}).get('status')!='mapped']

@@ -68,7 +68,8 @@ receipt=verify_build_receipt(sys.argv[1],sys.argv[2])
 library=ctypes.CDLL(sys.argv[1])
 for name in ('perfsage_interval_abi','perfsage_analysis_unit_abi',
              'perfsage_analysis_unit_transport_abi','perfsage_analysis_unit_stream_abi',
-             'perfsage_analysis_unit_stream64_abi','perfsage_analysis_unit_tool_pipeline_abi'):
+             'perfsage_analysis_unit_stream64_abi','perfsage_analysis_unit_tool_pipeline_abi',
+             'perfsage_analysis_unit_io_mapping_abi'):
     capability=getattr(library,name,None)
     if capability is None:raise RuntimeError('native validation missing '+name+' in '+sys.argv[1])
     capability.argtypes=();capability.restype=ctypes.c_int

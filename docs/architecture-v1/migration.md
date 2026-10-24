@@ -17,6 +17,12 @@
 该局部变化不授权改动分析、统计、预算或扩大到原生计算／归约优化；验证与回退见
 `../tool-admission-pipeline-20261024.md`。
 
+目录 IO 映射再从 ToolSession 拆出：任务级 DirectoryMaps 在 trace workers 启动前按目录
+加载一次，原生 io_plan 与原 materialize 共用 IO 身份收集，独立于 agent 配额。IO-only
+不创建预算会话；混合模式保持 agent 原始输入，最后共用 apply。新增 io_mapping ABI 1，
+显式旧适配器保留，不增加线程池或全局缓存。结果、统计、预算及缓存版本保持不变；
+批量、阻塞、取消、恢复和性能验证见 `../io-map-admission-20261024.md`。
+
 ## 2026-10-24 批量原生槽位分配
 
 版本任务复现 32 槽被八个四来源单元预留、其余单元无法进入计算。Python 组合入口

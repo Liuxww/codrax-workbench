@@ -195,8 +195,8 @@ def _validate_directory_map(payload,request):
     return output
 
 
-def _directory_map_records(run_dir,request,config,cancel_check=None):
-    """Load each data directory once, then resolve all identities locally."""
+def _load_directory_maps(run_dir,request,config,cancel_check=None):
+    """Input adapter: normalize each directory's map once."""
     directories=sorted({row['data_directory'] for row in request['records'] if row.get('data_directory')})
     maps={};errors={};elapsed_ms=0.0;loaded=0;reused=0
     for directory in directories:
@@ -236,6 +236,12 @@ def _directory_map_records(run_dir,request,config,cancel_check=None):
                 maps[directory]=result['records'];elapsed_ms+=result['elapsed_ms'];loaded+=1
         except Exception as exc:
             errors[directory]=str(exc)
+    return maps,errors,dict(mode='directory_map',directories=len(directories),
+        maps_loaded=loaded,maps_reused=reused,elapsed_ms=round(elapsed_ms,3),
+        cache_hit=bool(directories) and reused==len(directories))
+
+
+def _resolve_directory_records(request,maps,errors):
     converted={}
     for row in request['records']:
         identity=row['conversion_id'];directory=row.get('data_directory');raw=row['raw_identity']
@@ -245,13 +251,53 @@ def _directory_map_records(run_dir,request,config,cancel_check=None):
         if mapped is not None:
             converted[identity]=dict(conversion_id=identity,status='mapped',mapped=mapped)
         elif directory in errors:
-            converted[identity]=dict(conversion_id=identity,status='failed',reason=errors[directory])
+            error=errors[directory]
+            converted[identity]=dict(conversion_id=identity,status='failed',
+                **(error if isinstance(error,dict) else dict(reason=error)))
         else:
             converted[identity]=dict(conversion_id=identity,status='unresolved',
                 reason='io_map_identity_not_found' if directory else 'data_directory_missing')
-    return converted,dict(mode='directory_map',directories=len(directories),
-        maps_loaded=loaded,maps_reused=reused,elapsed_ms=round(elapsed_ms,3),
-        cache_hit=bool(directories) and reused==len(directories))
+    return converted
+
+
+class DirectoryMaps:
+    """One run's normalized input maps, loaded before its analysis workers start.
+
+    Queries only read these dictionaries. No process-global cache, lazy reload,
+    per-unit file read or converter invocation belongs in resolve().
+    """
+    def __init__(self,run_dir,sources,config,*,cancelled):
+        self.cancelled=cancelled
+        from .execution_control import check_cancelled
+        grouped={}
+        for source in sources:
+            directory=source.get('data_directory') or str(Path(source['path']).resolve().parent)
+            grouped.setdefault(directory,[]).append(dict(source,data_directory=directory))
+        self.maps={};self.errors={}
+        self.summary=dict(mode='directory_map',directories=len(grouped),maps_loaded=0,maps_reused=0,elapsed_ms=0.)
+        for directory,records in sorted(grouped.items()):
+            check_cancelled(cancelled)
+            try:
+                maps,errors,summary=_load_directory_maps(run_dir,dict(records=records),config,cancel_check=cancelled)
+                self.maps.update(maps);self.errors.update(errors)
+                for key in ('maps_loaded','maps_reused','elapsed_ms'):self.summary[key]+=summary[key]
+            except Exception as exc:
+                check_cancelled(cancelled)
+                self.errors[directory]=dict(error_type=type(exc).__name__,reason=str(exc))
+        check_cancelled(cancelled)
+
+    def resolve(self,request):
+        from .execution_control import check_cancelled
+        check_cancelled(self.cancelled)
+        result=_resolve_directory_records(request,self.maps,self.errors)
+        check_cancelled(self.cancelled)
+        return result
+
+
+def _directory_map_records(run_dir,request,config,cancel_check=None):
+    """Compatibility adapter; native batches share DirectoryMaps instead."""
+    maps,errors,summary=_load_directory_maps(run_dir,request,config,cancel_check)
+    return _resolve_directory_records(request,maps,errors),summary
 
 
 def enrich(run_dir,observations,sources,config):
