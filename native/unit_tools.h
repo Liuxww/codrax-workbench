@@ -42,59 +42,111 @@ inline bool same_transport_value(const Value& left,const Value& right,const vola
         return a->decimal==std::get<facts::IdentityInteger>(right.data).decimal;
     return true;
 }
-inline V plan(const V& outcome,V state){
-    const auto& receipt=outcome.at("receipt");const auto& analysis=outcome.at("analysis");
+// Preparation and materialization are independent of the shared budget ledger.
+// Only reserve() consumes the ordered run state; no findings/IO trees enter it.
+inline std::string parent_binding(const V& outcome){
+    const auto& receipt=outcome.at("receipt");
     require(outcome.at("schema").text()=="native-analysis-unit-result/1","tool parent is not a unit result");
     const auto fingerprint=receipt.at("analysis_fingerprint").text(),unit=receipt.at("unit_identity").text();
-    const auto& config=receipt.at("configuration");
     require(!fingerprint.empty()&&!unit.empty(),"tool parent identity missing");
-    if(state.null()||state.json()=="{}")state=O{{"analysis_fingerprint",fingerprint},{"metrics",O{}},{"admitted",I(0)},{"units",O{}},{"observations",O{}}};
-    if(state.at("observations").null())state["observations"]=O{};
-    require(state.at("analysis_fingerprint").text()==fingerprint,"tool admission belongs to another analysis");
-    const auto& candidates=receipt.at("payload").at("candidate_facts");
-    const auto binding=stable_identity("tool-parent",A{unit,fingerprint,receipt.at("source_identities"),config,candidates});
-    const auto prior=state.at("units").at(unit);
-    const bool replay=!prior.null();std::set<std::string> reserved;
-    if(replay){
-        require(prior.at("parent_binding").text()==binding,"tool reservation source/policy changed");
-        for(const auto& id:rows(prior.at("admitted_ids")))reserved.insert(id.text());
-    }
-    for(const auto& metric:rows(analysis.at("metrics")))
-        if(metric.at("side").text()=="target"&&metric.at("metric_kind").text()=="jank"){
-            const auto id=metric.at("metric_id").text();require(!id.empty(),"tool population metric identity missing");
-            const auto& previous=state.at("metrics").at(id);
-            require(previous.null()||previous.json()==metric.at("count").json(),"tool population metric changed");
-            state["metrics"][id]=metric.at("count");
-        }
-    double population=0;for(const auto& item:std::get<O>(state.at("metrics").data)){
-        const auto& v=item.second;const double count=std::holds_alternative<double>(v.data)?std::get<double>(v.data):double(v.integer());
-        require(std::isfinite(count)&&count>=0,"invalid tool population count");population+=count;
-    }
-    const auto& codrax=config.at("codrax");double ratio=.1;
-    if(!codrax.at("max_delegation_ratio").null())ratio=std::holds_alternative<double>(codrax.at("max_delegation_ratio").data)?std::get<double>(codrax.at("max_delegation_ratio").data):double(codrax.at("max_delegation_ratio").integer());
-    require(std::isfinite(ratio)&&ratio>=0&&ratio<=.3,"invalid native delegation ratio");
-    require(std::isfinite(population)&&population<=9007199254740991.,"tool population exceeds exact numeric range");
-    I quota=replay?I(reserved.size()):std::max<I>(0,I(std::ceil(population*ratio))-state.at("admitted").integer());
-    std::map<std::string,V> sources,findings;for(const auto& source:rows(analysis.at("sources")))sources.emplace(source.at("source_id").text(),source);
-    for(const auto& finding:rows(analysis.at("findings")))findings.emplace(finding.at("observation_id").text(),finding);
-    A eligible;for(const auto& row:rows(candidates.at("records")))if(yes(row.at("audit").at("eligible")))eligible.push_back(row);
+    return stable_identity("tool-parent",A{unit,fingerprint,receipt.at("source_identities"),
+        receipt.at("configuration"),receipt.at("payload").at("candidate_facts")});
+}
+inline V prepare(const V& outcome){
+    const auto binding=parent_binding(outcome);
+    const auto& receipt=outcome.at("receipt");const auto& analysis=outcome.at("analysis");
+    const auto& records=rows(receipt.at("payload").at("candidate_facts").at("records"));
+    std::set<std::string> sources,findings;
+    for(const auto& row:rows(analysis.at("sources")))sources.insert(row.at("source_id").text());
+    for(const auto& row:rows(analysis.at("findings")))findings.insert(row.at("observation_id").text());
+    A metrics;for(const auto& row:rows(analysis.at("metrics")))
+        if(row.at("side").text()=="target"&&row.at("metric_kind").text()=="jank")
+            metrics.emplace_back(O{{"metric_id",row.at("metric_id")},{"count",row.at("count")}});
+    std::vector<std::size_t> eligible;
+    for(std::size_t i=0;i<records.size();++i)if(yes(records[i].at("audit").at("eligible")))eligible.push_back(i);
     std::vector<double> counts;std::vector<I> starts,ends,order(eligible.size());
     std::vector<std::size_t> offsets,sizes;std::string names;
-    for(const auto& row:eligible){const auto& count=row.at("count");
+    for(const auto index:eligible){const auto& row=records[index];const auto& count=row.at("count");
         counts.push_back(std::holds_alternative<double>(count.data)?std::get<double>(count.data):double(count.integer()));
         starts.push_back(row.at("start_ns").integer());ends.push_back(row.at("end_ns").integer());
         const auto name=row.at("observation_id").text();offsets.push_back(names.size());sizes.push_back(name.size());names+=name;}
     require(!perfsage_delegation_order_i64(counts.data(),starts.data(),ends.data(),names.data(),names.size(),
         offsets.data(),sizes.data(),eligible.size(),order.data()),"native delegation ordering failed");
-    A ranked;for(const auto index:order)ranked.push_back(eligible.at(std::size_t(index)));eligible=std::move(ranked);
-    A requests,admitted_ids;I admitted=0;
-    if(yes(codrax.at("enabled")))for(const auto& candidate:eligible){
+    A ranked;for(const auto index:order){const auto original=eligible.at(std::size_t(index));const auto& row=records[original];
+        ranked.emplace_back(O{{"id",row.at("observation_id")},{"index",I(original)},
+            {"valid",bool(findings.count(row.at("observation_id").text())&&sources.count(row.at("source_id").text()))}});}
+    const auto& codrax=receipt.at("configuration").at("codrax");
+    return O{{"schema","native-tool-admission-input/1"},{"unit_identity",receipt.at("unit_identity")},
+        {"analysis_fingerprint",receipt.at("analysis_fingerprint")},{"parent_binding",binding},
+        {"metrics",std::move(metrics)},{"eligible",std::move(ranked)},
+        {"codrax",O{{"enabled",codrax.at("enabled")},{"max_delegation_ratio",codrax.at("max_delegation_ratio")}}}};
+}
+inline V reserve(const V& prepared,V state){
+    require(prepared.at("schema").text()=="native-tool-admission-input/1","invalid native tool admission input");
+    const auto fingerprint=prepared.at("analysis_fingerprint").text(),unit=prepared.at("unit_identity").text();
+    const auto binding=prepared.at("parent_binding").text();
+    require(!fingerprint.empty()&&!unit.empty()&&!binding.empty(),"tool parent identity missing");
+    if(state.null()||state.json()=="{}")state=O{{"analysis_fingerprint",fingerprint},{"metrics",O{}},{"admitted",I(0)},{"units",O{}},{"observations",O{}}};
+    if(state.at("observations").null())state["observations"]=O{};
+    require(state.at("analysis_fingerprint").text()==fingerprint,"tool admission belongs to another analysis");
+    const auto prior=state.at("units").at(unit);const bool replay=!prior.null();std::set<std::string> reserved;
+    if(replay){
+        require(prior.at("parent_binding").text()==binding,"tool reservation source/policy changed");
+        for(const auto& id:rows(prior.at("admitted_ids")))reserved.insert(id.text());
+    }
+    for(const auto& metric:rows(prepared.at("metrics"))){
+        const auto id=metric.at("metric_id").text();require(!id.empty(),"tool population metric identity missing");
+        const auto& previous=state.at("metrics").at(id);
+        require(previous.null()||previous.json()==metric.at("count").json(),"tool population metric changed");
+        state["metrics"][id]=metric.at("count");
+    }
+    double population=0;for(const auto& item:std::get<O>(state.at("metrics").data)){
+        const auto& v=item.second;const double count=std::holds_alternative<double>(v.data)?std::get<double>(v.data):double(v.integer());
+        require(std::isfinite(count)&&count>=0,"invalid tool population count");population+=count;
+    }
+    const auto& codrax=prepared.at("codrax");double ratio=.1;
+    if(!codrax.at("max_delegation_ratio").null())ratio=std::holds_alternative<double>(codrax.at("max_delegation_ratio").data)?std::get<double>(codrax.at("max_delegation_ratio").data):double(codrax.at("max_delegation_ratio").integer());
+    require(std::isfinite(ratio)&&ratio>=0&&ratio<=.3,"invalid native delegation ratio");
+    require(std::isfinite(population)&&population<=9007199254740991.,"tool population exceeds exact numeric range");
+    I quota=replay?I(reserved.size()):std::max<I>(0,I(std::ceil(population*ratio))-state.at("admitted").integer());
+    A admitted_ids,indices;I admitted=0;
+    if(yes(codrax.at("enabled")))for(const auto& candidate:rows(prepared.at("eligible"))){
         if(admitted>=quota)break;
-        const auto id=candidate.at("observation_id").text(),source_id=candidate.at("source_id").text();
+        const auto id=candidate.at("id").text();
         if(replay&&!reserved.count(id))continue;
         if(!replay&&!state.at("observations").at(id).null())continue;
-        require(findings.count(id)&&sources.count(source_id),"tool candidate is outside frozen findings");
-        const auto& f=findings.at(id);const auto& source=sources.at(source_id);const auto& audit=candidate.at("audit");
+        require(yes(candidate.at("valid")),"tool candidate is outside frozen findings");
+        admitted_ids.emplace_back(id);indices.push_back(candidate.at("index"));++admitted;
+        state["observations"][id]=unit;
+    }
+    if(!replay)state["admitted"]=state.at("admitted").integer()+admitted;
+    state["units"][unit]=O{{"parent_binding",binding},{"admitted_ids",admitted_ids}};
+    V reservation=O{{"schema","native-tool-reservation/1"},{"unit_identity",unit},{"analysis_fingerprint",fingerprint},
+        {"parent_binding",binding},{"admitted_ids",std::move(admitted_ids)},{"candidate_indices",std::move(indices)}};
+    V response=O{};response["state"]=std::move(state);response["reservation"]=std::move(reservation);
+    return response;
+}
+inline V materialize(const V& outcome,const V& reservation){
+    const auto& receipt=outcome.at("receipt");const auto& analysis=outcome.at("analysis");
+    const auto unit=receipt.at("unit_identity").text(),fingerprint=receipt.at("analysis_fingerprint").text();
+    const auto binding=parent_binding(outcome);
+    require(reservation.at("schema").text()=="native-tool-reservation/1"&&
+        reservation.at("unit_identity").text()==unit&&reservation.at("analysis_fingerprint").text()==fingerprint&&
+        reservation.at("parent_binding").text()==binding,"tool reservation source/policy changed");
+    std::map<std::string,const V*> sources,findings;
+    for(const auto& source:rows(analysis.at("sources")))sources.emplace(source.at("source_id").text(),&source);
+    for(const auto& finding:rows(analysis.at("findings")))findings.emplace(finding.at("observation_id").text(),&finding);
+    const auto& candidates=rows(receipt.at("payload").at("candidate_facts").at("records"));
+    const auto& admitted_ids=reservation.at("admitted_ids");const auto& indices=rows(reservation.at("candidate_indices"));
+    require(rows(admitted_ids).size()==indices.size(),"invalid tool reservation candidate population");
+    A requests;std::size_t ordinal=0;
+    for(const auto& selected:rows(admitted_ids)){
+        const auto index=indices[ordinal++].integer(-1);
+        require(index>=0&&std::uint64_t(index)<candidates.size(),"invalid tool reservation candidate index");
+        const auto& candidate=candidates[std::size_t(index)];const auto id=selected.text(),source_id=candidate.at("source_id").text();
+        require(candidate.at("observation_id").text()==id&&yes(candidate.at("audit").at("eligible"))&&
+            findings.count(id)&&sources.count(source_id),"tool candidate is outside frozen findings");
+        const auto& f=*findings.at(id);const auto& source=*sources.at(source_id);const auto& audit=candidate.at("audit");
         V request=O{{"schema","perfsage-codrax-frame-request/1"},{"observation_id",id},
             {"trace",O{{"path",source.at("path")},{"source_id",source_id},{"trace_id",f.at("trace_id")},
                 {"sha256",source.at("sha256")},{"side",source.at("side")},{"binary",source.at("format").text()=="openharmony_sys"}}},
@@ -105,13 +157,11 @@ inline V plan(const V& outcome,V state){
             {"explanation_budget",O{{"required_explanation_ns",audit.at("required_explanation_ns")},
                 {"deterministic_impact_ns",audit.at("deterministic_impact_ns")}}},
             {"required_result_schema","perfsage-codrax-frame-result/1"}};
-        requests.push_back(O{{"id",id},{"request",std::move(request)}});admitted_ids.emplace_back(id);++admitted;
-        state["observations"][id]=unit;
+        requests.push_back(O{{"id",id},{"request",std::move(request)}});
     }
-    if(!replay)state["admitted"]=state.at("admitted").integer()+admitted;
     std::map<std::string,V> io;
-    for(const auto& entry:findings){const auto& f=entry.second;const auto sid=f.at("source_id").text();
-        if(!sources.count(sid))continue;const auto& source=sources.at(sid);
+    for(const auto& entry:findings){const auto& f=*entry.second;const auto sid=f.at("source_id").text();
+        if(!sources.count(sid))continue;const auto& source=*sources.at(sid);
         for(const auto& raw:rows(get(get(f,"kernel_wait_context"),"io_requests"))){
             V identity=O{{"dev",raw.at("dev")},{"ino",raw.at("ino_text").null()?raw.at("ino"):raw.at("ino_text")}};
             const auto id=stable_identity("io",A{sid,identity});
@@ -131,8 +181,13 @@ inline V plan(const V& outcome,V state){
         {"parent_binding",binding},{"codrax",std::move(requests)},
         {"io",O{{"schema","perfsage-io-conversion-request/1"},{"records",std::move(io_records)}}}};
     result["plan_identity"]=stable_identity("tool-plan",A{binding,V(admitted_ids),result.at("io")});
-    state["units"][unit]=O{{"parent_binding",binding},{"admitted_ids",std::move(admitted_ids)}};
-    return O{{"plan",result},{"state",state}};
+    return result;
+}
+inline V plan(const V& outcome,V state){
+    auto admitted=reserve(prepare(outcome),std::move(state));
+    auto result=materialize(outcome,admitted.at("reservation"));
+    V response=O{};response["plan"]=std::move(result);response["state"]=std::move(admitted["state"]);
+    return response;
 }
 
 inline V apply(V outcome,const V& reservation,const V& replies){
@@ -201,7 +256,10 @@ inline V apply(V outcome,const V& reservation,const V& replies){
     return outcome;
 }
 inline V execute(const V& request){
+    if(request.at("action").text()=="reserve")return reserve(request.at("prepared"),request.at("state"));
     const auto& outcome=request.at("outcome");
+    if(request.at("action").text()=="prepare")return prepare(outcome);
+    if(request.at("action").text()=="materialize")return materialize(outcome,request.at("reservation"));
     if(request.at("action").text()=="plan")return plan(outcome,request.at("state"));
     if(request.at("action").text()=="apply_updates"){
         // Run the same native decision/validation path; only transport changes.

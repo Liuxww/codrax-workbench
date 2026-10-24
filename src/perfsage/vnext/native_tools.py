@@ -21,15 +21,26 @@ def _native(action,outcome,cancelled,**fields):
     started=monotonic();status='failed';unit=outcome.get('unit_identity','unknown')
     LOG.warning('stage=tool_native status=running unit=%s action=%s',unit,action)
     try:
+        if action=='reserve':
+            result=native_unit.tools(dict(schema='native-analysis-tools-request/1',action='reserve',**fields),
+                                     cancelled=cancelled)
+            status='completed';return result
+        if action=='prepare':native_unit.require_tool_pipeline()
         if action=='apply':fields=dict(fields,plan=application_plan(fields['plan']))
         if isinstance(outcome,native_unit.NativeOwnedOutcome):
-            result=(outcome.plan_tools(fields['state'],cancelled) if action=='plan' else
-                    outcome.apply_tools(fields['plan'],fields['replies'],cancelled))
+            if action=='prepare':result=outcome.prepare_tools(cancelled)
+            elif action=='materialize':result=outcome.materialize_tools(fields['reservation'],cancelled)
+            elif action=='plan':result=outcome.plan_tools(fields['state'],cancelled)
+            else:result=outcome.apply_tools(fields['plan'],fields['replies'],cancelled)
         else:
             result=native_unit.tools(dict(schema='native-analysis-tools-request/1',
                 action='apply_updates' if action=='apply' else action,
-                outcome=context(outcome,applying=action=='apply'),**fields),cancelled=cancelled)
-            result=apply_updates(outcome,result) if action=='apply' else restore_preanalysis(outcome,result)
+                outcome=context(outcome,applying=action=='apply',preparing=action=='prepare'),**fields),cancelled=cancelled)
+            if action=='apply':result=apply_updates(outcome,result)
+            elif action in ('plan','materialize'):
+                if action=='materialize':result={'plan':result}
+                result=restore_preanalysis(outcome,result)
+                if action=='materialize':result=result['plan']
         status='completed';return result
     finally:
         LOG.warning('stage=tool_native status=%s unit=%s action=%s elapsed_s=%.6f',
@@ -57,6 +68,8 @@ class ToolSession:
             self.next+=1;self.condition.notify_all()
 
     def run(self,index,outcome,assets,*,resolve_asset=None):
+        self._check()
+        prepared=_native('prepare',outcome,self.cancelled)
         started=monotonic();last_log=started;unit=outcome.get('unit_identity','unknown')
         LOG.warning('stage=tool_admission status=started run_id=%s unit=%s index=%d',
                     self.root.parent.name,unit,index)
@@ -72,12 +85,14 @@ class ToolSession:
             self._check()
             LOG.warning('stage=tool_admission status=acquired run_id=%s unit=%s index=%d elapsed_s=%.6f',
                         self.root.parent.name,unit,index,monotonic()-started)
-            planned=_native('plan',outcome,self.cancelled,state=self.state)
+            planned=_native('reserve',outcome,self.cancelled,prepared=prepared,state=self.state)
             with self.guard():
                 self._check();self.root.mkdir(parents=True,exist_ok=True)
                 atomic_json(self.admission,planned['state'],ensure_ascii=False)
-            self.state=planned['state'];plan=planned['plan']
+            self.state=planned['state']
             self.next+=1;self.condition.notify_all()
+        self._check()
+        plan=_native('materialize',outcome,self.cancelled,reservation=planned['reservation'])
         dispatched=monotonic()
         LOG.warning('stage=tool_dispatch status=running unit=%s codrax_requests=%d io_records=%d',
                     unit,len(plan['codrax']),len(plan['io']['records']))

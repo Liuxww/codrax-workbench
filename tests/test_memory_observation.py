@@ -44,3 +44,17 @@ def test_logging_failure_does_not_escape(monkeypatch):
         raise OSError('diagnostic log unavailable')
     monkeypatch.setattr(observation.LOG, 'warning', broken)
     MemoryObservation('execute', 'unit').mark('released')
+
+
+def test_rss_only_control_sample_is_explicit_and_does_not_disable_default_uss(monkeypatch, caplog):
+    calls = []
+    process = SimpleNamespace(pid=42, memory_info=lambda: SimpleNamespace(rss=1000),
+                              memory_full_info=lambda: (calls.append(True) or SimpleNamespace(uss=700)))
+    monkeypatch.setattr(psutil, 'Process', lambda pid: process)
+    MemoryObservation('control', full=False).mark('reserved')
+    assert calls == []
+    assert 'rss_bytes=1000' in caplog.text and 'uss_sampling=rss_only' in caplog.text
+    caplog.clear()
+    MemoryObservation('execute').mark('computed')
+    assert calls == [True]
+    assert 'uss_bytes=700' in caplog.text and 'uss_sampling=full' in caplog.text

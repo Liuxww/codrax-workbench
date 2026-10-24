@@ -78,7 +78,11 @@ def implementation_identity():
 def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkpoint=False, on_stream=None,
             owned=None,retained=None):
     request_metadata = request if isinstance(request, dict) else {}
-    memory = MemoryObservation(operation, request_metadata.get("unit_identity"))
+    metadata_only=(request_metadata.get('schema')=='native-analysis-tools-request/1' and
+                   request_metadata.get('action') in ('prepare','reserve'))
+    # These narrow control messages must not scan the entire retained Trace
+    # working set per boundary. RSS/timing remain; resource guards still use USS.
+    memory = MemoryObservation(operation, request_metadata.get("unit_identity"),full=not metadata_only)
     memory.mark("before_request_encode")
     library = available_library()
     encode_started=perf_counter()
@@ -278,6 +282,16 @@ def execute_checkpoint(request, write, *, cancelled=lambda:False,on_stream=None)
     return _invoke(request,'perfsage_execute_analysis_unit',cancelled,stream=write,checkpoint=True,on_stream=on_stream)
 
 
+def require_tool_pipeline():
+    library=available_library()
+    capability=getattr(library,'perfsage_analysis_unit_tool_pipeline_abi',None)
+    if capability is None:
+        raise NativeUnitUnavailable('原生工具流水线能力未编入运行库；需要配套构建')
+    capability.argtypes=();capability.restype=ctypes.c_int
+    if capability()!=1:
+        raise NativeUnitUnavailable('原生工具流水线 ABI 不匹配；需要配套构建')
+
+
 class NativeOwnedOutcome:
     """One explicit native result owner, never a Trace/fact cache or registry."""
     def __init__(self,pointer,header,library):
@@ -297,6 +311,14 @@ class NativeOwnedOutcome:
     def __getitem__(self,key):return self.header[key]
     def plan_tools(self,state,cancelled):
         return _invoke(dict(schema='native-analysis-tools-request/1',action='plan',state=state),
+            'perfsage_execute_analysis_unit',cancelled,owned=self)
+    def prepare_tools(self,cancelled):
+        require_tool_pipeline()
+        return _invoke(dict(schema='native-analysis-tools-request/1',action='prepare'),
+            'perfsage_execute_analysis_unit',cancelled,owned=self)
+    def materialize_tools(self,reservation,cancelled):
+        require_tool_pipeline()
+        return _invoke(dict(schema='native-analysis-tools-request/1',action='materialize',reservation=reservation),
             'perfsage_execute_analysis_unit',cancelled,owned=self)
     def apply_tools(self,plan,replies,cancelled):
         self.header=_invoke(dict(schema='native-analysis-tools-request/1',action='apply',plan=plan,replies=replies),

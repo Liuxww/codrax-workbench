@@ -24,6 +24,8 @@ class LocalKernelClient <<adapter>> {
   +ordered durable receipts; replay committed callback without recomputation
   +freeze explicit historical revisions once; resume uses the same snapshot
   +ToolSession: ordered durable admission journal and cancellable transport; replay successful replies
+  +prepare_tools(cancel): ToolAdmissionInput; reserve(prepared, state, cancel): ReservationAndState [ordered journal only]
+  +materialize_tools(reservation, cancel): ToolPlan [outside admission lock, same native owner]; tool_pipeline ABI 1 required
   +tool_transport projects narrow context; C++ apply_updates returns identity-bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged
   +ABI-1 capability transport_abi=1: transient shared-fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged
   +tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]

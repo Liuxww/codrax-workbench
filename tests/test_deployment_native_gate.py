@@ -24,6 +24,7 @@ class Library:
 @pytest.mark.parametrize('bad',[
     'perfsage_interval_abi','perfsage_analysis_unit_abi','perfsage_analysis_unit_transport_abi',
     'perfsage_analysis_unit_stream_abi','perfsage_analysis_unit_stream64_abi',
+    'perfsage_analysis_unit_tool_pipeline_abi',
     'perfsage_native_outcome_checkpoint','perfsage_native_outcome_checkpoint64',
     'perfsage_execute_analysis_unit_stream64','perfsage_reduce_analysis_units_stream64'])
 def test_loadable_incompatible_candidate_keeps_old_library(tmp_path,monkeypatch,bad):

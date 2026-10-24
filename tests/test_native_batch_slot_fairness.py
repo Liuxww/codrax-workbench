@@ -42,12 +42,15 @@ def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, m
         def native_tools_call(action, outcome, cancelled, **fields):
             if action == 'apply':
                 return outcome
+            if action == 'prepare':return {'unit_identity': outcome['unit_identity']}
+            if action == 'materialize':return dict(
+                plan_identity=outcome['unit_identity'], codrax=[], io={'records': []})
             # Exercise the real ordered ToolSession and journal, with a small
             # deterministic stand-in for the native budget reservation rule.
             assert fields['state'].get('reserved', 0) == len(admissions)
             admissions.append(outcome['unit_identity'])
-            return dict(state={'reserved': len(admissions)}, plan=dict(
-                plan_identity=outcome['unit_identity'], codrax=[], io={'records': []}))
+            assert action == 'reserve'
+            return dict(state={'reserved': len(admissions)}, reservation={'unit_identity': outcome['unit_identity']})
 
         monkeypatch.setattr(native_tools, '_native', native_tools_call)
     result = execution._execute_jobs(tmp_path, jobs, config,

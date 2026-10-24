@@ -105,7 +105,7 @@ def jobs(count):
             for i in range(count)]
 
 
-def test_tool_wait_is_distinct_from_native_work_and_cancels(tmp_path,monkeypatch,caplog):
+def test_tool_wait_follows_independent_preparation_and_cancels(tmp_path,monkeypatch,caplog):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Condition
     from perfsage.vnext import native_tools
@@ -120,11 +120,11 @@ def test_tool_wait_is_distinct_from_native_work_and_cancels(tmp_path,monkeypatch
     with ThreadPoolExecutor(max_workers=1) as pool:
         future=pool.submit(session.run,1,{'unit_identity':'later-unit'},[])
         assert waiting.wait(5)
-        assert not calls
+        assert [row[0] for row in calls]==['prepare']
         cancelled.set()
         with session.condition:session.condition.notify_all()
         with pytest.raises(native_unit.NativeUnitCancelled):future.result(timeout=5)
-    assert not calls
+    assert [row[0] for row in calls]==['prepare']
     assert any('stage=tool_admission status=started' in row.message and 'unit=later-unit' in row.message
                for row in caplog.records)
     assert not any('stage=tool_native' in row.message for row in caplog.records)

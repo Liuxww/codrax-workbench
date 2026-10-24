@@ -1,5 +1,35 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-24 工具准备、预算预留与请求构建
+
+`native-analysis-tools-request/1` 增加 prepare、reserve、materialize 三个瞬态动作。
+C++ prepare 从冻结父结果生成绑定、目标丢帧人口和稳定排序的候选位置；Python 仅传输。
+reserve 仍按原 unit 顺序合并指标，执行原 ceil(population * ratio) 配额、观察去重、
+重放和 parent_binding 校验，生成与旧 plan 相同的 state 和已准入位置；它不扫描 IO、
+构建 preanalysis 或携带完整 finding。materialize 在顺序锁外按该位置生成原完整 plan，
+继续核对冻结父绑定、位置、eligible 与来源。原 plan 入口组合这三个共用实现，apply
+仍用原重放状态重新核对完整 plan；不维护第二套预算或根因规则。
+
+ToolSession 先独立 prepare，再等待原序号，只在 reserve 和原子写 admission journal
+期间持有顺序锁；提交后通知下一单元，在锁外 materialize、执行工具和 apply。
+全局人口依赖仍保留：前序 unit 尚未交付人口时不能乱序抢配额。预留后取消或构建失败
+保留原账本，重新执行同一父结果必须重放原 admitted_ids，不二次消耗额度；源释放、
+发布授权、成功回复缓存和失败回复重试沿用原行为。
+
+新增能力 `perfsage_analysis_unit_tool_pipeline_abi() == 1`，Python 与部署预检均要求。
+旧库明确拒绝，不回退串行 plan。NativeOwnedOutcome 增加 prepare_tools(cancelled)
+和 materialize_tools(reservation, cancelled)，借用同一原生 owner；字典入口的准备上下文
+只发送来源／观察身份、指标、配置和候选事实。数据及业务 schema、持久账本、计划身份、
+业务预算和结果版本不变；新动作与 reservation 不持久化为分析结果。
+
+日志分为 tool_native 的 prepare／reserve／materialize／apply、tool_admission 等待及
+tool_dispatch 执行。并发累计耗时不能与 wall 相加。验证与部署说明见
+`../tool-admission-pipeline-20261024.md`。
+
+prepare／reserve 为窄元数据动作，仅保留 RSS 和耗时诊断，明确记录 uss_sampling=rss_only，
+不为每次控制调用扫描完整进程 USS。该选择只影响 MemoryObservation 的诊断采样，
+默认计算／materialize／apply 仍采 USS，process_resources 及准入／硬上限守卫不变。
+
 ## 2026-10-24 追问慢模型等待时限
 
 本节覆盖此前追问链的 120 秒墙钟约束。受控模型请求使用已有
