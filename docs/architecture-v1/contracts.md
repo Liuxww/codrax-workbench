@@ -5758,3 +5758,8 @@ queued/explicit_resume 拒绝映射登记时，同一 attempt、原始 request �
 业务任务、跨语言 ABI、根因和统计契约不变；覆盖与验证边界见 `../deployment-analysis-probe.md`。
 
 /health 保留 status/release，追加 runtime_release：来自实际导入源码的固定发布目录名，源码工作树为 null。候选健康必须同时匹配 UI 身份与 interpreter.json 的 runtime_release；旧回退代次没有此字段时保留旧门禁。依赖只从冻结候选声明解析并冻结实际结果，服务账号先验证实际部署 JSON，systemd unit 停服前预检；unit/配置在准备与切换之间变化则拒绝覆盖。备份不初始化或迁移源库，恢复沿既有 schema 1 至 SCHEMA_VERSION 的迁移链；未知版本继续拒绝。原生 ABI、结果和缓存合同不变。
+
+
+## 2026-10-24 可写帧标记统计
+
+workbench serve 的帧标记统计默认位于 workspace/frame-marker-statistics.sqlite；显式 PERFSAGE_FRAME_MARKER_STATS 优先。更新停服后以 SQLite backup 无损保留原 runtime 默认统计，既有或晚到的目标不覆盖，counts/batches 不重算。该可选元数据数据库加入工作区备份和恢复的摘要及完整性校验。合成发布探针只使用 scratch 统计并恢复环境，不能修改用户统计或只读源码；计算、匹配、原生 ABI 与结果/缓存版本不变。

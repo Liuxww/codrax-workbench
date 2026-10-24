@@ -5,9 +5,11 @@ Only synthetic loopback transport, no external model calls or production data.
 from contextlib import nullcontext
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import time
+from unittest.mock import patch
 from release_probe_service import SERVICE_SCENARIOS,probe_service_scenarios
 
 
@@ -95,6 +97,14 @@ def probe_owned_tools(unit,checkpoint,*,require_nonempty=True):
 
 
 def probe(scratch):
+    scratch=Path(scratch).resolve()
+    # Synthetic comparisons must not learn into the installation's history,
+    # nor attempt to create mutable SQLite files in the sealed source tree.
+    with patch.dict(os.environ,{'PERFSAGE_FRAME_MARKER_STATS':str(scratch/'frame-marker-statistics.sqlite')}):
+        return _probe(scratch)
+
+
+def _probe(scratch):
     from native_deployment import verify_runtime
     from release_runtime import verify_release
     from perfsage import native_unit

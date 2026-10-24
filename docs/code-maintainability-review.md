@@ -7915,3 +7915,8 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 新增回归验证失败矩阵不会停旧服务；`--no-backup` 仍完整执行停服前验收。
 实现职责为 Python 部署编排，没有改 C++ 规则、业务接口、缓存版本或 UML 组件边界。
 部署、回退、验证入口和未覆盖边界见 `docs/deployment-analysis-probe.md`。
+
+
+## 2026-10-24 只读发布代次的学习统计
+
+完整封存产品环境比可写源码测试多检出一项：trace_comparison 在 record_marker_profiles 写源目录 SQLite 失败。修复 serve 默认落点、SQLite backup 无损保留与不覆盖、元数据备份恢复，以及探针临时统计隔离。只改 Python 持久化/部署组合，不改学习公式或 C++。原始只读失败回执和 stats 红绿用例保存在 update-full-audit-20261024 证据目录；最终状态见 verification.json。

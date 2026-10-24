@@ -96,6 +96,7 @@ def main(argv=None):
         basic_profile(store)
         from .default_codrax import connect_defaults
         import os
+        os.environ.setdefault('PERFSAGE_FRAME_MARKER_STATS',str(store.root/'frame-marker-statistics.sqlite'))
         if args.codrax_executable:
             path=Path(args.codrax_executable).expanduser().resolve()
             if not path.is_file() or not os.access(path,os.X_OK):raise SystemExit('Codrax路径不存在或当前账号不可执行。')

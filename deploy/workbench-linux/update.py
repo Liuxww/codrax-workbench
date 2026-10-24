@@ -12,6 +12,8 @@ import urllib.request
 import shlex
 import re
 import shutil
+import tempfile
+from contextlib import closing
 from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command, retire_sources
 from native_deployment import build_native
 from release_runtime import prepare_release,release_unit,launch_identity,verify_release,deployment_lock
@@ -96,6 +98,26 @@ def perform(repo,*args,**kwargs):
     with deployment_lock(repo):return _perform(repo,*args,**kwargs)
 
 
+def migrate_marker_statistics(repo,workspace,runner,env):
+    """Snapshot the legacy default once; never replace existing learned data."""
+    source=repo/'runtime/frame-marker-statistics.sqlite'
+    target=workspace/'frame-marker-statistics.sqlite'
+    if target.exists() or not source.is_file():return
+    descriptor,name=tempfile.mkstemp(prefix='frame-marker-statistics-',suffix='.part',dir=workspace)
+    os.close(descriptor);temporary=Path(name)
+    try:
+        with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True)) as src:
+            with closing(sqlite3.connect(str(temporary))) as dst:src.backup(dst,pages=256)
+        temporary.chmod(0o600)
+        runner(['chown','perfsage:perfsage',temporary],env)
+        try:os.link(temporary,target) # Atomic no-replace, including a late operator-created target.
+        except FileExistsError:return
+        print('Preserved legacy marker statistics: '+str(source)+' -> '+str(target),flush=True)
+    except (OSError,sqlite3.Error) as error:
+        raise ValueError('marker statistics migration failed: '+str(source)+' -> '+str(target)+': '+str(error)) from error
+    finally:temporary.unlink(missing_ok=True)
+
+
 def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready,*,backup_enabled=True,initial=False):
     if (repo/'runtime').is_symlink():raise ValueError('runtime must be a real directory inside the project.')
     def active():return check(workspace/'service.sqlite') if (workspace/'service.sqlite').exists() else []
@@ -133,6 +155,7 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     # Fail closed after stop: backup/install/build failure leaves the service stopped.
     # No old requests, profiles, nginx configuration or tool credentials change.
     service_tmp=workspace/'tmp'
+    migrate_marker_statistics(repo,workspace,runner,env)
     if backup_enabled:
         from release_runtime import native_environment
         runner(['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],

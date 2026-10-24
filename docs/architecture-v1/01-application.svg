@@ -12,24 +12,25 @@
 <!-- AnalysisApplication -->
 <g id="node1" class="node">
 <title>AnalysisApplication</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="3815.93,-1695 3815.93,-1695 5582.31,-1695 5582.31,-1695 3815.93,-1695"/>
-<polygon fill="none" stroke="#9ca3af" points="3815.93,-1298.8 3815.93,-1737 5582.31,-1737 5582.31,-1298.8 3815.93,-1298.8"/>
-<polygon fill="#f3f4f6" stroke="none" points="3816.93,-1695 3816.93,-1736 5581.31,-1736 5581.31,-1695 3816.93,-1695"/>
-<text xml:space="preserve" text-anchor="start" x="4671.14" y="-1719.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="4638.83" y="-1705.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AnalysisApplication</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1675" font-family="Consolas" font-size="12.00">+submit(request, actor): TaskRef</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1644.6" font-family="Consolas" font-size="12.00">+shared submit: metadata&#45;only acceptance; worker resolves prepared manifest identity cache and completed&#45;result reuse</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1614.2" font-family="Consolas" font-size="12.00">+job_names.display_name(metadata): source label frozen at submission; read&#45;only legacy projection</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1583.8" font-family="Consolas" font-size="12.00">+cancel(task, actor): CancelReceipt</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1553.4" font-family="Consolas" font-size="12.00">+resume(task, actor): TaskRef</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1523" font-family="Consolas" font-size="12.00">+window_tasks publication_guard: task file gate + read&#45;only current owner/cancel/status/live lease; no per&#45;checkpoint lease write</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1492.6" font-family="Consolas" font-size="12.00">+TaskHeartbeat: independent process owns WAL/NORMAL lease&#45;only connection and short CAS renewals; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1462.2" font-family="Consolas" font-size="12.00">+run_store.append_event: best&#45;effort telemetry bool; durable checkpoints and task state remain authoritative</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1431.8" font-family="Consolas" font-size="12.00">+job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1401.4" font-family="Consolas" font-size="12.00">+failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1371" font-family="Consolas" font-size="12.00">+Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1340.6" font-family="Consolas" font-size="12.00">+release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified&#45;generation rollback</text>
-<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1310.2" font-family="Consolas" font-size="12.00">+update deployment: declared dependencies resolved in fresh updater&#45;Python venv; freeze candidate; pre&#45;stop config/unit validation and drift checks; service&#45;owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="3815.93,-1674.2 3815.93,-1674.2 5582.31,-1674.2 5582.31,-1674.2 3815.93,-1674.2"/>
+<polygon fill="none" stroke="#9ca3af" points="3815.93,-1247.6 3815.93,-1716.2 5582.31,-1716.2 5582.31,-1247.6 3815.93,-1247.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="3816.93,-1674.2 3816.93,-1715.2 5581.31,-1715.2 5581.31,-1674.2 3816.93,-1674.2"/>
+<text xml:space="preserve" text-anchor="start" x="4671.14" y="-1698.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="4638.83" y="-1684.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AnalysisApplication</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1654.2" font-family="Consolas" font-size="12.00">+submit(request, actor): TaskRef</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1623.8" font-family="Consolas" font-size="12.00">+shared submit: metadata&#45;only acceptance; worker resolves prepared manifest identity cache and completed&#45;result reuse</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1593.4" font-family="Consolas" font-size="12.00">+job_names.display_name(metadata): source label frozen at submission; read&#45;only legacy projection</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1563" font-family="Consolas" font-size="12.00">+cancel(task, actor): CancelReceipt</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1532.6" font-family="Consolas" font-size="12.00">+resume(task, actor): TaskRef</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1502.2" font-family="Consolas" font-size="12.00">+window_tasks publication_guard: task file gate + read&#45;only current owner/cancel/status/live lease; no per&#45;checkpoint lease write</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1471.8" font-family="Consolas" font-size="12.00">+TaskHeartbeat: independent process owns WAL/NORMAL lease&#45;only connection and short CAS renewals; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1441.4" font-family="Consolas" font-size="12.00">+run_store.append_event: best&#45;effort telemetry bool; durable checkpoints and task state remain authoritative</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1411" font-family="Consolas" font-size="12.00">+job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1380.6" font-family="Consolas" font-size="12.00">+failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1350.2" font-family="Consolas" font-size="12.00">+Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1319.8" font-family="Consolas" font-size="12.00">+release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified&#45;generation rollback</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1289.4" font-family="Consolas" font-size="12.00">+update deployment: declared dependencies resolved in fresh updater&#45;Python venv; freeze candidate; pre&#45;stop config/unit validation and drift checks; service&#45;owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity</text>
+<text xml:space="preserve" text-anchor="start" x="3824.93" y="-1259" font-family="Consolas" font-size="12.00">+frame marker learning storage: writable workspace default; explicit environment preserved; legacy SQLite snapshot keeps counts/batches without overwrite; metadata backup/restore; acceptance history isolated in scratch</text>
 </g>
 <!-- ActorContext -->
 <g id="node2" class="node">
@@ -46,7 +47,7 @@
 <!-- AnalysisApplication&#45;&gt;ActorContext -->
 <g id="edge12" class="edge">
 <title>AnalysisApplication&#45;&gt;ActorContext</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5178.16,-1298.94C5399.94,-1197.35 5615.31,-1098.7 5615.31,-1098.7 5615.31,-1098.7 5836.48,-1065.9 5836.48,-1065.9 5836.48,-1065.9 5869.48,-774.9 5869.48,-774.9 5869.48,-774.9 6056.83,-737.61 6180.39,-713.02"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5259.51,-1247.68C5449.78,-1168.01 5615.31,-1098.7 5615.31,-1098.7 5615.31,-1098.7 5836.48,-1065.9 5836.48,-1065.9 5836.48,-1065.9 5869.48,-774.9 5869.48,-774.9 5869.48,-774.9 6056.83,-737.61 6180.39,-713.02"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="6180.76,-715.81 6188.06,-711.5 6179.67,-710.31 6180.76,-715.81"/>
 <text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1102" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">authorization context</text>
 </g>
@@ -70,9 +71,9 @@
 <!-- AnalysisApplication&#45;&gt;AnalysisRequest -->
 <g id="edge5" class="edge">
 <title>AnalysisApplication&#45;&gt;AnalysisRequest</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5316.59,-1298.85C5481.71,-1240.17 5615.31,-1192.7 5615.31,-1192.7 5615.31,-1192.7 5836.48,-1115.9 5836.48,-1115.9 5836.48,-1115.9 5869.48,-1092.9 5869.48,-1092.9 5869.48,-1092.9 5928.93,-1070.24 6002.93,-1042.02"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5427.43,-1247.65C5649.61,-1176.09 5836.48,-1115.9 5836.48,-1115.9 5836.48,-1115.9 5869.48,-1092.9 5869.48,-1092.9 5869.48,-1092.9 5928.93,-1070.24 6002.93,-1042.02"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="6003.66,-1044.74 6010.14,-1039.28 6001.66,-1039.51 6003.66,-1044.74"/>
-<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1196" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">accept</text>
+<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1189.21" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">accept</text>
 </g>
 <!-- AuthorizationPort -->
 <g id="node5" class="node">
@@ -87,7 +88,7 @@
 <!-- AnalysisApplication&#45;&gt;AuthorizationPort -->
 <g id="edge1" class="edge">
 <title>AnalysisApplication&#45;&gt;AuthorizationPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5436.13,-1736.94C5670.18,-1806.59 5869.48,-1865.9 5869.48,-1865.9 5869.48,-1865.9 6705.59,-1865.9 6705.59,-1865.9 6705.59,-1865.9 7286.5,-1835.68 7562.62,-1821.32"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5413.61,-1716.2C5657.25,-1796.2 5869.48,-1865.9 5869.48,-1865.9 5869.48,-1865.9 6705.59,-1865.9 6705.59,-1865.9 6705.59,-1865.9 7286.5,-1835.68 7562.62,-1821.32"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="7562.56,-1824.12 7570.4,-1820.91 7562.26,-1818.53 7562.56,-1824.12"/>
 <text xml:space="preserve" text-anchor="middle" x="6287.54" y="-1869.2" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">check</text>
 </g>
@@ -104,7 +105,7 @@
 <!-- AnalysisApplication&#45;&gt;InputPreparationPort -->
 <g id="edge2" class="edge">
 <title>AnalysisApplication&#45;&gt;InputPreparationPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5126.57,-1736.9C5365.26,-1859.49 5615.31,-1987.9 5615.31,-1987.9 5615.31,-1987.9 5869.48,-2108.9 5869.48,-2108.9 5869.48,-2108.9 7090.18,-2286.9 7090.18,-2286.9 7090.18,-2286.9 8262.68,-2346.3 8680.99,-2367.5"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5123.89,-1716.2C5363.39,-1848.62 5615.31,-1987.9 5615.31,-1987.9 5615.31,-1987.9 5869.48,-2108.9 5869.48,-2108.9 5869.48,-2108.9 7090.18,-2286.9 7090.18,-2286.9 7090.18,-2286.9 8262.68,-2346.3 8680.99,-2367.5"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="8680.78,-2370.29 8688.91,-2367.9 8681.07,-2364.7 8680.78,-2370.29"/>
 <text xml:space="preserve" text-anchor="middle" x="6897.89" y="-2285.22" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">prepare</text>
 </g>
@@ -122,7 +123,7 @@
 <!-- AnalysisApplication&#45;&gt;WorkflowPort -->
 <g id="edge4" class="edge">
 <title>AnalysisApplication&#45;&gt;WorkflowPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5418.14,-1298.85C5533.19,-1263.75 5615.31,-1238.7 5615.31,-1238.7 5615.31,-1238.7 5947.22,-1200.23 6144.25,-1177.39"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5581.65,-1247.64C5603.16,-1241.93 5615.31,-1238.7 5615.31,-1238.7 5615.31,-1238.7 5947.22,-1200.23 6144.25,-1177.39"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="6144.4,-1180.19 6152.02,-1176.49 6143.75,-1174.63 6144.4,-1180.19"/>
 <text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1242" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">start / signal</text>
 </g>
@@ -151,7 +152,7 @@
 <!-- AnalysisApplication&#45;&gt;TaskRepository -->
 <g id="edge3" class="edge">
 <title>AnalysisApplication&#45;&gt;TaskRepository</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M4956.58,-1736.75C5227.31,-1967.79 5615.31,-2298.9 5615.31,-2298.9 5615.31,-2298.9 5750.96,-2348.01 5900.29,-2402.07"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M4962.38,-1716.02C5232.82,-1957.44 5615.31,-2298.9 5615.31,-2298.9 5615.31,-2298.9 5750.96,-2348.01 5900.29,-2402.07"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="5899.33,-2404.7 5907.81,-2404.79 5901.24,-2399.44 5899.33,-2404.7"/>
 <text xml:space="preserve" text-anchor="middle" x="5725.9" y="-2380.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">submit / cancel</text>
 </g>
@@ -170,7 +171,7 @@
 <!-- AnalysisApplication&#45;&gt;LinkInputAcquisition -->
 <g id="edge13" class="edge">
 <title>AnalysisApplication&#45;&gt;LinkInputAcquisition</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5176.15,-1736.88C5398.64,-1839.23 5615.31,-1938.9 5615.31,-1938.9 5615.31,-1938.9 5727.63,-1953.46 5860.37,-1970.66"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5169.11,-1716.09C5394.05,-1828.41 5615.31,-1938.9 5615.31,-1938.9 5615.31,-1938.9 5727.63,-1953.46 5860.37,-1970.66"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="5859.76,-1973.41 5868.05,-1971.66 5860.48,-1967.85 5859.76,-1973.41"/>
 <text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1970.34" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">admit HTTP links</text>
 </g>
@@ -193,7 +194,7 @@
 <!-- AnalysisApplication&#45;&gt;UploadSink -->
 <g id="edge21" class="edge">
 <title>AnalysisApplication&#45;&gt;UploadSink</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.3,-1348.01C5747.49,-1316.19 5869.48,-1292.7 5869.48,-1292.7 5869.48,-1292.7 6568.51,-1271.07 7103.84,-1254.51"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.3,-1339.17C5747.49,-1312.44 5869.48,-1292.7 5869.48,-1292.7 5869.48,-1292.7 6568.51,-1271.07 7103.84,-1254.51"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="7103.87,-1257.31 7111.78,-1254.26 7103.69,-1251.71 7103.87,-1257.31"/>
 <text xml:space="preserve" text-anchor="middle" x="6287.54" y="-1296" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">direct upload admission</text>
 </g>
@@ -212,9 +213,9 @@
 <!-- AnalysisApplication&#45;&gt;JobProgressSnapshot -->
 <g id="edge22" class="edge">
 <title>AnalysisApplication&#45;&gt;JobProgressSnapshot</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.05,-1665.22C5771.04,-1696.79 5953.23,-1727.22 6084.97,-1749.23"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="6084.13,-1751.93 6092.48,-1750.48 6085.05,-1746.4 6084.13,-1751.93"/>
-<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1707.9" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">live progress read only</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.05,-1649.23C5771.04,-1685.09 5953.23,-1719.66 6084.97,-1744.66"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="6084.1,-1747.34 6092.48,-1746.08 6085.15,-1741.84 6084.1,-1747.34"/>
+<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1697.26" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">live progress read only</text>
 </g>
 <!-- BusinessObservationImport -->
 <g id="node21" class="node">
@@ -231,9 +232,9 @@
 <!-- AnalysisApplication&#45;&gt;BusinessObservationImport -->
 <g id="edge23" class="edge">
 <title>AnalysisApplication&#45;&gt;BusinessObservationImport</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.05,-1572.94C5730.01,-1582.17 5873.8,-1591.14 5992.48,-1598.55"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="5992.04,-1601.33 6000.19,-1599.03 5992.38,-1595.74 5992.04,-1601.33"/>
-<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1590.95" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">A12/A13 design only</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.05,-1556.95C5730.01,-1569.54 5873.8,-1581.78 5992.48,-1591.88"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="5991.99,-1594.64 6000.2,-1592.53 5992.46,-1589.06 5991.99,-1594.64"/>
+<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1580.31" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">A12/A13 design only</text>
 </g>
 <!-- UploadSessions -->
 <g id="node24" class="node">
@@ -252,9 +253,9 @@
 <!-- AnalysisApplication&#45;&gt;UploadSessions -->
 <g id="edge30" class="edge">
 <title>AnalysisApplication&#45;&gt;UploadSessions</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.05,-1463.42C5736.79,-1453.86 5886.96,-1444.58 6008.62,-1437.07"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="6008.75,-1439.87 6016.56,-1436.58 6008.4,-1434.28 6008.75,-1439.87"/>
-<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1463.42" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">parallel HTTP chunk intake; no analysis decisions</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M5582.05,-1447.43C5736.79,-1441.39 5886.96,-1435.52 6008.62,-1430.76"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="6008.67,-1433.56 6016.56,-1430.45 6008.45,-1427.97 6008.67,-1433.56"/>
+<text xml:space="preserve" text-anchor="middle" x="5725.9" y="-1448.65" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">parallel HTTP chunk intake; no analysis decisions</text>
 </g>
 <!-- ConfigSnapshot -->
 <g id="node4" class="node">
@@ -453,66 +454,66 @@
 <!-- ConsoleActionExecutor -->
 <g id="node17" class="node">
 <title>ConsoleActionExecutor</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1058.33,-1475.8 1058.33,-1475.8 1947.22,-1475.8 1947.22,-1475.8 1058.33,-1475.8"/>
-<polygon fill="none" stroke="#9ca3af" points="1058.33,-1262 1058.33,-1517.8 1947.22,-1517.8 1947.22,-1262 1058.33,-1262"/>
-<polygon fill="#f3f4f6" stroke="none" points="1059.33,-1475.8 1059.33,-1516.8 1946.22,-1516.8 1946.22,-1475.8 1059.33,-1475.8"/>
-<text xml:space="preserve" text-anchor="start" x="1473.87" y="-1499.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1432.01" y="-1486.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleActionExecutor</text>
-<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1455.8" font-family="Consolas" font-size="12.00">+fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion</text>
-<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1425.4" font-family="Consolas" font-size="12.00">+applyAssistantPlan(command, generation): Promise</text>
-<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1395" font-family="Consolas" font-size="12.00">+prepareAssistantVersionComparison: all&#45;metadata preflight; per&#45;side confirmed datasets and request keys; both ready &#45;&gt; one analysis</text>
-<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1364.6" font-family="Consolas" font-size="12.00">+assistantRunMutation(generation, action): Promise</text>
-<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1334.2" font-family="Consolas" font-size="12.00">+runAssistantAnalysis(generation): Promise</text>
-<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1303.8" font-family="Consolas" font-size="12.00">+assistantActivity: total elapsed; slow&#45;model notice after 15s; finish / error / abort clear timer; no reasoning disclosure</text>
-<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1273.4" font-family="Consolas" font-size="12.00">+UI: conversation selectedJob separate from visible detailJob; scoped late reads; explicit&#45;only task overlay; polling never opens it</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1058.33,-1439.8 1058.33,-1439.8 1947.22,-1439.8 1947.22,-1439.8 1058.33,-1439.8"/>
+<polygon fill="none" stroke="#9ca3af" points="1058.33,-1226 1058.33,-1481.8 1947.22,-1481.8 1947.22,-1226 1058.33,-1226"/>
+<polygon fill="#f3f4f6" stroke="none" points="1059.33,-1439.8 1059.33,-1480.8 1946.22,-1480.8 1946.22,-1439.8 1059.33,-1439.8"/>
+<text xml:space="preserve" text-anchor="start" x="1473.87" y="-1463.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1432.01" y="-1450.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleActionExecutor</text>
+<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1419.8" font-family="Consolas" font-size="12.00">+fillAssistantAnalysis(application_name): direct field fill; show saved native application checks on completion</text>
+<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1389.4" font-family="Consolas" font-size="12.00">+applyAssistantPlan(command, generation): Promise</text>
+<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1359" font-family="Consolas" font-size="12.00">+prepareAssistantVersionComparison: all&#45;metadata preflight; per&#45;side confirmed datasets and request keys; both ready &#45;&gt; one analysis</text>
+<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1328.6" font-family="Consolas" font-size="12.00">+assistantRunMutation(generation, action): Promise</text>
+<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1298.2" font-family="Consolas" font-size="12.00">+runAssistantAnalysis(generation): Promise</text>
+<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1267.8" font-family="Consolas" font-size="12.00">+assistantActivity: total elapsed; slow&#45;model notice after 15s; finish / error / abort clear timer; no reasoning disclosure</text>
+<text xml:space="preserve" text-anchor="start" x="1067.33" y="-1237.4" font-family="Consolas" font-size="12.00">+UI: conversation selectedJob separate from visible detailJob; scoped late reads; explicit&#45;only task overlay; polling never opens it</text>
 </g>
 <!-- ConsoleActionExecutor&#45;&gt;AnalysisApplication -->
 <g id="edge18" class="edge">
 <title>ConsoleActionExecutor&#45;&gt;AnalysisApplication</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1947.18,-1393.5C2554.9,-1398.44 3572.15,-1406.7 3572.15,-1406.7 3572.15,-1406.7 3669.53,-1416.32 3807.01,-1429.89"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3806.38,-1432.65 3814.62,-1430.65 3806.93,-1427.07 3806.38,-1432.65"/>
-<text xml:space="preserve" text-anchor="middle" x="3005.65" y="-1410" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">existing submit and task APIs</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1947.18,-1357.5C2554.9,-1362.44 3572.15,-1370.7 3572.15,-1370.7 3572.15,-1370.7 3669.53,-1380.32 3807.01,-1393.89"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3806.38,-1396.65 3814.62,-1394.65 3806.93,-1391.07 3806.38,-1396.65"/>
+<text xml:space="preserve" text-anchor="middle" x="3005.65" y="-1374" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">existing submit and task APIs</text>
 </g>
 <!-- ConsoleActionExecutor&#45;&gt;ActorContext -->
 <g id="edge20" class="edge">
 <title>ConsoleActionExecutor&#45;&gt;ActorContext</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1947.02,-1325.21C3002.94,-1171.11 5620.71,-789.07 6180.23,-707.41"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="6180.5,-710.2 6188.01,-706.28 6179.69,-704.66 6180.5,-710.2"/>
-<text xml:space="preserve" text-anchor="middle" x="3694.04" y="-1084.39" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">session and conversation fence</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1947.02,-1292.55C3002.94,-1146.39 5620.71,-784.06 6180.23,-706.61"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="6180.47,-709.41 6188.01,-705.54 6179.7,-703.86 6180.47,-709.41"/>
+<text xml:space="preserve" text-anchor="middle" x="3694.04" y="-1064.32" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">session and conversation fence</text>
 </g>
 <!-- ConsoleActionExecutor&#45;&gt;InputPreparationPort -->
 <g id="edge19" class="edge">
 <title>ConsoleActionExecutor&#45;&gt;InputPreparationPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1638.95,-1517.79C2007.87,-1866.84 3004.65,-2809.9 3004.65,-2809.9 3004.65,-2809.9 3004.65,-2809.9 7707.16,-2809.9 7707.16,-2809.9 8322.15,-2685.9 8322.15,-2685.9 8322.15,-2685.9 8622.13,-2501.13 8759.65,-2416.43"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1635.32,-1481.52C2001.29,-1836.54 3004.65,-2809.9 3004.65,-2809.9 3004.65,-2809.9 3004.65,-2809.9 7707.16,-2809.9 7707.16,-2809.9 8322.15,-2685.9 8322.15,-2685.9 8322.15,-2685.9 8622.13,-2501.13 8759.65,-2416.43"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="8761.04,-2418.86 8766.38,-2412.28 8758.1,-2414.1 8761.04,-2418.86"/>
 <text xml:space="preserve" text-anchor="middle" x="5725.9" y="-2813.2" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">existing input admission APIs</text>
 </g>
 <!-- ConsoleActionExecutor&#45;&gt;ConsoleCommand -->
 <g id="edge17" class="edge">
 <title>ConsoleActionExecutor&#45;&gt;ConsoleCommand</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1733.53,-1262.24C1932.32,-1151.79 2188.05,-1009.7 2188.05,-1009.7 2188.05,-1009.7 2455.4,-974.08 2684.16,-943.6"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1757.6,-1226.22C1952.34,-1128.27 2188.05,-1009.7 2188.05,-1009.7 2188.05,-1009.7 2455.4,-974.08 2684.16,-943.6"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="2684.24,-946.41 2691.81,-942.58 2683.51,-940.86 2684.24,-946.41"/>
 <text xml:space="preserve" text-anchor="middle" x="2297.1" y="-1013" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">validated intent only</text>
 </g>
 <!-- AssistantOperationPlan -->
 <g id="node23" class="node">
 <title>AssistantOperationPlan</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="2752.53,-1558.2 2752.53,-1558.2 3258.76,-1558.2 3258.76,-1558.2 2752.53,-1558.2"/>
-<polygon fill="none" stroke="#9ca3af" points="2752.53,-1435.6 2752.53,-1600.2 3258.76,-1600.2 3258.76,-1435.6 2752.53,-1435.6"/>
-<polygon fill="#f3f4f6" stroke="none" points="2753.53,-1558.2 2753.53,-1599.2 3257.76,-1599.2 3257.76,-1558.2 2753.53,-1558.2"/>
-<text xml:space="preserve" text-anchor="start" x="2981.33" y="-1582.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="2934.09" y="-1568.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AssistantOperationPlan</text>
-<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1538.2" font-family="Consolas" font-size="12.00">+actor/session/action/parameter digest/target revisions/expiry/request_key</text>
-<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1507.8" font-family="Consolas" font-size="12.00">+server auto/review; revalidate confirmation before effect</text>
-<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1477.4" font-family="Consolas" font-size="12.00">+same business transaction binds idempotence and effect</text>
-<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1447" font-family="Consolas" font-size="12.00">+finite recoverable steps use jobs/datasets/artifacts authority</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="2752.53,-1522.2 2752.53,-1522.2 3258.76,-1522.2 3258.76,-1522.2 2752.53,-1522.2"/>
+<polygon fill="none" stroke="#9ca3af" points="2752.53,-1399.6 2752.53,-1564.2 3258.76,-1564.2 3258.76,-1399.6 2752.53,-1399.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="2753.53,-1522.2 2753.53,-1563.2 3257.76,-1563.2 3257.76,-1522.2 2753.53,-1522.2"/>
+<text xml:space="preserve" text-anchor="start" x="2981.33" y="-1546.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;value&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="2934.09" y="-1532.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AssistantOperationPlan</text>
+<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1502.2" font-family="Consolas" font-size="12.00">+actor/session/action/parameter digest/target revisions/expiry/request_key</text>
+<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1471.8" font-family="Consolas" font-size="12.00">+server auto/review; revalidate confirmation before effect</text>
+<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1441.4" font-family="Consolas" font-size="12.00">+same business transaction binds idempotence and effect</text>
+<text xml:space="preserve" text-anchor="start" x="2761.53" y="-1411" font-family="Consolas" font-size="12.00">+finite recoverable steps use jobs/datasets/artifacts authority</text>
 </g>
 <!-- ConsoleActionExecutor&#45;&gt;AssistantOperationPlan -->
 <g id="edge27" class="edge">
 <title>ConsoleActionExecutor&#45;&gt;AssistantOperationPlan</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1946.98,-1427.7C2205.97,-1449.79 2523.98,-1476.91 2743.27,-1495.61"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2742.95,-1498.39 2751.15,-1496.28 2743.42,-1492.81 2742.95,-1498.39"/>
-<text xml:space="preserve" text-anchor="middle" x="2297.1" y="-1468.66" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">C12/C13 confirmed recoverable effects (target)</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1946.98,-1391.7C2205.97,-1413.79 2523.98,-1440.91 2743.27,-1459.61"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2742.95,-1462.39 2751.15,-1460.28 2743.42,-1456.81 2742.95,-1462.39"/>
+<text xml:space="preserve" text-anchor="middle" x="2297.1" y="-1432.66" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">C12/C13 confirmed recoverable effects (target)</text>
 </g>
 <!-- BusinessObservationBatch -->
 <g id="node20" class="node">
@@ -543,9 +544,9 @@
 <!-- AssistantOperationPlan&#45;&gt;AnalysisApplication -->
 <g id="edge28" class="edge">
 <title>AssistantOperationPlan&#45;&gt;AnalysisApplication</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3258.51,-1517.9C3407.21,-1517.9 3605.35,-1517.9 3806.95,-1517.9"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3806.74,-1520.7 3814.74,-1517.9 3806.74,-1515.1 3806.74,-1520.7"/>
-<text xml:space="preserve" text-anchor="middle" x="3694.04" y="-1521.2" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse original business authority (target)</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3258.51,-1481.9C3407.21,-1481.9 3605.35,-1481.9 3806.95,-1481.9"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3806.74,-1484.7 3814.74,-1481.9 3806.74,-1479.1 3806.74,-1484.7"/>
+<text xml:space="preserve" text-anchor="middle" x="3694.04" y="-1485.2" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse original business authority (target)</text>
 </g>
 <!-- UploadSessions&#45;&gt;UploadSink -->
 <g id="edge29" class="edge">

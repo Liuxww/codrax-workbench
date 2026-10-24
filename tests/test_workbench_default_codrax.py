@@ -90,6 +90,7 @@ def test_central_config_disabled_and_invalid_do_not_fall_back(tmp_path):
 
 
 def test_serve_reads_central_file_before_starting_scheduler(tmp_path,monkeypatch):
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'marker-statistics.sqlite'))
     from perfsage.workbench.cli import main
     from perfsage.workbench import app,scheduler
     import uvicorn

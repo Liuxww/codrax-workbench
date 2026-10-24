@@ -65,6 +65,11 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                     from .backup_selection import BackupSelection
                     selection=BackupSelection(store.root,db,omit_completed_work=omit_completed_work,omit_raw_traces=omit_raw_traces)
             paths = [('service.sqlite', database)]
+            marker=store.root/'frame-marker-statistics.sqlite'
+            if marker.is_file():
+                saved_marker=staging/marker.name
+                _sqlite_snapshot(marker,saved_marker,progress)
+                paths.append((marker.name,saved_marker))
             skipped=[]
             excluded=[]
             raw_references=sorted(path.relative_to(store.root).as_posix() for path in selection.raw_paths) if omit_raw_traces else []
@@ -220,7 +225,7 @@ def restore(archive, destination):
                 reserved = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % n for n in range(1, 10)} | {'LPT%d' % n for n in range(1, 10)}
                 if any(part.rstrip(' .') != part or part.split('.')[0].upper() in reserved for part in parts):
                     raise WorkbenchError('invalid_backup_path')
-                if relative != 'service.sqlite' and (not manifest['full'] or parts[0] not in ('projects', 'e')):
+                if relative not in ('service.sqlite','frame-marker-statistics.sqlite') and (not manifest['full'] or parts[0] not in ('projects', 'e')):
                     raise WorkbenchError('invalid_backup_path')
                 info = source.getinfo(relative)
                 if (info.external_attr >> 16) & 0o170000 == 0o120000 or info.file_size != row['size']:
@@ -235,6 +240,11 @@ def restore(archive, destination):
                 if digest.hexdigest() != row['sha256']:
                     raise WorkbenchError('backup_checksum_mismatch')
         store = Store(staging)
+        marker=staging/'frame-marker-statistics.sqlite'
+        if marker.is_file():
+            with closing(sqlite3.connect(marker.resolve().as_uri()+'?mode=ro',uri=True)) as stats:
+                if stats.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
+                    raise WorkbenchError('invalid_backup_database')
         with store.db(write=True) as db:
             if db.execute('PRAGMA user_version').fetchone()[0] not in range(1,SCHEMA_VERSION+1) or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise WorkbenchError('invalid_backup_database')

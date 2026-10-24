@@ -64,3 +64,14 @@ src 运行源码没有变化，复用同一实际构建，最终控制脚本按�
 patch.dict 在成功／异常退出后恢复环境；正常业务下载代理及私人配置不改动。
 相关红绿证据为 proxy-red.xml／proxy-green.xml，最终集成与纯产品环境记录见
 verification.json；不以旧快照结果冒充新增控制脚本已经验证。
+
+## 只读代次中的学习统计落点
+
+纯产品环境封存后，实际双侧比较在 record_marker_profiles 处触发 SQLite 只读错误：默认
+frame-marker-statistics.sqlite 位于源码 runtime。此问题在可写源码测试中被掩盖。
+serve 入口现在将默认统计放在可写 workspace，显式 PERFSAGE_FRAME_MARKER_STATS 仍优先。
+更新停服后用 SQLite backup 保留旧 runtime 下的默认统计，再执行工作区备份；保留旧文件，
+已存在或操作员晚到创建的目标都不覆盖。快照保留 counts 和 batches，重放不重复学习。
+新的默认统计文件纳入元数据备份／恢复及完整性校验，不改统计公式、归因或匹配规则。
+合成发布探针单独使用 scratch 下的统计并在退出时恢复环境，避免写入源码或污染真实统计。
+stats-red.xml 与只读发布探针失败回执保存原始原因；stats-green.xml 验证上述行为。
