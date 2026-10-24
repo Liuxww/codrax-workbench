@@ -51,6 +51,7 @@ def test_actual_langchain_loop_uses_read_query_and_never_returns_model_action(fa
         calls.append('read')
         return {'jobs': []}
     events = collect({'list_resources':resources})
+    assert sum(event.get('phase') == 'waiting_model' for event in events) == 2
     assert calls == ['read']
     assert events[-1]['result'] == {'provider':'langchain','reply':'{"action":"submit_analysis"}'}
     assert 'plan' not in events[-1]['result']
@@ -63,6 +64,17 @@ def test_task_mode_reuses_verified_plan_and_forces_confirmation(fake_model):
     events = collect({'prepare_task':prepare}, mode='task')
     assert events[-1]['result']['execution'] == 'confirm'
     assert events[-1]['result']['plan']['action'] == 'analysis'
+
+
+def test_waiting_status_keeps_four_model_calls_available(fake_model):
+    install, AI = fake_model
+    install([*[AI(content='', tool_calls=[dict(name='list_resources', args={}, id='read'+str(i))])
+               for i in range(3)], AI(content='completed after evidence')])
+    async def resources():
+        return {'jobs': []}
+    events = collect({'list_resources': resources})
+    assert events[-1]['result']['reply'] == 'completed after evidence'
+    assert sum(event.get('phase') == 'waiting_model' for event in events) == 4
 
 
 def test_parallel_draft_calls_delegate_once(fake_model):

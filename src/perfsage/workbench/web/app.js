@@ -1518,12 +1518,13 @@ async function sendInquiry(message) {
   try {
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/agent/chat'+(streaming?'':'?stream=false'),{
-      method:'POST',signal:conversation.controller.signal,timeout_ms:125000,
+      method:'POST',signal:conversation.controller.signal,timeout_ms:605000,
       body:{message,history:conversation.history || [],mode:'inquiry',...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext?{inquiry_context:conversation.inquiryContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled || state.assistantConversation!==conversation.id) return;
         if(event.type==='status') activity.update(event.message,undefined,undefined,event.phase);
         if(event.type==='text') {
+          activity.update('正在生成回答…',undefined,undefined,'generating_answer');
           if(!preview) {preview=conversationMessage('');preview.setAttribute('aria-busy','true');$('assistant-messages').append(preview);}
           renderChatText(preview.children[0],event.text);
         }

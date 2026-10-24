@@ -7,10 +7,11 @@ import os
 import time
 
 from .contracts import WorkbenchError
+from .agent_limits import TURN_SECONDS
 
 MEMORY_BYTES = 1024 * 1024 * 1024
 CPU_SECONDS = 30
-WALL_SECONDS = 120
+WALL_SECONDS = TURN_SECONDS
 PACKET_BYTES = 256 * 1024
 
 
@@ -252,8 +253,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 raise WorkbenchError(packet['code'], packet['status'], message=packet['message'])
             else:raise WorkbenchError('invalid_agent_response', 503)
     except asyncio.TimeoutError:
-        logging.getLogger(__name__).error('agent_process_timeout phase=%s elapsed_seconds=%.3f tool_calls=%s',phase,time.monotonic()-started_at,calls)
-        raise WorkbenchError('agent_budget_exceeded', 503, message='本轮调查超过120秒（阶段：%s），已停止调查进程。'%phase) from None
+        logging.getLogger(__name__).error('agent_process_timeout phase=%s elapsed_seconds=%.3f wall_seconds=%s tool_calls=%s',phase,time.monotonic()-started_at,WALL_SECONDS,calls)
+        raise WorkbenchError('agent_budget_exceeded', 503, message='本轮调查超过%g秒（阶段：%s），已停止调查进程。'%(WALL_SECONDS,phase)) from None
     except WorkbenchError:
         raise
     except Exception as error:

@@ -54,6 +54,26 @@ def test_sdk_timeout_reports_model_step_and_does_not_retry(monkeypatch, caplog):
     assert 'private-endpoint-secret' not in caught.value.message + caplog.text
 
 
+@pytest.mark.parametrize('seconds', [30, 90, 120])
+def test_sdk_request_honors_configured_slow_model_timeout(monkeypatch, seconds):
+    seen = []
+    def respond(request):
+        seen.append(request.extensions['timeout'])
+        return httpx.Response(500, json={'error': {'message': 'synthetic failure'}})
+    class Client(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, 'AsyncClient', Client)
+    async def run():
+        return [event async for event in agent_chat.reply(
+            {'enabled': True, 'mcp_servers': {}}, dict(MODEL, timeout_seconds=seconds),
+            'synthetic question', [], 'inquiry', {}, lambda: None)]
+    with pytest.raises(WorkbenchError):
+        asyncio.run(run())
+    assert len(seen) == 1
+    assert seen[0]['read'] == seconds
+
+
 def test_mcp_discovery_failure_never_calls_model(monkeypatch, caplog):
     @asynccontextmanager
     async def failed(servers):

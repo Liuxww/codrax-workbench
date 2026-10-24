@@ -132,7 +132,7 @@ def test_timeout_reaps_worker_before_model_request(model_server, monkeypatch):
     async def run():
         return [e async for e in agent_process.reply({'enabled': True, 'mcp_servers': {}}, model,
             'synthetic', [], 'inquiry', {}, lambda: None)]
-    with pytest.raises(WorkbenchError, match='120秒'):asyncio.run(run())
+    with pytest.raises(WorkbenchError, match='0.001秒'):asyncio.run(run())
     assert {p.pid for p in multiprocessing.active_children()} == original
 
 

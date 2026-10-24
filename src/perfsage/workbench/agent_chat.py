@@ -9,6 +9,7 @@ import re
 import sys
 
 from .contracts import WorkbenchError, fields
+from .agent_limits import MODEL_CALL_LIMIT, MODEL_TIMEOUT_MAX, TURN_SECONDS
 
 
 def _unavailable(error, phase, started):
@@ -95,7 +96,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     if not configuration['enabled'] or not available() or not model_settings or not model_settings['enabled']:
         raise WorkbenchError('agent_unavailable', 503, message='追问模式尚未启用或未安装，请使用平台助手。')
     started = asyncio.get_running_loop().time()
-    deadline = started + 120
+    deadline = started + TURN_SECONDS
     yield dict(type='status',phase='loading',message='正在加载对话组件…')
     try:
         await asyncio.wait_for(asyncio.to_thread(load_dependencies), 120)
@@ -109,7 +110,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     check_session()
     import httpx
     from langchain.agents import create_agent
-    from langchain.agents.middleware import ModelCallLimitMiddleware
+    from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
     from langchain_core.tools import StructuredTool
     from langchain_openai import ChatOpenAI
     endpoint = model_settings['endpoints'][0]
@@ -227,12 +228,17 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                   json.dumps(initial_knowledge,ensure_ascii=False))
         check_session()
         async with httpx.AsyncClient(trust_env=False) as http_client:
+            request_timeout = min(model_settings.get('timeout_seconds', MODEL_TIMEOUT_MAX), MODEL_TIMEOUT_MAX)
+            logging.getLogger(__name__).info('agent_model_wait timeout_seconds=%s turn_seconds=%s', request_timeout, TURN_SECONDS)
             model = ChatOpenAI(model=endpoint['model'], base_url=endpoint['url'].rstrip('/')[:-len(suffix)],
-                api_key=key, timeout=min(model_settings.get('timeout_seconds', 60), 60), max_retries=0,
+                api_key=key, timeout=request_timeout, max_retries=0,
                 http_async_client=http_client, max_tokens=2048,
                 **({'extra_body': {'thinking': {'type': endpoint['thinking']}}} if endpoint.get('thinking') else {}))
+            class WaitingModel(AgentMiddleware):
+                async def abefore_model(self, state, runtime):
+                    await events.put(dict(type='status', phase='waiting_model', message='正在等待模型响应…'))
             agent = create_agent(model, tools, system_prompt=prompt,
-                middleware=[ModelCallLimitMiddleware(run_limit=4, exit_behavior='error')])
+                middleware=[ModelCallLimitMiddleware(run_limit=MODEL_CALL_LIMIT, exit_behavior='error'), WaitingModel()])
             # Explicitly disable tracing even if the host has LangSmith enabled globally.
             from langsmith import tracing_context
             content = ''

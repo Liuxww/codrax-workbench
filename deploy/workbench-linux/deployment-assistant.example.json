@@ -24,7 +24,7 @@
   },
   "assistant_model": {
     "enabled": false,
-    "timeout_seconds": 20,
+    "timeout_seconds": 120,
     "endpoints": [{
       "id": "internal-model",
       "url": "http://MODEL-HOST:8000/v1/chat/completions",
