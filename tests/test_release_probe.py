@@ -1,5 +1,7 @@
 """Candidate probe checks real owned native tools without external model calls."""
 import pytest
+import json
+from pathlib import Path
 
 from release_probe import probe_owned_tools,tool_request
 
@@ -29,9 +31,61 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     monkeypatch.setattr(release_runtime,'verify_release',lambda root:None)
     monkeypatch.setattr(native_deployment,'verify_runtime',lambda library,root:None)
     report=probe(tmp_path)
+    from release_probe import REQUIRED_SCENARIOS
     assert report['status']=='passed'
+    assert [row['name'] for row in report['scenarios']]==list(REQUIRED_SCENARIOS)
+    assert all(row['status']=='passed' for row in report['scenarios'])
+    from release_probe_service import SERVICE_SCENARIOS
+    assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     assert 'cancel_explicit_resume_identity' in report['checks']
     assert (tmp_path/'acceptance.json').is_file()
+
+
+def test_probe_failure_saves_step_and_completed_prefix_with_original_cause(tmp_path):
+    from release_probe import run_check
+    report=dict(status='running',scenarios=[])
+    run_check(report,tmp_path,'single_trace',lambda:{'run_id':'completed'})
+    cause=OSError('synthetic checkpoint write failed')
+    def fail():raise cause
+    with pytest.raises(RuntimeError,match='version_comparison.*OSError.*checkpoint write failed') as caught:
+        run_check(report,tmp_path,'version_comparison',fail)
+    assert caught.value.__cause__ is cause
+    saved=json.loads((tmp_path/'acceptance.json').read_text())
+    assert saved['status']=='failed'
+    assert [(row['name'],row['status']) for row in saved['scenarios']]==[
+        ('single_trace','passed'),('version_comparison','failed')]
+
+
+@pytest.mark.parametrize('fault',['missing','failed','duplicate','legacy'])
+def test_acceptance_gate_rejects_incomplete_matrix(fault):
+    from release_probe import REQUIRED_SCENARIOS
+    from release_runtime import verify_probe_coverage
+    report=dict(schema='codrax-release-acceptance/2',scenarios=[
+        dict(name=name,status='passed') for name in REQUIRED_SCENARIOS])
+    if fault=='missing':report['scenarios'].pop()
+    elif fault=='failed':report['scenarios'][-1]['status']='failed'
+    elif fault=='duplicate':report['scenarios'][-1]=report['scenarios'][0]
+    else:report.pop('schema')
+    with pytest.raises(ValueError,match='scenario coverage'):verify_probe_coverage(report)
+
+
+def test_failed_analysis_scenario_never_stops_old_service(tmp_path):
+    import update
+    from test_release_runtime import installation,commands
+    project,venv,workspace,unit=installation(tmp_path);calls=[];runner=commands(calls)
+    original=unit.read_text()
+    def failed_probe(args,env):
+        runner(args,env)
+        if any(str(value).endswith('release_probe.py') for value in args):
+            path=Path(args[-1])/'acceptance.json'
+            report=json.loads(path.read_text())
+            report['scenarios'][-1]['status']='failed'
+            path.write_text(json.dumps(report))
+    with pytest.raises(ValueError,match='scenario coverage'):
+        update.perform(project,project/'runtime/build/matrix-failure',venv,workspace,
+            project/'runtime/backups',failed_probe,check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    assert ['systemctl','stop','perfsage'] not in calls
+    assert unit.read_text()==original
 
 
 def test_nonempty_owned_probe_matches_json_transport_and_keeps_primary_conclusion(tmp_path):

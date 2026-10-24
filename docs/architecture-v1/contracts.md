@@ -5751,4 +5751,10 @@ queued/explicit_resume 拒绝映射登记时，同一 attempt、原始 request �
 
 ## 2026-10-24 update 部署验收补充
 
+分析探针扩展为 `codrax-release-acceptance/2` 场景回执：单／多 Trace、双侧对比、
+标记、Fence、窗口／自动启动、单侧／双侧版本，以及取消恢复、owned 空／非空工具计划。
+发布前要求每个必需场景唯一、按序且通过；缺项、失败及旧回执均拒绝，仍在停服前完成。
+合成服务和版本源隔离于生产数据，版本源仅回环 HTTP；逐项状态、耗时和失败原因保留。
+业务任务、跨语言 ABI、根因和统计契约不变；覆盖与验证边界见 `../deployment-analysis-probe.md`。
+
 /health 保留 status/release，追加 runtime_release：来自实际导入源码的固定发布目录名，源码工作树为 null。候选健康必须同时匹配 UI 身份与 interpreter.json 的 runtime_release；旧回退代次没有此字段时保留旧门禁。依赖只从冻结候选声明解析并冻结实际结果，服务账号先验证实际部署 JSON，systemd unit 停服前预检；unit/配置在准备与切换之间变化则拒绝覆盖。备份不初始化或迁移源库，恢复沿既有 schema 1 至 SCHEMA_VERSION 的迁移链；未知版本继续拒绝。原生 ABI、结果和缓存合同不变。

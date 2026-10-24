@@ -20,7 +20,7 @@ def source_project(project):
         if name.startswith('docs/'):
             path=project/name;path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text('# synthetic runtime documentation\n')
-    for name in ('native_deployment.py','release_runtime.py','release_probe.py','source_runtime.py'):
+    for name in ('native_deployment.py','release_runtime.py','release_probe.py','release_probe_service.py','source_runtime.py'):
         (project/'deploy/workbench-linux'/name).write_bytes((Path(__file__).resolve().parents[1]/'deploy/workbench-linux'/name).read_bytes())
     return project
 
@@ -59,7 +59,9 @@ def runtime_command(args,env):
             base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),packages=[],ui_release='synthetic',
             runtime_release=Path(values[-1]).parent.name)))
     if any(value.endswith('/release_probe.py') or value.endswith('\\release_probe.py') for value in values):
+        from release_probe import REQUIRED_SCENARIOS
         probe=next(Path(value) for value in values if value.endswith('release_probe.py'))
         root=probe.parents[2];library=root/'build/libperfsage_vnext.so'
         (Path(values[-1])/'acceptance.json').write_text(json.dumps(dict(status='passed',source=str(root),
+            schema='codrax-release-acceptance/2',scenarios=[dict(name=name,status='passed') for name in REQUIRED_SCENARIOS],
             python=str(root/'venv/bin/python'),native=str(library),implementation={'artifact_sha256':hashlib.sha256(library.read_bytes()).hexdigest()})))

@@ -231,6 +231,16 @@ def release_unit(text,project,legacy_venv,workspace,release):
     return text[:end].rstrip()+'\nEnvironmentFile="'+(release/'native-runtime.env').as_posix()+'"\n\n'+text[end:]
 
 
+def verify_probe_coverage(accepted):
+    from release_probe import REQUIRED_SCENARIOS
+    rows=accepted.get('scenarios')
+    if (accepted.get('schema')!='codrax-release-acceptance/2' or not isinstance(rows,list) or
+            len(rows)!=len(REQUIRED_SCENARIOS) or
+            any(not isinstance(row,dict) or row.get('name')!=name or row.get('status')!='passed'
+                for row,name in zip(rows,REQUIRED_SCENARIOS))):
+        raise ValueError('candidate acceptance scenario coverage incomplete or failed')
+
+
 def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None):
     project=Path(project).resolve();release=project/'runtime/releases'/stage.name
     if (project/'runtime').is_symlink() or release.parent.is_symlink():
@@ -267,6 +277,7 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None)
         project/'runtime/config/deployment.json'],env)
     runner([*service,python,release/'deploy/workbench-linux/release_probe.py',scratch],env)
     accepted=json.loads((scratch/'acceptance.json').read_text(encoding='utf8'))
+    verify_probe_coverage(accepted)
     library=release/'build/libperfsage_vnext.so'
     if (accepted.get('status')!='passed' or accepted.get('source')!=str(release) or
             accepted.get('python')!=str(python) or accepted.get('native')!=str(library) or

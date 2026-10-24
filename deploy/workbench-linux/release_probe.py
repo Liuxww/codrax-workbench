@@ -1,6 +1,6 @@
 """Nonempty, isolated acceptance in the candidate service interpreter.
 
-No network/model calls or production database; keep the output for diagnosis.
+Only synthetic loopback transport, no external model calls or production data.
 """
 from contextlib import nullcontext
 import hashlib
@@ -8,6 +8,31 @@ import json
 from pathlib import Path
 import sys
 import time
+from release_probe_service import SERVICE_SCENARIOS,probe_service_scenarios
+
+
+REQUIRED_SCENARIOS=SERVICE_SCENARIOS+('cancel_resume','owned_empty','owned_nonempty')
+
+
+def run_check(report,scratch,name,action):
+    """Persist the completed prefix and preserve the failing step and cause."""
+    started=time.monotonic()
+    row=dict(name=name,status='running');report['scenarios'].append(row)
+    path=scratch/'acceptance.json'
+    path.write_text(json.dumps(report,indent=2),encoding='utf8')
+    print('Acceptance: '+name+' running',flush=True)
+    try:
+        evidence=action()
+    except Exception as error:
+        row.update(status='failed',elapsed_seconds=round(time.monotonic()-started,3),
+                   error_type=type(error).__name__,error=str(error))
+        report['status']='failed'
+        path.write_text(json.dumps(report,indent=2),encoding='utf8')
+        raise RuntimeError('acceptance failed at '+name+' after '+str(row['elapsed_seconds'])+
+                           's: '+type(error).__name__+': '+str(error)+'; evidence='+str(path)) from error
+    row.update(status='passed',elapsed_seconds=round(time.monotonic()-started,3),evidence=evidence)
+    path.write_text(json.dumps(report,indent=2),encoding='utf8')
+    print('Acceptance: '+name+' passed ('+str(row['elapsed_seconds'])+'s)',flush=True)
 
 
 ACCEPTANCE_TRACE=(
@@ -76,11 +101,6 @@ def probe(scratch):
     from perfsage.native_library import discover_native_library
     from perfsage.vnext import tasks,configuration
     from perfsage.vnext.native_execution import _request
-    from perfsage.workbench.storage import Store,encode
-    from perfsage.workbench.contracts import request_digest
-    from perfsage.workbench.inputs import UploadSink
-    from perfsage.workbench import worker
-    from perfsage.workbench.artifacts import artifact_response
     root=Path(__file__).resolve().parents[2];scratch=Path(scratch).resolve()
     verify_release(root)
     library=discover_native_library()
@@ -91,53 +111,34 @@ def probe(scratch):
     config['jank_detection']['mode']='frame_duration'
     raw=ACCEPTANCE_TRACE
     trace=scratch/'acceptance.ftrace';trace.write_bytes(raw)
-    store=Store(scratch/'service').initialize()
-    with store.db(write=True) as db:
-        db.execute('INSERT INTO users(id,username,password_hash) VALUES(?,?,?)',('u','acceptance','unused'))
-        db.execute('INSERT INTO projects(id,name,created) VALUES(?,?,?)',('p','acceptance',time.time()))
-        db.execute('INSERT INTO members VALUES(?,?,?,?,?)',('p','u','analyst',0,1))
-    def job(name,request,kind='analysis',dataset=None):
-        row=dict(id=name,project_id='p',creator='u',request=encode(request),kind=kind,
-            request_key='acceptance-'+name,request_digest=request_digest(request),
-            status='running',dataset_id=dataset,engine_request_id='request-'+name if kind=='analysis' else None,
-            attempt=1,created=time.time(),updated=time.time())
-        with store.db(write=True) as db:
-            db.execute('INSERT INTO jobs('+','.join(row)+') VALUES('+','.join('?' for _ in row)+')',tuple(row.values()))
-            db.execute('INSERT INTO attempts(id,job_id,number,status,started) VALUES(?,?,?,?,?)',
-                ('attempt-'+name,name,1,'running',time.time()))
-            return dict(db.execute('SELECT * FROM jobs WHERE id=?',(name,)).fetchone())
-    upload=UploadSink(store,'p','u','acceptance.ftrace');upload.write(raw);accepted=upload.finish()
-    preparation=job('prepare',{},'prepare',accepted['id']);worker.execute_job(store,preparation['id'],1)
-    request=dict(dataset_ids=[accepted['id']],configuration=config,kind='trace')
-    selected=job('analysis',request);worker.execute_job(store,selected['id'],1)
-    with store.db() as db:
-        saved=dict(db.execute("SELECT * FROM jobs WHERE id='analysis'").fetchone())
-        assert saved['status']=='completed',saved
-        artifact=dict(db.execute("SELECT * FROM artifacts WHERE job_id='analysis' AND name='report.html'").fetchone())
-    response=artifact_response(store,artifact,'online')
-    assert response.status_code==200 and b'<html' in response.body.lower()
-    workspace=worker.execution_workspace(store,selected)
-    result=tasks.task_status(workspace,saved['engine_run_id'])
-    analysis=json.loads(Path(result['artifacts']['analysis.json']).read_text(encoding='utf8'))
-    assert analysis['findings'] and analysis['metrics']
+    report=dict(schema='codrax-release-acceptance/2',status='running',source=str(root),python=sys.executable,
+                native=str(library),implementation=native_unit.implementation_identity(),scenarios=[])
+    def run(name,action):return run_check(report,scratch,name,action)
+    probe_service_scenarios(scratch/'s',config,raw,run)
     # Real claim/cancel/explicit resume, with the public run identity preserved.
-    pending=tasks.submit_trace_task(scratch/'resume','resume',[str(trace)],configuration=config)
-    tasks.cancel_task(scratch/'resume',pending['run_id'])
-    assert tasks.execute_task(scratch/'resume',pending['run_id'])['status']=='cancelled'
-    resumed=tasks.execute_task(scratch/'resume',pending['run_id'],resume=True)
-    assert resumed['status']=='completed' and resumed['run_id']==pending['run_id']
+    def cancel_resume():
+        pending=tasks.submit_trace_task(scratch/'resume','resume',[str(trace)],configuration=config)
+        tasks.cancel_task(scratch/'resume',pending['run_id'])
+        assert tasks.execute_task(scratch/'resume',pending['run_id'])['status']=='cancelled'
+        resumed=tasks.execute_task(scratch/'resume',pending['run_id'],resume=True)
+        assert resumed['status']=='completed' and resumed['run_id']==pending['run_id']
+        return dict(run_id=pending['run_id'])
+    run('cancel_resume',cancel_resume)
     source=dict(source_id='probe-source',path=str(trace),side='target',format='text_ftrace',
         status='observed',sha256=hashlib.sha256(raw).hexdigest())
     manifest=dict(run_id='probe-unit',sources=[source],config=config,metrics=[],local_scopes=[])
     unit=_request(manifest,'probe-unit','probe-fingerprint',native_unit.implementation_identity())
     unit['input_assets']=[dict(source,cache_directory=str(scratch/'facts'))]
-    restored=probe_owned_tools(unit,scratch/'checkpoint',require_nonempty=False)
-    assert restored['analysis']['findings']
+    def owned_empty():
+        restored=probe_owned_tools(unit,scratch/'checkpoint',require_nonempty=False)
+        assert restored['analysis']['findings']
+    run('owned_empty',owned_empty)
     # Missing scheduler evidence creates an unresolved synthetic observation,
     # exercising actual tool admission/application rather than an empty plan.
-    probe_owned_tools(tool_request(config,scratch),scratch/'tool-checkpoint')
-    report=dict(status='passed',source=str(root),python=sys.executable,native=str(library),
-        implementation=native_unit.implementation_identity(),checks=['service_upload_prepare_execute_reduce_report',
+    def owned_nonempty():probe_owned_tools(tool_request(config,scratch),scratch/'tool-checkpoint')
+    run('owned_nonempty',owned_nonempty)
+    assert [row['name'] for row in report['scenarios']]==list(REQUIRED_SCENARIOS)
+    report.update(status='passed',checks=['service_upload_prepare_execute_reduce_report',
         'cancel_explicit_resume_identity','owned_plan_apply','nonempty_owned_tools_transport_equivalence',
         'stream_checkpoint_digest_receipt','saved_analysis_read'])
     (scratch/'acceptance.json').write_text(json.dumps(report,indent=2),encoding='utf8')
