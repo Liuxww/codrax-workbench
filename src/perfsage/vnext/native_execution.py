@@ -232,10 +232,21 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # Most unit stages run on the calling thread; reserving four workers
         # throughout execute limited a 32-worker batch to eight such stages.
         # Pass the same allowance to C++ so its inner pools cannot oversubscribe.
-        job_slots=min(4,max(1,workers//max(1,len(jobs)))) if parallel else 4
+        slot_limits={id(job):1 if parallel else 4 for job in jobs}
+        spare=max(0,workers-len(jobs))
+        if parallel:
+            # Fill one level at a time, keeping independent units runnable.
+            # Skip sources that cannot use another slot so their share is not
+            # stranded when units contain different numbers of sources.
+            for width in (2,3,4):
+                for job in jobs:
+                    if spare and len(job['batch']['sources'])>=width:
+                        slot_limits[id(job)]+=1;spare-=1
+        job_slots=max(slot_limits.values(),default=1 if parallel else 4)
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
+            slot_limit=lambda job:slot_limits[id(job)],
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.
             ready_bypass=tools is None and on_unit is None,

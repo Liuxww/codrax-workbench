@@ -96,3 +96,51 @@ def test_real_native_one_slot_preserves_multisource_business_result(tmp_path, co
     assert value == before
     assert business_result(wide) == business_result(narrow)
     assert wide['analysis']['findings']
+
+
+@pytest.mark.parametrize('workers,count,expected', [
+    (31,8,[4]*7+[3]), (32,31,[2]+[1]*30), (31,16,[2]*15+[1]),
+    (7,2,[4,3]), (1,1,[1]), (5,2,[1,4]),
+])
+def test_remainder_slots_fill_lease_without_blocking_independent_units(tmp_path,monkeypatch,workers,count,expected):
+    full=Event();lock=Lock();allocations={};active=0;peak=0
+    jobs=[]
+    for index in range(count):
+        job=_job();job['request']['unit_identity']='unit-%03d'%index
+        job['request']['manifest']['sources']*=1 if expected[index]==1 and workers==5 else 4
+        jobs.append(job)
+    def execute(request,**kwargs):
+        nonlocal active,peak
+        unit=request['unit_identity'];slots=request['execution_slots']
+        with lock:
+            allocations[unit]=slots;active+=slots;peak=max(peak,active)
+            if len(allocations)==count:full.set()
+        try:
+            assert full.wait(3),'rounded slot limits stranded the lease or blocked independent units'
+            return _outcome(request)
+        finally:
+            with lock:active-=slots
+    monkeypatch.setattr(native_unit,'execute',execute)
+    monkeypatch.setattr(execution,'prepare_sources',lambda *args,**kwargs:([],[]))
+    monkeypatch.setattr(execution,'release_sources',lambda *args:None)
+    refs=execution._execute_jobs(tmp_path,jobs,{'budgets':{'max_trace_bytes':1024}},
+        workers,nullcontext,lambda:False,resume=False)
+    assert [allocations[job['request']['unit_identity']] for job in jobs]==expected
+    assert peak==workers and active==0
+    assert [ref['unit_identity'] for ref in refs]==[job['request']['unit_identity'] for job in jobs]
+
+
+def test_real_native_three_and_four_slots_preserve_business_result(tmp_path):
+    from test_native_source_residency import request,business_result
+    value=request(tmp_path,count=6,workers=3)
+    three=native_unit.execute(value)
+    four=native_unit.execute(dict(value,execution_slots=4))
+    assert business_result(three)==business_result(four)
+
+
+@pytest.mark.parametrize('invalid',[True,0,-1,1.5])
+def test_scheduler_rejects_invalid_per_job_slot_policy_before_compute(invalid):
+    from perfsage.vnext.case_scheduler import prepared_batches
+    with pytest.raises(ValueError,match='slot_limit'):
+        with prepared_batches([_job()],31,lambda *args:pytest.fail('invalid lease executed'),
+            lambda *args:None,lambda:None,max_job_slots=4,slot_limit=lambda job:invalid):pass

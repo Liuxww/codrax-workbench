@@ -51,7 +51,7 @@ def resident_batch_bytes(sources, byte_capacity):
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
-                     completion_slots=None):
+                     completion_slots=None,slot_limit=None):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -63,6 +63,14 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     if completion_slots is not None and (type(completion_slots) is not int or completion_slots<1):
         raise ValueError('completion_slots must be a positive integer')
     job_limit=capacity if max_job_slots is None else min(capacity,max_job_slots)
+    if slot_limit is not None and not callable(slot_limit):
+        raise ValueError('slot_limit must be callable')
+    limits={}
+    for job in jobs:
+        requested=job_limit if slot_limit is None else slot_limit(job)
+        if type(requested) is not int or requested<1:
+            raise ValueError('slot_limit must return a positive integer')
+        limits[id(job)]=min(job_limit,requested)
     cleanup_errors=[]
     def cleanup(phase,action,job=None):
         return _cleanup_failure(cleanup_errors,phase,action,run_id,job)
@@ -79,8 +87,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 check()
                 resident_batch_bytes(job['batch']['sources'],byte_capacity)
                 while not ready(job):check();sleep(.05)
-                result=(prepare(job,job_limit,lambda:None) if completion_slots is not None else
-                        prepare(job,job_limit))
+                result=(prepare(job,limits[id(job)],lambda:None) if completion_slots is not None else
+                        prepare(job,limits[id(job)]))
                 try:
                     check();yield job,result
                 finally:
@@ -127,7 +135,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         # unit: ordered tool admission can otherwise deadlock
                         # when all slots belong to later units waiting for it.
                         head_ready=ready(jobs[cursor])
-                        head_slots=0 if head_ready else min(job_limit,max(1,len(jobs[cursor]['batch']['sources'])))
+                        head_slots=0 if head_ready else min(limits[id(jobs[cursor])],max(1,len(jobs[cursor]['batch']['sources'])))
                         room=capacity-reserved-head_slots
                         candidate=(next((index for index in range(cursor,len(jobs))
                                         if index not in submitted and ready(jobs[index])),None)
@@ -146,7 +154,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             if resident_bytes+weight>byte_capacity:
                                 record_wait('resident_storage');break
                         record_wait(None)
-                        slots=min(room,job_limit,max(1,len(job['batch']['sources'])))
+                        slots=min(room,limits[id(job)],max(1,len(job['batch']['sources'])))
                         lease={'held':slots}
                         def complete_compute(lease=lease,retained=min(slots,completion_slots or slots)):
                             nonlocal reserved
