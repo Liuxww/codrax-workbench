@@ -3544,8 +3544,11 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 for(const auto& span:exact){const auto lo=std::max(state.start,span.first),hi=std::min(state.end,span.second);
                     if(lo<hi)io_scopes.emplace_back(lo,hi);}
         }
-        if(!io_scopes.empty())if(const auto* index=io_source_index(query,scope.source_index))
-            for(const auto* event:index->query(scope.tid,scope.start_ns,scope.end_ns,io_scopes,control.cancelled)) {
+        // Filemap points can be emitted while Running, before the IO wait.
+        // Match EvidencePacket's exact scope for identity conversion; keep
+        // io_scopes below for access/wait attribution, not file identity.
+        if(measured->states_ns[4]>0)if(const auto* index=io_source_index(query,scope.source_index))
+            for(const auto* event:index->query(scope.tid,scope.start_ns,scope.end_ns,exact,control.cancelled)) {
                 const auto& marker=event->metadata;
                 if(marker.at("dev").null()||(marker.at("ino").null()&&marker.at("ino_text").null()))continue;
                 io_requests.push_back(marker.project());

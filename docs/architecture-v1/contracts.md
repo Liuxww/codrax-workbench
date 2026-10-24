@@ -1,5 +1,15 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-24 dev/ino 转换请求范围
+
+有 IO 等待的已准入 scope，其 kernel_wait_context.io_requests 以同线程完整 exact
+半开区间查询 IoSourceIndex，与 EvidencePacket 的文件身份范围一致；不能仅查询 IO
+等待状态，因为 filemap 点可在等待前的 Running 区间产生。访问／等待上下文仍按原
+io_scopes 查询 IoAccessIndex，不据文件身份补齐改变因果、影响分配、首因和统计。
+转换入口、回复绑定和 source 身份去重不变；dev 为精确 major:minor 字符串，inode
+沿用十进制／0x 十六进制归一。跨语言方法、ABI、类关系与缓存版本不变。验证和现场
+数据边界见 `../io-identity-scope-20261024.md`。
+
 ## 2026-10-24 工具准备、预算预留与请求构建
 
 `native-analysis-tools-request/1` 增加 prepare、reserve、materialize 三个瞬态动作。
