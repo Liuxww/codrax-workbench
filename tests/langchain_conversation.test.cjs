@@ -10,13 +10,14 @@ const context={state,assistantConversations:[conversation],AbortController,TextE
   $:()=>({textContent:''}),renderConversationList:()=>{},
   assistantMessage:text=>messages.push(text),assistantActivity:()=>({update:text=>errors.push(text),finish:()=>{}}),
   updateAssistantComposer:()=>{},saveAssistantConversation:()=>{},persistConversation:()=>{},guarded:fn=>fn(),
+  uploadAssistantAttachments:async()=>{},
   request:async(url,request)=>{calls.push({url,body:request.body});return {provider:'langchain',reply:'{"action":"submit_analysis"}'};},
-  appendInquirySources:()=>{},applyAssistantPlan:()=>{throw Error('must never execute an action');}};
+  appendInquirySources:()=>{},appendInquiryToolCalls:()=>{},applyAssistantPlan:()=>{throw Error('must never execute an action');}};
 vm.createContext(context);vm.runInContext(source.slice(start,end),context);
 (async()=>{
  await context.sendInquiry('remember 42','langchain');await context.sendInquiry('what number?','langchain');
  assert.equal(calls[0].url,'/agent/chat?stream=false');
- assert.deepEqual(Object.keys(calls[0].body).sort(),['history','message','mode','selected_job_id']);
+ assert.deepEqual(Object.keys(calls[0].body).sort(),['attachment_ids','history','message','mode','selected_job_id']);
  assert.equal(calls[1].body.history[0].content,'remember 42');
  assert.equal(calls[0].body.mode,'inquiry');
  assert.equal(messages[1],'{"action":"submit_analysis"}');

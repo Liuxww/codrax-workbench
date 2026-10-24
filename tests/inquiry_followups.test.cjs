@@ -26,12 +26,8 @@ vm.runInContext(source.slice(source.indexOf('function appendInquirySources('),so
   assert.equal(calls[0].body.selected_job_id,job,'must use owning conversation rather than unrelated UI selection');
   assert.equal(c1.inquiryContext.question,'RV OnLayout');
   assert.equal(rendered.at(-1).inquirySources[0].sha256,sha);
-  const detail=rendered.at(-1).children[0];
-  assert.equal(detail.children[1].textContent,ref.text,'source text is passed as text, not HTML');
-  answers.push({project_id:'p'},{items:[{id:'artifact',name:'codrax-report.html',sha256:sha,allowed_actions:['online']}]});
-  await detail.children[2].click();assert.equal(opened[0][3],'layout');
-  answers.push({project_id:'p'},{items:[{id:'artifact',name:'codrax-report.html',sha256:'changed',allowed_actions:['online']}]});
-  await assert.rejects(detail.children[2].click(),/来源报告已变化/);
+  assert.equal(rendered.at(-1).children.filter(child=>child.className!=='chat-tool-calls').length,0,'report excerpt blocks must not be appended to inquiry replies');
+  assert.equal(calls.length,1,'hidden sources must not trigger report navigation requests');
   let resolve;answers.push(new Promise(r=>resolve=r));
   const pending=context.sendInquiry('再解释它');await new Promise(setImmediate);
   assert.equal(calls.at(-1).body.inquiry_context.question,'RV OnLayout');
@@ -42,5 +38,5 @@ vm.runInContext(source.slice(source.indexOf('function appendInquirySources('),so
   assert.equal(snapshot.inquiry_context.question,'RV OnLayout');
   assert.equal(snapshot.messages[0].sources[0].excerpt_id,ref.excerpt_id);
   assert.equal(c2.inquiryContext,undefined);
-  console.log('PASS: inquiry focus, owning conversation, delayed reply, source text, hash-checked navigation and saved provenance');
+  console.log('PASS: inquiry focus, owning conversation, delayed reply, no appended report excerpts and saved provenance');
 })().catch(error=>{console.error(error);process.exitCode=1;});

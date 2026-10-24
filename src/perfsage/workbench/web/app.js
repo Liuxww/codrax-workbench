@@ -1759,20 +1759,8 @@ async function appendReportCard(answer,jobId,generation=state.generation) {
 }
 function appendInquirySources(answer,sources) {
   if(!sources.length) return;
+  // Keep provenance for saved conversations without rendering report excerpts.
   answer.inquirySources=sources;
-  for(const source of sources) {
-    const detail=node('details'),summary=node('summary',`[${source.reference}] ${source.job_id} · 报告摘录`);
-    detail.append(summary,node('p',source.text));
-    detail.append(button(source.anchor?'定位报告段落':'查看来源报告',async()=>{
-      const generation=state.generation;
-      const [data,artifacts]=await Promise.all([request(`/jobs/${encodeURIComponent(source.job_id)}`),request(`/jobs/${encodeURIComponent(source.job_id)}/artifacts`)]);
-      if(generation!==state.generation) return;
-      const job=data.job || data,report=rows(artifacts,'artifacts').find(x=>['codrax-report.html','report.html'].includes(x.name) && x.sha256===source.sha256 && (x.allowed_actions || []).includes('online'));
-      if(!report) throw new Error('来源报告已变化、归档或不可读，请重新查询。');
-      openReport(report,source.job_id,job.project_id,source.anchor);
-    }));
-    answer.append(detail);
-  }
 }
 function appendInquiryToolCalls(answer,calls) {
   answer.toolCalls=calls;
