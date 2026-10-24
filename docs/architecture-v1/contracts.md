@@ -19,10 +19,15 @@ Trace 授权仅来自请求附件或明确指定任务，raw_trace.read 校验�
 8 GiB 内存预算见下节，CPU、并发、工具次数、任务提交边界不变。
 
 install.sh、install_mcp.py 和 update.py 共用系统依赖准备；apt/dnf/yum 安装 bubblewrap，
-离线主机须预装支持 --disable-userns 的版本。更新在停服前以服务账号、NoNewPrivileges
-执行真实权限探针（源码拒绝、无关文件拒绝、Trace 可读）并初始化配置中的 MCP、预热依赖
-缓存和重新检查隔离运行。失败不切换代次，不覆盖 deployment.json 或凭据；无静默放宽。
-Windows 受控回归不构成 Linux 内核或现场 MCP 验收；实际权限证据由现场探针给出。
+离线主机须预装支持 --disable-userns 的版本。按用户要求，部署验收已移除沙箱/MCP 初始化
+用例，不恢复该门禁。install_mcp.py 仍保留手动权限探针、依赖缓存预热及初始化复查，不改
+deployment.json 或凭据。Windows 受控回归不构成 Linux 内核或现场 MCP 验收。
+
+脚本文件授权按 Python/Node 的解释器入口识别，使用标准库 getopt 处理选项，不再扫描所有
+以 .py/.js 结尾的参数。-c/-m/-e/--eval 模式及脚本之后的参数只是数据，不自动挂载；
+未知调用形式不额外授予文件权限。探针验证源码拒绝时传入的目标路径也不例外，不得被
+误判成待执行的脚本。真正把源码作为入口仍拒绝，服务日志记录 mcp_script/mcp_executable
+步骤及拒绝路径，聊天错误不返回这些工程细节。计算、资源预算及实际文件隔离范围不变。
 
 
 ## 2026-10-24 追问 Trace 分析的内存预算

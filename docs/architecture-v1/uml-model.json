@@ -2079,8 +2079,9 @@
         "configuration preserved; only kernel-isolated Linux stdio enabled; remote HTTP and unsupported hosts fail closed",
         "tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session",
         "static command/argv only; explicit env expansion; no full service environment forwarded",
+        "getopt interpreter entry operand grants scripts; inline/module mode and payload argv never grant files; source entry denials log step server-side",
         "empty mount namespace: runtime dependencies, pinned selected Trace files, private scratch only; no host root/home/config/data directory mounts",
-        "per-turn cache copy; installer-only persistent warmup; update installs OS dependency and runs service-identity permission/init probe before stop",
+        "per-turn cache copy; installer-only persistent warmup; update prepares OS dependency; sandbox deployment gate removed; manual installer retains permission/init probe",
         "startup/tool timeout caps; close sessions before final result; no task executors or Store"
       ]
     },

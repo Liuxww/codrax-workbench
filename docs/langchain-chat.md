@@ -10,10 +10,11 @@
 文件按描述符绑定并检查身份；缓存改动不跨轮持久化，大型Trace不复制。
 
 update.py、install.sh、install_mcp.py 会同步准备 bubblewrap。离线服务器先使用本地OS软件包
-安装支持 --disable-userns 的版本；不允许通过禁用隔离解决缺少依赖。更新会在停服前以真实
-服务账号和NoNewPrivileges验证源码/无关文件不可读、Trace可读，并预热配置MCP的依赖缓存、
-重新初始化检查。任何一步失败保留旧服务，不修改deployment.json。不要仅以Windows测试通过
-认定Linux现场已隔离；以现场更新探针为验收依据。
+安装支持 --disable-userns 的版本；不允许通过禁用隔离解决缺少依赖。部署验收中的沙箱用例
+已移除；install_mcp.py 可手动检查权限、预热依赖和重新初始化，不修改deployment.json。
+脚本授权按实际解释器入口识别：python -c/-m、node -e/--eval 的后续路径只是参数，不自动
+挂载，避免把权限探针用于验证源码拒绝的路径误判为运行脚本。真正的源码入口仍被拒绝，
+服务日志记录拒绝步骤和路径。不要仅以Windows基本回归认定Linux现场已验证。
 
 此接入是由工作台管理的 Python 组件，每轮推理使用受限子进程，不部署新的聊天平台。模型地址、模型名和密钥继续来自
 `assistant_model`。原任务助手保留；LibreChat接入已移除，不删除私人会话和运行数据。

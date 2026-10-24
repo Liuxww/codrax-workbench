@@ -52,6 +52,74 @@ def test_empty_filesystem_only_mounts_dependencies_and_exact_grants(monkeypatch,
     assert 'ALL' in args
 
 
+def test_python_inline_probe_target_is_data_not_a_runtime_script(monkeypatch,tmp_path):
+    monkeypatch.setattr(fs.sys,'platform','linux')
+    monkeypatch.setattr(fs.shutil,'which',lambda name:str(tmp_path/'bwrap') if name=='bwrap' else sys.executable)
+    private=str(Path(fs.__file__).resolve())
+    original=['-B','-c','pass',private]
+    _,args=fs.sandbox_arguments(dict(command=sys.executable,args=original,cwd=str(tmp_path)),tmp_path/'scratch')
+    assert args[args.index('--')+2:]==original
+    assert not any(args[index+2]==private for index,value in enumerate(args) if value=='--ro-bind')
+
+
+@pytest.mark.parametrize(('command','arguments','expected'),[
+    ('python3',['-B','-c','pass','private.py'],None),
+    ('python3',['-Iucpass','private.py'],None),
+    ('python3',['-m','package','private.py'],None),
+    ('python3',['-X','dev','-Wignore','server.py','payload.py'],3),
+    ('python3',['--','server.py','-c','payload.py'],1),
+    ('python3',['-','payload.py'],None),
+    ('node',['--eval=process.exit(0)','private.js'],None),
+    ('node',['-e','process.exit(0)','private.js'],None),
+    ('node',['-r','package','--no-warnings','server.js','payload.js'],3),
+    ('npx',['custom-mcp','private.py'],None),
+    ('python3',['--unknown-mode','private.py'],None),
+])
+def test_only_interpreter_entry_operand_can_grant_a_file(command,arguments,expected):
+    assert fs._script_index(command,arguments)==expected
+
+
+@pytest.mark.parametrize(('interpreter','entry'),[('python3','server.py'),('node','server.cjs')])
+def test_entry_file_is_mounted_but_payload_file_stays_ungranted(monkeypatch,tmp_path,interpreter,entry):
+    monkeypatch.setattr(fs.sys,'platform','linux')
+    monkeypatch.setattr(fs.shutil,'which',lambda name:str(tmp_path/'bwrap') if name=='bwrap' else interpreter)
+    program=tmp_path/entry;program.write_text('runtime entry')
+    payload=tmp_path/'unrelated.py';payload.write_text('not an authorized runtime file')
+    _,args=fs.sandbox_arguments(dict(command=interpreter,args=[entry,str(payload)],cwd=str(tmp_path)),tmp_path/'scratch')
+    targets=[args[index+2] for index,value in enumerate(args) if value=='--ro-bind']
+    assert str(program) in targets and str(payload) not in targets
+    assert args[-2:]==[str(program),str(payload)]
+
+
+def test_real_source_entry_remains_forbidden_with_step_diagnostic(monkeypatch,tmp_path,caplog):
+    monkeypatch.setattr(fs.sys,'platform','linux')
+    monkeypatch.setattr(fs.shutil,'which',lambda name:str(tmp_path/'bwrap') if name=='bwrap' else sys.executable)
+    with pytest.raises(WorkbenchError) as caught:
+        fs.sandbox_arguments(dict(command=sys.executable,args=[str(Path(fs.__file__))],cwd=str(tmp_path)),tmp_path/'scratch')
+    assert caught.value.code=='agent_source_forbidden'
+    assert 'operation=mcp_script' in caplog.text
+
+
+def test_permission_probe_reaches_subprocess_without_granting_negative_targets(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(fs.sys,'platform','linux')
+    monkeypatch.setattr(fs.shutil,'which',lambda name:str(tmp_path/'bwrap') if name=='bwrap' else sys.executable)
+    monkeypatch.setattr(fs.Path,'home',classmethod(lambda cls:tmp_path/'home'))
+    observed=[]
+    def controlled_run(arguments,**kwargs):
+        observed.append(arguments)
+        program=arguments[arguments.index('--')+1:]
+        assert program[1:3]==['-B','-c']
+        compile(program[3],'<permission-probe>','exec')
+        targets=[arguments[index+2] for index,value in enumerate(arguments) if value=='--ro-bind']
+        assert program[4] not in targets and program[6] not in targets
+        assert program[5] in targets
+        return SimpleNamespace(returncode=0,stdout='controlled permission plan',stderr='')
+    monkeypatch.setattr(fs.subprocess,'run',controlled_run)
+    assert fs.verify_isolation()=='controlled permission plan'
+    assert len(observed)==1
+
+
 @pytest.mark.parametrize('python_venv',[False,True])
 def test_runtime_launch_keeps_python_prefix_and_node_relative_imports(monkeypatch,tmp_path,python_venv):
     monkeypatch.setattr(fs.sys,'platform','linux')

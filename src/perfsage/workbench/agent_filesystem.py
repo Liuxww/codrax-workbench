@@ -7,6 +7,8 @@ import subprocess
 import shutil
 import sys
 import tempfile
+import getopt
+import re
 
 from .contracts import WorkbenchError
 
@@ -21,12 +23,34 @@ def source_roots():
     return sorted({path for path in roots if not any(path!=other and path.is_relative_to(other) for other in roots)},key=str)
 
 
-def deny_source_path(value):
+def deny_source_path(value,*,operation='source_access'):
     path=Path(value).resolve()
     if any(path.is_relative_to(root) or root.is_relative_to(path) for root in source_roots()):
         # Trace storage is the only project-owned data path, never source code.
         if any(path.is_relative_to(root/'runtime/data') for root in source_roots()):return
+        logging.getLogger(__name__).warning('agent_source_access_denied operation=%s path=%s',operation,path)
         raise WorkbenchError('agent_source_forbidden',403,message='聊天不能访问平台源码或内部文档。')
+
+
+def _script_index(command,arguments):
+    """Only an interpreter's script operand grants code, never its sys.argv data."""
+    name=Path(command).name.lower()
+    if re.fullmatch(r'(?:python(?:\d+(?:\.\d+)*)?|pypy\d*)(?:\.exe)?',name):
+        short='bBdEhiIOPqRsSuvVx?c:m:W:X:'
+        long=['check-hash-based-pycs=','help','help-env','help-xoptions','help-all','version']
+        stop={'-c','-m','-h','-?','-V','--help','--help-env','--help-xoptions','--help-all','--version'}
+    elif name in ('node','nodejs','node.exe'):
+        short='e:p:r:C:chiv'
+        long=['eval=','print=','require=','import=','loader=','experimental-loader=',
+              'conditions=','input-type=','max-old-space-size=','no-warnings',
+              'trace-warnings','enable-source-maps','no-deprecation','trace-deprecation',
+              'check','help','version']
+        stop={'-e','-p','--eval','--print','-c','--check','-h','--help','-v','--version'}
+    else:return None
+    try:options,remaining=getopt.getopt(arguments,short,long)
+    except getopt.GetoptError:return None  # Ambiguous invocation grants no extra file.
+    if any(option in stop for option,_ in options) or not remaining or remaining[0]=='-':return None
+    return len(arguments)-len(remaining)
 
 
 def sandbox_arguments(server,scratch,cache=None,trace_paths=(),cache_source=None):
@@ -66,7 +90,7 @@ def sandbox_arguments(server,scratch,cache=None,trace_paths=(),cache_source=None
         args+=['--ro-bind',str(path),str(path)]
     args+=['--setenv','PATH',':'.join([str(path/'bin') for path in runtime]+['/usr/local/bin','/usr/bin','/bin'])]
     if launch.is_file() and not any(launch.is_relative_to(path) for path in runtime):
-        deny_source_path(launch)
+        deny_source_path(launch,operation='mcp_executable')
         args+=['--ro-bind',str(launch),str(launch)]
     args+=['--bind',str(scratch),str(scratch)]
     if cache is not None:
@@ -87,14 +111,14 @@ def sandbox_arguments(server,scratch,cache=None,trace_paths=(),cache_source=None
         path=Path(value['path']).resolve();deny_source_path(path)
         if not path.is_file():raise WorkbenchError('source_unavailable',409)
         args+=['--ro-bind',value['pinned_source'],str(path)]
-    command_args=[]
-    for value in server['args']:
-        candidate=(cwd/value).resolve() if Path(value).suffix.lower() in ('.py','.js','.mjs','.cjs') else None
-        if candidate is not None and candidate.is_file():
-            deny_source_path(candidate)
+    command_args=list(server['args'])
+    script=_script_index(executable,command_args)
+    if script is not None:
+        candidate=(cwd/command_args[script]).resolve()
+        if candidate.is_file():
+            deny_source_path(candidate,operation='mcp_script')
             args+=['--ro-bind',str(candidate),str(candidate)]
-            value=str(candidate)
-        command_args.append(value)
+            command_args[script]=str(candidate)
     for root in roots:args+=['--remount-ro',str(root)]
     args+=['--dir',str(cwd),'--chdir',str(cwd),'--',executable,*command_args]
     return binary,args
