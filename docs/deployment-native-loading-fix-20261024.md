@@ -36,3 +36,18 @@ python3 update.py。无需手动拷贝 .so，Python 源码与新库发布到同�
 回退；人工回退先停服、恢复更新目录 perfsage.service.before，核实原代次完整后
 daemon-reload 并启动。不要单独回退原生库，不重置共享工作树。
 本机未部署或重启；Linux systemd、服务账号和现场存储行为仍须服务器验收。
+
+## 更新后续：旧 usermode 运行目录被误扫描
+
+现场报 release directory link，路径位于 deploy/workbench-linux/runtime/usermode/venv/lib64。
+快照原先扫描整棵部署脚本目录，旧安装留下的 runtime 因而进入链接检查及源文件摘要。
+修复复用 shutil.copytree 的 ignore 回调，并将同一个回调用于源清单遍历；在读取文件和
+检查链接之前精确剪枝该 runtime。最终发布清单仍完整检查，其他源码目录的链接仍拒绝。
+旧目录、私有配置和数据不删除、不复制进候选，也不修改 C++、原生 ABI 或分析输出。
+
+新增更新用例覆盖普通 runtime 内的 venv/lib64、runtime 自身为链接及其他源码链接拒绝；
+同时断言不读取私人文件、更新能完成且原数据保留。本机 Windows 缺少符号链接创建权限，
+因此仅模拟 Path.is_symlink 的识别，目录遍历、文件读写和更新流程真实执行；Linux 运行
+这些用例时使用真实链接。该测试范围不能代替 Linux 现场验收。
+红绿测试证据位于 G:/codrax_test/outputs/deploy-runtime-snapshot-20261024。
+更新此部署脚本后仍执行 python3 update.py；无需删除旧 runtime 或放宽链接门禁。

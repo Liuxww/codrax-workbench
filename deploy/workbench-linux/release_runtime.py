@@ -52,12 +52,13 @@ def native_environment(root):
         PERFSAGE_INTERVAL_LIBRARY=library,PERFSAGE_DISABLE_NATIVE='0',PYTHONDONTWRITEBYTECODE='1')
 
 
-def inventory(root):
+def inventory(root,*,ignore=None):
     """Hash complete resources, including dependencies; no mutable runtime state."""
     root=Path(root).resolve();result={}
     for directory,dirs,files in os.walk(root,followlinks=False):
         parent=Path(directory)
-        dirs[:]=sorted(dirs)
+        ignored=set(ignore(directory,dirs+files)) if ignore else set()
+        dirs[:]=sorted(name for name in dirs if name not in ignored)
         for name in dirs:
             path=parent/name
             if path.is_symlink():
@@ -65,6 +66,7 @@ def inventory(root):
                     raise ValueError('release directory link: '+str(path))
                 result[path.relative_to(root).as_posix()]='link:'+path.resolve().relative_to(root).as_posix()
         for name in sorted(files):
+            if name in ignored:continue
             path=parent/name;relative=path.relative_to(root).as_posix()
             if relative=='release.json':continue
             if path.is_symlink():
@@ -80,12 +82,18 @@ def inventory(root):
 
 def snapshot(project,destination):
     project=Path(project).resolve();destination=Path(destination)
+    bytecode=shutil.ignore_patterns('__pycache__','*.pyc','*.pyo')
+    def ignore(directory,names):
+        ignored=set(bytecode(directory,names))
+        # Older installers left a private runtime/venv beside these scripts.
+        # Prune before inspecting links or hashing files; never copy its data.
+        if Path(directory)==project/'deploy/workbench-linux':ignored.add('runtime')
+        return ignored
     def sources():
         result={}
         for relative in TREES:
-            for name,digest in inventory(project/relative).items():
-                if '__pycache__' not in Path(name).parts and not name.endswith(('.pyc','.pyo')):
-                    result[relative+'/'+name]=digest
+            for name,digest in inventory(project/relative,ignore=ignore).items():
+                result[relative+'/'+name]=digest
         for relative in FILES:result[relative]=_digest(project/relative)
         return result
     for relative in (*TREES,*FILES):
@@ -101,7 +109,7 @@ def snapshot(project,destination):
             # Copy links as links, then reject them; never follow an unreviewed
             # source link into private config or runtime data.
             shutil.copytree(source,destination/relative,symlinks=True,
-                ignore=shutil.ignore_patterns('__pycache__','*.pyc','*.pyo'))
+                ignore=ignore)
         else:
             (destination/relative).parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(source,destination/relative)

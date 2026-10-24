@@ -92,6 +92,52 @@ def commands(calls,failure=None):
     return run
 
 
+def directory_link(path,target,monkeypatch):
+    try:path.symlink_to(target,target_is_directory=True)
+    except OSError as error:
+        if getattr(error,'winerror',None)!=1314:raise
+        # Windows CI may lack symlink privilege. Model only link classification;
+        # the real directory traversal and file reads still run. Linux uses an
+        # actual symlink, including the venv lib64 -> lib layout.
+        path.mkdir()
+        original=Path.is_symlink
+        monkeypatch.setattr(Path,'is_symlink',lambda current:current==path or original(current))
+
+
+@pytest.mark.parametrize('runtime_link',[False,True])
+def test_update_excludes_legacy_deployment_runtime_before_scanning_links(tmp_path,monkeypatch,runtime_link):
+    project,venv,workspace,unit=installation(tmp_path)
+    legacy=project/'deploy/workbench-linux/runtime'
+    data=tmp_path/'private-runtime' if runtime_link else legacy
+    lib=data/'usermode/venv/lib';lib.mkdir(parents=True)
+    link=lib.with_name('lib64');directory_link(link,'lib',monkeypatch)
+    secret=data/'private.env';secret.write_text('private runtime data')
+    if runtime_link:directory_link(legacy,data,monkeypatch)
+    digest=release._digest
+    def guard(path):
+        if legacy in path.parents or data in path.parents:
+            raise AssertionError('snapshot read private runtime: '+str(path))
+        return digest(path)
+    monkeypatch.setattr(release,'_digest',guard)
+    calls=[]
+    update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    candidate=project/'runtime/releases/v1'
+    assert not (candidate/'deploy/workbench-linux/runtime').exists()
+    assert (candidate/'deploy/workbench-linux/release_probe.py').is_file()
+    assert secret.read_text()=='private runtime data' and link.is_symlink()
+    assert ['systemctl','start','perfsage'] in calls
+    release.verify_release(candidate)
+
+
+def test_source_snapshot_still_rejects_nonruntime_directory_links(tmp_path,monkeypatch):
+    project=source_project(tmp_path/'project');outside=tmp_path/'outside';outside.mkdir()
+    directory_link(project/'src/linked-package',outside,monkeypatch)
+    with pytest.raises(ValueError,match='release directory link'):
+        release.snapshot(project,tmp_path/'candidate')
+    assert not (tmp_path/'candidate').exists()
+
+
 @pytest.mark.parametrize('fault',['src/perfsage/workbench/cli.py','templates/report.html',
     'static/report.css','native/core.cpp','venv/bin/python','added.py','removed'])
 def test_complete_release_manifest_rejects_resource_and_dependency_drift(tmp_path,fault):

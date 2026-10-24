@@ -83,6 +83,8 @@ SHA-256 和 stream64 ABI，便于核对构建与实际加载。
 `systemctl cat perfsage` 和 `journalctl -u perfsage -n 100 --no-pager` 中的上述身份。
 部署此修复后仍从项目根目录运行 `python3 update.py`，无需另行手工复制库。
 候选失败不切换旧服务；切换失败恢复原 unit，只有已验证的旧固定代次才自动重启。
+复制部署脚本时，在扫描、计算摘要和复制前排除 `deploy/workbench-linux/runtime`；
+旧 usermode 虚拟环境及其 `lib64` 链接不属于发布源码，原目录与私人数据保留。
 如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，
 确认对应发布目录完整并通过原启动门禁，再 daemon-reload 和启动；不要只回退 `.so`。
 候选编译或加载失败不停止旧服务、不修改旧代次。更新目录保留 update.log；切换时保存原 unit 和配置供回退。
