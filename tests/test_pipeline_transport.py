@@ -105,6 +105,31 @@ def jobs(count):
             for i in range(count)]
 
 
+def test_tool_wait_is_distinct_from_native_work_and_cancels(tmp_path,monkeypatch,caplog):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Condition
+    from perfsage.vnext import native_tools
+    waiting=Event();cancelled=Event();calls=[]
+    class ObservedCondition(Condition):
+        def wait(self,timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+    session=native_tools.ToolSession(tmp_path,codrax={},io_conversion={},cancelled=cancelled.is_set)
+    session.condition=ObservedCondition()
+    monkeypatch.setattr(native_tools,'_native',lambda *args,**kwargs:calls.append(args))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(session.run,1,{'unit_identity':'later-unit'},[])
+        assert waiting.wait(5)
+        assert not calls
+        cancelled.set()
+        with session.condition:session.condition.notify_all()
+        with pytest.raises(native_unit.NativeUnitCancelled):future.result(timeout=5)
+    assert not calls
+    assert any('stage=tool_admission status=started' in row.message and 'unit=later-unit' in row.message
+               for row in caplog.records)
+    assert not any('stage=tool_native' in row.message for row in caplog.records)
+
+
 def test_download_next_unit_while_single_compute_slot_busy():
     planned=jobs(2);downloaded=Event();released=[]
     def acquire(sources,check):

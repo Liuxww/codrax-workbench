@@ -1,4 +1,6 @@
 #include "unit_source_residency.h"
+#include "unit_operations_detail.h"
+#include "unit_source_probe.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -7,6 +9,54 @@ using perfsage::facts::Store;
 using perfsage::unit::SourceResidency;
 
 int main() {
+    // Version operation binding only needs descriptors. It must not reopen
+    // evicted event stores while indexing source/case/side identities.
+    {
+        using namespace perfsage::unit;
+        SourceSet sources;
+        sources.residency=std::make_shared<SourceResidency>(64,4);
+        unsigned reopens=0;
+        for(std::size_t i=0;i<64;++i) {
+            auto store=std::make_shared<Store>();store->event_count=100+i;
+            SourceEntry entry;entry.owner=store;entry.store=store.get();entry.residency_index=i;
+            entry.descriptor=perfsage::facts::Object{{"source_id",std::to_string(i)},
+                {"side",i%2?"baseline":"target"},{"test_case_name","case"},
+                {"test_case_execution_id","execution"},{"status","observed"}};
+            sources.entries.push_back(std::move(entry));
+            sources.residency->add(i,store,[&,i]{++reopens;Store value;value.event_count=100+i;return value;});
+        }
+        const auto started=std::chrono::steady_clock::now();
+        for(unsigned repeat=0;repeat<3;++repeat) {
+            const auto inventory=operation_analysis::build_operation_inventory(sources,ScopePlan{},
+                EvidenceSet{},perfsage::facts::Object{},ControlView{},true);
+            assert(inventory.operations.empty());
+        }
+        std::cout<<"metadata_binding sources=64 passes=3 reopens="<<reopens<<" elapsed_us="
+                 <<std::chrono::duration_cast<std::chrono::microseconds>(
+                     std::chrono::steady_clock::now()-started).count()<<std::endl;
+        assert(reopens==0);
+        using perfsage::facts::Array;
+        using perfsage::facts::Object;
+        Array locations;
+        for(std::size_t i=0;i<64;++i)locations.emplace_back(Object{
+            {"source_id",std::to_string(i)},{"start",0},{"end",100}});
+        const Value metrics=Array{Object{{"metric_id","metric"},{"locations",locations}}};
+        const auto associations=locate_probe_metrics(sources,metrics,ControlView{});
+        assert(associations.items().size()==1);
+        assert(associations.items()[0].at("locations").items().size()==64);
+        for(std::size_t i=0;i<64;++i) {
+            const auto& location=associations.items()[0].at("locations").items()[i];
+            assert(location.at("source_id").text()==std::to_string(i));
+            assert(location.at("status").text()=="matched");
+        }
+        assert(reopens==0);
+        ScopePlan demand_plan;demand_plan.frames=std::make_shared<FrameDirectory>();
+        operation_analysis::apply_operation_detail_demand(demand_plan,sources,Object{},ControlView{});
+        assert(reopens==0);
+        // Explicit event access still reopens and protects the requested Store.
+        const auto lease=sources.acquire(0);
+        assert(reopens==1&&lease.store->event_count==100);
+    }
     auto cache=std::make_shared<SourceResidency>(8,2);
     std::vector<std::shared_ptr<Store>> stores;
     std::vector<std::size_t> evicted;

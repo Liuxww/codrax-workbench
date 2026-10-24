@@ -2611,8 +2611,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 value_bool(measured->metadata.at("coverage").at("complete"),false);
             if(scope.source_index>=sources.entries.size())complete=false;
             else {
-                auto target_role=value_text(sources.acquire(scope.source_index).descriptor.at("side"));
-                if(target_role.empty())target_role=value_text(sources.acquire(scope.source_index).descriptor.at("role"));
+                auto target_role=value_text(sources.entries.at(scope.source_index).descriptor.at("side"));
+                if(target_role.empty())target_role=value_text(sources.entries.at(scope.source_index).descriptor.at("role"));
                 if(target_role!="target")complete=false;
             }
             for(const auto& baseline_id:baseline_ids)
@@ -2625,8 +2625,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     const auto baseline_source=baseline_view.first.source_index;
                     if(baseline_source>=sources.entries.size())complete=false;
                     else {
-                        auto role=value_text(sources.acquire(baseline_source).descriptor.at("side"));
-                        if(role.empty())role=value_text(sources.acquire(baseline_source).descriptor.at("role"));
+                        auto role=value_text(sources.entries.at(baseline_source).descriptor.at("side"));
+                        if(role.empty())role=value_text(sources.entries.at(baseline_source).descriptor.at("role"));
                         if(role!="baseline")complete=false;
                     }
                 }

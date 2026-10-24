@@ -94,7 +94,7 @@ Value source_probe(const SourceSet& sources,const Value& input,const ControlView
         SourceEntry entry;entry.descriptor=descriptor;catalogue.entries.push_back(std::move(entry));
     }
     if(catalogue.entries.empty())catalogue=sources;
-    else for(auto& entry:catalogue.entries)for(const auto& source:sources.loaded())
+    else for(auto& entry:catalogue.entries)for(const auto& source:sources.entries)
         if(field(entry.descriptor,"source_id").text()==field(source.descriptor,"source_id").text())entry=source;
     return O{{"schema","native-source-probe/1"},{"sources",std::move(result)},
         {"metric_associations",locate_probe_metrics(catalogue,field(input,"metrics"),control)}};

@@ -8,21 +8,32 @@ from pathlib import Path
 from threading import Condition
 from contextlib import nullcontext
 import json
+import logging
+from time import monotonic
 
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from .tool_transport import context,apply_updates,restore_preanalysis,application_plan
 
+LOG=logging.getLogger('perfsage.vnext')
 
 def _native(action,outcome,cancelled,**fields):
-    if action=='apply':fields=dict(fields,plan=application_plan(fields['plan']))
-    if isinstance(outcome,native_unit.NativeOwnedOutcome):
-        return (outcome.plan_tools(fields['state'],cancelled) if action=='plan' else
-                outcome.apply_tools(fields['plan'],fields['replies'],cancelled))
-    result=native_unit.tools(dict(schema='native-analysis-tools-request/1',
-        action='apply_updates' if action=='apply' else action,
-        outcome=context(outcome,applying=action=='apply'),**fields),cancelled=cancelled)
-    return apply_updates(outcome,result) if action=='apply' else restore_preanalysis(outcome,result)
+    started=monotonic();status='failed';unit=outcome.get('unit_identity','unknown')
+    LOG.warning('stage=tool_native status=running unit=%s action=%s',unit,action)
+    try:
+        if action=='apply':fields=dict(fields,plan=application_plan(fields['plan']))
+        if isinstance(outcome,native_unit.NativeOwnedOutcome):
+            result=(outcome.plan_tools(fields['state'],cancelled) if action=='plan' else
+                    outcome.apply_tools(fields['plan'],fields['replies'],cancelled))
+        else:
+            result=native_unit.tools(dict(schema='native-analysis-tools-request/1',
+                action='apply_updates' if action=='apply' else action,
+                outcome=context(outcome,applying=action=='apply'),**fields),cancelled=cancelled)
+            result=apply_updates(outcome,result) if action=='apply' else restore_preanalysis(outcome,result)
+        status='completed';return result
+    finally:
+        LOG.warning('stage=tool_native status=%s unit=%s action=%s elapsed_s=%.6f',
+                    status,unit,action,monotonic()-started)
 
 
 class ToolSession:
@@ -46,16 +57,30 @@ class ToolSession:
             self.next+=1;self.condition.notify_all()
 
     def run(self,index,outcome,assets,*,resolve_asset=None):
+        started=monotonic();last_log=started;unit=outcome.get('unit_identity','unknown')
+        LOG.warning('stage=tool_admission status=started run_id=%s unit=%s index=%d',
+                    self.root.parent.name,unit,index)
         with self.condition:
             while index!=self.next:
+                now=monotonic()
+                if now-last_log>=5:
+                    LOG.warning('stage=tool_admission status=waiting run_id=%s unit=%s index=%d '
+                                'waiting_for_index=%d elapsed_s=%.6f',
+                                self.root.parent.name,unit,index,self.next,now-started)
+                    last_log=now
                 self._check();self.condition.wait(.2)
             self._check()
+            LOG.warning('stage=tool_admission status=acquired run_id=%s unit=%s index=%d elapsed_s=%.6f',
+                        self.root.parent.name,unit,index,monotonic()-started)
             planned=_native('plan',outcome,self.cancelled,state=self.state)
             with self.guard():
                 self._check();self.root.mkdir(parents=True,exist_ok=True)
                 atomic_json(self.admission,planned['state'],ensure_ascii=False)
             self.state=planned['state'];plan=planned['plan']
             self.next+=1;self.condition.notify_all()
+        dispatched=monotonic()
+        LOG.warning('stage=tool_dispatch status=running unit=%s codrax_requests=%d io_records=%d',
+                    unit,len(plan['codrax']),len(plan['io']['records']))
         routes={asset['source_id']:asset for asset in assets}
         def route(source_id):
             asset=routes.get(source_id)
@@ -119,4 +144,5 @@ class ToolSession:
                     self._check();atomic_json(saved,converted,ensure_ascii=False)
             replies['io']=list(converted.values())
         self._check()
+        LOG.warning('stage=tool_dispatch status=completed unit=%s elapsed_s=%.6f',unit,monotonic()-dispatched)
         return _native('apply',outcome,self.cancelled,plan=plan,replies=replies)

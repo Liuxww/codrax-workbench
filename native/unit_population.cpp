@@ -367,13 +367,13 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         const auto kind=observation_metric_kind(observation,descriptor.purpose);
         if(kind!="jank"&&kind!="jank_control"&&kind!="frame_population"&&kind!="basic_investigation")continue;
         const auto side=observation_side(observation).empty()&&descriptor.source_index<sources.entries.size()?
-            first_string(sources.acquire(descriptor.source_index).descriptor,{"side","role"}):observation_side(observation);
+            first_string(sources.entries.at(descriptor.source_index).descriptor,{"side","role"}):observation_side(observation);
         if(side!="target"&&side!="baseline")continue;
         const auto id=observation_id(observation);
         if(id.empty())continue;
         CandidateRow row;row.index=i;row.id=id;row.source=observation_source_id(observation);
         if(row.source.empty()&&descriptor.source_index<sources.entries.size())
-            row.source=first_string(sources.acquire(descriptor.source_index).descriptor,{"source_id","id"});
+            row.source=first_string(sources.entries.at(descriptor.source_index).descriptor,{"source_id","id"});
         row.side=side;row.start=descriptor.start_ns;row.end=descriptor.end_ns;
         row.duration=std::max<std::int64_t>(0,row.end-row.start);
         row.selected=(kind=="jank"||kind=="basic_investigation")&&side=="target"&&observation_selected(observation);
@@ -703,7 +703,7 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         A ranges;for(const auto& range:request.ranges)
             ranges.emplace_back(O{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
         const auto source_id=request.source_index<sources.entries.size()?
-            first_string(sources.acquire(request.source_index).descriptor,{"source_id","id"}):std::string();
+            first_string(sources.entries.at(request.source_index).descriptor,{"source_id","id"}):std::string();
         deep_requests.emplace_back(O{{"identity",request.identity},
             {"source_index",static_cast<std::int64_t>(request.source_index)},
             {"source_id",source_id.empty()?V():V(source_id)},{"thread_id",request.tid},
@@ -727,7 +727,7 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
     if(manifest_config)if(const auto* budgets=get(*manifest_config,"budgets"))
         if(const auto* max_queries=get(*budgets,"max_history_queries"))history_budget_value=*max_queries;
     A history_source_snapshot;
-    for(const auto& source:sources.loaded()) {
+    for(const auto& source:sources.entries) {
         O row;
         for(const auto* field:{"source_id","sha256","side"})if(const auto* value=get(source.descriptor,field))row[field]=*value;
         history_source_snapshot.emplace_back(std::move(row));

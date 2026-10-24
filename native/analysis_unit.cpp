@@ -338,7 +338,7 @@ void bind_observation_identities(ScopePlan& plan,const SourceSet& sources){
         if(scope.source_index>=sources.entries.size())throw std::runtime_error("scope belongs to an unknown source");
         auto& observation=scope.observation;
         object(observation,"scope observation");
-        const auto& descriptor=sources.acquire(scope.source_index).descriptor;
+        const auto& descriptor=sources.entries.at(scope.source_index).descriptor;
         const auto& metric=observation.at("metric");
         const auto& source_id=descriptor.at("source_id");
         if(std::holds_alternative<Object>(metric.data)&&!metric.at("metric_id").null()){
@@ -449,7 +449,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
     if(sources.entries.size()!=source_rows.size())throw std::runtime_error("native source set omitted an input");
     for(std::size_t i=0;i<sources.entries.size();++i)
-        if(field(sources.acquire(i).descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
+        if(field(sources.entries.at(i).descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
             throw std::runtime_error("native source result order/identity mismatch");
     Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
     range_input["continuation"]=request.at("continuation");
@@ -590,7 +590,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         const auto source_index=finding.at("scope_identity").at("source_index").integer(-1);
         if(source_index>=0&&std::size_t(source_index)<sources.entries.size()) {
             finding["physical_execution_identity"]=physical_execution_identity(
-                sources.acquire(std::size_t(source_index)).descriptor,finding.at("scope"));
+                sources.entries.at(std::size_t(source_index)).descriptor,finding.at("scope"));
             finding["result"]["physical_execution_identity"]=finding.at("physical_execution_identity");
         }
     }
@@ -726,7 +726,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         fixed["validation_findings"]=std::move(validation_findings);
         fixed["optimizations"]=std::move(business_optimizations);
         for(std::size_t index=0;index<sources.entries.size();++index){
-            auto descriptor=sources.acquire(index).descriptor;
+            auto descriptor=sources.entries.at(index).descriptor;
             if(trace_mode&&config.at("jank_detection").at("mode").text()!="external"){
                 Value detection=Object{{"mode",config.at("jank_detection").at("mode")},{"detected_frames",I(0)}};
                 const auto& diagnostic=plan.diagnostics.at("jank_detection");
@@ -751,7 +751,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 }
                 if(descriptor.at("analysis_platform").null())descriptor["analysis_platform"]="all";
             }
-            fixed["sources"].push(project_source_summary(sources.acquire(index),plan,index,
+            fixed["sources"].push(project_source_summary(sources.entries.at(index),plan,index,
                 config.at("jank_detection").at("mode").text(),std::move(descriptor)));
         }
         Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
