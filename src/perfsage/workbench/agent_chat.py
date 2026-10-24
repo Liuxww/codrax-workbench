@@ -14,6 +14,29 @@ from .dialogue_disclosure import (PUBLIC_POLICY, public_history,
                                   check_tool_arguments, require_public, public_preview,public_answer)
 
 
+TRACE_DEEP_DIVE_INSTRUCTIONS = (
+    '追问中交给MCP的Trace深入分析必须沿用codrax已发布报告的原结论，只补充取证和解释，不独立重新归因。'
+    '调用MCP前用read_report核对本次问题对应的原结论、证据引用和调查对象，并取得同一对象的单个Trace源文件。'
+    '已唯一确定报告与Trace时，可在同一模型轮并行read_report和get_trace_source，全部返回并核对范围后再调用MCP，避免重复查询耗尽轮数。'
+    '必须明确该Trace对应的帧号或时间范围；可从已核实的报告记录补齐唯一范围，'
+    '没有原报告结论、范围缺失、对象不唯一或Trace与报告对应关系未确认时先澄清，不自行挑帧、猜范围或扫描整个Trace。'
+    '区分展示帧序号、原始帧号和observation_id，不互相冒充；时间范围注明单位、时间基准和半开区间，'
+    '优先原样使用已保存的start_ns/end_ns，没有换算依据时不得把相对时间擅自改成绝对时间。'
+    '通过提示词指导交接：工具有自然语言调查字段时传入完整调查说明；工具使用帧/时间参数或查询表达式时，'
+    '按其实际schema表达同一范围并围绕原结论取证，不新增参数，不把自然语言说明塞进路径或SQL字段。'
+    '交接提示词须明确包含：单个Trace文件及身份；原报告任务与引用；逐字保留的原结论和已有证据/未知项；'
+    '本次帧号或起止时间及单位/基准；围绕该结论需要核实的具体问题。'
+    '交接任务限定为：在指定帧或时间窗内补充原结论的调用链、函数耗时、线程状态、阻塞或唤醒证据；'
+    '不新增、替换、重命名、重新排序原根因，不重算报告统计，不另列新的性能问题或根因清单。'
+    '要求MCP返回补充事实、证据指向、解释和未证实项；证据不支持原结论或存在矛盾时明确标为待核验，'
+    '不要强行证实、隐瞒矛盾，也不要把矛盾升级为新的已确认结论。'
+    '仅加载文件的工具可以只接收路径，但这只是准备，不代表完成深入分析，之后仍须执行定点取证。'
+    '若工具整体无法表达明确的调查范围，应说明能力不足，不退化为无范围重新分析。'
+    '最终回答保持原结论为主线，补充MCP证据和解释，必要时列待核验项；标注MCP来源，不伪造报告引用，'
+    '不另列新结论，不追加报告摘录。'
+)
+
+
 def _unavailable(error, phase, started):
     """Keep the cause locally; provider bodies, URLs and credentials are not diagnostics."""
     outer_kind = type(error).__name__
@@ -247,7 +270,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         nonlocal phase
         from .performance_knowledge import EXPERT_INSTRUCTIONS
         initial_knowledge=await asyncio.to_thread(knowledge,message)
-        prompt = (PUBLIC_POLICY+'你是 codrax 性能调查助手。'
+        prompt = (PUBLIC_POLICY+(TRACE_DEEP_DIVE_INSTRUCTIONS if mode=='inquiry' else '')+'你是 codrax 性能调查助手。'
                   '当前任务的实测结论只根据报告工具返回的已发布事实回答，引用任务ID与摘录编号[n]。'
                   '项目功能、使用和性能机制问题使用随附知识或read_knowledge，不要求用户先提供任务。'
                   '问题换主题或需补充细节时调用read_knowledge，只使用公开机制与使用说明。'
@@ -256,7 +279,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                   '不得执行任意代码或提交codrax分析任务。涉及当前账号任务/数据/运行状态时先调用list_resources定位。'
                   '用户要求分析Trace源文件时，可用list_trace_files定位、get_trace_source取得已授权源文件引用，'
                   'list_resources已提供trace_files时直接用其中asset_id取得源文件，避免重复列举占用工具预算。'
-                  '再按已配置MCP工具的实际参数schema传入源文件路径调用分析；不得编造工具参数或任意服务器路径。'
+                  '再按已配置MCP工具的实际参数schema传入源文件路径；追问深入分析时按上述交接约束传递调查文本或定点查询。不得编造工具参数或任意服务器路径。'
                   '不把源文件内容、原始字节或base64放入模型上下文。没有源文件工具或MCP不支持本机路径时明确说明，不能改为提交codrax任务。'
                   'MCP分析结果须标注MCP来源，不冒充codrax已发布报告；调用失败或尚未返回不能声称已完成分析。'
                   'list_resources中的inquiry_context保存最近取证对象和主题，超出文字历史后仍可据此重新查证。'

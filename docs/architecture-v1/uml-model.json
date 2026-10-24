@@ -2032,6 +2032,7 @@
       "members": [
         "reply(config, model, message, history, mode, authorized_handlers): async events",
         "inquiry: authorized read/reference tools and configured MCP Trace analysis; task: existing planner draft, confirmation required",
+        "inquiry prompt: one Trace + verified frame/time scope + published conclusion/citations; MCP supplements evidence, no new root conclusions; clarify missing scope; schema unchanged",
         "2 concurrent at gateway; 600s; 4 model calls; 6 tools; LangSmith tracing disabled",
         "operator MCP read-only allowlist; no task credentials forwarded",
         "parallel prepare_task: one delegated draft per run; every call counts toward tool budget",
