@@ -76,7 +76,8 @@ def probe(scratch):
     from perfsage.native_library import discover_native_library
     from perfsage.vnext import tasks,configuration
     from perfsage.vnext.native_execution import _request
-    from perfsage.workbench.storage import Store,encode,request_digest
+    from perfsage.workbench.storage import Store,encode
+    from perfsage.workbench.contracts import request_digest
     from perfsage.workbench.inputs import UploadSink
     from perfsage.workbench import worker
     from perfsage.workbench.artifacts import artifact_response

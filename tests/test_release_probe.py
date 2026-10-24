@@ -4,6 +4,21 @@ import pytest
 from release_probe import probe_owned_tools,tool_request
 
 
+def test_probe_imports_current_workbench_before_release_verification(tmp_path,monkeypatch):
+    import release_runtime
+    from release_probe import probe
+
+    class ReachedReleaseVerification(Exception):
+        pass
+
+    def verify_release(root):
+        raise ReachedReleaseVerification
+
+    monkeypatch.setattr(release_runtime,'verify_release',verify_release)
+    with pytest.raises(ReachedReleaseVerification):
+        probe(tmp_path)
+
+
 def test_nonempty_owned_probe_matches_json_transport_and_keeps_primary_conclusion(tmp_path):
     from perfsage import native_unit
     from perfsage.vnext.configuration import load_configuration
