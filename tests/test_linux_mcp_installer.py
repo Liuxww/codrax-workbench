@@ -1,4 +1,5 @@
-"""Portable failure checks; actual service-account MCP probing runs on Linux."""
+"""Configuration preservation and package-launcher deployment failure checks."""
+from contextlib import asynccontextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -12,25 +13,6 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'deploy/workbench-linux/install_m
 spec = importlib.util.spec_from_file_location('linux_mcp_installer', SCRIPT)
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
-
-
-def test_config_update_preserves_model_secrets_and_other_mcp_servers(tmp_path):
-    original = dict(assistant_model=dict(api_key='private-value'),
-                    agent_chat=dict(enabled=False, mcp_servers=dict(other=dict(url='https://example.test/mcp'))))
-    server = installer.filesystem_server(tmp_path, tmp_path / 'docs with spaces')
-    candidate = installer.configured(original, server)
-    assert candidate['assistant_model'] == original['assistant_model']
-    assert candidate['agent_chat']['mcp_servers']['other'] == original['agent_chat']['mcp_servers']['other']
-    assert candidate['agent_chat']['enabled'] is True
-    assert original['agent_chat']['enabled'] is False
-    assert 'filesystem' not in original['agent_chat']['mcp_servers']
-    assert server['args'][1] == str(tmp_path / 'docs with spaces')
-    assert set(server['allowed_tools']) == set(installer.TOOLS)
-
-
-def test_full_mcp_configuration_is_not_silently_truncated(tmp_path):
-    with pytest.raises(ValueError, match='Four MCP servers'):
-        installer.configured({'agent_chat': {'mcp_servers': {str(i): {} for i in range(4)}}}, {})
 
 
 @pytest.mark.parametrize(('machine', 'arch'), [('x86_64', 'x64'), ('aarch64', 'arm64')])
@@ -55,65 +37,164 @@ def test_checksum_mismatch_never_extracts_node(tmp_path, monkeypatch):
     assert not (tmp_path / 'node').exists()
 
 
-def test_uses_active_release_python_with_spaces(tmp_path):
+def test_uses_active_release_python_and_deployment_with_spaces(tmp_path):
     python = tmp_path / 'runtime/releases/fixed generation/venv/bin/python'
-    assert installer.service_python('ExecStart="' + str(python) + '" -m perfsage.workbench.cli serve') == python
+    config = tmp_path / 'private config/deployment.json'
+    args = installer.service_command('ExecStart="' + str(python) + '" -m perfsage.workbench.cli serve --deployment "' + str(config) + '"')
+    assert args[0] == str(python)
+    assert args[-1] == str(config)
     with pytest.raises(ValueError, match='codrax Python module'):
-        installer.service_python('ExecStart=/usr/bin/other-service')
+        installer.service_command('ExecStart=/usr/bin/other-service')
 
 
-def test_config_backup_is_exact_and_concurrent_edits_are_rejected(tmp_path, monkeypatch):
-    monkeypatch.setattr(installer.os, 'chown', lambda *a: None, raising=False)
+def test_selects_configured_names_without_inserting_a_server_or_changing_args():
+    value = {'agent_chat': {'enabled': False, 'mcp_servers': {
+        'custom_a': {'command': 'npx', 'args': ['-y', '@company/custom@1.2', '--token', 'secret'], 'read_only': True},
+        'custom_b': {'type': 'stdio', 'command': 'uvx', 'args': ['--from', 'private-tool', 'custom'], 'read_only': True},
+        'remote': {'url': 'https://example.test/mcp', 'read_only': True}}}}
+    before = json.dumps(value)
+    selected = installer.stdio_servers(value)
+    assert list(selected) == ['custom_a', 'custom_b']
+    assert selected['custom_a']['args'] == ['-y', '@company/custom@1.2', '--token', 'secret']
+    assert json.dumps(value) == before
+
+
+def test_missing_unknown_executable_never_guesses_a_package(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer, 'install_node', lambda *a: pytest.fail('must not install unrelated runtime'))
+    with pytest.raises(FileNotFoundError, match='no install source'):
+        installer.prepare_launchers({'custom': {'command': 'private-mcp'}}, {'custom': None}, tmp_path, tmp_path)
+
+
+def test_missing_absolute_launcher_is_installed_at_configured_path_without_rewriting(tmp_path, monkeypatch):
+    command = str(tmp_path / 'configured path/bin/npx')
+    server = {'command': command, 'args': ['-y', 'my-package']}
+    links = []
+    node = tmp_path / 'mcp/node/bin/node'
+    monkeypatch.setattr(installer, 'install_node', lambda base: node)
+    monkeypatch.setattr(installer.os, 'chmod', lambda *a: None)
+    monkeypatch.setattr(installer, 'link_tool', lambda target, link: links.append((target, link)))
+    installer.prepare_launchers({'custom': server}, {'custom': None}, tmp_path / 'mcp', tmp_path / 'tools')
+    assert (node.parent / 'npx', Path(command)) in links
+    assert server == {'command': command, 'args': ['-y', 'my-package']}
+
+
+def test_existing_commands_need_no_runtime_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer, 'install_node', lambda *a: pytest.fail('unnecessary download'))
+    installer.prepare_launchers({'custom': {'command': 'npx'}}, {'custom': '/usr/bin/npx'}, tmp_path, tmp_path)
+
+
+def test_missing_npx_installs_only_launcher_links(tmp_path, monkeypatch):
+    node = tmp_path / 'mcp/node/bin/node'
+    links = []
+    monkeypatch.setattr(installer, 'install_node', lambda base: node)
+    monkeypatch.setattr(installer.os, 'chmod', lambda *a: None)
+    monkeypatch.setattr(installer, 'link_tool', lambda target, link: links.append((target, link)))
+    installer.prepare_launchers({'custom': {'command': 'npx'}}, {'custom': None}, tmp_path / 'mcp', tmp_path)
+    assert {link.name for target, link in links} == {'node', 'npm', 'npx'}
+
+
+def test_missing_uvx_installs_isolated_uv_then_links(tmp_path, monkeypatch):
+    commands, links = [], []
+    monkeypatch.setattr(installer, 'run', lambda args, **kw: commands.append(list(map(str, args))))
+    monkeypatch.setattr(installer, 'link_tool', lambda target, link: links.append((target, link)))
+    installer.prepare_launchers({'custom': {'command': 'uvx'}}, {'custom': None}, tmp_path / 'mcp', tmp_path)
+    assert commands[0][1:3] == ['-m', 'venv']
+    assert commands[1][-4:] == ['-m', 'pip', 'install', 'uv']
+    assert {link.name for target, link in links} == {'uv', 'uvx'}
+
+
+def test_probe_uses_existing_boundary_and_preserves_config_and_credentials(tmp_path, monkeypatch, capsys):
+    from perfsage.workbench import agent_mcp
+    value = {'assistant_model': {'api_key': 'provider-secret'}, 'agent_chat': {'mcp_servers': {
+        'my_tools': {'command': 'npx', 'args': ['-y', '@company/my-tools', '--key', 'arg-secret'],
+                     'read_only': True, 'allowed_tools': ['my_read_tool'], 'env': {'KEY': '${MY_KEY}'}}}}}
     config = tmp_path / 'deployment.json'
-    original = b'{"assistant_model":{"api_key":"secret"}}\n'
+    original = json.dumps(value).encode()
     config.write_bytes(original)
-    backup = installer.apply_config(config, {'new': True}, original)
-    assert backup.read_bytes() == original
-    assert json.loads(config.read_text()) == {'new': True}
-    with pytest.raises(ValueError, match='changed during installation'):
-        installer.apply_config(config, {}, original)
-    assert json.loads(config.read_text()) == {'new': True}
+    seen = []
+    @asynccontextmanager
+    async def tools(servers):
+        seen.append(servers)
+        yield [('my_tools', object(), 20)]
+    monkeypatch.setattr(agent_mcp, 'tools_for_turn', tools)
+    monkeypatch.setattr(sys, 'argv', ['probe', str(config), 'initialize', '600'])
+    exec(installer.PROBE, {})
+    server = seen[0]['my_tools']
+    assert server['args'] == value['agent_chat']['mcp_servers']['my_tools']['args']
+    assert server['allowed_tools'] == ['my_read_tool']
+    assert server['env']['KEY'] == '${MY_KEY}'
+    assert config.read_bytes() == original
+    output = capsys.readouterr().out
+    assert 'my_tools: initialized' in output
+    assert 'arg-secret' not in output and 'provider-secret' not in output
 
 
-@pytest.mark.parametrize('probe_fails', [True, False])
-def test_apply_and_restart_require_successful_service_user_handshake(tmp_path, monkeypatch, probe_fails):
-    config = tmp_path / 'runtime/config/deployment.json'
-    config.parent.mkdir(parents=True)
-    original = b'{"agent_chat":{"enabled":false}}'
+def test_transient_service_copies_environment_files_and_bounds_child_cleanup():
+    properties = {'User': 'perfsage', 'Group': 'perfsage', 'Environment': 'PATH=/service/tools:/usr/bin HOME=/service/data',
+                  'WorkingDirectory': '/service/data', 'UMask': '0077'}
+    unit = 'EnvironmentFile=-/old\nEnvironmentFile=\nEnvironmentFile=-"/private config/model.env"\n'
+    args = installer.transient_command(properties, unit, '/release/venv/bin/python', '/config.json', 'initialize', 1200, 600)
+    assert '--property=Environment=PATH=/service/tools:/usr/bin HOME=/service/data' in args
+    assert '--property=EnvironmentFile=-/private config/model.env' in args
+    assert '--property=EnvironmentFile=-/old' not in args
+    assert '--property=User=perfsage' in args
+    assert '--property=KillMode=control-group' in args
+    assert '--property=TimeoutStopSec=5' in args
+    assert '--property=RuntimeMaxSec=1210' in args
+    assert args[-1] == '600'
+
+
+@pytest.mark.parametrize('outcome', ['probe_failed', 'config_changed', 'success'])
+def test_main_never_changes_configuration_and_restarts_only_after_success(tmp_path, monkeypatch, outcome):
+    config = tmp_path / 'private deployment.json'
+    original = b'{"agent_chat":{"enabled":false,"mcp_servers":{"custom":{"command":"uvx","args":["my-package"],"read_only":true}}}}'
     config.write_bytes(original)
-    python = tmp_path / 'runtime/venv/bin/python'
+    python = tmp_path / 'active release/venv/bin/python'
     python.parent.mkdir(parents=True)
     python.touch()
     commands = []
     def run(args, **kwargs):
         commands.append(args)
         if args[:2] == ['systemctl', 'cat']:
-            return subprocess.CompletedProcess(args, 0, stdout='ExecStart="' + str(python) + '" -m perfsage.workbench.cli serve')
+            return subprocess.CompletedProcess(args, 0, stdout='ExecStart="' + str(python) + '" -m perfsage.workbench.cli serve --deployment "' + str(config) + '"')
         if args[:2] == ['systemctl', 'show']:
-            return subprocess.CompletedProcess(args, 0, stdout='perfsage\n')
-        if args[0] == 'runuser':
-            assert args[1:4] == ['-u', 'perfsage', '--']
-            if probe_fails:
+            return subprocess.CompletedProcess(args, 0, stdout='User=perfsage\nEnvironment=PATH=/service/tools:/usr/bin\n')
+        if args[0] == 'systemd-run':
+            if args[-2] == 'resolve':
+                return subprocess.CompletedProcess(args, 0, stdout='{"custom":"/service/tools/uvx"}')
+            if outcome == 'probe_failed':
                 raise subprocess.CalledProcessError(1, args)
+            if outcome == 'config_changed':
+                config.write_bytes(original + b'\n')
         return subprocess.CompletedProcess(args, 0)
     monkeypatch.setattr(installer, 'run', run)
-    monkeypatch.setattr(installer, 'install_node', lambda base: base / 'node/bin/node')
-    monkeypatch.setattr(installer.os, 'chmod', lambda *a: None)
-    monkeypatch.setattr(installer.os, 'chown', lambda *a: None, raising=False)
     monkeypatch.setattr(installer.os, 'geteuid', lambda: 0, raising=False)
     monkeypatch.setattr(installer.shutil, 'which', lambda name: '/usr/bin/' + name)
-    # Patch only after constructing native Windows paths; pathlib still uses the host implementation.
     monkeypatch.setattr(sys, 'platform', 'linux')
-    if probe_fails:
+    if outcome == 'probe_failed':
         with pytest.raises(subprocess.CalledProcessError):
-            installer.main(['--project', str(tmp_path), '--apply', '--restart'])
-        assert config.read_bytes() == original
+            installer.main(['--project', str(tmp_path), '--restart'])
         assert not any(command[:2] == ['systemctl', 'restart'] for command in commands)
-        assert not list(config.parent.glob('*.before-mcp-*'))
+    elif outcome == 'config_changed':
+        with pytest.raises(ValueError, match='Deployment changed'):
+            installer.main(['--project', str(tmp_path), '--restart'])
+        assert not any(command[:2] == ['systemctl', 'restart'] for command in commands)
     else:
-        installer.main(['--project', str(tmp_path), '--apply', '--restart'])
-        assert json.loads(config.read_text())['agent_chat']['mcp_servers']['filesystem']['read_only'] is True
-        assert next(config.parent.glob('*.before-mcp-*')).read_bytes() == original
-        probe_index = next(i for i, command in enumerate(commands) if command[0] == 'runuser')
-        restart_index = next(i for i, command in enumerate(commands) if command[:2] == ['systemctl', 'restart'])
-        assert probe_index < restart_index
+        installer.main(['--project', str(tmp_path), '--restart'])
+        assert any(command[:2] == ['systemctl', 'restart'] for command in commands)
+    assert config.read_bytes() == original + (b'\n' if outcome == 'config_changed' else b'')
+    assert not list(tmp_path.rglob('*.before-mcp-*'))
+    assert not list(tmp_path.rglob('*.config.json'))
+
+
+def test_windows_paths_fail_before_installation():
+    with pytest.raises(ValueError, match='Windows command'):
+        installer.stdio_servers({'agent_chat': {'mcp_servers': {'custom': {'command': 'G:\\tools\\node.exe'}}}})
+
+
+def test_existing_tool_file_is_not_overwritten(tmp_path):
+    existing = tmp_path / 'uvx'
+    existing.write_bytes(b'existing private tool')
+    with pytest.raises(ValueError, match='refusing to replace'):
+        installer.link_tool(tmp_path / 'new-uvx', existing)
+    assert existing.read_bytes() == b'existing private tool'

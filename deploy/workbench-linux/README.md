@@ -36,39 +36,46 @@ perfsage 服务账号检查动态库加载，通过后才启动服务、核验 N
 不会下载工具、复制私人配置或承诺仅凭 HTTP 健康检查即可完成实际 Trace 分析。
 离线环境加 `--wheelhouse /path/to/wheels`。不构建/安装PerfSage wheel，直接运行项目src源码。
 
-## 安装 Filesystem MCP（stdio）
+## 安装 deployment.json 中配置的 MCP（stdio）
 
-仅填写 MCP 配置不会安装服务端。需要文件工具时，在服务器项目根目录执行：
-
-```bash
-sudo python3 deploy/workbench-linux/install_mcp.py --apply --restart
-
-# 使用已有资料目录（服务账号必须能遍历目录并读取资料）
-sudo python3 deploy/workbench-linux/install_mcp.py --docs /srv/codrax-docs --apply --restart
-```
-
-脚本只安装官方 `@modelcontextprotocol/server-filesystem`，不适用于其它 MCP 服务端。
-需要 Linux x86_64/ARM64、Python 3.10+、tar/xz、runuser，以及访问 nodejs.org 和 npm registry。
-无需单独启动 MCP 服务；codrax 每轮通过 stdio 启动并清理它。
-Node.js 24 校验 SHA256 后安装到 `runtime/tools/mcp/node`；npm 包和精确版本锁文件
-保存在 `runtime/tools/mcp/filesystem`，重复执行复用锁文件。不会修改系统 Node/Python。
-未指定 `--docs` 时创建空的 `runtime/tools/mcp/docs`，把允许查询的文档放到这里。
-
-脚本读取 systemd 当前 ExecStart，使用实际服务 Python（含固定发布代次）和 User，
-完成 MCP initialize/list_tools，确认四个只读白名单工具。探针失败不修改部署配置、不重启。
-服务名默认为 `perfsage.service`，可用 `--service 实际服务名.service` 指定。
-不加 `--apply` 时仍安装并验证，但只生成 `runtime/tools/mcp/filesystem.config.json` 配置片段。
-`--apply` 仅启用 agent_chat 并更新名为 filesystem 的 MCP；保留模型凭据和其它 MCP 配置。
-其它 MCP 若仍引用无效路径，需要另行修正，脚本的通过不代表其它服务或模型可用。
-`--restart` 必须配合 `--apply`；先等待当前分析任务结束再使用。
-
-应用前在原配置旁保留 `deployment.json.before-mcp-时间戳`，保留属主和权限。
-若安装期间有人修改配置，脚本拒绝覆盖。回退使用脚本打印的备份路径：
+先在服务器的 deployment.json 配置所需 MCP，再在服务器项目根目录执行：
 
 ```bash
-sudo cp -p runtime/config/deployment.json.before-mcp-实际时间戳 runtime/config/deployment.json
-sudo systemctl restart perfsage.service
+sudo python3 deploy/workbench-linux/install_mcp.py
+
+# 全部配置的 stdio MCP 验证通过后重启；先等待当前分析任务结束
+sudo python3 deploy/workbench-linux/install_mcp.py --restart
 ```
+
+脚本从 systemd 当前 ExecStart 的 `--deployment` 读取配置，服务名默认 `perfsage.service`。
+可用 `--service 实际服务名.service` 或 `--deployment /实际路径/deployment.json` 指定。
+不固定任何 MCP 包名、服务名称或工具白名单，不新增或改写 MCP 配置，不启用原先关闭的助手。
+原配置中的 command、args、cwd、env、allowed_tools 和凭据原样保留，配置文件字节不变。
+旧脚本的 `--apply`、`--docs` 已移除，防止继续按固定 Filesystem 配置安装。
+
+需要 Linux、Python 3.10+、systemd-run、tar/xz，以及对应包源网络。
+脚本使用临时 systemd 服务复用当前服务的 User/Group、WorkingDirectory、UMask、
+Environment 和 EnvironmentFile，使用实际服务 Python（含固定发布代次）与已有
+`agent_mcp.tools_for_turn` 完成初始化和工具白名单验证。配置的 env 占位符在该环境展开；
+不打印命令参数或凭据。临时服务设置 RuntimeMaxSec 和 control-group 清理边界。
+
+- `npx` / `npm exec`：按原 args 下载并运行配置的 npm 包。缺少启动器时，将独立
+  Node.js 24（校验 SHA256，支持 x86_64/ARM64）安装到 `runtime/tools/mcp/node`，
+  在现有服务 PATH 使用的 `runtime/tools` 创建 node/npm/npx 链接。
+- `uvx` / `uv tool run`（或 uv run）：按原 args 由 uv 准备配置的包/项目。
+  缺少启动器时，在 `runtime/tools/mcp/uv-venv` 隔离安装 uv 并链接到 `runtime/tools`。
+- 已存在的可执行文件直接使用原命令验证。任意自定义程序、Python 模块、Node 脚本
+  缺失时，配置若没有包来源就无法自动下载；脚本明确报出对应 MCP 的缺失程序或初始化错误，
+  不将可执行文件名猜成 PyPI/npm 包名。已识别启动器使用绝对路径且缺失时，在配置指定
+  的原路径创建指向独立运行时的链接；已有文件或不同链接不覆盖，配置路径不重写。
+
+MCP 包获取和运行均在服务账户下，由 npx/uv 自身管理缓存，通常位于该服务 HOME；
+已有 command/env 指定的包版本、包源与缓存设置继续生效。npx 首次安装时仅在探针
+内存副本中补充默认 npm_config_yes=true，避免交互确认，不写入配置。
+首次包下载与初始化每个 MCP 默认最多 600 秒，可用 `--install-timeout 秒数` 调整；
+应用正常对话的 timeout/timeouts 不改变。任一 MCP 失败或安装期间配置发生变化时不重启。
+此脚本不修改配置、不替换已有系统 Node/Python，也不修改固定发布代次；不需要配置回退，默认不重启。
+无需另建 MCP 常驻服务，codrax 每轮通过 stdio 启动并清理它。
 
 完成后在网页重试追问，以验证完整模型调用链。此部署的应用标准输出和错误输出
 均在 `runtime/logs/service.log`，不只在 journal；实时排查用：
