@@ -273,7 +273,17 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         causes=merge_frame_explanations(buffer_dependency_explanations(finding,control),causes,finding,control);
         if(const auto additions=work.get(id))
             causes=merge_frame_explanations(causes,*additions,finding,control);
-        // Diagnostic analysis-half rollback: retain the 10.23 supplementary producers.
+        auto oh=diagnose_oh_frame(finding,control);
+        if(!oh.detail.null()) {
+            finding["oh_frame_diagnosis"]=std::move(oh.detail);
+            // Preserve every established supplementary producer's decision.
+            // Existing stage IDs gain detail in the independent diagnosis;
+            // only previously absent explanations append after the old order.
+            std::set<std::string> existing;
+            for(const auto& cause:causes.items())existing.insert(f(cause,"root_cause_id").text());
+            for(auto& cause:oh.explanations.items())
+                if(existing.insert(f(cause,"root_cause_id").text()).second)causes.push(std::move(cause));
+        }
         project_blocking_evidence(causes,finding,control);
         const auto minimum=perfsage::unit::scoped_impact_threshold(finding);
         A admitted,rejected;

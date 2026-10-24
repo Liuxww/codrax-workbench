@@ -39,22 +39,6 @@ struct OwnedUnitOutcome {facts::Value value;};
 namespace {
 using facts::Array;
 using facts::Object;
-class StageTiming {
-    using Clock=std::chrono::steady_clock;
-    Clock::time_point started_=Clock::now();
-    const char* name_="request_validation";
-    std::string unit_="null";
-    int exceptions_=std::uncaught_exceptions();
-    void finish() const noexcept {
-        const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-        std::fprintf(stderr,"[native_phase] unit=%s phase=%s status=%s elapsed_ms=%.3f\n",
-            unit_.c_str(),name_,std::uncaught_exceptions()>exceptions_?"failed":"completed",ms);
-    }
-public:
-    void context(const Value& unit){unit_=unit.json();}
-    void enter(const char* name) noexcept {finish();name_=name;started_=Clock::now();}
-    ~StageTiming(){finish();}
-};
 class Cancelled final:public std::runtime_error {
 public:Cancelled():std::runtime_error("native analysis unit cancelled"){}
 };
@@ -418,14 +402,15 @@ Value investigation_policy(const Value& config,const std::string& kind){
 Value execute_unit(const Value& request,const ControlView& input_control){
     MemoryObservation memory("execute");
     const char* stage="request_validation";
-    StageTiming timing;
+    ExecutionProgress timing;
     const auto enter=[&](const char* name){timing.enter(name);stage=name;};
     try {
     auto control=execution_control(request,input_control);
+    control.execution_progress=&timing;
     validate_request(request);check(control);
     memory.context(request.at("unit_identity"));
-    timing.context(request.at("unit_identity"));
     const auto& planning_mode=field(request,"planning_mode");
+    timing.context(request.at("unit_identity").json(),!planning_mode.null());
     if(!planning_mode.null()&&
        ((text(planning_mode,"planning_mode")!="fragment_inventory"&&planning_mode.text()!="source_probe")||request.at("kind").text()!="trace"))
         throw std::invalid_argument("unsupported native planning mode");
@@ -464,7 +449,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
     if(sources.entries.size()!=source_rows.size())throw std::runtime_error("native source set omitted an input");
     for(std::size_t i=0;i<sources.entries.size();++i)
-        if(field(sources.entries[i].descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
+        if(field(sources.entries.at(i).descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
             throw std::runtime_error("native source result order/identity mismatch");
     Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
     range_input["continuation"]=request.at("continuation");
@@ -605,7 +590,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         const auto source_index=finding.at("scope_identity").at("source_index").integer(-1);
         if(source_index>=0&&std::size_t(source_index)<sources.entries.size()) {
             finding["physical_execution_identity"]=physical_execution_identity(
-                sources.entries[std::size_t(source_index)].descriptor,finding.at("scope"));
+                sources.entries.at(std::size_t(source_index)).descriptor,finding.at("scope"));
             finding["result"]["physical_execution_identity"]=finding.at("physical_execution_identity");
         }
     }
@@ -625,6 +610,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     };
     if(request.at("kind").text()!="trace")investigate_differences();
     const auto prepare_scoped_explanations=[&]() {
+        if(config.at("jank_detection").at("mode").text()!="present_fence")
+            append_oh_frame_dependencies(sources,investigation.findings,control);
         // Trace results are projected after population validation. Window and
         // startup details snapshot their findings during validation, so invoke
         // that SAME producer before taking those snapshots as well.
@@ -739,7 +726,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         fixed["validation_findings"]=std::move(validation_findings);
         fixed["optimizations"]=std::move(business_optimizations);
         for(std::size_t index=0;index<sources.entries.size();++index){
-            auto descriptor=sources.entries[index].descriptor;
+            auto descriptor=sources.entries.at(index).descriptor;
             if(trace_mode&&config.at("jank_detection").at("mode").text()!="external"){
                 Value detection=Object{{"mode",config.at("jank_detection").at("mode")},{"detected_frames",I(0)}};
                 const auto& diagnostic=plan.diagnostics.at("jank_detection");
@@ -764,7 +751,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 }
                 if(descriptor.at("analysis_platform").null())descriptor["analysis_platform"]="all";
             }
-            fixed["sources"].push(project_source_summary(sources.entries[index],plan,index,
+            fixed["sources"].push(project_source_summary(sources.entries.at(index),plan,index,
                 config.at("jank_detection").at("mode").text(),std::move(descriptor)));
         }
         Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
@@ -813,10 +800,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     EvidenceMemoryReservation work_projection_reservation;
     auto work_projection=project_work_evidence(work_view,control,&work_projection_reservation);
     EvidenceMemoryReservation o04_live;
-    const CrossFrameRawCallLookup raw_calls{&sources,[](const void* borrowed,std::size_t si,I tid,I identity)->const facts::Function* {
-        const auto& loaded=*static_cast<const SourceSet*>(borrowed);
-        if(si>=loaded.entries.size()||identity<0||!loaded.entries[si].store)return nullptr;
-        const auto& rows=loaded.entries[si].store->function_rows(tid);
+    struct RawCallSource {const SourceSet* sources;mutable std::optional<SourceLease> lease;};
+    RawCallSource raw_source{&sources,{}};
+    const CrossFrameRawCallLookup raw_calls{&raw_source,[](const void* borrowed,std::size_t si,I tid,I identity)->const facts::Function* {
+        const auto& loaded=*static_cast<const RawCallSource*>(borrowed);
+        if(si>=loaded.sources->entries.size()||identity<0)return nullptr;
+        loaded.lease.emplace(loaded.sources->acquire(si));
+        if(!loaded.lease->store)return nullptr;
+        const auto& rows=loaded.lease->store->function_rows(tid);
         return std::size_t(identity)<rows.size()?&rows[std::size_t(identity)]:nullptr;
     }};
     if(!independent_windows&&work_projection_reservation.derived_bytes) {
@@ -850,6 +841,44 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
         work_projection_reservation.derived_bytes?&completed_optional_reservation:nullptr,
         analysis,population.receipt,control);
+    // Independent ordinary OH RS population. Run after all original UI work so
+    // existing root decisions, query priority and UI statistics stay frozen.
+    Value rs_continuation=Value::object();
+    if(trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence"&&
+       has_oh_rs_frame_sources(sources,config)) {
+        enter("oh_rs_frame_planning");
+        auto rs=plan_oh_rs_frames(sources,config,control);
+        if(!rs.inventory.at("source_counts").items().empty()) {
+            bind_observation_identities(rs.work,sources);
+            enter("oh_rs_frame_measurement");
+            auto rs_evidence=measure_scopes(rs.work,*queries,control);
+            ComparisonPlan rs_comparisons;
+            enter("oh_rs_frame_investigation");
+            auto rs_results=investigate_scopes(sources,rs.work,rs_evidence,rs_comparisons,
+                *queries,root_policy,budget,control);
+            project_finding_envelopes(rs_results,rs.work,sources,rs_comparisons);
+            append_oh_frame_dependencies(sources,rs_results.findings,control);
+            Value rs_explanations=Object{{"findings",std::move(rs_results.findings)}};
+            project_native_frame_explanations(rs_explanations,manifest,control);
+            rs_results.findings=std::move(rs_explanations["findings"]);
+            rs_continuation=std::move(rs_results.continuation);
+            // Both populations use observation-keyed dependency receipts.
+            // Preserve the existing resume protocol, without replaying UI roots.
+            for(auto& entry:std::get<Object>(rs_continuation["dependency_queries"].data)) {
+                auto& saved=investigation.continuation["dependency_queries"];
+                if(!saved.at(entry.first).null()&&saved.at(entry.first).json()!=entry.second.json())
+                    throw std::runtime_error("conflicting OH RS dependency continuation identity");
+                saved[entry.first]=std::move(entry.second);
+            }
+            for(const auto& id:rs_continuation.at("eligible_observation_ids").items()) {
+                auto& eligible=investigation.continuation["eligible_observation_ids"].items();
+                if(std::none_of(eligible.begin(),eligible.end(),[&](const Value& old){return old.text()==id.text();}))
+                    eligible.push_back(id);
+            }
+            analysis["oh_rs_analysis"]=complete_oh_rs_frames(std::move(rs),std::move(rs_results),control);
+            population.receipt["oh_rs_analysis"]=analysis.at("oh_rs_analysis");
+        }
+    }
     text(field(analysis,"status"),"analysis.status");
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
         {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},

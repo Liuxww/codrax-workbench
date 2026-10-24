@@ -76,7 +76,13 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
         const auto& relation=blocker.at("priority_relation");
         const bool has_priority_relation=std::holds_alternative<Object>(relation.data);
         const I priority_branch=has_priority_relation?relation.at("kernel_branch").integer():I(0);
-        if(has_priority_relation&&relation.at("applied").integer()&&(priority_branch==1||priority_branch==2)) {
+        const auto local_mechanism=root.at("mechanism").text();
+        // A dependency witness explains the parent wait. It must not replace
+        // an already supported, more specific diagnosis of the worker itself.
+        const bool local_specific=root.at("status").text()=="supported"&&
+            local_mechanism!="unknown"&&local_mechanism!="cpu_scheduling_delay";
+        if(local_specific&&has_priority_relation)root["dependency_priority_relation"]=relation;
+        if(!local_specific&&has_priority_relation&&relation.at("applied").integer()&&(priority_branch==1||priority_branch==2)) {
             root["local_mechanism"]=root.at("mechanism");
             const char* mechanism=priority_branch==1?"priority_inversion":"cpu_scheduling_delay";
             root["mechanism"]=mechanism;root["root_cause_id"]=mechanism;
