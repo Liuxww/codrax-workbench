@@ -551,12 +551,11 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     auto operations=build_operation_inventory(sources,scopes,evidence,comparison_input,control);
     auto frames=plan_frame_matches(sources,scopes,operations,comparison_basis,control);
     result.audit_reservation=frames.audit_reservation;
-    result.contract["frame_matching"]=frames.document;
+    result.contract["frame_matching"]=std::move(frames.document);
     A frame_matches;
     for(const auto& row:frames.by_target_scope)if(str(row.second,"status")!="unmatched")
         frame_matches.push_back(row.second);
     result.contract["frame_matches"]=std::move(frame_matches);
-    result.operation_inventory=operations.document;
     result.population_discovery=V(O{{"schema","population-discovery/1"},
         {"status","pending_validation"},{"target_population",0},{"candidates",V::array()},
         {"investigate_observation_ids",V::array()},{"deferred_observation_ids",V::array()},
@@ -794,6 +793,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     // Normal-control planning consumes the matched reference identity. Make
     // admitted shallow requests available before it derives deeper requests;
     // do not discover a reference first and attach its identity afterwards.
+    result.operation_inventory=std::move(operations.document);
     auto population=build_population_plans(sources,scopes,evidence,result,comparison_input,comparison_policy,control);
     result.population_discovery=std::move(population.discovery);
     result.representative_plan=std::move(population.representatives);

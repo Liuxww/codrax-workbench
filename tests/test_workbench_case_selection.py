@@ -36,6 +36,111 @@ def test_invalid_multi_selection(selection):
     with pytest.raises(WorkbenchError,match='invalid_test_case'):selected_cases(selection)
 
 
+@pytest.mark.parametrize('platform,expected', [('guest',{'music_DH'}),('harmony',{'music'}),
+    ('aosp',{'music','music_DH'})])
+@pytest.mark.parametrize('explicit', [False,True])
+def test_platform_case_filter_at_submission(environment,monkeypatch,platform,expected,explicit):
+    from perfsage.workbench.inputs import prepare_dataset
+    from perfsage.workbench import prepared_metadata
+    from perfsage.vnext.configuration import load_configuration
+    store,root=environment
+    for case in ('music_01','music_DH_01'):
+        folder=root/case/'hitrace';folder.mkdir(parents=True)
+        (folder/'a.sys').write_bytes(TRACE)
+    dataset=admit(store,[dict(root_id='root',relative_path='.')])
+    manifest=prepare_dataset(store,dataset,workers=1)
+    job=dict(project_id='project',id='synthetic',attempt=1,engine_run_id=None,engine_request_id='platform')
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,attempt,created,updated) VALUES('synthetic','project','user','analysis','platform','digest','{}','running',1,0,0)")
+    request=dict(dataset_ids=[dataset],frame_platform=platform,configuration=load_configuration())
+    if explicit:request['test_case_names']=['music','music_DH']
+    monkeypatch.setattr(prepared_metadata,'for_analysis',lambda *args:dict(scopes=[
+        dict(test_case_name=name,side='target') for name in ('music','music_DH')]))
+    captured=[]
+    def submit(*args,**kwargs):
+        captured.append((args[2],kwargs['configuration']['prepared_local_tools']['scopes']))
+        return {}
+    for name in ('submit_trace_task','submit_startup_task','submit_window_task'):
+        monkeypatch.setattr(worker.tasks,name,submit)
+    for kind in ('trace','startup','fence-gap'):
+        windows=[dict(asset_id=entry['asset_id'],start_ms=1000,end_ms=1020,application_name='demo')
+                 for entry in manifest['entries']]
+        worker.submit_analysis(store,job,dict(request,kind=kind,**({'windows':windows} if kind=='fence-gap' else {})))
+        paths=[row['trace'] if isinstance(row,dict) else row for row in captured[-1][0]]
+        assert {Path(path).parent.parent.name.rsplit('_',1)[0] for path in paths}==expected
+        assert {scope['test_case_name'] for scope in captured[-1][1]}==expected
+    assert choices({},manifest)==['music','music_DH']
+    assert len(manifest['entries'])==2
+    if platform!='aosp':
+        excluded=next(iter({'music','music_DH'}-expected))
+        empty=dict(request,test_case_names=[excluded],kind='trace')
+        assert worker.submit_analysis(store,job,empty)==dict(status='completed',run_id=None)
+        from perfsage.workbench.worker_capacity import analysis_trace_count
+        assert analysis_trace_count(store,empty)==0
+        with store.db(write=True) as db:
+            db.execute('UPDATE jobs SET request=? WHERE id=?',(json.dumps(empty),job['id']))
+        monkeypatch.setattr(worker,'reconcile_mapping',lambda *args:pytest.fail('empty task entered engine'))
+        worker.execute_job(store,job['id'],1)
+        with store.db() as db:
+            finished=db.execute('SELECT status,error_code,engine_run_id FROM jobs WHERE id=?',(job['id'],)).fetchone()
+        assert tuple(finished)==('completed',None,None)
+
+
+@pytest.mark.parametrize('platform,expected',[('guest','music_DH'),('harmony','music')])
+@pytest.mark.parametrize('explicit',[False,True])
+def test_platform_version_planning_and_acquisition(tmp_path,local_tool,download_server,platform,expected,explicit):
+    from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
+    from perfsage.workbench.version_downloads import acquire_analysis_inputs
+    from perfsage.vnext.configuration import load_configuration
+    state,url=download_server;configure_paths(local_tool,url)
+    script=Path(local_tool['script'])
+    script.write_text(script.read_text().replace('capture/a.ftrace','capture/music_01/hitrace/a.ftrace')
+        .replace('capture/b.ftrace','capture/music_DH_01/hitrace/b.ftrace'))
+    app,client,headers,base=service(tmp_path.parent/('platform-'+platform+'-'+str(explicit)),local_tool)
+    ack=client.post(base+'/version-import',headers=headers,json=dict(groups=[group(client,headers,base)],request_key='cases')).json()
+    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    config=load_configuration();config['workers']=1
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('platform','test',json.dumps(config)))
+    payload=dict(dataset_ids=[ack['id']],profile_id='platform',kind='startup',frame_platform=platform,
+        request_key='platform')
+    if explicit:payload['test_case_names']=['music','music_DH']
+    response=client.post(base+'/jobs',headers=headers,json=payload)
+    if not explicit:
+        assert response.status_code==400,response.text
+        assert response.json()['error_code']=='test_case_required'
+        payload['test_case_names']=['music','music_DH']
+        response=client.post(base+'/jobs',headers=headers,json=payload)
+    assert response.status_code==202,response.text
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET attempt=1,status='running',projection=? WHERE id=?",(json.dumps({'allocated_workers':1}),response.json()['id']))
+        job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(response.json()['id'],)).fetchone())
+    request=json.loads(job['request'])
+    lifecycle=VersionSourceLifecycle(app.state.store,job,request,lambda:False,lambda *args,**kwargs:None)
+    try:assert {source['test_case_name'] for source in lifecycle.sources}=={expected}
+    finally:lifecycle.close()
+    assert not any(path.endswith('.ftrace') for path in state['calls'])
+    acquire_analysis_inputs(app.state.store,job,request,lambda:False,lambda *args,**kwargs:None)
+    traces=[entry for entry in worker.frozen_inputs(app.state.store,job,request) if entry['kind']=='trace']
+    assert len(traces)==1
+    assert any('/'+expected+'_01/' in path for path in state['calls'])
+    assert len([path for path in state['calls'] if path.endswith('.ftrace')])==1
+    # A partial platform acquisition must never be treated as a full dataset.
+    unfiltered=dict(request,frame_platform='all')
+    acquire_analysis_inputs(app.state.store,dict(job,request=json.dumps(unfiltered)),unfiltered,lambda:False,lambda *args,**kwargs:None)
+    assert len([entry for entry in worker.frozen_inputs(app.state.store,job,unfiltered) if entry['kind']=='trace'])==2
+
+
+def test_platform_case_policy_is_exact_and_side_specific():
+    from perfsage.workbench.case_selection import platform_allows_case
+    request=dict(frame_platform_by_side=dict(target='guest',baseline='aosp'))
+    assert not platform_allows_case(request,'music','target')
+    assert platform_allows_case(request,'music','baseline')
+    assert platform_allows_case(request,'music_DH_scroll','target')
+    assert not platform_allows_case(dict(frame_platform='guest'),'music_dh','target')
+    assert platform_allows_case(dict(frame_platform='harmony'),'music_dh','target')
+
+
 def test_multi_shared_inventory_filters_traces_and_capacity(environment,monkeypatch):
     from perfsage.workbench.inputs import prepare_dataset
     from perfsage.workbench.worker_capacity import worker_demand

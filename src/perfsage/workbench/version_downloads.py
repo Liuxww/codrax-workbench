@@ -51,12 +51,13 @@ def prepare_version_dataset(store,job,cancelled,progress):
     request=json.loads(dataset['request'])
     metadata_only=json.loads(job['request']).get('metadata_only',False)
     cases=selected_cases(json.loads(job['request'])) if not metadata_only else ()
+    analysis_request=json.loads(job['request'])
     if not provider_row:raise WorkbenchError('provider_unavailable',503)
     provider=create_provider(json.loads(provider_row[0]),store.root)
     if request['version_provider']!=[provider.settings['id'],provider.settings['revision']]:
         raise WorkbenchError('snapshot_expired',409)
     unavailable=request.get('version_unavailable_auxiliary',{})
-    downloads=[]
+    downloads=[];platform_filtered=False
     direct=provider.settings.get('download')
     if request.get('version_download_fingerprint') and request['version_download_fingerprint']!=request_digest(direct):
         raise WorkbenchError('snapshot_expired',409)
@@ -71,6 +72,11 @@ def prepare_version_dataset(store,job,cancelled,progress):
                 role=input_kind(item.get('file_path') or item['name'])
                 if role is None:continue
                 admitted_kind=role
+                if not metadata_only and role=='trace':
+                    from .case_selection import item_case,platform_allows_case
+                    side=analysis_request.get('dataset_roles',{}).get(dataset['id'],group['side'])
+                    if not platform_allows_case(analysis_request,item_case(item),side):
+                        platform_filtered=True;continue
             context=None
             if direct:
                 from .version_path_downloads import logical_path
@@ -143,7 +149,11 @@ def prepare_version_dataset(store,job,cancelled,progress):
     if not metadata_only:
         previous=frozen.get('version_materialized_cases')
         was_full=not request.get('version_metadata_only',True) and previous is None
-        frozen['version_materialized_cases']=None if not cases or was_full else sorted(set(previous or [])|set(cases))
+        from .case_selection import item_case
+        materialized_cases=({item_case(item) for _,item,_,kind in downloads if kind=='trace'}
+                            if platform_filtered else set(cases))
+        frozen['version_materialized_cases']=(None if was_full or (not cases and not platform_filtered)
+            else sorted(set(previous or [])|{name for name in materialized_cases if name}))
     old=json.loads(current['manifest']) if current['manifest'] else {}
     from .inputs import _discover,_limits
     from .zip_uploads import expand

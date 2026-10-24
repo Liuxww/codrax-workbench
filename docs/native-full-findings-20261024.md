@@ -34,7 +34,19 @@
 
 专项复用此前冻结源码的已校验对象，并重新编译所有变化的生产单元；关键跨模块结构头保持一致，新增 reader 与 transport 接口在实际调用链中运行。该证据是实际原生行为验证，不是 Python 回退，也不代替完整发行构建或 Linux 安装态验收。
 
-此前后台整库 smoke 在 `native_analysis_unit_query_smoke.cpp:50` 的 `ready_origin == wakeup` 断言失败，随后构建清理还出现 WinError 5。日志保留在上一轮 `global-reduce-20261024/explanation-spill/build.log`；本轮专项通过不覆盖这个失败，也未将整库标为通过。本轮遵照“先改，不等构建”，未等待新的完整发行构建。
+此前后台整库 smoke 在 `native_analysis_unit_query_smoke.cpp:50` 的 `ready_origin == wakeup` 断言失败，随后构建清理还出现 WinError 5。日志保留在上一轮 `global-reduce-20261024/explanation-spill/build.log`。该记录属于历史构建；后续统一构建修正无效的 wake kind 0 夹具为 kind 1，保留原 wakeup 行为断言，27 项 smoke 通过。最新 DLL 的独立验证见下节。
+
+## 最新完整 DLL 验证
+
+证据位于 `G:/codrax_test/outputs/verify-latest-findings-20261024/`，汇总为 `verification-summary.json`。验证对象为 `unified-kernel-batch-20261024-01/build/perfsage_vnext.dll`，SHA256 为 `8cf30198e941346e8ad6b88a8713314cfd2ecd2df5d1f365b79cdf873e6690f3`。验证前后全部 176 个原生源码/头文件均与构建清单匹配；stream64、stream 和 transport 能力均为 ABI 1。
+
+- `compatible-runtime.xml`：13 个相关 Python 回归模块共 155 passed，3 个 JUnit `record_property` 格式警告。包含实际 DLL 的 checkpoint→归约→外排投影对照，以及取消、输入快照、传输边界、包装和架构检查。进程树采样峰值 USS 为 150.4 MiB，未触发资源限制，退出后进程树已停止。
+- `rich-ffi-compatible.json`：实际 DLL 归约 4 个合成注册回执、5 条完整 finding；流式与物化的完整结果相等，输出 417,644 字节、最大块 65,536 字节。编码前观察到 2 个私有外排文件；5 个阶段取消、writer 原始异常保留、文件清理、重跑恢复和输入 SHA256 不变均通过。
+- `residency-memory.json`、`residency-disk.json`：最新 DLL 单次处理 128 个合成注册回执，`execution_slots=1`。两条路径输出均为 32,242,334 字节，SHA256 均为 `185ef2b184f4df010fb7c5904de3fa59ef04b6f15cf170e6f8e9c469567569dd`。编码前 USS 为 54.2 / 13.4 MiB，进程峰值 RSS 为 111.7 / 26.1 MiB，调用及输出摘要耗时为 3.77 / 5.68 秒（物化 / 外排）。该测量包含 Python 和 DLL 的进程开销，无大 JSON 的 Python 解码；单次合成输入不能推算真实 Trace 吞吐或目标服务器容量。
+
+本轮发现独立的 Windows 运行库兼容阻塞：默认测试解释器基于 Anaconda，DLL 加载时解析到 `E:/Anaconda3/MSVCP140.dll` 14.16.27012.6，实际归约和 checkpoint 均可访问冲突。相同 DLL、相同输入在独立 C++ 进程中成功；Python 在加载 DLL 前显式加载系统运行库 `C:/Windows/System32/msvcp140.dll` 14.42.34438.0 后也成功。原生异常探针的首个故障地址位于旧运行库。`regression.log`、`default-runtime-repro.log` 保留失败证据，以上通过结果明确依赖 `runtime-shim/sitecustomize.py` 的测试进程预加载。这不是产品加载器修复，不能据此宣称默认 Anaconda 环境或服务部署可用。
+
+本轮只验证已有构建，没有修改生产代码或冻结基线，也没有切换部署、重启服务。后续应统一受支持的 C++ 运行库加载环境，并在真实服务进程复核；4000 份真实 Trace、16 worker、Linux 与目标服务器磁盘性能仍未验收。
 
 ## 实际原生归约链的小规模测量
 

@@ -33,6 +33,37 @@ Python 复用既有 Condition、原子 journal、原生 owner 和工具执行器
 单元集合、消费顺序、工具账本、预算、结果版本与资源保护不变；不触碰并行原生修改。
 复现、批量回归、原生对照及性能测量见 `batch-slot-fairness-20261024.md`。
 
+## 2026-10-24 应用平台与用例输入策略
+
+所有支持用例选择的任务共用 Python 输入装配规则：guest 仅接收名称包含 `_DH`
+的用例，harmony 仅接收不含 `_DH` 的用例，按原始大小写匹配；aosp/all 不增加限制。
+前端可选目录和请求选择保持原样，不增加跳过通知、记录或报告说明。
+规则接入共享输入、版本源计划／下载、准备好的操作范围和 Excel 窗口获取前；
+全部目标用例被排除时直接完成，不提交分析引擎、不生成空报告。
+部分下载仍记录实际已获取用例，避免后续换平台把子集误认为完整版本。
+新策略隔离旧报告复用身份，不回填旧策略的历史报告；原生 ABI、计算规则及统计不变。
+该职责属于现有 Python 输入接入与业务编排，不迁入 C++；无跨语言接口或类关系变化。
+验证产物位于 `G:\codrax_test\platform-case-*`。部署仅更新服务 Python 源码并重启 worker，
+无需替换 DLL；未执行现场部署。回退本节对应 workbench 与测试改动后重启 worker，
+保留现有数据与其它未提交修改，不清理共享原始输入。
+定向检查覆盖显式／默认用例选择、三种任务提交、版本按需下载、Excel 获取前过滤、
+全过滤静默完成、界面选项与复用身份。扩展检查中已有的
+`test_worker_reuses_completed_mapping_and_recovers_it` 在终态再次 reconcile 时预期旧映射，
+实际返回 None；以 `git show HEAD:src/perfsage/workbench/worker.py` 只读加载的提交版
+worker 单独复现同一失败，本次不修改该终态授权行为或重写该断言。
+最终上述五个测试模块的定向选择为 61 passed、4 deselected（上述既有失败及三个
+未纳入本次编排定向验证的旧用例测试），耗时 68.82 秒；改动文件 diff 空白检查通过。
+
+## 2026-10-24 最新构建修改复验与心跳授权竞态
+
+复用最新 8cf30198 原生构建，核实 82 个生产对象、27 组 smoke 及 176 个源码绑定。
+验证中确定性复现心跳监控通知延迟时已退出子进程仍可能进入发布；宿主增加标准
+Popen.poll 同步检查，取消／发布复用只读租约读取，IO 错误后重查心跳并保留异常链。
+正常 inactive 与健康数据库错误语义保持。未改 C++、分析规则、根因顺序或统计口径。
+53 项定向后，103 模块整轮 1278 passed、0 skipped；JS 17/17、保存报告一致、冻结
+哈希不变，运行源码与测试前后无漂移。本轮未部署。首轮一次并发屏障超时在后续两轮
+未复现，保留证据，不以延长超时掩盖。详见 latest-build-modification-validation-20261024.md。
+
 ## 2026-10-24 根因修改使用最新构建完成定向验收
 
 直接验证已有最新构建8cf30198e941346e8ad6b88a8713314cfd2ecd2df5d1f365b79cdf873e6690f3，
@@ -7935,6 +7966,36 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 未构建、未部署、未重启服务、未重生成冻结基线；整套固定候选及Linux现场验收仍单列。
 证据见 docs/integration-four-and-batch-b-20261024.md 与 G:/codrax_test/outputs/b1024-latest-build-audit.json。
 
+## 2026-10-24：最新统一构建的 I/O 与 stream64 复验
+
+本轮使用已有发布代次 `unified-kernel-batch-20261024-8cf30198-2aa74fdc`，
+DLL SHA256 为 `8cf30198e941346e8ad6b88a8713314cfd2ecd2df5d1f365b79cdf873e6690f3`。
+176 份原生源码及本轮涉及的 7 份绑定、检查点、输入与原生文件均与当前工作树一致；
+服务实际 Python 3.12.14 下的发布预检通过，核验 1168 个发布文件及原生 ABI。
+
+使用该代次的 Python 包和 DLL 重跑 109 项测试，全部通过（46.33 秒，1 条依赖弃用警告）。
+覆盖短写、回执类型及累计长度、检查点原子发布和失败清理、大 JSON 写入的短事务、
+新旧流式接口兼容、原生存储与归约进度。trace、fence-gap、startup 三种模式均通过
+准备服务与直接分析入口的结果对照；每种模式实测各 2 次原生 checkpoint 和 streamed
+reduce 调用。没有更新冻结基线或修改分析及统计规则。
+
+该构建已有的 27 组原生 smoke 记录包含累计 2147483654 字节成功、最大回调 65536
+字节和旧接口拒绝超限；这部分为已有构建证据，本轮没有重新构建或重跑容量 smoke。
+
+验证环境仍有独立问题：旧 workbench venv 的 Python 3.8.3 在原生分析中可复现访问冲突，
+同一用例和完整验证组在服务实际使用的 Python 3.12.14 下通过。两个环境加载的 MSVC
+运行库来源不同，但尚未定位导致崩溃的具体原生指令，不能据此断言底层原因。
+`G:/codrax_test/start-service.py` 的预检仍使用旧解释器；本轮另以服务实际解释器完成
+相同预检，未修改启动脚本。通过结论限定于上述 Python 3.12 配套环境。
+
+证据目录：`G:/codrax_test/outputs/latest-build-validation-20261024-io-stream/`。
+`service-python.xml` 和 `service-python-proof.json` 记录本轮通过结果与实际调用，
+`native-source-comparison.json` 和 `service-runtime-preflight.log` 记录源码与发布身份；
+`isolated.log`、`combined-crash.log` 保留旧环境失败证据。
+本轮只补充验证记录，没有重建、部署、重启服务或覆盖已有未提交修改。
+未进行 Linux、4000 份真实 Trace 或现场服务长稳验证；回退沿用现有完整发布代次机制，
+不混用不同代次的 Python 包和 DLL。
+
 
 ## 2026-10-24 update 部署全链复查
 
@@ -7958,6 +8019,10 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 
 完整封存产品环境比可写源码测试多检出一项：trace_comparison 在 record_marker_profiles 写源目录 SQLite 失败。修复 serve 默认落点、SQLite backup 无损保留与不覆盖、元数据备份恢复，以及探针临时统计隔离。只改 Python 持久化/部署组合，不改学习公式或 C++。原始只读失败回执和 stats 红绿用例保存在 update-full-audit-20261024 证据目录；最终状态见 verification.json。
 
+## 2026-10-24 版本对比重复读取、扫描与结果复制
+
+保留基线异常帧完整分析及既有统计／预算，清理操作帧名称投影的重复来源恢复、无应用身份时提前加载事件、操作注释集合全扫，以及比较文档和工具规划的整份结果复制。复用现有来源租约、帧排序、std::set 与转移所有权，不增加接口、框架或调度阶段。原生恢复回归由 24 次降至 8 次；固定快照 82 个生产翻译单元、28 smoke 全通过，相关回归 172 passed／3 个修改前同样失败，37 份 fixture 哈希不变。真实 SYS／文本双侧完整调用、检查点与最终业务结果对照一致，预算字段保留参与比较。16 来源受控样本中位耗时 3.642→2.892 秒；5／8 来源交替复测未证明普遍收益，原始反向观测也保留。没有部署，现场及 4000 份吞吐未验收；同期 Python 并行变更不在固定快照验收内。源码／DLL 身份、完整证据、归一化边界与回退方法见 `docs/version-comparison-cleanup-20261024.md`。
+
 ## 2026-10-24 卓易通独立 RS 帧规划冗余入口
 
 问题：选择 guest（卓易通）或 aosp 时，analysis_unit 仍进入 oh_rs_frame_planning；planner 先 acquire 再判断平台，在来源被淘汰后可能多触发一次事实重新驻留。独立 RS 的实际人口此前已排除这些平台，因此日志本身不证明执行了完整 RS 根因调查。
@@ -7971,6 +8036,7 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 所有构建／测试产物位于上述 G 盘目录。未部署、未重启、未自动打开报告；非真实 Trace 或 4000 份吞吐验收。部署需使用新 DLL 与匹配源码并核验实际加载身份，选择卓易通后不应再进入独立 oh_rs_frame_planning；回退使用部署前匹配 DLL／源码。
 
 最终同范围回归：104 passed、1 failed（53.49 s），唯一失败为上述旧库同样复现的窗口标签断言；8 项新增准入／混合侧用例全部通过。结果见 pytest-final.xml、pytest-final.log。内核类图生成器验证通过，git diff --check 通过。
+
 
 ## 2026-10-24 分析任务用例必选与大批量提醒
 

@@ -9,6 +9,7 @@ from time import time
 from uuid import uuid4
 import json
 import logging
+import sqlite3
 from .catalog import Catalog
 from .contracts import stable_id
 from .importer import digest
@@ -301,15 +302,25 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                       exc_info=(type(error),error,error.__traceback__))
         except Exception:pass  # Diagnostic handlers cannot erase the failure signal.
     def check_heartbeat():
+        if not heartbeat_failed.is_set():
+            try:heartbeat.check()
+            except RuntimeError as error:fail_heartbeat(error)
         if heartbeat_failed.is_set():
             error=heartbeat_state['error']
             raise RuntimeError('task heartbeat failed before publication: %s: %s' %
                                (type(error).__name__,error)) from error
-    def is_cancelled():
+    def lease_control():
         check_heartbeat()
-        with catalog.db(write=False) as db:
-            cancelled,current,state,until=_task_lease_control(db,run_id)
-            return cancelled or current!=owner or state!='running' or until<=time()
+        try:
+            with catalog.db(write=False) as db:return _task_lease_control(db,run_id)
+        except sqlite3.Error:
+            # A killed WAL renewer can race a read before its observer thread
+            # reports exit. Preserve that authority failure and the IO context.
+            check_heartbeat()
+            raise
+    def is_cancelled():
+        cancelled,current,state,until=lease_control()
+        return cancelled or current!=owner or state!='running' or until<=time()
     def commit(path,batch):
         with publication_guard():
             checkpoint=run/('checkpoint-'+stable_id('source',path)+'.json')
@@ -324,9 +335,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         # Owner transitions share this per-task gate. Slow publication never
         # holds the workspace-wide SQLite writer lock.
         with gate.hold():
-            check_heartbeat()
-            with catalog.db(write=False) as db:
-                cancelled,current,state,until=_task_lease_control(db,run_id)
+            cancelled,current,state,until=lease_control()
             if current!=owner:raise RuntimeError('task lease superseded before publication')
             if cancelled:raise RuntimeError('task cancelled before publication')
             if state!='running':raise RuntimeError('task is not running before publication')

@@ -59,6 +59,21 @@ def test_shared_index_hit_still_checks_changed_input(prepared):
     assert submission_identity(store,'p',value,'engine')[1] is None
 
 
+@pytest.mark.parametrize('platform',['guest','harmony'])
+def test_platform_policy_separates_legacy_result_identity(prepared,monkeypatch,platform):
+    from perfsage.workbench import analysis_reuse
+    store,trace,entry,value=prepared
+    request=dict(value,frame_platform=platform,configuration={})
+    digest=analysis_reuse.request_digest;semantics=[]
+    def capture(value):
+        semantics.append(value.copy());return digest(value)
+    monkeypatch.setattr(analysis_reuse,'request_digest',capture)
+    with store.db() as db:
+        current=analysis_reuse.analysis_identity(db,'p',request,'engine',verify_files=False)
+    legacy=semantics[-1];assert legacy.pop('case_platform_policy')=='case-platform-dh/1'
+    assert current!='analysis-reuse:p:'+digest(legacy)
+
+
 def test_post_accepts_shared_job_without_submission_identity(service,monkeypatch):
     app,client,headers,project,_=service
     store=app.state.store

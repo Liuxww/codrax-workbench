@@ -136,9 +136,18 @@ def frozen_inputs(store,job,request,*,auxiliary_only=False):
             manifest=json.loads(row['manifest'])
             if not manifest.get('complete') or not manifest.get('entries'):raise ValueError('dataset_not_ready')
             selected=[dict(entry) for entry in manifest['entries']]
+            from .case_selection import platform_allows_case,entry_case,asset_cases
             if cases:
                 from .case_selection import select_entries
-                selected=select_entries(selected,json.loads(row['request']),list(cases))
+                sides={request.get('dataset_roles',{}).get(dataset_id,entry.get('side'))
+                       for entry in selected if entry['kind']=='trace'} or {None}
+                required=[name for name in cases if any(platform_allows_case(request,name,side) for side in sides)]
+                selected=(select_entries(selected,json.loads(row['request']),required) if required else
+                          [entry for entry in selected if entry['kind']!='trace'])
+            assets=asset_cases(json.loads(row['request']))
+            selected=[entry for entry in selected if entry['kind']!='trace' or
+                      platform_allows_case(request,entry_case(entry,assets),
+                          request.get('dataset_roles',{}).get(dataset_id,entry.get('side')))]
             entries.extend(selected);dataset_ids.extend([dataset_id]*len(selected))
     # Recheck content and authorization immediately before task submission.
     from .inputs import validate_manifest_entry
@@ -187,10 +196,14 @@ def analysis_failure_summary(workspace,result):
 
 
 def submit_analysis(store,job,request,*,planned_sources=None):
+    from .case_selection import has_platform_case_filter
     cases=selected_cases(request)
     workspace=execution_workspace(store,job)
     entries=(frozen_inputs(store,job,request,auxiliary_only=True) if planned_sources is not None
              else frozen_inputs(store,job,request))
+    if has_platform_case_filter(request) and ((planned_sources is not None and not planned_sources) or
+        (planned_sources is None and not any(entry.get('kind') in ('trace','metrics','windows') for entry in entries))):
+        return dict(status='completed',run_id=None)
     from .trace_links import save_download_links
     save_download_links(store,job,request,entries,planned_sources)
     sides=({source.get('side') for source in planned_sources} if planned_sources is not None
@@ -239,6 +252,13 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     prepared=for_analysis(store,request)
     if prepared is not None and cases:
         prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if scope.get('test_case_name') in cases])
+    if prepared is not None:
+        from .case_selection import platform_allows_case
+        prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if
+            platform_allows_case(request,scope.get('test_case_name'),scope.get('side'))])
+        if 'coverage' in prepared:
+            prepared['coverage']=[row for row in prepared['coverage'] if
+                platform_allows_case(request,row.get('test_case_name'),row.get('side'))]
     if prepared is not None:config['prepared_local_tools']=prepared
     from ..vnext.io_converter import prepared_directory_config
     config['io_conversion']=prepared_directory_config(config.get('io_conversion'),contexts.values(),enable=True)
@@ -321,7 +341,9 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     declared=request.get('windows',[])
     for window in declared:
         row=dict(window);asset=row.pop('asset_id',None)
-        if cases and asset not in by_id:continue
+        from .case_selection import platform_allows_case,has_platform_case_filter
+        if (cases or has_platform_case_filter(request)) and asset not in by_id:continue
+        if not platform_allows_case(request,row.get('test_case_name'),by_id.get(asset,{}).get('side')):continue
         if asset not in by_id:raise ValueError('window_asset_unavailable')
         row['trace']=by_id[asset]['path'];row['side']=by_id[asset]['side'];rows.append(row)
     if not declared:
@@ -333,11 +355,16 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             if entry.get('kind')!='windows':continue
             for window in decode_windows(entry['path'],request.get('application_name'),allow_trace_sources=True):
                 if cases and window.get('test_case_name') and window['test_case_name'] not in cases:continue
+                from .case_selection import platform_allows_case
+                from ..vnext.case_identity import from_trace_path
+                identity=from_trace_path(window['trace']) or {}
+                if not platform_allows_case(request,window.get('test_case_name') or identity.get('test_case_name'),entry.get('side')):continue
                 reference=str(window['trace']).replace('\\','/')
                 matches=[trace for trace in traces if reference in
                          {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
                 if len(matches)>1:raise ValueError('window_reference_ambiguous_or_unregistered')
                 if matches:
+                    if not platform_allows_case(request,window.get('test_case_name') or identity.get('test_case_name'),matches[0]['side']):continue
                     rows.append(dict(window,trace=matches[0]['path'],side=matches[0]['side']))
                 else:
                     if cases:continue
@@ -366,6 +393,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
                 raise WorkbenchError('window_trace_not_found') from None
             for index,row in zip(unresolved,acquired):
                 rows[index]=dict({key:value for key,value in row.items() if key not in ('download_cache_hit','local_trace')},trace=row['local_trace'])
+    if not rows and has_platform_case_filter(request):return dict(status='completed',run_id=None)
     return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config)
 
 
@@ -426,6 +454,13 @@ def execute_job(store,job_id,attempt):
                     'failed' if not manifest.get('entries') else 'partial' if errors else 'completed')
             if status=='failed':error_code='no_supported_inputs'
         else:
+            from .worker_capacity import analysis_trace_count
+            from .case_selection import has_platform_case_filter
+            if (not job['engine_run_id'] and has_platform_case_filter(request) and
+                analysis_trace_count(store,request,only_side='target')==0):
+                unfiltered=dict(request,frame_platform='all',frame_platform_by_side={})
+                if analysis_trace_count(store,unfiltered,only_side='target'):
+                    complete('completed');return
             from .version_source_lifecycle import owns_versions,VersionSourceLifecycle
             if request.get('kind','trace')=='trace' and owns_versions(store,request):
                 source_lifecycle=VersionSourceLifecycle(store,job,request,
@@ -466,6 +501,8 @@ def execute_job(store,job_id,attempt):
                     progress.flush()
                     status=submit_analysis(store,job,request)
             if status is None:complete('cancelled');return
+            if status.get('status')=='completed' and status.get('run_id') is None:
+                complete('completed');return
             with store.db(write=True) as db:
                 if not record_engine_mapping(db,job_id,attempt,status['run_id']):return
             workspace=execution_workspace(store,job)

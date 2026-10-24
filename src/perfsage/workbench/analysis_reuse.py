@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .contracts import request_digest
 from .storage import encode
+from .case_selection import has_platform_case_filter
 
 
 def defer_shared_identity(store, project, dataset_ids):
@@ -28,8 +29,10 @@ def background_shared_identity(store, job, request, engine_revision):
         rows=[db.execute('SELECT revision,manifest,status FROM datasets WHERE id=? AND project_id=?',
                          (key,job['project_id'])).fetchone() for key in request['dataset_ids']]
         if any(row is None or row['status']!='ready' for row in rows):return None
-        cache='shared-manifest-identity:'+request_digest([job['project_id'],engine_revision,request,
-            [(row['revision'],request_digest(row['manifest'] or '')) for row in rows]])
+        identity=[job['project_id'],engine_revision,request,
+            [(row['revision'],request_digest(row['manifest'] or '')) for row in rows]]
+        if has_platform_case_filter(request):identity.insert(0,'case-platform-dh/1')
+        cache='shared-manifest-identity:'+request_digest(identity)
         saved=db.execute('SELECT value FROM settings WHERE key=?',(cache,)).fetchone()
         key=json.loads(saved[0]) if saved else analysis_identity(db,job['project_id'],request,engine_revision,verify_files=False)
         previous=reusable_job(db,key) if key else None
@@ -64,7 +67,8 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
         historical = None
         if key and reusable_job(db, key):
             return configuration, key, None
-        if key:
+        # Legacy engine metadata predates the execution-only case policy.
+        if key and not has_platform_case_filter(dict(value,configuration=configuration)):
             from .worker import execution_workspace
             for job in db.execute("SELECT * FROM jobs WHERE project_id=? AND kind='analysis' AND status='completed' AND cancel_requested=0 ORDER BY updated DESC", (project,)):
                 request = json.loads(job['request'])
@@ -153,6 +157,8 @@ def analysis_identity(db, project, request, engine_revision, *, verify_files=Tru
                     frame_platform=request.get('frame_platform', 'all'),
                     history_ids=request.get('history_ids', []), windows=windows,
                     inputs=inputs, engine_revision=engine_revision)
+    if has_platform_case_filter(request):
+        semantic['case_platform_policy']='case-platform-dh/1'
     if 'radar_frames_gt' in request:
         semantic['radar_frames_gt']=request['radar_frames_gt']
     if 'history_comparison_pairs' in request:

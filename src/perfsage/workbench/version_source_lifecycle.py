@@ -111,6 +111,8 @@ class VersionSourceLifecycle:
                     key=encode([group['selection_id'],item['id']]);ref=encode([data['id'],key])
                     context=encode([group['selection_id'],item.get('path_prefix','').strip('/')])
                     side=apply_role(dict(side=group['side']),self.request,data['id'])['side']
+                    from .case_selection import platform_allows_case
+                    if not platform_allows_case(self.request,(identity or {}).get('test_case_name'),side):continue
                     acquisition_identity=stable_id('version-object-snapshot',[frozen['version_provider'],
                         frozen.get('version_download_fingerprint'),group['snapshot_id'],group['version_revision'],
                         item['revision'],item.get('file_path'),item['size'],item.get('sha256')])

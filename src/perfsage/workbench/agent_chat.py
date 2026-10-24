@@ -93,7 +93,7 @@ def validate_message(value):
     return message, history
 
 
-async def reply(configuration, model_settings, message, history, mode, handlers, check_session):
+async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=()):
     """Authorized references may reach stdio MCP; no codrax job executor is reachable."""
     if not configuration['enabled'] or not available() or not model_settings or not model_settings['enabled']:
         raise WorkbenchError('agent_unavailable', 503, message='追问模式尚未启用或未安装，请使用平台助手。')
@@ -222,7 +222,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     async def run_agent():
         nonlocal phase
         from .agent_mcp import tools_for_turn
-        async with tools_for_turn(configuration['mcp_servers']) as remote:
+        async with tools_for_turn(configuration['mcp_servers'],**({'trace_paths':trace_paths} if trace_paths else {})) as remote:
             names = {tool.name for tool in tools}
             for name, tool, timeout in remote:
                 alias = remote_tool_name(name, tool.name)

@@ -87,6 +87,15 @@ class TaskHeartbeat:
             raise error
         if failures:raise failures[0]
 
+    def check(self):
+        """Observe a crashed child without waiting for the pipe-reader thread."""
+        if self.process is None:raise RuntimeError('task heartbeat process was not prepared')
+        code=self.process.poll()
+        # A confirmed inactive owner exits normally; the catalog still decides
+        # cancellation/supersession in that case, as in the monitor callback.
+        if code not in (None,0):
+            raise RuntimeError('task heartbeat process exited with code %s'%code)
+
     def close(self):
         if self.closed:return
         self.closed=True

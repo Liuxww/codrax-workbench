@@ -148,6 +148,45 @@ def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypa
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('platform,expected',[('guest','music_DH'),('harmony','music')])
+def test_excel_platform_filter_precedes_trace_acquisition(tmp_path,monkeypatch,platform,expected):
+    from perfsage.workbench import trace_links
+    from perfsage.vnext import window_inputs
+    path=tmp_path/'cases.xlsx'
+    filled_template(path,[
+        ['https://example.invalid/music.ftrace','demo',1,20,'music','play'],
+        ['https://example.invalid/music_DH.ftrace','demo',1,20,'music_DH','play']])
+    entries=[dict(asset_id='sheet',path=str(path),kind='windows',side='target')]
+    monkeypatch.setattr(worker,'execution_workspace',lambda *args:tmp_path)
+    monkeypatch.setattr(worker,'frozen_inputs',lambda *args:entries)
+    monkeypatch.setattr('perfsage.workbench.prepared_metadata.for_analysis',lambda *args:None)
+    monkeypatch.setattr(trace_links,'save_download_links',lambda *args:None)
+    monkeypatch.setattr(trace_links,'save_window_download_links',lambda *args:None)
+    monkeypatch.setattr(worker,'save_projection',lambda *args,**kwargs:None)
+    monkeypatch.setattr(worker,'cancellation_requested',lambda *args:False)
+    class Database:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    class Store:
+        def db(self):return Database()
+    acquired=[];submitted=[]
+    def acquire(rows,*args,**kwargs):
+        acquired.extend(rows)
+        return [dict(row,local_trace=str(tmp_path/'local.ftrace')) for row in rows]
+    monkeypatch.setattr(window_inputs,'acquire_traces',acquire)
+    monkeypatch.setattr(worker.tasks,'submit_window_task',lambda *args,**kwargs:submitted.extend(args[2]))
+    job=dict(id='synthetic',attempt=1,engine_request_id='request',projection='{}')
+    request=dict(configuration={},kind='startup',frame_platform=platform,dataset_ids=[])
+    # The acquisition path reads limits from datasets; supply one only there.
+    class Query:
+        def fetchone(self):return ['{}']
+    Database.execute=lambda *args:Query()
+    request['dataset_ids']=['dataset']
+    worker.submit_analysis(Store(),job,request)
+    assert [row['test_case_name'] for row in acquired]==[expected]
+    assert [row['test_case_name'] for row in submitted]==[expected]
+
+
 @pytest.mark.parametrize('values', [
     ['', 'demo', 1, 20, '', ''],
     ['one.ftrace', '', 1, 20, '', ''],

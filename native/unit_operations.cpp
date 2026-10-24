@@ -296,7 +296,8 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         const auto start=normalized_bound_ns(scope,descriptor(sources,index->second),start_field);
         const auto end=normalized_bound_ns(scope,descriptor(sources,index->second),end_field);
         const auto existing_prefix=sid+":"+selected_side+":"+op_id+":";
-        if(std::any_of(seen.begin(),seen.end(),[&](const auto& value){return value.rfind(existing_prefix,0)==0;}))continue;
+        const auto existing=seen.lower_bound(existing_prefix);
+        if(existing!=seen.end()&&existing->rfind(existing_prefix,0)==0)continue;
         const auto dedupe=existing_prefix+(start?std::to_string(*start):"?")+":"+(end?std::to_string(*end):"?");
         if(seen.insert(dedupe).second)
             result.operations.push_back(OperationRecord{index->second,sid,selected_side,
@@ -414,6 +415,34 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 measured->names.data[static_cast<std::size_t>(name_index)]);
         }
     }
+    // Resolve missing names in the already sorted source order, before the
+    // separate assigned/unassigned projections. Keep one lease at a time and
+    // retain only names, never event rows or a Store across source groups.
+    std::vector<std::optional<std::string>> resolved_names(frame_count);
+    {
+        std::vector<std::uint8_t> required(frame_count,0);
+        for(std::size_t op=0;op<members.size();++op)for(const auto index:members[op])
+            required[index]=result.operations[op].side!="baseline"||plan.comparison_detail_required(index);
+        for(std::size_t i=0;i<frame_count;++i)if(result.frame_operation_keys[i].empty())
+            required[i]=source_side(sources,plan.frames->rows[i].source_index)!="baseline"||plan.comparison_detail_required(i);
+        std::optional<SourceLease> lease;
+        std::size_t source_index=sources.entries.size();
+        for(const auto index:frame_order) {
+            check_cancelled(control);
+            const auto& frame=plan.frames->rows[index];
+            if(source_index!=frame.source_index) {
+                lease.reset();source_index=frame.source_index;
+            }
+            if(!required[index]||frame.source_index>=sources.entries.size()||frame.source_call<0)continue;
+            const auto key=std::make_tuple(frame.source_index,frame.tid,frame.source_call);
+            if(frame_names.count(key))continue;
+            if(!lease)lease.emplace(sources.acquire(frame.source_index));
+            if(!lease->store)continue;
+            const auto& calls=lease->store->function_rows(frame.tid);
+            if(std::size_t(frame.source_call)<calls.size())
+                resolved_names[index]=calls[std::size_t(frame.source_call)].name;
+        }
+    }
     A operation_rows,unassigned_frame_rows,operation_frame_rows,operation_coverage;
     std::map<std::size_t,std::pair<std::int64_t,std::int64_t>> frame_counts_by_source;
     using FrameKey=std::tuple<std::size_t,I,I,I>;
@@ -462,10 +491,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 {"scope",operation.scope},{"operation_alignment",O{{"status","matched"},{"reason","matched"}}}};
             const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
             projected["name"]=name==frame_names.end()?V():V(name->second);
-            if(name==frame_names.end()&&(operation.side!="baseline"||plan.comparison_detail_required(index))&&frame.source_index<sources.entries.size()&&sources.acquire(frame.source_index).store&&frame.source_call>=0) {
-                const auto& calls=sources.acquire(frame.source_index).store->function_rows(frame.tid);
-                if(std::size_t(frame.source_call)<calls.size())projected["name"]=calls[std::size_t(frame.source_call)].name;
-            }
+            if(name==frame_names.end()&&resolved_names[index])projected["name"]=std::move(*resolved_names[index]);
             // Timeline samples need only saved frame boundaries and detector
             // state. Count-only baselines must remain visible without asking
             // for function/state evidence or changing detail demand.
@@ -518,10 +544,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
             {"operation_alignment",O{{"status","unmatched"},{"reason",frame_reasons[index]}}}};
         const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
         projected["name"]=name==frame_names.end()?V():V(name->second);
-        if(name==frame_names.end()&&frame.source_index<sources.entries.size()&&sources.acquire(frame.source_index).store&&frame.source_call>=0) {
-            const auto& calls=sources.acquire(frame.source_index).store->function_rows(frame.tid);
-            if(std::size_t(frame.source_call)<calls.size())projected["name"]=calls[std::size_t(frame.source_call)].name;
-        }
+        if(name==frame_names.end()&&resolved_names[index])projected["name"]=std::move(*resolved_names[index]);
         operation_frame_rows.emplace_back(std::move(projected));
         ++frame_counts_by_source[frame.source_index].first;
     }

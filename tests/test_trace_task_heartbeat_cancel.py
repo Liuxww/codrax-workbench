@@ -12,7 +12,7 @@ from perfsage.vnext.task_publication import PublicationGate
 from test_native_parallel_1_sources_scopes import _config, FACT_TRACE
 
 
-@pytest.mark.parametrize('failure', ['heartbeat', 'owner'])
+@pytest.mark.parametrize('failure', ['heartbeat', 'heartbeat_delayed_monitor', 'owner'])
 def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path, monkeypatch, failure):
     trace = tmp_path / 'trace.ftrace'
     trace.write_bytes(FACT_TRACE.read_bytes())
@@ -25,13 +25,21 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
         prepare(self)
         children.append(self.process)
     monkeypatch.setattr(TaskHeartbeat, 'prepare', track)
+    if failure == 'heartbeat_delayed_monitor':
+        activate = TaskHeartbeat.activate
+        def delayed_monitor(self, *args, **kwargs):
+            # The observer thread may run after the producer's next control read.
+            # Process exit must fence publication independently of that callback.
+            kwargs['on_error'] = lambda error: None
+            return activate(self, *args, **kwargs)
+        monkeypatch.setattr(TaskHeartbeat, 'activate', delayed_monitor)
     execute = native_unit.execute_checkpoint
     def controlled(request, write, *, cancelled, on_stream=None):
         injected = [False]
         def writing(chunk):
             if not injected[0]:
                 injected[0] = True
-                if failure == 'heartbeat':
+                if failure.startswith('heartbeat'):
                     children[0].terminate()
                     children[0].wait(timeout=3)
                 else:
@@ -51,7 +59,7 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
             write(chunk)
         return execute(request, writing, cancelled=cancelled, on_stream=on_stream)
     monkeypatch.setattr(native_unit, 'execute_checkpoint', controlled)
-    if failure == 'heartbeat':
+    if failure.startswith('heartbeat'):
         with pytest.raises(RuntimeError):
             tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
     else:
@@ -69,3 +77,19 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
         assert owner == 'replacement' and status == 'running'
     else:
         assert status == 'failed'
+
+
+def test_healthy_heartbeat_does_not_hide_catalog_read_error(tmp_path, monkeypatch):
+    trace = tmp_path / 'trace.ftrace'
+    trace.write_bytes(FACT_TRACE.read_bytes())
+    workspace = tmp_path / 'tasks'
+    task = tasks.submit_trace_task(workspace, 'trace-catalog-error', [str(trace)], configuration=_config())
+    primary = sqlite3.OperationalError('controlled catalog read failure')
+    def failed_read(db, run_id):
+        raise primary
+    monkeypatch.setattr(tasks, '_task_lease_control', failed_read)
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
+    assert caught.value is primary
+    with closing(sqlite3.connect(str(workspace / 'catalog.sqlite'))) as db:
+        assert db.execute('SELECT status FROM window_task WHERE run_id=?', (task['run_id'],)).fetchone()[0] == 'failed'

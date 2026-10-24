@@ -1,12 +1,12 @@
-#include "unit_json.h"
-#include <fstream>
-#include <filesystem>
 #include "unit_source_residency.h"
+#include "unit_json.h"
 #include "unit_operations_detail.h"
 #include "unit_source_probe.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <filesystem>
+#include <fstream>
 
 using perfsage::facts::Store;
 using perfsage::unit::SourceResidency;
@@ -52,6 +52,52 @@ int main() {
         std::cout<<"unit_owned_facts sources=6 passes=3 no_recovery_reopen=1"<<std::endl;
     }catch(const std::exception& error){
         std::cerr<<"unit_owned_facts failure: "<<error.what()<<std::endl;return 2;
+    }
+    // Assigned rows and unassigned rows are projected separately. Both need
+    // frame names, but must not restore every evicted source twice.
+    {
+        using namespace perfsage::unit;
+        using perfsage::facts::Array;
+        using perfsage::facts::Object;
+        SourceSet sources;
+        sources.residency=std::make_shared<SourceResidency>(8,4);
+        unsigned reopens=0;
+        ScopePlan plan;auto directory=std::make_shared<FrameDirectory>();plan.frames=directory;
+        Array operations;
+        for(std::size_t i=0;i<8;++i) {
+            auto make_store=[i]{
+                Store store;
+                for(I call=0;call<2;++call)store.functions[7].push_back(perfsage::facts::Function{
+                    1000+call*2000,2000+call*2000,0,0,7,0,7,-1,
+                    "frame-"+std::to_string(i)+"-"+std::to_string(call),{},false,true});
+                return store;
+            };
+            auto store=std::make_shared<Store>(make_store());
+            SourceEntry entry;entry.owner=store;entry.store=store.get();entry.residency_index=i;
+            const auto id=std::to_string(i);
+            const auto* side=i%2?"baseline":"target";
+            entry.descriptor=Object{{"source_id",id},{"side",side}};
+            sources.entries.push_back(std::move(entry));
+            sources.residency->add(i,store,[&,make_store]{++reopens;return make_store();});
+            for(I call=0;call<2;++call) {
+                FrameDirectoryRow frame;frame.source_index=i;frame.tid=7;
+                frame.source_call=call;frame.frame_identity=call;
+                frame.start_ns=1000+call*2000;frame.end_ns=2000+call*2000;
+                frame.detection_state=1;directory->rows.push_back(frame);
+            }
+            operations.emplace_back(Object{{"source_id",id},{"side",side},
+                {"operation_name","assigned"},{"start_us",1},{"end_us",2},{"time_domain","trace"}});
+        }
+        const auto inventory=operation_analysis::build_operation_inventory(sources,plan,
+            EvidenceSet{},Object{{"operations",operations}},ControlView{});
+        const auto& rows=inventory.document.at("operation_frame_observations").at("rows").items();
+        assert(rows.size()==16);
+        for(std::size_t i=0;i<rows.size();++i)
+            assert(rows[i].at("name").text()=="frame-"+std::to_string(i/2)+"-"+std::to_string(i%2));
+        assert(inventory.document.at("assigned_frames").integer()==8);
+        assert(inventory.document.at("unassigned_frames").integer()==8);
+        std::cout<<"operation_name_projection sources=8 frames=16 reopens="<<reopens<<std::endl;
+        assert(reopens<=8);
     }
     // Version operation binding only needs descriptors. It must not reopen
     // evicted event stores while indexing source/case/side identities.

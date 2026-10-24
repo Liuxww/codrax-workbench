@@ -17,26 +17,31 @@ def allocated_workers(job, deployment_workers=None):
     return max(1,int(deployment_workers if deployment_workers is not None else runtime_limits()['workers']))
 
 
-def analysis_trace_count(store,request):
+def analysis_trace_count(store,request,*,only_side=None):
     """Frozen input observations, not unique content; None means incomplete discovery."""
     cases=selected_cases(request)
-    from .case_selection import item_case,entry_case,asset_cases
+    from .case_selection import item_case,entry_case,asset_cases,platform_allows_case
     with store.db() as db:
-        rows=[db.execute('SELECT manifest,request FROM datasets WHERE id=?',(key,)).fetchone()
+        rows=[db.execute('SELECT id,manifest,request FROM datasets WHERE id=?',(key,)).fetchone()
               for key in request['dataset_ids']]
     count=0
     for row in rows:
         if not row:return None
         frozen=json.loads(row['request']);manifest=json.loads(row['manifest'] or '{}')
+        def allowed(name,side):
+            side=request.get('dataset_roles',{}).get(row['id'],side)
+            if only_side is not None and side!=only_side:return False
+            return (not cases or name in cases) and platform_allows_case(request,name,
+                side)
         if frozen.get('version_groups'):
-            count+=sum(item['kind']=='trace' and (not cases or item_case(item) in cases)
+            count+=sum(item['kind']=='trace' and allowed(item_case(item),group.get('side'))
                        for group in frozen['version_groups'] for item in group['items'])
         else:
             if not manifest.get('complete'):return None
             assets=asset_cases(frozen)
             entries=manifest.get('entries',[])
             traces=[entry for entry in entries if entry.get('kind','trace')=='trace' and
-                    (not cases or entry_case(entry,assets) in cases)]
+                    allowed(entry_case(entry,assets),entry.get('side'))]
             count+=len(traces)
             if any(entry.get('kind')=='windows' for entry in entries):return None
     return count
@@ -53,7 +58,7 @@ def worker_demand(store,job,request,deployment_workers=None):
     if windows:
         return min(requested,max(1,len(windows)))
     count=analysis_trace_count(store,request)
-    if count is not None and count>0:return min(requested,count)
+    if count is not None:return min(requested,max(1,count))
     with store.db() as db:
         rows=[db.execute('SELECT manifest,request FROM datasets WHERE id=?',(key,)).fetchone()
               for key in request['dataset_ids']]

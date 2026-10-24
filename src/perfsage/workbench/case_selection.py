@@ -43,6 +43,24 @@ def entry_case(entry,assets):
     return identity['test_case_name'] if identity else assets.get(entry['asset_id'])
 
 
+def platform_allows_case(request,name,side=None):
+    """Execution-only input policy; leave the selectable catalog unchanged."""
+    if not name:return True
+    config=request.get('configuration',{})
+    platforms=request.get('frame_platform_by_side',config.get('frame_platform_by_side',{})) or {}
+    platform=platforms.get(side,request.get('frame_platform',config.get('frame_platform','all')))
+    if platform=='guest':return '_DH' in name
+    if platform=='harmony':return '_DH' not in name
+    return True
+
+
+def has_platform_case_filter(request):
+    config=request.get('configuration',{})
+    platforms=request.get('frame_platform_by_side',config.get('frame_platform_by_side',{})) or {}
+    return any(value in ('guest','harmony') for value in
+               [request.get('frame_platform',config.get('frame_platform')), *platforms.values()])
+
+
 def choices(request,manifest):
     assets=asset_cases(request)
     names={item_case(item) for group in request.get('version_groups',[]) for item in group['items'] if item['kind']=='trace'}

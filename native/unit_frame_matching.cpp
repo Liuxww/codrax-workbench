@@ -576,7 +576,6 @@ A project_operation_timeline_events(const SourceSet& sources,const ScopePlan& pl
         check_cancelled(control);
         if(operation.side=="baseline"&&std::binary_search(plan.comparison_count_only_operations.begin(),plan.comparison_count_only_operations.end(),operation.identity))continue;
         if(!operation.start_ns||!operation.end_ns||operation.source_index>=sources.entries.size())continue;
-        const auto& source=sources.acquire(operation.source_index);if(!source.store)continue;
         auto app=first_string(operation.scope,{"application","application_name","app_name"});
         const auto& tids=operation_threads[{operation.source_index,operation.identity}];
         const auto* counts=array(get(plan.frame_inventory,"source_counts"));
@@ -586,6 +585,7 @@ A project_operation_timeline_events(const SourceSet& sources,const ScopePlan& pl
             if(apps&&apps->size()==1)app=string(&apps->front());
         }
         if(app.empty())continue;
+        const auto& source=sources.acquire(operation.source_index);if(!source.store)continue;
         const auto key=std::make_pair(operation.source_index,app);
         auto found=extracted.find(key);
         if(found==extracted.end())found=extracted.emplace(key,observed_events(V::array(),*source.store,app,source_app_threads[key],0,false)).first;
