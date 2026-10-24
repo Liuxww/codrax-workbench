@@ -36,7 +36,11 @@ def validate_snapshot(value):
     messages=value.get('messages',[])
     if not isinstance(messages,list) or len(messages)>MAX_MESSAGES:raise WorkbenchError('invalid_conversation')
     for row in messages:
-        if not isinstance(row,dict) or not {'role','content'}<=set(row) or set(row)-{'role','content','statistics','report_job_id','sources'} or row['role'] not in ('user','assistant') or not isinstance(row['content'],str) or len(row['content'])>32768:raise WorkbenchError('invalid_conversation')
+        if not isinstance(row,dict) or not {'role','content'}<=set(row) or set(row)-{'role','content','statistics','report_job_id','sources','tool_calls'} or row['role'] not in ('user','assistant') or not isinstance(row['content'],str) or len(row['content'])>32768:raise WorkbenchError('invalid_conversation')
+        if 'tool_calls' in row:
+            from .agent_tool_calls import validate_tool_calls
+            if row['role'] != 'assistant':raise WorkbenchError('invalid_conversation')
+            validate_tool_calls(row['tool_calls'])
         if 'sources' in row:
             from .report_references import validate_sources
             if row['role']!='assistant':raise WorkbenchError('invalid_conversation')

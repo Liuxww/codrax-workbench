@@ -33,6 +33,11 @@ try:
    if mode=='call_hang':time.sleep(120)
    count+=1
    value={'query':request['params']['arguments']['query'],'count':count,'marker':os.environ.get('SYNTHETIC_MARKER'),'pid':os.getpid()}
+   if mode=='read_trace':
+    import hashlib
+    with open(value['query'],'rb') as source:raw=source.read()
+    value.update(source_size=len(raw),source_sha256=hashlib.sha256(raw).hexdigest())
+    with open(record+'.calls','a') as calls:calls.write(json.dumps(value)+'\\n')
    result={'content':[{'type':'text','text':json.dumps(value)}],'isError':False}
   else:result={}
   print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
@@ -207,7 +212,11 @@ def test_full_isolated_agent_uses_real_stdio_tool(stdio_server,model_server):
         return [event async for event in agent_process.reply({'enabled':True,'mcp_servers':{'peer':settings()}},
             model,'use stdio',[],'inquiry',{},lambda:None)]
     result=asyncio.run(run())[-1]['result']
-    assert result=={'provider':'langchain','reply':'synthetic completed'}
+    assert result['provider']=='langchain' and result['reply']=='synthetic completed'
+    assert len(result['tool_calls']) == 1
+    assert result['tool_calls'][0]['server'] == 'peer'
+    assert result['tool_calls'][0]['tool'] == 'lookup'
+    assert result['tool_calls'][0]['status'] == 'succeeded'
     assert len(starts(record))==1
     assert any(row['role']=='tool' and 'synthetic' in str(row['content']) for row in requests[-1]['messages'])
     assert all('erase' not in tool['function']['name'] for tool in requests[0]['tools'])

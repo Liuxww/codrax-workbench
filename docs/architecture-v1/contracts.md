@@ -1,5 +1,30 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-24 追问流式过程与 MCP 源文件分析
+
+追问允许把当前账号有 raw_trace.read 权限的已登记 Trace 源文件交给同机 stdio MCP
+分析，不允许创建、提交或重跑 codrax 分析任务。本节覆盖此前追问一概禁止源 Trace
+交接的约束；C++ 根因、统计、预算版本和分析输出不变。
+附件复用既有输入接入和准备，登记数据集不是创建分析任务。list_resources 在开启同机
+MCP 源文件能力时附带有界 trace_files 资产ID；list_trace_files 按数据集分页，
+get_trace_source 仅接受资产ID，在父进程复用 validate_manifest_entry 的授权路径、文件身份
+和摘要校验，再返回本机路径/大小/身份。共享不可变文件的身份键明确标注 immutable 类型，
+不冒充内容 SHA256；只有内容摘要身份返回 sha256。原始字节不进入模型上下文，不新建文件副本。
+父进程调用前后复核权限，取消时中断身份检查并等待检查线程退出；未准备、变化、删除或
+越权的文件明确失败。仅同机 stdio 暴露这两个入口；远程 HTTP MCP 的上传/下载桥未实现。
+路径交接后的再次开读由 MCP 负责；若文件可能变更，MCP 应核对返回的大小/摘要。
+
+HTTP NDJSON 先发送 received，再发送 status、heartbeat、provisional text、tool_call 和 result。
+invoke 对每次真实工具调用发送 running 与 succeeded/failed/interrupted 的同ID事件，父进程
+验证状态转换并在结果附加最多六条 tool_calls。记录仅含 id/kind/server/tool/status/elapsed_seconds，
+不含参数、文件路径、凭据或工具返回数据。异常前排空已入队事件，避免失败记录被最终错误吞掉。
+页面显示增量正文和待校验状态；只有 result 进入正式答案及模型历史。失败/取消保留未校验提示，
+没有终态的调用显示结果未知。工具记录随私有对话快照保存并恢复，旧快照缺少该字段仍兼容；
+记录是会话展示数据，不作为不可篡改的审计凭证。页面切换不把迟到事件写入别的对话。
+MCP 的原白名单、工具超时和配置不改写，不自动强制选择某个工具；具体分析参数由工具 schema
+约束，不编造参数。MCP 返回结论标明工具来源，不冒充 codrax 已发布报告引用。
+
+
 ## 2026-10-24 dev/ino 转换请求范围
 
 有 IO 等待的已准入 scope，其 kernel_wait_context.io_requests 以同线程完整 exact

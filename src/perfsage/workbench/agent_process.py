@@ -8,6 +8,7 @@ import time
 
 from .contracts import WorkbenchError
 from .agent_limits import TURN_SECONDS
+from .agent_tool_calls import validate_tool_calls
 
 MEMORY_BYTES = 1024 * 1024 * 1024
 CPU_SECONDS = 30
@@ -86,7 +87,11 @@ def _worker(connection):
                 return await call('read_report',dict(job_id=job_id,question=question,
                     **({'excerpt_id':excerpt_id} if excerpt_id else {}),**({'filters':filters} if filters is not None else {})))
             async def prepare():return await call('prepare_task', {})
+            async def trace_files(dataset_id, after=''):return await call('list_trace_files',dict(dataset_id=dataset_id,after=after))
+            async def trace_source(asset_id):return await call('get_trace_source',dict(asset_id=asset_id))
             handlers = dict(list_resources=resources, read_report=report)
+            if value.get('trace_sources'):
+                handlers.update(list_trace_files=trace_files,get_trace_source=trace_source)
             if value['mode'] == 'task':handlers['prepare_task'] = prepare
             async for event in reply(value['configuration'], value['model'], value['message'], value['history'],
                                      value['mode'], handlers, lambda: None):
@@ -169,6 +174,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     observed = {}
     trusted_plan = None
     calls = 0
+    tool_calls = []
     started_at=time.monotonic()
     phase='spawn'
     try:
@@ -211,15 +217,17 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 initialized = True
                 phase='component_loading'
                 await asyncio.to_thread(_send, parent, dict(configuration=configuration, model=model_settings,
-                    message=message, history=history, mode=mode))
+                    message=message, history=history, mode=mode,
+                    trace_sources=mode=='inquiry' and all(name in handlers for name in ('list_trace_files','get_trace_source'))))
             elif kind == 'call' and initialized:
                 name, arguments = packet.get('name'), packet.get('arguments')
                 phase='tool_'+str(name)
                 calls += 1
                 if calls > 6:raise WorkbenchError('agent_budget_exceeded', 429)
-                if name not in ('list_resources', 'read_report', 'prepare_task') or name not in handlers:
+                if name not in ('list_resources', 'read_report', 'prepare_task', 'list_trace_files', 'get_trace_source') or name not in handlers:
                     raise WorkbenchError('agent_read_only', 403)
                 if name == 'prepare_task' and mode != 'task':raise WorkbenchError('agent_read_only', 403)
+                if name in ('list_trace_files','get_trace_source') and mode != 'inquiry':raise WorkbenchError('agent_read_only', 403)
                 if not isinstance(arguments, dict):raise WorkbenchError('invalid_agent_query')
                 try:
                     if name == 'prepare_task' and trusted_plan is not None:
@@ -244,9 +252,23 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                         event['result'] = dict(trusted_plan, provider='langchain', execution='confirm')
                     else:
                         event['result'] = references.finish(event['result']['reply'])
+                    if tool_calls:
+                        event['result']['tool_calls'] = tool_calls
                     yield event
                     return
-                if event.get('type') not in ('status', 'text', 'heartbeat'):
+                if event.get('type') == 'tool_call':
+                    record = validate_tool_calls([event.get('call')])[0]
+                    previous = next((row for row in tool_calls if row['id'] == record['id']), None)
+                    if previous is None:
+                        if record['status'] != 'running' or len(tool_calls) >= 6:
+                            raise WorkbenchError('invalid_agent_response', 503)
+                        tool_calls.append(dict(record))
+                    else:
+                        if (previous['status'] != 'running' or record['status'] == 'running'
+                                or any(previous[key] != record[key] for key in ('kind', 'server', 'tool'))):
+                            raise WorkbenchError('invalid_agent_response', 503)
+                        previous.update(record)
+                if event.get('type') not in ('status', 'text', 'heartbeat', 'tool_call'):
                     raise WorkbenchError('invalid_agent_response', 503)
                 yield event
             elif kind == 'error':

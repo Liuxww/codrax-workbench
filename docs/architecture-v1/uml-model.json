@@ -2001,10 +2001,12 @@
       "implementation": "workbench/app.py + web/app.js; implemented phase 1",
       "members": [
         "public modes: platform assistant (task) | inquiry (langchain); no framework branding in UI",
-        "platform assistant -> existing intent / action executor; inquiry -> bounded read-only process",
+        "platform assistant -> existing intent / action executor; inquiry -> bounded report/MCP process without codrax job submission",
         "actor authentication + CSRF; per-tool session validation and independent capacity",
         "retired conversations project to current modes without deleting transcripts",
-        "retired deployment key ignored; no LibreChat routes, launcher or service dependency"
+        "retired deployment key ignored; no LibreChat routes, launcher or service dependency",
+        "NDJSON received/status/text/tool_call/result; text provisional until result; failed/cancelled partials excluded from model history",
+        "private conversation messages retain bounded tool_calls metadata only; server/tool/status/elapsed, no arguments or results"
       ]
     },
     "AgentProcessBoundary": {
@@ -2012,11 +2014,12 @@
       "implementation": "workbench/agent_process.py + processes.WindowsJob",
       "members": [
         "one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft",
-        "1GiB/child; one allowed logical CPU; normal scheduling priority avoids batch starvation; 30 CPU seconds; 120 wall seconds",
+        "1GiB/child; one allowed logical CPU; normal scheduling priority avoids batch starvation; 30 CPU seconds; shared 600 wall seconds",
         "Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied",
         "cancel/timeout/revocation closes and reaps child; no scheduler or Store passed",
         "bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent-side",
-        "observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup"
+        "observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup",
+        "validate tool_call running-to-terminal transitions; attach actual bounded invocation records to final response"
       ]
     },
     "LangChainRuntime": {
@@ -2024,21 +2027,22 @@
       "implementation": "workbench/agent_chat.py",
       "members": [
         "reply(config, model, message, history, mode, authorized_handlers): async events",
-        "inquiry: read tools only; task: existing planner draft, confirmation required",
-        "2 concurrent at gateway; 120s; 4 model calls; 6 tools; LangSmith tracing disabled",
+        "inquiry: authorized read/reference tools and configured MCP Trace analysis; task: existing planner draft, confirmation required",
+        "2 concurrent at gateway; 600s; 4 model calls; 6 tools; LangSmith tracing disabled",
         "operator MCP read-only allowlist; no task credentials forwarded",
         "parallel prepare_task: one delegated draft per run; every call counts toward tool budget",
         "MCP aliases: bounded dedicated namespace + identity digest; reject duplicate names",
-        "cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; total 120s deadline",
+        "cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; shared 600s deadline",
         "MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget",
         "local report citations checked against actual tool results in child and parent; structured sources and durable inquiry focus",
         "automatic project_context and performance_knowledge per turn; read_knowledge reuses bundled cards, optimization checks and bounded research retrieval, no MCP dependency",
-        "knowledge source paths and official URLs are separate from numbered measured report citations; preserve pending/design qualifications"
+        "knowledge source paths and official URLs are separate from numbered measured report citations; preserve pending/design qualifications",
+        "invoke emits bounded tool_call metadata before and after operation, including failure; pending terminal events drain before errors"
       ]
     },
     "AgentQueryTools": {
       "kind": "module",
-      "implementation": "workbench/agent_queries.py + report_answers.py + report_query_session.py + report_index.py + report_references.py",
+      "implementation": "workbench/agent_queries.py + agent_trace_sources.py + report_answers.py + report_query_session.py + report_index.py + report_references.py",
       "members": [
         "resources(store, authorize, selection, message): bounded existing metadata",
         "read_report(store, authorize, job, question): published artifact identity and hash",
@@ -2046,7 +2050,9 @@
         "report_context bounded raw-text buffer; stable hash/ordinal source references; exact excerpt_id requery across turns",
         "publication builds report-query.sqlite3 with shared ReportExcerpts and ResultReader; registered internal artifact, full hash verification before sealing file identities",
         "read_report filters: observation_id/source_id/thread_id/side/half-open ns window/after; stored frame and thread measurements only, no causal recomputation",
-        "existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup"
+        "existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup",
+        "list_trace_files(dataset_id,after): bounded registered Trace IDs, raw_trace.read authorization; no arbitrary path input",
+        "get_trace_source(asset_id): existing validate_manifest_entry identity/path gate; local source path for stdio MCP; cancel and join verification thread; no codrax jobs"
       ]
     },
     "ReductionRowMap": {

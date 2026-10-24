@@ -28,6 +28,9 @@ def model_server():
             if any(row['role'] == 'tool' for row in body['messages']):
                 report=any(row['role']=='tool' and 'excerpt_id' in row.get('content','') for row in body['messages'])
                 delta, finish = {'content': 'synthetic completed[1]' if report else 'synthetic completed'}, 'stop'
+            elif body['messages'][-1]['content'] == 'trace-source':
+                delta,finish={'tool_calls':[dict(index=0,id='source-call',type='function',function=dict(
+                    name='get_trace_source',arguments=json.dumps({'asset_id':'asset-synthetic'})))]},'tool_calls'
             elif body['messages'][-1]['content'] in ('report-followup','frame-followup'):
                 arguments=dict(job_id='job-'+'a'*32,question='布局',excerpt_id='b'*64+':2')
                 if body['messages'][-1]['content']=='frame-followup':arguments['filters']=dict(thread_id=7,side='target',start_ns=20,end_ns=40)
@@ -66,7 +69,10 @@ def test_spawned_agent_uses_parent_tools_and_reaps_child(model_server, mode):
             'synthetic question', [], mode, dict(list_resources=resources, prepare_task=prepare), lambda: None)]
     result = asyncio.run(run())[-1]['result']
     if mode == 'inquiry':
-        assert result == dict(provider='langchain', reply='synthetic completed')
+        assert result['provider'] == 'langchain' and result['reply'] == 'synthetic completed'
+        assert len(result['tool_calls']) == 1
+        assert result['tool_calls'][0]['tool'] == 'list_resources'
+        assert result['tool_calls'][0]['status'] == 'succeeded'
         assert calls == ['read']
         assert all(t['function']['name'] != 'prepare_task' for t in requests[0]['tools'])
     else:
@@ -150,6 +156,24 @@ def test_cancelled_packet_wait_does_not_steal_the_next_rpc_reply():
             assert await asyncio.wait_for(agent_process._receive_async(receiver),1)=={'packet':2}
         finally:sender.close();receiver.close()
     asyncio.run(run())
+
+
+def test_spawned_inquiry_uses_only_parent_authorized_source_reference(model_server):
+    model, _, _, requests = model_server
+    called = []
+    async def source(asset_id):
+        called.append(asset_id)
+        return dict(asset_id=asset_id,path='/authorized/source.trace',size=31)
+    async def files(dataset_id,after=''):return dict(files=[])
+    async def run():
+        return [event async for event in agent_process.reply({'enabled':True,'mcp_servers':{}},model,
+            'trace-source',[],'inquiry',dict(list_trace_files=files,get_trace_source=source),lambda:None)]
+    result=asyncio.run(run())[-1]['result']
+    assert called==['asset-synthetic']
+    assert result['tool_calls'][0]['tool']=='get_trace_source'
+    assert result['tool_calls'][0]['status']=='succeeded'
+    assert '/authorized/source.trace' not in json.dumps(result['tool_calls'])
+    assert all(tool['function']['name']!='prepare_task' for tool in requests[0]['tools'])
 
 
 def _memory_probe(connection):

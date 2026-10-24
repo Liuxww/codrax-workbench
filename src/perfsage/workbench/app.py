@@ -509,8 +509,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
         message,history=agent_runtime.validate_message(value)
         mode=value.get('mode','inquiry')
-        if mode=='inquiry' and value.get('attachment_ids'):
-            raise WorkbenchError('invalid_agent_query',message='追问模式不接收待分析附件。')
+        attachment_ids=value.get('attachment_ids',[])
+        if (not isinstance(attachment_ids,list) or len(attachment_ids)>8
+                or any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachment_ids)):
+            raise WorkbenchError('invalid_assistant_attachments')
+        for identity in attachment_ids:resource(request,'datasets',identity,'raw_trace.read')
         if not agent_config['enabled'] or not agent_runtime.available():
             raise WorkbenchError('agent_unavailable',503,message='追问模式尚未启用或未安装，请使用平台助手。')
         if not agent_capacity.acquire(blocking=False):
@@ -522,7 +525,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         inquiry_context=value.get('inquiry_context')
         report_queries=None
         async def list_resources():
-            context=await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),message)
+            context=await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),message,attachment_ids,bool(trace_handlers))
             if inquiry_context:
                 for job_id in inquiry_context['job_ids']:resource(request,'jobs',job_id,'report.read')
                 context['inquiry_context']=inquiry_context
@@ -560,6 +563,26 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             result=await assistant_plan(request)
             return dict(result,execution='confirm',message='以下为经原助手校验的操作建议，请核对后在界面确认。')
         released=False
+        from .agent_mcp import transport as mcp_transport
+        trace_handlers={}
+        if mode=='inquiry' and any(mcp_transport(server)=='stdio' for server in agent_config['mcp_servers'].values()):
+            from .agent_trace_sources import list_trace_files as trace_files,get_trace_source as trace_source
+            async def list_trace_files(dataset_id,after=''):
+                return await run_in_threadpool(trace_files,store,authorize,dataset_id,after)
+            async def get_trace_source(asset_id):
+                import asyncio
+                import anyio
+                from threading import Event
+                cancelled=Event()
+                worker=asyncio.create_task(asyncio.to_thread(trace_source,store,authorize,asset_id,cancelled.is_set))
+                try:return await asyncio.shield(worker)
+                finally:
+                    cancelled.set()
+                    with anyio.CancelScope(shield=True):await asyncio.gather(worker,return_exceptions=True)
+            trace_handlers=dict(list_trace_files=list_trace_files,get_trace_source=get_trace_source)
+        if mode=='inquiry' and attachment_ids and not trace_handlers:
+            agent_capacity.release()
+            raise WorkbenchError('agent_mcp_unavailable',503,message='Trace 附件分析需要配置可读取源文件的同机 stdio MCP；不会提交 codrax 分析任务。')
         def release():
             nonlocal released
             if not released:released=True;agent_capacity.release()
@@ -568,7 +591,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 yield dict(type='status',phase='processing',message='正在调查…')
                 from .agent_process import reply as isolated_agent_reply
                 source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,
-                    dict(list_resources=list_resources,read_report=read_report,**({'prepare_task':prepare_task} if mode=='task' else {})),check_session)
+                    dict(list_resources=list_resources,read_report=read_report,**trace_handlers,**({'prepare_task':prepare_task} if mode=='task' else {})),check_session)
                 try:
                     async for event in source:yield event
                 finally:await source.aclose()
@@ -583,6 +606,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         async def encoded():
             iterator=events()
             try:
+                yield json.dumps(dict(type='status',phase='received',message='已收到追问，正在准备…'),ensure_ascii=False)+'\n'
                 async for event in iterator:yield json.dumps(event,ensure_ascii=False)+'\n'
             finally:await iterator.aclose()
         if not stream:

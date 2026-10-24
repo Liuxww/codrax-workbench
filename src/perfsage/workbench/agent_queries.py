@@ -5,9 +5,9 @@ from .contracts import WorkbenchError
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 
 
-def resources(store, authorize, selected_job_id, message):
+def resources(store, authorize, selected_job_id, message, attachment_ids=(), include_trace_files=False):
     from .assistant_actions import resource_context
-    context = resource_context(store, selected_job_id, [], message)
+    context = resource_context(store, selected_job_id, list(attachment_ids), message)
     context.pop('accounts', None)
     with store.db() as db:
         for item in context['jobs']:
@@ -16,6 +16,11 @@ def resources(store, authorize, selected_job_id, message):
         for item in context['datasets']:
             row = db.execute('SELECT project_id FROM datasets WHERE id=?', (item['id'],)).fetchone()
             authorize(row['project_id'], 'read')
+            if include_trace_files:
+                authorize(row['project_id'], 'raw_trace.read')
+                files=db.execute("SELECT id,name,size FROM assets WHERE dataset_id=? AND available=1 AND kind='trace' ORDER BY id LIMIT 6",(item['id'],)).fetchall()
+                item['trace_files']=[dict(asset_id=file['id'],name=file['name'],size=file['size']) for file in files[:5]]
+                item['trace_files_truncated']=len(files)>5
     return context
 
 

@@ -7,11 +7,12 @@ const c1={id:'one',provider:'langchain',title:'已有对话',history:[],attachme
 const c2={id:'two',provider:'langchain',title:'另一对话',history:[],attachments:[],selectedJob:other};
 const state={generation:1,assistantConversation:'one',selectedJob:other};
 const calls=[],answers=[],rendered=[],opened=[];
-function node(tag,text,className=''){return {tag,textContent:text||'',className,dataset:{},children:[],append(...items){this.children.push(...items);},setAttribute(){}};}
+function node(tag,text,className=''){return {tag,textContent:text||'',className,dataset:{},children:[],append(...items){this.children.push(...items);},setAttribute(){},replaceWith(next){this.replaced=next;}};}
 const context={state,assistantConversations:[c1,c2],TextEncoder,AbortController,ReadableStream:undefined,
   $:()=>({}),node,button:(label,click)=>({label,click}),rows:(data)=>data.items,
   renderConversationList(){},updateAssistantComposer(){},saveAssistantConversation(){},persistConversation(){},guarded:fn=>fn(),
   assistantActivity:()=>({update(){},finish(){}}),
+  uploadAssistantAttachments:async()=>{},
   assistantMessage:text=>{const answer=node('div',text);rendered.push(answer);return answer;},
   openReport:(...args)=>opened.push(args),
   request:async(path,options)=>{calls.push({path,body:options?.body,timeout_ms:options?.timeout_ms});return await answers.shift();}};

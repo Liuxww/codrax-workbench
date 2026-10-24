@@ -53,6 +53,20 @@ def test_report_cards_persist_only_task_identity():
     with pytest.raises(WorkbenchError):validate_snapshot({'messages':[dict(row,role='user')]})
 
 
+def test_tool_call_records_roundtrip_without_executable_or_private_payload(tmp_path):
+    store, chats, owner, _ = setup(tmp_path)
+    call = dict(id=1, kind='mcp', server='internal', tool='lookup', status='succeeded', elapsed_seconds=.25)
+    snapshot = {'provider':'langchain', 'messages':[dict(role='assistant', content='已完成', tool_calls=[call])]}
+    chats.save(owner, 'tool-call-chat', 0, snapshot)
+    assert chats.get(owner, 'tool-call-chat')['snapshot']['messages'][0]['tool_calls'] == [call]
+    for bad in (dict(call, args={'token':'secret'}), dict(call, result='private'),
+                dict(call, elapsed_seconds=float('nan')), dict(call, status='invented')):
+        with pytest.raises(WorkbenchError):
+            validate_snapshot({'messages':[dict(role='assistant', content='answer', tool_calls=[bad])]})
+    with pytest.raises(WorkbenchError):
+        validate_snapshot({'messages':[dict(role='user', content='question', tool_calls=[call])]})
+
+
 def test_schema_two_migrates_without_losing_existing_data(tmp_path):
     store,chats,first,_=setup(tmp_path)
     with store.db(write=True) as db:

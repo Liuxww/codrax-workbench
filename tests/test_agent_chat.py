@@ -52,6 +52,9 @@ def test_actual_langchain_loop_uses_read_query_and_never_returns_model_action(fa
         return {'jobs': []}
     events = collect({'list_resources':resources})
     assert sum(event.get('phase') == 'waiting_model' for event in events) == 2
+    records = [event['call'] for event in events if event['type'] == 'tool_call']
+    assert [row['status'] for row in records] == ['running', 'succeeded']
+    assert records[-1]['kind'] == 'builtin' and records[-1]['tool'] == 'list_resources'
     assert calls == ['read']
     assert events[-1]['result'] == {'provider':'langchain','reply':'{"action":"submit_analysis"}'}
     assert 'plan' not in events[-1]['result']
@@ -202,6 +205,27 @@ def test_mcp_allowlist_excludes_other_remote_tools(fake_model, monkeypatch,disco
     if discover:config['mcp_servers']['internal'].pop('allowed_tools')
     events=collect({},config=config)
     assert calls==['42'] and events[-1]['result']['reply']=='42'
+    records = [event['call'] for event in events if event['type'] == 'tool_call']
+    assert [row['status'] for row in records] == ['running', 'succeeded']
+    assert records[-1]['server'] == 'internal' and records[-1]['tool'] == 'lookup'
+    assert records[-1]['kind'] == 'mcp' and records[-1]['elapsed_seconds'] >= 0
+
+
+def test_failed_tool_emits_terminal_record_before_error_without_argument_data(fake_model):
+    install, AI = fake_model
+    install([AI(content='', tool_calls=[dict(name='list_resources', args={}, id='call1')])])
+    async def failed():
+        raise RuntimeError('private-tool-result-and-credential')
+    events = []
+    async def run():
+        async for event in agent_chat.reply({'enabled': True, 'mcp_servers': {}}, MODEL,
+                                           'synthetic question', [], 'inquiry', {'list_resources': failed}, lambda: None):
+            events.append(event)
+    with pytest.raises(WorkbenchError):
+        asyncio.run(run())
+    calls = [event['call'] for event in events if event['type'] == 'tool_call']
+    assert [row['status'] for row in calls] == ['running', 'failed']
+    assert 'private-tool-result-and-credential' not in json.dumps(events)
 
 
 @pytest.mark.parametrize('count',[0,2,129])
@@ -264,7 +288,7 @@ def test_http_auth_modes_and_original_task_planner_reuse(service,fake_model):
                       headers={'Origin':'http://testserver'}).json()
     headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
     assert client.post(route,json={'message':'hello'}).status_code==403
-    assert client.post(route,json={'message':'hello','attachment_ids':['private']},headers=headers).status_code==422
+    assert client.post(route,json={'message':'hello','attachment_ids':['private']},headers=headers).status_code==404
     install,AI=fake_model
     install([AI(content='',tool_calls=[dict(name='prepare_task',args={},id='task')]),AI(content='ready')])
     response=client.post(route,json={'mode':'task','message':'新建对话'},headers=headers)
