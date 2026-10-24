@@ -1,4 +1,5 @@
 #include "unit_scope_identity.h"
+#include "unit_oh_rs_frames.h"
 #include <cstddef>
 #include "unit_cross_frame_opportunities.h"
 #include "unit_startup_observations.h"
@@ -366,13 +367,13 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         const auto kind=observation_metric_kind(observation,descriptor.purpose);
         if(kind!="jank"&&kind!="jank_control"&&kind!="frame_population"&&kind!="basic_investigation")continue;
         const auto side=observation_side(observation).empty()&&descriptor.source_index<sources.entries.size()?
-            first_string(sources.entries[descriptor.source_index].descriptor,{"side","role"}):observation_side(observation);
+            first_string(sources.entries.at(descriptor.source_index).descriptor,{"side","role"}):observation_side(observation);
         if(side!="target"&&side!="baseline")continue;
         const auto id=observation_id(observation);
         if(id.empty())continue;
         CandidateRow row;row.index=i;row.id=id;row.source=observation_source_id(observation);
         if(row.source.empty()&&descriptor.source_index<sources.entries.size())
-            row.source=first_string(sources.entries[descriptor.source_index].descriptor,{"source_id","id"});
+            row.source=first_string(sources.entries.at(descriptor.source_index).descriptor,{"source_id","id"});
         row.side=side;row.start=descriptor.start_ns;row.end=descriptor.end_ns;
         row.duration=std::max<std::int64_t>(0,row.end-row.start);
         row.selected=(kind=="jank"||kind=="basic_investigation")&&side=="target"&&observation_selected(observation);
@@ -620,7 +621,7 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
     if(!analysis_kind.empty()&&analysis_kind!="trace")include_normal_controls=false;
     for(std::size_t source_index=0;include_normal_controls&&source_index<sources.entries.size();++source_index) {
         check_cancelled(control);
-        const auto controls=normal_control_observations(sources.entries[source_index],scopes.metrics,control_limit,control);
+        const auto controls=normal_control_observations(sources.acquire(source_index),scopes.metrics,control_limit,control);
         for(const auto& observation:controls.items()) {
             const auto id=first_string(observation,{"observation_id"});
             const auto tid=int_at(observation,"thread_id"),start=int_at(observation,"start_ns"),end=int_at(observation,"end_ns");
@@ -702,7 +703,7 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         A ranges;for(const auto& range:request.ranges)
             ranges.emplace_back(O{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
         const auto source_id=request.source_index<sources.entries.size()?
-            first_string(sources.entries[request.source_index].descriptor,{"source_id","id"}):std::string();
+            first_string(sources.entries.at(request.source_index).descriptor,{"source_id","id"}):std::string();
         deep_requests.emplace_back(O{{"identity",request.identity},
             {"source_index",static_cast<std::int64_t>(request.source_index)},
             {"source_id",source_id.empty()?V():V(source_id)},{"thread_id",request.tid},
@@ -1005,17 +1006,19 @@ void project_frame_pairing_catalogue(V& result,const V& manifest) {
 // Historical review decisions are computed during population validation. This
 // projection associates those immutable decisions with the final adaptive groups;
 // it never infers resolution from an absent match or an unobserved mechanism.
-void project_group_history(V& result,const V& manifest) {
+void project_group_history(V& result,const V& manifest,bool projected=false) {
     auto* groups=get(result,"groups");auto* values=groups?std::get_if<A>(&groups->data):nullptr;
     if(!values)return;
     const auto* history=get(result,"history_reviews");
     const auto* selected=history?array(get(*history,"selected_runs")):nullptr;
     const auto* revisions=array(get(manifest,"selected_history"));
     const auto* reviews=history?array(get(*history,"reviews")):nullptr;
-    const auto* findings=array(get(result,"findings"));
-    std::map<std::string,std::vector<const V*>> finding_by_observation;
-    if(findings)for(const auto& finding:*findings)
-        finding_by_observation[str(finding,"observation_id")].push_back(&finding);
+    const ArrayFindingReader memory(result.at("findings"));
+    const FindingRowReader& findings=memory;
+    std::map<std::string,std::vector<std::size_t>> finding_by_observation;
+    std::size_t ordinal=0;
+    for(const auto& finding:findings)
+        finding_by_observation[str(finding,"observation_id")].push_back(ordinal++);
     const auto catalog=history_catalog_coverage(get(manifest,"selected_history_catalog"),
         history?get(*history,"selected_runs"):nullptr,revisions?get(manifest,"selected_history"):nullptr);
     const bool directory_complete=history_catalog_complete(catalog);
@@ -1024,17 +1027,18 @@ void project_group_history(V& result,const V& manifest) {
         std::map<std::string,V> impacts;
         std::set<std::string> members;
         if(const auto* rows=array(get(group,"members")))for(const auto& row:*rows)members.insert(string(&row));
-        std::vector<const V*> group_findings;
+        std::vector<std::size_t> group_positions;
         for(const auto& id:members) {
             const auto found=finding_by_observation.find(id);
             if(found!=finding_by_observation.end())
-                group_findings.insert(group_findings.end(),found->second.begin(),found->second.end());
+                group_positions.insert(group_positions.end(),found->second.begin(),found->second.end());
         }
+        const SelectedFindingReader group_findings(findings,group_positions);
         V group_identity;bool identity_seen=false;
-        for(const auto* finding:group_findings)
-            if(const auto* hypotheses=array(get(*finding,"hypotheses")))for(const auto& hypothesis:*hypotheses) {
+        for(const auto& finding:group_findings)
+            if(const auto* hypotheses=array(get(finding,"hypotheses")))for(const auto& hypothesis:*hypotheses) {
                 if(str(hypothesis,"mechanism")!=str(group,"mechanism"))continue;
-                auto identity=history_candidate_identity(hypothesis,*finding);
+                auto identity=projected?copy(get(hypothesis,"_reduction_history_identity")):history_candidate_identity(hypothesis,finding);
                 if(!identity_seen){group_identity=identity;identity_seen=true;}
                 else for(const auto* field:{"platform","application","metric_definition","object","rule_version"})
                     if(copy(get(group_identity,field)).json()!=copy(get(identity,field)).json())group_identity[field]=V();
@@ -1044,11 +1048,12 @@ void project_group_history(V& result,const V& manifest) {
         if(revisions)for(const auto& revision:*revisions) {
             const auto* signature=get(revision,"signature");if(!signature||!object(signature))continue;
             std::string relation="incompatible";
-            for(const auto* finding:group_findings) {
-                const auto* hypotheses=array(get(*finding,"hypotheses"));if(!hypotheses)continue;
+            for(const auto& finding:group_findings) {
+                const auto* hypotheses=array(get(finding,"hypotheses"));if(!hypotheses)continue;
                 for(const auto& candidate:*hypotheses) {
                     if(str(candidate,"mechanism")!=str(group,"mechanism"))continue;
-                    const auto value=history_comparison(history_candidate_identity(candidate,*finding),*signature);
+                    const auto identity=projected?copy(get(candidate,"_reduction_history_identity")):history_candidate_identity(candidate,finding);
+                    const auto value=history_comparison(identity,*signature);
                     if(value=="exact")relation=value;
                     else if(relation!="exact"&&(value=="compatible"||relation=="incompatible"))relation=value;
                 }
@@ -1150,15 +1155,18 @@ V source_identity(const V& source) {
 bool same_json(const V* left,const V* right) {
     return left&&right&&detail::canonical_value_equal(*left,*right);
 }
-void merge_record_array(V& destination,const V& source,const char* field,
+template<bool consume=false,class Source>
+void merge_record_array(V& destination,Source& source,const char* field,
         detail::RecordArrayMergeIndex* retained=nullptr) {
-    const auto* incoming=array(get(source,field));
+    auto* value=get(source,field);
+    auto* incoming=value?std::get_if<A>(&value->data):nullptr;
     if(!incoming)return;
     if(!has(destination,field))destination[field]=V::array();
     auto* existing=std::get_if<A>(&get(destination,field)->data);
     if(!existing)throw std::invalid_argument(std::string("unit business field is not an array: ")+field);
     detail::RecordArrayMergeIndex local;
-    (retained?*retained:local).append(*existing,*incoming);
+    if constexpr(consume)(retained?*retained:local).append(*existing,std::move(*incoming));
+    else (retained?*retained:local).append(*existing,*incoming);
 }
 
 // M02 global output owns only bounded references to already verified immutable
@@ -1221,7 +1229,7 @@ bool composed_elsewhere_field(std::string_view field) {
             "operation_comparisons","cross_frame_patterns","operation_frame_observations",
             "operation_execution_comparisons","history_reviews","ledgers","comparison_contract",
             "task_graph","frame_inventory","codrax","llm","io_conversion","status","run_id",
-            "analysis_fingerprint","analysis_generation"})if(field==name)return true;
+            "analysis_fingerprint","analysis_generation","oh_rs_analysis"})if(field==name)return true;
     return false;
 }
 V matching_legacy_analysis(const V& value,bool merge_only=false) {
@@ -2411,7 +2419,12 @@ V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
         if(!array(get(analysis,field)))analysis[field]=V::array();
     return V(O{{"receipt",std::move(receipt)},{"analysis",std::move(analysis)}});
 }
-V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V& frozen_input) {
+V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V& frozen_input,
+        const ControlView& control,ReductionFindings* finding_rows=nullptr) {
+    const auto phase=[&](const char* name){
+        check_cancelled(control);
+        if(control.progress)control.progress->enter(name);
+    };
     if(analyses.empty()) {
         V result=O{};
         const auto* manifest=get(frozen_input,"manifest");
@@ -2472,8 +2485,39 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
         return V(std::move(result));
     }
     V result;
+    phase("business_inventory");
     {const auto first=analyses.read(0);result=matching_legacy_analysis(*first);}
     if(!object(&result))throw std::invalid_argument("unit business analysis must be an object");
+    const auto consume_findings=[&](V& shard,bool deduplicate) {
+        if(!finding_rows)return;
+        auto* value=get(shard,"findings");auto* rows=value?std::get_if<A>(&value->data):nullptr;
+        if(!rows)return;
+        if(&shard!=&result) {
+            if(!has(result,"findings"))result["findings"]=A{};
+            if(!std::holds_alternative<A>(result.at("findings").data))
+                throw std::invalid_argument("unit business field is not an array: findings");
+        }
+        A projected;
+        for(auto& finding:*rows) {
+            check_cancelled(control);
+            if(finding_rows->append(finding,deduplicate)) {
+                auto view=grouping::business_finding_projection(finding);
+                const auto* original=array(get(finding,"hypotheses"));
+                auto& hypotheses=view["hypotheses"].items();
+                if(original)for(std::size_t i=0;i<original->size();++i)
+                    hypotheses.at(i)["_reduction_history_identity"]=history_candidate_identity((*original)[i],finding);
+                projected.push_back(std::move(view));
+            }
+            finding=V();
+        }
+        if(&shard==&result)*value=std::move(projected);
+        else {
+            auto& destination=result["findings"].items();
+            for(auto& finding:projected)destination.push_back(std::move(finding));
+            *value=A{};
+        }
+    };
+    consume_findings(result,false);
     // Inventory counts are additive only across distinct source identities.
     // Do not leave the first shard's totals in a multi-execution report.
     std::map<std::string,V> source_frames;std::set<std::string> inventory_applications;
@@ -2521,13 +2565,16 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
     // These six arrays only append in this loop. Drop all indexes before the
     // later global projections can replace or reorder any destination field.
     {
+    phase("business_row_merge");
     std::map<std::string,detail::RecordArrayMergeIndex> record_indexes;
     for(std::size_t i=1;i<analyses.size();++i) {
         V analysis;
         {const auto input=analyses.read(i);analysis=matching_legacy_analysis(*input,true);}
         if(!object(&analysis))throw std::invalid_argument("unit business analysis must be an object");
-        for(const auto* field:{"sources","metrics","metric_associations","findings","decisions","optimizations"})
-            merge_record_array(result,analysis,field,&record_indexes[field]);
+        for(const auto* field:{"sources","metrics","metric_associations","findings","decisions","optimizations"}) {
+            if(finding_rows&&std::string_view(field)=="findings")consume_findings(analysis,true);
+            else merge_record_array<true>(result,analysis,field,&record_indexes[field]);
+        }
         // Batch reports may add producer-specific business fields. Preserve
         // their exact rows while keeping aggregation identities explicit.
         for(const auto& [field,value]:std::get<O>(analysis.data)) {
@@ -2607,12 +2654,19 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
     if(str(frozen_input,"kind")=="trace") {
         const auto* manifest=get(frozen_input,"manifest");
         if(!manifest)throw std::invalid_argument("trace business result requires its frozen manifest");
+        phase("business_contracts");
         merge_unit_frame_contracts(result,analyses);
         merge_fragment_inventories(result,analyses);
-        project_business_result(result,*manifest);
+        phase("business_statistics");
+        if(finding_rows)project_business_result(result,*manifest,*finding_rows);
+        else project_business_result(result,*manifest);
+        phase("business_pairing");
         project_frame_pairing_catalogue(result,*manifest);
-        grouping::project_business_groups(result,manifest->at("config"));
-        project_group_history(result,*manifest);
+        phase("business_grouping");
+        if(finding_rows)grouping::project_business_groups_projected(result,manifest->at("config"),*finding_rows);
+        else grouping::project_business_groups(result,manifest->at("config"));
+        phase("business_history");
+        project_group_history(result,*manifest,finding_rows!=nullptr);
         if(const auto* status=get(reduction,"status")) {
             const auto value=string(status);
             // Reduction completeness describes evidence/validation coverage.
@@ -4267,7 +4321,7 @@ V project_operation_alignment(const OperationAlignmentAggregate& aggregate,
 
 V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const ControlView& control,
         const EvidenceMemoryReservation& history_header={},EvidenceMemoryReservation* completed_reservation=nullptr,
-        std::string_view workspace={}) {
+        std::string_view workspace={},ReductionFindings* finding_rows=nullptr) {
     if(completed_reservation)*completed_reservation={};
     check_cancelled(control);
     const auto* input_references=array(&ordered_receipt_refs);
@@ -4298,10 +4352,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         progress->notify();
     };
     const auto reduced=[&](){if(progress){++progress->reduced_units;progress->notify();}};
-    // The production Trace path snapshots verified bytes, then retains only
-    // the small inputs of the later summary consumers. Embedded/derived and
-    // startup/window contracts keep their established ownership and budgets.
-    const bool bounded_inputs=input_references->size()>1&&str(frozen_input,"kind")=="trace"&&
+    // All registered-file modes share the exact-byte verification barrier and
+    // private snapshots. Embedded/derived contracts retain their ownership.
+    const bool bounded_inputs=input_references->size()>1&&
         std::all_of(input_references->begin(),input_references->end(),[](const V& reference){
             return str(reference,"schema")=="native-analysis-unit-reference/1";
         });
@@ -4694,7 +4747,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         if(str(frozen_input,"kind")=="startup")
             startup_evidence_units.capture(reference,startup_capture_prior,control,
                 startup_host_grant?StartupEvidenceHostBudgetProof::complete_prior_verified:
-                    StartupEvidenceHostBudgetProof::unavailable);
+                    StartupEvidenceHostBudgetProof::unavailable,
+                bounded_inputs?&(*references)[position]:nullptr);
         if(business_analysis&&object(business_analysis)) {
             business_analyses.push_back(business_analysis,position);
             if(!independent_windows) {
@@ -5069,7 +5123,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             {"target_source_count",target_source_count},{"baseline_source_count",baseline_source_count},
             {"case_comparison_contracts",A{}}};
         if(progress)progress->enter("business_projection");
-        auto result=compose_business_result(business_analyses,reduction,frozen_input);
+        auto result=compose_business_result(business_analyses,reduction,frozen_input,control,finding_rows);
         for(auto& field:std::get<O>(summaries.data))result[field.first]=std::move(field.second);
         publish_unit_metadata(result,reduction);
         return result;
@@ -6301,9 +6355,22 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     operation_observation_rows.clear();operation_timeline_events.clear();operation_observation_coverage.clear();
     grouped_rows.clear();deep_observations.clear();deep_reference_rows.clear();representative_population.clear();
     saved_legacy_patterns.clear();history_review_shards.clear();
-    auto result=compose_business_result(business_analyses,reduction,frozen_input);
+    auto result=compose_business_result(business_analyses,reduction,frozen_input,control,finding_rows);
+    auto rs_frames=reduce_oh_rs_frames(business_analyses,control);
+    if(!rs_frames.null())result["oh_rs_analysis"]=std::move(rs_frames);
     if(str(frozen_input,"kind")=="startup"&&object(get(result,"startup_calculations"))) {
-        const auto startup_projection=merge_startup_observations(startup_evidence_units.view(),
+        auto startup_units=startup_evidence_units.view();
+        struct StartupSnapshotView {const ReductionInputStore* snapshots;const A* references;};
+        const StartupSnapshotView startup_snapshots{&snapshots,references};
+        if(bounded_inputs) {
+            startup_units.loader_context=&startup_snapshots;
+            startup_units.load=[](const void* context,const V* reference)->std::shared_ptr<const V> {
+                const auto& view=*static_cast<const StartupSnapshotView*>(context);
+                const auto position=std::size_t(reference-view.references->data());
+                return std::make_shared<const V>(view.snapshots->load(position));
+            };
+        }
+        const auto startup_projection=merge_startup_observations(startup_units,
             result["startup_calculations"],completed_optional_reservation,control,
             StartupEvidenceProof::source_disjoint_units_verified);
         completed_optional_reservation=combine_evidence_reservations(completed_optional_reservation,startup_projection.reservation);
@@ -6342,7 +6409,7 @@ Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_inpu
     return reduce_receipts(ordered_receipt_refs,frozen_input,control,nullptr);
 }
 static Value reduce_receipts_with_storage(const Value& ordered_receipt_refs,const Value& frozen_input,
-        const ControlView& control,EvidenceMemoryReservation* completed,std::string_view workspace) {
+        const ControlView& control,EvidenceMemoryReservation* completed,std::string_view workspace,ReductionFindings* finding_rows=nullptr) {
     if(completed)*completed={};
     const auto* history=operation_analysis::get(frozen_input,"history_summary_input");
     const bool independent_windows=operation_analysis::str(frozen_input,"kind")=="fence-gap";
@@ -6352,7 +6419,7 @@ static Value reduce_receipts_with_storage(const Value& ordered_receipt_refs,cons
     // Always capture the SAME old implementation's completed reservations.
     // The no-H02 branch still has exactly its original zero history prior.
     auto result=operation_analysis::reduce_receipts(ordered_receipt_refs,frozen_input,control,
-        history_header,&completed_reservation,workspace);
+        history_header,&completed_reservation,workspace,finding_rows);
     // History is a run-level frozen population, never a sum of case copies.
     if(!independent_windows)if(const auto* input=operation_analysis::get(frozen_input,"history_summary_input")) {
         if(control.progress)control.progress->enter("history_projection");
@@ -6384,7 +6451,12 @@ static Value reduce_receipts_with_storage(const Value& ordered_receipt_refs,cons
     if(control.progress)control.progress->enter("explanation_projection");
     if(std::holds_alternative<facts::Object>(frozen_input.data)) {
         const auto& manifest=frozen_input.at("manifest");
-        if(std::holds_alternative<facts::Object>(manifest.data))project_native_frame_explanations(result,manifest,control);
+        if(std::holds_alternative<facts::Object>(manifest.data)) {
+            if(finding_rows&&std::holds_alternative<facts::Array>(result.at("findings").data)) {
+                result["findings"]=facts::Array{}; // Discard computation-only grouping projections.
+                project_native_frame_explanations(result,manifest,control,workspace,*finding_rows);
+            } else project_native_frame_explanations(result,manifest,control,workspace);
+        }
     }
     // No global unit identity or new aggregate contract is minted here. UIRT
     // unit documents stay in their original assets; WAIT remains default-deny.
@@ -6396,7 +6468,7 @@ Value reduce_receipts(const Value& references,const Value& frozen_input,const Co
     return reduce_receipts_with_storage(references,frozen_input,control,completed,{});
 }
 Value reduce_receipts_in_workspace(const Value& references,const Value& frozen_input,
-        const ControlView& control,std::string_view workspace) {
-    return reduce_receipts_with_storage(references,frozen_input,control,nullptr,workspace);
+        const ControlView& control,std::string_view workspace,ReductionFindings* finding_rows) {
+    return reduce_receipts_with_storage(references,frozen_input,control,nullptr,workspace,finding_rows);
 }
 }
