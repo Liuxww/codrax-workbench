@@ -186,8 +186,9 @@ class ConsoleChatGateway <<module>> {
 }
 class AgentProcessBoundary <<module>> {
   +one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft
-  +1GiB/child; one allowed logical CPU; normal scheduling priority avoids batch starvation; 30 CPU seconds; shared 600 wall seconds
+  +8GiB Linux virtual address space/process (stdio children inherit), Windows Job total; one allowed logical CPU; normal scheduling priority; 30 CPU seconds; shared 600 wall seconds
   +Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied
+  +parent owns per-turn temporary root; reap all owned processes before removing cache/analysis scratch; grant verification shares turn deadline
   +cancel/timeout/revocation closes and reaps child; no scheduler or Store passed
   +bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent-side
   +observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup
@@ -216,12 +217,15 @@ class AgentQueryTools <<module>> {
   +read_report filters: observation_id/source_id/thread_id/side/half-open ns window/after; stored frame and thread measurements only, no causal recomputation
   +existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup
   +list_trace_files(dataset_id,after): bounded registered Trace IDs, raw_trace.read authorization; no arbitrary path input
-  +get_trace_source(asset_id): existing validate_manifest_entry identity/path gate; local source path for stdio MCP; cancel and join verification thread; no codrax jobs
+  +get_trace_source(asset_id): request-selected grant only; validate_manifest_entry and raw_trace.read; reject source before reading; at most 32 exact files; no codrax jobs
+  +parent-only private file grants carry admission fingerprints; worker pins readonly descriptors, never model-defined paths
 }
 class AgentMCPTransport <<module>> {
-  +validate server-owned HTTP/stdio config; command/args/type/name/timeout milliseconds
+  +configuration preserved; only kernel-isolated Linux stdio enabled; remote HTTP and unsupported hosts fail closed
   +tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session
   +static command/argv only; explicit env expansion; no full service environment forwarded
+  +empty mount namespace: runtime dependencies, pinned selected Trace files, private scratch only; no host root/home/config/data directory mounts
+  +per-turn cache copy; installer-only persistent warmup; update installs OS dependency and runs service-identity permission/init probe before stop
   +startup/tool timeout caps; close sessions before final result; no task executors or Store
 }
 class UploadSessionStorage <<module>> {

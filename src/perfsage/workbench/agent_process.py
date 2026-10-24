@@ -5,12 +5,16 @@ import logging
 import multiprocessing
 import os
 import time
+import tempfile
+from pathlib import Path
 
 from .contracts import WorkbenchError
 from .agent_limits import TURN_SECONDS
 from .agent_tool_calls import validate_tool_calls
 
-MEMORY_BYTES = 1024 * 1024 * 1024
+# Allow stdio MCPs to inspect Trace sources beyond the former 1 GiB ceiling.
+# Linux: per-process virtual address space, inherited by children; Windows: Job total.
+MEMORY_BYTES = 8 * 1024 * 1024 * 1024
 CPU_SECONDS = 30
 WALL_SECONDS = TURN_SECONDS
 PACKET_BYTES = 256 * 1024
@@ -68,6 +72,9 @@ def _worker(connection):
         _limit_worker()
         _send(connection, {'type': 'ready'})
         value = _receive(connection)
+        if value.get('temporary_root'):
+            for name in ('TMPDIR','TMP','TEMP'):os.environ[name]=value['temporary_root']
+            tempfile.tempdir=None
         async def run():
             if os.name != 'nt':
                 import signal
@@ -94,7 +101,7 @@ def _worker(connection):
                 handlers.update(list_trace_files=trace_files,get_trace_source=trace_source)
             if value['mode'] == 'task':handlers['prepare_task'] = prepare
             async for event in reply(value['configuration'], value['model'], value['message'], value['history'],
-                                     value['mode'], handlers, lambda: None):
+                                     value['mode'], handlers, lambda: None,trace_paths=value.get('trace_paths',())):
                 _send(connection, dict(type='event', value=event))
         asyncio.run(run())
     except asyncio.CancelledError:
@@ -160,11 +167,11 @@ def _stop_process(process, job, started, parent, child, observed):
         parent.close();child.close()
 
 
-async def reply(configuration, model_settings, message, history, mode, handlers, check_session):
+async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=(),turn_deadline=None):
     """Own and reap one bounded child, even on disconnect, timeout or revocation."""
     from .report_references import ReportReferences
     references = ReportReferences()
-    deadline = time.monotonic() + WALL_SECONDS
+    deadline = min(time.monotonic()+WALL_SECONDS,turn_deadline) if turn_deadline is not None else time.monotonic()+WALL_SECONDS
     context = multiprocessing.get_context('spawn')
     parent, child = context.Pipe()
     process = context.Process(target=_worker, args=(child,), daemon=True)
@@ -177,6 +184,9 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     tool_calls = []
     started_at=time.monotonic()
     phase='spawn'
+    temporary=tempfile.TemporaryDirectory(prefix='codrax-inquiry-')
+    temporary_root=Path(temporary.name)
+    process.agent_temporary=temporary  # Retain ownership if a still-live process needs recovery.
     try:
         check_session()
         process.start();started = True
@@ -217,7 +227,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 initialized = True
                 phase='component_loading'
                 await asyncio.to_thread(_send, parent, dict(configuration=configuration, model=model_settings,
-                    message=message, history=history, mode=mode,
+                    message=message, history=history, mode=mode,trace_paths=list(trace_paths),temporary_root=str(temporary_root),
                     trace_sources=mode=='inquiry' and all(name in handlers for name in ('list_trace_files','get_trace_source'))))
             elif kind == 'call' and initialized:
                 name, arguments = packet.get('name'), packet.get('arguments')
@@ -289,3 +299,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             if monitor:
                 monitor.cancel();await asyncio.gather(monitor, return_exceptions=True)
             await asyncio.to_thread(_stop_process, process, job, started, parent, child, observed)
+            if (temporary_root.parent.resolve()!=Path(tempfile.gettempdir()).resolve() or temporary_root.is_symlink()
+                    or not temporary_root.name.startswith('codrax-inquiry-')):
+                raise WorkbenchError('agent_process_stop_failed',503,message='调查临时目录身份异常，未自动清理。')
+            await asyncio.to_thread(temporary.cleanup)

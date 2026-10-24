@@ -32,6 +32,8 @@ if sys.argv[2]=='resolve':
         result[name]=shutil.which(server['command'],path=env.get('PATH'))
     print(json.dumps(result))
 else:
+    from perfsage.workbench.agent_filesystem import verify_isolation
+    print('Verifying kernel-enforced MCP source isolation: '+verify_isolation(),flush=True)
     async def main():
         for name,original in servers.items():
             print('Initializing configured MCP: '+name,flush=True)
@@ -40,8 +42,10 @@ else:
             server.setdefault('timeouts',{})['startup_ms']=float(sys.argv[3])*1000
             if Path(server['command']).name in ('npx','npm'):
                 server.setdefault('env',{}).setdefault('npm_config_yes','true')
-            async with tools_for_turn({name:server}) as tools:
+            async with tools_for_turn({name:server},prepare_cache=True) as tools:
                 print('MCP '+name+': initialized, '+str(len(tools))+' allowed tools available',flush=True)
+            async with tools_for_turn({name:original}) as tools:
+                print('MCP '+name+': isolated runtime recheck passed',flush=True)
     asyncio.run(main())
 '''
 
@@ -154,7 +158,7 @@ def environment_files(unit):
 def transient_command(properties, unit, python, config, mode, timeout, startup_timeout=None):
     args = ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--service-type=exec',
             '--unit=codrax-mcp-install-' + uuid4().hex,
-            '--property=KillMode=control-group', '--property=TimeoutStopSec=5',
+            '--property=KillMode=control-group', '--property=NoNewPrivileges=yes', '--property=TimeoutStopSec=5',
             '--property=RuntimeMaxSec=' + str(timeout + 10)]
     for key in ('User', 'Group', 'WorkingDirectory', 'UMask', 'Environment'):
         if properties.get(key):
@@ -247,7 +251,9 @@ def main(argv=None):
     raw = run(['systemctl', 'show', args.service, '-p', 'User', '-p', 'Group', '-p', 'WorkingDirectory',
                '-p', 'UMask', '-p', 'Environment', '--no-pager'], capture_output=True, text=True).stdout
     properties = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
-    for binary in ('tar', 'systemd-run'):
+    from mcp_sandbox import ensure as ensure_mcp_sandbox
+    ensure_mcp_sandbox(config,lambda command,env:run(command,env=env),dict(os.environ),force=True)
+    for binary in ('tar', 'systemd-run', 'bwrap'):
         if shutil.which(binary) is None:
             raise ValueError('Install prerequisite first: ' + binary)
     if not python.is_file():

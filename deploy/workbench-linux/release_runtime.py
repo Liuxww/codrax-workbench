@@ -267,6 +267,8 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None)
     if scratch.parent.is_symlink():raise ValueError('Service temporary directory must not be a link: '+str(scratch.parent))
     scratch.parent.mkdir(parents=True,exist_ok=True,mode=0o700);scratch.mkdir(mode=0o700)
     runner(['chown','perfsage:perfsage',scratch.parent,scratch],env)
+    from mcp_sandbox import verify as verify_mcp_sandbox
+    verify_mcp_sandbox(project/'runtime/config/deployment.json',project,release,scratch,runner,env)
     service=['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
         'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch)]
     runner([*service,python,'-c',

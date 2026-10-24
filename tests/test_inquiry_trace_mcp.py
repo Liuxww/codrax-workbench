@@ -1,6 +1,11 @@
 """Authorized HTTP -> source gate -> actual stdio file read, with a fake model."""
 import hashlib
 import json
+import sys
+import pytest
+from test_agent_mcp_stdio import records
+
+pytestmark=pytest.mark.skipif(sys.platform!='linux',reason='Actual stdio file access requires the Linux filesystem sandbox')
 
 from fastapi.testclient import TestClient
 
@@ -34,7 +39,7 @@ def test_inquiry_hands_original_file_to_mcp_without_codrax_jobs(service, fake_mo
         with store.db() as db:assert db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]==0
     # Actual stdio server start proves the call was executed, rather than only proposed by the model.
     assert record.exists()
-    calls=[json.loads(line) for line in record.with_name(record.name+'.calls').read_text().splitlines()]
+    calls=[row for row in records(record) if row.get('event')=='call']
     assert len(calls)==1
     assert calls[0]['source_size']==len(content)
     assert calls[0]['source_sha256']==hashlib.sha256(content).hexdigest()

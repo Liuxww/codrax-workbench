@@ -113,10 +113,11 @@ def test_probe_uses_existing_boundary_and_preserves_config_and_credentials(tmp_p
     config.write_bytes(original)
     seen = []
     @asynccontextmanager
-    async def tools(servers):
+    async def tools(servers,**kwargs):
         seen.append(servers)
         yield [('my_tools', object(), 20)]
     monkeypatch.setattr(agent_mcp, 'tools_for_turn', tools)
+    monkeypatch.setattr('perfsage.workbench.agent_filesystem.verify_isolation',lambda:'controlled-test-probe')
     monkeypatch.setattr(sys, 'argv', ['probe', str(config), 'initialize', '600'])
     exec(installer.PROBE, {})
     server = seen[0]['my_tools']

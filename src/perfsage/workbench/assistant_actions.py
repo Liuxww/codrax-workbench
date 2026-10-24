@@ -105,11 +105,14 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
             if not any(x['id'] == identity for x in datasets):datasets.append(item)
         profiles = [dict(row) for row in db.execute('SELECT id,name FROM profiles ORDER BY id LIMIT 30')]
         from .shared_directories import require_allowed
+        from .agent_filesystem import deny_source_path
         roots = [];named_roots=[]
         from ipaddress import IPv4Address
         from .assistant_intents import directory_candidates
         for row in db.execute('SELECT id,label,path FROM import_roots ORDER BY id'):
-            try:require_allowed(db,row['id'])
+            try:
+                require_allowed(db,row['id'])
+                deny_source_path(row['path'])
             except WorkbenchError:continue
             item=dict(id=row['id'],label=row['label'])
             # Only echo a path prefix the user already supplied; never expose

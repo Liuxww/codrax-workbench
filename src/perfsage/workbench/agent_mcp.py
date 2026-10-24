@@ -8,6 +8,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from .contracts import WorkbenchError, fields
+from .agent_filesystem import isolated_stdio
 
 
 def transport(server):
@@ -86,16 +87,16 @@ def stdio_environment(server):
 
 
 @asynccontextmanager
-async def _stdio_tools(server):
+async def _stdio_tools(server,trace_paths=(),prepare_cache=False):
     import anyio
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     from langchain_mcp_adapters.tools import load_mcp_tools
     startup, tool = timeouts(server)
-    params = StdioServerParameters(command=server['command'], args=server['args'],
-        cwd=server.get('cwd') or tempfile.gettempdir(), env=stdio_environment(server))
     # stderr is not a model result and may contain credentials or arbitrary program diagnostics.
-    with open(os.devnull, 'w') as errors:
+    with isolated_stdio(server,trace_paths,prepare_cache) as (command,args), open(os.devnull, 'w') as errors:
+        params = StdioServerParameters(command=command,args=args,
+            cwd=tempfile.gettempdir(),env=stdio_environment(server))
         async with stdio_client(params, errlog=errors) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=max(startup, tool))) as session:
                 # Keep SDK cancel scopes and their teardown in this same task.
@@ -106,30 +107,19 @@ async def _stdio_tools(server):
 
 
 @asynccontextmanager
-async def tools_for_turn(servers):
+async def tools_for_turn(servers,trace_paths=(),prepare_cache=False):
     """A stdio server is started once and shared by discovery/calls for this turn."""
     if not servers:
         yield []
         return
-    from langchain_mcp_adapters.client import MultiServerMCPClient
-    connections = {}
-    for name, server in servers.items():
-        if transport(server) != 'streamable_http':continue
-        headers = {}
-        for header, env_name in server.get('headers_env', {}).items():
-            if not os.environ.get(env_name):
-                raise WorkbenchError('agent_mcp_unavailable', 503, message='MCP 凭据未就绪。')
-            headers[header] = os.environ[env_name]
-        connections[name] = dict(transport='streamable_http', url=server['url'], headers=headers,
-                                 timeout=10, sse_read_timeout=timeouts(server)[1])
-    client = MultiServerMCPClient(connections) if connections else None
+    # A remote server's file privileges cannot be restricted by this host.
+    if any(transport(server)!='stdio' for server in servers.values()):
+        raise WorkbenchError('agent_mcp_source_isolation_required',403,
+            message='聊天仅接入具备本机文件权限隔离的 stdio MCP；远程 MCP 未开放。')
     async with AsyncExitStack() as stack:
         selected = []
         for name, server in servers.items():
-            if transport(server) == 'stdio':
-                remote = await stack.enter_async_context(_stdio_tools(server))
-            else:
-                remote = await asyncio.wait_for(client.get_tools(server_name=name), timeouts(server)[0])
+            remote = await stack.enter_async_context(_stdio_tools(server,trace_paths,prepare_cache))
             names = server.get('allowed_tools')
             allowed = remote if names is None else [tool for tool in remote if tool.name in names]
             if len(allowed) > 128:

@@ -13,11 +13,13 @@ from perfsage.workbench.contracts import WorkbenchError
 from test_agent_chat import fake_model, MODEL
 from test_agent_process import model_server
 
+pytestmark=pytest.mark.skipif(sys.platform!='linux',reason='Real stdio requires the Linux filesystem sandbox; Windows intentionally fails closed')
+
 
 SERVER = '''import json,os,sys,time,subprocess
 record,mode=sys.argv[1:3]
-helper=subprocess.Popen([sys._base_executable,'-c','import time;time.sleep(120)'])
-with open(record,'a') as f:f.write(json.dumps({'pid':os.getpid(),'helper':helper.pid})+'\\n')
+helper=subprocess.Popen([sys._base_executable,'-c','import time;time.sleep(120)',record])
+print(json.dumps({'event':'start','pid':os.getpid(),'helper':helper.pid}),file=sys.stderr,flush=True)
 try:
  if mode=='startup_hang':time.sleep(120)
  count=0
@@ -37,7 +39,7 @@ try:
     import hashlib
     with open(value['query'],'rb') as source:raw=source.read()
     value.update(source_size=len(raw),source_sha256=hashlib.sha256(raw).hexdigest())
-    with open(record+'.calls','a') as calls:calls.write(json.dumps(value)+'\\n')
+    print(json.dumps(dict(value,event='call')),file=sys.stderr,flush=True)
    result={'content':[{'type':'text','text':json.dumps(value)}],'isError':False}
   else:result={}
   print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
@@ -47,48 +49,42 @@ finally:
 
 
 @pytest.fixture
-def stdio_server(tmp_path):
+def stdio_server(tmp_path,monkeypatch):
     source=tmp_path/'mcp.py';source.write_text(SERVER,encoding='utf-8')
     record=tmp_path/'starts.jsonl'
+    # Test-only stderr recording; the runtime grants no host directory for logs.
+    monkeypatch.setattr(agent_mcp,'open',lambda *args,**kwargs:record.open('a'),raising=False)
     def settings(mode='normal', **extra):
         return dict(command=sys._base_executable,args=['-u',str(source),str(record),mode],cwd=str(tmp_path),
                     type='stdio',name='synthetic',timeout=10000,allowed_tools=['lookup'],read_only=True,**extra)
     yield settings,record
     # Test safety cleanup also runs if an assertion fails.
-    for row in starts(record):
-        for key in ('helper','pid'):
-            try:psutil.Process(row[key]).kill()
-            except psutil.NoSuchProcess:pass
+    for process in owned_helpers(record):
+        try:process.kill()
+        except psutil.NoSuchProcess:pass
 
 
 def starts(record):
-    return [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+    return [row for row in records(record) if row.get('event')=='start']
+
+
+def records(record):
+    return [json.loads(line) for line in record.read_text().splitlines() if line.startswith('{')] if record.exists() else []
+
+
+def owned_helpers(record):
+    # PID-namespace numbers must never be used as host PIDs for cleanup.
+    result=[]
+    for process in psutil.process_iter(['cmdline','status']):
+        try:
+            if str(record) in (process.info['cmdline'] or []) and process.info['status']!=psutil.STATUS_ZOMBIE:result.append(process)
+        except (psutil.NoSuchProcess,psutil.AccessDenied):pass
+    return result
 
 
 def assert_stopped(record):
     assert starts(record)
-    for row in starts(record):
-        for key in ('helper','pid'):
-            try:process=psutil.Process(row[key])
-            except psutil.NoSuchProcess:continue
-            # Windows can retain a terminated PID until its last external handle closes.
-            try:process.wait(timeout=3)
-            except psutil.TimeoutExpired:
-                if os.name=='nt':
-                    import ctypes
-                    from ctypes import wintypes as w
-                    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
-                    kernel.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD];kernel.OpenProcess.restype=w.HANDLE
-                    kernel.GetExitCodeProcess.argtypes=[w.HANDLE,ctypes.POINTER(w.DWORD)]
-                    kernel.CloseHandle.argtypes=[w.HANDLE]
-                    handle=kernel.OpenProcess(0x1000,False,process.pid);code=w.DWORD()
-                    try:
-                        result=kernel.GetExitCodeProcess(handle,ctypes.byref(code))
-                        if result and code.value!=259:continue
-                    finally:
-                        if handle:kernel.CloseHandle(handle)
-                pytest.fail('MCP process still executing: %s pid=%s parent=%s command=%r' %
-                            (key,process.pid,process.ppid(),process.cmdline()))
+    assert not owned_helpers(record),'MCP or its marked helper remains alive in the host PID namespace'
 
 
 def test_config_accepts_command_args_type_name_and_numeric_timeout(stdio_server):

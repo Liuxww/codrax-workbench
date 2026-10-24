@@ -565,11 +565,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         released=False
         from .agent_mcp import transport as mcp_transport
         trace_handlers={}
+        granted_sources={}
         if mode=='inquiry' and any(mcp_transport(server)=='stdio' for server in agent_config['mcp_servers'].values()):
             from .agent_trace_sources import list_trace_files as trace_files,get_trace_source as trace_source
             async def list_trace_files(dataset_id,after=''):
                 return await run_in_threadpool(trace_files,store,authorize,dataset_id,after)
             async def get_trace_source(asset_id):
+                if asset_id not in granted_sources:
+                    raise WorkbenchError('agent_trace_scope_required',403,message='只能读取本轮明确选择的 Trace，请先附加文件或指定所属任务。')
                 import asyncio
                 import anyio
                 from threading import Event
@@ -588,10 +591,27 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if not released:released=True;agent_capacity.release()
         async def events():
             try:
+                import asyncio,time,anyio
+                from .agent_limits import TURN_SECONDS
+                turn_deadline=time.monotonic()+TURN_SECONDS
                 yield dict(type='status',phase='processing',message='正在调查…')
+                from .dialogue_disclosure import public_answer
+                if trace_handlers and not public_answer(message,history) and (attachment_ids or re.search(r'trace|MCP|源文件',message,re.I)):
+                    from .agent_trace_sources import trace_grants
+                    from threading import Event
+                    cancelled=Event()
+                    grant_task=asyncio.create_task(asyncio.to_thread(trace_grants,store,authorize,attachment_ids,value.get('selected_job_id'),cancelled.is_set))
+                    try:
+                        granted_sources.update(await asyncio.wait_for(asyncio.shield(grant_task),max(.001,turn_deadline-time.monotonic())))
+                    except asyncio.TimeoutError:
+                        raise WorkbenchError('agent_timeout',504,message='Trace 授权校验超时，本轮调查已停止。') from None
+                    finally:
+                        cancelled.set()
+                        with anyio.CancelScope(shield=True):await asyncio.gather(grant_task,return_exceptions=True)
                 from .agent_process import reply as isolated_agent_reply
                 source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,
-                    dict(list_resources=list_resources,read_report=read_report,**trace_handlers,**({'prepare_task':prepare_task} if mode=='task' else {})),check_session)
+                    dict(list_resources=list_resources,read_report=read_report,**trace_handlers,**({'prepare_task':prepare_task} if mode=='task' else {})),check_session,
+                    trace_paths=[dict(path=item['path'],fingerprint=item['fingerprint']) for item in granted_sources.values()],turn_deadline=turn_deadline)
                 try:
                     async for event in source:yield event
                 finally:await source.aclose()
