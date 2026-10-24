@@ -47,7 +47,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     def check(): _check(stopped)
     from .native_tools import ToolSession
     trace_jobs=[job for job in jobs if job['request'].get('kind')=='trace' and not job['request'].get('planning_mode')]
-    io_config=config.get('io_conversion',{})
+    from .io_converter import prepared_directory_config
+    io_config=prepared_directory_config(config.get('io_conversion',{}),
+        (source for job in trace_jobs for source in job['request']['manifest']['sources']))
     directory_io=bool(trace_jobs and io_config.get('enabled') and io_config.get('mode')=='directory_map')
     maps=None
     tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=config.get('io_conversion',{}),cancelled=stopped,guard=guard) if

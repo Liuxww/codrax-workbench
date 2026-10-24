@@ -2920,3 +2920,11 @@ Python ExecutionTiming 复用已有锁维护本轮 unit/source 完成数，生�
 `unit_oh_rs_frames::has_oh_rs_frame_sources(SourceSet, configuration)` 仅检查已有 descriptor，复用既有 enabled_source 平台规则（版本侧配置优先于全局配置，再取来源声明）。analysis_unit 在进入 oh_rs_frame_planning 前使用该检查；全体来源不适用时不进入阶段。planner 对混合来源逐条先筛选再 acquire，避免排除来源触发事实重新驻留。
 
 guest／AOSP 不增加独立 OH RS 人口，harmony／all 与既有来源回退语义保持不变。此变更不关闭卓易通已有送显链 RS 依赖调查，不改 UI 帧、首因、统计、预算、缓存或 C ABI；Python 不增加平台决策。内部接口及内核类图同步。
+
+## 2026-10-24 单用例驻留局部回退
+
+移除 load_sources 自动把四路解析上限用作驻留容量的启用代码；完成事实及查询索引
+随单元存活，C++ 计算／结果规则不变。保留显式 SourceResidency、10 点后的元数据
+修复、槽位、stream64、有界归约和 guest RS 适用性。Python 共用预备映射配置投影，
+修复旧 IO 模式仍进工具准入的入口。没有新框架、后台任务、内存预算或默认静默回退。
+配套原生构建、生命周期和组合回归见 ../oct23-residency-rollback-20261024.md。

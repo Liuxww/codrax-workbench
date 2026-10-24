@@ -5,6 +5,7 @@ from time import perf_counter
 import json
 import os
 import subprocess
+import sys
 
 from perfsage.stage_cache_vnext import StageCache
 from perfsage.result_retention import cache_home
@@ -15,6 +16,20 @@ REQUEST_SCHEMA='perfsage-io-conversion-request/1'
 RESULT_SCHEMA='perfsage-io-conversion-result/1'
 MAP_REQUEST_SCHEMA='perfsage-io-map-request/1'
 MAP_RESULT_SCHEMA='perfsage-io-map-result/1'
+
+
+def prepared_directory_config(value,sources,*,enable=False):
+    """Prepared input maps take precedence over an old converter mode.
+
+    Workbench already enables prepared maps automatically. Low-level callers
+    retain their explicit disabled IO setting unless enable=True is supplied.
+    """
+    if not (enable or (value or {}).get('enabled')) or not any(source.get('io_map_prepared') for source in sources):
+        return value
+    if (value or {}).get('enabled') and value.get('mode')=='directory_map':
+        return value
+    return dict(value or {},enabled=True,mode='directory_map',
+                semantic_version='prepared-directory-map/1',executable=sys.executable)
 
 
 def _validate_argument_template(arguments):

@@ -1,3 +1,6 @@
+#include "unit_json.h"
+#include <fstream>
+#include <filesystem>
 #include "unit_source_residency.h"
 #include "unit_operations_detail.h"
 #include "unit_source_probe.h"
@@ -9,6 +12,47 @@ using perfsage::facts::Store;
 using perfsage::unit::SourceResidency;
 
 int main() {
+    // A unit must keep its loaded facts alive without reopening recovery files.
+    // The four-parser limit must not evict earlier sources from a six-source unit.
+    try {
+        using namespace perfsage::unit;
+        using perfsage::facts::Array;using perfsage::facts::Object;using perfsage::facts::Value;
+        namespace fs=std::filesystem;
+        const auto parent=fs::temp_directory_path();
+        const auto root=parent/("codrax-unit-facts-"+std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+        assert(fs::create_directory(root));
+        struct Cleanup {
+            fs::path root,parent;
+            ~Cleanup(){if(root.parent_path()==parent&&root.filename().u8string().find("codrax-unit-facts-")==0){
+                std::error_code error;fs::remove_all(root,error);}}
+        } cleanup{root,parent};
+        Array descriptors,assets;
+        for(int i=0;i<6;++i){
+            const auto id="source-"+std::to_string(i);const auto path=root/(id+".ftrace");
+            const auto trace="worker-10 ( 10) [000] .... 1.000000000: sched_switch: prev_pid=0 prev_state=R ==> next_pid=10\n# "+id+"\n";
+            std::ofstream(path,std::ios::binary)<<trace;
+            descriptors.emplace_back(Object{{"source_id",id},{"path",path.u8string()},
+                {"format","text_ftrace"},{"sha256",sha256_bytes(trace)},{"status","observed"},{"side","target"}});
+            assets.emplace_back(Object{{"source_id",id},{"path",path.u8string()},
+                {"format","text_ftrace"},{"sha256",sha256_bytes(trace)},
+                {"cache_directory",(root/(id+"-cache")).u8string()}});
+        }
+        ControlView control{};control.workers=4;
+        auto sources=load_sources(Value(descriptors),Value(assets),Object{},control);
+        assert(sources.entries.size()==6);
+        for(const auto& source:sources.entries){
+            if(!source.store)throw std::runtime_error(source.diagnostics.json());
+            const auto path=source.recovery_asset.at("path").text();assert(!path.empty());
+            fs::rename(fs::u8path(path),fs::u8path(path+".held"));
+        }
+        for(int pass=0;pass<3;++pass)for(std::size_t i=0;i<6;++i){
+            const auto source=sources.acquire(i);assert(source.store&&source.store->event_count>=1);
+        }
+        std::cout<<"unit_owned_facts sources=6 passes=3 no_recovery_reopen=1"<<std::endl;
+    }catch(const std::exception& error){
+        std::cerr<<"unit_owned_facts failure: "<<error.what()<<std::endl;return 2;
+    }
     // Version operation binding only needs descriptors. It must not reopen
     // evicted event stores while indexing source/case/side identities.
     {

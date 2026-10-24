@@ -494,7 +494,7 @@
         "ToolSession: ordered durable admission journal and cancellable transport; replay successful replies",
         "prepare_tools(cancel): ToolAdmissionInput; reserve(prepared, state, cancel): ReservationAndState [ordered journal only]",
         "materialize_tools(reservation, cancel): ToolPlan [outside admission lock, same native owner]; tool_pipeline ABI 1 required",
-        "DirectoryMaps: load once per data directory before trace workers, shared read-only lookups; IO-only batches have no ToolSession/admission journal",
+        "DirectoryMaps: prepared input overrides legacy IO mode; load once per directory, shared read-only lookup; IO-only has no ToolSession/admission journal",
         "plan_io(cancel): native IO identity/occurrence plan independent of model budget; io_mapping ABI 1; model preanalysis unchanged until common native apply",
         "tool_transport projects narrow context; C++ apply_updates returns identity-bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged",
         "ABI-1 capability transport_abi=1: transient shared-fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged",
@@ -1834,7 +1834,7 @@
       "implementation": "native/unit_source_residency.h; invocation-owned verified fact assets",
       "members": [
         "pin(index): SourceLease protects borrowed Store and query rows",
-        "four idle resident source slots; active leases may exceed count",
+        "explicit bounded cache only; production load_sources keeps complete unit facts",
         "evict: invalidate source-local indexes before clearing stable Store shell",
         "reopen: original recovery identity and integrity checks; propagate failure"
       ]
@@ -2094,7 +2094,7 @@
       "kind": "cpp",
       "implementation": "native/analysis_unit_contract.h",
       "members": [
-        "entries: stable identities and metadata only",
+        "entries: stable metadata and unit-owned completed Store lifetimes; parser concurrency is separate",
         "acquire(index): SourceLease through borrowed fact consumption",
         "loaded(): ordered source lease range"
       ]

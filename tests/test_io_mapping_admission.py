@@ -131,13 +131,16 @@ def test_mapping_capability_rejects_old_runtime(monkeypatch):
         native_unit.require_io_mapping()
 
 
-def test_production_batch_maps_later_unit_while_zero_is_still_computing(tmp_path,monkeypatch):
+@pytest.mark.parametrize('mode',['directory_map','batch_requests',None])
+def test_production_batch_maps_later_unit_while_zero_is_still_computing(tmp_path,monkeypatch,mode):
     from contextlib import nullcontext
     from threading import Event
     from perfsage import native_unit
     from perfsage.vnext import native_execution as execution
     from test_native_execution_n01 import _job
     base=io_outcome(tmp_path)
+    if mode is None:base['receipt']['configuration']['io_conversion'].pop('mode')
+    else:base['receipt']['configuration']['io_conversion']['mode']=mode
     jobs=[]
     for index in range(2):
         job=_job();job['request']['unit_identity']='unit-'+str(index)
@@ -179,6 +182,20 @@ def test_production_batch_maps_later_unit_while_zero_is_still_computing(tmp_path
     assert callbacks==['unit-1','unit-0']
     assert [row['unit_identity'] for row in refs]==['unit-0','unit-1']
     assert not (tmp_path/'run'/'native-tool-admission.json').exists()
+
+
+def test_prepared_maps_override_enabled_legacy_mode_without_enabling_disabled_direct_io():
+    sources=[dict(io_map_prepared=True)]
+    legacy=dict(enabled=True,mode='batch_requests',semantic_version='legacy',executable='old-tool')
+    result=io_converter.prepared_directory_config(legacy,sources)
+    assert result['enabled'] and result['mode']=='directory_map'
+    assert legacy['mode']=='batch_requests'
+    disabled=dict(enabled=False,mode='batch_requests')
+    assert io_converter.prepared_directory_config(disabled,sources) is disabled
+    assert io_converter.prepared_directory_config(disabled,sources,enable=True)['mode']=='directory_map'
+    assert io_converter.prepared_directory_config(legacy,[{}]) is legacy
+    ready=dict(enabled=True,mode='directory_map',semantic_version='custom-prepared')
+    assert io_converter.prepared_directory_config(ready,sources,enable=True) is ready
 
 
 def test_owned_io_mapping_and_streamed_checkpoint_match_legacy(tmp_path):

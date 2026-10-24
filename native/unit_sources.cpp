@@ -2079,8 +2079,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     // One lease is shared by this unit, never multiplied by a nested pool.
     // Cap in-flight parser temporaries; completed Store owners remain resident.
     constexpr std::size_t source_worker_limit=4;
-    if(rows->size()>source_worker_limit)
-        result.residency=std::make_shared<SourceResidency>(rows->size(),source_worker_limit);
+    // Completed facts and query indexes live until this unit returns. The
+    // parser worker cap is not a fact-residency budget.
     constexpr std::uintmax_t source_window_bytes=1024ULL*1024*1024;
     const auto workers=std::max(std::size_t(1),std::min(control.workers,source_worker_limit));
     struct Resources {std::string read,write;std::uintmax_t bytes=0;bool independent=false;};

@@ -5900,3 +5900,15 @@ workbench serve 的帧标记统计默认位于 workspace/frame-marker-statistics
 `unit_oh_rs_frames::has_oh_rs_frame_sources(SourceSet, configuration)` 仅检查已有 descriptor，复用既有 enabled_source 平台规则（版本侧配置优先于全局配置，再取来源声明）。analysis_unit 在进入 oh_rs_frame_planning 前使用该检查；全体来源不适用时不进入阶段。planner 对混合来源逐条先筛选再 acquire，避免排除来源触发事实重新驻留。
 
 guest／AOSP 不增加独立 OH RS 人口，harmony／all 与既有来源回退语义保持不变。此变更不关闭卓易通已有送显链 RS 依赖调查，不改 UI 帧、首因、统计、预算、缓存或 C ABI；Python 不增加平台决策。内部接口及内核类图同步。
+
+## 2026-10-24 恢复单用例事实驻留与预备 IO 优先
+
+本节取代默认四来源驻留策略：load_sources 保留该用例全部 Store，查询索引不因固定
+来源数量而销毁；source_worker_limit=4 仍只约束解析并发，1GiB 读取窗口不变。
+SourceResidency 的显式租约／校验接口保留，但普通单元加载不自动创建。原有全局
+内存上限、准入、取消、检查点和 owner 关闭保留，不将本地小样本视为大批次 OOM 验收。
+prepared_directory_config 共用输入投影：已准备映射优先于旧／缺省转换模式，
+Workbench 自动启用，直接调用尊重禁用；已启用 directory_map 保留原配置，未准备的
+显式旧适配器不改。只读表、IO-only 无工具准入、agent 预算与原生 apply 约定不变。
+本次不增加 ABI，不改变业务 schema、首因、统计、预算和缓存版本。验证及回退见
+../oct23-residency-rollback-20261024.md。

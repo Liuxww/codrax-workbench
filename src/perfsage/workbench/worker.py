@@ -240,9 +240,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if prepared is not None and cases:
         prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if scope.get('test_case_name') in cases])
     if prepared is not None:config['prepared_local_tools']=prepared
-    if any(context.get('io_map_prepared') for context in contexts.values()) and not (config.get('io_conversion') or {}).get('enabled'):
-        config['io_conversion']=dict(enabled=True,mode='directory_map',
-            semantic_version='prepared-directory-map/1',executable=sys.executable)
+    from ..vnext.io_converter import prepared_directory_config
+    config['io_conversion']=prepared_directory_config(config.get('io_conversion'),contexts.values(),enable=True)
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]
     if request.get('application_name'):
