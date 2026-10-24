@@ -59,12 +59,12 @@ def verify_runtime(library,repo):
 
 # Run in the deployment/service interpreter, against the exact candidate path.
 # Loading alone accepts older kernels that cannot serve the current worker.
-NATIVE_CHECK = '''import ctypes,sys
+NATIVE_CHECK = '''import ctypes,json,sys
 from pathlib import Path
 if len(sys.argv)!=3:raise RuntimeError('native validation requires library and project root')
 sys.path.insert(0,str(Path(sys.argv[2])/'deploy/workbench-linux'))
 from native_deployment import verify_build_receipt
-verify_build_receipt(sys.argv[1],sys.argv[2])
+receipt=verify_build_receipt(sys.argv[1],sys.argv[2])
 library=ctypes.CDLL(sys.argv[1])
 for name in ('perfsage_interval_abi','perfsage_analysis_unit_abi',
              'perfsage_analysis_unit_transport_abi','perfsage_analysis_unit_stream_abi',
@@ -81,6 +81,8 @@ for name in ('perfsage_execute_analysis_unit','perfsage_reduce_analysis_units',
              'perfsage_execute_analysis_unit_owned','perfsage_native_outcome_tools',
              'perfsage_native_outcome_checkpoint','perfsage_native_outcome_checkpoint64','perfsage_native_outcome_free'):
     if not hasattr(library,name):raise RuntimeError('native validation missing '+name+' in '+sys.argv[1])
+print('native_validation '+json.dumps(dict(library=str(Path(sys.argv[1]).resolve()),
+    source=str(Path(sys.argv[2]).resolve()),artifact_sha256=receipt['artifact_sha256'],stream64_abi=1)),flush=True)
 '''
 
 

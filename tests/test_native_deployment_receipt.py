@@ -80,3 +80,41 @@ def test_service_environment_preflight_uses_actual_source_and_selected_library(t
     else:
         assert run.returncode!=0
         assert ('source mismatch' if fault=='python_source' else 'library mismatch') in run.stderr
+
+
+def test_pinned_release_environment_reaches_real_stream64_worker(tmp_path):
+    import shlex
+    import shutil
+    import release_runtime as release
+    from perfsage.native_library import discover_native_library
+    from test_native_result_stream import execution_request
+    root=tmp_path/'release with spaces';package=root/'src/perfsage'
+    package.mkdir(parents=True);(package/'__init__.py').write_text('')
+    source=Path(__file__).resolve().parents[1]/'src/perfsage'
+    for name in ('native_library.py','interval_ops.py','native_unit.py','memory_observation.py'):
+        shutil.copy2(source/name,package/name)
+    library=root/'build/libperfsage_vnext.so';library.parent.mkdir()
+    shutil.copy2(discover_native_library(),library)
+    # Exercise the exact serialized EnvironmentFile used by systemd, rather
+    # than merely applying the dictionary that generated it.
+    release.seal(root,Path(sys.executable),{},lambda *args:None)
+    env=dict(os.environ,PYTHONPATH='/stale/src',PERFSAGE_NATIVE_LIBRARY='/stale/old.so',
+        PERFSAGE_INTERVAL_LIBRARY='/stale/old.so',PERFSAGE_DISABLE_NATIVE='1')
+    for line in (root/'native-runtime.env').read_text().splitlines():
+        key,value=line.split('=',1);env[key]=shlex.split(value)[0]
+    request=tmp_path/'request.json';request.write_text(json.dumps(execution_request(tmp_path)),encoding='utf8')
+    worker='''import hashlib,json,sys
+from pathlib import Path
+from perfsage import native_unit
+from perfsage.native_library import discover_native_library
+assert Path(discover_native_library()).resolve()==Path(sys.argv[2]).resolve()
+chunks=[]
+header=native_unit.execute_checkpoint(json.loads(Path(sys.argv[1]).read_text(encoding='utf8')),chunks.append)
+assert header['streamed_bytes']==sum(map(len,chunks))>0
+assert native_unit.implementation_identity()['artifact_sha256']==hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
+'''
+    # Like the service, the parent starts a fresh worker using its inherited env.
+    parent='import subprocess,sys; subprocess.run([sys.executable,"-c",sys.argv[1],*sys.argv[2:]],check=True)'
+    run=subprocess.run([sys.executable,'-c',parent,worker,str(request),str(library)],
+        env=env,cwd=tmp_path,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    assert run.returncode==0,run.stderr

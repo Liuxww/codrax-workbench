@@ -10,6 +10,69 @@ import update
 from source_deployment_fixture import source_project,service_unit,native_candidate,runtime_command
 
 
+def test_update_overrides_stale_model_environment_for_service_and_children(tmp_path):
+    import shlex
+    project,venv,workspace,unit=installation(tmp_path)
+    model=unit.parent/'model.env'
+    model.write_text('PYTHONPATH=/old/src\nPERFSAGE_NATIVE_LIBRARY=/old/kernel.so\n'
+                     'PERFSAGE_INTERVAL_LIBRARY=/old/interval.so\nPERFSAGE_DISABLE_NATIVE=1\n'
+                     'MODEL_TOKEN=private-value\n')
+    unit.write_text(unit.read_text()+'EnvironmentFile=-"'+model.as_posix()+'"\n[Install]\nWantedBy=multi-user.target\n')
+    calls=[]
+    update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    candidate=project/'runtime/releases/v1'
+    assert unit.read_text().index('native-runtime.env')<unit.read_text().index('[Install]')
+    # EnvironmentFile values override Environment=, even when Environment= is
+    # written later. Resolve files in systemd order, including the private file.
+    environment={}
+    for line in unit.read_text().splitlines():
+        if line.startswith('EnvironmentFile='):
+            path=Path(shlex.split(line.split('=',1)[1].lstrip('-'))[0])
+            for assignment in path.read_text().splitlines():
+                name,value=assignment.split('=',1)
+                environment[name]=shlex.split(value)[0]
+    assert environment['PYTHONPATH']==(candidate/'src').as_posix()
+    assert environment['PERFSAGE_NATIVE_LIBRARY']==(candidate/'build/libperfsage_vnext.so').as_posix()
+    assert environment['PERFSAGE_INTERVAL_LIBRARY']==environment['PERFSAGE_NATIVE_LIBRARY']
+    assert environment['PERFSAGE_DISABLE_NATIVE']=='0'
+    assert environment['MODEL_TOKEN']=='private-value'
+    probe=next(v for v in calls if any(x.endswith('release_probe.py') for x in v))
+    assert 'PERFSAGE_NATIVE_LIBRARY='+environment['PERFSAGE_NATIVE_LIBRARY'] in probe
+    # Repeated fixed-generation updates replace the managed file, while private
+    # configuration remains byte-for-byte unchanged.
+    original=model.read_bytes()
+    update.perform(project,project/'runtime/build/v2',venv,workspace,project/'runtime/backups',commands([]),
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    text=unit.read_text()
+    assert text.count('native-runtime.env')==1
+    assert (project/'runtime/releases/v2/native-runtime.env').as_posix() in text
+    assert model.read_bytes()==original
+
+
+def test_pinned_environment_supports_project_path_with_spaces(tmp_path):
+    project,venv,workspace,unit=installation(tmp_path/'path with spaces')
+    calls=[]
+    update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    import shlex
+    candidate=project/'runtime/releases/v1'
+    values={name:shlex.split(value)[0] for name,value in
+        (line.split('=',1) for line in (candidate/'native-runtime.env').read_text().splitlines())}
+    assert values==release.native_environment(candidate)
+    assert 'EnvironmentFile="'+(candidate/'native-runtime.env').as_posix()+'"' in unit.read_text()
+
+
+def test_release_manifest_protects_pinned_native_environment(tmp_path):
+    project,venv,workspace,unit=installation(tmp_path)
+    stage=project/'runtime/build/v1';stage.mkdir(parents=True);(stage/'tmp').mkdir()
+    candidate,_=release.prepare_release(project,stage,commands([]))
+    path=candidate/'native-runtime.env'
+    assert path.is_file()
+    path.chmod(0o644);path.write_text('PERFSAGE_NATIVE_LIBRARY=/old/kernel.so\n')
+    with pytest.raises(ValueError,match='release files differ'):release.verify_release(candidate)
+
+
 def installation(root):
     project=source_project(root/'project');venv=project/'runtime/venv'
     (venv/'bin').mkdir(parents=True);(venv/'bin/python').write_text('old interpreter')

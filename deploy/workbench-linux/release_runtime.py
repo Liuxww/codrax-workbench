@@ -44,6 +44,14 @@ def _digest(path):
     return result.hexdigest()
 
 
+def native_environment(root):
+    """One source/library selection for acceptance, service and child workers."""
+    root=Path(root).resolve()
+    library=(root/'build/libperfsage_vnext.so').as_posix()
+    return dict(PYTHONPATH=(root/'src').as_posix(),PERFSAGE_NATIVE_LIBRARY=library,
+        PERFSAGE_INTERVAL_LIBRARY=library,PERFSAGE_DISABLE_NATIVE='0',PYTHONDONTWRITEBYTECODE='1')
+
+
 def inventory(root):
     """Hash complete resources, including dependencies; no mutable runtime state."""
     root=Path(root).resolve();result={}
@@ -124,6 +132,11 @@ def deployment_lock(project):
 
 def seal(root,python,env,runner):
     root=Path(root).resolve()
+    # A final EnvironmentFile takes precedence over both Environment= and the
+    # private model.env. Include it in the immutable release inventory.
+    (root/'native-runtime.env').write_text(''.join(
+        key+'="'+value.replace('\\','\\\\').replace('"','\\"')+'"\n'
+        for key,value in native_environment(root).items()),encoding='utf8')
     runner([python,'-c',IDENTITY,root/'interpreter.json',root/'venv'],env)
     value=dict(schema='codrax-source-release/1',root=str(root),files=inventory(root))
     (root/'release.json').write_text(json.dumps(value,sort_keys=True,indent=2),encoding='utf8')
@@ -178,15 +191,22 @@ def release_unit(text,project,legacy_venv,workspace,release):
     release=Path(release).resolve();newvenv=release/'venv'
     lines=[]
     for line in converted.splitlines(keepends=True):
+        if line.strip()=='EnvironmentFile="'+(old/'native-runtime.env').as_posix()+'"':
+            continue
         if line.startswith(('ExecStart=','Environment="PYTHONPATH=')):
             line=line.replace(venv.as_posix(),newvenv.as_posix()).replace(old.as_posix()+'/src',release.as_posix()+'/src')
         elif line.startswith('ExecStartPre=') and '"'+old.as_posix()+'/deploy/workbench-linux/native_deployment.py" --runtime ' in line:
             line='ExecStartPre="%s/bin/python" "%s/deploy/workbench-linux/native_deployment.py" --runtime "%s/build/libperfsage_vnext.so" "%s"\n' % (
                 newvenv.as_posix(),release.as_posix(),release.as_posix(),release.as_posix())
         lines.append(line)
-    # Suppress bytecode writes into the immutable generation, including children.
-    return ''.join(lines) if 'Environment=PYTHONDONTWRITEBYTECODE=1\n' in lines else ''.join(lines).replace(
-        '[Service]\n','[Service]\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n')
+    # Append after all operator EnvironmentFile entries in [Service]. Merely
+    # appending Environment= cannot override values read from those files.
+    text=''.join(lines)
+    section=re.search(r'^\[Service\]\s*\n',text,re.M)
+    if section is None:raise ValueError('Service section missing.')
+    following=re.search(r'^\[',text[section.end():],re.M)
+    end=section.end()+following.start() if following else len(text)
+    return text[:end].rstrip()+'\nEnvironmentFile="'+(release/'native-runtime.env').as_posix()+'"\n\n'+text[end:]
 
 
 def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None):
@@ -196,7 +216,7 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None)
     env=source_environment(release,dict(os.environ,PYTHONDONTWRITEBYTECODE='1',
         TMPDIR=str(stage/'tmp'),TMP=str(stage/'tmp'),TEMP=str(stage/'tmp'),PIP_CACHE_DIR=str(project/'runtime/build/pip-cache')))
     # Never let a deployment shell redirect the candidate to an unrelated DLL.
-    for key in ('PERFSAGE_NATIVE_LIBRARY','PERFSAGE_INTERVAL_LIBRARY','PERFSAGE_DISABLE_NATIVE'):env.pop(key,None)
+    env.update(native_environment(release))
     venv=release/'venv';python=venv/'bin/python'
     baseline_python=Path(baseline_python or project/'runtime/venv/bin/python')
     lock=stage/'requirements.lock'
@@ -216,8 +236,8 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None)
     scratch=project/'runtime/data/tmp'/(stage.name+'-acceptance')
     scratch.parent.mkdir(parents=True,exist_ok=True,mode=0o700);scratch.mkdir(mode=0o700)
     runner(['chown','perfsage:perfsage',scratch],env)
-    runner(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],
-        'PYTHONDONTWRITEBYTECODE=1','TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch),
+    runner(['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
+        'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch),
         python,release/'deploy/workbench-linux/release_probe.py',scratch],env)
     accepted=json.loads((scratch/'acceptance.json').read_text(encoding='utf8'))
     library=release/'build/libperfsage_vnext.so'

@@ -49,7 +49,7 @@ systemctl status perfsage --no-pager
 systemctl status nginx --no-pager
 ```
 
-update核验项目归属，检查活动任务，正常停服、备份结果与恢复数据，依赖变化才安装，然后编译 C++、检查新库加载，再启动并检查后端健康。
+update核验项目归属和活动任务，在独立发布代次中装配依赖、编译 C++ 并验收；通过后重新检查活动任务，停服、备份并切换 unit，再启动和检查后端健康。
 `--no-backup` 跳过工作区扫描、数据库快照和数据 ZIP 打包，不创建新的 `runtime/backups` 或备份临时目录；不会删除已有备份。配置、服务文件和旧原生库的小型回退副本仍保存在更新目录，日志明确记录本次跳过数据备份。默认不加该选项仍执行原备份流程；活动任务检查、编译失败停服和健康检查不变。
 更新备份保留数据库、报告、分析结果、证据和未完成任务的恢复数据，使用不压缩 ZIP；
 原始 Trace（含登记为 Trace 的上传 ZIP/HTML）不打包，原文件不修改、不删除，更新后仍在原处使用。
@@ -68,9 +68,24 @@ update核验项目归属，检查活动任务，正常停服、备份结果与�
 文件数超出 10 万单独报 backup_file_count_exceeded，不再与字节空间错误混为一项。
 清单仍受 32 MiB 格式保护，重复成员、越界路径、校验不符和无效数据库仍拒绝恢复。
 服务器需安装支持 C++17 的 g++ 或 clang++。只需执行上述 update 命令，无需单独编译或重启。
-新库在 runtime/build/updates 的本次更新目录编译，加载检查通过后替换项目 build/libperfsage_vnext.so；
+新库在 runtime/build/updates 的本次更新目录编译，加载检查通过后发布至候选代次的 build/libperfsage_vnext.so；
 替换前检查必需的 interval/unit/transport/stream ABI 和流式、owned outcome 入口；已有库启动时也在服务账号下检查。不匹配时错误指明库路径与失败入口，保留旧库并停止更新。
-编译或加载失败保持服务停止、保留旧库。该目录保存 update.log 和已有旧库的 libperfsage_vnext.so.before 副本。
+
+当前更新会在 `runtime/releases/<更新代次>` 固定源码、依赖和配套原生库；候选构建及验收
+通过后才停止旧服务并切换。实际库位于该代次的 `build/libperfsage_vnext.so`，不应只查看
+项目根目录的旧 `build`。服务 unit 中的 ExecStart、ExecStartPre 和最后一个 EnvironmentFile
+共同指向该代次；`native-runtime.env` 随发布清单校验，固定源码路径、两个原生库变量及
+原生启用状态，覆盖 `model.env` 中残留的旧路径。私人模型配置继续保留，子 worker 继承
+相同绑定。验收探针使用同一组路径；启动日志的 `native_validation` 输出库路径、源码根、
+SHA-256 和 stream64 ABI，便于核对构建与实际加载。
+
+若更新后仍报“原生64位分块结果能力未编入运行库”，先核对
+`systemctl cat perfsage` 和 `journalctl -u perfsage -n 100 --no-pager` 中的上述身份。
+部署此修复后仍从项目根目录运行 `python3 update.py`，无需另行手工复制库。
+候选失败不切换旧服务；切换失败恢复原 unit，只有已验证的旧固定代次才自动重启。
+如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，
+确认对应发布目录完整并通过原启动门禁，再 daemon-reload 和启动；不要只回退 `.so`。
+候选编译或加载失败不停止旧服务、不修改旧代次。更新目录保留 update.log；切换时保存原 unit 和配置供回退。
 失败保留数据、日志与备份，不宣称恢复旧源码，不误停其他项目服务。
 同一项目相同内容的unit副本可备份后修复登记；不自动覆盖不同的服务配置。
 只有独立模式runtime但没有systemd登记时，不会清空runtime强行重装，需先确认恢复原服务配置及权限。
