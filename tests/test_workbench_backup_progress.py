@@ -46,6 +46,7 @@ def test_console_progress_throttles_and_always_reports_completion():
 
 def test_backup_cli_accepts_stored_progress(tmp_path,capsys):
     from perfsage.workbench.cli import main
+    Store(tmp_path/'workspace').initialize()
     main(['--workspace',str(tmp_path/'workspace'),'backup',str(tmp_path/'backup.zip'),
           '--compression','stored','--progress'])
     output=capsys.readouterr().out

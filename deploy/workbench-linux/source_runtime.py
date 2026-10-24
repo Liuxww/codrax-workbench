@@ -21,8 +21,12 @@ def source_environment(project, env=None):
     project=Path(project).resolve()
     if not (project/'src/perfsage/workbench/cli.py').is_file():
         raise ValueError('Workbench source missing from project: '+str(project))
-    return dict(os.environ if env is None else env,PYTHONPATH=str(project/'src'),
-                PYTHONUTF8='1',PYTHONUNBUFFERED='1')
+    values=dict(os.environ if env is None else env)
+    for key in ('PYTHONHOME','PYTHONUSERBASE','PYTHONPYCACHEPREFIX','VIRTUAL_ENV',
+                'PIP_TARGET','PIP_PREFIX','PIP_USER','PIP_REQUIREMENT','PIP_CONSTRAINT'):
+        values.pop(key,None)
+    return dict(values,PYTHONPATH=str(project/'src'),PYTHONNOUSERSITE='1',
+                PYTHONDONTWRITEBYTECODE='1',PYTHONUTF8='1',PYTHONUNBUFFERED='1')
 
 
 def command(venv, *args):
@@ -123,12 +127,15 @@ def source_unit(text,project,venv,workspace):
     if any(any(c in str(p) for c in ('"','%','\n','\r')) for p in values):
         raise ValueError('Unsupported service path characters.')
     project,venv,workspace=values
-    text=re.sub(r'^Environment=.*PYTHONPATH=.*\n?', '',text,flags=re.M)
+    owned_environment='Environment="PYTHONPATH=%s/src"' % project.as_posix()
+    text=''.join(line for line in text.splitlines(keepends=True)
+                 if line.rstrip('\r\n')!=owned_environment)
     if len(re.findall(r'^ExecStart=',text,re.M))!=1:raise ValueError('Expected one service ExecStart.')
     old=re.search(r'^ExecStart=(.*)$',text,re.M).group(1)
     prefixes=('"'+venv.as_posix()+'/bin/perfsage-workbench"',
               venv.as_posix()+'/bin/perfsage-workbench',
-              '"'+venv.as_posix()+'/bin/python" -m perfsage.workbench.cli')
+              '"'+venv.as_posix()+'/bin/python" -m perfsage.workbench.cli',
+              venv.as_posix()+'/bin/python -m perfsage.workbench.cli')
     prefix=next((value for value in prefixes if old.startswith(value+' ')),None)
     if prefix is None:raise ValueError('Service command is not owned by this project virtual environment.')
     launch='ExecStart="%s/bin/python" -m perfsage.workbench.cli%s' % (venv.as_posix(),old[len(prefix):])

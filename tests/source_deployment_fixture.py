@@ -15,9 +15,11 @@ def source_project(project):
     (project/'native/core.cpp').write_bytes(b'controlled native source')
     (project/'templates/report.html').write_text('<html>synthetic</html>')
     (project/'static/report.css').write_text('body{}')
-    for name in ('workbench-reservations.md','workbench-statistics.md','workbench-result-archives.md',
-                 'codrax-console-user-guide.md','workbench-common-commands.md'):
-        (project/'docs'/name).write_text('# synthetic runtime documentation\n')
+    from release_runtime import FILES
+    for name in FILES:
+        if name.startswith('docs/'):
+            path=project/name;path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text('# synthetic runtime documentation\n')
     for name in ('native_deployment.py','release_runtime.py','release_probe.py','source_runtime.py'):
         (project/'deploy/workbench-linux'/name).write_bytes((Path(__file__).resolve().parents[1]/'deploy/workbench-linux'/name).read_bytes())
     return project
@@ -54,7 +56,8 @@ def runtime_command(args,env):
     if '-c' in values and 'importlib.metadata' in values[values.index('-c')+1]:
         base=Path(sys._base_executable).resolve()
         Path(values[-2]).write_text(json.dumps(dict(version=sys.version,base=str(base),
-            base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),packages=[],ui_release='synthetic')))
+            base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),packages=[],ui_release='synthetic',
+            runtime_release=Path(values[-1]).parent.name)))
     if any(value.endswith('/release_probe.py') or value.endswith('\\release_probe.py') for value in values):
         probe=next(Path(value) for value in values if value.endswith('release_probe.py'))
         root=probe.parents[2];library=root/'build/libperfsage_vnext.so'

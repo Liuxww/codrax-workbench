@@ -49,7 +49,8 @@
         "job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel",
         "failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success",
         "Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart",
-        "release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback"
+        "release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback",
+        "update deployment: declared dependencies resolved in fresh updater-Python venv; freeze candidate; pre-stop config/unit validation and drift checks; service-owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity"
       ],
       "implementation": "production workbench.app + worker/tasks; jobs/job_intents single authority; native execution; sprint external client/observation input pending"
     },

@@ -5747,3 +5747,8 @@ queued/explicit_resume 拒绝映射登记时，同一 attempt、原始 request �
 若 attempt、原始 request 或有效复用 request 已替换，拒绝使用旧观察，不能取消替代任务。
 `record_engine_mapping` 的终态、交接和旧 attempt 写入保护保持不变；不新增跨语言字段、
 缓存版本或 UML 组件，不修改分析首因和统计语义。
+
+
+## 2026-10-24 update 部署验收补充
+
+/health 保留 status/release，追加 runtime_release：来自实际导入源码的固定发布目录名，源码工作树为 null。候选健康必须同时匹配 UI 身份与 interpreter.json 的 runtime_release；旧回退代次没有此字段时保留旧门禁。依赖只从冻结候选声明解析并冻结实际结果，服务账号先验证实际部署 JSON，systemd unit 停服前预检；unit/配置在准备与切换之间变化则拒绝覆盖。备份不初始化或迁移源库，恢复沿既有 schema 1 至 SCHEMA_VERSION 的迁移链；未知版本继续拒绝。原生 ABI、结果和缓存合同不变。

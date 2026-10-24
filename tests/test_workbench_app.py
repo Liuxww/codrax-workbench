@@ -625,7 +625,7 @@ def test_assistant_server_file_overrides_profile_without_database_mutation(tmp_p
 def test_input_limits_are_effective_server_configuration(service):
     app,client,headers,project,_=service
     assert client.get('/api/workbench/v1/capabilities').json()['input_limits']=={
-        'max_upload_bytes':1024**3,'max_project_bytes':2*1024**3,'max_files':10000}
+        'max_upload_bytes':1024**3,'max_project_bytes':2*1024**3,'max_files':100000}
     limited=create_app(app.state.store.root,hosts=('testserver',),origins=('http://testserver',),limits={'max_upload_bytes':7})
     custom=TestClient(limited)
     login=custom.post('/api/workbench/v1/login',json={'username':'analyst','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()

@@ -172,6 +172,7 @@ def test_no_backup_cli_skips_backup_directory_and_passes_option(tmp_path,monkeyp
     source_project(tmp_path)
     venv=tmp_path/'runtime/venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
     workspace=tmp_path/'runtime/data';workspace.mkdir();(workspace/'service.sqlite').touch()
+    service_unit(tmp_path,venv,workspace)
     calls=[]
     monkeypatch.setattr(module.sys,'argv',['update.py','--no-backup'])
     monkeypatch.setattr(module.sys,'platform','linux')

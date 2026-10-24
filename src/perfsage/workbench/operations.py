@@ -236,7 +236,7 @@ def restore(archive, destination):
                     raise WorkbenchError('backup_checksum_mismatch')
         store = Store(staging)
         with store.db(write=True) as db:
-            if db.execute('PRAGMA user_version').fetchone()[0] not in (1,2,SCHEMA_VERSION) or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            if db.execute('PRAGMA user_version').fetchone()[0] not in range(1,SCHEMA_VERSION+1) or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise WorkbenchError('invalid_backup_database')
             db.execute('DELETE FROM sessions')
             db.execute('DELETE FROM login_attempts')

@@ -105,7 +105,7 @@ def start(args):
             stage=build_root/'deployments'/('release-'+uuid.uuid4().hex)
             def release_run(command,environment):
                 with (stage/'build.log').open('a',encoding='utf8') as log:
-                    run(command,env=environment,stdout=log,stderr=subprocess.STDOUT)
+                    run(command,env=environment,cwd=stage/'tmp',stdout=log,stderr=subprocess.STDOUT)
             perform(project,stage,venv,runtime/'data',runtime/'backups',release_run,
                     wheelhouse=wheelhouse,ready=wait_ready,backup_enabled=False,initial=not existing or native_pending.exists())
             if native_pending.exists():native_pending.unlink()

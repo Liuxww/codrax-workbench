@@ -42,6 +42,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
     from .ui_assets import load_ui
     release, index_html, ui_assets = load_ui()
+    runtime_root=Path(__file__).resolve().parents[3]
+    runtime_release=runtime_root.name if (runtime_root/'release.json').is_file() else None
     from ..vnext.window_tasks import _engine_revision
     analysis_revision = _engine_revision()
     app.state.store=store;app.state.auth=auth
@@ -316,7 +318,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get('/health')
     @app.get(API+'/status')
-    def health():return {'status':'ok','release':release}
+    def health():return {'status':'ok','release':release,'runtime_release':runtime_release}
 
     @app.get(API+'/codrax/slots')
     def codrax_slots(request:Request):

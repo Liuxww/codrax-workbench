@@ -197,9 +197,9 @@ def test_successful_update_runs_fixed_source_and_preserves_operator_paths(tmp_pa
     assert Path(arguments[4])==candidate
     assert calls.index(next(v for v in calls if any(x.endswith('release_probe.py') for x in v)))<calls.index(['systemctl','stop','perfsage'])
     creation=next(v for v in calls if '-m' in v and 'venv' in v)
-    assert Path(creation[0])==venv/'bin/python'
+    assert Path(creation[0])==Path(sys.executable)
     install=next(v for v in calls if 'install' in v)
-    assert 'jsonschema==4.17.3' in install
+    assert 'jsonschema>=4' in install and 'jsonschema==4.17.3' not in install
     assert release.launch_identity(text,project,venv)==(candidate,candidate/'venv')
     (project/'src/perfsage/workbench/cli.py').write_text('next mutable checkout')
     release.verify_release(candidate)

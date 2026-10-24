@@ -10,7 +10,7 @@ WorkingDirectory="@RUNTIME@/data"
 Environment=PYTHONUTF8=1
 Environment=PYTHONUNBUFFERED=1
 Environment="PYTHONPATH=@PROJECT@/src"
-EnvironmentFile=-@RUNTIME@/config/model.env
+EnvironmentFile=-"@RUNTIME@/config/model.env"
 Environment="HOME=@RUNTIME@/data"
 Environment="XDG_CACHE_HOME=@RUNTIME@/data/cache"
 Environment="TMPDIR=@RUNTIME@/data/tmp"

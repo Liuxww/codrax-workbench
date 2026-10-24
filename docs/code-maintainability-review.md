@@ -7901,3 +7901,8 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 内容差异及1份新增原生文件，成套配套门禁仍拒绝，未篡改回执/来源检查来放行。
 未构建、未部署、未重启服务、未重生成冻结基线；整套固定候选及Linux现场验收仍单列。
 证据见 docs/integration-four-and-batch-b-20261024.md 与 G:/codrax_test/outputs/b1024-latest-build-audit.json。
+
+
+## 2026-10-24 update 部署全链复查
+
+复用 pip/venv、systemd 静态校验和原发布快照/原生门禁，修复旧环境污染、依赖硬锁、发布目录与临时目录权限、实际配置和 unit 漂移、备份前迁移及后端健康身份缺口。没有新增调度框架或 C++ 规则。具体修复、隔离源码验证及部署回退范围见 docs/update-deployment-audit-20261024.md；不把本机回归宣称为目标 Linux 可用。

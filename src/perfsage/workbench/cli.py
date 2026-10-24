@@ -39,7 +39,12 @@ def main(argv=None):
     if args.command=='restore':
         from .operations import restore
         restore(args.archive,args.workspace);print('恢复完成；检查授权和待恢复任务后再启动。');return
-    store=Store(args.workspace).initialize()
+    # Backup must snapshot the existing schema before the new service migrates
+    # it. Constructing Store is read-only; initialize belongs to other commands.
+    store=Store(args.workspace)
+    if args.command=='backup' and not store.path.is_file():
+        parser.error('Backup requires an existing service.sqlite; no source database was created.')
+    if args.command!='backup':store.initialize()
     if args.command=='init':
         from .auth import Auth
         with store.db() as db:

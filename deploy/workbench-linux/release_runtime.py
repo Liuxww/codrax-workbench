@@ -16,7 +16,11 @@ TREES=('src','native','templates','static','deploy/workbench-linux')
 # Match the runtime documentation in pyproject.toml, rather than copying the
 # evolving architecture/research tree into every service generation.
 FILES=('pyproject.toml','docs/workbench-reservations.md','docs/workbench-statistics.md',
-       'docs/workbench-result-archives.md','docs/codrax-console-user-guide.md','docs/workbench-common-commands.md')
+       'docs/workbench-result-archives.md','docs/codrax-console-user-guide.md','docs/workbench-common-commands.md',
+       'docs/architecture-implementation.md','docs/platform-knowledge-base.md',
+       'docs/native-buffer-backpressure.md','docs/native-resource-solutions.md',
+       'docs/architecture-v1/aosp16-drawing-source-study.md','docs/architecture-v1/aosp16-p1-mechanisms.md',
+       'docs/architecture-v1/public-execution-source-map.md','docs/architecture-v1/oh-guest-native-frame-chain.md')
 IDENTITY='''import hashlib,importlib.metadata,json,sys
 from pathlib import Path
 root=Path(sys.prefix).resolve()
@@ -28,7 +32,8 @@ for dist in importlib.metadata.distributions():
 base=Path(sys._base_executable).resolve()
 from perfsage.workbench.ui_assets import load_ui
 Path(sys.argv[1]).write_text(json.dumps(dict(version=sys.version,base=str(base),
-    base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),packages=sorted(packages),ui_release=load_ui()[0])),encoding='utf8')
+    base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),packages=sorted(packages),ui_release=load_ui()[0],
+    runtime_release=root.parent.name)),encoding='utf8')
 '''
 DEPENDENCY_LOCK='''import subprocess,sys
 from pathlib import Path
@@ -49,7 +54,8 @@ def native_environment(root):
     root=Path(root).resolve()
     library=(root/'build/libperfsage_vnext.so').as_posix()
     return dict(PYTHONPATH=(root/'src').as_posix(),PERFSAGE_NATIVE_LIBRARY=library,
-        PERFSAGE_INTERVAL_LIBRARY=library,PERFSAGE_DISABLE_NATIVE='0',PYTHONDONTWRITEBYTECODE='1')
+        PERFSAGE_INTERVAL_LIBRARY=library,PERFSAGE_DISABLE_NATIVE='0',PYTHONDONTWRITEBYTECODE='1',
+        PYTHONHOME='',PYTHONNOUSERSITE='1',PYTHONUTF8='1',PYTHONUNBUFFERED='1')
 
 
 def inventory(root,*,ignore=None):
@@ -87,7 +93,11 @@ def snapshot(project,destination):
         ignored=set(bytecode(directory,names))
         # Older installers left a private runtime/venv beside these scripts.
         # Prune before inspecting links or hashing files; never copy its data.
-        if Path(directory)==project/'deploy/workbench-linux':ignored.add('runtime')
+        directory=Path(directory)
+        if directory==project/'deploy/workbench-linux':
+            ignored.update(('runtime','venv','.venv','build','dist','.pytest_cache'))
+        if directory==project/'src':
+            ignored.update(name for name in names if name.endswith(('.egg-info','.dist-info')))
         return ignored
     def sources():
         result={}
@@ -199,6 +209,9 @@ def release_unit(text,project,legacy_venv,workspace,release):
     release=Path(release).resolve();newvenv=release/'venv'
     lines=[]
     for line in converted.splitlines(keepends=True):
+        model=(Path(project).resolve()/'runtime/config/model.env').as_posix()
+        if line.rstrip('\r\n')=='EnvironmentFile=-'+model:
+            line='EnvironmentFile=-"'+model+'"\n'
         if line.strip()=='EnvironmentFile="'+(old/'native-runtime.env').as_posix()+'"':
             continue
         if line.startswith(('ExecStart=','Environment="PYTHONPATH=')):
@@ -210,8 +223,9 @@ def release_unit(text,project,legacy_venv,workspace,release):
     # Append after all operator EnvironmentFile entries in [Service]. Merely
     # appending Environment= cannot override values read from those files.
     text=''.join(lines)
-    section=re.search(r'^\[Service\]\s*\n',text,re.M)
-    if section is None:raise ValueError('Service section missing.')
+    sections=list(re.finditer(r'^\[Service\]\s*\n',text,re.M))
+    if not sections:raise ValueError('Service section missing.')
+    section=sections[-1]
     following=re.search(r'^\[',text[section.end():],re.M)
     end=section.end()+following.start() if following else len(text)
     return text[:end].rstrip()+'\nEnvironmentFile="'+(release/'native-runtime.env').as_posix()+'"\n\n'+text[end:]
@@ -219,6 +233,10 @@ def release_unit(text,project,legacy_venv,workspace,release):
 
 def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None):
     project=Path(project).resolve();release=project/'runtime/releases'/stage.name
+    if (project/'runtime').is_symlink() or release.parent.is_symlink():
+        raise ValueError('runtime/releases must remain inside this installation, without directory links')
+    release.parent.mkdir(parents=True,exist_ok=True)
+    release.parent.chmod(0o755) # root's restrictive umask must not hide releases from the service.
     snapshot(project,release)
     retire_sources(release,stage)
     env=source_environment(release,dict(os.environ,PYTHONDONTWRITEBYTECODE='1',
@@ -226,27 +244,28 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None)
     # Never let a deployment shell redirect the candidate to an unrelated DLL.
     env.update(native_environment(release))
     venv=release/'venv';python=venv/'bin/python'
-    baseline_python=Path(baseline_python or project/'runtime/venv/bin/python')
-    lock=stage/'requirements.lock'
-    runner([baseline_python,'-c',DEPENDENCY_LOCK,lock],env)
-    pinned=[line.strip() for line in lock.read_text(encoding='utf8').splitlines() if line.strip() and not line.startswith('#')]
-    if any(not re.fullmatch(r'[A-Za-z0-9_.-]+==[^\s]+',line) for line in pinned):
-        raise ValueError('Cannot freeze mutable/editable dependencies; inspect '+str(lock))
+    baseline_python=Path(baseline_python or sys.executable)
     # Code metadata belongs to the copied generation; only the private feature
     # selection remains at the installation's existing configuration location.
-    values=list(dict.fromkeys([*pinned,*requirements(release,
-        deployment=project/'runtime/config/deployment.json')]))
+    values=requirements(release,deployment=project/'runtime/config/deployment.json')
     ensure_dependencies(release,venv,env,runner,wheelhouse,values=values,creator=baseline_python)
     runner([python,'-m','pip','check'],env)
+    # Freeze the resolved candidate for evidence, not the obsolete environment
+    # as constraints that prevent legitimate dependency upgrades.
+    runner([python,'-c',DEPENDENCY_LOCK,release/'requirements.lock'],env)
     build_native(release,stage,python,env,runner,cache_dir=project/'runtime/build/native-cache')
     seal(release,python,env,runner)
     # Run as the actual service account. Config/data remain outside the release.
     scratch=project/'runtime/data/tmp'/(stage.name+'-acceptance')
+    if scratch.parent.is_symlink():raise ValueError('Service temporary directory must not be a link: '+str(scratch.parent))
     scratch.parent.mkdir(parents=True,exist_ok=True,mode=0o700);scratch.mkdir(mode=0o700)
-    runner(['chown','perfsage:perfsage',scratch],env)
-    runner(['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
-        'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch),
-        python,release/'deploy/workbench-linux/release_probe.py',scratch],env)
+    runner(['chown','perfsage:perfsage',scratch.parent,scratch],env)
+    service=['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
+        'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch)]
+    runner([*service,python,'-c',
+        'import sys; from perfsage.workbench.deployment import load_deployment; load_deployment(sys.argv[1],8765)',
+        project/'runtime/config/deployment.json'],env)
+    runner([*service,python,release/'deploy/workbench-linux/release_probe.py',scratch],env)
     accepted=json.loads((scratch/'acceptance.json').read_text(encoding='utf8'))
     library=release/'build/libperfsage_vnext.so'
     if (accepted.get('status')!='passed' or accepted.get('source')!=str(release) or
