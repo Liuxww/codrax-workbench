@@ -13,18 +13,11 @@ UPDATES=('codrax_eligibility','codrax','hypotheses','model_candidates','kernel_w
 SUMMARY_FIELDS=('codrax','llm','io_conversion','status','acceptance_status','execution_status')
 
 
-def context(outcome,*,applying=False,preparing=False):
+def context(outcome,*,applying=False):
     analysis=outcome['analysis'];receipt=outcome['receipt']
     selected={key:analysis[key] for key in ANALYSIS_FIELDS if key in analysis}
     selected['metrics']=[{key:row[key] for key in ('side','metric_kind','metric_id','count') if key in row}
                          for row in analysis.get('metrics',[])]
-    if preparing:
-        # Native preparation needs identity membership, not evidence trees or
-        # IO occurrences. Materialization receives those once after admission.
-        selected={
-            'metrics':selected['metrics'],
-            'sources':[{'source_id':row.get('source_id')} for row in analysis.get('sources',[])],
-            'findings':[{'observation_id':row.get('observation_id')} for row in analysis.get('findings',[])]}
     for name in ('metric_associations','present_fence_quality'):
         if name in selected:selected[name]=[{'status':row.get('status')} for row in selected[name]]
     if isinstance(selected.get('comparison_contract'),dict):
@@ -33,9 +26,8 @@ def context(outcome,*,applying=False,preparing=False):
         if isinstance(contract.get('by_metric_kind'),dict):
             selected['comparison_contract']['by_metric_kind']={
                 key:{'method':value.get('method')} for key,value in contract['by_metric_kind'].items()}
-    if not preparing:
-        selected['findings']=[{key:row[key] for key in FINDING_FIELDS if key in row}
-                              for row in analysis.get('findings',[])]
+    selected['findings']=[{key:row[key] for key in FINDING_FIELDS if key in row}
+                          for row in analysis.get('findings',[])]
     if applying:
         # Native apply revalidates the plan with preanalysis excluded from its
         # comparison. Only these result leaves can be updated by tools.

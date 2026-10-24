@@ -1094,19 +1094,12 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             const auto workspace=request.at("reduction_workspace").null()?std::string():
                 text(request.at("reduction_workspace"),"reduction_workspace");
             const auto& frozen=field(request,"frozen_input");
-            std::unique_ptr<ReductionFindings> finding_rows;
-            const auto& ordered=references.items();
-            const bool file_population=!ordered.empty()&&std::all_of(ordered.begin(),ordered.end(),[](const Value& row){
-                return field(row,"schema").text()=="native-analysis-unit-reference/1";
-            });
-            if(writer&&!shared_transport&&!workspace.empty()&&field(frozen,"kind").text()=="trace"&&
-                    std::holds_alternative<Object>(field(frozen,"manifest").data)&&file_population)
-                finding_rows=std::make_unique<ReductionFindings>(control,workspace);
-            auto output=reduce_receipts_in_workspace(references,frozen,control,workspace,finding_rows.get());check(control);
+            // Round 2 diagnostic: restore the complete in-memory reduction path.
+            // Keep stream64 and pass the retained five-argument contract explicitly.
+            auto output=reduce_receipts_in_workspace(references,frozen,control,workspace,nullptr);check(control);
             memory.mark("receipts_reduced");
             if(control.progress)control.progress->enter("output_encoding");
-            const auto* streamed_findings=finding_rows&&std::holds_alternative<Array>(field(output,"findings").data)?finding_rows.get():nullptr;
-            publish(std::move(output),true,streamed_findings);
+            publish(std::move(output),true);
             if(control.progress)control.progress->enter("native_completed");
         }else if(retained) {
             if(request.at("schema").text()!="native-analysis-unit-request/1"||request.at("kind").text()!="trace"||

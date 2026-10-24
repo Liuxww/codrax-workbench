@@ -186,7 +186,7 @@ def _load_outcome(reference,*,cancelled=lambda:False,resume_only=False):
     return value
 
 def _resume_state(reference):
-    value=_load_outcome(reference,resume_only=True)
+    value=_load_outcome(reference)  # Round 2: use the pre-optimization complete resume outcome.
     return dict(previous=value.get('continuation') or {}, completed_analysis=value.get('analysis') or {})
 
 def completed_kernel_matches(run):
