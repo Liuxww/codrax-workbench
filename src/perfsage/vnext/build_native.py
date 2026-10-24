@@ -148,14 +148,15 @@ def main(argv=None):
         command.append('/DPERFSAGE_REFERENCE_PARSERS_ONLY' if is_msvc else '-DPERFSAGE_REFERENCE_PARSERS_ONLY')
     env=_windows_build_environment(dict(os.environ))
     if compiler.is_file():env['PATH']=str(compiler.resolve().parent)+os.pathsep+env.get('PATH','')
-    from .native_build_cache import NativeBuild
+    from .native_build_cache import NativeBuild,source_flags
     # Preserve the C++ driver's invocation name; clang++ -> clang symlinks
     # must not turn object-only linking into a C-driver link without libstdc++.
     tool=Path(os.path.abspath(shutil.which(args.compiler) or args.compiler))
     cache=args.cache_dir or args.output.parent/'native-objects'
-    builder=NativeBuild(cache,tool,env,jobs=args.jobs,reuse=args.incremental,is_msvc=is_msvc)
+    builder=NativeBuild(cache,tool,env,jobs=args.jobs,reuse=args.incremental,is_msvc=is_msvc,source_root=native.parent)
     stats={}
     try:
+        command=source_flags(command,None if is_msvc else native.parent)
         compile_flags=[part for part in command if part not in ('-shared','/LD')]
         objects=builder.objects(sources,compile_flags)
         stats['production']=dict(builder.stats)

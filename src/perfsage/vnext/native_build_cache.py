@@ -37,14 +37,32 @@ def make_dependencies(text):
     return sorted({str(Path(token).resolve()) for token in tokens})
 
 
+def _source_prefix_map(source_root):
+    # Include the separator: /release-one must not rewrite /release-one-sdk.
+    return '-ffile-prefix-map='+str(Path(source_root).resolve())+os.sep+'=./'
+
+
+def source_flags(flags,source_root):
+    """Make GCC/Clang emitted source names portable between release roots."""
+    flags=list(flags)
+    if source_root is not None:
+        mapping=_source_prefix_map(source_root)
+        if mapping not in flags:flags.append(mapping)
+    return flags
+
+
 class NativeBuild:
-    def __init__(self,cache,compiler,environment,*,jobs,reuse,is_msvc):
+    def __init__(self,cache,compiler,environment,*,jobs,reuse,is_msvc,source_root=None):
         self.cache=Path(cache).resolve();self.cache.mkdir(parents=True,exist_ok=True)
         self.work=self.cache/('work-'+uuid4().hex);self.work.mkdir()
         # argv[0] selects the language driver: clang++ commonly symlinks to
         # clang on Linux. Resolve the executable through PATH, not symlinks.
         self.compiler=os.path.abspath(shutil.which(str(compiler),path=environment.get('PATH')) or str(compiler))
         self.env=environment
+        # Linux releases share native content, not their generated directory.
+        # MSVC keeps its existing absolute-path identity until a supported
+        # equivalent of the GCC/Clang file-prefix mapping is selected.
+        self.source_root=Path(source_root).resolve() if source_root is not None and not is_msvc else None
         self.jobs=jobs;self.reuse=reuse;self.is_msvc=is_msvc
         self.stopped=Event();self.lock=Lock();self.processes=set();self.dependencies={}
         self.stats=dict(compiled=0,cache_hits=0,dependency_scans=0,jobs=jobs)
@@ -130,11 +148,36 @@ class NativeBuild:
             self.stats['dependency_scans']+=1
         return snapshot
 
+    def source_identity(self,path):
+        path=Path(path).resolve()
+        if self.source_root is not None:
+            try:return '@source/'+path.relative_to(self.source_root).as_posix()
+            except ValueError:pass
+        return str(path)
+
+    def cache_flags(self,flags):
+        if self.source_root is None:return flags
+        mapping=_source_prefix_map(self.source_root)
+        def include_path(value):
+            root=str(self.source_root)
+            # Preserve lexical include spelling (notably symlinks and '..');
+            # it can affect __FILE__ even when dependencies resolve identically.
+            return '@source'+value[len(root):] if value==root or value.startswith(root+os.sep) else value
+        result=[];include_next=False
+        for flag in flags:
+            if flag==mapping:result.append('-ffile-prefix-map=@source/=./')
+            elif include_next:result.append(include_path(flag))
+            elif flag.startswith('-I') and len(flag)>2:result.append('-I'+include_path(flag[2:]))
+            else:result.append(flag)
+            include_next=flag=='-I'
+        return result
+
     def compile(self,source,flags):
-        source=Path(source).resolve();flags=[self.compiler]+list(flags[1:])
+        source=Path(source).resolve();flags=source_flags([self.compiler]+list(flags[1:]),self.source_root)
         directory=self.work/uuid4().hex;directory.mkdir()
         dependencies=self.scan(source,flags,directory)
-        signature=dict(schema='native-build-object/1',tool=self.tool,flags=flags,dependencies=dependencies)
+        signature=dict(schema='native-build-object/2' if self.source_root is not None else 'native-build-object/1',tool=self.tool,flags=self.cache_flags(flags),
+            dependencies={self.source_identity(path):checksum for path,checksum in dependencies.items()})
         key=hashlib.sha256(json.dumps(signature,sort_keys=True).encode()).hexdigest()
         obj=self.cache/(key+('.obj' if os.name=='nt' else '.o'));manifest=obj.with_suffix('.json')
         if self.reuse and obj.is_file() and manifest.is_file():
