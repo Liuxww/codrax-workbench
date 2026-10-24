@@ -54,6 +54,8 @@ sudo python3 deploy/workbench-linux/install_mcp.py --restart
 旧脚本的 `--apply`、`--docs` 已移除，防止继续按固定 Filesystem 配置安装。
 
 需要 Linux、Python 3.10+、systemd-run、tar/xz，以及对应包源网络。
+当前不再安装或调用 bubblewrap；MCP 直接使用服务账号的宿主文件权限，不提供 OS 文件隔离。
+平台助手和追问暂时关闭知识检索及文档自动注入，报告查询与已配置 MCP 保留。
 脚本使用临时 systemd 服务复用当前服务的 User/Group、WorkingDirectory、UMask、
 Environment 和 EnvironmentFile，使用实际服务 Python（含固定发布代次）与已有
 `agent_mcp.tools_for_turn` 完成初始化和工具白名单验证。配置的 env 占位符在该环境展开；

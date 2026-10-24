@@ -5,11 +5,9 @@ from datetime import timedelta
 import os
 import re
 import tempfile
-import logging
 from urllib.parse import urlsplit
 
 from .contracts import WorkbenchError, fields
-from .agent_filesystem import isolated_stdio
 
 
 def transport(server):
@@ -95,19 +93,11 @@ async def _stdio_tools(server,trace_paths=(),prepare_cache=False):
     from langchain_mcp_adapters.tools import load_mcp_tools
     startup, tool = timeouts(server)
     # stderr is not a model result and may contain credentials or arbitrary program diagnostics.
-    with isolated_stdio(server,trace_paths,prepare_cache) as (command,args), open(os.devnull, 'w') as errors:
-        # Probe only trusted sandbox setup, never the configured program/argv or
-        # provider stderr: this exposes OS failures without logging credentials.
-        with anyio.fail_after(min(5,startup)):
-            probe=await anyio.run_process([command,*args[:args.index('--')], '--','/bin/true'],check=False,
-                                         env=stdio_environment(server))
-        if probe.returncode:
-            logging.getLogger(__name__).error('agent_mcp_sandbox_start_failed returncode=%s stderr=%s',
-                probe.returncode,probe.stderr.decode('utf8','replace')[:4096])
-            raise WorkbenchError('agent_mcp_sandbox_start_failed',503,
-                message='MCP 隔离环境无法启动，请管理员查看服务日志 agent_mcp_sandbox_start_failed；未启动 MCP。')
-        params = StdioServerParameters(command=command,args=args,
-            cwd=tempfile.gettempdir(),env=stdio_environment(server))
+    # The administrator's command runs with the service account's host permissions.
+    # trace_paths/prepare_cache remain compatibility inputs, not filesystem grants.
+    with open(os.devnull, 'w') as errors:
+        params = StdioServerParameters(command=server['command'],args=server['args'],
+            cwd=server.get('cwd') or tempfile.gettempdir(),env=stdio_environment(server))
         async with stdio_client(params, errlog=errors) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=max(startup, tool))) as session:
                 # Keep SDK cancel scopes and their teardown in this same task.
@@ -123,10 +113,10 @@ async def tools_for_turn(servers,trace_paths=(),prepare_cache=False):
     if not servers:
         yield []
         return
-    # A remote server's file privileges cannot be restricted by this host.
+    # Keep the existing transport scope; removing bubblewrap does not enable HTTP.
     if any(transport(server)!='stdio' for server in servers.values()):
         raise WorkbenchError('agent_mcp_source_isolation_required',403,
-            message='聊天仅接入具备本机文件权限隔离的 stdio MCP；远程 MCP 未开放。')
+            message='聊天目前仅接入 stdio MCP；远程 MCP 未开放。')
     async with AsyncExitStack() as stack:
         selected = []
         for name, server in servers.items():

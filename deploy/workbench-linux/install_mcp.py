@@ -32,8 +32,6 @@ if sys.argv[2]=='resolve':
         result[name]=shutil.which(server['command'],path=env.get('PATH'))
     print(json.dumps(result))
 else:
-    from perfsage.workbench.agent_filesystem import verify_isolation
-    print('Verifying kernel-enforced MCP source isolation: '+verify_isolation(),flush=True)
     async def main():
         for name,original in servers.items():
             print('Initializing configured MCP: '+name,flush=True)
@@ -45,7 +43,7 @@ else:
             async with tools_for_turn({name:server},prepare_cache=True) as tools:
                 print('MCP '+name+': initialized, '+str(len(tools))+' allowed tools available',flush=True)
             async with tools_for_turn({name:original}) as tools:
-                print('MCP '+name+': isolated runtime recheck passed',flush=True)
+                print('MCP '+name+': runtime recheck passed',flush=True)
     asyncio.run(main())
 '''
 
@@ -251,8 +249,6 @@ def main(argv=None):
     raw = run(['systemctl', 'show', args.service, '-p', 'User', '-p', 'Group', '-p', 'WorkingDirectory',
                '-p', 'UMask', '-p', 'Environment', '--no-pager'], capture_output=True, text=True).stdout
     properties = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
-    from mcp_sandbox import ensure as ensure_mcp_sandbox
-    ensure_mcp_sandbox(config,lambda command,env:run(command,env=env),dict(os.environ),force=True,project=project)
     for binary in ('tar', 'systemd-run'):
         if shutil.which(binary) is None:
             raise ValueError('Install prerequisite first: ' + binary)

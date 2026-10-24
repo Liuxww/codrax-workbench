@@ -29,7 +29,7 @@ def test_specialist_topics_and_general_question_routing(question,topic):
 def test_platform_scope_and_reuse_existing_patterns():
     context=knowledge_context('安卓 Runnable 调度延迟与锁竞争如何分析？')
     assert all(card['platform']!='harmony' for card in context['cards'])
-    assert any(card['id']=='cpu-runnable-competition' for card in context['optimization_patterns'])
+    assert context['optimization_patterns']==[]
     assert all('required_checks' in card and 'prohibited_claims' in card for card in context['optimization_patterns'])
     assert knowledge_context('你好') is None
     assert knowledge_context('describe birds') is None # rs must not match inside birds
@@ -47,14 +47,13 @@ def test_general_followups_do_not_require_task_but_report_followups_do():
     assert not is_report_question('AOSP渲染机制是什么？',selected_job_id='selected')
 
 
-def test_builtin_explanation_does_not_claim_measured_findings():
+def test_builtin_explanation_does_not_load_disconnected_knowledge(monkeypatch):
+    monkeypatch.setattr("perfsage.workbench.performance_knowledge.knowledge_context",lambda *a,**kw:pytest.fail("knowledge loaded"))
     result=assistant.plan(dict(llm=dict(enabled=False)),'swapBuffers 是否代表物理上屏？')
-    assert result['plan']['action']=='chat'
-    assert '提交代理' in result['plan']['reply']
-    assert '不代表已确认' in result['plan']['reply']
+    assert '提交代理' not in result['plan'].get('reply','')
 
 
-def test_domain_prompt_has_real_knowledge_and_no_trace_facts(monkeypatch):
+def test_domain_prompt_does_not_inject_knowledge_or_trace_facts(monkeypatch):
     captured=[]
     class Response:
         def __enter__(self):return self
@@ -67,14 +66,14 @@ def test_domain_prompt_has_real_knowledge_and_no_trace_facts(monkeypatch):
     result=assistant.ask_action(endpoint,'AOSP swapBuffers 是否就是送显完成？',10)
     assert result['action']=='chat'
     payload=captured[0];context=json.loads(payload['messages'][1]['content'])
-    assert context['performance_knowledge']['cards']
-    assert 'physical presentation' in payload['messages'][0]['content']
+    assert 'performance_knowledge' not in context
+    assert 'No project documents or knowledge retrieval are connected' in payload['messages'][0]['content']
     assert 'not task navigation' in payload['messages'][0]['content']
-    assert payload['max_tokens']==2048
+    assert payload['max_tokens']==1024
     assert 'report' not in context['context']
 
 
-def test_report_prompt_separates_measured_and_mechanism_claims(monkeypatch):
+def test_report_prompt_uses_report_without_knowledge_injection(monkeypatch):
     captured=[]
     class Response:
         def __enter__(self):return self
@@ -85,5 +84,5 @@ def test_report_prompt_separates_measured_and_mechanism_claims(monkeypatch):
     assistant.ask_action(dict(url='https://example.invalid',model='test',api_key=''),
         '这个报告的Binder为什么等待？',10,dict(report=dict(status='ready',excerpts=[dict(reference=1,text='Binder等待长')])) )
     payload=captured[0]
-    assert 'do not use knowledge to fill missing report evidence' in payload['messages'][0]['content']
-    assert json.loads(payload['messages'][1]['content'])['performance_knowledge']['cards']
+    assert 'using only the supplied excerpts' in payload['messages'][0]['content']
+    assert 'performance_knowledge' not in json.loads(payload['messages'][1]['content'])

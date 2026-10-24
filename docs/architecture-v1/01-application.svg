@@ -640,7 +640,7 @@
 <text xml:space="preserve" text-anchor="start" x="1232.27" y="-102.6" font-family="Consolas" font-size="12.00">+existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup</text>
 <text xml:space="preserve" text-anchor="start" x="1232.27" y="-72.2" font-family="Consolas" font-size="12.00">+list_trace_files(dataset_id,after): bounded registered Trace IDs, raw_trace.read authorization; no arbitrary path input</text>
 <text xml:space="preserve" text-anchor="start" x="1232.27" y="-41.8" font-family="Consolas" font-size="12.00">+get_trace_source(asset_id): request&#45;selected grant only; validate_manifest_entry and raw_trace.read; reject source before reading; at most 32 exact files; no codrax jobs</text>
-<text xml:space="preserve" text-anchor="start" x="1232.27" y="-11.4" font-family="Consolas" font-size="12.00">+parent&#45;only private file grants carry admission fingerprints; worker pins readonly descriptors, never model&#45;defined paths</text>
+<text xml:space="preserve" text-anchor="start" x="1232.27" y="-11.4" font-family="Consolas" font-size="12.00">+parent validates request&#45;selected Trace identities and source denial; no model&#45;defined host path grant or OS mount enforcement</text>
 </g>
 <!-- ConsoleChatGateway&#45;&gt;AgentQueryTools -->
 <g id="edge34" class="edge">
@@ -667,7 +667,7 @@
 <text xml:space="preserve" text-anchor="start" x="2738.44" y="-444.8" font-family="Consolas" font-size="12.00">+cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; shared 600s deadline</text>
 <text xml:space="preserve" text-anchor="start" x="2738.44" y="-414.4" font-family="Consolas" font-size="12.00">+MCP transports delegated to AgentMCPTransport; per&#45;tool deadlines remain inside overall turn budget</text>
 <text xml:space="preserve" text-anchor="start" x="2738.44" y="-384" font-family="Consolas" font-size="12.00">+local report citations checked against actual tool results in child and parent; structured sources and durable inquiry focus</text>
-<text xml:space="preserve" text-anchor="start" x="2738.44" y="-353.6" font-family="Consolas" font-size="12.00">+automatic public product overview and public&#45;domain mechanism knowledge; no private design/research documents or optimization rule cards</text>
+<text xml:space="preserve" text-anchor="start" x="2738.44" y="-353.6" font-family="Consolas" font-size="12.00">+knowledge integration paused: no document retrieval, automatic knowledge injection or read_knowledge tool; report and configured MCP tools retained</text>
 <text xml:space="preserve" text-anchor="start" x="2738.44" y="-323.2" font-family="Consolas" font-size="12.00">+shared disclosure checks before model/tool access, on tool data and before text publication; scrub private history; official sources separate from report citations</text>
 <text xml:space="preserve" text-anchor="start" x="2738.44" y="-292.8" font-family="Consolas" font-size="12.00">+invoke emits bounded tool_call metadata before and after operation, including failure; pending terminal events drain before errors</text>
 </g>
@@ -681,26 +681,26 @@
 <!-- AgentMCPTransport -->
 <g id="node29" class="node">
 <title>AgentMCPTransport</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="4650.54,-616.8 4650.54,-616.8 5776.94,-616.8 5776.94,-616.8 4650.54,-616.8"/>
-<polygon fill="none" stroke="#9ca3af" points="4650.54,-342.2 4650.54,-658.8 5776.94,-658.8 5776.94,-342.2 4650.54,-342.2"/>
-<polygon fill="#f3f4f6" stroke="none" points="4651.54,-616.8 4651.54,-657.8 5775.94,-657.8 5775.94,-616.8 4651.54,-616.8"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="4726.41,-616.8 4726.41,-616.8 5701.07,-616.8 5701.07,-616.8 4726.41,-616.8"/>
+<polygon fill="none" stroke="#9ca3af" points="4726.41,-342.2 4726.41,-658.8 5701.07,-658.8 5701.07,-342.2 4726.41,-342.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="4727.41,-616.8 4727.41,-657.8 5700.07,-657.8 5700.07,-616.8 4727.41,-616.8"/>
 <text xml:space="preserve" text-anchor="start" x="5184.84" y="-640.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="5149.19" y="-627.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AgentMCPTransport</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-596.8" font-family="Consolas" font-size="12.00">+configuration preserved; only kernel&#45;isolated Linux stdio enabled; remote HTTP and unsupported hosts fail closed</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-566.4" font-family="Consolas" font-size="12.00">+tools_for_turn: auto&#45;discover up to 128 tools per server; optional strict allowlist; persistent stdio session</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-536" font-family="Consolas" font-size="12.00">+static command/argv only; explicit env expansion; no full service environment forwarded</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-505.6" font-family="Consolas" font-size="12.00">+getopt interpreter entry operand grants scripts; inline/module mode and payload argv never grant files; source entry denials log step server&#45;side</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-475.2" font-family="Consolas" font-size="12.00">+empty mount namespace: runtime dependencies, pinned selected Trace files, private scratch only; no host root/home/config/data directory mounts</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-444.8" font-family="Consolas" font-size="12.00">+per&#45;turn cache copy; installer&#45;only persistent warmup; update prepares OS dependency; sandbox deployment gate removed; manual installer retains permission/init probe</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-414.4" font-family="Consolas" font-size="12.00">+shared sandbox&#45;requirements.json capability lock; prefer managed pinned bwrap; package upgrade then checksum&#45;verified Meson build; never overwrite system binary/config</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-384" font-family="Consolas" font-size="12.00">+before SDK: capability check and same&#45;prefix /bin/true probe; bounded trusted sandbox stderr in server logs; never log configured MCP stderr/argv</text>
-<text xml:space="preserve" text-anchor="start" x="4659.54" y="-353.6" font-family="Consolas" font-size="12.00">+startup/tool timeout caps; close sessions before final result; no task executors or Store</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-596.8" font-family="Consolas" font-size="12.00">+configuration preserved; configured stdio executes under service&#45;account host permissions; remote HTTP remains disabled</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-566.4" font-family="Consolas" font-size="12.00">+tools_for_turn: auto&#45;discover up to 128 tools per server; optional strict allowlist; persistent stdio session</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-536" font-family="Consolas" font-size="12.00">+static command/argv only; explicit env expansion; no full service environment forwarded</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-505.6" font-family="Consolas" font-size="12.00">+application source/path and disclosure checks retained; no kernel file grants or namespace isolation</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-475.2" font-family="Consolas" font-size="12.00">+command/args/cwd/env passed to SDK; missing cwd uses temporary directory; no bubblewrap wrapper</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-444.8" font-family="Consolas" font-size="12.00">+no cache clone or sandbox dependency preparation; manual installer initializes configured MCP and rechecks discovery; no deployment sandbox gate</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-414.4" font-family="Consolas" font-size="12.00">+installed system tools and deployment configuration preserved; old bubblewrap installation not automatically removed</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-384" font-family="Consolas" font-size="12.00">+no sandbox capability/kernel probe; configured MCP stderr/argv remain private</text>
+<text xml:space="preserve" text-anchor="start" x="4735.41" y="-353.6" font-family="Consolas" font-size="12.00">+startup/tool timeout caps; close sessions before final result; no task executors or Store</text>
 </g>
 <!-- LangChainRuntime&#45;&gt;AgentMCPTransport -->
 <g id="edge35" class="edge">
 <title>LangChainRuntime&#45;&gt;AgentMCPTransport</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3928.25,-500.5C4156.46,-500.5 4415.83,-500.5 4641.47,-500.5"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="4641.32,-503.3 4649.32,-500.5 4641.32,-497.7 4641.32,-503.3"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3928.25,-500.5C4182.47,-500.5 4475.35,-500.5 4717.19,-500.5"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="4716.98,-503.3 4724.98,-500.5 4716.98,-497.7 4716.98,-503.3"/>
 <text xml:space="preserve" text-anchor="middle" x="4050.31" y="-503.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded HTTP or owned stdio tools</text>
 </g>
 </g>

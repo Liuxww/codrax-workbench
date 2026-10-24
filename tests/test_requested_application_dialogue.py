@@ -59,10 +59,10 @@ def test_saved_native_status_controls_display(status,phrase):
     assert any(check['message'] in text for text in overview)
 
 
-def test_report_followup_uses_research_and_report_context():
+def test_dormant_knowledge_helper_keeps_report_topics_without_research_documents():
     assert is_report_question('详细点',selected_job_id='job-a')
     assert is_report_question('这个报告的 AOSP RenderThread 为什么耗时很长？',selected_job_id='job-a')
     knowledge=knowledge_context('这个问题怎么优化？',report=dict(status='ready',excerpts=[dict(text='主线程 doFrame 等待 RenderThread，postAndWait 高耗时')]))
-    assert knowledge['research_documents']
+    assert knowledge['research_documents']==[]
     assert all(row['source'].startswith('docs/') for row in knowledge['research_documents'])
     assert sum(sum(map(len,row['excerpts'])) for row in knowledge['research_documents'])<=9900

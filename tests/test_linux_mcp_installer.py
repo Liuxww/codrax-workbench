@@ -117,7 +117,6 @@ def test_probe_uses_existing_boundary_and_preserves_config_and_credentials(tmp_p
         seen.append(servers)
         yield [('my_tools', object(), 20)]
     monkeypatch.setattr(agent_mcp, 'tools_for_turn', tools)
-    monkeypatch.setattr('perfsage.workbench.agent_filesystem.verify_isolation',lambda:'controlled-test-probe')
     monkeypatch.setattr(sys, 'argv', ['probe', str(config), 'initialize', '600'])
     exec(installer.PROBE, {})
     server = seen[0]['my_tools']
@@ -169,8 +168,6 @@ def test_main_never_changes_configuration_and_restarts_only_after_success(tmp_pa
                 config.write_bytes(original + b'\n')
         return subprocess.CompletedProcess(args, 0)
     monkeypatch.setattr(installer, 'run', run)
-    import mcp_sandbox
-    monkeypatch.setattr(mcp_sandbox,'supported',lambda binary:True)
     monkeypatch.setattr(installer.os, 'geteuid', lambda: 0, raising=False)
     monkeypatch.setattr(installer.shutil, 'which', lambda name: '/usr/bin/' + name)
     monkeypatch.setattr(sys, 'platform', 'linux')

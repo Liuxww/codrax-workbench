@@ -1,4 +1,4 @@
-"""Dialogue must receive the existing knowledge without an external MCP."""
+"""Chat knowledge integrations are disconnected; dormant helpers remain independently bounded."""
 import asyncio
 import json
 import pytest
@@ -7,53 +7,29 @@ from perfsage.workbench import agent_chat
 from test_agent_chat import fake_model, MODEL
 
 
-def test_inquiry_receives_existing_project_and_domain_knowledge(fake_model, monkeypatch):
+@pytest.mark.parametrize('mode',['inquiry','task'])
+def test_dialogue_does_not_load_documents_or_register_knowledge_tools(fake_model,monkeypatch,mode):
     import langchain.agents
-    install, AI = fake_model
-    install([AI(content='提交缓冲不等于物理呈现。')])
-    captured = {}
-    original = langchain.agents.create_agent
-    def capture(*args, **kwargs):
+    from perfsage.workbench import research_knowledge,performance_knowledge
+    def forbidden(*args,**kwargs):pytest.fail('disconnected knowledge was accessed')
+    monkeypatch.setattr(research_knowledge,'_document',forbidden)
+    monkeypatch.setattr(performance_knowledge,'knowledge_context',forbidden)
+    install,AI=fake_model
+    install([AI(content='请提供具体数据。')])
+    captured={};original=langchain.agents.create_agent
+    def capture(*args,**kwargs):
         captured.update(kwargs)
-        return original(*args, **kwargs)
-    monkeypatch.setattr(langchain.agents, 'create_agent', capture)
+        captured['tools']=args[1]
+        return original(*args,**kwargs)
+    monkeypatch.setattr(langchain.agents,'create_agent',capture)
     async def run():
-        return [event async for event in agent_chat.reply({'enabled':True,'mcp_servers':{}}, MODEL,
-            'codrax 中 swapBuffers 是否代表物理上屏？', [], 'inquiry', {}, lambda:None)]
-    asyncio.run(run())
-    prompt = captured['system_prompt']
-    assert 'performance_knowledge' in prompt
-    assert '公开机制知识' in prompt
-    assert 'docs/codrax-public-overview.md' in prompt
-    assert 'docs/architecture-implementation.md' not in prompt
-    assert 'PerfSage 业务口径' not in prompt
-    assert 'read_knowledge' in prompt
-    assert '不是当前任务的实测证据' in prompt
-
-
-def test_followup_can_query_existing_knowledge_without_report_or_mcp(fake_model):
-    install, AI = fake_model
-    model = install([AI(content='', tool_calls=[dict(name='read_knowledge',
-        args={'question':'鸿蒙 ReceiveVsync 和 RS 帧有什么区别？'},id='k1')]),
-        AI(content='应用帧和 RS 合成帧身份不同，这是机制解释。')])
-    captured = []
-    original = model._generate
-    # Capture the actual tool response delivered to the second graph model call.
-    from unittest.mock import patch
-    def generate(messages, *args, **kwargs):
-        captured.extend(messages)
-        return original(messages, *args, **kwargs)
-    async def run():
-        return [event async for event in agent_chat.reply({'enabled':True,'mcp_servers':{}}, MODEL,
-            '那鸿蒙呢？', [{'role':'user','content':'安卓 doFrame 如何关联渲染线程？'}],
-            'inquiry', {}, lambda:None)]
-    with patch.object(type(model), '_generate', lambda self,*a,**kw:generate(*a,**kw)):
-        events = asyncio.run(run())
-    responses=[json.loads(row.content) for row in captured if getattr(row,'name','')=='read_knowledge']
-    assert responses and responses[-1]['performance_knowledge']['cards']
-    assert 'harmony-pipeline' in json.dumps(responses,ensure_ascii=False)
-    assert events[-1]['result']['provider']=='langchain'
-    assert 'sources' not in events[-1]['result']
+        return [event async for event in agent_chat.reply({'enabled':True,'mcp_servers':{}},MODEL,
+            'swapBuffers 是否代表物理上屏？',[],mode,{},lambda:None)]
+    events=asyncio.run(run())
+    assert events[-1]['result']['reply']=='请提供具体数据。'
+    assert 'read_knowledge' not in {tool.name for tool in captured['tools']}
+    assert 'performance_knowledge' not in captured['system_prompt']
+    assert 'docs/' not in captured['system_prompt']
 
 
 def test_knowledge_catalog_is_shipped_and_queries_cannot_select_paths(monkeypatch):
@@ -77,6 +53,7 @@ def test_knowledge_catalog_is_shipped_and_queries_cannot_select_paths(monkeypatc
     assert set(seen)<={relative for relative,_ in research.PROJECT_DOCUMENTS}
 
 
+
 def test_installed_document_lookup_preserves_source_identity(monkeypatch,tmp_path):
     from perfsage.workbench import research_knowledge as research
     source=tmp_path/'absent/src/perfsage/workbench/research_knowledge.py'
@@ -94,6 +71,7 @@ def test_installed_document_lookup_preserves_source_identity(monkeypatch,tmp_pat
     finally:research._document.cache_clear()
 
 
+
 def test_combined_knowledge_fits_existing_tool_packet_budget():
     from perfsage.workbench.performance_knowledge import knowledge_context, TOPICS
     from perfsage.workbench.research_knowledge import project_context
@@ -101,16 +79,3 @@ def test_combined_knowledge_fits_existing_tool_packet_budget():
     for question in questions:
         context=dict(project_documents=project_context(question),performance_knowledge=knowledge_context(question))
         assert len(json.dumps(context,ensure_ascii=False).encode('utf8'))<47*1024
-
-
-@pytest.mark.parametrize('question',['','x'*2049])
-def test_knowledge_tool_rejects_unbounded_query(fake_model,question):
-    from perfsage.workbench.contracts import WorkbenchError
-    install, AI = fake_model
-    install([AI(content='',tool_calls=[dict(name='read_knowledge',args={'question':question},id='k')])])
-    async def run():
-        return [event async for event in agent_chat.reply({'enabled':True,'mcp_servers':{}}, MODEL,
-            '询问项目知识', [], 'inquiry', {}, lambda:None)]
-    with pytest.raises(WorkbenchError) as error:
-        asyncio.run(run())
-    assert error.value.code=='invalid_agent_query'

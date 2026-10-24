@@ -205,7 +205,7 @@ class LangChainRuntime <<module>> {
   +cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; shared 600s deadline
   +MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget
   +local report citations checked against actual tool results in child and parent; structured sources and durable inquiry focus
-  +automatic public product overview and public-domain mechanism knowledge; no private design/research documents or optimization rule cards
+  +knowledge integration paused: no document retrieval, automatic knowledge injection or read_knowledge tool; report and configured MCP tools retained
   +shared disclosure checks before model/tool access, on tool data and before text publication; scrub private history; official sources separate from report citations
   +invoke emits bounded tool_call metadata before and after operation, including failure; pending terminal events drain before errors
 }
@@ -219,17 +219,17 @@ class AgentQueryTools <<module>> {
   +existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup
   +list_trace_files(dataset_id,after): bounded registered Trace IDs, raw_trace.read authorization; no arbitrary path input
   +get_trace_source(asset_id): request-selected grant only; validate_manifest_entry and raw_trace.read; reject source before reading; at most 32 exact files; no codrax jobs
-  +parent-only private file grants carry admission fingerprints; worker pins readonly descriptors, never model-defined paths
+  +parent validates request-selected Trace identities and source denial; no model-defined host path grant or OS mount enforcement
 }
 class AgentMCPTransport <<module>> {
-  +configuration preserved; only kernel-isolated Linux stdio enabled; remote HTTP and unsupported hosts fail closed
+  +configuration preserved; configured stdio executes under service-account host permissions; remote HTTP remains disabled
   +tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session
   +static command/argv only; explicit env expansion; no full service environment forwarded
-  +getopt interpreter entry operand grants scripts; inline/module mode and payload argv never grant files; source entry denials log step server-side
-  +empty mount namespace: runtime dependencies, pinned selected Trace files, private scratch only; no host root/home/config/data directory mounts
-  +per-turn cache copy; installer-only persistent warmup; update prepares OS dependency; sandbox deployment gate removed; manual installer retains permission/init probe
-  +shared sandbox-requirements.json capability lock; prefer managed pinned bwrap; package upgrade then checksum-verified Meson build; never overwrite system binary/config
-  +before SDK: capability check and same-prefix /bin/true probe; bounded trusted sandbox stderr in server logs; never log configured MCP stderr/argv
+  +application source/path and disclosure checks retained; no kernel file grants or namespace isolation
+  +command/args/cwd/env passed to SDK; missing cwd uses temporary directory; no bubblewrap wrapper
+  +no cache clone or sandbox dependency preparation; manual installer initializes configured MCP and rechecks discovery; no deployment sandbox gate
+  +installed system tools and deployment configuration preserved; old bubblewrap installation not automatically removed
+  +no sandbox capability/kernel probe; configured MCP stderr/argv remain private
   +startup/tool timeout caps; close sessions before final result; no task executors or Store
 }
 class UploadSessionStorage <<module>> {

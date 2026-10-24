@@ -31,7 +31,6 @@ export TMPDIR="$runtime/build/tmp" TMP="$runtime/build/tmp" TEMP="$runtime/build
 export PIP_CACHE_DIR="$runtime/build/pip-cache"
 export PYTHONPATH="$project/src"
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-python3 "$script_dir/mcp_sandbox.py" "$config/deployment.json" "$project" "${wheelhouse:-}"
 python3 "$script_dir/source_runtime.py" "$project" "$runtime/venv" "${wheelhouse:-}"
 "$runtime/venv/bin/python" -c 'import sys; from perfsage.workbench.deployment import load_deployment; load_deployment(sys.argv[1],8765)' "$config/deployment.json"
 if ! getent passwd perfsage >/dev/null; then

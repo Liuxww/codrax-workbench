@@ -1,9 +1,0 @@
-{
-  "launcher": "codrax-mcp-bwrap",
-  "required_options": ["--disable-userns", "--unshare-user", "--unshare-pid", "--cap-drop", "--ro-bind", "--remount-ro"],
-  "version": "0.13.1",
-  "archive": "bubblewrap-0.13.1.tar.xz",
-  "url": "https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz",
-  "sha256": "0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d",
-  "meson": "1.5.2"
-}
