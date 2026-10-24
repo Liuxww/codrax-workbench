@@ -169,7 +169,7 @@ def test_native_orchestrator_releases_parallel_allowance_before_durable_write(tm
     monkeypatch.setattr(execution,'_save_outcome',save)
     result=execution._execute_jobs(tmp_path,planned,{'budgets':{'max_trace_bytes':1024}},
         4,nullcontext,lambda:False,resume=False)
-    assert allocations=={'unit-0':4,'unit-1':3}
+    assert allocations=={'unit-0':2,'unit-1':2}
     assert [ref['unit_identity'] for ref in result]==['unit-0','unit-1']
     assert sorted(writes)==['unit-0','unit-1']
 

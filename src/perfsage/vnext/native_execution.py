@@ -201,12 +201,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         acquisition_needed={id(job):needs_acquisition(job) for job in jobs} if prefetch_factory else {}
         prefetch=(stack.enter_context(prefetch_factory(jobs,workers,check,lambda job:acquisition_needed[id(job)]))
                   if prefetch_factory is not None else None)
+        # Spend a bulk lease on independent units before nested source loading.
+        # Most unit stages run on the calling thread; reserving four workers
+        # throughout execute limited a 32-worker batch to eight such stages.
+        # Pass the same allowance to C++ so its inner pools cannot oversubscribe.
+        job_slots=min(4,max(1,workers//max(1,len(jobs)))) if parallel else 4
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
-            # The source-loading contract caps each unit at four workers.
-            # Reserving its full source count left other case units idle even
-            # though the kernel could not use those extra reserved slots.
-            max_job_slots=4,completion_slots=1,can_admit=can_admit,run_id=run.name,
+            max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.
             ready_bypass=tools is None and on_unit is None,

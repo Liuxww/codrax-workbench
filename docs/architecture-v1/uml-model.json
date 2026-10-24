@@ -277,7 +277,7 @@
         "population_ref immutable small projection: first publication verifies full receipt; later budget reads do not reopen it",
         "candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending",
         "coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]",
-        "native case admission max_job_slots=4 within lease; unit_phase occupancy and admission wait logs, not CPU utilization",
+        "native case admission max_job_slots=min(4,max(1,workers//jobs)) within lease; bulk units precede nested parsing; occupancy is not CPU utilization",
         "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged",
         "job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat"
       ]
