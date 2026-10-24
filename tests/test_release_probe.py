@@ -6,6 +6,22 @@ from pathlib import Path
 from release_probe import probe_owned_tools,tool_request
 
 
+def test_synthetic_loopback_probe_ignores_shell_proxy_and_restores_environment(monkeypatch):
+    import os
+    from release_probe import ACCEPTANCE_TRACE
+    from release_probe_service import version_provider
+    from perfsage.workbench.version_provider import HttpVersionProvider
+    from perfsage.workbench.version_source_contract import options_request
+    for key in ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy'):
+        monkeypatch.setenv(key,'http://127.0.0.1:1')
+    for key in ('NO_PROXY','no_proxy'):monkeypatch.setenv(key,'')
+    before=dict(os.environ)
+    with version_provider(ACCEPTANCE_TRACE) as (settings,calls):
+        reply=HttpVersionProvider(settings).catalog(options_request('products'))
+        assert reply['items'][0]['id']=='p' and calls[0]['action']=='products'
+    assert dict(os.environ)==before
+
+
 def test_probe_imports_current_workbench_before_release_verification(tmp_path,monkeypatch):
     import release_runtime
     from release_probe import probe

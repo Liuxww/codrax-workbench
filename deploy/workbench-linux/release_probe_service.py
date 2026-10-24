@@ -5,9 +5,11 @@ import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 from threading import Thread
 import time
+from unittest.mock import patch
 
 
 SERVICE_SCENARIOS=('single_trace','multiple_traces','trace_comparison','marker_analysis','fence_window',
@@ -128,8 +130,11 @@ def version_provider(raw):
     thread=Thread(target=server.serve_forever,daemon=True);thread.start()
     url='http://127.0.0.1:'+str(server.server_port)
     try:
-        yield dict(id='acceptance',revision='1',metadata_url=url+'/catalog',download_url=url+'/download',
-                   timeout_seconds=10,download_seconds=10),calls
+        # This provider is synthetic and loopback-only. A deployment shell's
+        # corporate proxy must not redirect its acceptance traffic off-host.
+        with patch.dict(os.environ,{'NO_PROXY':'127.0.0.1,localhost','no_proxy':'127.0.0.1,localhost'}):
+            yield dict(id='acceptance',revision='1',metadata_url=url+'/catalog',download_url=url+'/download',
+                       timeout_seconds=10,download_seconds=10),calls
     finally:
         server.shutdown();server.server_close();thread.join()
 
