@@ -844,7 +844,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // Independent ordinary OH RS population. Run after all original UI work so
     // existing root decisions, query priority and UI statistics stay frozen.
     Value rs_continuation=Value::object();
-    if(trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence") {
+    if(trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence"&&
+       has_oh_rs_frame_sources(sources,config)) {
         enter("oh_rs_frame_planning");
         auto rs=plan_oh_rs_frames(sources,config,control);
         if(!rs.inventory.at("source_counts").items().empty()) {

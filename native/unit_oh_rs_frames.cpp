@@ -132,6 +132,11 @@ Object counts() {
 void increment(Value& value,const char* key){value[key]=value.at(key).integer()+1;}
 }
 
+bool has_oh_rs_frame_sources(const SourceSet& sources,const Value& config) {
+    return std::any_of(sources.entries.begin(),sources.entries.end(),
+        [&](const SourceEntry& source){return enabled_source(source.descriptor,config);});
+}
+
 OhRsFramePlan plan_oh_rs_frames(const SourceSet& sources,const Value& config,const ControlView& control) {
     OhRsFramePlan result;const auto& detection=config.at("jank_detection");
     const auto mode=detection.at("mode").text();
@@ -145,8 +150,9 @@ OhRsFramePlan plan_oh_rs_frames(const SourceSet& sources,const Value& config,con
     result.inventory=counts();result.inventory["source_counts"]=Array{};
     result.inventory["threshold_ns"]=threshold;result.inventory["authority"]="configured_refresh_period";
     for(std::size_t source_index=0;source_index<sources.entries.size();++source_index) {
-        check(control);const auto& source=sources.acquire(source_index);
-        if(!enabled_source(source.descriptor,config))continue;
+        check(control);
+        if(!enabled_source(sources.entries[source_index].descriptor,config))continue;
+        const auto& source=sources.acquire(source_index);
         Value summary=counts();summary["source_id"]=source.descriptor.at("source_id");
         summary["side"]=source.descriptor.at("side");
         summary["status"]=source.store?"observed":"source_unavailable";

@@ -191,9 +191,38 @@ def test_report_displays_rs_separately_without_adding_ui_rows(tmp_path):
     assert 'com.first.app' in html and 'com.second.app' in html
 
 
+@pytest.mark.parametrize('platform,side_platform',[
+    ('guest',None),('aosp',None),('harmony','guest'),('guest','harmony'),
+    ('harmony',None),('all',None),(None,None),
+])
+def test_rs_planning_respects_platform_before_entering_phase(tmp_path,capfd,platform,side_platform):
+    data=request(tmp_path,platform=platform)
+    if platform is None:
+        data['manifest']['config'].pop('frame_platform')
+    if side_platform:
+        data['manifest']['config']['frame_platform_by_side']={'target':side_platform}
+    result=native_unit.execute(data)
+    output=capfd.readouterr().err
+    enabled=(side_platform or platform) in ('harmony','all',None)
+    assert ('phase=oh_rs_frame_planning ' in output)==enabled
+    assert ('oh_rs_analysis' in result['analysis'])==enabled
+
+
 def test_non_oh_selection_does_not_add_rs_population(tmp_path):
     result,_=execute(tmp_path,platform='aosp')
     assert 'oh_rs_analysis' not in result['analysis']
+
+
+def test_mixed_side_rs_population_only_contains_admitted_sources(tmp_path):
+    data=request(tmp_path/'target',platform='guest')
+    baseline=request(tmp_path/'baseline',source_id='baseline',side='baseline')
+    data['manifest']['sources']+=baseline['manifest']['sources']
+    data['input_assets']+=baseline['input_assets']
+    data['manifest']['config']['frame_platform_by_side']={'target':'harmony','baseline':'guest'}
+    result=native_unit.execute(data)
+    rs=result['analysis']['oh_rs_analysis']
+    assert [row['source_id'] for row in rs['inventory']['source_counts']]==['target']
+    assert rs['inventory']['frame_count']==1
 
 
 def test_cancelled_request_does_not_publish_partial_rs_result(tmp_path):

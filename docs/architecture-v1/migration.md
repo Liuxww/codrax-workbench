@@ -2914,3 +2914,9 @@ Python ExecutionTiming 复用已有锁维护本轮 unit/source 完成数，生�
 ## 2026-10-24 封存代次的统计持久化修复
 
 纯产品只读发布验收复现比较分析写源码 runtime 的 SQLite 错误。默认统计由 serve 组合入口绑定工作区，显式配置保持优先；更新停服后复制旧默认 SQLite 并保留源文件，随后备份，目标存在不覆盖。探针隔离统计到临时目录；备份/恢复包括统计元数据，规则与 ABI 不迁移、不变更。旧恢复器可能拒绝新增根元数据成员，应使用配套新恢复器，回退旧代码需要时用既有显式统计路径指向已恢复数据。
+
+## 2026-10-24 独立 RS 帧规划的平台提前准入
+
+`unit_oh_rs_frames::has_oh_rs_frame_sources(SourceSet, configuration)` 仅检查已有 descriptor，复用既有 enabled_source 平台规则（版本侧配置优先于全局配置，再取来源声明）。analysis_unit 在进入 oh_rs_frame_planning 前使用该检查；全体来源不适用时不进入阶段。planner 对混合来源逐条先筛选再 acquire，避免排除来源触发事实重新驻留。
+
+guest／AOSP 不增加独立 OH RS 人口，harmony／all 与既有来源回退语义保持不变。此变更不关闭卓易通已有送显链 RS 依赖调查，不改 UI 帧、首因、统计、预算、缓存或 C ABI；Python 不增加平台决策。内部接口及内核类图同步。

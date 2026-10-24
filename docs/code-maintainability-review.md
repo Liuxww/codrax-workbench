@@ -7951,3 +7951,17 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 ## 2026-10-24 只读发布代次的学习统计
 
 完整封存产品环境比可写源码测试多检出一项：trace_comparison 在 record_marker_profiles 写源目录 SQLite 失败。修复 serve 默认落点、SQLite backup 无损保留与不覆盖、元数据备份恢复，以及探针临时统计隔离。只改 Python 持久化/部署组合，不改学习公式或 C++。原始只读失败回执和 stats 红绿用例保存在 update-full-audit-20261024 证据目录；最终状态见 verification.json。
+
+## 2026-10-24 卓易通独立 RS 帧规划冗余入口
+
+问题：选择 guest（卓易通）或 aosp 时，analysis_unit 仍进入 oh_rs_frame_planning；planner 先 acquire 再判断平台，在来源被淘汰后可能多触发一次事实重新驻留。独立 RS 的实际人口此前已排除这些平台，因此日志本身不证明执行了完整 RS 根因调查。
+
+修复：C++ unit_oh_rs_frames 增加仅 descriptor 的 has_oh_rs_frame_sources，共用原 enabled_source；执行入口先准入再进入阶段，混合来源逐条先筛选再 acquire。保留 frame_platform_by_side 优先级与来源回退，不改 guest 送显链中的关联 RS 取证、UI 统计或首因。契约、迁移和 04-kernel 类图同步。
+
+先用旧 DLL 的真实 ABI 复现三个排除平台仍出现规划日志（3 failed、1 passed），再构建 G:/codrax_test/outputs/rs-platform-admission-20261024/perfsage_vnext.dll：82 个生产对象中重编 3 个、复用 79 个；构建后核对 177 个原生源码／头文件无散列差异。DLL SHA256：ec015ef2322a68b59b1eb34c1f8f10852afe391bfcbac352b2eeaf77e3c811c0。新增平台／混合侧 ABI 用例验证日志与输出准入；相关回归含 OH 阶段、Fence、来源驻留／恢复、取消和执行进度。
+
+相关回归中的 test_no_frame_keeps_positive_other_producer_fact_ahead_of_missing_frame_label 期望 no_frame，实际为 long_frame；修复前 DLL 同样复现（old-control.log）。保留原断言和冻结基线，本轮不扩大修改该窗口判定。
+
+所有构建／测试产物位于上述 G 盘目录。未部署、未重启、未自动打开报告；非真实 Trace 或 4000 份吞吐验收。部署需使用新 DLL 与匹配源码并核验实际加载身份，选择卓易通后不应再进入独立 oh_rs_frame_planning；回退使用部署前匹配 DLL／源码。
+
+最终同范围回归：104 passed、1 failed（53.49 s），唯一失败为上述旧库同样复现的窗口标签断言；8 项新增准入／混合侧用例全部通过。结果见 pytest-final.xml、pytest-final.log。内核类图生成器验证通过，git diff --check 通过。

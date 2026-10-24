@@ -648,6 +648,7 @@
     "OhRsFramePlan": {
       "kind": "cpp",
       "members": [
+        "has_oh_rs_frame_sources(descriptors, config): platform admission before phase entry; excluded sources never pinned",
         "plan_oh_rs_frames(Store references): independent cycle inventory and anomalous stage scopes",
         "applications: ordered transaction source set; single/multiple/unknown; participation only",
         "complete_oh_rs_frames(common native findings): oh-rs-frame-analysis/1",

@@ -5894,3 +5894,9 @@ job 日志的 `analysis_progress` 把导入后的分析流水线分为 1/3 单�
 ## 2026-10-24 可写帧标记统计
 
 workbench serve 的帧标记统计默认位于 workspace/frame-marker-statistics.sqlite；显式 PERFSAGE_FRAME_MARKER_STATS 优先。更新停服后以 SQLite backup 无损保留原 runtime 默认统计，既有或晚到的目标不覆盖，counts/batches 不重算。该可选元数据数据库加入工作区备份和恢复的摘要及完整性校验。合成发布探针只使用 scratch 统计并恢复环境，不能修改用户统计或只读源码；计算、匹配、原生 ABI 与结果/缓存版本不变。
+
+## 2026-10-24 独立 RS 帧规划的平台提前准入
+
+`unit_oh_rs_frames::has_oh_rs_frame_sources(SourceSet, configuration)` 仅检查已有 descriptor，复用既有 enabled_source 平台规则（版本侧配置优先于全局配置，再取来源声明）。analysis_unit 在进入 oh_rs_frame_planning 前使用该检查；全体来源不适用时不进入阶段。planner 对混合来源逐条先筛选再 acquire，避免排除来源触发事实重新驻留。
+
+guest／AOSP 不增加独立 OH RS 人口，harmony／all 与既有来源回退语义保持不变。此变更不关闭卓易通已有送显链 RS 依赖调查，不改 UI 帧、首因、统计、预算、缓存或 C ABI；Python 不增加平台决策。内部接口及内核类图同步。
