@@ -259,7 +259,8 @@ def probe_service_scenarios(scratch,config,raw,run):
                 target=service.version(name+'-target','target');selected=[target]
                 if paired:selected.append(service.version(name+'-baseline','baseline'))
                 roles={data['id']:('target' if index==0 else 'baseline') for index,data in enumerate(selected)}
-                analysis,evidence=service.analyze(name,selected,dataset_roles=roles)
+                analysis,evidence=service.analyze(name,selected,dataset_roles=roles,
+                    test_case_names=['music','scroll'])
                 count=4 if paired else 2
                 verify_trace_result(analysis,2,2 if paired else 0)
                 assert {source['test_case_name'] for source in analysis['sources']}=={'music','scroll'}

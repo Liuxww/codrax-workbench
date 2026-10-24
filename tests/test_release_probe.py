@@ -53,6 +53,13 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert all(row['status']=='passed' for row in report['scenarios'])
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
+    from perfsage.workbench.storage import Store
+    with Store(tmp_path/'s').db() as db:
+        for row in report['scenarios']:
+            if row['name'] not in ('version_target','version_comparison'):continue
+            saved=db.execute('SELECT request FROM jobs WHERE id=?',(row['evidence']['job_id'],)).fetchone()
+            assert json.loads(saved['request'])['test_case_names']==['music','scroll']
+            assert row['evidence']['analyzed']==(4 if row['name']=='version_comparison' else 2)
     assert 'cancel_explicit_resume_identity' in report['checks']
     assert (tmp_path/'acceptance.json').is_file()
 
