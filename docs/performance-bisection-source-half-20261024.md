@@ -28,3 +28,7 @@ fact_store.cpp、sys_decoder.cpp 的当前/旧差异只来自 b0dd14ee；当前 
 ## 最低验证记录
 
 Windows 原生编译链接通过，82 个生产对象，177 个源码/头文件与产物收据逐项一致。真实 native 检查点、stream64 归约、保存结果重用、工具回复重用和已恢复的外部 finding 行投影：5 项通过。未做批量性能或 Linux 服务验收。相对 da22ac80 的 native/vnext 代码差异精确为 fact_store.cpp、sys_decoder.cpp、unit_sources.cpp 三个文件。
+
+## 内部阶段反馈
+
+用户反馈 e4636db2 在 500 秒、600 秒仍未进入 reduce，而完整第二轮约 400 秒已进入 reduce。按既定计划恢复来源侧，下一次只回退 C；这仍是阶段对照，不把未完成任务写成最终总耗时。

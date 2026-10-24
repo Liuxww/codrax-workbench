@@ -37,7 +37,6 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
                 elif row['format']=='html_systrace':
                     with Path(row['path']).open('rb') as stream: data=stream.read(limit+1)
                     payload=extract_systrace_html(data,limit,names)
-                    data=None
                     container_format,member='html_systrace',None
                 else:
                     import gzip
@@ -61,10 +60,6 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
             except (OSError,ValueError,RuntimeError) as exc:
                 _check(cancelled)
                 asset.update(status='failed',error=str(exc),error_code=getattr(exc,'code','trace_container_failed'))
-            finally:
-                # Neither a successful payload nor a failed HTML input belongs
-                # to the next source's working set in this batch.
-                payload=data=None
         if row.get('status') in ('observed', 'discovered') and row.get('format')=='external_binary':
             from .trace_converter import convert
             try:

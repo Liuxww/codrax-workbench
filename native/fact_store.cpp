@@ -1,4 +1,5 @@
 #include "fact_store.h"
+#include "trace_source_metadata.h"
 #include "native_result_transport.h"
 #include "native_io_path.h"
 #include "trace_engine.h"
@@ -399,7 +400,9 @@ void Builder::issue(std::int64_t line,const std::string& reason){
     count=count.integer()+1;
     if(quality.items().size()<20)quality.push(Object{{"line",line},{"reason",reason}});
 }
-void Builder::note_quality(std::int64_t line,const std::string& reason){issue(line,reason);}
+void Builder::note_quality(std::int64_t line,const std::string& reason){
+    issue(line,reason);note_trace_loss(store,"skipped_source_event: "+reason,1,line);
+}
 void Builder::scheduler_damage(std::int64_t line,const std::string& reason,const std::vector<std::int64_t>& tids,std::int64_t cpu){
     issue(line,reason);if(tids.empty())active.clear();else for(auto tid:tids)active.erase(tid);running_cpu.erase(cpu);
 }
@@ -436,6 +439,7 @@ void Builder::consume(Event e){
     }
     else store.names.emplace(e.tid,e.name);
     try{event(e);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
+        if(event_uses(e.kind)&analysis_payload)note_trace_loss(store,"malformed_event: "+e.kind,1,e.line);
         if(e.kind.rfind("sched_",0)==0||e.kind=="binder_set_priority")scheduler_damage(e.line,error.what(),{e.tid},e.cpu);
         else if(e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write"){
             issue(e.line,error.what());stacks.erase(e.tid);
@@ -781,6 +785,7 @@ void Builder::event(Event& e){
 void Builder::finish(const std::map<std::int64_t,std::string>& names,
                      const std::map<std::int64_t,std::int64_t>& processes,
                      const std::set<std::int64_t>& ambiguous_process_tids){
+    finish_source_metadata(store);
     if(!store.event_count)throw std::runtime_error("no supported text Trace events found");
     Array present;for(const auto& name:present_names)present.emplace_back(name);
     store.metadata["present_fence_adapter"]=Object{{"event_names",std::move(present)},
@@ -1017,7 +1022,9 @@ void Store::append_event(const std::string& family,Value value){
     if(!compact_family(family)){metadata[family].push(std::move(value));return;}
     auto found=compact_metadata_.find(family);
     if(found==compact_metadata_.end()){
-        auto& original=metadata[family];auto* rows=std::get_if<Array>(&original.data);
+        auto& original=metadata[family];
+        if(original.null())original=Array{};
+        auto* rows=std::get_if<Array>(&original.data);
         if(!rows)throw std::runtime_error("compact metadata family is not an array");
         found=compact_metadata_.emplace(family,CompactRows{}).first;
         for(auto& row:*rows)found->second.append(std::move(row));original=Array{};
