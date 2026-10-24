@@ -20,6 +20,7 @@
 #include "unit_render_ui_rt.h"
 #include "unit_startup_observations.h"
 #include "unit_memory_observation.h"
+#include "unit_execution_progress.h"
 #include "unit_oh_rs_frames.h"
 #include "unit_oh_frame_dependencies.h"
 #include <algorithm>
@@ -38,25 +39,6 @@ struct OwnedUnitOutcome {facts::Value value;};
 namespace {
 using facts::Array;
 using facts::Object;
-// Execution diagnostics only. Each transition finishes the preceding stage;
-// repeated population rounds retain their individual records. No fact/result
-// serialization or persistent checkpoint fields are added.
-class StageTiming {
-    using Clock=std::chrono::steady_clock;
-    Clock::time_point started_=Clock::now();
-    const char* name_="request_validation";
-    std::string unit_="null";
-    int exceptions_=std::uncaught_exceptions();
-    void finish() const noexcept {
-        const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-        std::fprintf(stderr,"[native_phase] unit=%s phase=%s status=%s elapsed_ms=%.3f\n",
-            unit_.c_str(),name_,std::uncaught_exceptions()>exceptions_?"failed":"completed",ms);
-    }
-public:
-    void context(const Value& unit){unit_=unit.json();}
-    void enter(const char* name) noexcept {finish();name_=name;started_=Clock::now();}
-    ~StageTiming(){finish();}
-};
 class Cancelled final:public std::runtime_error {
 public:Cancelled():std::runtime_error("native analysis unit cancelled"){}
 };
@@ -420,14 +402,15 @@ Value investigation_policy(const Value& config,const std::string& kind){
 Value execute_unit(const Value& request,const ControlView& input_control){
     MemoryObservation memory("execute");
     const char* stage="request_validation";
-    StageTiming timing;
+    ExecutionProgress timing;
     const auto enter=[&](const char* name){timing.enter(name);stage=name;};
     try {
     auto control=execution_control(request,input_control);
+    control.execution_progress=&timing;
     validate_request(request);check(control);
     memory.context(request.at("unit_identity"));
-    timing.context(request.at("unit_identity"));
     const auto& planning_mode=field(request,"planning_mode");
+    timing.context(request.at("unit_identity").json(),!planning_mode.null());
     if(!planning_mode.null()&&
        ((text(planning_mode,"planning_mode")!="fragment_inventory"&&planning_mode.text()!="source_probe")||request.at("kind").text()!="trace"))
         throw std::invalid_argument("unsupported native planning mode");

@@ -111,6 +111,7 @@ class AnalysisWorker <<service>> {
   +coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]
   +native case admission max_job_slots=4 within lease; unit_phase occupancy and admission wait logs, not CPU utilization
   +ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged
+  +job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: int

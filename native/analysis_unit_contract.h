@@ -24,6 +24,8 @@ using PerfsageReduceProgressCallback=void (*)(void*,const char*,std::uint64_t,
 
 namespace perfsage::unit {
 
+class ExecutionProgress;
+
 using facts::Value;
 using I=std::int64_t;
 
@@ -43,6 +45,7 @@ struct ControlView {
     const std::uint32_t* cancelled=nullptr;
     std::size_t workers=1; // Already leased from the configured shared worker capacity.
     ReductionProgress* progress=nullptr; // Optional, caller-owned and never used by receipt reader threads.
+    ExecutionProgress* execution_progress=nullptr; // Borrowed diagnostic state; never serialized.
 };
 
 // Neither descriptors nor diagnostic documents contain the Trace event set.

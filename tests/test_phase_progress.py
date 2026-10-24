@@ -27,14 +27,30 @@ def test_failure_always_stops_heartbeat(caplog):
     assert 'stage=input_enumeration status=failed' in caplog.text
 
 
+def test_synchronous_progress_has_no_thread_or_lock_and_only_emits_actual_changes(monkeypatch,caplog):
+    def forbidden(*args,**kwargs):raise AssertionError('no monitoring thread or lock')
+    monkeypatch.setattr('perfsage.vnext.phase_progress.Thread',forbidden)
+    monkeypatch.setattr('perfsage.vnext.phase_progress.Lock',forbidden)
+    now=[0.];monkeypatch.setattr('perfsage.vnext.phase_progress.monotonic',lambda:now[0])
+    with PhaseProgress('native_reduce',heartbeat_seconds=None) as progress:
+        progress.observe(dict(phase='receipt_validation',verified_units=0,total_units=10))
+        now[0]=6
+        progress.observe(dict(phase='receipt_validation',verified_units=3,total_units=10))
+        count=len(caplog.records);now[0]=20
+        progress.observe(dict(phase='receipt_validation',verified_units=3,total_units=10))
+        assert len(caplog.records)==count
+        assert progress.thread is None
+    assert 'verified_units=3 total_units=10' in caplog.text
+
+
 def test_import_heartbeat_starts_before_workspace_or_configuration_work(tmp_path,monkeypatch,caplog):
-    from perfsage.vnext import engine
+    from perfsage.vnext import engine,run_admission
     marker=object()
     def create(inputs,workspace,**options):
         assert 'stage=import_prepare status=running' in caplog.text
         assert inputs==['target'] and options['baseline']==['baseline']
         assert options['immutable_local'] is True
         return marker
-    monkeypatch.setattr(engine,'_create_run',create)
+    monkeypatch.setattr(run_admission,'_create_run',create)
     assert engine.create_run(['target'],tmp_path,baseline=['baseline'],immutable_local=True) is marker
     assert 'stage=import_prepare status=completed' in caplog.text

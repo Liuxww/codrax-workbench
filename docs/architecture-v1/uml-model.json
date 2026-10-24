@@ -278,7 +278,8 @@
         "candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending",
         "coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]",
         "native case admission max_job_slots=4 within lease; unit_phase occupancy and admission wait logs, not CPU utilization",
-        "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged"
+        "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged",
+        "job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat"
       ]
     },
     "BatchSourceLifecycle": {
@@ -522,7 +523,7 @@
         "execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]",
         "execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]",
         "frame correspondence: admitted observed baseline anomalies first, then original similarity/time; shared monotone one-to-one assignment; published score excludes ordering gain",
-        "native_phase diagnostics: execute stage durations on stderr, repeated rounds separate; no result/checkpoint fields",
+        "native_phase diagnostics: calling-thread start/end and actual item progress; 12 unit milestones (4 inventory), named substeps and unknown totals; no heartbeat, monitoring locks or result/checkpoint fields",
         "reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]",
         "plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged",
         "inventory_fragment_candidates(source batch): CompactCatalogueAndReusableAssets",

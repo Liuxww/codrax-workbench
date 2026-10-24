@@ -50,7 +50,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
            config.get('codrax',{}).get('enabled') or config.get('io_conversion',{}).get('enabled') else None)
     order={id(job):index for index,job in enumerate(jobs)}
     from .execution_timing import ExecutionTiming
-    timing=ExecutionTiming(run.name,workers)
+    timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
     def prepare_impl(job,slots,memory,complete_compute,resources):
         started=perf_counter()
         completion_workers=1 if parallel and workers>1 else slots
@@ -164,13 +164,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         from ..memory_observation import MemoryObservation
         memory=MemoryObservation('native_job',job['request']['unit_identity'])
         memory.mark('before_prepare')
+        timing.start_unit(job)
         try:
             with ExitStack() as resources:
                 result=prepare_impl(job,slots,memory,complete_compute,resources)
         except BaseException:
+            timing.finish_unit(job,failed=True)
             memory.mark('job_scope_failed')
             raise
         memory.mark('job_locals_released')
+        timing.finish_unit(job)
         return result
     def release(value):
         from ..memory_observation import MemoryObservation
@@ -239,11 +242,15 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     if history_summary is not None:request['frozen_input']['history_summary_input']=history_summary
     from .phase_progress import PhaseProgress
     checkpoint_bytes=sum(row['bytes'] for row in references if type(row.get('bytes')) is int and row['bytes']>=0)
+    total_traces=len({row['source_id'] for row in manifest.get('sources',[])})
+    completed_traces=len({row['source_id'] for ref in references for row in ref.get('source_identities',[])})
     from .native_preview_projection import PreviewRows
     rows=PreviewRows(directory=workspace) if streamed and kind=='trace' else None
     try:
-        with PhaseProgress('native_reduce',run_id=manifest['run_id'],units=len(references),
-                checkpoint_bytes=checkpoint_bytes,verified_units=0,reduced_units=0,total_units=len(references)) as progress:
+        with PhaseProgress('native_reduce',heartbeat_seconds=None,run_id=manifest['run_id'],
+                stage_index=2,stage_total=3,units=len(references),checkpoint_bytes=checkpoint_bytes,
+                completed_units=len(references),completed_traces=completed_traces,total_traces=total_traces,
+                verified_units=0,reduced_units=0,total_units=len(references)) as progress:
             result=(native_unit.reduce_streamed(request,workspace=workspace,cancelled=cancelled,progress=progress.observe,
                         **({'findings':rows} if rows is not None else {}))
                     if streamed else native_unit.reduce(request, cancelled=cancelled,progress=progress.observe))

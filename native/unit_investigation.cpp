@@ -1,4 +1,5 @@
 #include "unit_scope_identity.h"
+#include "unit_execution_progress.h"
 #include "trace_source_metadata.h"
 #include "unit_investigation.h"
 #include "priority_semantics.h"
@@ -2295,7 +2296,9 @@ std::unique_ptr<ScopeQueryPort> make_scope_queries(const SourceSet& sources,cons
 EvidenceSet measure_scopes(const ScopePlan& plan,ScopeQueryPort& query,const ControlView& control) {
     EvidenceSet result;result.scopes.resize(plan.scopes.size());
     Array diagnostics;std::size_t missing=0;
+    ProgressItems progress(control.execution_progress,"scope_measurement","scopes",plan.scopes.size());
     for(std::size_t i=0;i<plan.scopes.size();++i) {
+        ProgressItems::Item completed(progress,i+1);
         check_cancel(control);const auto& scope=plan.scopes[i];
         if(scope.tid<=0||!valid_span(scope.start_ns,scope.end_ns))
             throw std::invalid_argument("invalid native scope descriptor");
@@ -2494,7 +2497,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 {"sleep",extra->states_ns[2]},{"d",extra->states_ns[3]},{"io",extra->states_ns[4]}}},
             {"unknown_ns",extra->unknown_ns},{"coverage",extra->metadata.at("coverage")}});
     }
+    ProgressItems progress(control.execution_progress,"scope_investigation","scopes",plan.scopes.size());
     for(std::size_t i=0;i<plan.scopes.size();++i) {
+        ProgressItems::Item completed(progress,i+1);
         check_cancel(control);const auto& scope=plan.scopes[i];
         type_scope=&scope;type_stage="scope_entry";
         const auto current_id=value_text(member(scope.observation,"observation_id").null()?

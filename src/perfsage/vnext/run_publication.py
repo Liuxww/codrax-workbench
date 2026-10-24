@@ -1,5 +1,6 @@
 """Commit native results, history receipts and report in one ordered publication."""
 from pathlib import Path
+from .phase_progress import PhaseProgress
 from time import perf_counter
 from .catalog import Catalog
 from .run_pipeline import AnalysisContext, ValidatedAnalysis
@@ -35,6 +36,12 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
     return result
 
 def render_run(run_dir):
+    # The report phase uses synchronous transitions only, never a log heartbeat.
+    with PhaseProgress('report_generation',heartbeat_seconds=None,stage_index=3,stage_total=3,run_id=Path(run_dir).name):
+        return _render_run(run_dir)
+
+
+def _render_run(run_dir):
     run=Path(run_dir).resolve();started=perf_counter()
     from .result_store import ResultReader
     reader=ResultReader(run/'analysis.json')
@@ -93,5 +100,6 @@ def publish_mode_result(run, result, kind, guard, cancelled, *, result_names):
         check_cancelled(cancelled)
         for name in result_names:
             atomic_json(run/name,result,ensure_ascii=False,allow_nan=False)
-        render_mode_report(run,result,kind)
+        with PhaseProgress('report_generation',heartbeat_seconds=None,stage_index=3,stage_total=3,run_id=run.name):
+            render_mode_report(run,result,kind)
     return result

@@ -26,3 +26,18 @@ def test_failure_restores_occupancy_and_emits_summary(caplog):
     assert timing.phases['checkpoint_write']['active_slots']==0
     assert timing.phases['checkpoint_write']['failed']==1
     assert any('stage=execution_occupancy' in item.message and 'failed=1' in item.message for item in caplog.records)
+
+
+def test_unit_and_trace_totals_are_actual_completions_including_shared_sources(caplog):
+    def job(unit,sources):
+        return dict(request=dict(unit_identity=unit,manifest=dict(sources=[dict(source_id=value) for value in sources])))
+    a,b,c=job('a',['shared','a']),job('b',['shared','b']),job('c',['failed'])
+    with ExecutionTiming('run',4,jobs=[a,b,c]) as timing:
+        timing.start_unit(b);timing.finish_unit(b)
+        assert timing.completed_units==1 and timing.completed_traces==1
+        timing.start_unit(a);timing.finish_unit(a)
+        assert timing.completed_units==2 and timing.completed_traces==3
+        timing.start_unit(c);timing.finish_unit(c,failed=True)
+        assert timing.completed_units==2 and timing.completed_traces==3
+    assert 'completed_units=2 total_units=3 completed_traces=3 total_traces=4 active_units=0 failed_units=1' in caplog.text
+    assert 'stage_index=1 stage_total=3' in caplog.text

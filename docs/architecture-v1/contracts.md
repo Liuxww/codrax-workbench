@@ -5760,6 +5760,14 @@ queued/explicit_resume 拒绝映射登记时，同一 attempt、原始 request �
 /health 保留 status/release，追加 runtime_release：来自实际导入源码的固定发布目录名，源码工作树为 null。候选健康必须同时匹配 UI 身份与 interpreter.json 的 runtime_release；旧回退代次没有此字段时保留旧门禁。依赖只从冻结候选声明解析并冻结实际结果，服务账号先验证实际部署 JSON，systemd unit 停服前预检；unit/配置在准备与切换之间变化则拒绝覆盖。备份不初始化或迁移源库，恢复沿既有 schema 1 至 SCHEMA_VERSION 的迁移链；未知版本继续拒绝。原生 ABI、结果和缓存合同不变。
 
 
+## 2026-10-24 job 日志同步进度
+
+原生 `ControlView.execution_progress` 只借用本次 execute 的小型诊断状态；不进入 C ABI、结果、检查点、配置或缓存身份。调用线程打印阶段开始/结束；来源加载、操作目录/帧关联、详细需求选择、范围测量与调查打印已有循环的实际 processed/total。递归调查恢复父计数，异常项不增加完成数。热循环批量更新，实际推进日志至多约每五秒一次；没有推进就不打印，不新增线程、日志心跳或监控锁，不推断 ETA。未知计数明确输出 unknown。
+
+job 日志的 `analysis_progress` 把导入后的分析流水线分为 1/3 单元分析、2/3 原生归并、3/3 报告生成；不代表工作台发布完成或耗时百分比。每个 execution_pass 单独报告 total_units/completed_units、total_traces/completed_traces 和 active_units/failed_units。Trace 按本批 source_id 去重，仅全部相关单元已返回并完成检查点/回调后计为完成；恢复复用也计数，失败单元不计完成。完成表示处理结束，不表示每个输入都有有效事实或每项业务结论成功。前置 fragment_inventory 是单独一轮，不能把它的计数叠加成正式分析完成数。
+
+`native_phase` 的 phase_scope=unit：普通单元固定 12 个里程碑组（验证、配置、加载、范围规划、操作需求、查询会话、测量、对比、初始调查、补充/总体调查、结果投影、工作证据）；inventory/probe 为前四组。phase 保留精确步骤名，分组可跳过，补充调查轮次可重复，不把组序号折算完成百分比。归并复用原有观察回调，关闭日志心跳并限频打印真实计数变化；原有租约心跳和取消机制不变。部署和读日志示例见 `../job-log-progress.md`。
+
 ## 2026-10-24 可写帧标记统计
 
 workbench serve 的帧标记统计默认位于 workspace/frame-marker-statistics.sqlite；显式 PERFSAGE_FRAME_MARKER_STATS 优先。更新停服后以 SQLite backup 无损保留原 runtime 默认统计，既有或晚到的目标不覆盖，counts/batches 不重算。该可选元数据数据库加入工作区备份和恢复的摘要及完整性校验。合成发布探针只使用 scratch 统计并恢复环境，不能修改用户统计或只读源码；计算、匹配、原生 ABI 与结果/缓存版本不变。

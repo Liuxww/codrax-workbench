@@ -1,4 +1,5 @@
 #include "analysis_unit_contract.h"
+#include "unit_execution_progress.h"
 #include "trace_source_metadata.h"
 #include "priority_semantics.h"
 #include "mapped_input.h"
@@ -1878,6 +1879,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     if(!rows)throw std::runtime_error("source descriptors must be an array");
     if(!array(input_assets))throw std::runtime_error("prepared input assets must be an array");
     if(!object(parser_policy))throw std::runtime_error("parser policy must be an object");
+    ProgressItems progress(control.execution_progress,"trace_loading","traces",rows->size());
     const auto max_bytes=std::uint64_t(parser_limit(parser_policy,"max_bytes","max_trace_bytes",256LL*1024*1024));
     const auto max_events=std::uint64_t(parser_limit(parser_policy,"max_events","max_events_per_trace",1000000));
     const auto max_record=std::uint64_t(parser_limit(parser_policy,"max_record_bytes","max_record_bytes",65536));
@@ -2142,6 +2144,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             });
         }
         result.entries.push_back(std::move(source));
+        progress.advance(result.entries.size());
     };
     for(std::size_t begin=0;begin<rows->size();) {
         check_cancelled(control);

@@ -7917,6 +7917,10 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 部署、回退、验证入口和未覆盖边界见 `docs/deployment-analysis-probe.md`。
 
 
+## 2026-10-24 job 日志同步阶段与完成数
+
+修复原生只在阶段结束时输出、job 无法直接对应整体 unit/Trace 完成数的问题。复用 ExecutionTiming、PhaseProgress 和原生控制器/实际处理循环；新增诊断状态仅本次调用借用，不持有事实、不进入结果/检查点，不新增日志心跳、后台线程或监控锁。打印任务分析流水线三阶段和单元里程碑/内部计数，失败不加完成，恢复复用正确计数。普通 Trace、双侧、Fence、启动新旧完整输出（仅排除运行耗时）对照一致；固定候选 28 smoke、服务 Python 环境 136 项通过，5 个新旧同样失败的窗口断言单列。三 Trace 实际链路成功。同期后续原生编辑不在已验证快照内，不覆盖已有修改；候选 SHA、产物、成本、部署回退与验证边界见 `docs/job-log-progress.md`。
+
 ## 2026-10-24 只读发布代次的学习统计
 
 完整封存产品环境比可写源码测试多检出一项：trace_comparison 在 record_marker_profiles 写源目录 SQLite 失败。修复 serve 默认落点、SQLite backup 无损保留与不覆盖、元数据备份恢复，以及探针临时统计隔离。只改 Python 持久化/部署组合，不改学习公式或 C++。原始只读失败回执和 stats 红绿用例保存在 update-full-audit-20261024 证据目录；最终状态见 verification.json。

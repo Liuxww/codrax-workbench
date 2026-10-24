@@ -1,4 +1,5 @@
 #include "unit_operations_detail.h"
+#include "unit_execution_progress.h"
 #include "unit_frame_matching.h"
 
 #include <filesystem>
@@ -155,11 +156,13 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     if(!array(raw_scopes)&&manifest)raw_scopes=get(*manifest,"local_scopes");
     if(!array(raw_scopes))raw_scopes=get(comparison_input,"operations");
     const auto* operations=array(raw_scopes);
+    ProgressItems progress(control.execution_progress,"operation_sources","sources",sources.entries.size());
     std::map<std::string,std::size_t> source_index;
     using CaseKey=std::tuple<std::string,std::string,std::string>;
     std::map<CaseKey,std::vector<std::size_t>> by_case;
     std::map<std::pair<std::string,std::string>,std::vector<std::size_t>> by_directory,by_locator;
     for(std::size_t i=0;i<sources.entries.size();++i) {
+        ProgressItems::Item completed(progress,i+1);
         const auto id=source_id(sources,i);
         if(!id.empty())source_index.emplace(id,i);
         const auto& desc=sources.acquire(i).descriptor;
@@ -177,7 +180,9 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     // separate candidates so equal windows retain the oracle ambiguity.
     // This is catalog-record identity, not cross-version business identity.
     std::set<std::string> seen;
+    progress.reset("operation_catalog","operations",operations?operations->size():0);
     if(operations)for(std::size_t i=0;i<operations->size();++i) {
+        ProgressItems::Item completed(progress,i+1);
         if((i&255u)==0)check_cancelled(control);
         const auto& raw=(*operations)[i];
         if(!object(&raw))continue;
@@ -267,7 +272,10 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
 
     // Scope annotations already frozen on selected observations remain usable
     // as operation metadata when the local tool supplied no catalog row.
+    progress.reset("operation_scope_annotations","scopes",plan.scopes.size());
+    std::size_t annotated=0;
     for(const auto& selected:plan.scopes) {
+        ProgressItems::Item completed(progress,++annotated);
         check_cancelled(control);
         const auto& observation=selected.observation;
         const auto* nested=get(observation,"scope");
@@ -302,6 +310,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         operation.scope["operation_start_us"]=*operation.start_ns/1000;
         operation.scope["operation_end_us"]=*operation.end_ns/1000+(*operation.end_ns%1000!=0);
     }
+    progress.reset("operation_sort","operations",result.operations.size());
     std::stable_sort(result.operations.begin(),result.operations.end(),[](const auto& left,const auto& right) {
         const auto left_key=std::make_tuple(left.source_index,
             left.start_ns.value_or((std::numeric_limits<std::int64_t>::max)()),
@@ -312,7 +321,9 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         return left_key<right_key;
     });
 
+    progress.advance(result.operations.size());
     const auto frame_count=plan.frames?plan.frames->rows.size():0;
+    progress.reset("frame_sort","frames",frame_count);
     result.frame_operation_keys.assign(frame_count,{});
     std::vector<std::vector<std::size_t>> members(result.operations.size());
     std::size_t assigned_count=0,normal_count=0,anomaly_count=0,unmeasured_count=0;
@@ -323,6 +334,8 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         return std::tie(a.source_index,a.start_ns,a.end_ns,a.tid,a.frame_identity)<
                std::tie(b.source_index,b.start_ns,b.end_ns,b.tid,b.frame_identity);
     });
+    progress.advance(frame_count);
+    progress.reset("operation_index","operations",result.operations.size());
     std::vector<std::vector<std::size_t>> operations_by_source(sources.entries.size());
     std::vector<std::map<std::string,I>> operation_statuses(sources.entries.size());
     for(std::size_t op=0;op<result.operations.size();++op)
@@ -334,10 +347,14 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         const auto& a=result.operations[left];const auto& b=result.operations[right];
         return std::tie(*a.start_ns,*a.end_ns,a.identity)<std::tie(*b.start_ns,*b.end_ns,b.identity);
     });
+    progress.advance(result.operations.size());
+    progress.reset("frame_operation_binding","frames",frame_count);
     std::vector<std::size_t> active;
     std::vector<std::string> frame_reasons(frame_count,"no_unique_operation_scope");
     std::size_t current_source=std::numeric_limits<std::size_t>::max(),next_operation=0;
     for(std::size_t order_index=0;order_index<frame_count;++order_index) {
+        // Batch scalar updates on this hot loop; no Trace data is copied.
+        if((order_index&511u)==0)progress.advance(order_index);
         if((order_index&511u)==0)check_cancelled(control);
         const auto frame_index=frame_order[order_index];
         const auto& frame=plan.frames->rows[frame_index];
@@ -380,7 +397,9 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         members[best_index].push_back(frame_index);++assigned_count;
     }
 
+    progress.advance(frame_count);
     if(bindings_only)return result;
+    progress.reset("operation_projection","operations",result.operations.size());
     std::map<std::tuple<std::size_t,I,I>,std::string> frame_names;
     for(std::size_t index=0;index<plan.scopes.size()&&index<evidence.scopes.size();++index) {
         const auto& scope=plan.scopes[index];const auto* measured=evidence.scopes[index].get();
@@ -418,6 +437,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         if(!id.empty()&&side=="target")focus.insert(id);
     }
     for(std::size_t op=0;op<result.operations.size();++op) {
+        ProgressItems::Item completed(progress,op+1);
         const auto& operation=result.operations[op];
         A frame_ids;std::int64_t op_normal=0,op_anomaly=0,op_unknown=0;
         for(const auto index:members[op]) {
@@ -572,6 +592,7 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
     if((!kind.empty()&&kind!="trace")||!plan.frames)return;
     const EvidenceSet empty;
     const auto bindings=build_operation_inventory(sources,plan,empty,input,control,true);
+    ProgressItems progress(control.execution_progress,"operation_demand","frames",plan.frames->rows.size());
     struct Demand {I frames=0;bool uncertain=false,problem=false;};
     std::map<std::string,Demand> demand;
     bool target_seen=false,global_uncertain=false,global_problem=false;
@@ -591,6 +612,7 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
         item.uncertain|=op.status!="observed"||op.source_index>=sources.entries.size()||!sources.acquire(op.source_index).store;
     }
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
+        if((i&1023u)==0)progress.advance(i);
         if((i&1023u)==0)check_cancelled(control);
         const auto& frame=plan.frames->rows[i];
         if(source_side(sources,frame.source_index)!="target")continue;
@@ -598,9 +620,14 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
         const auto& key=bindings.frame_operation_keys[i];if(key.empty())continue;
         auto& item=demand[key];++item.frames;item.uncertain|=frame.detection_state<0;item.problem|=frame.detection_state>0;
     }
+    progress.advance(plan.frames->rows.size());
+    progress.reset("operation_fault_scopes","scopes",plan.scopes.size());
+    std::size_t examined=0;
     // External observations can be authoritative even without a located frame.
-    for(const auto& scope:plan.scopes)if(source_side(sources,scope.source_index)=="target"&&
-            observation_metric_kind(scope.observation,scope.purpose)=="jank") {
+    for(const auto& scope:plan.scopes) {
+        ProgressItems::Item completed(progress,++examined);
+        if(source_side(sources,scope.source_index)!="target"||
+            observation_metric_kind(scope.observation,scope.purpose)!="jank")continue;
         global_problem=true;
         selected_target_frames.emplace(scope.source_index,scope.tid,scope.start_ns,scope.end_ns);
         for(const auto& link:scope.frame_links)
@@ -619,7 +646,9 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
     const bool whole_normal=bindings.operations.empty()&&target_seen&&target_frames>0&&!global_uncertain&&!global_problem;
     plan.comparison_count_only_frames.assign(plan.frames->rows.size(),0);
     I count_only=0;
+    progress.reset("frame_detail_selection","frames",plan.frames->rows.size());
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
+        if((i&1023u)==0)progress.advance(i);
         const auto& frame=plan.frames->rows[i];const auto side=source_side(sources,frame.source_index);
         const auto& key=bindings.frame_operation_keys[i];
         const bool healthy_operation=!key.empty()&&std::binary_search(plan.comparison_count_only_operations.begin(),
@@ -633,7 +662,11 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
         plan.comparison_count_only_frames[i]=1;++count_only;
         plan.comparison_count_only_ranges[{frame.source_index,frame.tid}].push_back({frame.start_ns,frame.end_ns});
     }
+    progress.advance(plan.frames->rows.size());
+    progress.reset("detail_range_merge","threads",plan.comparison_count_only_ranges.size());
+    std::size_t merged=0;
     for(auto& entry:plan.comparison_count_only_ranges) {
+        ProgressItems::Item completed(progress,++merged);
         auto& ranges=entry.second;std::sort(ranges.begin(),ranges.end());std::size_t n=0;
         for(const auto& range:ranges) {
             if(n&&range.first<=ranges[n-1].second)ranges[n-1].second=std::max(ranges[n-1].second,range.second);
@@ -641,8 +674,11 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
         }
         ranges.resize(n);
     }
+    progress.reset("detail_scope_selection","scopes",plan.scopes.size());
+    std::size_t selected=0;
     std::map<I,I> ordinals;std::vector<ScopeDescriptor> retained;
     for(auto& scope:plan.scopes) {
+        ProgressItems::Item completed(progress,++selected);
         const auto metric=observation_metric_kind(scope.observation,scope.purpose);
         const bool skip=source_side(sources,scope.source_index)=="baseline"&&
             (metric=="jank_control"||metric=="frame_population")&&

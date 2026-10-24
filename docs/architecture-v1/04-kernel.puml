@@ -52,7 +52,7 @@ class KernelSession <<C++>> {
   +execute(unit): conclusions [native parse/facts/index/frames/dependencies/decisions/statistics; no Python callbacks; target boundary]
   +execute_unit(frozen_input): NativeUnitOutcome [C++ controller; module acceptance pending]
   +frame correspondence: admitted observed baseline anomalies first, then original similarity/time; shared monotone one-to-one assignment; published score excludes ordering gain
-  +native_phase diagnostics: execute stage durations on stderr, repeated rounds separate; no result/checkpoint fields
+  +native_phase diagnostics: calling-thread start/end and actual item progress; 12 unit milestones (4 inventory), named substeps and unknown totals; no heartbeat, monitoring locks or result/checkpoint fields
   +reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]
   +plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged
   +inventory_fragment_candidates(source batch): CompactCatalogueAndReusableAssets
