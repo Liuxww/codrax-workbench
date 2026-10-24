@@ -36,6 +36,47 @@ perfsage 服务账号检查动态库加载，通过后才启动服务、核验 N
 不会下载工具、复制私人配置或承诺仅凭 HTTP 健康检查即可完成实际 Trace 分析。
 离线环境加 `--wheelhouse /path/to/wheels`。不构建/安装PerfSage wheel，直接运行项目src源码。
 
+## 安装 Filesystem MCP（stdio）
+
+仅填写 MCP 配置不会安装服务端。需要文件工具时，在服务器项目根目录执行：
+
+```bash
+sudo python3 deploy/workbench-linux/install_mcp.py --apply --restart
+
+# 使用已有资料目录（服务账号必须能遍历目录并读取资料）
+sudo python3 deploy/workbench-linux/install_mcp.py --docs /srv/codrax-docs --apply --restart
+```
+
+脚本只安装官方 `@modelcontextprotocol/server-filesystem`，不适用于其它 MCP 服务端。
+需要 Linux x86_64/ARM64、Python 3.10+、tar/xz、runuser，以及访问 nodejs.org 和 npm registry。
+无需单独启动 MCP 服务；codrax 每轮通过 stdio 启动并清理它。
+Node.js 24 校验 SHA256 后安装到 `runtime/tools/mcp/node`；npm 包和精确版本锁文件
+保存在 `runtime/tools/mcp/filesystem`，重复执行复用锁文件。不会修改系统 Node/Python。
+未指定 `--docs` 时创建空的 `runtime/tools/mcp/docs`，把允许查询的文档放到这里。
+
+脚本读取 systemd 当前 ExecStart，使用实际服务 Python（含固定发布代次）和 User，
+完成 MCP initialize/list_tools，确认四个只读白名单工具。探针失败不修改部署配置、不重启。
+服务名默认为 `perfsage.service`，可用 `--service 实际服务名.service` 指定。
+不加 `--apply` 时仍安装并验证，但只生成 `runtime/tools/mcp/filesystem.config.json` 配置片段。
+`--apply` 仅启用 agent_chat 并更新名为 filesystem 的 MCP；保留模型凭据和其它 MCP 配置。
+其它 MCP 若仍引用无效路径，需要另行修正，脚本的通过不代表其它服务或模型可用。
+`--restart` 必须配合 `--apply`；先等待当前分析任务结束再使用。
+
+应用前在原配置旁保留 `deployment.json.before-mcp-时间戳`，保留属主和权限。
+若安装期间有人修改配置，脚本拒绝覆盖。回退使用脚本打印的备份路径：
+
+```bash
+sudo cp -p runtime/config/deployment.json.before-mcp-实际时间戳 runtime/config/deployment.json
+sudo systemctl restart perfsage.service
+```
+
+完成后在网页重试追问，以验证完整模型调用链。此部署的应用标准输出和错误输出
+均在 `runtime/logs/service.log`，不只在 journal；实时排查用：
+
+```bash
+tail -f runtime/logs/service.log
+```
+
 ## 已有 systemd 部署更新
 
 等待任务结束，保留整个runtime、内部脚本及私人配置，覆盖替换源码，然后：
