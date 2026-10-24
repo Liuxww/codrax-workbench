@@ -121,7 +121,7 @@ def probe(scratch):
     analysis=json.loads(Path(result['artifacts']['analysis.json']).read_text(encoding='utf8'))
     assert analysis['findings'] and analysis['metrics']
     # Real claim/cancel/explicit resume, with the public run identity preserved.
-    pending=tasks.submit_trace_task(scratch/'resume','resume',[trace],configuration=config)
+    pending=tasks.submit_trace_task(scratch/'resume','resume',[str(trace)],configuration=config)
     tasks.cancel_task(scratch/'resume',pending['run_id'])
     assert tasks.execute_task(scratch/'resume',pending['run_id'])['status']=='cancelled'
     resumed=tasks.execute_task(scratch/'resume',pending['run_id'],resume=True)

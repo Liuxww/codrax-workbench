@@ -19,6 +19,21 @@ def test_probe_imports_current_workbench_before_release_verification(tmp_path,mo
         probe(tmp_path)
 
 
+def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monkeypatch):
+    import native_deployment
+    import release_runtime
+    from release_probe import probe
+
+    # Source-tree execution has no sealed Linux release. Only its packaging
+    # gates are replaced; all service, task and native operations remain real.
+    monkeypatch.setattr(release_runtime,'verify_release',lambda root:None)
+    monkeypatch.setattr(native_deployment,'verify_runtime',lambda library,root:None)
+    report=probe(tmp_path)
+    assert report['status']=='passed'
+    assert 'cancel_explicit_resume_identity' in report['checks']
+    assert (tmp_path/'acceptance.json').is_file()
+
+
 def test_nonempty_owned_probe_matches_json_transport_and_keeps_primary_conclusion(tmp_path):
     from perfsage import native_unit
     from perfsage.vnext.configuration import load_configuration
