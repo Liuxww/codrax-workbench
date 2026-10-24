@@ -31,7 +31,7 @@ def test_both_chats_answer_publicly_without_model_or_tools(monkeypatch,question)
                     question,[], 'inquiry',{},lambda:None)]
     events=asyncio.run(run())
     assert events==[dict(type='result',result=dict(provider='langchain',reply=PUBLIC_REPLY))]
-    assert PUBLIC_POSITION in PUBLIC_REPLY
+    assert '内部设计' not in PUBLIC_REPLY and 'AI 的具体参与' not in PUBLIC_REPLY
 
 
 @pytest.mark.parametrize('question',[
