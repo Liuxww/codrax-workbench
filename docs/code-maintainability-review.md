@@ -7971,3 +7971,11 @@ common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所�
 所有构建／测试产物位于上述 G 盘目录。未部署、未重启、未自动打开报告；非真实 Trace 或 4000 份吞吐验收。部署需使用新 DLL 与匹配源码并核验实际加载身份，选择卓易通后不应再进入独立 oh_rs_frame_planning；回退使用部署前匹配 DLL／源码。
 
 最终同范围回归：104 passed、1 failed（53.49 s），唯一失败为上述旧库同样复现的窗口标签断言；8 项新增准入／混合侧用例全部通过。结果见 pytest-final.xml、pytest-final.log。内核类图生成器验证通过，git diff --check 通过。
+
+## 2026-10-24 分析任务用例必选与大批量提醒
+
+复用现有用例目录、选择弹窗和提交入口；有共同可选用例的新任务必须明确选择，前后端均拒绝空选。超过20个在弹窗与表单持续提醒 LLM 超时等风险增加、成功率降低和耗时延长，建议分批，仍可提交。未提供共同用例身份的数据及历史任务执行保持原行为。属于 Python 输入校验/Web 展示，未新增内核规则或依赖。
+
+验证：Node DOM 行为回归覆盖空选、清空、取消、数据切换及20/21边界；API回归覆盖缺少选择被拒与显式选择接受。部署需同步更新服务端与Web资源并刷新页面；本轮不部署或重启。回退仅撤销本节对应的提交校验与Web改动，无数据库迁移。回归结果与视觉/现场验收分开记录。
+
+本轮实测：`node --check` 与 `workbench_web_behavior.cjs` 通过；G盘服务虚拟环境、现有服务DLL和trace_streamer下运行 `test_workbench_case_selection.py` / `test_workbench_web.py`，35通过、3失败。失败分别是 `test_multi_shared_inventory_filters_traces_and_capacity` 在未经过本次API提交校验的输入冻结路径报 `dataset_not_ready`，以及两个实际分析链测试因现有DLL缺原生IO映射接口报 `NativeUnitUnavailable`。不据此声称完整分析验收通过；本轮没有重新构建DLL、浏览器视觉验收、真实Trace验收或部署重启。

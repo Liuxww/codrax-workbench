@@ -234,7 +234,9 @@ async function main() {
   assert.equal(get('tab-analysis').hidden,false);assert.throws(()=>run("chooseDatasetForAnalysis('data-pending')"),/尚未准备/);
   run("state.datasets.find(data=>data.id==='data-new').test_cases=['music','camera'];state.datasets.find(data=>data.id==='data-old').test_cases=['music'];renderDatasets()");
   assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['camera','music']);
-  get('analysis-test-case').children.forEach(option=>option.selected=true);get('profile-select').value='profile';get('kind-select').value='startup';
+  get('profile-select').value='profile';get('kind-select').value='startup';
+  assert.throws(()=>run('analysisDraft()'),/请至少选择一个测试用例/);
+  get('analysis-test-case').children.forEach(option=>option.selected=true);
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['camera','music']);
   // Checkbox dialog edits are a draft; search/bulk actions need no modifiers.
   get('analysis-test-case-open').listeners.click();
@@ -242,7 +244,8 @@ async function main() {
   run('updateTestCases()');assert.equal(get('case-picker-dialog').open,true); // unchanged poll must not dismiss edits
   get('case-picker-clear').listeners.click();
   run('updateTestCases()');assert.equal(get('case-picker-dialog').open,true);
-  assert.equal(get('case-picker-status').textContent,'未选择，分析全部用例');
+  assert.equal(get('case-picker-status').textContent,'请至少选择一个用例');
+  assert.equal(get('case-picker-confirm').disabled,true);
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['camera','music']);
   get('case-picker-search').value='MUSIC';get('case-picker-search').listeners.input();
   assert.equal(get('case-picker-list').querySelectorAll('input').length,1);
@@ -260,8 +263,9 @@ async function main() {
   assert.equal(get('case-picker-all').disabled,true);
   assert.equal(get('case-picker-list').querySelectorAll('input').length,0);
   get('case-picker-clear').listeners.click();get('case-picker-confirm').listeners.click();
-  assert.equal(run('analysisDraft().test_case_names'),undefined);
-  assert.equal(get('analysis-test-case-count').textContent,'全部用例');
+  assert.equal(get('case-picker-dialog').open,true);
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
+  get('case-picker-cancel').listeners.click();
   get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();get('case-picker-confirm').listeners.click();
   get('analysis-test-case-open').listeners.click();
   run("document.getElementById('dataset-selection').querySelectorAll('input').find(input=>input.value==='data-old').checked=true;updateTestCases()");
@@ -272,6 +276,21 @@ async function main() {
   run("state.datasets.find(data=>data.id==='data-old').test_cases=['other'];updateTestCases()");
   assert.equal(get('analysis-test-case').children.length,0);assert.equal(get('analysis-test-case').disabled,true);
   assert.equal(run('analysisDraft().test_case_names'),undefined);
+  run("chooseDatasetForAnalysis('data-new');state.datasets.find(data=>data.id==='data-new').test_cases=Array.from({length:21},(_,i)=>'case'+i);updateTestCases()");
+  assert.throws(()=>run('analysisDraft()'),/请至少选择一个测试用例/);
+  get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();
+  assert.match(get('case-picker-status').textContent,/超过 20 个.*LLM 超时.*成功率.*时长/);
+  assert.equal(get('case-picker-confirm').disabled,false);
+  get('case-picker-confirm').listeners.click();
+  assert.equal(run('analysisDraft().test_case_names.length'),21);
+  assert.equal(get('analysis-test-case-warning').hidden,false);
+  get('analysis-test-case-open').listeners.click();
+  const boundaryCase=get('case-picker-list').querySelectorAll('input')[0];boundaryCase.checked=false;boundaryCase.listeners.change();
+  assert.doesNotMatch(get('case-picker-status').textContent,/LLM/);
+  get('case-picker-confirm').listeners.click();
+  assert.equal(run('analysisDraft().test_case_names.length'),20);
+  assert.equal(get('analysis-test-case-warning').hidden,true);
+  run("state.datasets.find(data=>data.id==='data-new').test_cases=['music','camera'];updateTestCases()");
   run("chooseDatasetForAnalysis('data-new')");get('kind-select').value='trace';
   assert.equal(get('kind-select').children.length,2);
   run("state.datasets.push({id:'data-excel',name:'windows.xlsx',project_id:'p',status:'ready',has_excel_windows:true,assets:[]});renderDatasets();chooseDatasetForAnalysis('data-excel')");
@@ -294,6 +313,7 @@ async function main() {
   assert.equal(run('analysisDraft().mode'),undefined);assert.match(get('analysis-input-help').textContent,/时间窗启动分析/);
   await run("fillAssistantAnalysis({analysis_kind:'trace'})");assert.equal(run('analysisDraft().kind'),'fence-gap');
   get('kind-select').value='startup';run("chooseDatasetForAnalysis('data-new')");assert.equal(get('kind-select').value,'startup');assert.equal(get('kind-select').children.length,2);
+  get('analysis-test-case').children[0].selected=true;run('updateTestCaseSummary()');
   get('profile-select').value='profile';assert.equal(run('analysisDraft().kind'),'startup');
   assert.match(get('analysis-input-help').textContent,/雷达启动分析/);
   context.progressJob={status:'running',progress:{execution_progress:{stage:'parse',finished:3,total:10}}};

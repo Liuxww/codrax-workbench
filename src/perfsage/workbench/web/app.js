@@ -585,13 +585,16 @@ function renderDatasetManager() {
     return ['ready','completed'].includes(data.status) ||
       (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
+  const CASE_SELECTION_RISK='已选用例超过 20 个，LLM 超时等风险会显著增加，可能降低分析成功率并延长分析时长。建议分批分析。';
   let casePickerDraft=null,casePickerContext=null;
   function testCasePickerContext(ids,names){return JSON.stringify([ids.slice().sort(),names]);}
   function updateTestCaseSummary(){
     const select=$('analysis-test-case'),names=[...select.options].filter(option=>option.selected).map(option=>option.value);
-    $('analysis-test-case-count').textContent=names.length ? `已选 ${names.length} 个用例` : '全部用例';
-    $('analysis-test-case-summary').textContent=names.length ? names.slice(0,3).join('、')+(names.length>3 ? ` 等 ${names.length} 个用例` : '') : select.options.length ? `共 ${select.options.length} 个可选用例，默认全部分析` : '选择数据后可指定分析范围';
+    $('analysis-test-case-count').textContent=names.length ? `已选 ${names.length} 个用例` : select.options.length ? '请选择用例（必选）' : '无可选用例';
+    $('analysis-test-case-summary').textContent=names.length ? names.slice(0,3).join('、')+(names.length>3 ? ` 等 ${names.length} 个用例` : '') : select.options.length ? `共 ${select.options.length} 个可选用例，请至少选择一个` : '选择数据后可指定分析范围';
     $('analysis-test-case-open').disabled=select.disabled;
+    $('analysis-test-case-warning').hidden=names.length<=20;
+    $('analysis-test-case-warning').textContent=names.length>20 ? CASE_SELECTION_RISK : '';
   }
   function filteredTestCases(){
     const query=$('case-picker-search').value.trim().toLocaleLowerCase();
@@ -599,7 +602,8 @@ function renderDatasetManager() {
   }
   function updateCasePickerStatus(){
     const count=casePickerDraft?.size || 0;
-    $('case-picker-status').textContent=count ? `已选择 ${count} 个用例` : '未选择，分析全部用例';
+    $('case-picker-status').textContent=count ? `已选择 ${count} 个用例`+(count>20 ? '。'+CASE_SELECTION_RISK : '') : '请至少选择一个用例';
+    $('case-picker-confirm').disabled=!count;
   }
   function renderCasePicker(){
     if(!casePickerDraft)return;
@@ -631,7 +635,7 @@ function renderDatasetManager() {
   for(const id of ['case-picker-close','case-picker-cancel'])$(id).addEventListener('click',()=>$('case-picker-dialog').close());
   $('case-picker-dialog').addEventListener('close',()=>{casePickerDraft=null;casePickerContext=null;});
   $('case-picker-confirm').addEventListener('click',()=>{
-    if(!casePickerDraft)return;
+    if(!casePickerDraft?.size)return;
     for(const option of $('analysis-test-case').options)option.selected=casePickerDraft.has(option.value);
     updateTestCaseSummary();$('case-picker-dialog').close();
   });
@@ -644,8 +648,8 @@ function renderDatasetManager() {
     select.replaceChildren();
     for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
     select.disabled=!cases.length;
-    $('analysis-test-case-help').textContent=!ids.length?'默认分析全部用例，也可点击选择多个用例。':
-      cases.length?'点击选择用例，自由勾选分析范围；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
+    $('analysis-test-case-help').textContent=!ids.length?'选择数据后，如有可选用例，必须至少选择一个。':
+      cases.length?'测试用例为必选，请至少选择一个；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
     updateTestCaseSummary();
   }
   function datasetName(data) {
@@ -2287,6 +2291,7 @@ function analysisDraft() {
   if(application) payload.application_name=application;
   payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
   const names=[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value);
+  if($('analysis-test-case').options.length && !names.length)throw new Error('请至少选择一个测试用例。');
   if(names.length){
     if(!dataset_ids.every(id=>names.every(name=>(state.datasets.find(data=>data.id===id)?.test_cases || []).includes(name))))throw new Error('所选用例已不属于当前数据，请重新选择。');
     payload.test_case_names=names.sort();
