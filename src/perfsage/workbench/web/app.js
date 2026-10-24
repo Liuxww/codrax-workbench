@@ -586,7 +586,7 @@ function renderDatasetManager() {
       (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
   const CASE_SELECTION_RISK='已选用例超过 20 个，LLM 超时等风险会显著增加，可能降低分析成功率并延长分析时长。建议分批分析。';
-  let casePickerDraft=null,casePickerContext=null;
+  let casePickerDraft=null,casePickerContext=null,casePickerRiskShown=false;
   function testCasePickerContext(ids,names){return JSON.stringify([ids.slice().sort(),names]);}
   function updateTestCaseSummary(){
     const select=$('analysis-test-case'),names=[...select.options].filter(option=>option.selected).map(option=>option.value);
@@ -604,6 +604,8 @@ function renderDatasetManager() {
     const count=casePickerDraft?.size || 0;
     $('case-picker-status').textContent=count ? `已选择 ${count} 个用例`+(count>20 ? '。'+CASE_SELECTION_RISK : '') : '请至少选择一个用例';
     $('case-picker-confirm').disabled=!count;
+    if(count>20 && !casePickerRiskShown)window.alert(CASE_SELECTION_RISK);
+    casePickerRiskShown=count>20;
   }
   function renderCasePicker(){
     if(!casePickerDraft)return;
@@ -625,6 +627,7 @@ function renderDatasetManager() {
   function openCasePicker(){
     if($('analysis-test-case').disabled)return;
     casePickerDraft=new Set([...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value));
+    casePickerRiskShown=casePickerDraft.size>20;
     casePickerContext=testCasePickerContext([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value),[...$('analysis-test-case').options].map(option=>option.value));
     $('case-picker-search').value='';renderCasePicker();$('case-picker-dialog').showModal();$('case-picker-search').focus();
   }

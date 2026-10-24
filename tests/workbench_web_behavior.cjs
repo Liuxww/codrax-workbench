@@ -20,6 +20,7 @@ class Element {
 const nodes=new Map();
 const get=id=>{if(!nodes.has(id)) nodes.set(id,new Element());return nodes.get(id);};
 const calls=[];
+const alerts=[];
 let route=async path=>path==='/bootstrap' ? {body:{user:null,csrf:''}} : {body:{items:[]}};
 let healthResult={body:{status:'ok'}}, serverRelease=null;
 let uuid=0;
@@ -28,7 +29,7 @@ const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JS
   Worker:class {postMessage(){queueMicrotask(()=>this.onmessage({data:{sha256:'a'.repeat(64)}}));}terminate(){}},
   crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},setInterval:()=>{},clearInterval:()=>{},
   document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),createTextNode:value=>Object.assign(new Element('#text'),{textContent:value}),createElementNS:(_,tag)=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
-  window:{addEventListener:()=>{}},
+  window:{addEventListener:()=>{},alert:message=>alerts.push(message)},
   fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:()=>serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
@@ -279,6 +280,10 @@ async function main() {
   run("chooseDatasetForAnalysis('data-new');state.datasets.find(data=>data.id==='data-new').test_cases=Array.from({length:21},(_,i)=>'case'+i);updateTestCases()");
   assert.throws(()=>run('analysisDraft()'),/请至少选择一个测试用例/);
   get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();
+  assert.equal(alerts.length,1);
+  assert.match(alerts[0],/超过 20 个.*LLM 超时.*成功率.*时长/);
+  get('case-picker-all').listeners.click();get('case-picker-search').listeners.input();
+  assert.equal(alerts.length,1); // no repeated warning while still above the threshold
   assert.match(get('case-picker-status').textContent,/超过 20 个.*LLM 超时.*成功率.*时长/);
   assert.equal(get('case-picker-confirm').disabled,false);
   get('case-picker-confirm').listeners.click();
@@ -287,6 +292,10 @@ async function main() {
   get('analysis-test-case-open').listeners.click();
   const boundaryCase=get('case-picker-list').querySelectorAll('input')[0];boundaryCase.checked=false;boundaryCase.listeners.change();
   assert.doesNotMatch(get('case-picker-status').textContent,/LLM/);
+  assert.equal(alerts.length,1); // reopening and reducing to 20 need no popup
+  boundaryCase.checked=true;boundaryCase.listeners.change();
+  assert.equal(alerts.length,2); // selecting the 21st case warns again
+  boundaryCase.checked=false;boundaryCase.listeners.change();
   get('case-picker-confirm').listeners.click();
   assert.equal(run('analysisDraft().test_case_names.length'),20);
   assert.equal(get('analysis-test-case-warning').hidden,true);
