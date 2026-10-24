@@ -45,7 +45,6 @@ using perfsage::unit::FrameLink;
 using perfsage::unit::ScopeDescriptor;
 using perfsage::unit::SourceEntry;
 using perfsage::unit::SourceSet;
-using perfsage::unit::SourceLease;
 using I=std::int64_t;
 
 struct FenceMarker {
@@ -409,7 +408,7 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
     std::vector<I> problem_counts(sources.entries.size(),0);
     const bool startup=kind=="startup"||kind=="auto-startup";
     const auto belongs=[&](const ScopeDescriptor& scope) {
-        const auto& entry=sources.acquire(scope.source_index);if(!entry.store)return false;
+        const auto& entry=sources.entries[scope.source_index];if(!entry.store)return false;
         // Window input labels are user intent, not an observed application
         // identity. Work-based startup discovery saves the actual comm here.
         if(!scope.observation.at("observed_application_name").null())
@@ -431,7 +430,7 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
         ++problem_counts[scope.source_index];
     Array checks;
     for(std::size_t source=0;source<sources.entries.size();++source) {
-        check_cancelled(control);const auto& entry=sources.acquire(source);
+        check_cancelled(control);const auto& entry=sources.entries[source];
         bool observed=problem_counts[source]>0,incomplete_startup=false,exact_identity=false;I frame_count=0,measured_count=0;
         std::set<I> suffix_processes;
         if(entry.store) {
@@ -482,7 +481,7 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
     auto& metrics=plan.metrics.items();
     I old_metric=0,next_metric=0;
     metrics.erase(std::remove_if(metrics.begin(),metrics.end(),[&](const Value& metric){
-        const auto source=source_by_identity(sources,metric);const auto source_lease=source?sources.acquire(*source):SourceLease();
+        const auto source=source_by_identity(sources,metric);
         const bool drop=source&&selected[*source]&&!metric_ids.count(metric.at("metric_id").json());
         if(!drop)metric_indices[old_metric]=next_metric++;
         ++old_metric;return drop;
@@ -511,7 +510,7 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
     std::vector<FrameDirectoryRow> retained;retained.reserve(directory.rows.size());
     for(std::size_t index=0;index<directory.rows.size();++index) {
         const auto& row=directory.rows[index];
-        if(selected[row.source_index]&&!requested_application_thread(*sources.acquire(row.source_index).store,row.tid,requested))continue;
+        if(selected[row.source_index]&&!requested_application_thread(*sources.entries[row.source_index].store,row.tid,requested))continue;
         remap[index]=retained.size();retained.push_back(row);
     }
     for(auto& source:frames) {
@@ -551,7 +550,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     const std::string& platform,std::vector<std::string>& applications,
     std::vector<FrameDirectoryRow>& output,const std::string& requested={},Value* completeness=nullptr) {
     std::vector<FrameRef> found;
-    const auto& source=sources.acquire(source_index);if(!source.store)return found;
+    const auto& source=sources.entries[source_index];if(!source.store)return found;
     static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
     static const std::regex aosp_frame_marker(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\b)",std::regex::icase);
     static const std::regex harmony_frame(R"(^\s*(?:H:)?OnVsyncEvent\b)",std::regex::icase);
@@ -664,9 +663,7 @@ std::optional<std::size_t> source_by_identity(const SourceSet& sources,const Val
     const auto side=text(row.at("side"));
     std::optional<std::size_t> selected;
     for(std::size_t i=0;i<sources.entries.size();++i) {
-        // Identity metadata survives eviction; resolving it must not reload
-        // every event store for each metric in a multi-source case.
-        const auto& descriptor=sources.entries.at(i).descriptor;
+        const auto& descriptor=sources.entries[i].descriptor;
         if(!side.empty()&&text(descriptor.at("side"))!=side)continue;
         bool match=false;
         for(const auto* key:{"source_id","source_identity","id"}) {
@@ -910,7 +907,7 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
         if(location_identity.at("side").null())location_identity["side"]=metric.at("side");
         const auto located_source=source_by_identity(sources,location_identity);
         const auto source=explicit_source?metric_source:located_source;
-        if(!source||!sources.acquire(*source).store||
+        if(!source||!sources.entries[*source].store||
                 (metric_source&&located_source&&*metric_source!=*located_source)) {
             plan.metric_associations.push(Object{{"metric_index",std::int64_t(metric_index)},
                 {"location_index",std::int64_t(location_index)},
@@ -942,7 +939,7 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
             std::set<std::tuple<I,I,I>> seen;
             static const std::regex do_frame(R"(^Choreographer#doFrame\s+(\d+)\s*$)");
             static const std::regex timeline(R"(^frameTimelineInfo\(frameNumber=(\d+),\s*vsyncId=(\d+))",std::regex::icase);
-            for(const auto& thread:sources.acquire(*source).store->function_threads())for(const auto& call:thread.second) {
+            for(const auto& thread:sources.entries[*source].store->function_threads())for(const auto& call:thread.second) {
                 std::smatch frame_match,timeline_match;
                 const bool application=std::regex_match(call.name,frame_match,do_frame);
                 const bool frame_timeline=std::regex_search(call.name,timeline_match,timeline);
@@ -1314,8 +1311,8 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         plan.external_frame_resolution.push(Object{{"status","invalid_scope_row_not_an_object"},
             {"requested_kind",requested_kind}});return;
     }
-    const auto source=source_by_identity(sources,row);const auto source_lease=source?sources.acquire(*source):SourceLease();
-    if(!source||!sources.acquire(*source).store) {
+    const auto source=source_by_identity(sources,row);
+    if(!source||!sources.entries[*source].store) {
         plan.external_frame_resolution.push(Object{{"status",source?"source_unavailable":"source_identity_missing_or_ambiguous"},
             {"observation",row}});return;
     }
@@ -1361,11 +1358,11 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         return;
     }
     if(purpose=="fence_window") {
-        const auto platform=normalize_platform(sources.entries.at(*source).descriptor,row);
+        const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
         const bool harmony=platform=="harmony"||platform=="openharmony";
         const auto& detection=range_policy.at("jank_detection");
         const auto threshold=threshold_from_rate(row,detection,harmony);
-        const auto store_lease=sources.acquire(*source);const auto& store=*store_lease.store;
+        const auto& store=*sources.entries[*source].store;
         // Frame existence and Fence association are separate observations.
         // Unavailable-boundary and bounded matches reuse the same temporal
         // policy; a partial pipeline must not hide another observed frame.
@@ -1617,10 +1614,10 @@ Value resolve_window_time_basis(const SourceSet& sources,const Value& requested)
     const auto basis=text(requested.at("time_basis"));
     if(basis!="trace-relative"&&basis!="trace-local"&&basis!="trace-auto")
         throw std::invalid_argument("window_time_basis_invalid");
-    const auto source=source_by_identity(sources,requested);const auto source_lease=source?sources.acquire(*source):SourceLease();
-    if(!source||!sources.acquire(*source).store)
+    const auto source=source_by_identity(sources,requested);
+    if(!source||!sources.entries[*source].store)
         throw std::invalid_argument("window_time_source_identity_unavailable");
-    const auto store_lease=sources.acquire(*source);const auto& store=*store_lease.store;
+    const auto& store=*sources.entries[*source].store;
     if(store.first<0||store.last<store.first)
         throw std::invalid_argument("window_time_trace_bounds_unavailable");
     const auto exact_ns=[](const Value& value,I& output) {
@@ -1689,9 +1686,9 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     // Validate its physical event bounds before explicit-thread or startup
     // dispatch, so an out-of-Trace window cannot manufacture unknown facts.
     if(object(row)&&(kind=="fence-gap"||kind=="fence-window"||kind=="startup")) {
-        const auto source=source_by_identity(sources,row);const auto source_lease=source?sources.acquire(*source):SourceLease();
+        const auto source=source_by_identity(sources,row);
         if(source) {
-            const auto& entry=sources.acquire(*source);
+            const auto& entry=sources.entries[*source];
             Value unavailable;
             if(const auto* skipped=std::get_if<bool>(&entry.descriptor.at("skipped_invalid").data);skipped&&*skipped)
                 unavailable=Object{{"status","skipped_invalid_source"},{"skipped_invalid",true}};
@@ -1716,12 +1713,12 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     bool default_application=text(policy.at("application_name")).empty();
     std::vector<const FrameRef*> admitted_frames;bool admitted_truncated=false;
     if((kind=="fence-gap"||kind=="fence-window")&&object(row)) {
-        const auto source=source_by_identity(sources,row);const auto source_lease=source?sources.acquire(*source):SourceLease();I start=0,end=0,explicit_tid=0;
+        const auto source=source_by_identity(sources,row);I start=0,end=0,explicit_tid=0;
         const bool explicit_thread=get_int_any(row,{"thread_id","tid","main_thread_id"},explicit_tid)&&explicit_tid>0;
-        if(source&&sources.acquire(*source).store&&application_selections&&
+        if(source&&sources.entries[*source].store&&application_selections&&
            get_time(row,"start_ns","start_us","start_ms",start)&&get_time(row,"end_ns","end_us","end_ms",end)&&end>start) {
-            const auto platform=normalize_platform(sources.entries.at(*source).descriptor,row);
-            auto& window_index=application_selections->windows[*source];const auto store_lease=sources.acquire(*source);const auto& store=*store_lease.store;
+            const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
+            auto& window_index=application_selections->windows[*source];const auto& store=*sources.entries[*source].store;
             const auto period=round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
             if(explicit_thread||text(policy.at("application_name")).empty()) {
                 auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,
@@ -1775,11 +1772,11 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     }
     Value fence_match;
     if((kind=="fence-gap"||kind=="fence-window")&&content_indices&&object(row)) {
-        const auto source=source_by_identity(sources,row);const auto source_lease=source?sources.acquire(*source):SourceLease();I start=0,end=0;
-        if(source&&sources.acquire(*source).store&&get_time(row,"start_ns","start_us","start_ms",start)&&
+        const auto source=source_by_identity(sources,row);I start=0,end=0;
+        if(source&&sources.entries[*source].store&&get_time(row,"start_ns","start_us","start_ms",start)&&
            get_time(row,"end_ns","end_us","end_ms",end)&&end>start) {
-            auto& index=(*content_indices)[*source];if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*sources.acquire(*source).store,control);
-            const auto platform=normalize_platform(sources.entries.at(*source).descriptor,row);Array frames;
+            auto& index=(*content_indices)[*source];if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*sources.entries[*source].store,control);
+            const auto platform=normalize_platform(sources.entries[*source].descriptor,row);Array frames;
             const I preview_row=row.at("row").integer(-1);
             auto& preview_seeds=plan.window_preview_seeds[{*source,preview_row}];preview_seeds={};
             for(const auto* admitted:admitted_frames) {
@@ -1801,7 +1798,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             // never rescans. One ledger per source+window: later windows must
             // not overwrite it.
             if(ledger_mode=="diagnose"&&!fence_match.null()&&buffer_indices&&ledger_frames&&signal_facts) {
-                const auto& entry=sources.acquire(*source);
+                const auto& entry=sources.entries[*source];
                 auto& buffer=(*buffer_indices)[*source];
                 if(!buffer)buffer=std::make_shared<perfsage::unit::BufferDependencyIndex>(*entry.store,
                     control,entry.descriptor.at("source_id").text());
@@ -1820,7 +1817,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     I window_start=0,window_end=0;
     if(startup_window&&discovered_startups&&get_time(row,"start_ns","start_us","start_ms",window_start)&&
        get_time(row,"end_ns","end_us","end_ms",window_end)&&window_start>=0&&window_end>window_start) {
-        const auto source=source_by_identity(sources,row);const auto source_lease=source?sources.acquire(*source):SourceLease();
+        const auto source=source_by_identity(sources,row);
         std::vector<const ScopeDescriptor*> candidates;
         auto application=text(row.at("application_name"));
         auto lower=[](std::string value){std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return char(std::tolower(c));});return value;};
@@ -1839,7 +1836,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                    (activation<window_start||activation>=window_end))continue;
                 const auto name=text(observation.at("application_name"));
                 if(preferred?!requested_application_name(name,requested)&&
-                        !requested_application_thread(*sources.acquire(*source).store,candidate.tid,requested):
+                        !requested_application_thread(*sources.entries[*source].store,candidate.tid,requested):
                     !application.empty()&&lower(name).find(application)==std::string::npos)continue;
                 candidates.push_back(&candidate);
             }
@@ -1854,7 +1851,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         // A clipped window can start after lifecycle activation. Keep the
         // already associated startup when its owned interval still overlaps.
         if(candidates.empty())collect(false,true);
-        if(candidates.empty()&&source&&sources.acquire(*source).store&&window_indices) {
+        if(candidates.empty()&&source&&sources.entries[*source].store&&window_indices) {
             window_startup_candidates(window_candidates,sources,*source,row,frame_refs[*source],policy,control,*window_indices);
             for(const auto& candidate:window_candidates.scopes)candidates.push_back(&candidate);
         }
@@ -1900,11 +1897,11 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         if(!row.at("row").null())quality["row"]=row.at("row");
     }
     if(kind!="fence-gap"&&kind!="fence-window")return;
-    const auto source=source_by_identity(sources,row);const auto source_lease=source?sources.acquire(*source):SourceLease();if(!source||!sources.acquire(*source).store)return;
+    const auto source=source_by_identity(sources,row);if(!source||!sources.entries[*source].store)return;
     I start=0,end=0;if(!get_time(row,"start_ns","start_us","start_ms",start)||
         !get_time(row,"end_ns","end_us","end_ms",end)||end<=start)return;
-    const auto store_lease=sources.acquire(*source);const auto& store=*store_lease.store;
-    const auto platform=normalize_platform(sources.entries.at(*source).descriptor,row);
+    const auto& store=*sources.entries[*source].store;
+    const auto platform=normalize_platform(sources.entries[*source].descriptor,row);
     const auto threshold=threshold_from_rate(row,policy.at("jank_detection"),platform=="harmony"||platform=="openharmony");
     Array content_paths;Value content_link_diagnostics;
     if(bounded_fence)content_paths=fence_match.at("paths").items();
@@ -1967,7 +1964,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         "source_frame_completeness"),std::to_string(*source));
     const auto* scanned=std::get_if<bool>(&drawing_field(directory_scan,"scan_complete").data);
     const auto* main_process=application_tid>0?store.process_id(application_tid):nullptr;
-    const auto source_id=text(sources.entries.at(*source).descriptor.at("source_id"));
+    const auto source_id=text(sources.entries[*source].descriptor.at("source_id"));
     bool drawing_complete=(kind=="fence-gap"||kind=="fence-window")&&application_tid>0&&
         main_process&&*main_process>0&&!source_id.empty()&&
         (text(row.at("source_id")).empty()||text(row.at("source_id"))==source_id)&&
@@ -2373,7 +2370,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         if(application_tid>0)if(const auto* owner=store.process_id(application_tid)) {
             pids.insert(*owner);
             if(*owner>0)decision["content_observation_context"]=Object{
-                {"source_id",sources.entries.at(*source).descriptor.at("source_id")},
+                {"source_id",sources.entries[*source].descriptor.at("source_id")},
                 {"application_thread_id",application_tid},{"application_process_id",*owner},
                 {"start_ns",start},{"end_ns",end},{"basis","native_selected_application_process"}};
         }
@@ -2425,7 +2422,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         if(seeds!=plan.window_preview_seeds.end()&&index!=content_indices->end()&&index->second) {
             index->second->window_preview_seeds(application_tid,decision,start,end,80,seeds->second,control);
             decision["content_preview_audit"]=collect_content_preview_seeds(store,decision.at("observed_content_paths"),
-                text(sources.entries.at(*source).descriptor.at("source_id")),start,end,80,seeds->second,control,
+                text(sources.entries[*source].descriptor.at("source_id")),start,end,80,seeds->second,control,
                 perfsage::unit::bounded_window_preview_lower(store,start,decision.at("refresh_period_ns").integer(0)));
         }
     }
@@ -2464,11 +2461,11 @@ void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     const auto refresh=refresh_rate(Value::object(),policy);
     const auto period_ns=1000000000.0/static_cast<double>(refresh);
     for(std::size_t source=0;source<frame_refs.size();++source) {
-        check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
-        const auto harmony_details=harmony_frame_details(*sources.acquire(source).store,frame_refs[source],threshold,control);
+        check_cancelled(control);if(!sources.entries[source].store)continue;
+        const auto harmony_details=harmony_frame_details(*sources.entries[source].store,frame_refs[source],threshold,control);
         for(const auto& frame:frame_refs[source])if(frame.end-frame.start>threshold) {
             directory.rows[frame.row].detection_state=1;
-            auto metric=metric_record(sources.acquire(source),frame,"frame_duration",frame.start,frame.end,
+            auto metric=metric_record(sources.entries[source],frame,"frame_duration",frame.start,frame.end,
                 threshold,static_cast<double>(threshold_ms),static_cast<double>(refresh));
             auto& record=std::get<Object>(metric.data);
             record["duration_ns"]=frame.end-frame.start;record["threshold_ns"]=threshold;
@@ -2522,11 +2519,11 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     const auto threshold=static_cast<I>(static_cast<double>(threshold_ms)*1000000.0);
     struct IntervalPoint {FrameRef frame;I frame_number=-1,vsync_id=-1;};
     for(std::size_t source=0;source<sources.entries.size();++source) {
-        check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
+        check_cancelled(control);if(!sources.entries[source].store)continue;
         static const std::regex frame_timeline(R"(^frameTimelineInfo\(frameNumber=([0-9]+),\s*vsyncId=([0-9]+))",std::regex::icase);
         std::map<I,std::vector<IntervalPoint>> by_tid;
-        for(const auto& thread:sources.acquire(source).store->function_threads()) {
-            if(!app_thread(*sources.acquire(source).store,thread.first))continue;
+        for(const auto& thread:sources.entries[source].store->function_threads()) {
+            if(!app_thread(*sources.entries[source].store,thread.first))continue;
             for(std::size_t i=0;i<thread.second.size();++i) {
             const auto& fn=thread.second[i];if(!fn.closed||fn.end<=fn.start)continue;
             std::smatch match;if(!std::regex_search(fn.name,match,frame_timeline))continue;
@@ -2548,13 +2545,13 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
                 const auto& left=frames[i-1];const auto& right=frames[i];
                 const auto period=1000000000.0/static_cast<double>(refresh);
                 const auto missed=std::max<I>(1,static_cast<I>(std::ceil(static_cast<double>(gap)/period))-1);
-                auto metric=metric_record(sources.acquire(source),right.frame,"frame_interval",
+                auto metric=metric_record(sources.entries[source],right.frame,"frame_interval",
                     left.frame.start,right.frame.start,threshold,static_cast<double>(threshold_ms),static_cast<double>(refresh));
                 auto& record=std::get<Object>(metric.data);
                 const Value previous_number=left.frame_number>=0?Value(left.frame_number):Value();
                 const Value current_number=right.frame_number>=0?Value(right.frame_number):Value();
                 set_metric_identity(metric,perfsage::unit::stable_identity("frame-interval",
-                    Array{Value(text(sources.entries.at(source).descriptor.at("source_id"))),previous_number,current_number,
+                    Array{Value(text(sources.entries[source].descriptor.at("source_id"))),previous_number,current_number,
                         Value(left.frame.start),Value(right.frame.start),Value(static_cast<double>(threshold_ms)),
                         Value(static_cast<double>(refresh))}));
                 record["interval_ns"]=gap;record["threshold_ns"]=threshold;
@@ -2670,9 +2667,9 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     Array detector_diagnostics;
 
     for(std::size_t source=0;source<sources.entries.size();++source) {
-        check_cancelled(control);const auto store_lease=sources.acquire(source);const auto* store=store_lease.store;
+        check_cancelled(control);const auto* store=sources.entries[source].store;
         Object counters{{"source_index",static_cast<I>(source)},
-            {"source_id",sources.entries.at(source).descriptor.at("source_id")},
+            {"source_id",sources.entries[source].descriptor.at("source_id")},
             {"matched_markers",0},{"invalid_fields",0},{"below_threshold",0},
             {"incomplete_markers",0},{"unassociated_markers",0},{"qualifying_markers",0},
             {"harmony_matched_markers",0},{"harmony_invalid_fields",0},
@@ -2684,7 +2681,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         }
         counters["status"]="observed";
         if(radar_override)counters["harmony_count_missing"]=0;
-        const auto selected_platform=normalize_platform(sources.entries.at(source).descriptor,Value::object());
+        const auto selected_platform=normalize_platform(sources.entries[source].descriptor,Value::object());
         std::set<std::string> seen_jank,seen_markers;
         for(const auto& thread:store->function_threads()) {
             check_cancelled(control);if(excluded_jank_thread(*store,thread.first))continue;
@@ -2712,7 +2709,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                         static_cast<double>(marker_threshold_ms)*1000000.0) {
                         ++std::get<I>(counters["below_threshold"].data);continue;
                     }
-                    const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
+                    const auto source_id=text(sources.entries[source].descriptor.at("source_id"));
                     const I source_call=function_identity(*store,index,function);
                     const Value identity=Array{Value(thread.first),Value(source_call),Value(function.start),
                         Value(function.end),Value(function.name)};
@@ -2722,7 +2719,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                         {"analysis_window_basis","marker_interval"}};
                     const auto id=perfsage::unit::stable_identity("trace-marker",
                         Array{Value(source_id),identity,Value(marker_rule_id)});
-                    auto metric=interval_metric(sources.acquire(source),"trace_marker",id,thread.first,
+                    auto metric=interval_metric(sources.entries[source],"trace_marker",id,thread.first,
                         function.start,function.end,std::move(scope),"user_trace_marker");
                     auto& record=std::get<Object>(metric.data);
                     record["calculation"]="one_qualifying_marker_record; field_value_is_severity";
@@ -2768,8 +2765,8 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     const I location_start=frame.end-severity;
                     FrameRef frame_ref{0,thread.first,vsync,frame.start,frame.end,
                         static_cast<I>(selected->index),frame.pid,frame.name,"aosp"};
-                    auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",location_start,frame.end,0);
-                    const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
+                    auto metric=metric_record(sources.entries[source],frame_ref,"jank_event_sync",location_start,frame.end,0);
+                    const auto source_id=text(sources.entries[source].descriptor.at("source_id"));
                     const auto record_id=perfsage::unit::stable_identity("jank-event-sync",
                         Array{Value(source_id),identity,Value(count),Value(event_revision)});
                     set_metric_identity(metric,record_id,event_revision);
@@ -2847,15 +2844,15 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     if(mode=="jank_event_sync")for(const auto& bucket:radar) {
         check_cancelled(control);const auto source=std::get<0>(bucket.first);
         const auto tid=std::get<1>(bucket.first);const auto index=std::get<2>(bucket.first);
-        if(source<sources.entries.size()&&sources.acquire(source).store) {
-            const auto found=sources.acquire(source).store->functions.find(tid);
-            if(found==sources.acquire(source).store->functions.end()||index>=found->second.size())continue;
+        if(source<sources.entries.size()&&sources.entries[source].store) {
+            const auto found=sources.entries[source].store->functions.find(tid);
+            if(found==sources.entries[source].store->functions.end()||index>=found->second.size())continue;
             const auto& frame=found->second[index];FrameRef frame_ref{0,tid,bucket.second.vsync,
                 frame.start,frame.end,static_cast<I>(index),frame.pid,frame.name,"harmony"};
-            auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",frame.start,frame.end,0);
-            const I source_call=function_identity(*sources.acquire(source).store,index,frame);
+            auto metric=metric_record(sources.entries[source],frame_ref,"jank_event_sync",frame.start,frame.end,0);
+            const I source_call=function_identity(*sources.entries[source].store,index,frame);
             const Value frame_identity=Array{Value(tid),Value(source_call),Value(frame.start),Value(frame.end)};
-            const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
+            const auto source_id=text(sources.entries[source].descriptor.at("source_id"));
             const auto record_id=perfsage::unit::stable_identity("harmony-radar",
                 Array{Value(source_id),frame_identity});
             const std::string radar_revision="harmony-radar/filter-zero-skipped-gt100/1";
@@ -2921,12 +2918,12 @@ void auto_present_fence_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::F
     };
     Array diagnostics;
     for(std::size_t source=0;source<sources.entries.size();++source) {
-        check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
+        check_cancelled(control);if(!sources.entries[source].store)continue;
         std::map<std::string,std::vector<Signal>> waits,explicit_signals;
         static const std::regex wait_pattern(R"(^H:Waiting for PresentFence_([0-9]+)\s+([0-9]+)(?:\|.*)?$)",std::regex::icase);
         I invalid_wait_markers=0,invalid_signals=0,refresh_switch_pairs=0,
             activity_coverage_unproven_pairs=0,non_anomalous_policy_pairs=0,no_period_displays=0;
-        for(const auto& thread:sources.acquire(source).store->function_threads())for(const auto& function:thread.second) {
+        for(const auto& thread:sources.entries[source].store->function_threads())for(const auto& function:thread.second) {
             if(!function.closed||function.end<=function.start)continue;
             std::smatch match;if(!std::regex_match(function.name,match,wait_pattern))continue;
             I sequence=0,fence=0;if(!parse_decimal(match[2].str(),sequence)||!parse_decimal(match[1].str(),fence)) {
@@ -2935,7 +2932,7 @@ void auto_present_fence_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::F
             waits[std::to_string(fence)].push_back({sequence,function.end,thread.first,0,true,false,false,false,
                 "wait_return_upper_bound",Value(Object{{"wait_start_ns",function.start},{"wait_end_ns",function.end}})});
         }
-        if(const auto* stored=sources.acquire(source).store->metadata_family("present_signals"))if(const auto* rows=array(*stored))
+        if(const auto* stored=sources.entries[source].store->metadata_family("present_signals"))if(const auto* rows=array(*stored))
             for(const auto& row:*rows) {
                 const auto kind=text(row.at("fence_kind"));if(!kind.empty()&&kind!="present")continue;
                 if(const auto* flag=std::get_if<bool>(&row.at("virtual_display").data);flag&&*flag)continue;
@@ -3013,7 +3010,7 @@ void auto_present_fence_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::F
                 else if(candidates.size()!=1){association="ambiguous";++ambiguous;}
                 else {association="unique_do_frame_ending_in_present_gap";start=candidates.front()->start;
                     end=candidates.front()->end;tid=candidates.front()->tid;vsync=candidates.front()->identity;++associated;}
-                const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
+                const auto source_id=text(sources.entries[source].descriptor.at("source_id"));
                 const auto record=perfsage::unit::stable_identity("present-fence-jank",Array{
                     Value(source_id),Value(display),Value(left.id),Value(right.id),
                     tid>=0?Value(tid):Value(),vsync>=0?Value(vsync):Value()});
@@ -3045,7 +3042,7 @@ void auto_present_fence_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::F
                     {"application_match_proof",Value(std::move(match_proof))}};
                 if(association!="unique_do_frame_ending_in_present_gap")
                     scope["fence_thread_id"]=tid>0?Value(tid):Value();
-                auto metric=interval_metric(sources.acquire(source),"present_fence",record,
+                auto metric=interval_metric(sources.entries[source],"present_fence",record,
                     association=="unique_do_frame_ending_in_present_gap"?tid:0,start,end,
                     std::move(scope),association=="unique_do_frame_ending_in_present_gap"?"do_frame":"presentation_gap",
                     association=="unique_do_frame_ending_in_present_gap"?"affected_frames":"presentation_intervals");
@@ -3079,7 +3076,7 @@ void auto_present_fence_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::F
             {"non_anomalous_policy_pairs",non_anomalous_policy_pairs},
             {"no_period_displays",no_period_displays}});
         diagnostics.emplace_back(Object{{"source_index",static_cast<I>(source)},
-            {"source_id",sources.entries.at(source).descriptor.at("source_id")},
+            {"source_id",sources.entries[source].descriptor.at("source_id")},
             {"signal_count",signal_count},{"continuous_pairs",continuous_pairs},
             {"qualifying_gaps",qualifying},{"associated_frames",associated},
             {"unattributed_gaps",unattributed},{"ambiguous_gaps",ambiguous},
@@ -3519,7 +3516,7 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
     std::size_t source_index,const std::vector<FrameRef>& frames,const std::string& application_filter,
     const std::vector<std::string>& desktop_exclusions,I click_delay_ns,bool stop_at_first_frame,
     const perfsage::unit::ControlView& control) {
-    const auto store_lease=sources.acquire(source_index);const auto& store=*store_lease.store;
+    const auto& store=*sources.entries[source_index].store;
     const auto scopes_before=plan.scopes.size();
     std::vector<GuestLaunch> launches;
     std::map<I,std::vector<I>> render_threads_by_process;
@@ -3725,10 +3722,10 @@ struct WindowStartupSourceIndex {
 void window_startup_candidates(perfsage::unit::ScopePlan& output,const SourceSet& sources,
     std::size_t source,const Value& row,const std::vector<FrameRef>& frames,const Value& policy,
     const perfsage::unit::ControlView& control,WindowStartupIndexCache& cache) {
-    const auto store_lease=sources.acquire(source);const auto& store=*store_lease.store;I begin=0,end=0;
+    const auto& store=*sources.entries[source].store;I begin=0,end=0;
     if(!get_time(row,"start_ns","start_us","start_ms",begin)||!get_time(row,"end_ns","end_us","end_ms",end)||end<=begin)return;
     auto& owned=cache[source];if(!owned)owned=std::make_shared<WindowStartupSourceIndex>(store,control);
-    const auto platform=normalize_platform(sources.entries.at(source).descriptor,policy);
+    const auto platform=normalize_platform(sources.entries[source].descriptor,policy);
     static const std::regex system(R"(^(?:system_server|surfaceflinger|launcher|render_service|rsmain|(?:hw)?binder[:_]))",std::regex::icase);
     struct Candidate {I tid,pid,start;bool android;std::array<I,5> score;std::vector<WindowStartupSourceIndex::Work> work;
         std::vector<WindowStartupSourceIndex::Submission> submissions;};
@@ -3814,7 +3811,7 @@ void bind_window_desktop_associations(perfsage::unit::ScopePlan& plan,const Sour
             missing[scope.source_index].push_back(i);
     }
     for(const auto& group:missing) {
-        check_cancelled(control);const auto store_lease=sources.acquire(group.first);const auto& store=*store_lease.store;
+        check_cancelled(control);const auto& store=*sources.entries.at(group.first).store;
         auto& index=indices[group.first];if(!index)index=std::make_shared<WindowStartupSourceIndex>(store,control);
         std::vector<GuestLaunch> launches;std::map<std::pair<I,I>,std::size_t> identities;
         const auto add=[&](const perfsage::unit::ScopeDescriptor& scope) {
@@ -3907,7 +3904,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
     }
     for(std::size_t source_index=0;source_index<sources.entries.size();++source_index) {
         check_cancelled(control);
-        const auto& source=sources.acquire(source_index);if(!source.store)continue;
+        const auto& source=sources.entries[source_index];if(!source.store)continue;
         const auto& store=*source.store;
         const auto platform=normalize_platform(source.descriptor,range_policy);
         auto declared_platform=text(source.descriptor.at("platform"));
@@ -4491,9 +4488,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         {"source_failures",Value::array()},{"scope_count",0},{"unresolved_count",0}};
     std::vector<std::vector<FrameRef>> frame_refs(sources.entries.size());
     std::vector<std::size_t> function_counts(sources.entries.size(),0),frame_counts(sources.entries.size(),0);
-    std::vector<bool> has_frame_timeline(sources.entries.size(),false);
     for(std::size_t source=0;source<sources.entries.size();++source) {
-        check_cancelled(control);const auto& entry=sources.acquire(source);
+        check_cancelled(control);const auto& entry=sources.entries[source];
         Object source_identity;
         for(const auto* key:{"source_id","sha256","side","clock_alignment","test_case_name","test_case_execution_id"})
             if(!entry.descriptor.at(key).null())source_identity.emplace(key,entry.descriptor.at(key));
@@ -4515,9 +4511,6 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         frame_completeness["scan_complete"]=true;
         directory->diagnostics["source_frame_completeness"][std::to_string(source)]=std::move(frame_completeness);
         frame_counts[source]=frame_refs[source].size();
-        // Record the capability while this source is already leased. A later
-        // inapplicable presentation branch must not reopen the entire Store.
-        has_frame_timeline[source]=!entry.store->event_rows("frame_timeline").empty();
         metadata["event_count"]=static_cast<I>(std::min<std::uint64_t>(entry.store->event_count,
             std::uint64_t((std::numeric_limits<I>::max)())));
         metadata["function_fragment_count"]=static_cast<I>(function_counts[source]);
@@ -4587,10 +4580,6 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     BufferDependencyIndexCache buffer_indices;
     FramePresentationIndexCache ledger_frames;
     PresentSignalCache signal_facts;
-    auto planning_residency=sources.residency?sources.residency->observe(&window_indices,[&](std::size_t index) {
-        window_indices.erase(index);submission_indices.erase(index);content_indices.erase(index);
-        buffer_indices.erase(index);ledger_frames.erase(index);signal_facts.erase(index);
-    }):std::shared_ptr<void>();
     if(rows)for(const auto& row:*rows)add_explicit_row(plan,sources,row,frame_refs,range_policy,kind,control,
         startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices,&application_selections,&buffer_indices,&ledger_frames,&signal_facts);
     I catalogue_rows=0;
@@ -4672,7 +4661,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     }
     for(std::size_t source=0;source<sources.entries.size();++source) {
         Array names;for(const auto& name:applications[source])names.emplace_back(name);
-        source_counts.emplace_back(Object{{"source_id",sources.entries.at(source).descriptor.at("source_id")},
+        source_counts.emplace_back(Object{{"source_id",sources.entries[source].descriptor.at("source_id")},
             {"frame_count",counts[source][0]},{"unmeasured_frame_count",counts[source][1]},
             {"measured_normal_frame_count",counts[source][2]},{"observed_anomaly_frame_count",counts[source][3]},
             {"applications",std::move(names)}});
@@ -4686,8 +4675,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     // population planning. A missing business label must not discard the
     // recorded frame emitter; a placeholder is not an application identity.
     for(auto& scope:plan.scopes) {
-        if(scope.source_index>=sources.entries.size()||!sources.acquire(scope.source_index).store)continue;
-        const auto store_lease=sources.acquire(scope.source_index);const auto& store=*store_lease.store;
+        if(scope.source_index>=sources.entries.size()||!sources.entries[scope.source_index].store)continue;
+        const auto& store=*sources.entries[scope.source_index].store;
         const auto valid=[](const Value& value){const auto name=text(value);return !name.empty()&&name!="<...>";};
         const auto* name=store.thread_name(scope.tid);
         if(!name||name->empty()||*name=="<...>")continue;
@@ -4706,9 +4695,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     }
     for(auto& scope:plan.scopes) {
         if(scope.purpose!="jank"||scope.source_index>=sources.entries.size())continue;
+        const auto& source=sources.entries[scope.source_index];if(!source.store)continue;
         const auto& wrapped=scope.observation.at("metric");
         if(!object(wrapped)||!object(wrapped.at("scope"))||text(wrapped.at("scope").at("detector"))!="jank_event_sync")continue;
-        const auto& source=sources.acquire(scope.source_index);if(!source.store)continue;
         auto& index=content_indices[scope.source_index];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control);
         const auto* pid=source.store->process_id(scope.tid);
@@ -4719,11 +4708,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         }
     }
     std::map<std::size_t,std::shared_ptr<perfsage::unit::FramePresentationIndex>> presentation_indices;
-    auto presentation_residency=sources.residency?sources.residency->observe(&presentation_indices,
-        [&](std::size_t index){presentation_indices.erase(index);}):std::shared_ptr<void>();
     for(auto& scope:plan.scopes) {
-        if(!has_frame_timeline.at(scope.source_index))continue;
-        const auto& source=sources.acquire(scope.source_index);if(!source.store||source.store->event_rows("frame_timeline").empty())continue;
+        const auto& source=sources.entries[scope.source_index];if(!source.store||source.store->event_rows("frame_timeline").empty())continue;
         auto& index=presentation_indices[scope.source_index];
         if(!index)index=std::make_shared<perfsage::unit::FramePresentationIndex>(*source.store,control);
         Array frames;std::set<std::tuple<I,I,I,I>> seen;
@@ -4738,15 +4724,13 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     }
     if(kind=="fence-gap") {
         std::map<std::size_t,std::shared_ptr<FrameExperienceIndex>> experience_indices;
-        auto experience_residency=sources.residency?sources.residency->observe(&experience_indices,
-            [&](std::size_t index){experience_indices.erase(index);}):std::shared_ptr<void>();
         for(auto& resolution:plan.external_frame_resolution.items()) {
             check_cancelled(control);
             const auto& window=resolution.at("observation");
             const auto& decision=resolution.at("frame_decision");
             if(!object(window)||!object(decision))continue;
-            const auto source=source_by_identity(sources,window);const auto source_lease=source?sources.acquire(*source):SourceLease();
-            if(!source||!sources.acquire(*source).store)continue;
+            const auto source=source_by_identity(sources,window);
+            if(!source||!sources.entries[*source].store)continue;
             Value selected=decision.at("candidate_frames");
             if(text(decision.at("kind"))=="long_frame"&&object(decision.at("representative")))
                 selected=Array{decision.at("representative")};
@@ -4756,7 +4740,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             const I start=first->at("start_ns").integer(-1),end=first->at("end_ns").integer(-1);
             if(start<0||end<=start)continue;
             auto& index=experience_indices[*source];
-            if(!index)index=std::make_shared<FrameExperienceIndex>(*sources.acquire(*source).store,control);
+            if(!index)index=std::make_shared<FrameExperienceIndex>(*sources.entries[*source].store,control);
             resolution["experience_impact"]=index->classify(selected,start,end,control);
         }
     }

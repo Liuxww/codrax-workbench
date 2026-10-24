@@ -512,7 +512,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
             if(!window||!object(window))continue;
             if(selected.source_index>=sources.entries.size())
                 throw std::invalid_argument("window scope belongs to an unknown source");
-            const auto& source=sources.entries.at(selected.source_index).descriptor;
+            const auto& source=sources.entries[selected.source_index].descriptor;
             O scope{{"source_id",copy(get(source,"source_id"))},
                 {"window_row",copy(get(*window,"row"))},
                 {"source_row",copy(get(*window,has(*window,"source_row")?"source_row":"row"))}};
@@ -551,11 +551,12 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     auto operations=build_operation_inventory(sources,scopes,evidence,comparison_input,control);
     auto frames=plan_frame_matches(sources,scopes,operations,comparison_basis,control);
     result.audit_reservation=frames.audit_reservation;
-    result.contract["frame_matching"]=std::move(frames.document);
+    result.contract["frame_matching"]=frames.document;
     A frame_matches;
     for(const auto& row:frames.by_target_scope)if(str(row.second,"status")!="unmatched")
         frame_matches.push_back(row.second);
     result.contract["frame_matches"]=std::move(frame_matches);
+    result.operation_inventory=operations.document;
     result.population_discovery=V(O{{"schema","population-discovery/1"},
         {"status","pending_validation"},{"target_population",0},{"candidates",V::array()},
         {"investigate_observation_ids",V::array()},{"deferred_observation_ids",V::array()},
@@ -603,7 +604,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         const auto& observation=descriptor.observation;
         auto side=side_of(observation);
         if(side.empty()&&descriptor.source_index<sources.entries.size())
-            side=first_string(sources.entries.at(descriptor.source_index).descriptor,{"side","role"});
+            side=first_string(sources.entries[descriptor.source_index].descriptor,{"side","role"});
         if(side!="target"&&side!="baseline")continue;
         const auto* selection=get(observation,"selection");
         O binding{{"scope_index",static_cast<std::int64_t>(index)},
@@ -623,8 +624,8 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         }
         O business_scope;
         if(descriptor.source_index<sources.entries.size())for(const auto* field:{"test_case_name","test_case_execution_id"})
-            if(has(sources.entries.at(descriptor.source_index).descriptor,field))
-                business_scope[field]=copy(get(sources.entries.at(descriptor.source_index).descriptor,field));
+            if(has(sources.entries[descriptor.source_index].descriptor,field))
+                business_scope[field]=copy(get(sources.entries[descriptor.source_index].descriptor,field));
         if(!business_scope.empty())binding["scope"]=std::move(business_scope);
         if(assigned_operations.size()==1) {
             const auto found=operation_scopes.find({descriptor.source_index,*assigned_operations.begin()});
@@ -793,7 +794,6 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     // Normal-control planning consumes the matched reference identity. Make
     // admitted shallow requests available before it derives deeper requests;
     // do not discover a reference first and attach its identity afterwards.
-    result.operation_inventory=std::move(operations.document);
     auto population=build_population_plans(sources,scopes,evidence,result,comparison_input,comparison_policy,control);
     result.population_discovery=std::move(population.discovery);
     result.representative_plan=std::move(population.representatives);
@@ -1138,7 +1138,7 @@ V compare_rows(const V* target,const V* baseline,const SourceSet& sources,const 
  if(!target||!baseline)return comparison;
  const I ti=i64(field(*target,"frame_ref"),"source_index",-1),bi=i64(field(*baseline,"frame_ref"),"source_index",-1);
  if(ti<0||bi<0||std::uint64_t(ti)>=sources.entries.size()||std::uint64_t(bi)>=sources.entries.size())throw std::invalid_argument("comparison measurement source reference is invalid");
- const auto comparability=comparable(sources.entries.at(std::size_t(ti)),sources.entries.at(std::size_t(bi)));comparison["comparability"]=comparability;
+ const auto comparability=comparable(sources.entries[std::size_t(ti)],sources.entries[std::size_t(bi)]);comparison["comparability"]=comparability;
  const bool complete=text(*target,"status")=="observed"&&text(*baseline,"status")=="observed";
  const bool can_compare=text(comparability,"status")=="comparable";
  comparison["status"]=complete?"observed":"partial";
@@ -1203,7 +1203,7 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
   if(!selected||multiple)continue;
   const V* reference=nullptr;if(references)for(const auto& ref:*references)if(text(ref,"observation_id")==text(match,"baseline_observation_id")){reference=&ref;break;}
   if(!reference)continue;std::size_t baseline_source=sources.entries.size();const auto sid=text(*reference,"source_id");
-  for(std::size_t i=0;i<sources.entries.size();++i)if(text(sources.entries.at(i).descriptor,"source_id")==sid){baseline_source=i;break;}
+  for(std::size_t i=0;i<sources.entries.size();++i)if(text(sources.entries[i].descriptor,"source_id")==sid){baseline_source=i;break;}
   const I start=i64(*reference,"start_ns"),end=i64(*reference,"end_ns"),tid=i64(*reference,"thread_id");
   if(baseline_source==sources.entries.size()||end<=start)continue;
   important[ni++]={scope.source_index,scope.tid,selected->start_ns,selected->end_ns};important[ni++]={baseline_source,tid,start,end};
@@ -1218,14 +1218,14 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
  auto source_admit=[&](std::size_t bytes,std::size_t strings){const auto before_b=quota.bytes,before_s=quota.strings;
   if(source_rows.size()>=32||bytes*kLiveDocuments+12*strings+256>32*1024-source_summary_bytes||strings*kLiveDocuments>4096-source_summary_strings)return false;
   if(!quota.take(bytes,strings,kLiveDocuments))return false;source_summary_bytes+=quota.bytes-before_b;source_summary_strings+=quota.strings-before_s;return true;};std::size_t current_source=(std::numeric_limits<std::size_t>::max)();
- auto flush=[&](){if(current_source>=sources.entries.size())return;const auto& src=sources.entries.at(current_source);
+ auto flush=[&](){if(current_source>=sources.entries.size())return;const auto& src=sources.entries[current_source];
   const auto id=small(field(src.descriptor,"source_id"));const auto side=small(field(src.descriptor,"side"));
   const auto sl=string_cost(id.text().size())+string_cost(side.text().size())+512;
   if(source_admit(object_cost(6)+object_cost(8)+sl,sl))source_rows.emplace_back(O{{"source_index",I(current_source)},{"source_id",id},{"side",side},
    {"status",src.store?(current.eligible?"observed":"no_authorized_frames"):"unavailable"},{"population",current.project()}});else ++source_omitted;current=Counts{};};
  // Source inventory and measurements retain different status axes. An absent
  // Store can never contribute a zero normal/anomaly/CPU population.
- for(std::size_t si=0;si<sources.entries.size();++si){const auto& s=sources.entries.at(si);const auto side=first_string(s.descriptor,{"side","role"});
+ for(std::size_t si=0;si<sources.entries.size();++si){const auto& s=sources.entries[si];const auto side=first_string(s.descriptor,{"side","role"});
   if(side=="target"){if(s.store)++ta;else ++tu;}else if(side=="baseline"){if(s.store)++ba;else ++bu;}
   if(!s.store){++unavailable_sources;const auto id=small(field(s.descriptor,"source_id"));const auto side_value=small(field(s.descriptor,"side"));const auto strings=source_stub_strings(id,side_value,"unavailable");
    if(source_admit(object_cost(5)+strings,strings))source_rows.emplace_back(O{{"source_index",I(si)},{"source_id",id},{"side",side_value},{"status","unavailable"},{"population",V()}});else ++source_omitted;}
@@ -1235,10 +1235,9 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
   const auto k=key(f);if(seen&&k==previous)continue;if(seen&&k<previous)throw std::invalid_argument("foundation FrameDirectory must retain source/thread/source-call order");previous=k;seen=true;const auto selected=ranges.select(f);if(!selected.eligible)continue;
   if(current_source!=f.source_index){flush();index.reset();current_source=f.source_index;}
   const bool count_only=!plan.comparison_detail_required(std::size_t(&f-plan.frames->rows.data()));
-  const auto side=first_string(sources.entries.at(f.source_index).descriptor,{"side","role"});auto& population=side=="target"?target:side=="baseline"?baseline:unknown;
+  const auto& source=sources.entries[f.source_index];const auto side=first_string(source.descriptor,{"side","role"});auto& population=side=="target"?target:side=="baseline"?baseline:unknown;
   population.inventory(f);current.inventory(f);Measurement measured;
   if(count_only){population.measured("count_only");current.measured("count_only");continue;}
-  const auto source=sources.acquire(f.source_index);
   if(source.store&&!index)index=make_comparison_frame_work_index(source,index_budget,control);
   if(!source.store)measured.reason="source_facts_unavailable";
   else if(selected.disjoint)measured.reason="disjoint_authorized_frame";
@@ -1260,10 +1259,10 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
    rows.emplace_back(row_value(source,f,selected.start,selected.end,measured,binding,op));}else ++row_omitted;
  }
  flush();index.reset();
- if(plan.frames){std::size_t cursor=0;for(std::size_t si=0;si<sources.entries.size();++si){check_cancelled(control);if(!sources.entries.at(si).store)continue;
+ if(plan.frames){std::size_t cursor=0;for(std::size_t si=0;si<sources.entries.size();++si){check_cancelled(control);if(!sources.entries[si].store)continue;
    while(cursor<plan.frames->rows.size()&&plan.frames->rows[cursor].source_index<si)++cursor;bool any=false;
    for(auto at=cursor;at<plan.frames->rows.size()&&plan.frames->rows[at].source_index==si;++at)if(ranges.select(plan.frames->rows[at]).eligible){any=true;break;}
-   if(!any){const auto id=small(field(sources.entries.at(si).descriptor,"source_id"));const auto side_value=small(field(sources.entries.at(si).descriptor,"side"));const char* status=ranges.complete?"no_authorized_frames":"range_index_unavailable";const auto ss=source_stub_strings(id,side_value,status);
+   if(!any){const auto id=small(field(sources.entries[si].descriptor,"source_id"));const auto side_value=small(field(sources.entries[si].descriptor,"side"));const char* status=ranges.complete?"no_authorized_frames":"range_index_unavailable";const auto ss=source_stub_strings(id,side_value,status);
     if(source_admit(object_cost(5)+ss,ss))source_rows.emplace_back(O{{"source_index",I(si)},{"source_id",id},{"side",side_value},
       {"status",status},{"population",V()}});else ++source_omitted;}
   }}
@@ -1282,7 +1281,7 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
   const std::size_t pair_strings=2048+ref.size()*2+kinds*512;
   if(quota.take(object_cost(16)+kinds*object_cost(12)+pair_strings,pair_strings,kLiveDocuments)){
    auto detail=compare_rows(t,b,sources,*match,ref);
-   detail["source_refs"]=O{{"target",small(field(sources.entries.at(std::get<0>(target_key)).descriptor,"source_id"))},{"baseline",small(field(sources.entries.at(std::get<0>(baseline_key)).descriptor,"source_id"))}};
+   detail["source_refs"]=O{{"target",small(field(sources.entries[std::get<0>(target_key)].descriptor,"source_id"))},{"baseline",small(field(sources.entries[std::get<0>(baseline_key)].descriptor,"source_id"))}};
    // The full small comparison has one authority. Business findings receive
    // only its reference/status; global/report consume this same saved array.
    if(item)item->comparison["work_measurement_comparison"]=O{{"schema","work-measurement-comparison/1"},{"comparison_ref",ref},{"status",field(detail,"status")}};

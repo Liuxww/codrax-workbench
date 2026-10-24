@@ -130,20 +130,16 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
         });
     }
     context["target_running_intervals"]=std::move(running);
-    if(!get(evidence.metadata,"frequency_supply").null())context["frequency_supply"]=get(evidence.metadata,"frequency_supply");
     for(const char* key:{"top_running_threads","runnable_running_threads","max_observed_cpu_frequency"})
         if(!get(evidence.metadata,key).null())context[key]=get(evidence.metadata,key);
     frequencies(context,store,spans,control);
     if(const auto* constraints=std::get_if<Object>(&get(evidence.metadata,"constraint_context").data))
         for(const auto& field:*constraints)context[field.first]=field.second;
-    std::array<I,28> totals{};Value state_intervals=Value::array();
+    std::array<I,28> totals{};
     for(const auto& span:spans) {
         poll(control);std::vector<I> packed;
         bounded_states(scheduler,span.first,span.second,[&](const auto& state,I a,I b) {
-            if(state.kind>=1&&state.kind<=5) {
-                packed.insert(packed.end(),{a,b,I(state.kind-1)});
-                state_intervals.push(a);state_intervals.push(b);state_intervals.push(I(state.kind-1));
-            }
+            if(state.kind>=1&&state.kind<=5)packed.insert(packed.end(),{a,b,I(state.kind-1)});
         });
         std::array<I,28> result{};
         if(perfsage_scheduler_patterns(packed.data(),packed.size()/3,5,span.first,span.second,result.data()))
@@ -165,8 +161,7 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
         {"short_span_threshold_ns",I(1000000)},{"min_switch_count",20},
         {"min_switches_per_second",100},{"pairs",std::move(pairs)}};
     Value output=Object{{"functions",std::move(functions)},{"resource_context",std::move(context)},
-        {"scheduler_transitions",std::move(transitions)},
-        {"target_state_intervals_ns",std::move(state_intervals)}};
+        {"scheduler_transitions",std::move(transitions)}};
     if(!get(evidence.metadata,"scenario_evidence").null())
         output["scenario_evidence"]=get(evidence.metadata,"scenario_evidence");
     return output;

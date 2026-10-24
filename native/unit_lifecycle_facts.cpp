@@ -257,8 +257,36 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             {"source_ref",Object{{"kind",get(original,"source_ref_kind")},{"value",get(original,"source_line")}}},
             {"semantics","marker_observation_not_ready_terminal_or_wait"}});
     }
-    // CPU cap evidence is projected by the shared source frequency-domain
-    // index, including carried first records and representative CPU membership.
+    std::set<I> active_cpus;
+    const auto& target_states=store.state_rows(tid);
+    auto target=std::lower_bound(target_states.begin(),target_states.end(),start,[](const auto& state,I stamp){return state.end<=stamp;});
+    for(;target!=target_states.end()&&target->start<end;++target)if(target->kind==1&&target->cpu>=0)active_cpus.insert(target->cpu);
+    for(I cpu:active_cpus) {
+        const auto& limits=store.point_rows("cpu_frequency_limits",cpu);
+        auto item=std::upper_bound(limits.begin(),limits.end(),start,[](I stamp,const auto& value){return stamp<value.stamp;});
+        std::size_t position=std::size_t(item-limits.begin());if(position>1)--position;else position=1;
+        for(;position<limits.size()&&limits[position].stamp<end;++position) {
+            const auto& before=limits[position-1];const auto& current=limits[position];
+            const I next=position+1<limits.size()?limits[position+1].stamp:end;
+            if((position>1&&limits[position-2].stamp==before.stamp)||
+                    !(before.stamp<current.stamp&&current.stamp<next&&current.b>0&&current.b<before.b))continue;
+            const I a=std::max(start,current.stamp),b=std::min(end,next);if(a>=b)continue;
+            const std::string id="cpu-limit:"+std::to_string(cpu)+":"+std::to_string(current.stamp)+":"+std::to_string(current.line);
+            Value states=Value::array();
+            auto state=std::lower_bound(target_states.begin(),target_states.end(),start,[](const auto& value,I stamp){return value.end<=stamp;});
+            static const char* names[]={"running","runnable","sleep","d","io"};
+            for(;state!=target_states.end()&&state->start<end;++state)if(state->kind>=1&&state->kind<=5)
+                states.push(Object{{"start_ns",std::max(start,state->start)},{"end_ns",std::min(end,state->end)},
+                    {"state",names[state->kind-1]},{"cpu",state->cpu>=0?Value(state->cpu):Value()}});
+            records.push(Object{{"family","resource_limit"},{"id",id},{"kind","frequency_cap"},
+                {"evidence_kind","cpu_frequency_limits"},{"cpus",Array{cpu}},{"frequency_cap",current.b},
+                {"reference_frequency",before.b},{"start_ns",a},{"end_ns",b},
+                {"evidence_refs",Array{"trace-line:"+std::to_string(before.line),"trace-line:"+std::to_string(current.line)}},
+                {"relationship",Object{{"kind","resource_limit"},{"waiting_thread_id",tid},{"identity",id},
+                    {"intervals",Array{Object{{"start_ns",a},{"end_ns",b}}}}}},{"target_states",std::move(states)}});
+            if(records.items().size()>=256){audit.push(Object{{"reason","frequency_limit_record_budget"},{"limit",256}});break;}
+        }
+    }
     }
     // A lifecycle crossing multiple responsibility pieces remains one record;
     // only its proven relationship intervals contribute to this query.

@@ -1,6 +1,4 @@
 #include "analysis_session.h"
-#include "trace_source_metadata.h"
-#include "cpu_frequency_domains.h"
 #include "priority_semantics.h"
 #include "analysis_evidence.h"
 #include "analysis_dependencies.h"
@@ -51,9 +49,15 @@ class SourceIndexes {
 public:
     const Store& store;
     perfsage::analysis::DependencySource dependencies;
-    perfsage::analysis::CpuFrequencyDomains frequency_domains;
-    explicit SourceIndexes(void* value):source(value),store(perfsage::facts::view(value)),
-        dependencies(store,[this](std::int64_t tid){return thread(tid).handle.value;}),frequency_domains(store) {}
+    double maximum_frequency=0;
+    explicit SourceIndexes(void* value):source(value),store(perfsage::facts::view(value)),dependencies(store,[this](std::int64_t tid){return thread(tid).handle.value;}) {
+        for(const auto* family:{"cpu_frequencies","cpu_frequency_limits"}) {
+            const auto& families=store.point_families();
+            const auto found=families.find(family);if(found==families.end())continue;
+            for(const auto& cpu:found->second)for(const auto& point:cpu.second)
+                maximum_frequency=std::max(maximum_frequency,double(std::string(family)=="cpu_frequencies"?point.a:point.b));
+        }
+    }
     ThreadIndex& thread(std::int64_t tid) {
         const auto found=threads.find(tid);if(found!=threads.end())return *found->second;
         auto index=std::make_unique<ThreadIndex>();const char* unused=nullptr;std::size_t size=0;
@@ -194,9 +198,18 @@ struct ScopePacket {
         }
     }
     scheduler.clear();for(std::size_t i=0;i<runs.size();i+=3)scheduler.insert(scheduler.end(),{runs[i+1],runs[i+2]});
-    const auto frequency_supply=source.frequency_domains.supply(window.tid,columns.scopes);
-    perfsage::analysis::normalized_frequency_columns(frequency_supply,frequency_bounds,frequency_cpus,frequency_values);
-    const double maximum_frequency=frequency_values.empty()?0.:1.;
+    const double maximum_frequency=source.maximum_frequency;
+    const auto& families=store.point_families();const auto frequencies=families.find("cpu_frequencies");
+    if(frequencies!=families.end())for(const auto& cpu:frequencies->second)for(const auto& span:columns.scopes){
+        const auto& points=cpu.second;
+        auto p=std::upper_bound(points.begin(),points.end(),span.first,[](std::int64_t stamp,const auto& point){return stamp<point.stamp;});
+        if(p!=points.begin())--p;
+        for(;p!=points.end()&&p->stamp<span.second;++p){
+            const auto next=p+1;
+            const auto a=std::max(span.first,p->stamp),b=std::min(span.second,next!=points.end()?next->stamp:span.second);
+            if(a<b){frequency_bounds.insert(frequency_bounds.end(),{a,b});frequency_cpus.push_back(cpu.first);frequency_values.push_back(double(p->a));}
+        }
+    }
     deltas.assign(names.size()*2,0);
     functions_scope={1,calls.data(),calls.size()/9,scheduler.data(),scheduler.size()/2,
         ranks.data(),deltas.data(),names.size(),0,0,policy.function_minimum_ms,policy.function_minimum_ratio,nullptr,nullptr,nullptr};
@@ -224,7 +237,7 @@ struct ScopePacket {
     if(const auto* lives=std::get_if<Array>(&life_rows.data))for(const auto& life:*lives)
         if(life.at("start_ns").integer()<window.end_ns&&
                 (life.at("end_ns").null()?store.last:life.at("end_ns").integer())>window.start_ns)++incarnations;
-    if(incarnations>1||!perfsage::facts::trace_integrity_complete(store))node.guard=1;
+    if(incarnations>1)node.guard=1;
     node.names=name_views.data();node.name_sizes=name_sizes.data();node.excluded_mechanisms=excluded.data();
     output={};output.plans=plans.data();output.wait_plan=wait_plan.data();
 
@@ -255,7 +268,6 @@ struct ScopePacket {
         if(name<0||std::size_t(name)>=names.size())throw std::runtime_error("invalid native function verdict");conclusion["function"]=names[std::size_t(name)];}
     if(code==8&&running_numbers[1]>=0)conclusion["interrupt"]=evidence->interrupt_names.at(std::size_t(running_numbers[1]));
     result["primary_conclusion"]=std::move(conclusion);
-    perfsage::facts::gate_trace_finding(result,store.metadata.at("trace_integrity"));
     result["evidence"]=evidence->project(output);
     const auto mechanism_minimum=std::max({std::int64_t(1),std::int64_t(policy.mechanism_minimum_ms*1000000),
         std::int64_t((window.end_ns-window.start_ns)*policy.mechanism_minimum_ratio)});

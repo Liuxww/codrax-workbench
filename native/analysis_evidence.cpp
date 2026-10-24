@@ -1,5 +1,4 @@
 #include "analysis_evidence.h"
-#include "resource_measurement_index.h"
 #include "priority_semantics.h"
 #include "interval_sets.h"
 #include <algorithm>
@@ -101,7 +100,7 @@ Value trace_marker(const std::string& reference_prefix,I tid,const std::string& 
 }
 
 Value resource_measurements(const facts::Store& store,I tid,
-        const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* cancelled,const ResourceMeasurementIndex* index) {
+        const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* cancelled,const ResourceMeasurementIndex*) {
     check_cancelled(cancelled);
     if(tid<=0||scopes.empty())throw std::invalid_argument("resource measurement requires an exact thread scope");
     I requested=0,previous=-1;
@@ -111,11 +110,6 @@ Value resource_measurements(const facts::Store& store,I tid,
         if(span.second-span.first>kMaxExact-requested)throw std::overflow_error("resource measurement duration overflow");
         requested+=span.second-span.first;previous=span.second;
     }
-    if(index&&!index->bound(store))throw std::invalid_argument("resource index belongs to another Store");
-    const auto selected=[&](ResourceMeasurementIndex::Family family,std::size_t count) {
-        return index?index->select(family,scopes,cancelled):ResourceMeasurementIndex::all(count);
-    };
-    std::size_t resource_visits=0;
     const auto intersect_scopes=[&](I start,I end) {
         std::vector<std::pair<I,I>> result;
         for(const auto& span:scopes) {
@@ -279,8 +273,7 @@ Value resource_measurements(const facts::Store& store,I tid,
     std::map<std::string,I> interrupts;
     const auto& running_states=store.state_rows(tid);
     const auto& interrupt_rows=store.event_rows("interrupt_intervals");
-    for(const auto position:selected(ResourceMeasurementIndex::interrupts,interrupt_rows.size())) {
-        poll_cancelled(cancelled,resource_visits++);const auto event=interrupt_rows[position];
+    for(const auto& event:interrupt_rows) {
         const I start=event.at("start_ns").integer(-1),end=event.at("end_ns").integer(-1),cpu=event.at("cpu").integer(-1);
         if(start<0||end<=start)continue;
         const auto active=std::upper_bound(running_states.begin(),running_states.end(),start,
@@ -308,8 +301,7 @@ Value resource_measurements(const facts::Store& store,I tid,
 
     std::map<std::string,I> idle;
     const auto& idle_rows=store.event_rows("cpu_idle_intervals");
-    for(const auto position:selected(ResourceMeasurementIndex::idle,idle_rows.size())) {
-        poll_cancelled(cancelled,resource_visits++);const auto event=idle_rows[position];
+    for(const auto& event:idle_rows) {
         const I start=event.at("start_ns").integer(-1),end=event.at("end_ns").integer(-1),cpu=event.at("cpu").integer(-1);
         if(start<0||end<=start)continue;
         const auto key="cpu:"+std::to_string(cpu);
@@ -328,7 +320,7 @@ Value resource_measurements(const facts::Store& store,I tid,
         "cpu_idle_intervals");
 
     I io_duration=0;
-    const auto io_rows=store.event_rows("io_intervals");
+    const auto& io_rows=rows(family(store,"io_intervals"));
     const bool io_available=family_available("io_intervals")||family_available("file_io")||
         family_available("bio_latency")||!io_rows.empty()||!store.file_io_rows().empty()||!store.bio_latency_rows().empty();
     const bool io_interval_complete=family_complete("io_intervals");
@@ -337,8 +329,7 @@ Value resource_measurements(const facts::Store& store,I tid,
     const char* io_reference=io_interval_complete||(!file_io_complete&&!bio_complete)?"io_intervals":
         file_io_complete?"file_io":"bio_latency";
     if(io_interval_complete||(!file_io_complete&&!bio_complete)) {
-        for(const auto position:selected(ResourceMeasurementIndex::io,io_rows.size())) {
-            poll_cancelled(cancelled,resource_visits++);const auto event=io_rows[position];
+        for(const auto& event:io_rows) {
             if(value_int(event.at("issuer_tid"),-1)!=tid)continue;
             const I start=value_int(event.at("start_ns"),-1),end=value_int(event.at("end_ns"),-1);
             if(start<0||end<=start)continue;
@@ -348,20 +339,14 @@ Value resource_measurements(const facts::Store& store,I tid,
             }
         }
     } else if(file_io_complete) {
-        for(const auto position:selected(ResourceMeasurementIndex::file_io,store.file_io_rows().size())) {
-            poll_cancelled(cancelled,resource_visits++);const auto& event=store.file_io_rows()[position];
-            if(event.tid==tid)for(const auto& span:intersect_scopes(event.start,event.end)) {
-                if(span.second-span.first>kMaxExact-io_duration)throw std::overflow_error("file IO resource summary overflow");
-                io_duration+=span.second-span.first;
-            }
+        for(const auto& event:store.file_io_rows())if(event.tid==tid)for(const auto& span:intersect_scopes(event.start,event.end)) {
+            if(span.second-span.first>kMaxExact-io_duration)throw std::overflow_error("file IO resource summary overflow");
+            io_duration+=span.second-span.first;
         }
     } else if(bio_complete) {
-        for(const auto position:selected(ResourceMeasurementIndex::bio,store.bio_latency_rows().size())) {
-            poll_cancelled(cancelled,resource_visits++);const auto& event=store.bio_latency_rows()[position];
-            if(event.tid==tid)for(const auto& span:intersect_scopes(event.start,event.end)) {
-                if(span.second-span.first>kMaxExact-io_duration)throw std::overflow_error("BIO latency summary overflow");
-                io_duration+=span.second-span.first;
-            }
+        for(const auto& event:store.bio_latency_rows())if(event.tid==tid)for(const auto& span:intersect_scopes(event.start,event.end)) {
+            if(span.second-span.first>kMaxExact-io_duration)throw std::overflow_error("BIO latency summary overflow");
+            io_duration+=span.second-span.first;
         }
     }
     if(io_available)summary["io_duration_ns"]=io_duration;
@@ -373,7 +358,6 @@ Value resource_measurements(const facts::Store& store,I tid,
     const auto& blocked_family=family(store,"blocked_reasons");
     const auto& blocked_rows=blocked_family.at(std::to_string(tid));
     for(const auto& row:rows(blocked_rows)) {
-        poll_cancelled(cancelled,resource_visits++);
         const auto stamp=value_int(row.at("timestamp_ns"),-1);
         I start=value_int(row.at("wait_start_ns"),stamp),end=value_int(row.at("wait_end_ns"),stamp+1);
         if(start<0||end<=start)continue;
@@ -391,8 +375,7 @@ Value resource_measurements(const facts::Store& store,I tid,
 
     I binder_pairs=0;
     const auto& binder=member(store.metadata,"binder_pairs");const auto& binder_rows=rows(member(binder,"pairs"));
-    for(const auto position:selected(ResourceMeasurementIndex::binder,binder_rows.size())) {
-        poll_cancelled(cancelled,resource_visits++);const auto& row=binder_rows[position];
+    for(const auto& row:binder_rows) {
         if(value_int(row.at("sender_tid"),-1)!=tid&&value_int(row.at("receiver_tid"),-1)!=tid)continue;
         const I start=value_int(row.at("start_ns"),-1),end=value_int(row.at("end_ns"),-1);
         if(start<0||end<=start)continue;const auto spans=intersect_scopes(start,end);if(spans.empty())continue;
