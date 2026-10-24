@@ -1,4 +1,5 @@
 #include "analysis_unit_contract.h"
+#include "unit_execution_progress.h"
 #include "priority_semantics.h"
 #include "mapped_input.h"
 #include "state_queries.h"
@@ -1813,6 +1814,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     if(!rows)throw std::runtime_error("source descriptors must be an array");
     if(!array(input_assets))throw std::runtime_error("prepared input assets must be an array");
     if(!object(parser_policy))throw std::runtime_error("parser policy must be an object");
+    ProgressItems progress(control.execution_progress,"trace_loading","traces",rows->size());
     const auto max_bytes=std::uint64_t(parser_limit(parser_policy,"max_bytes","max_trace_bytes",256LL*1024*1024));
     const auto max_events=std::uint64_t(parser_limit(parser_policy,"max_events","max_events_per_trace",1000000));
     const auto max_record=std::uint64_t(parser_limit(parser_policy,"max_record_bytes","max_record_bytes",65536));
@@ -2010,6 +2012,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     // One lease is shared by this unit, never multiplied by a nested pool.
     // Cap in-flight parser temporaries; completed Store owners remain resident.
     constexpr std::size_t source_worker_limit=4;
+    // Completed facts and query indexes live until this unit returns. The
+    // parser worker cap is not a fact-residency budget.
     constexpr std::uintmax_t source_window_bytes=1024ULL*1024*1024;
     const auto workers=std::max(std::size_t(1),std::min(control.workers,source_worker_limit));
     struct Resources {std::string read,write;std::uintmax_t bytes=0;bool independent=false;};
@@ -2055,6 +2059,26 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         }
         resource.independent=true;return resource;
     };
+    const auto append_source=[&](std::size_t index,SourceEntry source) {
+        if(result.residency&&source.store&&!source.recovery_asset.at("path").text().empty()) {
+            // Existing immutable recovery assets are the sole backing. Do
+            // not serialize the Trace again or change its cache identity.
+            const auto saved=source.recovery_asset;
+            const auto identity=saved.at("identity");
+            const auto* stop=control.cancelled;
+            auto shell=std::make_shared<Store>(std::move(*const_cast<Store*>(source.store)));
+            source.owner=shell;source.store=shell.get();
+            source.residency_index=index;
+            result.residency->add(index,shell,[saved,identity,stop]() {
+                const auto path=saved.at("path").text();
+                auto reopened=Store::load(path,stop);
+                validate_recovery_asset(Asset{path,saved.at("format").text(),&saved},reopened,identity);
+                return reopened;
+            });
+        }
+        result.entries.push_back(std::move(source));
+        progress.advance(result.entries.size());
+    };
     for(std::size_t begin=0;begin<rows->size();) {
         check_cancelled(control);
         std::vector<Resources> admitted;
@@ -2070,7 +2094,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             bytes+=candidate.bytes;admitted.push_back(std::move(candidate));
         }
         const auto count=std::max(std::size_t(1),admitted.size());
-        if(count==1) {result.entries.push_back(load_one(begin));++begin;continue;}
+        if(count==1) {append_source(begin,load_one(begin));++begin;continue;}
         std::vector<SourceEntry> loaded(count);
         std::vector<std::exception_ptr> errors(count);
         auto run=[&](std::size_t offset) {
@@ -2090,7 +2114,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         for(auto offset=launched;offset<count;++offset)run(offset);
         for(std::size_t offset=0;offset<count;++offset) {
             if(errors[offset])std::rethrow_exception(errors[offset]);
-            result.entries.push_back(std::move(loaded[offset]));
+            append_source(begin+offset,std::move(loaded[offset]));
         }
         begin+=count;
     }
