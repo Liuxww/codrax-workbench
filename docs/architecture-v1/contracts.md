@@ -34,8 +34,13 @@ Trace 授权仅来自请求附件或明确指定任务，raw_trace.read 校验�
 并确认回收后清理，避免子进程被杀留下分析文件。授权校验也受600秒整轮预算及取消控制。
 8 GiB 内存预算见下节，CPU、并发、工具次数、任务提交边界不变。
 
-install.sh、install_mcp.py 和 update.py 共用系统依赖准备；apt/dnf/yum 安装 bubblewrap，
-离线主机须预装支持 --disable-userns 的版本。按用户要求，部署验收已移除沙箱/MCP 初始化
+install.sh、install_mcp.py 和 update.py 共用系统依赖准备，并按 sandbox-requirements.json
+检查实际选项。apt/dnf/yum 升级后仍不足时，校验固定官方源码 SHA256，以 Meson/ninja
+构建独立 runtime/tools/bubblewrap-0.13.1 并原子发布 codrax-mcp-bwrap 链接；不改系统命令、
+用户配置、隔离范围或内核策略。离线 wheelhouse 提供锁定源码与 Meson wheel，预装 OS 构建依赖。
+每轮 SDK 启动前检查能力并用相同隔离前缀执行 /bin/true，失败不启动 MCP；日志区分选项缺失
+和原生 namespace/mount 错误，后者仅捕获可信原生探针的4096字符stderr，不记录第三方程序stderr。
+按用户要求，部署验收已移除沙箱/MCP 初始化
 用例，不恢复该门禁。install_mcp.py 仍保留手动权限探针、依赖缓存预热及初始化复查，不改
 deployment.json 或凭据。Windows 受控回归不构成 Linux 内核或现场 MCP 验收。
 

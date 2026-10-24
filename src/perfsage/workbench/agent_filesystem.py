@@ -9,8 +9,33 @@ import sys
 import tempfile
 import getopt
 import re
+import json
 
 from .contracts import WorkbenchError
+
+
+def _sandbox_requirements():
+    return json.loads(Path(__file__).with_name('sandbox-requirements.json').read_text(encoding='utf8'))
+
+
+def _bwrap_program():
+    for root in source_roots():
+        candidate=root/'runtime/tools'/_sandbox_requirements()['launcher']
+        if candidate.is_file():return str(candidate)
+    return shutil.which('bwrap')
+
+
+def _require_bwrap(binary):
+    try:
+        result=subprocess.run([binary,'--help'],capture_output=True,text=True,timeout=5,check=True)
+    except (OSError,subprocess.SubprocessError) as error:
+        logging.getLogger(__name__).error('agent_mcp_sandbox_check_failed binary=%s cause=%s',binary,type(error).__name__)
+        raise WorkbenchError('agent_mcp_sandbox_unavailable',503,message='MCP 运行依赖检查失败，请联系管理员检查服务日志；未启动 MCP。') from error
+    missing=[option for option in _sandbox_requirements()['required_options'] if option not in result.stdout.split()]
+    if missing:
+        logging.getLogger(__name__).error('agent_mcp_sandbox_incompatible binary=%s missing_options=%s',binary,','.join(missing))
+        raise WorkbenchError('agent_mcp_sandbox_incompatible',503,
+            message='MCP 运行依赖版本不兼容，请管理员使用最新更新或 MCP 安装脚本升级依赖；未启动 MCP。')
 
 
 def source_roots():
@@ -54,7 +79,7 @@ def _script_index(command,arguments):
 
 
 def sandbox_arguments(server,scratch,cache=None,trace_paths=(),cache_source=None):
-    if sys.platform!='linux' or not (binary:=shutil.which('bwrap')):
+    if sys.platform!='linux' or not (binary:=_bwrap_program()):
         raise WorkbenchError('agent_mcp_sandbox_unavailable',503,
             message='MCP 文件权限隔离不可用，请联系管理员安装并验证 Linux bubblewrap；本轮未启动 MCP。')
     roots=source_roots()
@@ -127,8 +152,9 @@ def sandbox_arguments(server,scratch,cache=None,trace_paths=(),cache_source=None
 @contextmanager
 def isolated_stdio(server,trace_paths=(),prepare_cache=False):
     # Check support before creating any cache or child process.
-    if sys.platform!='linux' or shutil.which('bwrap') is None:
+    if sys.platform!='linux' or (binary:=_bwrap_program()) is None:
         sandbox_arguments(server,Path(tempfile.gettempdir()))
+    _require_bwrap(binary)
     cache=Path.home().resolve()/'.cache/codrax-mcp'
     cache.mkdir(parents=True,exist_ok=True,mode=0o700)
     if cache.resolve()!=cache.absolute():

@@ -142,7 +142,7 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     # Candidate dependencies, native build and nonempty acceptance all precede
     # service stop. The active generation is never modified during preparation.
     from mcp_sandbox import ensure as ensure_mcp_sandbox
-    ensure_mcp_sandbox(config,runner,env)
+    ensure_mcp_sandbox(config,runner,env,project=repo,wheelhouse=wheelhouse)
     release,candidate_env=prepare_release(repo,stage,runner,wheelhouse,baseline_python=Path(sys.executable))
     updated=release_unit(original,repo,venv,workspace,release)
     candidate_unit=stage/'perfsage.service';candidate_unit.write_text(updated,encoding='utf8')

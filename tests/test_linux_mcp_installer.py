@@ -169,6 +169,8 @@ def test_main_never_changes_configuration_and_restarts_only_after_success(tmp_pa
                 config.write_bytes(original + b'\n')
         return subprocess.CompletedProcess(args, 0)
     monkeypatch.setattr(installer, 'run', run)
+    import mcp_sandbox
+    monkeypatch.setattr(mcp_sandbox,'supported',lambda binary:True)
     monkeypatch.setattr(installer.os, 'geteuid', lambda: 0, raising=False)
     monkeypatch.setattr(installer.shutil, 'which', lambda name: '/usr/bin/' + name)
     monkeypatch.setattr(sys, 'platform', 'linux')

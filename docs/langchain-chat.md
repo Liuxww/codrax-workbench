@@ -19,8 +19,13 @@
 独立的临时空间；宿主主目录、其他数据、源码、设计文档、数据库、日志和凭据不开放。
 文件按描述符绑定并检查身份；缓存改动不跨轮持久化，大型Trace不复制。
 
-update.py、install.sh、install_mcp.py 会同步准备 bubblewrap。离线服务器先使用本地OS软件包
-安装支持 --disable-userns 的版本；不允许通过禁用隔离解决缺少依赖。部署验收中的沙箱用例
+update.py、install.sh、install_mcp.py 会同步准备 bubblewrap，并检查实际选项而非只检查命令存在。
+系统仓库升级后仍不支持 --disable-userns 时，校验官方 0.13.1 源码的固定 SHA256，使用固定
+Meson 1.5.2 与系统 gcc/ninja/pkg-config/libcap 头文件构建到 runtime/tools/bubblewrap-0.13.1，
+通过 codrax-mcp-bwrap 链接选择；不覆盖系统 bwrap，不改配置、内核策略或隔离限制。
+离线更新的 wheelhouse 额外包含 bubblewrap-0.13.1.tar.xz 和 Meson 1.5.2 wheel，OS 构建依赖
+与 Python venv 支持须预装。依赖版本、校验值和能力要求共用 sandbox-requirements.json。
+不允许通过禁用隔离解决缺少依赖。部署验收中的沙箱用例
 已移除；install_mcp.py 可手动检查权限、预热依赖和重新初始化，不修改deployment.json。
 脚本授权按实际解释器入口识别：python -c/-m、node -e/--eval 的后续路径只是参数，不自动
 挂载，避免把权限探针用于验证源码拒绝的路径误判为运行脚本。真正的源码入口仍被拒绝，
@@ -42,6 +47,20 @@ update.py、install.sh、install_mcp.py 会同步准备 bubblewrap。离线服�
 对话管理建议仍由原 UI 执行。模型可能没有调用工具，不能把模型生成的执行声明当作成功回执。
 
 ## 追问失败诊断
+
+bubblewrap 0.4.0 不支持 --disable-userns，会退出并表现为 SDK 的 BrokenResourceError。
+现每轮先检查启动选项，再以相同挂载/命名空间运行 /bin/true；后者不会执行配置的 MCP 或
+传入其命令参数。失败时不启动 MCP，分别提示依赖不兼容或隔离环境无法启动；服务日志
+agent_mcp_sandbox_incompatible 记录缺失选项，agent_mcp_sandbox_start_failed 记录退出码和
+最多4096字符的原生 sandbox stderr。第三方 MCP stderr 仍不记录，避免泄露凭据。
+更新正常流程会准备依赖；也可在已更新的服务器项目目录手动运行：
+
+```bash
+sudo python3 deploy/workbench-linux/install_mcp.py --project "$PWD" --restart
+```
+
+该手动命令逐个检查现有配置的 MCP，全部通过后才重启服务，不改 deployment.json。
+安装/本机模拟通过不代表 Linux 实际编译、user namespace 策略或公司 MCP 已验收。
 
 旧版“本轮调查未完成，请重试；没有提交分析任务”是通用异常提示，不能据此判断为模型故障。
 每轮先初始化全部配置的 MCP，再调用模型；stdio 命令、参数、工作目录、权限或环境不正确时，

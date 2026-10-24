@@ -252,8 +252,8 @@ def main(argv=None):
                '-p', 'UMask', '-p', 'Environment', '--no-pager'], capture_output=True, text=True).stdout
     properties = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
     from mcp_sandbox import ensure as ensure_mcp_sandbox
-    ensure_mcp_sandbox(config,lambda command,env:run(command,env=env),dict(os.environ),force=True)
-    for binary in ('tar', 'systemd-run', 'bwrap'):
+    ensure_mcp_sandbox(config,lambda command,env:run(command,env=env),dict(os.environ),force=True,project=project)
+    for binary in ('tar', 'systemd-run'):
         if shutil.which(binary) is None:
             raise ValueError('Install prerequisite first: ' + binary)
     if not python.is_file():

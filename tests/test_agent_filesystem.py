@@ -107,6 +107,7 @@ def test_permission_probe_reaches_subprocess_without_granting_negative_targets(m
     monkeypatch.setattr(fs.Path,'home',classmethod(lambda cls:tmp_path/'home'))
     observed=[]
     def controlled_run(arguments,**kwargs):
+        if arguments[-1]=='--help':return SimpleNamespace(stdout=' '.join(fs._sandbox_requirements()['required_options']))
         observed.append(arguments)
         program=arguments[arguments.index('--')+1:]
         assert program[1:3]==['-B','-c']
@@ -182,6 +183,7 @@ def test_client_cannot_supply_host_file_grants(service):
 def test_per_turn_cache_writes_do_not_persist_and_changed_file_is_not_granted(monkeypatch,tmp_path):
     from perfsage.source_identity import fingerprint
     monkeypatch.setattr(fs.sys,'platform','linux')
+    monkeypatch.setattr(fs,'_require_bwrap',lambda binary:None)
     monkeypatch.setattr(fs.shutil,'which',lambda name:str(tmp_path/'bwrap') if name=='bwrap' else name)
     monkeypatch.setattr(fs.Path,'home',classmethod(lambda cls:tmp_path/'home'))
     cache=tmp_path/'home/.cache/codrax-mcp';cache.mkdir(parents=True)

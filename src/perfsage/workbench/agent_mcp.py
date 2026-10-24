@@ -5,6 +5,7 @@ from datetime import timedelta
 import os
 import re
 import tempfile
+import logging
 from urllib.parse import urlsplit
 
 from .contracts import WorkbenchError, fields
@@ -95,6 +96,16 @@ async def _stdio_tools(server,trace_paths=(),prepare_cache=False):
     startup, tool = timeouts(server)
     # stderr is not a model result and may contain credentials or arbitrary program diagnostics.
     with isolated_stdio(server,trace_paths,prepare_cache) as (command,args), open(os.devnull, 'w') as errors:
+        # Probe only trusted sandbox setup, never the configured program/argv or
+        # provider stderr: this exposes OS failures without logging credentials.
+        with anyio.fail_after(min(5,startup)):
+            probe=await anyio.run_process([command,*args[:args.index('--')], '--','/bin/true'],check=False,
+                                         env=stdio_environment(server))
+        if probe.returncode:
+            logging.getLogger(__name__).error('agent_mcp_sandbox_start_failed returncode=%s stderr=%s',
+                probe.returncode,probe.stderr.decode('utf8','replace')[:4096])
+            raise WorkbenchError('agent_mcp_sandbox_start_failed',503,
+                message='MCP 隔离环境无法启动，请管理员查看服务日志 agent_mcp_sandbox_start_failed；未启动 MCP。')
         params = StdioServerParameters(command=command,args=args,
             cwd=tempfile.gettempdir(),env=stdio_environment(server))
         async with stdio_client(params, errlog=errors) as (read, write):

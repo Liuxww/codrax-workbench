@@ -2083,6 +2083,8 @@
         "getopt interpreter entry operand grants scripts; inline/module mode and payload argv never grant files; source entry denials log step server-side",
         "empty mount namespace: runtime dependencies, pinned selected Trace files, private scratch only; no host root/home/config/data directory mounts",
         "per-turn cache copy; installer-only persistent warmup; update prepares OS dependency; sandbox deployment gate removed; manual installer retains permission/init probe",
+        "shared sandbox-requirements.json capability lock; prefer managed pinned bwrap; package upgrade then checksum-verified Meson build; never overwrite system binary/config",
+        "before SDK: capability check and same-prefix /bin/true probe; bounded trusted sandbox stderr in server logs; never log configured MCP stderr/argv",
         "startup/tool timeout caps; close sessions before final result; no task executors or Store"
       ]
     },

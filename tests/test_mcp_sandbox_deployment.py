@@ -14,6 +14,7 @@ def test_package_manager_installs_missing_sandbox_without_touching_config(tmp_pa
     config=tmp_path/'deployment.json';config.write_text(json.dumps({'agent_chat':{'enabled':True,'mcp_servers':{'custom':{'command':'custom','args':[]}}}}))
     original=config.read_bytes();calls=[]
     monkeypatch.setattr(sandbox.shutil,'which',lambda name:'/usr/bin/'+name if name==manager else None)
+    monkeypatch.setattr(sandbox,'supported',lambda binary:bool(calls))
     sandbox.ensure(config,lambda args,env:calls.append(args),{})
     assert any('bubblewrap' in args for args in calls)
     assert not any('systemctl' in args for args in calls)
