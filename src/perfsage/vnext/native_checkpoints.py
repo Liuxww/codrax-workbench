@@ -16,6 +16,14 @@ def _encode(value):
 _ENCODER=json.JSONEncoder(ensure_ascii=False,allow_nan=False,separators=(',',':'))
 
 
+def _write_chunk(stream,chunk):
+    accepted=stream.write(chunk)
+    if accepted!=len(chunk):
+        detail=accepted if isinstance(accepted,int) else 'type='+type(accepted).__name__
+        raise OSError('native checkpoint short write: accepted %s of %s bytes' % (detail,len(chunk)))
+    return accepted
+
+
 def durable_outcome(outcome):
     """Omit execution-only diagnostics after their log consumer has run.
 
@@ -36,7 +44,7 @@ def _spooled(value,cancelled,path):
         digest=hashlib.sha256();size=0
         for chunk in utf8_chunks(value,_ENCODER):
             _check(cancelled)
-            stream.write(chunk);digest.update(chunk);size+=len(chunk)
+            _write_chunk(stream,chunk);digest.update(chunk);size+=len(chunk)
         yield commit,digest.hexdigest(),size
 
 def _document(path):
@@ -118,7 +126,8 @@ def _save_native_checkpoint(root,request,guard,cancelled,*,on_stream=None,produc
         digest=hashlib.sha256();size=0
         def write(chunk):
             nonlocal size
-            _check(cancelled);stream.write(chunk);digest.update(chunk);size+=len(chunk)
+            _check(cancelled);accepted=_write_chunk(stream,chunk);digest.update(chunk);size+=len(chunk)
+            return accepted
         outcome=(producer(write,cancelled=cancelled,on_stream=on_stream) if producer is not None else
                  native_unit.execute_checkpoint(request,write,cancelled=cancelled,on_stream=on_stream))
         if size<=0 or size!=outcome.get('streamed_bytes'):

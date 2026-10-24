@@ -25,7 +25,7 @@ Git HEAD）；开工文件 hash 与副本在 `rs2-agent2-build/before/`。
 
 ## 2. 现有输入与真实解码能力的对照矩阵
 
-“文本 ftrace”指 PerfSage 的 atrace/ftrace 文本通道路径；“SYS”指 OpenHarmony HiTrace
+“文本 ftrace”指 codrax 的 atrace/ftrace 文本通道路径；“SYS”指 OpenHarmony HiTrace
 二进制通道（字段名来自该 Trace 自带的事件 format 描述，不是固定表）；“官方导出”指
 Trace Streamer SQLite 的 `file_system_sample`/`bio_latency_sample`。
 

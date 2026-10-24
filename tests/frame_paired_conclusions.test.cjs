@@ -6,6 +6,7 @@ const ctx={esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance
   frameDisplayName:()=> 'frame',crossFrameInsightList:()=>''};
 vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  function researchInspirationMarkup(')),ctx);
+vm.runInContext(source.slice(source.indexOf('  function ohFrameDependencies('),source.indexOf('  function frameKeyEvidence(')),ctx);
 vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function renderFrames(')),ctx);
 const item={baseline_match:{matched:true},conclusion_mode:'target',difference_results:[],
   difference_investigation:{status:'not_investigated'},
@@ -16,6 +17,13 @@ assert(html.includes('frame-analysis-columns'));
 assert(html.indexOf('aria-label="目标帧分析"')<html.indexOf('aria-label="基线帧分析"'));
 for(const text of ['target cause','target evidence','baseline cause','&lt;baseline evidence&gt;'])assert(html.includes(text));
 assert.equal(JSON.stringify(item),before);
+const diagnosed=ctx.frameCard({...item,oh_frame_diagnosis:{stages:[{
+  title:'<OH stage>',exclusive_states_ns:{running:1000000}}]}},0);
+for(const text of ['target cause','baseline cause','&lt;OH stage&gt;'])assert(diagnosed.includes(text));
+const chained=ctx.frameCard({...item,oh_frame_diagnosis:{dependency_chains:{status:'partial',
+  transaction_chains:[{application:{process_id:42},identity:{index:'<transaction>'},
+    status:'unknown',missing_evidence:['<capture>']} ]}}},0);
+for(const text of ['target cause','baseline cause','&lt;transaction&gt;','&lt;capture&gt;'])assert(chained.includes(text));
 const unavailable=ctx.frameCard({...item,baseline:{}},0);
 assert(unavailable.includes('未提供该基线帧的分析结论'));
 assert(!unavailable.includes('baseline cause'));

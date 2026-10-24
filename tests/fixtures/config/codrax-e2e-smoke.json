@@ -14,7 +14,7 @@
           "--request", "{request_prompt}",
           "--htrace", "{trace_path}",
           "--providers", "F:/codrax/providers.yaml",
-          "--cache-dir", "F:/Pythonproject/PerfSage/outputs/harmony-frame-point-check/codrax-tool-cache",
+          "--cache-dir", "G:/codrax_test/outputs/harmony-frame-point-check/codrax-tool-cache",
           "--root-causes-out", "{output_json}"
         ]
       }
@@ -25,7 +25,7 @@
       "timeout_seconds": 600,
       "executable": "F:/codrax/codrax.exe",
       "args": ["trace", "convert", "--input", "{input_path}", "--output", "{output_path}",
-               "--cache-dir", "F:/Pythonproject/PerfSage/outputs/harmony-frame-point-check/codrax-tool-cache"],
+               "--cache-dir", "G:/codrax_test/outputs/harmony-frame-point-check/codrax-tool-cache"],
       "extensions": [".sys"],
       "output_format": "text_ftrace"
     }

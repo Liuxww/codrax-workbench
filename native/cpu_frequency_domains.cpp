@@ -1,0 +1,263 @@
+#include "cpu_frequency_domains.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <tuple>
+
+namespace perfsage::analysis {
+namespace {
+using I=std::int64_t;
+using facts::Value;using facts::Object;using facts::Array;using facts::Point;
+const Value& get(const Value& v,const char* key) {
+    static const Value missing;
+    return std::holds_alternative<Object>(v.data)?v.at(key):missing;
+}
+const Array& rows(const Value& v) {static const Array empty;const auto* p=std::get_if<Array>(&v.data);return p?*p:empty;}
+void poll(const std::uint32_t* cancelled) {
+    if(cancelled&&*cancelled)throw std::runtime_error("native frequency domain analysis cancelled");
+}
+double real(const Value& v) {
+    if(const auto* p=std::get_if<double>(&v.data))return *p;
+    return double(v.integer());
+}
+I rounded(double x) {return I(std::nearbyint(x));}
+constexpr I sync_tolerance_ns=500000;
+bool synchronized(const std::vector<Point>& a,const std::vector<Point>& b) {
+    if(a.size()<3||a.size()!=b.size())return false;
+    bool changes=false;
+    for(std::size_t i=0;i<a.size();++i) {
+        if(a[i].a<=0||a[i].a!=b[i].a||std::abs(a[i].stamp-b[i].stamp)>sync_tolerance_ns)return false;
+        if(i&&a[i].a!=a[0].a)changes=true;
+    }
+    return changes;
+}
+std::uint64_t signature(const std::vector<Point>& rows) {
+    std::uint64_t h=1469598103934665603ULL;
+    for(const auto& p:rows){h^=std::uint64_t(p.a);h*=1099511628211ULL;}
+    return h;
+}
+}
+struct CpuFrequencyDomains::Data {
+    struct Domain {I id,representative;std::vector<I> cpus;double reference=0;std::string association,reference_kind;};
+    const facts::Store& store;
+    std::vector<Domain> domains;
+    std::map<I,std::size_t> membership;
+    std::map<I,std::vector<std::size_t>> next_rise;
+    explicit Data(const facts::Store& source):store(source){}
+};
+CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::uint32_t* cancelled)
+    :data_(std::make_unique<Data>(store)) {
+    poll(cancelled);
+    auto& d=*data_;std::set<I> cpus;
+    const auto& families=store.point_families();
+    std::size_t checked=0;
+    for(const char* family:{"cpu_frequencies","cpu_frequency_limits"}) {
+        auto found=families.find(family);if(found==families.end())continue;
+        for(const auto& cpu:found->second) {
+            if(cpu.first<0)continue;
+            cpus.insert(cpu.first);I previous=-1;
+            for(const auto& p:cpu.second) {
+                if((checked++&4095u)==0)poll(cancelled);
+                if(p.stamp<0||p.stamp>9007199254740991LL||p.stamp<previous)throw std::invalid_argument("unordered or out-of-range CPU frequency timeline");
+                previous=p.stamp;
+            }
+        }
+    }
+    const auto add=[&](std::vector<I> members,I representative,std::string association,double reference,std::string kind) {
+        if(members.empty())throw std::invalid_argument("empty CPU frequency domain");
+        std::sort(members.begin(),members.end());
+        if(std::adjacent_find(members.begin(),members.end())!=members.end()||members.front()<0||
+           !std::binary_search(members.begin(),members.end(),representative))
+            throw std::invalid_argument("invalid CPU frequency domain members or representative");
+        if(!std::isfinite(reference)||reference<0)throw std::invalid_argument("invalid CPU domain reference frequency");
+        const auto index=d.domains.size();
+        for(I cpu:members)if(d.membership.count(cpu))throw std::invalid_argument("overlapping CPU frequency domains");
+        if(reference>0&&kind!="hardware_max"&&kind!="normal_uncapped_max")
+            throw std::invalid_argument("CPU frequency domain reference lacks normal maximum provenance");
+        if(reference==0) {
+            for(I cpu:members)for(const auto& p:store.point_rows("cpu_frequencies",cpu))reference=std::max(reference,double(p.a));
+            kind="trace_observed_max";
+        }
+        for(I cpu:members){d.membership.emplace(cpu,index);cpus.insert(cpu);}
+        d.domains.push_back({members.front(),representative,std::move(members),reference,std::move(association),std::move(kind)});
+    };
+    // Explicit source facts only, not a global configuration or a guessed CPU
+    // number boundary. related_cpus is the policy membership, including offline CPUs.
+    const auto& explicit_domains=get(store.metadata,"cpu_frequency_domains");
+    if(!explicit_domains.null()&&!std::holds_alternative<Array>(explicit_domains.data))
+        throw std::invalid_argument("cpu_frequency_domains must be an array");
+    for(const auto& row:rows(explicit_domains)) {
+        poll(cancelled);std::vector<I> members;
+        const auto& declared=get(row,"related_cpus").null()?get(row,"cpus"):get(row,"related_cpus");
+        for(const auto& cpu:rows(declared)) {
+            if(!std::holds_alternative<I>(cpu.data))throw std::invalid_argument("CPU domain member must be an integer");
+            members.push_back(cpu.integer());
+        }
+        I representative=get(row,"representative_cpu").integer(members.empty()?-1:members.front());
+        if(get(row,"representative_cpu").null()) {
+            I candidate=-1;bool ambiguous=false;
+            for(I cpu:members)if(!store.point_rows("cpu_frequency_limits",cpu).empty()) {
+                if(candidate>=0)ambiguous=true;else candidate=cpu;
+            }
+            if(candidate>=0&&!ambiguous)representative=candidate;
+        }
+        add(std::move(members),representative,"explicit_policy_membership",real(get(row,"reference_frequency")),get(row,"reference_kind").text());
+    }
+    // Hash only the value sequence. Verify every timestamp and value before
+    // merging, and require one unambiguous limit representative in the group.
+    std::map<std::pair<std::size_t,std::uint64_t>,std::vector<I>> buckets;
+    for(I cpu:cpus)if(!d.membership.count(cpu)) {
+        const auto& points=store.point_rows("cpu_frequencies",cpu);
+        buckets[{points.size(),signature(points)}].push_back(cpu);
+    }
+    for(const auto& bucket:buckets) {
+        std::set<I> remaining(bucket.second.begin(),bucket.second.end());
+        while(!remaining.empty()) {
+            poll(cancelled);const I leader=*remaining.begin();std::vector<I> group;
+            for(I cpu:remaining)if(cpu==leader||synchronized(store.point_rows("cpu_frequencies",leader),store.point_rows("cpu_frequencies",cpu)))group.push_back(cpu);
+            std::vector<I> anchors;
+            for(I cpu:group)if(!store.point_rows("cpu_frequency_limits",cpu).empty())anchors.push_back(cpu);
+            bool common_clock=true;
+            if(group.size()>1)for(std::size_t i=0;i<store.point_rows("cpu_frequencies",leader).size();++i) {
+                I low=std::numeric_limits<I>::max(),high=0;
+                for(I cpu:group){const auto t=store.point_rows("cpu_frequencies",cpu)[i].stamp;low=std::min(low,t);high=std::max(high,t);}
+                if(high-low>sync_tolerance_ns){common_clock=false;break;}
+                if((checked++&4095u)==0)poll(cancelled);
+            }
+            if(group.size()>1&&anchors.size()==1&&common_clock)add(group,anchors.front(),"synchronized_frequency_and_unique_limit_representative",0,{});
+            else for(I cpu:group)add({cpu},cpu,"cpu_local_membership_unknown",0,{});
+            for(I cpu:group)remaining.erase(cpu);
+        }
+    }
+    std::sort(d.domains.begin(),d.domains.end(),[](const auto& a,const auto& b){return a.id<b.id;});
+    d.membership.clear();
+    for(std::size_t i=0;i<d.domains.size();++i)for(I cpu:d.domains[i].cpus)d.membership.emplace(cpu,i);
+    for(I cpu:cpus) {
+        const auto& points=store.point_rows("cpu_frequencies",cpu);
+        auto& next=d.next_rise[cpu];next.assign(points.size(),points.size());std::vector<std::size_t> pending;
+        for(std::size_t i=0;i<points.size();++i) {
+            if((checked++&4095u)==0)poll(cancelled);
+            while(!pending.empty()&&points[i].a>points[pending.back()].a){next[pending.back()]=i;pending.pop_back();}
+            pending.push_back(i);
+        }
+    }
+}
+CpuFrequencyDomains::~CpuFrequencyDomains()=default;
+Value CpuFrequencyDomains::describe()const {
+    Array result;
+    for(const auto& domain:data_->domains) {
+        Array cpus;for(I cpu:domain.cpus)cpus.emplace_back(cpu);
+        result.emplace_back(Object{{"domain_id",domain.id},{"cpus",std::move(cpus)},
+            {"representative_cpu",domain.representative},{"association",domain.association},
+            {"confidence",domain.association=="explicit_policy_membership"?"confirmed":domain.cpus.size()>1?"inferred":"unknown"},
+            {"reference_frequency",domain.reference>0?Value(domain.reference):Value()},
+            {"reference_kind",domain.reference_kind},{"synchronization_tolerance_ns",sync_tolerance_ns}});
+    }
+    return result;
+}
+Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled)const {
+    poll(cancelled);
+    const auto& d=*data_;Array intervals,limited,ramp,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,ramp_saved=0;
+    I previous_end=-1;std::size_t visited=0;
+    for(std::size_t range_index=0;range_index<ranges.size();++range_index) {
+        auto range=ranges[range_index];
+        if(range.first<0||range.second<=range.first||range.first<previous_end)throw std::invalid_argument("invalid frequency supply ranges");
+        // Touching half-open scopes have no evidence gap. Keep a continuous
+        // Running episode intact so a caller's partition cannot erase its rise
+        // witness. Gaps remain separate; overlapping scopes are still rejected.
+        while(range_index+1<ranges.size()&&ranges[range_index+1].first==range.second) {
+            if((range_index&4095u)==0)poll(cancelled);
+            const auto& next=ranges[++range_index];
+            if(next.second<=next.first)throw std::invalid_argument("invalid frequency supply ranges");
+            range.second=next.second;
+        }
+        previous_end=range.second;
+        const auto& states=d.store.state_rows(tid);
+        auto state=std::lower_bound(states.begin(),states.end(),range.first,[](const auto& row,I t){return row.end<=t;});
+        for(;state!=states.end()&&state->start<range.second;++state) {
+            if((visited++&4095u)==0)poll(cancelled);
+            if(state->kind!=1)continue;
+            const I a=std::max(range.first,state->start),b=std::min(range.second,state->end);
+            if(b<=a)continue;
+            if(b-a>9007199254740991LL-total)throw std::invalid_argument("frequency Running duration exceeds exact range");
+            total+=b-a;
+            auto member=d.membership.find(state->cpu);if(member==d.membership.end())continue;
+            const auto& domain=d.domains[member->second];if(domain.reference<=0)continue;
+            I frequency_cpu=state->cpu;
+            if(d.store.point_rows("cpu_frequencies",frequency_cpu).empty()&&domain.association=="explicit_policy_membership")frequency_cpu=domain.representative;
+            const auto& points=d.store.point_rows("cpu_frequencies",frequency_cpu);
+            const auto& caps=d.store.point_rows("cpu_frequency_limits",domain.representative);
+            auto observation=std::upper_bound(caps.begin(),caps.end(),a,[](I t,const auto& row){return t<row.stamp;});
+            if(observation!=caps.begin())--observation;
+            for(;observation!=caps.end()&&observation->stamp<b;++observation) {
+                if((visited++&4095u)==0)poll(cancelled);
+                if(observation->b<=0||observation->b>=domain.reference)continue;
+                const auto after=std::next(observation);
+                const I left=std::max(a,observation->stamp),right=std::min(b,after==caps.end()?b:after->stamp);
+                if(right<=left)continue;
+                limit_overlap+=right-left;
+                active_limits.emplace_back(Object{{"start_ns",left},{"end_ns",right},{"cpu",state->cpu},
+                    {"domain_id",domain.id},{"frequency_cap",observation->b},
+                    {"reference_frequency",domain.reference},{"reference_kind",domain.reference_kind},
+                    {"limit_source_line",observation->line}});
+            }
+            auto point=std::upper_bound(points.begin(),points.end(),a,[](I t,const auto& row){return t<row.stamp;});
+            if(point!=points.begin())--point;
+            for(;point!=points.end()&&point->stamp<b;++point) {
+                if((visited++&4095u)==0)poll(cancelled);
+                if(point->a<=0)continue;
+                const auto next=std::next(point);I left=std::max(a,point->stamp);
+                const I right=std::min(b,next==points.end()?b:next->stamp);
+                auto cap=std::upper_bound(caps.begin(),caps.end(),left,[](I t,const auto& row){return t<row.stamp;});
+                while(left<right) {
+                    const Point* active=cap==caps.begin()?nullptr:&*std::prev(cap);
+                    const I end=cap==caps.end()?right:std::min(right,cap->stamp);
+                    if(end<=left){++cap;continue;}
+                    const double ratio=std::min(1.,double(point->a)/domain.reference);
+                    const double loss=double(end-left)*(1-ratio);covered+=end-left;saved+=loss;
+                    const double ceiling=active&&active->b>0?std::min(domain.reference,double(active->b)):domain.reference;
+                    Value record=Object{{"start_ns",left},{"end_ns",end},{"cpu",state->cpu},
+                        {"domain_id",domain.id},{"frequency",point->a},{"reference_frequency",domain.reference},
+                        {"reference_kind",domain.reference_kind},{"ratio",ratio},{"source_line",point->line},
+                        {"frequency_cap",active&&active->b>0?Value(active->b):Value()},
+                        {"limit_source_line",active?Value(active->line):Value()},{"saved_ns",rounded(loss)}};
+                    intervals.push_back(record);
+                    const bool capped=active&&active->b>0&&active->b<domain.reference;
+                    if(capped&&point->a>=double(active->b)*.98&&point->a<=double(active->b)*1.02&&loss>0) {
+                        cap_saved+=loss;limited.push_back(record);
+                    } else {
+                        const auto index=std::size_t(point-points.begin());const auto& rises=d.next_rise.at(frequency_cpu);
+                        const auto rise=rises[index];
+                        // A same-Running-episode subsequent rise confirms delayed
+                        // response. Nothing after that rise is charged to it.
+                        if(rise<points.size()&&points[rise].stamp>left&&points[rise].stamp<b&&
+                           points[rise].stamp-left>=1000000&&ceiling>point->a) {
+                            const double amount=double(end-left)*(1-double(point->a)/ceiling);
+                            if(amount>0){record["saved_ns"]=rounded(amount);record["rise_time_ns"]=points[rise].stamp;ramp.push_back(record);ramp_saved+=amount;}
+                        }
+                    }
+                    left=end;if(cap!=caps.end()&&cap->stamp<=left)++cap;
+                }
+            }
+        }
+    }
+    const I total_saved=rounded(saved),limit_saved=std::min(total_saved,rounded(cap_saved)),
+        rise_saved=std::min(total_saved-limit_saved,rounded(ramp_saved));
+    return Object{{"schema","cpu-frequency-supply/1"},{"domains",describe()},
+        {"total_running_ns",total},{"covered_running_ns",covered},{"coverage_ratio",total?double(covered)/total:0.},
+        {"saved_ns",total_saved},{"limit_saved_ns",limit_saved},{"ramp_saved_ns",rise_saved},
+        {"unexplained_saved_ns",total_saved-limit_saved-rise_saved},{"active_limit_overlap_ns",limit_overlap},
+        {"intervals",std::move(intervals)},{"limit_intervals",std::move(limited)},{"ramp_intervals",std::move(ramp)},
+        {"active_limit_intervals",std::move(active_limits)},
+        {"model","linear_frequency_scaling"},{"minimum_response_delay_ns",I(1000000)},
+        {"attribution","disjoint_running_intervals_sources_included_in_total_not_additive"}};
+}
+void normalized_frequency_columns(const Value& supply,std::vector<I>& bounds,std::vector<I>& cpus,std::vector<double>& values) {
+    bounds.clear();cpus.clear();values.clear();
+    for(const auto& row:rows(get(supply,"intervals"))) {
+        bounds.insert(bounds.end(),{get(row,"start_ns").integer(),get(row,"end_ns").integer()});
+        cpus.push_back(get(row,"cpu").integer());values.push_back(real(get(row,"ratio")));
+    }
+}
+}

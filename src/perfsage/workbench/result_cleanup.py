@@ -1,4 +1,4 @@
-"""Execute verified retention plans; completed-task work only, in background."""
+"""Serialize explicit input release and completed-result retention in background."""
 from contextlib import ExitStack,closing
 import logging
 import os
@@ -75,6 +75,11 @@ def _detach_verified_shared(store,plan,protected_snapshot=None):
 
 
 def cleanup_completed(store,*,stopped=None):
+    if stopped and stopped():return
+    # Explicit input release shares this one maintenance worker. A slow unlink
+    # or dataset publication gate must never hold the dispatcher guard.
+    from .version_lifecycle import cleanup_finished
+    cleanup_finished(store,stopped=stopped)
     if stopped and stopped():return
     _remove_detached(store)
     plans=completed_run_plans(store)

@@ -1,6 +1,6 @@
 """Compute permits and bounded completion overlap preserve ordered durability."""
 from contextlib import nullcontext
-from threading import Event
+from threading import Event, Lock
 
 import pytest
 
@@ -24,18 +24,25 @@ def test_completed_compute_refills_capacity_before_checkpoint_finishes():
 
 
 def test_completion_overlap_is_bounded_while_results_are_retained():
-    third=Event();fourth=Event();tail=Event();released=[]
+    full=Event();overflow=Event();tail=Event();released=[];allocations={};lock=Lock()
     def prepare(job,slots,complete_compute):
+        with lock:
+            allocations[job['id']]=slots
+            weight=sum(allocations.values())
+            if weight==6:full.set()
+            if weight>6:overflow.set()
         complete_compute()
-        if job['id']==2:third.set()
-        if job['id']==3:fourth.set()
         assert tail.wait(10)
         return job['id']
     try:
         with prepared_batches(jobs(12,2),4,prepare,released.append,lambda:None,
                               max_job_slots=2,completion_slots=1) as completed:
-            assert third.wait(10)
-            assert not fourth.wait(.1), 'ready outcomes grew without completion backpressure'
+            assert full.wait(10)
+            # The contract bounds initial slot weight by capacity+job_limit.
+            # A one-slot grant is legal; interleaving completion callbacks can
+            # therefore admit four units with weights 2,2,1,1, rather than 3x2.
+            assert not overflow.wait(.1), 'retained initial slot weight exceeded completion backpressure'
+            with lock:assert sum(allocations.values())==6
             tail.set()
             assert [result for _,result in completed]==list(range(12))
     finally:tail.set()

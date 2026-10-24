@@ -279,7 +279,13 @@ int main(int argc,char** argv) {
                     {"recommendation_status","executable"}});
         Value analysis=Object{{"findings",fixture.at("findings")},{"optimizations",std::move(optimizations)},
             {"hypothesis_validation",Object{{"hypotheses",std::move(validated)}}}};
+        auto projected=analysis;
+        for(auto& finding:projected["findings"].items())finding=perfsage::unit::grouping::business_finding_projection(finding);
         perfsage::unit::grouping::project_business_groups(analysis,Object{{"budgets",Object{{"max_group_candidates",10000}}}});
+        perfsage::unit::ArrayFindingReader original(fixture.at("findings"));
+        perfsage::unit::grouping::project_business_groups_projected(projected,Object{{"budgets",Object{{"max_group_candidates",10000}}}},original);
+        projected["findings"]=analysis.at("findings");
+        assert(projected.json()==analysis.json());
         for(const auto& expected:std::get<Object>(fixture.at("expected").data)) {
             if(!equal(analysis.at(expected.first),expected.second)) {
                 std::cerr<<fixture.at("name").text()<<": "<<expected.first<<" differs\n";

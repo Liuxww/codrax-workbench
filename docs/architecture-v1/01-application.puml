@@ -14,6 +14,10 @@ class AnalysisApplication <<service>> {
   +window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write
   +TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish
   +run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative
+  +job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel
+  +failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success
+  +Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart
+  +release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback
 }
 class ActorContext <<value>> {
   +user_id: UserId
@@ -101,6 +105,7 @@ class LinkInputAcquisition <<service>> {
 }
 class ConsoleIntentRouter <<module>> {
   +server leaf directory: resolve_directory_name(store, root_id, literal leaf) after validated plan; unique bounded allowlisted directory search; resolved root-relative path -> existing preparation
+  +resource_context: explicit roots before 30-item default cut; literal valid IPv4 alias from registered label; same-host ambiguity retained; server suffix accepted once
   +report follow-up: bounded published facts + allowlisted research excerpts; separate research and observed evidence
   +command_plan(message, metadata): ConsoleCommand?
   +literal_version_comparison(message): 1..2 complete literal labels per target/baseline side
@@ -127,7 +132,7 @@ class UploadSink <<service>> {
   +serialize_stream_writes: bool (quota admission policy)
   +write(bytes): project byte gate / read quota / file / hash
   +check_external(expected_size): read-only owned part monitor
-  +finish(context?, cancelled?): outside-writer request JSON / capacity -> dataset gate -> fresh CAS / atomic quota and asset fence
+  +finish(context?, cancelled?): outside-writer request JSON and missing-input flag / capacity -> dataset gate -> fresh status and exact request CAS / atomic quota and asset fence
   +abort(): remove owned unpublished part
   +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
   +reopen_reserved(server receipt): resume owned HTTP part without reallocating quota
@@ -175,7 +180,7 @@ class ConsoleChatGateway <<module>> {
 }
 class AgentProcessBoundary <<module>> {
   +one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft
-  +1GiB/child; one allowed logical CPU; lower priority; 30 CPU seconds; 120 wall seconds
+  +1GiB/child; one allowed logical CPU; normal scheduling priority avoids batch starvation; 30 CPU seconds; 120 wall seconds
   +Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied
   +cancel/timeout/revocation closes and reaps child; no scheduler or Store passed
   +bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent-side
@@ -188,20 +193,31 @@ class LangChainRuntime <<module>> {
   +operator MCP read-only allowlist; no task credentials forwarded
   +parallel prepare_task: one delegated draft per run; every call counts toward tool budget
   +MCP aliases: bounded dedicated namespace + identity digest; reject duplicate names
-  +cold dependency loading off event loop; included in total 120s deadline
+  +cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; total 120s deadline
   +MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget
+  +local report citations checked against actual tool results in child and parent; structured sources and durable inquiry focus
+  +automatic project_context and performance_knowledge per turn; read_knowledge reuses bundled cards, optimization checks and bounded research retrieval, no MCP dependency
+  +knowledge source paths and official URLs are separate from numbered measured report citations; preserve pending/design qualifications
 }
 class AgentQueryTools <<module>> {
   +resources(store, authorize, selection, message): bounded existing metadata
   +read_report(store, authorize, job, question): published artifact identity and hash
-  +one report/run, at most 64MiB; no Trace parse or batch scheduling
-  +report_context max_read_bytes optional; legacy reader behavior preserved
+  +up to two reports/run; legacy 64MiB IO / turn-local 4MiB FTS5; sealed offline index queries use 2MiB SQLite cache and 2s statement budget; no Trace parse
+  +report_context bounded raw-text buffer; stable hash/ordinal source references; exact excerpt_id requery across turns
+  +publication builds report-query.sqlite3 with shared ReportExcerpts and ResultReader; registered internal artifact, full hash verification before sealing file identities
+  +read_report filters: observation_id/source_id/thread_id/side/half-open ns window/after; stored frame and thread measurements only, no causal recomputation
+  +existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup
 }
 class AgentMCPTransport <<module>> {
   +validate server-owned HTTP/stdio config; command/args/type/name/timeout milliseconds
   +tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session
   +static command/argv only; explicit env expansion; no full service environment forwarded
   +startup/tool timeout caps; close sessions before final result; no task executors or Store
+}
+class UploadSessionStorage <<module>> {
+  +initialize(db): transactional streaming legacy backfill and scoped SQL index
+  +compact/expand: complete-chunks/1 preserves public completed receipt lists
+  +restore_legacy(db): offline transactional schema 6 to 5 rollback
 }
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
@@ -238,4 +254,5 @@ ConsoleChatGateway ..> AgentProcessBoundary : owned bounded dialogue process
 AgentProcessBoundary ..> LangChainRuntime : spawn; bounded events and authorized tool RPC
 ConsoleChatGateway ..> AgentQueryTools : authorized read handlers
 LangChainRuntime ..> AgentMCPTransport : bounded HTTP or owned stdio tools
+UploadSessions ..> UploadSessionStorage : schema 6 scoped SQL index; compact terminal receipts; offline rollback
 @enduml

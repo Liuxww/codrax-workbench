@@ -140,9 +140,9 @@ def build(sources, observations, decisions, groups, optimizations, constraints=N
                      ready=sum(row.get('recommendation_status')=='ready_for_review' for row in optimizations),
                      evidence_only=sum(row.get('recommendation_status')!='ready_for_review' for row in optimizations))
     edges.append(dict(source=grouped,target=recommended,condition='supported_specific_object'))
-    reconciled=node('export_reconciliation','perfsage-vnext-reconciliation/1',status='ready')
+    reconciled=node('export_reconciliation','perfsage-vnext-reconciliation/1',status='not_requested')
     edges.append(dict(source=recommended,target=reconciled,condition='analysis_artifact_committed'))
     rendered=node('render','vnext-report/1',status='ready')
-    edges.append(dict(source=reconciled,target=rendered,condition='reconciliation_artifact_committed'))
+    edges.append(dict(source=recommended,target=rendered,condition='analysis_artifact_committed'))
     return dict(schema='perfsage-task-graph/1',policy='deterministic_state_first',nodes=nodes,edges=edges,
                 llm_calls=llm.get('submitted',0),bounded=True)

@@ -1,4 +1,5 @@
 #include "unit_presentation.h"
+#include "trace_source_metadata.h"
 #include <algorithm>
 #include <functional>
 #include <limits>
@@ -65,6 +66,11 @@ Value FramePresentationIndex::validate(I pid,I token,I start,I end,const Control
         row["composition_observation"]=composition(row.at("surface_frame"),Value());
         const auto type=app.at("present_type").text();
         if(type=="Dropped Frame") {row["presentation_status"]="dropped";layers.push_back(std::move(row));continue;}
+        if(!facts::trace_integrity_complete(*store_)) {
+            row["reason"]="trace_capture_integrity_incomplete";
+            row["trace_integrity"]=store_->metadata.at("trace_integrity");
+            layers.push_back(std::move(row));continue;
+        }
         const auto display=displays_.find(app.at("display_token").integer(-1));
         // No nearest-timestamp fallback: token fan-out/reuse is ambiguous.
         if(display==displays_.end()||display->second.size()!=1||b<0||!presented(type)) {

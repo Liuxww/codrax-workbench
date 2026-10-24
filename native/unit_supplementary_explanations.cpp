@@ -1,8 +1,10 @@
 #include "unit_supplementary_explanations.h"
+#include "unit_reduction_inputs.h"
 #include "aosp_markers.h"
 #include "analysis_dependencies.h"
 #include "public_mechanisms.h"
 #include "unit_conclusion_impact.h"
+#include "frequency_conclusion_impact.h"
 #include "kernel_api.h"
 #include "marker_semantics.h"
 #include "scenario_investigation.h"
@@ -260,6 +262,35 @@ struct Candidate {
   A component_observations{};
   std::string direction{},verification{},measurement{};
 };
+// Private invocation-local rows, not a persisted protocol. All Candidate
+// members travel together; decoding consumes the one current cache record.
+V candidate_cache_row(std::vector<Candidate>& selected) {
+  A output;
+  for(auto& c:selected) {
+    // A new Candidate member must fail compilation here until the complete
+    // cache row is updated; evidence cannot silently disappear on a spill.
+    auto& [id,title,family,source,detail,impact,measured,calls,marker,marks,intervals,components,direction,verification,measurement]=c;
+    output.emplace_back(A{V(std::move(id)),V(std::move(title)),V(std::move(family)),V(std::move(source)),V(std::move(detail)),
+        impact,measured,calls,V(std::move(marker)),V(std::move(marks)),V(std::move(intervals)),V(std::move(components)),
+        V(std::move(direction)),V(std::move(verification)),V(std::move(measurement))});
+  }
+  return output;
+}
+std::vector<Candidate> read_candidate_cache(V value) {
+  std::vector<Candidate> output;
+  for(auto& row:value.items()) {
+    auto& a=row.items();if(a.size()!=15)throw std::logic_error("invalid private explanation candidate row");
+    Candidate c;
+    const auto string_at=[&](std::size_t at){return std::move(std::get<std::string>(a.at(at).data));};
+    c.id=string_at(0);c.title=string_at(1);c.family=string_at(2);c.source=string_at(3);c.detail=string_at(4);
+    c.impact=a[5].integer();c.measured=a[6].integer();c.calls=a[7].integer();c.marker=string_at(8);
+    c.marks=std::move(std::get<A>(a[9].data));c.contribution_intervals=std::move(std::get<A>(a[10].data));
+    c.component_observations=std::move(std::get<A>(a[11].data));
+    c.direction=string_at(12);c.verification=string_at(13);c.measurement=string_at(14);
+    output.push_back(std::move(c));
+  }
+  return output;
+}
 void annotate_work(V& cause,const Candidate& row) {
   if(row.direction.empty())return;
   cause["optimization_direction"]=row.direction;cause["verification"]=row.verification;
@@ -922,126 +953,43 @@ Estimate savings(const A &runs, const A &points, double reference, I start,
 }
 A frequency_causes(const V &finding, const V &policy) {
   A out;
-  const auto &context = f(facts(finding), "resource_context");
-  const auto &runs = rows(f(context, "target_running_intervals"));
-  const auto &points = rows(f(context, "cpu_frequency_intervals"));
-  const auto &caps = rows(f(context, "cpu_frequency_limit_intervals"));
-  double reference = real(f(policy, "big_core_max_frequency"));
-  const bool configured = reference > 0;
-  if (!configured)
-    reference = real(f(context, "max_observed_cpu_frequency"));
-  if (!std::isfinite(reference) || reference <= 0)
-    return out;
-  const I start = integer(finding, "start_ns"),
-          end = integer(finding, "end_ns"),
-          minimum = std::max<I>(
-              1, I(real(f(policy, "explanation_min_duration_ms"), 1) * 1e6));
-  std::set<std::string> cpus;
-  for (const auto &run : runs)
-    cpus.insert(f(run, "cpu").json());
-  A eligible, rises;
-  for (const auto &cpu : cpus) {
-    A own;
-    for (const auto &point : points)
-      if (f(point, "cpu").json() == cpu && integer(point, "end_ns") > start &&
-          integer(point, "start_ns") < end && real(f(point, "frequency")) > 0)
-        own.push_back(point);
-    std::stable_sort(own.begin(), own.end(), [](const V &a, const V &b) {
-      return integer(a, "start_ns") < integer(b, "start_ns");
-    });
-    if (own.size() < 2)
-      continue;
-    auto peak =
-        std::max_element(own.begin(), own.end(), [](const V &a, const V &b) {
-          return real(f(a, "frequency")) < real(f(b, "frequency"));
-        });
-    if (integer(*peak, "start_ns") <= start ||
-        real(f(*peak, "frequency")) <= real(f(own.front(), "frequency")))
-      continue;
-    A own_runs;
-    for (const auto &run : runs)
-      if (f(run, "cpu").json() == cpu)
-        own_runs.push_back(run);
-    if (!savings(own_runs, own, real(f(*peak, "frequency")), start,
-                 integer(*peak, "start_ns"))
-             .saved)
-      continue;
-    rises.emplace_back(O{{"cpu", f(*peak, "cpu")},
-                         {"time_ns", f(*peak, "start_ns")},
-                         {"frequency", f(*peak, "frequency")}});
-    for (const auto &point : own) {
-      I a = std::max(start, integer(point, "start_ns")),
-        b = std::min(end, integer(point, "end_ns"));
-      if (b <= a || real(f(point, "frequency")) >= reference)
-        continue;
-      std::vector<Span> removed;
-      for (const auto &cap : caps)
-        if (f(cap, "cpu").json() == cpu &&
-            real(f(cap, "max_frequency"), reference) < reference &&
-            integer(cap, "start_ns") < b && integer(cap, "end_ns") > a)
-          removed.emplace_back(std::max(a, integer(cap, "start_ns")),
-                               std::min(b, integer(cap, "end_ns")));
-      I cursor = a;
-      const auto append = [&](I left, I right) {
-        auto copy = point;
-        copy["start_ns"] = left;
-        copy["end_ns"] = right;
-        eligible.push_back(std::move(copy));
-      };
-      for (auto interval : unite(std::move(removed))) {
-        if (interval.first > cursor)
-          append(cursor, interval.first);
-        cursor = std::max(cursor, interval.second);
-      }
-      if (cursor < b)
-        append(cursor, b);
-    }
+  const auto &supply=f(f(facts(finding), "resource_context"), "frequency_supply");
+  if(text(supply,"schema")!="cpu-frequency-supply/1")return out;
+  const I minimum=std::max<I>(1,I(real(f(policy,"explanation_min_duration_ms"),1)*1e6));
+  for(const auto* kind:{"limit","ramp"}) {
+    const bool limit=std::string(kind)=="limit";
+    const auto amount=integer(supply,limit?"limit_saved_ns":"ramp_saved_ns");
+    const bool estimated=amount>=minimum;
+    if(!estimated&&(!limit||integer(supply,"active_limit_overlap_ns")<minimum))continue;
+    V detail=O{{"status",estimated?"estimated":"unavailable"},{"saved_ns",estimated?V(amount):V()},
+      {"frequency_supply_schema",f(supply,"schema")},
+      {"minimum_impact_ns",minimum},
+      {"frequency_total_saved_ns",f(supply,"saved_ns")},
+      {"covered_running_ns",f(supply,"covered_running_ns")},
+      {"total_running_ns",f(supply,"total_running_ns")},
+      {"coverage_ratio",f(supply,"coverage_ratio")},
+      {"domains",f(supply,"domains")},{"model","linear_frequency_scaling"},
+      {"intervals",f(supply,limit?(estimated?"limit_intervals":"active_limit_intervals"):"ramp_intervals")},
+      {"active_limit_overlap_ns",limit?f(supply,"active_limit_overlap_ns"):V()},
+      {"optimization_benefit_ms",estimated?V(double(amount)/1e6):V()},
+      {"attribution",f(supply,"attribution")},
+      {"limit_origin",limit?V("unknown"):V()},
+      {"assumptions","同等工作量、按所属调频域线性折算；不估算跨域迁移、IPC或缓存收益；缺频点不折算"}};
+    const std::string title=limit?"限频":"提频慢";
+    out.emplace_back(O{{"root_cause",title},
+      {"root_cause_id",limit?"resource_frequency_cap":"frequency_ramp_delay"},
+      {"source","deterministic_explanation"},{"supplementary",true},
+      {"status",estimated?"supported":"candidate"},{"causal_claim",estimated},
+      {"impact_group","cpu_frequency_supply"},{"impact_is_additive",false},
+      {"thread_id",f(finding,"thread_id")},{"start_ns",f(finding,"start_ns")},{"end_ns",f(finding,"end_ns")},
+      {"trace_markers",A{}},{"semantic_tracks",A{}},{"impact_duration_ms",estimated?double(amount)/1e6:0.},
+      {"investigation_detail",detail},
+      {"evidence",estimated?title+"；影响时长（估算） "+fixed(double(amount)/1e6)+
+        " ms；仅计所属调频域中有证据的Running；已包含在频率总影响中，与供给不足不可相加":
+        title+"；限制覆盖Running，但缺少达到上限的执行证据，收益未确认；覆盖时长不等于收益"}});
+    if(text(f(finding,"primary_conclusion"),"mechanism")=="cpu_supply")
+      out.back()["explanation_of_primary"]="cpu_supply";
   }
-  const auto estimate = savings(runs, eligible, reference, start, end);
-  if (estimate.covered == 0 || estimate.saved < minimum)
-    return out;
-  V detail = O{
-      {"status", "estimated"},
-      {"saved_ns", estimate.saved},
-      {"covered_running_ns", estimate.covered},
-      {"total_running_ns", estimate.total},
-      {"intervals", estimate.spans},
-      {"reference_frequency", reference},
-      {"model", "linear_frequency_scaling"},
-      {"assumptions",
-       "同等工作量、频率线性折算；不估算缓存、IPC或核心架构差异；缺频点不折算"},
-      {"rises", rises},
-      {"reference_kind",
-       configured ? "configured_big_core_max" : "trace_observed_max"},
-      {"optimization_benefit_ms", double(estimate.saved) / 1e6}};
-  std::vector<Span> spans;
-  for (const auto &row : estimate.spans)
-    spans.emplace_back(integer(row, "start_ns"), integer(row, "end_ns"));
-  detail["intervals"] = span_rows(unite(std::move(spans)));
-  std::ostringstream reference_text;
-  reference_text << reference;
-  out.emplace_back(
-      O{{"root_cause", "提频慢"},
-        {"root_cause_id", "frequency_ramp_delay"},
-        {"source", "deterministic_explanation"},
-        {"supplementary", true},
-        {"thread_id", f(finding, "thread_id")},
-        {"start_ns", start},
-        {"end_ns", end},
-        {"source_url",
-         "https://www.kernel.org/doc/html/latest/trace/events-power.html"},
-        {"trace_markers", A{}},
-        {"semantic_tracks", A{}},
-        {"impact_duration_ms", double(estimate.saved) / 1e6},
-        {"investigation_detail", detail},
-        {"evidence",
-         "提频慢；影响时长（估算） " + fixed(double(estimate.saved) / 1e6) +
-             " ms；分析开始即提升至参考最高频 " + reference_text.str() +
-             " 可节省 " + fixed(double(estimate.saved) / 1e6) + " ms；" +
-             (configured ? "配置的大核最高频"
-                         : "Trace观测最高频，未验证硬件大核最高频") +
-             "；仅折算低频 Running，不含 "
-             "Sleep、Runnable、D、IO；与供给不足估算不可相加"}});
   return out;
 }
 A affinity_causes(const V &finding, const V &policy) {
@@ -2135,7 +2083,11 @@ A prioritize(const A &input) {
       if (valid)
         bound = double(duration(std::move(spans))) / 1e6;
     }
-    packed.insert(packed.end(), {impact_ms(cause), bound});
+    const bool frequency_observation=perfsage::analysis::frequency_source_explanation(cause)&&
+        text(cause,"status")=="candidate";
+    // Zero is the non-additive display amount of an unquantified cap
+    // observation, not evidence that the observation should be discarded.
+    packed.insert(packed.end(), {frequency_observation?-1.:impact_ms(cause), bound});
   }
   std::vector<I> positions(input.size() + 1);
   if (perfsage_prioritize_impacts(packed.data(), input.size(), 0,
@@ -3597,8 +3549,12 @@ A investigated_causes(const V &finding, const V &policy,
           out.begin(), out.end(),
           [&](const V &cause) {
             const auto id = text(cause, "root_cause_id");
+            // These are independently measured sources of the common total,
+            // not a second whole-frame root. Their own 1ms admission (or known
+            // active-cap observation) must survive the generic frame-ratio gate.
+            const bool frequency_source=perfsage::analysis::frequency_source_explanation(cause);
             if (excluded(finding, id) ||
-                impact_ms(cause) * 1e6 < double(threshold(finding, policy)))
+                (!frequency_source&&impact_ms(cause) * 1e6 < double(threshold(finding, policy))))
               return true;
             if ((id == "gc_pause" && ids.count("runtime_pause")) ||
                 (id == "memory_reclaim" &&
@@ -3632,18 +3588,29 @@ bool frame_explanation_target(const Value &finding) {
   return kind=="jank"||kind=="startup"||purpose=="startup"||
       purpose.rfind("fence_",0)==0;
 }
-Value supplementary_frame_explanations(const Value &findings,
+void supplementary_frame_explanations_to(const Value &findings,
                                        const Value &policy,
-                                       const ControlView &control) {
-  std::map<std::string, const V *> by_id;
-  std::map<std::string, std::vector<Candidate>> cache;
+                                       const ControlView &control,
+                                       const FrameExplanationSink &emit) {
+  supplementary_frame_explanations_to(ArrayFindingReader(findings),policy,control,emit);
+}
+void supplementary_frame_explanations_to(const FindingRowReader& findings,const Value& policy,
+    const ControlView& control,const FrameExplanationSink& emit,std::string_view workspace) {
+  std::map<std::string, std::size_t> by_id;
+  // Keep the original typed cache for bounded/explicit in-memory callers.
+  // Only the workspace path encodes Candidate records for the spill store.
+  std::map<std::string,std::vector<Candidate>> memory_cache;
+  std::unique_ptr<ReductionRowMap> cache;
+  if(!workspace.empty())cache=std::make_unique<ReductionRowMap>(control,workspace,true);
   std::map<std::string, I> populations;
   std::map<std::string, std::map<std::string, I>> recurrence;
-  for (const auto &finding : rows(findings)) {
+  std::size_t position=0;
+  for (const auto &finding : findings) {
     operation_analysis::check_cancelled(control);
     const auto id = text(finding, "observation_id");
     if (!id.empty())
-      by_id[id] = &finding;
+      by_id[id] = position;
+    ++position;
     if (!frame_explanation_target(finding))
       continue;
     auto selected = candidates(finding);
@@ -3652,10 +3619,10 @@ Value supplementary_frame_explanations(const Value &findings,
     for (const auto &row : selected)
       if (row.id == "harmony_dirty_layout")
         ++recurrence[key][row.title];
-    cache[id] = std::move(selected);
+    if(cache)cache->put(id,candidate_cache_row(selected));
+    else memory_cache[id]=std::move(selected);
   }
-  O output;
-  for (const auto &original : rows(findings)) {
+  for (const auto &original : findings) {
     auto finding = original;
     if (f(finding, "constraints").null() && !f(policy, "_constraints").null())
       finding["constraints"] = f(policy, "_constraints");
@@ -3674,9 +3641,17 @@ Value supplementary_frame_explanations(const Value &findings,
       baseline_id =
           text(f(comparison, "frame_match"), "baseline_observation_id");
     const auto found = by_id.find(baseline_id);
-    const V *baseline = found == by_id.end() ? nullptr : found->second;
+    const auto baseline_row=found==by_id.end()?std::shared_ptr<const V>{}:findings.read(found->second);
+    const V *baseline=baseline_row.get();
     const auto key = cohort_key(finding);
-    V causes = mechanism_causes(finding, baseline, cache[id], recurrence[key],
+    std::vector<Candidate> decoded;
+    const std::vector<Candidate>* selected=nullptr;
+    if(cache) {
+      auto cached=cache->get(id);
+      if(cached)decoded=read_candidate_cache(std::move(*cached));
+      selected=&decoded;
+    } else selected=&memory_cache[id];
+    V causes = mechanism_causes(finding, baseline, *selected, recurrence[key],
                                 populations[key], local_policy);
     const auto &hypotheses = rows(f(finding, "hypotheses"));
     if (hypotheses.empty() ||
@@ -3691,8 +3666,14 @@ Value supplementary_frame_explanations(const Value &findings,
     }
     for (std::size_t i = 0; i < causes.items().size(); ++i)
       causes.items()[i]["rank"] = I(i + 2);
-    output[id] = std::move(causes);
+    emit(id,std::move(causes));
   }
+}
+Value supplementary_frame_explanations(const Value &findings,const Value &policy,
+                                       const ControlView &control) {
+  O output;
+  supplementary_frame_explanations_to(findings,policy,control,
+      [&](const std::string& id,Value causes){output[id]=std::move(causes);});
   return output;
 }
 } // namespace perfsage::unit

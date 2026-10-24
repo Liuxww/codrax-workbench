@@ -45,7 +45,11 @@
         "resume(task, actor): TaskRef",
         "window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write",
         "TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish",
-        "run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative"
+        "run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative",
+        "job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel",
+        "failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success",
+        "Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart",
+        "release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback"
       ],
       "implementation": "production workbench.app + worker/tasks; jobs/job_intents single authority; native execution; sprint external client/observation input pending"
     },
@@ -214,7 +218,8 @@
         "workbench admission: small Trace count < 2*workers; bulk >= 2*workers or unknown",
         "shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk",
         "Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof",
-        "Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution"
+        "Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution",
+        "explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate"
       ]
     },
     "ResourceBudgetPort": {
@@ -284,6 +289,15 @@
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool"
       ]
     },
+    "SourcePrefetch": {
+      "kind": "service",
+      "members": [
+        "ready(job): bool; acquired(sources): ordered source descriptors",
+        "release(job): release resident byte reservation after ordered consumption",
+        "close: stop admission, cancel queued acquisition and drain active producers",
+        "raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection"
+      ]
+    },
     "VersionSourceLifecycle": {
       "kind": "service",
       "members": [
@@ -311,7 +325,7 @@
         "workbench.trace_links: project prefix + download URL for online/download reports",
         "native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics",
         "checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable",
-        "native checkpoint stream: complete durable v1/v2 bytes, Python hash during write, original identity validation and atomic gate; metadata header only for validation"
+        "native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation"
       ]
     },
     "ArtifactRepository": {
@@ -344,7 +358,8 @@
         "sweep-local protected Path ancestors; same-connection data_version invalidation; no open SQL transaction over filesystem work",
         "one existing-work directory enumeration; per-run publication/ownership and final shared atomic-detach proofs unchanged",
         "workbench.run_storage.inspect_run: read-only file metadata plus bounded retention/order summaries; no Trace/checkpoint body reads or deletion",
-        "native facts retention: nonblocking execution gate; keep every source of continuable units and unknown layouts; reclaim only covered completed sources"
+        "native facts retention: nonblocking execution gate; keep every source of continuable units and unknown layouts; reclaim only covered completed sources",
+        "one existing background sweep also consumes explicitly abandoned version inputs; bounded candidate batch, examined-at fairness, stop checks between filesystem operations; no new executor"
       ]
     },
     "SourceIdentity": {
@@ -481,7 +496,9 @@
         "retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units",
         "Python owns input acquisition, durable recovery and report presentation only",
         "reduce transient reduction_workspace = task run directory; outside frozen/cache identity",
-        "stream ABI 1: bounded 64KiB JSON writer; execute checkpoint to controlled file; reduce through incremental JSON decoding; same size/cancel/ownership contract"
+        "legacy stream ABI 1 retains INT_MAX; separately negotiated stream64 ABI 1 permits signed-int64 cumulative bytes with 64KiB callbacks; Python requires capability, full chunk acceptance and integer receipt count, no silent fallback; same cancellation and ownership contract",
+        "native reduction consumes completed shard arrays by move after canonical duplicate checks; registered Trace stream reduction stores complete findings and Candidate rows privately, retains computed grouping/history projections, applies sparse edits and streams original rows directly; other global output remains materialized",
+        "Trace reduction findings: one-pass ijson decoding into invocation-owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content"
       ]
     },
     "KernelSession": {
@@ -617,7 +634,18 @@
         "window_facts(start, end, source, limit, control): actual/expected rows with ref containing source + actual|expected + row id, raw tokens/time/domain/layer candidates, duplicate token+layer stays ambiguous, scan receipt rows_examined/index_rows; presentation_claim and delivery_eligible false",
         "preserve application ready / display actual end / expected work boundaries",
         "observe optional per-layer client composition / bufferless flags; never split shared display cost",
-        "ambiguous, dropped, incomplete, unknown predictions: no normal classification"
+        "ambiguous, dropped, incomplete, unknown predictions: no normal classification",
+        "source loss_observed prevents positive presentation claims; retain captured SurfaceFrame and integrity receipt"
+      ]
+    },
+    "OhRsFramePlan": {
+      "kind": "cpp",
+      "members": [
+        "plan_oh_rs_frames(Store references): independent cycle inventory and anomalous stage scopes",
+        "applications: ordered transaction source set; single/multiple/unknown; participation only",
+        "complete_oh_rs_frames(common native findings): oh-rs-frame-analysis/1",
+        "reduce_oh_rs_frames(verified unit analyses): disjoint RS population; UI unchanged",
+        "render scope includes unique real RenderFrame parent and preceding Sync; no temporal-nearest association"
       ]
     },
     "ScopePlanner": {
@@ -1191,8 +1219,10 @@
         "overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged",
         "bind native calculations to frozen input rows; restore order including failed rows",
         "Python envelope / audit graph only; no root, coverage or impact recomputation",
+        "Trace publication consumes repeatable external finding rows without full population expansion; durable indexed results replace temporary rows; embedded callbacks own retained read-only rows",
         "root evidence: preserve scoped facts, separate supported dependency from other checks; internal reason codes only in bounded logs, no signature promotion",
         "startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason",
+        "startup statistics: published result.json native business cohorts and saved report_metrics -> chart/Excel; preserve complete cohort identity and null values; never combine cohort medians or query Trace",
         "startup_support_evidence/1: preserve native provenance; saved calls + ancestry + main states + explicit root relation endpoints only; phase retains top-level marks",
         "Fence one conclusion list: saved multi-frame verdicts, stable measured-impact display order; original limits and native accounting unchanged",
         "pipeline_selection: display native long-frame admission, separate original doFrame duration and linked stage effective duration",
@@ -1204,7 +1234,9 @@
         "raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range",
         "application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation",
         "window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count",
-        "native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization",
+        "native root category cards: exact source/observation/cause_ref/path join; cause-bound samples; native counts preserved; no canonicalization",
+        "paused advice: ordinary/operation/Fence/startup omit proposals, readiness and action projections; preserve original analysis, cause order, statistics, expandable evidence and source references",
+        "reconciliation.build_reconciliation: explicit saved-result D4 export; publication/render/resume never require it; preserve analysis bytes and existing optional exports",
         "Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation",
         "Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only"
       ]
@@ -1248,6 +1280,7 @@
       "kind": "module",
       "members": [
         "server leaf directory: resolve_directory_name(store, root_id, literal leaf) after validated plan; unique bounded allowlisted directory search; resolved root-relative path -> existing preparation",
+        "resource_context: explicit roots before 30-item default cut; literal valid IPv4 alias from registered label; same-host ambiguity retained; server suffix accepted once",
         "report follow-up: bounded published facts + allowlisted research excerpts; separate research and observed evidence",
         "command_plan(message, metadata): ConsoleCommand?",
         "literal_version_comparison(message): 1..2 complete literal labels per target/baseline side",
@@ -1319,7 +1352,7 @@
         "serialize_stream_writes: bool (quota admission policy)",
         "write(bytes): project byte gate / read quota / file / hash",
         "check_external(expected_size): read-only owned part monitor",
-        "finish(context?, cancelled?): outside-writer request JSON / capacity -> dataset gate -> fresh CAS / atomic quota and asset fence",
+        "finish(context?, cancelled?): outside-writer request JSON and missing-input flag / capacity -> dataset gate -> fresh status and exact request CAS / atomic quota and asset fence",
         "abort(): remove owned unpublished part",
         "reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream",
         "reopen_reserved(server receipt): resume owned HTTP part without reallocating quota"
@@ -1477,13 +1510,15 @@
         "root_cause_display / blocked_subject: native names with original call refs; raw facts retained",
         "root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies",
         "Fence root categories: explicit native window/source/scope refs; same admitted cause builder; source-window count union; original saved outcomes retained",
-        "ABI-1 bounded result publication: shared Value JSON codec; INT_MAX encoded bytes; cancellation/too_large before owner release; no root/statistical changes"
+        "ABI-1 buffered and legacy stream publication: INT_MAX encoded bytes; shared Value JSON codec; cancellation/too_large before owner release",
+        "stream64 capability/1: additive execute/reduce/owned-checkpoint entries; signed-int64 cumulative bytes; <=65536-byte callbacks; bounded header; unchanged roots/statistics; transport accepted in recorded source snapshot"
       ]
     },
     "NativeFrameWorkFacts": {
       "kind": "cpp",
       "members": [
-        "frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts"
+        "frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts",
+        "target_state_intervals_ns: compact existing-scope scheduler triples; no additional Trace query"
       ]
     },
     "NativeFrameSupplementary": {
@@ -1714,6 +1749,27 @@
         "source-local lifetime; cancellation; no raw Trace rescans"
       ]
     },
+    "TraceSourceMetadata": {
+      "kind": "native functions",
+      "implementation": "native/trace_source_metadata.h; native/trace_source_metadata.cpp",
+      "members": [
+        "ingest captured sysfs policy files from trace headers and exported metadata; never read host sysfs",
+        "record capture loss separately from measured scheduler coverage",
+        "common conclusion integrity gate retains measurements and cause identity; suppress unsupported causal claims",
+        "not_reported is not proof of lossless capture; missing policy stays inferred or unknown"
+      ]
+    },
+    "CpuFrequencyDomains": {
+      "kind": "native index",
+      "implementation": "native/cpu_frequency_domains.h; native/cpu_frequency_domains.cpp",
+      "members": [
+        "source-lifetime immutable policy membership; arbitrary domain count",
+        "explicit related_cpus or synchronized complete sequences with unique limit representative; unknown CPUs isolated",
+        "per-domain hardware/normal/observed reference provenance; no cross-domain frequency maximum",
+        "half-open carried cap states and disjoint cap/ramp/unknown Running savings",
+        "normalized bounded frequency columns reuse the existing Running numeric ABI"
+      ]
+    },
     "SourceQueryGeneration": {
       "kind": "cpp",
       "implementation": "native/unit_investigation.cpp; native per-source query ownership",
@@ -1723,7 +1779,8 @@
         "borrow immutable NativeFactStore; release index with source generation",
         "raw preview: pin observed key calls and real ancestors within existing 80/8/180/64 budget, then bounded context; explicit per-thread omissions",
         "raw display_range: one real bounded prefix query from saved closed key starts, max 3 refresh periods / 100ms; immutable analysis_range; original analysis wake endpoints first",
-        "immutable source priority_semantics/provenance; never mutate reusable physical Store"
+        "immutable source priority_semantics/provenance; never mutate reusable physical Store",
+        "runnable-observations/1: bounded ready origin, Ready-to-Running duration and same-last-CPU Running union; no preemption inference or additive impact"
       ]
     },
     "ComparisonMeasurementBatch": {
@@ -1762,6 +1819,42 @@
         "GapCollectionPump: bounded pending scan, consume outside writer",
         "read_job_status: authorized redacted GET job extension",
         "namespace full digest, OS lock, persisted cursor; five attempts; busy free"
+      ]
+    },
+    "SourceResidency": {
+      "kind": "cpp",
+      "implementation": "native/unit_source_residency.h; invocation-owned verified fact assets",
+      "members": [
+        "pin(index): SourceLease protects borrowed Store and query rows",
+        "four idle resident source slots; active leases may exceed count",
+        "evict: invalidate source-local indexes before clearing stable Store shell",
+        "reopen: original recovery identity and integrity checks; propagate failure"
+      ]
+    },
+    "SourceLease": {
+      "kind": "cpp",
+      "implementation": "native/analysis_unit_contract.h",
+      "members": [
+        "borrow SourceEntry metadata and stable Store shell",
+        "hold residency token through fact consumption; never escape raw borrowed rows"
+      ]
+    },
+    "ResourceMeasurementIndex": {
+      "kind": "cpp",
+      "implementation": "native/resource_measurement_index.h; SourceQueryGeneration owns lazy family indexes",
+      "members": [
+        "select(exact half-open scopes): unique original-order event positions",
+        "sorted start/max-end segment tree; cooperative cancellation",
+        "destroy with source query generation before Store eviction"
+      ]
+    },
+    "UploadSessionStorage": {
+      "kind": "module",
+      "implementation": "workbench.upload_session_storage; service schema 6",
+      "members": [
+        "initialize(db): transactional streaming legacy backfill and scoped SQL index",
+        "compact/expand: complete-chunks/1 preserves public completed receipt lists",
+        "restore_legacy(db): offline transactional schema 6 to 5 rollback"
       ]
     },
     "UploadSessions": {
@@ -1823,13 +1916,55 @@
         "window_scope_identity: fence-window-scope-ref/2 internal binding only; formal business IDs unchanged"
       ]
     },
-    "SourcePrefetch": {
-      "kind": "service",
+    "FindingRowReader": {
+      "kind": "interface",
+      "implementation": "native/unit_finding_rows.h",
       "members": [
-        "ready(job): bool; acquired(sources): ordered source descriptors",
-        "release(job): release resident byte reservation after ordered consumption",
-        "close: stop admission, cancel queued acquisition and drain active producers",
-        "raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection"
+        "size(): ordered finding count",
+        "read(ordinal): synchronous immutable current row",
+        "iterate: release current decoded row before advancing"
+      ]
+    },
+    "FindingRowEditor": {
+      "kind": "interface",
+      "implementation": "native/unit_finding_rows.h",
+      "members": [
+        "size(): ordered finding count",
+        "read(ordinal): synchronous immutable current row",
+        "iterate: release current decoded row before advancing",
+        "transform(edit): serial row mutation; no population materialization"
+      ]
+    },
+    "ReductionFindings": {
+      "kind": "cpp",
+      "implementation": "native/unit_reduction_inputs.cpp; registered Trace stream reduction",
+      "members": [
+        "size(): ordered finding count",
+        "read(ordinal): synchronous immutable current row",
+        "iterate: release current decoded row before advancing",
+        "transform(edit): serial row mutation; no population materialization",
+        "append before edits: canonical full-content hash/equality; preserve initial duplicates and first-seen order",
+        "private immutable full rows plus sparse set/erase updates; reuse ReductionRowMap; close after writer or on failure",
+        "global memory retains ordinals and computed grouping/history features; complete findings and Candidate records stay on disk"
+      ]
+    },
+    "ArrayFindingReader": {
+      "kind": "adapter",
+      "implementation": "native/unit_finding_rows.h; explicit materialized and embedded callers",
+      "members": [
+        "size(): ordered finding count",
+        "read(ordinal): synchronous immutable current row",
+        "iterate: release current decoded row before advancing"
+      ]
+    },
+    "ArrayFindingEditor": {
+      "kind": "adapter",
+      "implementation": "native/unit_finding_rows.h; same producers as disk-backed rows",
+      "members": [
+        "size(): ordered finding count",
+        "read(ordinal): synchronous immutable current row",
+        "iterate: release current decoded row before advancing",
+        "transform(edit): serial row mutation; no population materialization"
       ]
     },
     "ReductionInputStore": {
@@ -1854,26 +1989,6 @@
         "preserve embedded/derived/startup/window ownership contract"
       ]
     },
-    "ReductionRowMap": {
-      "kind": "cpp",
-      "implementation": "native/unit_reduction_inputs.cpp; validated multi-unit Trace global row payloads",
-      "members": [
-        "put/get(key): private immutable spill rows; original sorted keys and full conflict checks",
-        "iterator owns one decoded row; scope views/base scopes/deep requests retain complete unknown fields",
-        "controlled workspace; delete-on-close; cancellation and IO failures preserve original checkpoints",
-        "clear completed payload/index before final business projection; final result still owns its complete object"
-      ]
-    },
-    "NativeOwnedOutcome": {
-      "kind": "adapter",
-      "implementation": "src/perfsage/native_unit.py + native/analysis_unit.cpp",
-      "members": [
-        "explicit call-owned native Value; no global registry or fact cache",
-        "plan_tools/apply_tools: same native tools rules and selected preanalysis",
-        "write_checkpoint: bounded stream consumes owner; close on success/cancel/error",
-        "Python retains validation header, not the complete result"
-      ]
-    },
     "ConsoleChatGateway": {
       "kind": "module",
       "implementation": "workbench/app.py + web/app.js; implemented phase 1",
@@ -1890,7 +2005,7 @@
       "implementation": "workbench/agent_process.py + processes.WindowsJob",
       "members": [
         "one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft",
-        "1GiB/child; one allowed logical CPU; lower priority; 30 CPU seconds; 120 wall seconds",
+        "1GiB/child; one allowed logical CPU; normal scheduling priority avoids batch starvation; 30 CPU seconds; 120 wall seconds",
         "Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied",
         "cancel/timeout/revocation closes and reaps child; no scheduler or Store passed",
         "bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent-side",
@@ -1907,18 +2022,36 @@
         "operator MCP read-only allowlist; no task credentials forwarded",
         "parallel prepare_task: one delegated draft per run; every call counts toward tool budget",
         "MCP aliases: bounded dedicated namespace + identity digest; reject duplicate names",
-        "cold dependency loading off event loop; included in total 120s deadline",
-        "MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget"
+        "cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; total 120s deadline",
+        "MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget",
+        "local report citations checked against actual tool results in child and parent; structured sources and durable inquiry focus",
+        "automatic project_context and performance_knowledge per turn; read_knowledge reuses bundled cards, optimization checks and bounded research retrieval, no MCP dependency",
+        "knowledge source paths and official URLs are separate from numbered measured report citations; preserve pending/design qualifications"
       ]
     },
     "AgentQueryTools": {
       "kind": "module",
-      "implementation": "workbench/agent_queries.py + report_answers.py",
+      "implementation": "workbench/agent_queries.py + report_answers.py + report_query_session.py + report_index.py + report_references.py",
       "members": [
         "resources(store, authorize, selection, message): bounded existing metadata",
         "read_report(store, authorize, job, question): published artifact identity and hash",
-        "one report/run, at most 64MiB; no Trace parse or batch scheduling",
-        "report_context max_read_bytes optional; legacy reader behavior preserved"
+        "up to two reports/run; legacy 64MiB IO / turn-local 4MiB FTS5; sealed offline index queries use 2MiB SQLite cache and 2s statement budget; no Trace parse",
+        "report_context bounded raw-text buffer; stable hash/ordinal source references; exact excerpt_id requery across turns",
+        "publication builds report-query.sqlite3 with shared ReportExcerpts and ResultReader; registered internal artifact, full hash verification before sealing file identities",
+        "read_report filters: observation_id/source_id/thread_id/side/half-open ns window/after; stored frame and thread measurements only, no causal recomputation",
+        "existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup"
+      ]
+    },
+    "ReductionRowMap": {
+      "kind": "cpp",
+      "implementation": "native/unit_reduction_inputs.cpp; validated multi-unit Trace global row payloads",
+      "members": [
+        "put/get(key): private immutable spill rows; original sorted keys and full conflict checks",
+        "64KiB JSON stream writes; checked 64-bit append offsets; failed writes preserve the previous committed key",
+        "workspace reduction spills full findings, sparse edits, Candidate/common/work/audit rows; full cohort and last-ID replacement semantics unchanged",
+        "iterator owns one decoded row; scope views/base scopes/deep requests retain complete unknown fields",
+        "controlled workspace; delete-on-close; cancellation and IO failures preserve original checkpoints",
+        "clear completed payload/index before final business projection; non-finding output remains materialized; finding rows stream directly from private storage"
       ]
     },
     "AgentMCPTransport": {
@@ -1929,6 +2062,45 @@
         "tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session",
         "static command/argv only; explicit env expansion; no full service environment forwarded",
         "startup/tool timeout caps; close sessions before final result; no task executors or Store"
+      ]
+    },
+    "NativeOwnedOutcome": {
+      "kind": "adapter",
+      "implementation": "src/perfsage/native_unit.py + native/analysis_unit.cpp",
+      "members": [
+        "explicit call-owned native Value; no global registry or fact cache",
+        "plan_tools/apply_tools: same native tools rules and selected preanalysis",
+        "write_checkpoint: bounded stream consumes owner; close on success/cancel/error",
+        "Python retains validation header, not the complete result"
+      ]
+    },
+    "SourceSet": {
+      "kind": "cpp",
+      "implementation": "native/analysis_unit_contract.h",
+      "members": [
+        "entries: stable identities and metadata only",
+        "acquire(index): SourceLease through borrowed fact consumption",
+        "loaded(): ordered source lease range"
+      ]
+    },
+    "OhFrameDiagnosis": {
+      "kind": "cpp",
+      "members": [
+        "diagnose_oh_frame(bounded finding facts, cancellation): source-reviewed UI / RS stages",
+        "reuse exclusive-load kernel per scheduler axis: innermost classified ancestry; conserve all states",
+        "transaction handling sender contribution: exact parent selection / recorded process; shared and unattributed remain separate",
+        "node visits / queue batches / skipped drawing: distinct observations; no GPU or presentation claim",
+        "append absent supplementary stages only; original primary, constraints and UI statistics unchanged"
+      ]
+    },
+    "OhFrameDependencyFacts": {
+      "kind": "cpp",
+      "members": [
+        "append_oh_frame_dependencies(source lease, OH findings): bounded source-call evidence",
+        "exact sender uint64 transaction index and RS process; selected/cache/skip stay distinct",
+        "cross-composition transaction deferral; no predecessor or lost-frame inference",
+        "UiFirst actual production ancestry / wait branch; absent task generation stays unresolved",
+        "4096 source entries / 64 rows per kind; saturation disables identity joins; no root queries"
       ]
     }
   },
@@ -2065,7 +2237,8 @@
         "AgentProcessBoundary",
         "LangChainRuntime",
         "AgentQueryTools",
-        "AgentMCPTransport"
+        "AgentMCPTransport",
+        "UploadSessionStorage"
       ],
       "edges": [
         [
@@ -2277,6 +2450,12 @@
           "AgentMCPTransport",
           "dependency",
           "bounded HTTP or owned stdio tools"
+        ],
+        [
+          "UploadSessions",
+          "UploadSessionStorage",
+          "dependency",
+          "schema 6 scoped SQL index; compact terminal receipts; offline rollback"
         ]
       ]
     },
@@ -2295,6 +2474,7 @@
         "AnalysisWorker",
         "BatchSourceLifecycle",
         "VersionSourceLifecycle",
+        "SourcePrefetch",
         "PublicationService",
         "ArtifactRepository",
         "ArtifactStorePort",
@@ -2311,8 +2491,7 @@
         "ParseExecution",
         "RootCalculations",
         "OutputSizeSampler",
-        "UploadSessions",
-        "SourcePrefetch"
+        "UploadSessions"
       ],
       "edges": [
         [
@@ -2380,6 +2559,12 @@
           "BatchSourceLifecycle",
           "dependency",
           "case admission / committed release"
+        ],
+        [
+          "VersionSourceLifecycle",
+          "SourcePrefetch",
+          "composition",
+          "scoped raw acquisition; ordered source references"
         ],
         [
           "VersionSourceLifecycle",
@@ -2500,12 +2685,6 @@
           "UploadSink",
           "dependency",
           "reserved byte admission and atomic publication"
-        ],
-        [
-          "VersionSourceLifecycle",
-          "SourcePrefetch",
-          "composition",
-          "scoped raw acquisition; ordered source references"
         ]
       ]
     },
@@ -2611,6 +2790,7 @@
         "KernelSession",
         "FactIndex",
         "ScopePlanner",
+        "OhRsFramePlan",
         "ContentPathIndex",
         "BufferDependencyIndex",
         "OptimizationAdvisor",
@@ -2650,6 +2830,8 @@
         "OptimizationActionPlan",
         "IoAccessIndex",
         "SourceQueryGeneration",
+        "CpuFrequencyDomains",
+        "TraceSourceMetadata",
         "ComparisonMeasurementBatch",
         "FrameExperienceIndex",
         "FrozenPlannedDecision",
@@ -2657,9 +2839,32 @@
         "ReductionInputStore",
         "ReductionAnalyses",
         "ReductionRowMap",
-        "NativeOwnedOutcome"
+        "FindingRowReader",
+        "FindingRowEditor",
+        "ReductionFindings",
+        "ArrayFindingReader",
+        "ArrayFindingEditor",
+        "NativeOwnedOutcome",
+        "SourceSet",
+        "SourceLease",
+        "SourceResidency",
+        "ResourceMeasurementIndex",
+        "OhFrameDiagnosis",
+        "OhFrameDependencyFacts"
       ],
       "edges": [
+        [
+          "TraceSourceMetadata",
+          "NativeFactStore",
+          "dependency",
+          "captured policy provenance and trace integrity; common native gate"
+        ],
+        [
+          "SourceQueryGeneration",
+          "CpuFrequencyDomains",
+          "composition",
+          "one immutable domain index; bounded common frequency evidence"
+        ],
         [
           "LocalKernelClient",
           "KernelClientPort",
@@ -2689,6 +2894,18 @@
           "ContentPathIndex",
           "dependency",
           "bounded actual producer associations"
+        ],
+        [
+          "KernelSession",
+          "OhRsFramePlan",
+          "dependency",
+          "ordinary OH RS population after original UI work"
+        ],
+        [
+          "RuleEngine",
+          "OhRsFramePlan",
+          "dependency",
+          "reuse common measurement and investigation for independent RS stage scopes"
         ],
         [
           "RuleEngine",
@@ -3142,9 +3359,105 @@
         ],
         [
           "LocalKernelClient",
+          "ReductionFindings",
+          "composition",
+          "owns complete rows through final 64KiB output stream"
+        ],
+        [
+          "ReductionFindings",
+          "ReductionRowMap",
+          "composition",
+          "immutable evidence plus sparse updates; existing private IO lifecycle"
+        ],
+        [
+          "FindingRowEditor",
+          "FindingRowReader",
+          "realization",
+          "shared read contract"
+        ],
+        [
+          "ReductionFindings",
+          "FindingRowEditor",
+          "realization",
+          "one decoded finding at a time"
+        ],
+        [
+          "ArrayFindingReader",
+          "FindingRowReader",
+          "realization",
+          "borrow original rows for explicit materialized callers"
+        ],
+        [
+          "ArrayFindingEditor",
+          "FindingRowEditor",
+          "realization",
+          "same computation without disk transport"
+        ],
+        [
+          "LocalKernelClient",
           "NativeOwnedOutcome",
           "composition",
           "tool units retain one complete native result until checkpoint stream"
+        ],
+        [
+          "SourceSet",
+          "SourceResidency",
+          "composition",
+          "invocation-owned verified facts"
+        ],
+        [
+          "SourceSet",
+          "SourceLease",
+          "dependency",
+          "pin through borrowed row use"
+        ],
+        [
+          "SourceResidency",
+          "NativeFactStore",
+          "composition",
+          "stable shells; evict idle rows after index invalidation"
+        ],
+        [
+          "SourceLease",
+          "SourceResidency",
+          "dependency",
+          "active pin prevents eviction"
+        ],
+        [
+          "SourceQueryGeneration",
+          "ResourceMeasurementIndex",
+          "composition",
+          "lazy time family index; discard on eviction"
+        ],
+        [
+          "ResourceMeasurementIndex",
+          "NativeFactStore",
+          "dependency",
+          "original-order half-open candidates"
+        ],
+        [
+          "NativeFrameWorkFacts",
+          "OhFrameDiagnosis",
+          "dependency",
+          "bounded measured calls and scheduler axes"
+        ],
+        [
+          "OhFrameDiagnosis",
+          "NativeFrameSupplementary",
+          "dependency",
+          "append-only shared admission; original primary retained"
+        ],
+        [
+          "OhRsFramePlan",
+          "OhFrameDiagnosis",
+          "dependency",
+          "independent RS findings use same stage diagnosis"
+        ],
+        [
+          "OhFrameDependencyFacts",
+          "OhFrameDiagnosis",
+          "dependency",
+          "saved facts; original primary and UI metrics unchanged"
         ]
       ]
     },

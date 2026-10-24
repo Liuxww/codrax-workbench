@@ -373,11 +373,6 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
     for row in _rows(_dict(core.get('responsibility')).get('scopes')):
         if isinstance(row, dict) and row.get('side') != 'baseline':
             responsibilities[row.get('observation_id')].append(row)
-    proposals = defaultdict(list)
-    for row in _rows(_dict(core.get('solutions')).get('rows')):
-        if isinstance(row, dict):
-            proposals[row.get('frame_key')].append(row)
-
     def sample(identity):
         item = _sample(findings[identity], frames.get(identity), checks[identity], catalogue)
         item['gaps'] = [dict(_gap(row.get('reason_code') or row.get('reason')),
@@ -386,7 +381,6 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
             **_check_context(row, findings[identity])) for row in gaps[identity][:MAX_CHECKS]]
         item['gaps_omitted'] = max(0, len(gaps[identity])-MAX_CHECKS)
         item['responsibility'] = responsibilities[identity][:MAX_CHECKS]
-        item['proposal_states'] = proposals[identity][:MAX_CAUSES]
         return item
 
     from .root_distribution_projection import distributions
@@ -397,7 +391,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
         description = descriptions.get(group.get('id'), {})
         cases.append(dict(id=_text(group.get('id')), title=_text(description.get('title') or group.get('cause')) or '原因尚未明确',
             status=_text(group.get('status')) or 'not_recorded', mechanism=_text(group.get('mechanism')),
-            evidence=_text(description.get('why')), action=_text(description.get('action')),
+            evidence=_text(description.get('why')),
             validation_status=_text(group.get('validation_status')),
             saved_affected_metric_count=_number(group.get('affected_metric_count')),
             member_count=len(members), sample_ids=members[:MAX_SAMPLES],

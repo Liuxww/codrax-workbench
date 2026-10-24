@@ -13,7 +13,7 @@
 | AOSP 同 ID 多条 DrawFrames 的多窗口/上下文可能性 | 已解决（源码语义）；运行事实待验证 | 同一精确 vsyncId 关联为 cohort，允许一对多/多对多；有 surface/context 字段才细化到窗口，无字段不按最近时间选一条。旧 T04 过强的 ambiguous 预期被修正。 |
 | AOSP Surface BAD_VALUE 之外的实际通路 | 已解决（固定源码链）；设备/Trace 传递仍待验证 | 补入 VRI→BLAST Surface→ThreadedRenderer/RenderProxy→CanvasContext→BBQSurface override→frameNumber 精确匹配→Transaction buffer/timeline→SF Layer。CanvasContext nextFrameNumber 到 BufferItem 的身份只在同一队列生命周期内有效；调用与 setter 返回都不当作送显成功。 |
 | generation 字段不是普遍必需 | 已解决（规则修正） | 精确键及替代证据分别说明；BufferQueue frameNumber 受 Surface/producer/queue 生命周期约束。多窗口及多输出作为 cohort 成员保留；缺稳定队列身份时退回 cohort 或无法关联，不强制 Trace 必须含所有 generation。 |
-| OH MarshRSTransactionData 与 ProcessCommandUni | 部分解决 | 保留 PerfSage 的设备格式 [pid,index] 候选桥；源码证明 ProcessCommandUni 可输出多组按 PID 选择的 flags。固定上游未找到 MarshRSTransactionData 发射宏，应用到 RS 端到端源码关系仍未证明；添加严格 tuple 解析错误规格。 |
+| OH MarshRSTransactionData 与 ProcessCommandUni | 部分解决 | 保留 codrax 的设备格式 [pid,index] 候选桥；源码证明 ProcessCommandUni 可输出多组按 PID 选择的 flags。固定上游未找到 MarshRSTransactionData 发射宏，应用到 RS 端到端源码关系仍未证明；添加严格 tuple 解析错误规格。 |
 | OH ReceiveVsync、CompThread、PresentFence | 部分解决 | 固定 RS 源码证明 OnVsync(frameCount)→HGM/render params→硬件 task 的 vsyncId，按屏幕选择 Output，并异步投递 CommitLayers。三个 Trace 发射源/线程名映射仍未找到。 |
 | AOSP E-A07…E-A10、exact_excerpt、搜索范围、测试状态 | 已解决（follow-up 副本） | chains.md 中 Producer=E-A07、Consumer=E-A08、SurfaceFlinger=E-A09、Fence=E-A10。摘录拆为连续原文；三份文档的搜索范围一致；向量标为未执行。上一轮文件原样保留。 |
 | luna_followup：真实 AOSP bridge、多重性、OH 发射源 | 部分解决 | AOSP 源码身份桥已追到 CanvasContext queue frameNumber、BLAST exact match、transaction 和 Layer 内部保存；源码明确支持多窗口/多队列成员。运行时稳定队列身份、设备构建映射与送显事件仍缺。OH 发射点需要进一步公开依赖仓库研究或产品 Trace/源码。 |
@@ -26,7 +26,7 @@
 - AOSP frameworks/base：99b01a65cc4c104933788b3143285ab6bae65827；frameworks/native：2827a4a16b0340ecd07c2d5a6c89991799b362bb。
 - OpenHarmony arkui_ace_engine：36e564869291f147d2675c1098dae483eca47ba5；graphic_graphic_2d：0fa4396a14a9717472a45ca45f184338760f720a。
 - AOSP 仅查 manifest 列出的 Choreographer、VRI、ThreadedRenderer/HardwareRenderer Java、HWUI JNI/RenderProxy/DrawFrameTask/CanvasContext、BLAST、native-window frame ID/setter 与 Surface/BufferQueue/SF/Fence 文件；OH marker 字面检索覆盖固定 ArkUI 和 graphic 两仓库全部 tracked 路径。没有反复通读整个源码仓库。
-- PerfSage 原首条根因名称、顺序和统计口径不变；研究只提议追加解释。
+- codrax 原首条根因名称、顺序和统计口径不变；研究只提议追加解释。
 
 ## 机制和 code_guidance
 

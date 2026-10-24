@@ -42,6 +42,9 @@ def get_job(store,name):
 
 @pytest.mark.parametrize('output_limit,cancelled',[(None,False),(1024,True)])
 def test_analysis_output_is_not_subject_to_upload_quota(store,monkeypatch,output_limit,cancelled):
+    from unittest.mock import Mock
+    timer=Mock()
+    monkeypatch.setattr('perfsage.workbench.scheduler.Timer',timer)
     job(store,'large',status='running',attempt=1,engine_run_id='r')
     class Process:
         def poll(self):return None
@@ -53,13 +56,19 @@ def test_analysis_output_is_not_subject_to_upload_quota(store,monkeypatch,output
     scheduler.active['large']=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=2)
     monkeypatch.setattr('perfsage.workbench.scheduler._output_size',lambda roots:4*1024**3)
     monkeypatch.setattr(tasks,'cancel_task',lambda *args:None)
-    scheduler._poll()
-    if output_limit is not None:
-        scheduler.output_sampler.pending[('large',1)].result(timeout=5)
+    try:
         scheduler._poll()
-    row=get_job(store,'large')
-    assert bool(row['cancel_requested'])==cancelled
-    if cancelled:assert json.loads(row['projection'])['resource_limit_kind']=='output_size'
+        if output_limit is not None:
+            scheduler.output_sampler.pending[('large',1)].result(timeout=5)
+            scheduler._poll()
+        row=get_job(store,'large')
+        assert bool(row['cancel_requested'])==cancelled
+        if cancelled:
+            assert json.loads(row['projection'])['resource_limit_kind']=='output_size'
+            assert timer.call_args.args[0]==scheduler.limits['stop_grace_seconds']
+            timer.return_value.start.assert_called_once()
+        else:timer.assert_not_called()
+    finally:scheduler.output_sampler.close()
 
 
 def test_single_dispatcher_lock(store):
@@ -104,6 +113,7 @@ def test_lease_blocks_resume_and_identity_blocks_reuse(store,monkeypatch):
     monkeypatch.setattr(tasks,'lookup_task',lambda *args:dict(run_id='r',status='running',lease_active=True,cancel_requested=False))
     scheduler=Scheduler(store)
     assert scheduler._queue('analysis')==[]
+    assert get_job(store,'a')['engine_run_id'] is None
     monkeypatch.setattr(tasks,'lookup_task',lambda *args:None)
     with store.db(write=True) as db:db.execute("UPDATE jobs SET pid=123,start_identity='old' WHERE id='a'")
     monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda pid,identity:identity=='old')
@@ -118,8 +128,29 @@ def test_late_submission_mapping_is_cancelled(store,monkeypatch):
     monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run) or dict(status,cancel_requested=True))
     scheduler=Scheduler(store).start(background=False);scheduler.tick();scheduler.stop()
     assert called==['late']
-    assert get_job(store,'a')['engine_run_id']=='late'
+    assert get_job(store,'a')['engine_run_id'] is None
     assert get_job(store,'a')['status']=='cancelled'
+
+
+@pytest.mark.parametrize('replacement',[
+    dict(attempt=2,status='running',cancel_requested=0),
+    dict(engine_request_id='replacement-request'),
+    dict(projection=encode({'reused_engine_request_id':'replacement-request'})),
+])
+def test_late_mapping_never_cancels_a_replacement_owner(store,monkeypatch,replacement):
+    job(store,'a',attempt=1,status='cancelled',cancel_requested=1)
+    with store.db() as db:original=db.execute("SELECT * FROM jobs WHERE id='a'").fetchone()
+    def lookup(*args):
+        with store.db(write=True) as db:
+            db.execute('UPDATE jobs SET '+','.join(key+'=?' for key in replacement)+" WHERE id='a'",
+                       tuple(replacement.values()))
+        return dict(run_id='late',status='running',lease_active=True,cancel_requested=False)
+    monkeypatch.setattr(tasks,'lookup_task',lookup)
+    monkeypatch.setattr(tasks,'cancel_task',lambda *args:pytest.fail('cancelled a replacement owner'))
+    assert worker.reconcile_mapping(store,original) is None
+    with store.db() as db:current=db.execute("SELECT * FROM jobs WHERE id='a'").fetchone()
+    assert current['engine_run_id'] is None
+    assert all(current[key]==value for key,value in replacement.items())
 
 
 def test_mapping_recovery_reuses_existing_run(store,monkeypatch):

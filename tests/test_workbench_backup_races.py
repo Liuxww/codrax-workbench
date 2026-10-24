@@ -62,7 +62,10 @@ def test_stat_permission_error_is_not_silently_skipped(tmp_path,monkeypatch):
         if candidate==path:raise PermissionError('denied')
         return original(candidate,*args,**kwargs)
     monkeypatch.setattr(Path,'stat',stat)
-    with pytest.raises(PermissionError):operations.backup(store,tmp_path/'backup.zip',full=True)
+    with pytest.raises(WorkbenchError,match='input_unavailable') as error:
+        operations.backup(store,tmp_path/'backup.zip',full=True)
+    assert isinstance(error.value.__cause__,PermissionError)
+    assert not (tmp_path/'backup.zip').exists()
 
 
 def test_required_service_snapshot_is_not_skipped(tmp_path,monkeypatch):
@@ -78,13 +81,20 @@ def test_required_service_snapshot_is_not_skipped(tmp_path,monkeypatch):
 def test_disappearing_after_copy_still_rejects_inconsistent_backup(tmp_path,monkeypatch):
     store=Store(tmp_path/'workspace').initialize()
     path=store.root/'projects/p/gone.ftrace';path.parent.mkdir(parents=True);path.write_bytes(b'gone')
-    original=Path.stat;calls=[0]
-    def stat(candidate,*args,**kwargs):
-        if candidate==path:
-            calls[0]+=1
-            if calls[0]==3:path.unlink()
-        return original(candidate,*args,**kwargs)
-    monkeypatch.setattr(Path,'stat',stat)
+    # Trigger the race after the actual source stream closes, independent of
+    # platform-specific path validation/stat counts (which may happen earlier).
+    original=Path.open
+    class DisappearingStream:
+        def __init__(self,stream):self.stream=stream
+        def __enter__(self):self.stream.__enter__();return self
+        def __exit__(self,*args):
+            self.stream.__exit__(*args)
+            path.unlink()
+        def read(self,*args):return self.stream.read(*args)
+    def open_file(candidate,*args,**kwargs):
+        stream=original(candidate,*args,**kwargs)
+        return DisappearingStream(stream) if candidate==path else stream
+    monkeypatch.setattr(Path,'open',open_file)
     archive=tmp_path/'backup.zip'
     with pytest.raises(WorkbenchError,match='backup_input_changed'):
         operations.backup(store,archive,full=True)

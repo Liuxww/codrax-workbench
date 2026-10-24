@@ -116,7 +116,7 @@ def directory_analysis_draft(message,context):
         if len(candidates)>1:return dict(action='chat',reply='检测到多个共享路径，请一次指定一个来源目录。')
         if not candidates:
             if re.search(r'(?:\d{1,3}\.){3}\d{1,3}(?:[/\\]\S+|\s*服务器\s*(?:上|中)?\s*的\s*\S+)',message):
-                return dict(action='chat',reply='该共享路径未匹配到已登记的数据来源，请先在数据接入中登记或选择对应共享目录。')
+                return dict(action='chat',reply='该共享路径未匹配到已登记的数据来源。请使用“数据接入 → 共享目录”列表中显示的完整来源名称；名称中的有效 IPv4 地址也可用于匹配，多个来源对应同一 IP 时请使用完整名称。')
             return None
         label,path=candidates[0]
     path=re.split(r'(?:中|里|内)(?:的)?(?:丢帧|启动|问题|Trace|trace)|的丢帧|的启动',path,maxsplit=1)[0]

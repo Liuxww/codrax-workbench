@@ -290,11 +290,17 @@ class ResultArchives:
         try:
             self._verify(archive_path,manifest,temporary,job['id'])
             for name,path in temporary.items():os.replace(str(path),str(targets[name]))
+            from .report_index import NAME as INDEX_NAME, seal
+            # All extracted files just passed the archive's full hash checks.
+            index_identities=seal({name:path for name,path in targets.items()
+                if name in (INDEX_NAME,'report.html','analysis.json','result.json')}) if INDEX_NAME in targets else None
             with self.store.db(write=True) as db:
                 self._authorized(db,job,actor)
                 for item in manifest['files']:
                     changed=db.execute("UPDATE artifacts SET path=?,state='published' WHERE id=? AND job_id=? AND sha256=?",(str(targets[item['name']]),item['id'],job['id'],item['sha256'])).rowcount
                     if changed!=1:raise WorkbenchError('artifact_changed',409)
+                    if item['name']==INDEX_NAME:
+                        db.execute('INSERT OR REPLACE INTO report_indexes VALUES(?,?)',(item['id'],encode(index_identities)))
                 db.execute("UPDATE result_archives SET state='local',finished_bytes=?,total_bytes=?,error_code=NULL,updated=? WHERE job_id=?",(total,total,time.time(),job['id']))
                 db.execute('DELETE FROM settings WHERE key=?',(token_key,))
                 audit(db,actor['id'],'result.loaded',job['id'],job['project_id'])

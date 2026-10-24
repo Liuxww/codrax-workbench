@@ -1,0 +1,82 @@
+"""A loadable DLL alone does not prove that its source/build identity matches."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import os
+import subprocess
+
+import pytest
+
+import native_deployment as deployment
+from source_deployment_fixture import native_candidate
+
+
+def candidate(root):
+    source=root/'native/core.cpp';source.parent.mkdir();source.write_bytes(b'controlled source')
+    library=root/'candidate.so';library.write_bytes(b'candidate')
+    receipt=library.with_suffix(library.suffix+'.build.json')
+    value=dict(artifact_sha256=hashlib.sha256(library.read_bytes()).hexdigest(),
+        sources={str(source.resolve()):hashlib.sha256(source.read_bytes()).hexdigest()})
+    receipt.write_text(json.dumps(value),encoding='utf8')
+    return library,receipt,source,value
+
+
+@pytest.mark.parametrize('fault',['missing','library','source','added_source','outside_source','empty'])
+def test_candidate_build_receipt_rejects_drift_before_abi_load(tmp_path,fault):
+    library,receipt,source,value=candidate(tmp_path)
+    if fault=='missing':receipt.unlink()
+    elif fault=='library':library.write_bytes(b'other candidate')
+    elif fault=='source':source.write_bytes(b'changed source')
+    elif fault=='added_source':(source.parent/'new.h').write_bytes(b'new header')
+    elif fault=='outside_source':
+        value['sources']={str(tmp_path/'outside.cpp'):'a'*64};receipt.write_text(json.dumps(value))
+    else:
+        value['sources']={};receipt.write_text(json.dumps(value))
+    with pytest.raises((ValueError,OSError)):deployment.verify_build_receipt(library,tmp_path)
+
+
+def test_complete_current_build_receipt_is_accepted(tmp_path):
+    library,_,_,value=candidate(tmp_path)
+    assert deployment.verify_build_receipt(library,tmp_path)==value
+
+
+@pytest.mark.parametrize('fault',['missing_receipt','source_during_load','receipt_publish'])
+def test_rejected_candidate_or_pair_publication_restores_existing_pair(tmp_path,monkeypatch,fault):
+    target=tmp_path/'build/libperfsage_vnext.so';target.parent.mkdir()
+    target.write_bytes(b'old library')
+    old_receipt=target.with_suffix(target.suffix+'.build.json');old_receipt.write_bytes(b'old receipt')
+    stage=tmp_path/'stage';stage.mkdir()
+    replace=deployment.os.replace
+    def replace_pair(source,destination):
+        if fault=='receipt_publish' and Path(destination)==old_receipt:raise OSError('receipt replace failed')
+        replace(source,destination)
+    monkeypatch.setattr(deployment.os,'replace',replace_pair)
+    def runner(args,env):
+        if 'perfsage.vnext.build_native' in args:
+            native_candidate(tmp_path,args[-1],b'new library')
+            if fault=='missing_receipt':Path(str(args[-1])+'.build.json').unlink()
+        elif fault=='source_during_load':(tmp_path/'native/core.cpp').write_bytes(b'changed during load')
+    with pytest.raises((ValueError,OSError)):
+        deployment.build_native(tmp_path,stage,Path(sys.executable),{},runner)
+    assert target.read_bytes()==b'old library'
+    assert old_receipt.read_bytes()==b'old receipt'
+
+
+@pytest.mark.parametrize('fault',[None,'python_source','library_override'])
+def test_service_environment_preflight_uses_actual_source_and_selected_library(tmp_path,fault):
+    from perfsage.native_library import discover_native_library
+    root=Path(__file__).resolve().parents[1];library=discover_native_library()
+    assert library is not None
+    env=dict(os.environ,PYTHONPATH=str(root/'src'),PYTHONDONTWRITEBYTECODE='1')
+    env.update(PERFSAGE_NATIVE_LIBRARY=str(library),PERFSAGE_INTERVAL_LIBRARY=str(library))
+    if fault=='python_source':
+        package=tmp_path/'perfsage';package.mkdir();(package/'__init__.py').write_text('# unrelated package\n')
+        env['PYTHONPATH']=str(tmp_path)
+    elif fault=='library_override':env['PERFSAGE_NATIVE_LIBRARY']=str(tmp_path/'wrong.so')
+    run=subprocess.run([sys.executable,'-B',str(root/'deploy/workbench-linux/native_deployment.py'),
+        '--runtime',str(library),str(root)],env=env,cwd=tmp_path,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    if fault is None:assert run.returncode==0,run.stderr
+    else:
+        assert run.returncode!=0
+        assert ('source mismatch' if fault=='python_source' else 'library mismatch') in run.stderr

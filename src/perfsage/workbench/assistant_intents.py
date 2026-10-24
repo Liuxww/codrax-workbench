@@ -78,8 +78,10 @@ def directory_candidates(message,roots):
         for label in labels & ({root['id'],root.get('label','')} | set(root.get('aliases',[]))):
             if text.strip()==label and label in root.get('aliases',[]):
                 found[(root['id'],'.')]=(0,label,'.',root['id']);continue
+            server=(r'\s*(?:服务器\s*)?(?:上|中)?\s*的\s*' if label.endswith('服务器')
+                    else r'\s*服务器\s*(?:上|中)?\s*的\s*')
             pattern=(r'(?<![A-Za-z0-9_.])(?:\\\\|//)?'+re.escape(label)+
-                     r'(?:[/\\]|\s*服务器\s*(?:上|中)?\s*的\s*)')
+                     r'(?:[/\\]|'+server+r')')
             for match in re.finditer(pattern,text):
                 before=text[:match.start()]
                 if before.split() and before.split()[-1].startswith(('http://','https://')):continue

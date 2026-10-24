@@ -6,6 +6,7 @@ there is no Python fact-parser fallback in this test.
 """
 from pathlib import Path
 import sqlite3
+import pytest
 from datetime import datetime, timedelta, timezone
 
 from perfsage import native_unit
@@ -373,10 +374,16 @@ def test_source_clock_alignment_uses_capture_name_before_at_suffix(tmp_path):
     assert identity["source_id"] == "clock"
 
 
-def test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof(tmp_path):
+@pytest.mark.parametrize("end_ns,expected_status,candidate_count", [
+    (1_050_000_000, "fence_frame_not_found", 0),
+    (1_100_000_000, "fence_fixed_lookback_fallback", 1),
+    (1_110_000_000, "fence_fixed_lookback_fallback", 1),
+])
+def test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof(
+        tmp_path, end_ns, expected_status, candidate_count):
     source = _source("fence", FACT_TRACE, execution_id="exec-fence")
     row = dict(source_id="fence", kind="fence-gap", start_ns=1_040_000_000,
-               end_ns=1_050_000_000, platform="aosp", threshold_ms=33.3)
+               end_ns=end_ns, platform="aosp", threshold_ms=33.3)
     result = _execute(tmp_path, [source], kind="fence-gap", rows=[row])
     analysis = result["analysis"]
     quality = analysis["present_fence_quality"][0]
@@ -384,7 +391,13 @@ def test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof(tmp_path
     assert quality["application_match_proof"]["method"] == "fixed_lookback_fallback"
     assert quality["application_match_proof"]["half_open_window"]["start_ns"] == row["start_ns"]
     assert quality["application_match_proof"]["half_open_window"]["end_ns"] == row["end_ns"]
-    assert any(item["status"] == "fence_fixed_lookback_fallback"
+    # The fixture's first UI frame ends at 1.100 s. A fallback search must
+    # not admit that unfinished frame into the window ending at 1.050 s.
+    assert quality["application_match_proof"]["candidate_frame_count"] == candidate_count
+    assert quality["application_frame_count"] == candidate_count
+    assert all(frame["end_ns"] <= end_ns
+               for frame in quality["application_match_proof"]["candidate_frames"])
+    assert any(item["status"] == expected_status
                for item in analysis["external_frame_resolution"])
 
 

@@ -1,12 +1,16 @@
 #include "unit_business.h"
+#include "unit_reduction_inputs.h"
 #include "unit_json.h"
 #include "unit_completion.h"
 #include "unit_grouping.h"
 #include "unit_frame_explanations.h"
+#include "unit_oh_frame_diagnosis.h"
 #include "unit_supplementary_explanations.h"
+#include "trace_source_metadata.h"
 #include "unit_buffer_dependencies.h"
 #include "unit_optimization_advisor.h"
 #include "unit_conclusion_impact.h"
+#include "frequency_conclusion_impact.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -116,14 +120,14 @@ V compact_count(double value){
 
 // The application lens is an aggregate of extracted facts, not a second root
 // decision. Keep its availability counts distinct from explanation coverage.
-V application_resource_lenses(const V& findings){
+V application_resource_lenses(const FindingRowReader& findings){
     using Items=std::map<std::string,double>;
     struct Side {std::map<std::string,Items> values;std::map<std::string,I> available;I count=0;};
     std::map<std::string,std::map<std::string,Side>> applications;
     const std::map<std::string,std::string> units{{"compute_supply","jank frame with extracted supply"},
         {"high_load_threads","equivalent big-core ms"},{"frame_func_info","exclusive running ms"},
         {"blocking_threads","blocking contribution ms"},{"io_file","filemap event count"},{"caller","affected jank frames"}};
-    for(const auto& finding:rows(findings)){
+    for(const auto& finding:findings){
         if(f(finding,"metric_kind").text()!="jank")continue;
         std::string app;for(const auto* key:{"application","app","app_name"}){app=f(f(finding,"scope"),key).text();if(!app.empty())break;}
         if(app.empty())continue;
@@ -223,32 +227,68 @@ std::string physical_execution_identity(const Value& source,const Value& scope) 
 }
 
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control){
+    project_native_frame_explanations(analysis,manifest,control,{});
+}
+void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,std::string_view workspace){
     const auto& input=f(analysis,"findings");if(!std::holds_alternative<A>(input.data))return;
+    ArrayFindingEditor findings(analysis["findings"]);
+    project_native_frame_explanations(analysis,manifest,control,workspace,findings);
+}
+void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,
+        std::string_view workspace,FindingRowEditor& findings){
+    {
+    // Producer populations are temporary. Release them before the final gate
+    // and optimization portfolio allocate their own population-wide output.
     Value policy=f(f(manifest,"config"),"analysis_policy");if(!std::holds_alternative<O>(policy.data))policy=O{};
     policy["_constraints"]=fallback(f(f(manifest,"config"),"constraints"),O{});
-    for(auto& finding:analysis["findings"].items()){
+    findings.transform([&](Value& finding){
         if(f(finding,"constraints").null())finding["constraints"]=policy.at("_constraints");
         if(f(finding,"supplementary_policy").null())finding["supplementary_policy"]=fallback(f(finding,"analysis_policy"),policy);
-    }
-    const auto common=supplementary_frame_explanations(input,policy,control);
-    if(!std::holds_alternative<O>(common.data))throw std::runtime_error("native frame explanation producer returned a non-object population");
-    Value audits=O{};
+    });
+    // Global cohort/reference passes remain intact. Only completed per-ID
+    // producer rows spill; no complete common/work/audit population is decoded
+    // alongside the findings. Legacy embedded calls retain in-memory storage.
+    const bool spill=!workspace.empty();
+    ReductionRowMap common(control,workspace,spill),work(control,workspace,spill),audits(control,workspace,spill);
+    const auto phase=[&](const char* name){
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("native frame explanation cancelled");
+        if(control.progress)control.progress->enter(name);
+    };
+    phase("explanation_common");
+    supplementary_frame_explanations_to(findings,policy,control,
+        [&](const std::string& id,Value row){common.put(id,row);},workspace);
     const auto history=effective_frame_marker_history(f(manifest,"frame_marker_history"),
         f(manifest,"frame_marker_batches"),f(f(f(analysis,"comparison_contract"),"frame_matching"),"marker_profiles"));
-    const auto work=frame_work_explanations(input,history,policy,control,&audits);
-    for(auto& finding:analysis["findings"].items()){
-        if(!frame_explanation_target(finding))continue;
+    phase("explanation_work");
+    frame_work_explanations_to(findings,history,policy,control,
+        [&](const std::string& id,Value row){work.put(id,row);},
+        [&](const std::string& id,Value row){audits.put(id,row);});
+    phase("explanation_merge");
+    findings.transform([&](Value& finding){
+        if(!frame_explanation_target(finding))return;
         const auto id=f(finding,"observation_id").text();
-        Value causes=fallback(f(common,id),A{});
+        Value causes=common.get(id).value_or(V(A{}));
         // Typed producer-wait intervals own this supplementary ID; retain old
         // point explanations as merged evidence without using their wall time.
         causes=merge_frame_explanations(buffer_dependency_explanations(finding,control),causes,finding,control);
-        if(const auto additions=work.find(id);additions!=work.end())
-            causes=merge_frame_explanations(causes,additions->second,finding,control);
+        if(const auto additions=work.get(id))
+            causes=merge_frame_explanations(causes,*additions,finding,control);
+        auto oh=diagnose_oh_frame(finding,control);
+        if(!oh.detail.null()) {
+            finding["oh_frame_diagnosis"]=std::move(oh.detail);
+            // Preserve every established supplementary producer's decision.
+            // Existing stage IDs gain detail in the independent diagnosis;
+            // only previously absent explanations append after the old order.
+            std::set<std::string> existing;
+            for(const auto& cause:causes.items())existing.insert(f(cause,"root_cause_id").text());
+            for(auto& cause:oh.explanations.items())
+                if(existing.insert(f(cause,"root_cause_id").text()).second)causes.push(std::move(cause));
+        }
         project_blocking_evidence(causes,finding,control);
         const auto minimum=perfsage::unit::scoped_impact_threshold(finding);
         A admitted,rejected;
         for(auto cause:causes.items()) {
+            const bool frequency_source=perfsage::analysis::frequency_source_explanation(cause);
             const auto& milliseconds=f(cause,"impact_duration_ms");
             const auto& nanoseconds=f(cause,"impact_duration_ns");
             double measured=-1;
@@ -257,13 +297,13 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
             else if(const auto* value=std::get_if<double>(&milliseconds.data))measured=std::round(*value*1e6);
             else if(const auto* value=std::get_if<I>(&milliseconds.data))measured=double(*value)*1e6;
             if(f(cause,"impact_kind").text()=="estimated"||f(cause,"impact_kind").text()=="upper_bound")measured=-1;
-            cause["impact_threshold_ns"]=minimum;
-            if(!std::isfinite(measured)||measured<minimum) {
+            cause["impact_threshold_ns"]=frequency_source?f(f(cause,"investigation_detail"),"minimum_impact_ns"):V(minimum);
+            if(!frequency_source&&(!std::isfinite(measured)||measured<minimum)) {
                 cause["impact_admission"]=measured>=0?"below_threshold":"not_quantified";
                 cause["status"]="insufficient";
                 rejected.push_back(std::move(cause));continue;
             }
-            cause["impact_admission"]="admitted";
+            cause["impact_admission"]=frequency_source?"frequency_source_model":"admitted";
             cause["impact_ratio"]=measured/double(f(finding,"end_ns").integer()-f(finding,"start_ns").integer());
             if(f(cause,"scheduler_state").null()) {
                 const auto& state=f(f(cause,"state_hypothesis"),"state");
@@ -282,17 +322,26 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
             const auto& primary=rows(f(finding,"hypotheses"));
             const bool confirmed=std::any_of(primary.begin(),primary.end(),[](const V& row){
                 return f(row,"status").text()=="supported";});
-            if(confirmed||!rows(f(finding,"native_frame_explanations")).empty()) {
+            const bool specific=std::any_of(rows(f(finding,"native_frame_explanations")).begin(),
+                rows(f(finding,"native_frame_explanations")).end(),[](const V& row){
+                    return !perfsage::analysis::frequency_source_explanation(row)||f(row,"status").text()=="supported";
+                });
+            if(confirmed||specific) {
                 finding["frame_local_conclusion"]["eligible"]=false;
                 finding["frame_local_conclusion"]["status"]="insufficient";
                 finding["frame_local_conclusion"]["reason"]="published_specific_explanation_has_priority";
             }
         }
-        finding["native_frame_explanation_audit"]=f(audits,id).null()?V(A{}):V(A{f(audits,id)});
+        const auto audit=audits.get(id);
+        finding["native_frame_explanation_audit"]=!audit||audit->null()?V(A{}):V(A{*audit});
+    });
     }
-    for(auto& finding:analysis["findings"].items())grouping::project_conclusion_display(finding);
-    project_optimization_advice(analysis["findings"],control,f(manifest,"sources"));
-    analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
+    findings.transform([&](Value& finding){
+        facts::gate_trace_finding(finding,f(f(finding,"query_coverage"),"trace_integrity"));
+        grouping::project_conclusion_display(finding);
+    });
+    project_optimization_advice(findings,control,f(manifest,"sources"));
+    analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control,findings);
     analysis["analysis_execution_contract"]="native-complete-unit/1";
 }
 
@@ -400,6 +449,9 @@ Value metric_comparison_contract(const Value& metrics,const Value& context,bool 
 }
 
 Value metric_ledgers(const Value& metrics,const Value& contract,const Value& findings){
+    return metric_ledgers(metrics,contract,ArrayFindingReader(findings));
+}
+Value metric_ledgers(const Value& metrics,const Value& contract,const FindingRowReader& findings){
     std::map<std::string,A> kinds;std::map<std::string,const V*> by_metric;
     for(const auto& metric:rows(metrics)){kinds[f(metric,"metric_kind").text()].push_back(metric);by_metric[f(metric,"metric_id").text()]=&metric;}
     O by_kind,normalized_by_kind,transition_by_kind;V normalized;V overall=O{{"status","multiple_metric_kinds"},{"kinds",A{}}};
@@ -442,7 +494,7 @@ Value metric_ledgers(const Value& metrics,const Value& contract,const Value& fin
         for(const auto& metric:rows(metrics))if(!paired.count(f(metric,"metric_id").text()))transitions["unmatched"].push(O{{"side",f(metric,"side")},{"sample_id",f(metric,"sample_id")},{"metric_id",f(metric,"metric_id")}});
         transitions["positive_change"]=compact_count(positive);transitions["negative_change"]=compact_count(negative);
     }
-    A mechanisms;for(const auto& finding:rows(findings))for(const auto& hypothesis:rows(f(finding,"hypotheses"))){
+    A mechanisms;for(const auto& finding:findings)for(const auto& hypothesis:rows(f(finding,"hypotheses"))){
         if(f(hypothesis,"source").text()=="llm"||f(hypothesis,"mechanism").text()=="llm_candidate")continue;
         const auto side=f(finding,"side").text(),metric=f(finding,"metric_id").text();const auto found=category.find({side,metric});
         const auto cat=found==category.end()?"unmatched":found->second;auto status=fallback(f(hypothesis,"status"),"insufficient");
@@ -481,12 +533,12 @@ Value model_population(const Value& sources,const Value& metrics){
         {"target_sources",std::move(targets)},{"unmeasured_source_ids",std::move(unmeasured)}};
 }
 
-void project_external_tool_summary(Value& analysis,const Value& config){
+static void project_external_tool_summary_rows(Value& analysis,const Value& config,const FindingRowReader& findings){
     V codrax=O{{"enabled",truth(f(f(config,"codrax"),"enabled"))},{"eligible",0},{"submitted",0},
         {"succeeded",0},{"supported",0},{"candidate",0},{"unknown",0},{"failed",0},
         {"cache_hits",0},{"deferred",0},{"results",A{}},{"ineligible_reasons",O{}}};
     std::map<std::string,V> conversions;
-    for(const auto& finding:rows(f(analysis,"findings"))){
+    for(const auto& finding:findings){
         if(truth(codrax.at("enabled"))&&!f(finding,"codrax_eligibility").null()){
             const auto& eligibility=f(finding,"codrax_eligibility");
             if(truth(f(eligibility,"eligible")))codrax["eligible"]=codrax.at("eligible").integer()+1;
@@ -524,8 +576,14 @@ void project_external_tool_summary(Value& analysis,const Value& config){
 }
 
 void project_business_result(Value& analysis,const Value& manifest){
+    project_business_result(analysis,manifest,ArrayFindingReader(f(analysis,"findings")));
+}
+void project_external_tool_summary(Value& analysis,const Value& config){
+    project_external_tool_summary_rows(analysis,config,ArrayFindingReader(f(analysis,"findings")));
+}
+void project_business_result(Value& analysis,const Value& manifest,const FindingRowReader& findings){
     const auto& config=f(manifest,"config");const auto& metrics=f(analysis,"metrics");
-    analysis["application_resource_lenses"]=application_resource_lenses(f(analysis,"findings"));
+    analysis["application_resource_lenses"]=application_resource_lenses(findings);
     analysis["analysis_execution_contract"]="native-complete-unit/1";
     // Adapt location-resolution receipts to the existing per-metric public
     // envelope. Frame association stays separate from locating an explicit
@@ -563,7 +621,7 @@ void project_business_result(Value& analysis,const Value& manifest){
     analysis["problem_aggregation_version"]="supported-mechanism-overview/1";
     analysis["analysis_mode"]=baseline?"comparison":"single_dataset";
     analysis["jank_detection"]=f(config,"jank_detection");
-    project_external_tool_summary(analysis,config);
+    project_external_tool_summary_rows(analysis,config,findings);
     I healthy=0,uncertain=0,baseline_omitted=0;
     for(const auto& source:rows(f(analysis,"sources"))){
         healthy+=f(source,"side").text()=="target"&&(f(source,"root_cause_analysis_skipped").text()=="target_no_jank"||f(source,"analysis_skipped").text()=="target_no_jank");
@@ -598,7 +656,7 @@ void project_business_result(Value& analysis,const Value& manifest){
     const auto metric_contract=metric_comparison_contract(metrics,f(manifest,"comparison_context"),baseline);
     for(const auto& [name,value]:std::get<O>(metric_contract.data))contract[name]=value;
     analysis["comparison_contract"]=std::move(contract);
-    analysis["ledgers"]=metric_ledgers(metrics,f(analysis,"comparison_contract"),f(analysis,"findings"));
+    analysis["ledgers"]=metric_ledgers(metrics,f(analysis,"comparison_contract"),findings);
     const bool legacy_unknown=truth(f(analysis,"legacy_checkpoint"))&&!rows(f(analysis,"sources")).empty()&&
         std::all_of(rows(f(analysis,"sources")).begin(),rows(f(analysis,"sources")).end(),[](const V& source){return f(source,"status").null();});
     assess_run_completion(analysis);

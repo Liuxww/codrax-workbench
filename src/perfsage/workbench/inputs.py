@@ -211,11 +211,9 @@ class UploadSink:
             # Project byte admission is independent of the service SQL writer.
             if self.reserved_size is not None and self.size+len(block)>self.reserved_size:
                 raise WorkbenchError('version_content_changed',409)
-            if not self.serialize_stream_writes and self.reserved_size is None:
-                with self.store.db() as db:self._check_capacity(db,len(block))
             from contextlib import nullcontext
             with (self._capacity_guard() if self.reserved_size is None else nullcontext()):
-                if self.serialize_stream_writes:
+                if self.reserved_size is None:
                     with self.store.db() as db:self._check_capacity(db,len(block))
                 self.stream.write(block)
                 self.stream.flush()
@@ -317,17 +315,18 @@ class UploadSink:
         """Build the potentially large request before writer admission."""
         request=dict(sources=[dict(asset_id=self.asset_id,side=self.side,kind=self.kind)],limits=self.limits)
         if context and len(context)>4:request['sources'][0]['context_key']=context[4]
-        if not context:return None,encode(request)
+        if not context:return None,encode(request),False
         with self.store.db() as db:
             dataset=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
                                (context[0],self.project_id)).fetchone()
         if not dataset:raise WorkbenchError('cancelled',409)
         original=dataset['request'];prior=json.loads(original)
+        missing_inputs=bool(prior.get('input_reconciliation',{}).get('missing_asset_ids'))
         prior.setdefault('sources',[]).extend(request['sources'])
         prior.setdefault('version_completed' if version_context else 'link_completed',{})[context[3]]=self.asset_id
         if version_context and len(version_context)>5:
             prior.setdefault('version_verification',{})[context[3]]=version_context[5]
-        return original,encode(prior)
+        return original,encode(prior),missing_inputs
 
     def finish(self, version_context=None, dataset_context=None, *, cancelled=None):
         context=version_context or dataset_context
@@ -353,7 +352,7 @@ class UploadSink:
                 with gate:
                     for revision_attempt in range(8):
                         if cancelled is not None:_check_cancel(cancelled)
-                        original,request_text=self._registration_snapshot(context,version_context)
+                        original,request_text,missing_inputs=self._registration_snapshot(context,version_context)
                         with self.store.db(write=True,**admission) as db:
                             account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
                             if not account or not account['enabled']:
@@ -364,12 +363,15 @@ class UploadSink:
                             if context:
                                 dataset_id,job_id,attempt,object_key=context[:4]
                                 job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
-                                dataset=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
+                                dataset=db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
                                 if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
                                     raise WorkbenchError('cancelled',409)
-                                from .dataset_deletion import require_available
-                                require_available(db,{},dataset_id)
+                                from .dataset_deletion import require_available_state
+                                # Status is fresh; the scalar missing-input flag is only
+                                # authoritative while its exact JSON snapshot still matches.
+                                require_available_state(dataset['status'])
                                 if dataset['request']!=original:continue
+                                require_available_state(dataset['status'],missing_inputs)
                                 self.dataset_id=dataset_id
                             self._check_stored_capacity(db,disk)
                             os.replace(self.temporary, self.destination)

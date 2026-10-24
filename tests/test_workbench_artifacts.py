@@ -69,7 +69,9 @@ def test_only_confirmed_current_authorized_attempt_publishes(service):
     with store.db() as db:assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==0
     with store.db(write=True) as db:db.execute('UPDATE jobs SET cancel_requested=0')
     publish_job(store,'job',result,attempt=1);publish_job(store,'job',result,attempt=1)
-    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==2
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==3
+        assert db.execute('SELECT COUNT(*) FROM report_indexes').fetchone()[0]==1
 
 
 def test_direct_online_sandbox_and_download_is_attachment(service):
@@ -117,6 +119,8 @@ def test_analysis_json_is_internal_even_for_direct_download(service,kind):
     with store.db() as db:internal=db.execute("SELECT id FROM artifacts WHERE name='analysis.json'").fetchone()[0]
     assert client.get('/api/workbench/v1/artifacts/'+internal+'/download').status_code==404
     assert client.get('/api/workbench/v1/artifacts/'+internal+'/online').status_code==404
+    with store.db() as db:index=db.execute("SELECT id FROM artifacts WHERE name='report-query.sqlite3'").fetchone()[0]
+    assert client.get('/api/workbench/v1/artifacts/'+index+'/download').status_code==404
 
 
 def test_job_progress_is_shared_by_list_and_detail(service):

@@ -1,7 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync('static/report.js','utf8');
 const panel={hidden:true},list={innerHTML:'',closest:()=>panel},count={textContent:''},summary={textContent:''};
-const context={REPORT_DATA:{overview:{}},document:{getElementById:id=>({rootCauseSolutionList:list,
+const context={SHOW_OPTIMIZATION_SOLUTIONS:false,REPORT_DATA:{overview:{}},document:{getElementById:id=>({rootCauseSolutionList:list,
   rootCauseSolutionCount:count,rootCauseSolutionSummary:summary}[id]||null)},
   solutionCardMarkup:row=>`<article>${row.title}</article>`};
 vm.createContext(context);
@@ -14,6 +14,11 @@ for(const rows of [undefined,null,false,[],[null,{}, {title:'empty'}, {code_chan
 const valid={title:'保持已保存建议',recommendation_mode:'verify',actions:[{change:'核对实际调用方'}]};
 const input=[{},valid];const before=JSON.stringify(input);
 context.REPORT_DATA.overview.optimization_solutions=input;
+context.renderSolutions();
+assert.equal(panel.hidden,true);assert.equal(list.innerHTML,'');
+assert.equal(JSON.stringify(input),before);
+// The dormant renderer still supports saved cards when explicitly enabled.
+context.SHOW_OPTIMIZATION_SOLUTIONS=true;
 context.renderSolutions();
 assert.equal(panel.hidden,false);assert.equal(count.textContent,'1');assert(list.innerHTML.includes(valid.title));
 assert.equal(JSON.stringify(input),before);

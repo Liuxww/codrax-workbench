@@ -162,7 +162,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     for(std::size_t i=0;i<sources.entries.size();++i) {
         const auto id=source_id(sources,i);
         if(!id.empty())source_index.emplace(id,i);
-        const auto& desc=sources.entries[i].descriptor;
+        const auto& desc=sources.acquire(i).descriptor;
         const auto side=source_side(sources,i);
         const auto name=first_string(desc,{"test_case_name","test_case","test_scene_name"});
         const auto execution=first_string(desc,{"test_case_execution_id","execution_id","execution"});
@@ -209,7 +209,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
             }
         }
         candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](auto index) {
-            const auto& desc=sources.entries[index].descriptor;
+            const auto& desc=sources.acquire(index).descriptor;
             if(!requested_side.empty()&&requested_side!=source_side(sources,index))return true;
             const auto source_case=first_string(desc,{"test_case_name","test_case","test_scene_name"});
             const auto source_execution=first_string(desc,{"test_case_execution_id","execution_id","execution"});
@@ -442,8 +442,8 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
                 {"scope",operation.scope},{"operation_alignment",O{{"status","matched"},{"reason","matched"}}}};
             const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
             projected["name"]=name==frame_names.end()?V():V(name->second);
-            if(name==frame_names.end()&&(operation.side!="baseline"||plan.comparison_detail_required(index))&&frame.source_index<sources.entries.size()&&sources.entries[frame.source_index].store&&frame.source_call>=0) {
-                const auto& calls=sources.entries[frame.source_index].store->function_rows(frame.tid);
+            if(name==frame_names.end()&&(operation.side!="baseline"||plan.comparison_detail_required(index))&&frame.source_index<sources.entries.size()&&sources.acquire(frame.source_index).store&&frame.source_call>=0) {
+                const auto& calls=sources.acquire(frame.source_index).store->function_rows(frame.tid);
                 if(std::size_t(frame.source_call)<calls.size())projected["name"]=calls[std::size_t(frame.source_call)].name;
             }
             // Timeline samples need only saved frame boundaries and detector
@@ -498,8 +498,8 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
             {"operation_alignment",O{{"status","unmatched"},{"reason",frame_reasons[index]}}}};
         const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
         projected["name"]=name==frame_names.end()?V():V(name->second);
-        if(name==frame_names.end()&&frame.source_index<sources.entries.size()&&sources.entries[frame.source_index].store&&frame.source_call>=0) {
-            const auto& calls=sources.entries[frame.source_index].store->function_rows(frame.tid);
+        if(name==frame_names.end()&&frame.source_index<sources.entries.size()&&sources.acquire(frame.source_index).store&&frame.source_call>=0) {
+            const auto& calls=sources.acquire(frame.source_index).store->function_rows(frame.tid);
             if(std::size_t(frame.source_call)<calls.size())projected["name"]=calls[std::size_t(frame.source_call)].name;
         }
         operation_frame_rows.emplace_back(std::move(projected));
@@ -526,7 +526,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     for(std::size_t source_index=0;source_index<sources.entries.size();++source_index) {
         const auto counts=frame_counts_by_source[source_index];
         if(counts.first==0)continue;
-        const auto& clock=sources.entries[source_index].descriptor.at("clock_alignment");
+        const auto& clock=sources.acquire(source_index).descriptor.at("clock_alignment");
         I bound_records=0;for(const auto& entry:operation_statuses[source_index])bound_records+=entry.second;
         alignment.emplace_back(O{{"source_id",source_id(sources,source_index)},
             {"side",source_side(sources,source_index)},
@@ -583,12 +583,12 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
         for(const auto& link:scope.frame_links)
             baseline_fault_frames.emplace(scope.source_index,link.tid,link.start_ns,link.end_ns);
     }
-    for(const auto& source:sources.entries)if(first_string(source.descriptor,{"side","role"})=="target") {
+    for(const auto& source:sources.loaded())if(first_string(source.descriptor,{"side","role"})=="target") {
         target_seen=true;global_uncertain|=!source.store;
     }
     for(const auto& op:bindings.operations)if(op.side=="target") {
         auto& item=demand[op.identity];
-        item.uncertain|=op.status!="observed"||op.source_index>=sources.entries.size()||!sources.entries[op.source_index].store;
+        item.uncertain|=op.status!="observed"||op.source_index>=sources.entries.size()||!sources.acquire(op.source_index).store;
     }
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
         if((i&1023u)==0)check_cancelled(control);

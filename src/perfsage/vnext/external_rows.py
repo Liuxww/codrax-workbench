@@ -37,15 +37,24 @@ def encode_rows(value,encoder):
 
 class JsonRows(list):
     def __init__(self,summary=None,directory=None):
-        self._file=tempfile.TemporaryFile(mode='w+b',dir=directory)
+        self._file=tempfile.TemporaryFile(mode='w+b',buffering=65536,dir=directory)
         self._spans=[]
         self._summary=summary;self._summaries=[]
 
     def append_row(self,row):
         payload=json.dumps(row,ensure_ascii=False,separators=(',',':')).encode('utf8')
-        self._file.seek(0,2);start=self._file.tell();self._file.write(payload)
+        start=sum(self._spans[-1]) if self._spans else 0
+        # Sequential ingestion need not seek (and flush) the buffered file for
+        # every small row. Reading between appends still restores the end.
+        if self._file.tell()!=start:self._file.seek(start)
+        self._file.write(payload)
         self._spans.append((start,len(payload)))
         if self._summary is not None:self._summaries.append(self._summary(row))
+
+    def reset_rows(self):
+        """Replace owned rows while decoding a later duplicate JSON field."""
+        self._file.seek(0);self._file.truncate()
+        self._spans.clear();self._summaries.clear()
 
     def iter_summaries(self):return iter(self._summaries) if self._summary is not None else iter(self)
 
@@ -54,15 +63,24 @@ class JsonRows(list):
     def __getitem__(self,index):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
         start,length=self._spans[index]
-        self._file.seek(start);return json.loads(self._file.read(length))
+        if self._file.tell()!=start:self._file.seek(start)
+        return json.loads(self._file.read(length))
 
     def __iter__(self):
         for index in range(len(self)):yield self[index]
 
+    def __eq__(self,other):
+        if not isinstance(other,list):return NotImplemented
+        return len(self)==len(other) and all(left==right for left,right in zip(self,other))
+
+    def __ne__(self,other):
+        equal=self.__eq__(other)
+        return NotImplemented if equal is NotImplemented else not equal
+
     def iter_encoded(self):
         """Replay owned compact UTF-8 rows without decoding their JSON objects."""
         for start,length in self._spans:
-            self._file.seek(start)
+            if self._file.tell()!=start:self._file.seek(start)
             yield self._file.read(length).decode('utf8')
 
     def close(self):self._file.close()

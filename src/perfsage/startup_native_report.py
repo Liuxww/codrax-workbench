@@ -83,9 +83,8 @@ def project(result):
         observation=row['observation']
         start=row['start_ns'];end=row['end_ns']
         owned=findings.get(_scope_key(row.get('source_id'),observation),[])
-        costs=[];supplements=[];optimization_proposals=[]
+        costs=[];supplements=[]
         for finding in owned:
-            optimization_proposals.extend(finding.get('native_optimization_proposals') or [])
             primary=finding.get('primary_conclusion') or {}
             if primary.get('status')=='supported' and primary.get('impact_duration_ns') is not None:
                 detail=primary.get('function_detail') or {}
@@ -153,8 +152,9 @@ def project(result):
             flow_analysis=dict(stages=stages,completion_observed='content' in durations),
             startup_causes=costs,supplementary_explanations=supplements,trace_view=view,
             analysis_diagnostics=_analysis_diagnostics(owned),
-            optimization_proposals=optimization_proposals,
             slices=[],execution_tracks=[],startup_comparison=dict(status=row.get('comparison_status','unpaired')))
+        converted.pop('optimization_proposals',None)
+        converted.pop('native_optimization_proposals',None)
         # Older native envelopes retain desktop facts only in observation.
         # Restore their display fields verbatim; absence is not a failed match.
         for field in ('desktop_association','desktop_platform','desktop_application_process_id',

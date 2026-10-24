@@ -31,7 +31,9 @@ class LocalKernelClient <<adapter>> {
   +retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units
   +Python owns input acquisition, durable recovery and report presentation only
   +reduce transient reduction_workspace = task run directory; outside frozen/cache identity
-  +stream ABI 1: bounded 64KiB JSON writer; execute checkpoint to controlled file; reduce through incremental JSON decoding; same size/cancel/ownership contract
+  +legacy stream ABI 1 retains INT_MAX; separately negotiated stream64 ABI 1 permits signed-int64 cumulative bytes with 64KiB callbacks; Python requires capability, full chunk acceptance and integer receipt count, no silent fallback; same cancellation and ownership contract
+  +native reduction consumes completed shard arrays by move after canonical duplicate checks; registered Trace stream reduction stores complete findings and Candidate rows privately, retains computed grouping/history projections, applies sparse edits and streams original rows directly; other global output remains materialized
+  +Trace reduction findings: one-pass ijson decoding into invocation-owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content
 }
 class KernelSession <<C++>> {
   +query(request): FactView
@@ -132,6 +134,13 @@ class ScopePlanner <<C++>> {
   +window_preview_seeds(existing FrameDirectory loop): bounded real overlapping call indices; independent of Fence match; no new root scope
   +observe_application_drawing(source full FrameDirectory, selected main, complete functions coverage): window-application-drawing/1 max half-open gap + existing threshold; no selected-scope/preview absence; window_observation only
   +finalize planned Fence decision at prior copy point: one shared const owner, before public coverage enrichment; no new query
+}
+class OhRsFramePlan <<C++>> {
+  +plan_oh_rs_frames(Store references): independent cycle inventory and anomalous stage scopes
+  +applications: ordered transaction source set; single/multiple/unknown; participation only
+  +complete_oh_rs_frames(common native findings): oh-rs-frame-analysis/1
+  +reduce_oh_rs_frames(verified unit analyses): disjoint RS population; UI unchanged
+  +render scope includes unique real RenderFrame parent and preceding Sync; no temporal-nearest association
 }
 class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
@@ -348,10 +357,12 @@ class NativeUnitOutcome <<value>> {
   +root_cause_display / blocked_subject: native names with original call refs; raw facts retained
   +root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies
   +Fence root categories: explicit native window/source/scope refs; same admitted cause builder; source-window count union; original saved outcomes retained
-  +ABI-1 bounded result publication: shared Value JSON codec; INT_MAX encoded bytes; cancellation/too_large before owner release; no root/statistical changes
+  +ABI-1 buffered and legacy stream publication: INT_MAX encoded bytes; shared Value JSON codec; cancellation/too_large before owner release
+  +stream64 capability/1: additive execute/reduce/owned-checkpoint entries; signed-int64 cumulative bytes; <=65536-byte callbacks; bounded header; unchanged roots/statistics; transport accepted in recorded source snapshot
 }
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts
+  +target_state_intervals_ns: compact existing-scope scheduler triples; no additional Trace query
 }
 class NativeFrameLocalConclusion <<C++>> {
   +authorize(existing absolute kernel result, exact scope, policy): frame-local observation
@@ -386,6 +397,7 @@ class FramePresentationIndex <<C++>> {
   +preserve application ready / display actual end / expected work boundaries
   +observe optional per-layer client composition / bufferless flags; never split shared display cost
   +ambiguous, dropped, incomplete, unknown predictions: no normal classification
+  +source loss_observed prevents positive presentation claims; retain captured SurfaceFrame and integrity receipt
 }
 class BufferReleaseSolution <<C++>> {
   +prepare_buffer_release_change(witnesses, context, control): SolutionEvidence
@@ -471,6 +483,20 @@ class SourceQueryGeneration <<C++>> {
   +raw preview: pin observed key calls and real ancestors within existing 80/8/180/64 budget, then bounded context; explicit per-thread omissions
   +raw display_range: one real bounded prefix query from saved closed key starts, max 3 refresh periods / 100ms; immutable analysis_range; original analysis wake endpoints first
   +immutable source priority_semantics/provenance; never mutate reusable physical Store
+  +runnable-observations/1: bounded ready origin, Ready-to-Running duration and same-last-CPU Running union; no preemption inference or additive impact
+}
+class CpuFrequencyDomains <<native index>> {
+  +source-lifetime immutable policy membership; arbitrary domain count
+  +explicit related_cpus or synchronized complete sequences with unique limit representative; unknown CPUs isolated
+  +per-domain hardware/normal/observed reference provenance; no cross-domain frequency maximum
+  +half-open carried cap states and disjoint cap/ramp/unknown Running savings
+  +normalized bounded frequency columns reuse the existing Running numeric ABI
+}
+class TraceSourceMetadata <<native functions>> {
+  +ingest captured sysfs policy files from trace headers and exported metadata; never read host sysfs
+  +record capture loss separately from measured scheduler coverage
+  +common conclusion integrity gate retains measurements and cause identity; suppress unsupported causal claims
+  +not_reported is not proof of lossless capture; missing policy stays inferred or unknown
 }
 class ComparisonMeasurementBatch <<value>> {
   +analysis_unit.cpp -> measure_comparison_population; comparison-measurements/1 binding
@@ -517,9 +543,42 @@ class ReductionAnalyses <<C++>> {
 }
 class ReductionRowMap <<C++>> {
   +put/get(key): private immutable spill rows; original sorted keys and full conflict checks
+  +64KiB JSON stream writes; checked 64-bit append offsets; failed writes preserve the previous committed key
+  +workspace reduction spills full findings, sparse edits, Candidate/common/work/audit rows; full cohort and last-ID replacement semantics unchanged
   +iterator owns one decoded row; scope views/base scopes/deep requests retain complete unknown fields
   +controlled workspace; delete-on-close; cancellation and IO failures preserve original checkpoints
-  +clear completed payload/index before final business projection; final result still owns its complete object
+  +clear completed payload/index before final business projection; non-finding output remains materialized; finding rows stream directly from private storage
+}
+interface FindingRowReader <<interface>> {
+  +size(): ordered finding count
+  +read(ordinal): synchronous immutable current row
+  +iterate: release current decoded row before advancing
+}
+interface FindingRowEditor <<interface>> {
+  +size(): ordered finding count
+  +read(ordinal): synchronous immutable current row
+  +iterate: release current decoded row before advancing
+  +transform(edit): serial row mutation; no population materialization
+}
+class ReductionFindings <<C++>> {
+  +size(): ordered finding count
+  +read(ordinal): synchronous immutable current row
+  +iterate: release current decoded row before advancing
+  +transform(edit): serial row mutation; no population materialization
+  +append before edits: canonical full-content hash/equality; preserve initial duplicates and first-seen order
+  +private immutable full rows plus sparse set/erase updates; reuse ReductionRowMap; close after writer or on failure
+  +global memory retains ordinals and computed grouping/history features; complete findings and Candidate records stay on disk
+}
+class ArrayFindingReader <<adapter>> {
+  +size(): ordered finding count
+  +read(ordinal): synchronous immutable current row
+  +iterate: release current decoded row before advancing
+}
+class ArrayFindingEditor <<adapter>> {
+  +size(): ordered finding count
+  +read(ordinal): synchronous immutable current row
+  +iterate: release current decoded row before advancing
+  +transform(edit): serial row mutation; no population materialization
 }
 class NativeOwnedOutcome <<adapter>> {
   +explicit call-owned native Value; no global registry or fact cache
@@ -527,11 +586,49 @@ class NativeOwnedOutcome <<adapter>> {
   +write_checkpoint: bounded stream consumes owner; close on success/cancel/error
   +Python retains validation header, not the complete result
 }
+class SourceSet <<C++>> {
+  +entries: stable identities and metadata only
+  +acquire(index): SourceLease through borrowed fact consumption
+  +loaded(): ordered source lease range
+}
+class SourceLease <<C++>> {
+  +borrow SourceEntry metadata and stable Store shell
+  +hold residency token through fact consumption; never escape raw borrowed rows
+}
+class SourceResidency <<C++>> {
+  +pin(index): SourceLease protects borrowed Store and query rows
+  +four idle resident source slots; active leases may exceed count
+  +evict: invalidate source-local indexes before clearing stable Store shell
+  +reopen: original recovery identity and integrity checks; propagate failure
+}
+class ResourceMeasurementIndex <<C++>> {
+  +select(exact half-open scopes): unique original-order event positions
+  +sorted start/max-end segment tree; cooperative cancellation
+  +destroy with source query generation before Store eviction
+}
+class OhFrameDiagnosis <<C++>> {
+  +diagnose_oh_frame(bounded finding facts, cancellation): source-reviewed UI / RS stages
+  +reuse exclusive-load kernel per scheduler axis: innermost classified ancestry; conserve all states
+  +transaction handling sender contribution: exact parent selection / recorded process; shared and unattributed remain separate
+  +node visits / queue batches / skipped drawing: distinct observations; no GPU or presentation claim
+  +append absent supplementary stages only; original primary, constraints and UI statistics unchanged
+}
+class OhFrameDependencyFacts <<C++>> {
+  +append_oh_frame_dependencies(source lease, OH findings): bounded source-call evidence
+  +exact sender uint64 transaction index and RS process; selected/cache/skip stay distinct
+  +cross-composition transaction deferral; no predecessor or lost-frame inference
+  +UiFirst actual production ancestry / wait branch; absent task generation stays unresolved
+  +4096 source entries / 64 rows per kind; saturation disables identity joins; no root queries
+}
+TraceSourceMetadata ..> NativeFactStore : captured policy provenance and trace integrity; common native gate
+SourceQueryGeneration *-- CpuFrequencyDomains : one immutable domain index; bounded common frequency evidence
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
 KernelSession *-- ScopePlanner : 1 planner
 ScopePlanner ..> ContentPathIndex : bounded actual producer associations
+KernelSession ..> OhRsFramePlan : ordinary OH RS population after original UI work
+RuleEngine ..> OhRsFramePlan : reuse common measurement and investigation for independent RS stage scopes
 RuleEngine ..> OptimizationAdvisor : post-admission additive candidates; preserve roots and budgets
 OptimizationAdvisor ..> OptimizationKnowledge : reviewed solution recipes and counterexamples
 ScopePlanner ..> FramePresentationIndex : bounded actual producer associations
@@ -607,5 +704,21 @@ LocalKernelClient *-- ReductionInputStore : call-scoped verified byte snapshots;
 ReductionAnalyses --> ReductionInputStore : current document or selected fields only
 ReductionInputStore ..> NativeUnitOutcome : verified checkpoint sections; original durable bytes unchanged
 LocalKernelClient *-- ReductionRowMap : global row payload spill; stable sorted key index
+LocalKernelClient *-- ReductionFindings : owns complete rows through final 64KiB output stream
+ReductionFindings *-- ReductionRowMap : immutable evidence plus sparse updates; existing private IO lifecycle
+FindingRowEditor ..|> FindingRowReader : shared read contract
+ReductionFindings ..|> FindingRowEditor : one decoded finding at a time
+ArrayFindingReader ..|> FindingRowReader : borrow original rows for explicit materialized callers
+ArrayFindingEditor ..|> FindingRowEditor : same computation without disk transport
 LocalKernelClient *-- NativeOwnedOutcome : tool units retain one complete native result until checkpoint stream
+SourceSet *-- SourceResidency : invocation-owned verified facts
+SourceSet ..> SourceLease : pin through borrowed row use
+SourceResidency *-- NativeFactStore : stable shells; evict idle rows after index invalidation
+SourceLease ..> SourceResidency : active pin prevents eviction
+SourceQueryGeneration *-- ResourceMeasurementIndex : lazy time family index; discard on eviction
+ResourceMeasurementIndex ..> NativeFactStore : original-order half-open candidates
+NativeFrameWorkFacts ..> OhFrameDiagnosis : bounded measured calls and scheduler axes
+OhFrameDiagnosis ..> NativeFrameSupplementary : append-only shared admission; original primary retained
+OhRsFramePlan ..> OhFrameDiagnosis : independent RS findings use same stage diagnosis
+OhFrameDependencyFacts ..> OhFrameDiagnosis : saved facts; original primary and UI metrics unchanged
 @enduml

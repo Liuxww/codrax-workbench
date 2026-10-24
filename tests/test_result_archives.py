@@ -39,6 +39,40 @@ def test_indexed_result_archive_restores_readable_standalone_file(service,tmp_pa
     finally:manager.pool.shutdown(wait=True)
 
 
+def test_report_query_index_is_resealed_after_verified_archive_restore(service,tmp_path):
+    from perfsage.workbench.report_index import query_published,NAME
+    store,_,_,manager,job,actor=setup_archive(service,tmp_path,indexed=True)
+    try:
+        with store.db() as db:
+            report=dict(db.execute("SELECT * FROM artifacts WHERE name='report.html'").fetchone())
+            index=dict(db.execute('SELECT * FROM artifacts WHERE name=?',(NAME,)).fetchone())
+            before=db.execute('SELECT identities FROM report_indexes WHERE artifact_id=?',(index['id'],)).fetchone()[0]
+        assert query_published(store,job,report,'保存结果')['status']=='ready'
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        assert not Path(index['path']).exists()
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+        with store.db() as db:
+            after=db.execute('SELECT identities FROM report_indexes WHERE artifact_id=?',(index['id'],)).fetchone()[0]
+        assert after!=before
+        assert query_published(store,job,report,'保存结果')['status']=='ready'
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_full_backup_restore_keeps_query_index_readable(service,tmp_path):
+    from perfsage.workbench.operations import backup,restore
+    from perfsage.workbench.storage import Store
+    from perfsage.workbench.report_index import query_published
+    store,_,_,manager,job,_=setup_archive(service,tmp_path,indexed=True)
+    try:
+        archive=tmp_path.parent/(tmp_path.name+'-index-backup.zip')
+        clone=tmp_path.parent/(tmp_path.name+'-index-clone')
+        backup(store,archive,full=True);restore(archive,clone)
+        restored=Store(clone).initialize()
+        with restored.db() as db:report=dict(db.execute("SELECT * FROM artifacts WHERE name='report.html'").fetchone())
+        assert query_published(restored,job,report,'保存结果')['status']=='ready'
+    finally:manager.pool.shutdown(wait=True)
+
+
 def wait(manager,store):
     deadline=time.monotonic()+10
     while True:
@@ -219,7 +253,7 @@ def test_old_schema_migrates_without_losing_artifacts_and_interruption_can_retry
         db.execute('DROP TABLE result_archives');db.execute('PRAGMA user_version=1')
     Store(store.root).initialize()
     with store.db(write=True) as db:
-        assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==2
+        assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==3
         from perfsage.workbench.storage import SCHEMA_VERSION
         assert db.execute('PRAGMA user_version').fetchone()[0]==SCHEMA_VERSION
         db.execute("INSERT INTO result_archives(job_id,state,updated) VALUES('job','archiving',0)")
@@ -244,7 +278,7 @@ def test_archived_result_survives_metadata_backup_restore(service,tmp_path):
         try:
             with restored.db() as db:
                 assert summary(db,'job')['state']=='archived'
-                assert db.execute("SELECT COUNT(*) FROM artifacts WHERE state='archived'").fetchone()[0]==2
+                assert db.execute("SELECT COUNT(*) FROM artifacts WHERE state='archived'").fetchone()[0]==3
             cloned_manager.submit(job,'load-results',actor);assert wait(cloned_manager,restored)=='local'
             with restored.db() as db:rows=db.execute("SELECT path FROM artifacts WHERE state='published'").fetchall()
             assert all(Path(row['path']).is_file() and clone in Path(row['path']).parents for row in rows)

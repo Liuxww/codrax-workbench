@@ -138,3 +138,47 @@ def test_dropped_surface_without_display_token_is_still_observed(tmp_path):
     result,_=analyze(tmp_path,path)
     assert layer(result)['presentation_status']=='dropped'
     assert layer(result)['presentation_claim'] is False
+
+
+@pytest.mark.parametrize('begin,end', [(0, 0), (0, 3), (5, 5), (5, 8)])
+def test_capture_loss_gates_positive_presentation_without_hiding_surface(tmp_path, begin, end):
+    loss = end - begin
+    path=database(tmp_path/'capture-loss.db')
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE stats(name TEXT,idx INTEGER,severity TEXT,value INTEGER)')
+        db.executemany('INSERT INTO stats VALUES(?,0,?,?)', [
+            ('ftrace_cpu_overrun_begin','data_loss',begin),
+            ('ftrace_cpu_overrun_end','data_loss',end)])
+    result,_=analyze(tmp_path,path)
+    row=layer(result)
+    assert row['surface_frame']['id']==100
+    assert row['presentation_claim'] is (loss==0)
+    if loss:
+        assert row['presentation_status']=='unresolved'
+        assert row['reason']=='trace_capture_integrity_incomplete'
+        assert row['trace_integrity']['status']=='loss_observed'
+
+
+@pytest.mark.parametrize('converted', [False, True])
+def test_capture_metadata_recovery_rejects_older_sqlite_parser_identity(tmp_path, converted):
+    from copy import deepcopy
+    path=database(tmp_path/('capture.perfetto-trace' if converted else 'recovery-loss.db'))
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE stats(name TEXT,idx INTEGER,severity TEXT,value INTEGER)')
+        db.executemany('INSERT INTO stats VALUES(?,0,?,?)', [
+            ('ftrace_cpu_overrun_begin','data_loss',5),
+            ('ftrace_cpu_overrun_end','data_loss',8)])
+    source=_source('perfetto',path,format='perfetto_trace' if converted else 'trace_streamer_db',platform='aosp',
+                   sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    original=_execute(tmp_path,[source],input_assets=[dict(source,format='trace_streamer_db',
+        cache_directory=str(tmp_path/'facts'))])
+    asset=original['continuation']['assets'][0]
+    assert asset['identity']['parser']['sqlite_metadata_fields']=='capture-integrity/1'
+    recovered=_execute(tmp_path,[source],input_assets=[deepcopy(asset)])
+    assert layer(recovered['analysis'])==layer(original['analysis'])
+    assert layer(recovered['analysis'])['presentation_claim'] is False
+    legacy=deepcopy(asset)
+    del legacy['identity']['parser']['sqlite_metadata_fields']
+    rejected=_execute(tmp_path,[source],input_assets=[legacy])
+    assert rejected['analysis']['sources'][0]['status']=='failed'
+    assert 'identity does not match' in rejected['analysis']['sources'][0]['error']

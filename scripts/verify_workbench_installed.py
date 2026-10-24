@@ -7,54 +7,104 @@ or browser is opened. Credentials remain in memory.
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import platform
 import re
 import secrets
 import sys
 import time
 
+# Exact root paths only. Nested names may be business facts or recovery identity.
 EXCLUDED = {'run_id', 'run_dir', 'output_dir', 'workspace', 'created', 'updated',
             'created_at', 'updated_at', 'generated_at', 'generation_time',
-            'elapsed_seconds', 'elapsed_ms', 'duration_seconds', 'trace_url',
+            'elapsed_seconds', 'elapsed_ms', 'stage_metrics', 'trace_url',
             'report_path', 'analysis_path', 'output_path', 'artifact_base_url',
             'artifact', 'trace_cache', '_codrax_index', '_codrax_index_start',
-            'analysis_fingerprint', 'analysis_unit_identity', 'unit_identity', '_workspace'}
+            'analysis_fingerprint', '_workspace'}
 ACCESS_EXCLUDED={'evidence_refs','local_trace','trace_url','baseline_trace_url','file_url',
-                 'source_path','trace_path','path','run_dir','workspace'}
+                 'base_trace_url','source_path','trace_path','path','run_dir','workspace'}
 
 
-def download_business(value):
-    """Compare analytical values after documented download access redaction."""
-    if isinstance(value,list):return [download_business(x) for x in value]
-    if isinstance(value,dict):return {k:download_business(v) for k,v in value.items() if k not in ACCESS_EXCLUDED}
-    if isinstance(value,str) and (value.startswith(('file:','/')) or re.match(r'^[A-Za-z]:[\\/]',value)):
+def _viewer(value):
+    if not isinstance(value,str) or any(c.isspace() or ord(c)<32 for c in value):return ''
+    try:
+        parsed=urlsplit(value)
+        return value if parsed.scheme in ('http','https') and parsed.hostname else ''
+    except ValueError:return ''
+
+
+def _download_projection(value,label=False):
+    """Model the download access contract; retain keys and supplied HTTP links."""
+    if isinstance(value,list):return [_download_projection(x,label) for x in value]
+    if isinstance(value,dict):
+        result={}
+        for key,item in value.items():
+            if key=='evidence_refs':
+                result[key]=[url for ref in item if (url:=_viewer(ref))] if isinstance(item,list) else []
+            elif key in ('trace_url','baseline_trace_url','base_trace_url'):result[key]=_viewer(item)
+            elif key in ACCESS_EXCLUDED:result[key]=''
+            else:result[key]=_download_projection(item,
+                key in ('name','title','resolved_title') or key.endswith(('_name','_names')))
+        return result
+    if not label and isinstance(value,str) and (value.startswith(('file:','/')) or re.match(r'^[A-Za-z]:[\\/]',value)):
         return value.replace('\\','/').rsplit('/',1)[-1]
     return value
 
 
-def semantic(value, identities=None):
+def _typed(value):
+    if isinstance(value,dict):return ('dict',tuple(sorted((k,_typed(v)) for k,v in value.items())))
+    if isinstance(value,list):return ('list',tuple(_typed(v) for v in value))
+    if isinstance(value,float):
+        if not math.isfinite(value):raise ValueError('non-finite comparison number')
+        return ('float',value.hex())
+    return (type(value).__name__,value)
+
+
+def download_business(value):
+    """Typed business comparison after the separately declared access projection."""
+    return _typed(_download_projection(value))
+
+
+def semantic(value, identities=None, _path=()):
+    """Typed comparison tree; exceptions are scoped to known result paths.
+
+    Current-run history aliases and generated group IDs are the existing
+    cross-entry equivalences. Unrelated nested fields are never removed.
+    """
     if identities is None:
         identities = {'current_run': value.get('run_id') if isinstance(value, dict) else None,
                       'current_fingerprint': value.get('analysis_fingerprint') if isinstance(value, dict) else None}
-    if isinstance(value, list): return [semantic(x, identities) for x in value]
+        if isinstance(value,dict):
+            for field in ('groups','formal_groups'):
+                for row in value.get(field) or []:
+                    for key in ('problem_id','problem_revision_id'):
+                        item=row.get(key)
+                        if isinstance(item,str) and item:
+                            mapping=identities.setdefault(key,{})
+                            mapping.setdefault(item,key+'-'+str(len(mapping)))
+    if isinstance(value, list):
+        return ('list',tuple(semantic(x,identities,_path+(i,)) for i,x in enumerate(value)))
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            if key in EXCLUDED: continue
-            if key == 'history_dataset_id' and item and item == identities.get('current_run'):
-                result[key] = 'current_run'
+            path=_path+(key,)
+            if not _path and key in EXCLUDED: continue
+            if path==('deep_investigation_plan','history_dataset_id') and item and item == identities.get('current_run'):
+                result[key] = ('current_run',)
                 continue
-            if key == 'history_evidence_snapshot' and item and item == identities.get('current_fingerprint'):
-                result[key] = 'current_analysis'
+            if path==('deep_investigation_plan','history_evidence_snapshot') and item and item == identities.get('current_fingerprint'):
+                result[key] = ('current_analysis',)
                 continue
-            if key in ('problem_id', 'problem_revision_id') and item:
+            if (len(path)==3 and path[0] in ('groups','formal_groups') and isinstance(path[1],int)
+                    and key in ('problem_id', 'problem_revision_id') and isinstance(item,str) and item):
                 mapping = identities.setdefault(key, {})
-                result[key] = mapping.setdefault(item, key + '-' + str(len(mapping)))
-            else: result[key] = semantic(item, identities)
-        return result
-    return value
+                result[key] = ('generated_group_identity',mapping.setdefault(item,key+'-'+str(len(mapping))))
+            else: result[key] = semantic(item, identities,path)
+        return ('dict',tuple(sorted(result.items())))
+    return _typed(value)
 
 
 def fixture(kind='trace', frames=1):
@@ -114,8 +164,12 @@ def verify(workspace, output, timeout=600, crash=True):
     os.chdir(workspace)
     report = dict(schema='workbench-installed/1', status='running', installed_package=str(package),
         executable=sys.executable, prefix=sys.prefix, cwd=str(Path.cwd()), platform=platform.platform(),
-        comparison_exclusions=sorted(EXCLUDED), identity_normalization=['problem_id','problem_revision_id'],
-        download_access_exclusions=sorted(ACCESS_EXCLUDED),download_absolute_paths='basename projection',
+        comparison_exclusions=['/'+key for key in sorted(EXCLUDED)],
+        identity_normalization=['/groups/*/problem_id','/groups/*/problem_revision_id',
+            '/formal_groups/*/problem_id','/formal_groups/*/problem_revision_id',
+            '/deep_investigation_plan/history_dataset_id (current run only)',
+            '/deep_investigation_plan/history_evidence_snapshot (current analysis only)'],
+        download_access_projection=sorted(ACCESS_EXCLUDED),download_absolute_paths='basename except labels',
         retained='frame/event times, durations_ms, roots/order, findings, coverage, influence and evidence',
         checks=[], crash={'requested':crash, 'lease_wait_limit_seconds':120})
     write(output, report)

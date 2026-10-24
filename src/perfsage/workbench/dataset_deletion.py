@@ -13,13 +13,21 @@ UNAVAILABLE={'deleting','deletion_failed','deleted'}
 STOPPED={'completed','partial','failed','cancelled','recovery_required'}
 
 
+def require_available_state(status,missing_inputs=False):
+    """Check a scalar state projection from an unchanged request snapshot."""
+    if status in UNAVAILABLE:raise WorkbenchError('dataset_deleted',409)
+    if missing_inputs:
+        raise WorkbenchError('input_missing',409,message='原始输入文件已缺失，请重新接入数据；历史报告仍保留。')
+
+
 def require_available(db,request,dataset_id=None,*,allow_missing_inputs=False):
     ids=set(request.get('dataset_ids') or [])|({dataset_id} if dataset_id else set())
     for value in ids:
         row=db.execute('SELECT status,request FROM datasets WHERE id=?',(value,)).fetchone()
-        if row and row['status'] in UNAVAILABLE:raise WorkbenchError('dataset_deleted',409)
-        if row and not allow_missing_inputs and json.loads(row['request']).get('input_reconciliation',{}).get('missing_asset_ids'):
-            raise WorkbenchError('input_missing',409,message='原始输入文件已缺失，请重新接入数据；历史报告仍保留。')
+        if row:
+            missing=(row['status'] not in UNAVAILABLE and not allow_missing_inputs and
+                     json.loads(row['request']).get('input_reconciliation',{}).get('missing_asset_ids'))
+            require_available_state(row['status'],missing)
 
 
 def _users(db,dataset_id):

@@ -9,11 +9,12 @@
 #include <vector>
 
 namespace perfsage::analysis {
+class ResourceMeasurementIndex;
 // Bounded resource summaries for the frozen task-2 handoff. Values carry
 // per-field coverage; unavailable measurements remain null rather than zero.
 facts::Value resource_measurements(const facts::Store&,std::int64_t thread_id,
     const std::vector<std::pair<std::int64_t,std::int64_t>>& exact_scopes,
-    const std::uint32_t* cancelled=nullptr);
+    const std::uint32_t* cancelled=nullptr,const ResourceMeasurementIndex* index=nullptr);
 
 // Reusable per-Trace index over native mm_filemap point facts. It does not
 // index typed filesystem or BIO events. Rows borrow immutable Store records;

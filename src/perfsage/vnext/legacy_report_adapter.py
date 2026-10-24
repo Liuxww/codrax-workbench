@@ -1210,10 +1210,6 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if profile.get('overview_conclusion_basis')=='displayed_first_conclusion':
             from .problem_overview import displayed_problem
             target['displayed_primary_problem']=displayed_problem(target)
-        # Native proposal readiness and pattern matching are already decided;
-        # publication only carries the saved result alongside original roots.
-        if finding.get('native_optimization_proposals'):
-            target['optimization_proposals']=finding['native_optimization_proposals']
         baseline_data = None
         if baseline:
             baseline_result = baseline.get('result') or {}
@@ -1253,6 +1249,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             baseline_data['analysis_results'] = _saved_frame_conclusions(
                 baseline, mechanism_results.get(baseline['observation_id'], []))
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
+                           **({'oh_frame_diagnosis':finding['oh_frame_diagnosis']}
+                              if isinstance(finding.get('oh_frame_diagnosis'),dict) else {}),
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline),
                                                 reason=short_reason if baseline else
@@ -1294,8 +1292,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
     return frames
 
 
-def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impact_total, comparison_summary):
-    """Project validation groups and existing optimization recommendations."""
+def _project_group_cases(groups, by_id, formal_ids, ledgers, impact_total, comparison_summary):
+    """Project saved validation groups without the paused advice payload."""
     issues = []
     issue_entries = []
     progressive = []
@@ -1317,8 +1315,6 @@ def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impa
                              or group.get('independent_observations') or 0))
         if affected < 1:
             affected = group.get('independent_observations', 1)
-        optimization = next((optimizations[identity] for identity in group.get('members', [])
-                             if identity in optimizations and optimizations[identity].get('recommendation_status') == 'ready_for_review'), None)
         kind_ledger = ledgers.get('by_metric_kind', {}).get(group_kind, {})
         group_total = (kind_ledger.get('target_samples', 0) if group_kind == 'startup' else
                        kind_ledger.get('target', impact_total) if group_kind == 'jank' else impact_total)
@@ -1334,10 +1330,6 @@ def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impa
                            representative_frame_keys=representatives))
         issue_entries.append((issues[-1],rows,_number(group_total,impact_total)))
         status = ('confirmed' if group.get('id') in formal_ids else 'suspected')
-        action = (optimization.get('change') if optimization else '')
-        if optimization and optimization.get('source_evidence'):
-            evidence = optimization['source_evidence']
-            action = '%s（源码：%s:%s）' % (action, evidence.get('path'), evidence.get('line'))
         # Mechanism support proves affected membership, not intervention yield.
         impact = (dict(affected_samples=affected, expected_benefit_samples=None,
                        exact=status == 'confirmed', unit_label='次启动')
@@ -1347,7 +1339,7 @@ def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impa
                        unit_label='帧' if group_kind == 'jank' else '个观测'))
         progressive.append(dict(id=group['id'], title=title, status=status, scope=scope,
                                 what=title, why=detail,
-                                action=action,
+                                action='',
                                 impact=impact,
                                 comparison=comparison_summary,
                                 reproduction=dict(label='%d 个独立来源' % group.get('independent_sources', 0))))
@@ -1671,8 +1663,6 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     groups = formal_groups or [group for group in result.get('groups', [])
                                if group.get('status') == 'supported' and group.get('members')]
     formal_ids = {group.get('id') for group in formal_groups}
-    optimizations = {row.get('observation_id'): row for row in result.get('optimizations', [])
-                     if row.get('observation_id')}
     target_total, baseline_total = _overall(result, profile['metric_kind'])
     if profile['metric_kind'] != 'startup':
         target_total = int(round(target_total))
@@ -1727,7 +1717,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     else:
         frames=frame_projector(findings,by_id,display_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
     group_cases = _project_group_cases(
-        groups, by_id, formal_ids, optimizations, result.get('ledgers', {}), impact_total, comparison_summary)
+        groups, by_id, formal_ids, result.get('ledgers', {}), impact_total, comparison_summary)
     roots = _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=frame_members)
     pattern_cases = _project_pattern_cases(result.get('cross_frame_patterns', []),
                                            result.get('impact_attribution') or {}, result.get(
@@ -1785,4 +1775,20 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     from .application_checks import application_checks
     checks=application_checks(result)
     if checks:report['overview']['application_checks']=checks
+    rs=result.get('oh_rs_analysis')
+    if isinstance(rs,dict):
+        # Project saved native results only; keep the original UI population.
+        report['oh_rs_analysis']=dict(inventory=rs.get('inventory') or {},frames=[dict(
+            source_id=frame.get('source_id'),side=frame.get('side'),vsync_id=frame.get('vsync_id'),
+            applications=(frame.get('application_association') or {}).get('applications') or [],
+            unresolved_sources=(frame.get('application_association') or {}).get('unresolved_transaction_sources',0),
+            findings=[dict(frame_role=finding.get('frame_role'),thread_id=finding.get('thread_id'),
+                           duration_ms=(finding.get('duration_ns') or 0)/1e6,
+                           diagnosis=finding.get('oh_frame_diagnosis'),
+                           explanations=[dict(title=cause.get('root_cause'),
+                                              evidence=cause.get('evidence'),status=cause.get('status'),
+                                              impact_ms=cause.get('impact_duration_ms'))
+                                         for cause in finding.get('native_frame_explanations') or []],
+                           conclusion=_hypothesis_title(finding.get('primary_conclusion') or {}))
+                      for finding in frame.get('findings') or []]) for frame in rs.get('frames') or []])
     return report

@@ -229,7 +229,14 @@ std::string frozen_feature_label(const V& hypothesis) {
     return label(hypothesis);
 }
 using Features=std::map<std::string,V>;
-Features features(const V& finding,const V& hypothesis) {
+Features features(const V& finding,const V& hypothesis,bool projected=false) {
+    if(projected) {
+        const auto& saved=field(hypothesis,"_reduction_features");
+        const auto& value=object(&saved)?saved:field(finding,"_reduction_empty_features");
+        const auto* fields=object(&value);
+        if(!fields)throw std::logic_error("missing projected grouping features");
+        return *fields;
+    }
     const auto& saved=field(finding,"result");const auto& result=object(&saved)?saved:finding;
     const auto& scope=field(finding,"scope");
     const auto function=first_string(finding,{"causal_function","normalized_function","top_function"});
@@ -267,11 +274,11 @@ struct Member {const V* finding;const V* hypothesis;Features values;};
 struct Cohort {std::vector<Member> members;std::vector<std::string> selected;A audit;};
 struct Bucket {std::string mechanism;V signature,feature_values;std::vector<const Member*> members;};
 
-A fold_groups(const std::vector<const V*>& findings) {
+A fold_groups(const std::vector<const V*>& findings,bool projected=false) {
     std::map<std::string,Cohort> cohorts;
     for(const auto* finding:findings)for(const auto& hypothesis:rows(field(*finding,"hypotheses")))if(!model(hypothesis)) {
         const auto mechanism=str(hypothesis,"mechanism");if(mechanism.empty())throw std::invalid_argument("grouping hypothesis is missing mechanism");
-        cohorts[mechanism].members.push_back({finding,&hypothesis,features(*finding,hypothesis)});
+        cohorts[mechanism].members.push_back({finding,&hypothesis,features(*finding,hypothesis,projected)});
     }
     std::map<std::string,Bucket> buckets;
     for(auto& [mechanism,cohort]:cohorts) {
@@ -311,7 +318,7 @@ A fold_groups(const std::vector<const V*>& findings) {
         const auto& first=*bucket->members.front();A selected{"mechanism"},exclusions;
         for(const auto& name:cohort.selected) {selected.emplace_back(name);if(str(bucket->feature_values,name)=="__missing__")exclusions.emplace_back(O{{"reason","missing_selected_feature"},{"feature",name}});}
         const auto& function=field(bucket->feature_values,"normalized_top_function");
-        auto cause=label(*first.hypothesis);
+        auto cause=projected?str(*first.hypothesis,"_reduction_label"):label(*first.hypothesis);
         const auto& specialist=field(bucket->feature_values,"specialist_cause");
         if(!specialist.null()&&specialist.text()!="__missing__"&&!str(*first.hypothesis,"cause").empty())cause=str(*first.hypothesis,"cause");
         double total=0;for(const auto& row:metrics)total+=row.second;
@@ -330,7 +337,7 @@ A fold_groups(const std::vector<const V*>& findings) {
             std::make_tuple(-num_at(b,"affected_metric_count").value_or(0),-int_at(b,"independent_observations").value_or(0),str(b,"mechanism"),str(b,"function"));
     });return output;
 }
-void counterexamples(A& groups,const std::vector<const V*>& findings) {
+void counterexamples(A& groups,const std::vector<const V*>& findings,bool projected=false) {
     for(auto& group:groups) {
         std::set<std::string> members,counter;
         for(const auto& member:rows(field(group,"members")))members.insert(string(&member));
@@ -339,7 +346,7 @@ void counterexamples(A& groups,const std::vector<const V*>& findings) {
             const auto id=str(*finding,"observation_id");
             if(str(*finding,"side")!="target"||members.count(id)||truthy(get(field(*finding,"selection"),"selected")))continue;
             const auto check=[&](const V& hypothesis) {
-                const auto actual=features(*finding,hypothesis);
+                const auto actual=features(*finding,hypothesis,projected);
                 if(function_specific)return actual.at("normalized_top_function").json()==field(expected,"normalized_top_function").json();
                 if(str(hypothesis,"mechanism")!=str(group,"mechanism"))return false;
                 if(const auto* values=object(&expected))for(const auto& [name,value]:*values) {
@@ -446,7 +453,7 @@ struct CategoryInput {
     const V* eligibility=nullptr;
     I detail_index=-1;
 };
-V root_categories(const std::vector<CategoryInput>& selected,const A& original_groups,bool window_domain=false) {
+template<class Inputs> V root_categories(const Inputs& selected,const A& original_groups,bool window_domain=false) {
     struct App {std::set<std::string> observations,sources;std::vector<I> samples;};
     struct Category {
         std::string mechanism,title;V signature;A members;
@@ -696,7 +703,28 @@ void project_window_categories(V& analysis) {
     directory["unclassified_window_refs"]=std::move(unavailable);
     analysis["root_cause_categories"]=std::move(directory);
 }
-void project_business_groups(V& analysis,const V& config) {
+V business_finding_projection(const V& finding) {
+    O out;
+    for(const auto* name:{"observation_id","source_id","side","metric_kind","metric_id","count",
+            "start_ns","end_ns","thread_id","thread_name","scope","selection","platform",
+            "analysis_depth"})
+        if(const auto* value=get(finding,name))out.emplace(name,*value);
+    V projected(std::move(out));
+    A hypotheses;
+    for(const auto& row:rows(field(finding,"hypotheses"))) {
+        O small;for(const auto* name:{"mechanism","status","source","cause","function"})
+            if(const auto* value=get(row,name))small.emplace(name,*value);
+        small["_reduction_features"]=features(finding,row);
+        small["_reduction_label"]=label(row);
+        small["_reduction_signature"]=concrete_signature(row);
+        hypotheses.emplace_back(std::move(small));
+    }
+    projected["hypotheses"]=std::move(hypotheses);
+    projected["_reduction_empty_features"]=features(finding,V::object());
+    return projected;
+}
+static void project_business_groups_impl(V& analysis,const V& config,const FindingRowReader* source) {
+    const bool projected=source!=nullptr;
     const auto& findings=rows(field(analysis,"findings"));std::vector<const V*> all,selected;
     for(const auto& finding:findings) {all.push_back(&finding);if(str(finding,"side")=="target"&&truthy(get(field(finding,"selection"),"selected")))selected.push_back(&finding);}
     std::stable_sort(selected.begin(),selected.end(),[](const auto* a,const auto* b){return std::make_tuple(-num_at(*a,"count").value_or(0),-std::max<I>(0,int_at(*a,"end_ns").value_or(0)-int_at(*a,"start_ns").value_or(0)),str(*a,"observation_id"))<std::make_tuple(-num_at(*b,"count").value_or(0),-std::max<I>(0,int_at(*b,"end_ns").value_or(0)-int_at(*b,"start_ns").value_or(0)),str(*b,"observation_id"));});
@@ -707,12 +735,12 @@ void project_business_groups(V& analysis,const V& config) {
     A formal_findings;I formal_count=0;
     for(const auto* finding:selected) {
         A hypotheses;
-        for(const auto& hypothesis:rows(field(*finding,"hypotheses"))) {const auto signature=concrete_signature(hypothesis);if(!signature.null()&&validated.count(signature.json()))hypotheses.push_back(hypothesis);}
+        for(const auto& hypothesis:rows(field(*finding,"hypotheses"))) {const auto signature=projected?field(hypothesis,"_reduction_signature"):concrete_signature(hypothesis);if(!signature.null()&&validated.count(signature.json()))hypotheses.push_back(hypothesis);}
         if(hypotheses.empty())continue;
         auto copy=*finding;copy["hypotheses"]=V(std::move(hypotheses));formal_findings.push_back(std::move(copy));++formal_count;
     }
     std::vector<const V*> formal;for(const auto& finding:formal_findings)formal.push_back(&finding);
-    auto groups=fold_groups(selected);auto formal_groups=fold_groups(formal);counterexamples(groups,all);
+    auto groups=fold_groups(selected,projected);auto formal_groups=fold_groups(formal,projected);counterexamples(groups,all,projected);
     std::set<std::string> invalidated;
     for(const auto& group:groups)if(int_at(field(group,"validation"),"counterexample_observations").value_or(0)>0)
         for(const auto& member:rows(field(group,"members")))invalidated.insert(string(&member));
@@ -725,13 +753,33 @@ void project_business_groups(V& analysis,const V& config) {
     // Internal measurement rows remain available to the kernel/reducer. They
     // are a different contract from the legacy business dimension fold.
     if(!get(analysis,"native_scope_measurements"))analysis["native_scope_measurements"]=field(analysis,"scope_views");
-    analysis["root_cause_categories"]=root_categories(selected,groups);
+    if(!source)analysis["root_cause_categories"]=root_categories(selected,groups);
+    else {
+        // Categories consume complete causes one finding at a time, in the
+        // exact same sorted selection order as the materialized implementation.
+        struct Inputs {
+            const FindingRowReader& source;const std::vector<std::size_t>& positions;
+            struct Iterator {
+                const Inputs* input;std::size_t at;mutable std::shared_ptr<const V> row;
+                CategoryInput operator*()const{row=input->source.read(input->positions.at(at));return {row.get(),nullptr,nullptr,-1};}
+                Iterator& operator++(){row.reset();++at;return *this;}
+                bool operator!=(const Iterator& other)const{return at!=other.at;}
+            };
+            Iterator begin()const{return {this,0,{}};}
+            Iterator end()const{return {this,positions.size(),{}};}
+        };
+        std::vector<std::size_t> positions;positions.reserve(selected.size());
+        for(const auto* row:selected)positions.push_back(std::size_t(row-findings.data()));
+        analysis["root_cause_categories"]=root_categories(Inputs{*source,positions},groups);
+    }
     analysis["groups"]=V(std::move(groups));analysis["formal_groups"]=V(std::move(formal_groups));analysis["scope_views"]=V(std::move(views));
     const auto budget=int_at(field(config,"budgets"),"max_group_candidates").value_or(10000);
     if(budget<1)throw std::invalid_argument("max_group_candidates must be positive");
     analysis["grouping_coverage"]=O{{"selected",I(selected.size())},{"grouped",I(selected.size())},{"deferred",0},
         {"formally_validated",formal_count},{"pending_validation",I(selected.size())-formal_count},{"batch_size_hint",budget}};
 }
+void project_business_groups(V& analysis,const V& config){project_business_groups_impl(analysis,config,nullptr);}
+void project_business_groups_projected(V& analysis,const V& config,const FindingRowReader& source){project_business_groups_impl(analysis,config,&source);}
 V project_version_categories(const V& request) {
     struct Counts {std::set<std::string> values[2];};
     struct Row {std::string id,title,mechanism;bool trace_local=false;Counts count;std::map<std::string,Counts> apps;std::map<std::string,std::pair<V,Counts>> operations;};

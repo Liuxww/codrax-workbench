@@ -29,10 +29,6 @@ MAX_LIMITATIONS = 16
 MAX_UNITS = 64
 MAX_SCOPE_RECORDS = 64
 MAX_GAP_TOKENS = 32
-MAX_SOLUTIONS = 200
-MAX_SOLUTION_FRAMES = 4096
-MAX_SOLUTION_REFS = 16
-MAX_SOLUTION_GAPS = 16
 MAX_COMPARABILITY = 64
 MAX_DISTINCT_STATUSES = 12
 MAX_GENERIC_KEYS = 12
@@ -45,7 +41,6 @@ DEPTH_COUNTERS = ('eligible', 'examined', 'not_examined', 'supported', 'partial'
 GAP_COLLECTION_COUNTERS = ('cursor', 'matched', 'unrouted', 'invalid', 'omitted', 'not_recorded')
 GAP_FACTORS = ('missing_facts', 'missing_relations', 'unsupported_rules', 'budget_limited',
                'conflicting_evidence')
-SOLUTION_STATES = ('candidate', 'ready', 'implemented', 'benefit_verified')
 
 # Status/reason tokens are shape-checked so a hosted report cannot receive
 # free-form saved text where a machine status is expected.
@@ -578,149 +573,6 @@ def _responsibility_partial_reason(invalid, units_omitted, scopes_omitted,
     return None
 
 
-# --- solution readiness -----------------------------------------------------
-
-def _solution_state(proposal):
-    """Three saved advice states only; implementation and benefit are never inferred."""
-    status = _token(proposal.get('status'))
-    readiness = _token(proposal.get('readiness'))
-    if readiness == 'ready_for_implementation' or status == 'proposed':
-        return 'ready'
-    if status == 'candidate' or readiness == 'conditions_required':
-        return 'candidate'
-    return 'unrecorded'
-
-
-def _solution_row(proposal, frame):
-    """One saved advice reference.
-
-    Proposal detail (change site, preconditions, verification, risks) already
-    renders in the frame card, so this projection keeps the state and the gaps
-    only; duplicating the whole proposal here would create a second report view.
-    """
-    state = _solution_state(proposal)
-    conditions = _row(proposal.get('presentation'))
-    gaps = [token for token in (_token(item) for item in
-            _rows(proposal.get('unresolved_gaps'))[:MAX_SOLUTION_GAPS]) if token is not None]
-    impact = _row(proposal.get('impact_basis'))
-    return dict(
-        state=state,
-        status=_token(proposal.get('status')),
-        readiness=_token(proposal.get('readiness')),
-        research_level=_counter(proposal.get('research_level')),
-        target_research_level=_counter(proposal.get('target_research_level')),
-        presentation_status=_saved_text(conditions.get('status'), MAX_TEXT),
-        presentation_note=_saved_text(conditions.get('note'), MAX_TEXT),
-        proposal_id=_identity(proposal.get('proposal_id')),
-        recipe_id=_identity(proposal.get('recipe_id')),
-        root_cause_id=_identity(proposal.get('root_cause_id')),
-        title=_saved_text(proposal.get('title'), MAX_TEXT),
-        unresolved_gaps=gaps,
-        diagnosis_refs=[token for token in (_token(item) for item in
-                        _rows(proposal.get('diagnosis_refs'))[:MAX_SOLUTION_REFS])
-                        if token is not None],
-        source_content_verified=proposal.get('source_content_verified')
-        if isinstance(proposal.get('source_content_verified'), bool) else None,
-        device_source_location_verified=proposal.get('device_source_location_verified')
-        if isinstance(proposal.get('device_source_location_verified'), bool) else None,
-        code_change_approved=proposal.get('code_change_approved')
-        if isinstance(proposal.get('code_change_approved'), bool) else None,
-        expected_effect_validated=(_row(proposal.get('expected_effect')).get('validated')
-                                   if isinstance(_row(proposal.get('expected_effect')).get('validated'), bool)
-                                   else None),
-        estimated_gain_ns=_signed_number(_row(proposal.get('expected_effect')).get('estimated_gain_ns')),
-        impact_basis_observed_ns=_signed_number(impact.get('observed_contribution_ns')),
-        impact_accounting=_token(impact.get('accounting')),
-        frame_key=_identity(frame.get('frame_key')),
-        implemented='not_recorded',
-        benefit_verified='not_recorded')
-
-
-def _solutions(result, frame_items):
-    """Group saved advice by readiness; implementation/benefit stay unrecorded."""
-    portfolio = _row(result.get('native_optimization_portfolio'))
-    scanned = recorded_frames = unrecorded_frames = invalid = 0
-    rows, seen, rows_omitted = [], set(), 0
-    counts = {'candidate': 0, 'ready': 0, 'unrecorded': 0}
-    frames_total = None
-    try:
-        frames_total = len(frame_items)
-    except TypeError:
-        frames_total = None
-    for item in frame_items:
-        if not isinstance(item, dict):
-            invalid += 1
-            continue
-        if scanned >= MAX_SOLUTION_FRAMES:
-            break
-        scanned += 1
-        target = _row(item.get('target'))
-        proposals = target.get('optimization_proposals')
-        if proposals is None:
-            unrecorded_frames += 1
-            continue
-        if not isinstance(proposals, list):
-            invalid += 1
-            continue
-        recorded_frames += 1
-        for proposal in proposals:
-            if not isinstance(proposal, dict):
-                invalid += 1
-                continue
-            state = _solution_state(proposal)
-            identity = _identity(proposal.get('proposal_id'))
-            if identity and identity in seen:
-                continue
-            if identity:
-                seen.add(identity)
-            counts[state] += 1
-            if len(rows) >= MAX_SOLUTIONS:
-                rows_omitted += 1
-                continue
-            rows.append(_solution_row(proposal, item))
-    unscanned = max(0, frames_total - scanned) if frames_total is not None else None
-    partial = bool(invalid or rows_omitted or unrecorded_frames or unscanned)
-    if frames_total == 0:
-        status, reason = 'not_recorded', 'report_has_no_frame_rows'
-    elif scanned == 0:
-        status, reason = 'not_recorded', 'no_frame_rows_scanned'
-    else:
-        status = 'partial' if partial else 'recorded'
-        reason = _solution_partial_reason(invalid, rows_omitted, unrecorded_frames, unscanned)
-    recorded = status != 'not_recorded'
-    return dict(status=status, reason=reason, states=list(SOLUTION_STATES),
-                counts=dict(candidate=counts['candidate'] if recorded else None,
-                            ready=counts['ready'] if recorded else None,
-                            implemented=None, benefit_verified=None),
-                unrecorded_state_count=counts['unrecorded'] if recorded else None,
-                unresolved_states={'implemented': 'not_recorded',
-                                   'benefit_verified': 'not_recorded'},
-                unresolved_state_reason='no_approved_saved_implementation_or_benefit_field',
-                rows=rows, rows_omitted=rows_omitted,
-                frames_scanned=scanned, frames_unscanned=unscanned,
-                recorded_frames=recorded_frames, unrecorded_frames=unrecorded_frames,
-                invalid_rows=invalid, complete=not partial,
-                knowledge_revision=_identity(portfolio.get('knowledge_revision')),
-                portfolio_schema=_token(portfolio.get('schema')),
-                portfolio_group_count=(len(_rows(portfolio.get('groups')))
-                                       if isinstance(portfolio.get('groups'), list) else None),
-                portfolio_cross_scope_causal_claim=(portfolio.get('cross_scope_causal_claim')
-                                                    if isinstance(portfolio.get('cross_scope_causal_claim'), bool)
-                                                    else None))
-
-
-def _solution_partial_reason(invalid, rows_omitted, unrecorded_frames, unscanned):
-    if invalid:
-        return 'invalid_saved_advice_rows'
-    if rows_omitted:
-        return 'saved_advice_rows_omitted'
-    if unrecorded_frames:
-        return 'frames_without_saved_advice_audit'
-    if unscanned:
-        return 'frames_not_scanned'
-    return None
-
-
 # --- gap collection adjunct -------------------------------------------------
 
 def _gap_collection(status):
@@ -760,7 +612,8 @@ def project_saved_core_evidence(result, *, frame_items=(), gap_collection_status
 
     ``result`` is the saved result metadata (same object the report projection
     already received). ``frame_items`` are the already projected report frame
-    rows, read only for saved optimization advice. ``measurement_view`` is the
+    rows, accepted for caller compatibility without scanning paused advice.
+    ``measurement_view`` is the
     already projected ``comparison_work_measurements`` block when the report
     built it, so the measurement population is never projected twice.
     ``gap_collection_status`` is the producer-sanitized collection state or
@@ -781,7 +634,6 @@ def project_saved_core_evidence(result, *, frame_items=(), gap_collection_status
             result, measurement_view if isinstance(measurement_view, dict) else None),
         history=_history(result),
         responsibility=_responsibility(result),
-        solutions=_solutions(result, frame_items if frame_items is not None else ()),
         gap_collection=collection,
         limitations=list(LIMITATIONS),
         read_only=True,

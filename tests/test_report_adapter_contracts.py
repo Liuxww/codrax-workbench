@@ -8,6 +8,7 @@ import runpy
 
 from perfsage.vnext.legacy_report_adapter import adapt
 from perfsage.vnext import legacy_report_adapter as adapter
+from report_compatibility_contract import historical_report_view, assert_original_cause
 
 
 def saved_explanation_fixture():
@@ -101,9 +102,8 @@ def test_complete_report_payloads_match_frozen_baseline():
     expected = json.loads(Path(__file__).with_name('fixtures').joinpath(
         'report_adapter_refactor_golden.json').read_text(encoding='utf-8'))
     saved=saved_explanation_fixture()
-    # The original golden stays authoritative under the pre-existing narrow
-    # benefit reconciliation in test_agentic_trust_boundaries. Here verify
-    # the exact accepted current-business report, including every other field.
+    # Assert the exact current legacy-input metadata before comparing the
+    # historical view against the original complete payload hash.
     assert saved['provenance']['verified_report_hashes']==expected
     assert saved['provenance']['source']=='git-4539b291f6f0d2344a8589b9d86b1337cb37cbf9'
     assert saved['provenance']['native_disabled'] is True
@@ -111,7 +111,8 @@ def test_complete_report_payloads_match_frozen_baseline():
     cases = input_cases()
     assert cases.keys() == expected.keys()
     for name, result in cases.items():
-        assert digest(adapt(result,frame_projector=saved_frame_projector(name))) == current_expected[name], name
+        current=adapt(result,frame_projector=saved_frame_projector(name))
+        assert digest(historical_report_view(current,case=name))==current_expected[name], name
 
 
 def test_default_saved_projector_preserves_original_causes_and_separates_new_audits():
@@ -120,14 +121,14 @@ def test_default_saved_projector_preserves_original_causes_and_separates_new_aud
         current=adapt(result)['frame']['items']
         historical=saved[name]['frame_items']
         assert len(current)==len(historical),name
-        for before,after in zip(historical,current):
+        for frame_index,(before,after) in enumerate(zip(historical,current)):
             # Compare every original cause field, including rank, evidence,
             # impact and append order, while allowing new scope audit fields.
             prior=before['target'].get('analysis_results',[])
             actual=after['target'].get('analysis_results',[])
             assert len(actual)==len(prior),name
-            for old,new in zip(prior,actual):
-                assert {key:new[key] for key in old}==old,name
+            for cause_index,(old,new) in enumerate(zip(prior,actual)):
+                assert_original_cause(name,frame_index,cause_index,old,new)
             assert after['target']['root_cause']==before['target']['root_cause'],name
             assert after['conclusion_mode']=='target',name
             assert after['difference_investigation']=={},name

@@ -13,7 +13,7 @@ from perfsage.vnext.native_result_projection import trace_result
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
-def _trace(path, frames):
+def _trace(path, frames, *, marker_duration=.00005):
     events = []
     def event(t, body):
         events.append((t, 'com.example.app-100 (100) [000] .... %.9f: %s\n' % (t, body)))
@@ -27,7 +27,7 @@ def _trace(path, frames):
         event(start, 'print: B|100|Choreographer#doFrame %d' % identity)
         for index, marker in enumerate(markers):
             left = start + .0001 * (index + 1)
-            right = min(end - .00001, left + .00005)
+            right = min(end - .00001, left + marker_duration)
             event(left, 'print: B|100|' + marker)
             event(right, 'print: E')
             functions.append(dict(id=len(functions), parent_id=root_id, name=marker,

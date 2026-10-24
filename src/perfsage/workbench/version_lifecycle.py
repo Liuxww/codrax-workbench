@@ -114,9 +114,25 @@ def legacy_capacity(db):
             'can_release': not active}
 
 
-def cleanup_finished(store):
+def cleanup_finished(store,*,stopped=None):
+    if stopped and stopped():return
     with store.db() as db:ids=_cleanup_candidates(db)
-    for dataset_id in ids:_cleanup_finished_dataset(store,dataset_id)
+    for dataset_id in ids:
+        if stopped and stopped():break
+        started=time.monotonic()
+        try:
+            # Persist fairness before gate admission: busy locks and permanent
+            # unlink failures must not monopolize the next bounded batch.
+            _defer_cleanup(store,dataset_id)
+            _cleanup_finished_dataset(store,dataset_id,stopped=stopped)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                'stage=version_cleanup dataset=%s status=deferred elapsed_seconds=%.3f',
+                dataset_id,time.monotonic()-started)
+        else:
+            logging.getLogger(__name__).info(
+                'stage=version_cleanup dataset=%s status=examined elapsed_seconds=%.3f',
+                dataset_id,time.monotonic()-started)
 
 
 def _cleanup_candidates(db, limit=CLEANUP_BATCH):
@@ -145,11 +161,12 @@ def mark_unmarked(store):
     return
 
 
-def _cleanup_finished_dataset(store,dataset_id):
+def _cleanup_finished_dataset(store,dataset_id,*,stopped=None):
     from ..vnext.task_publication import PublicationGate
     # Dataset deletion and automatic reclamation share the same filesystem owner.
     with PublicationGate(store.root/'dataset-deletions',dataset_id).hold():
-        _cleanup_dataset(store,dataset_id)
+        if stopped and stopped():return
+        _cleanup_dataset(store,dataset_id,stopped=stopped)
 
 
 def _related_jobs(db,dataset_id):
@@ -169,12 +186,13 @@ def _defer_cleanup(store,dataset_id):
         db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(request),dataset_id))
 
 
-def _cleanup_dataset(store,dataset_id):
+def _cleanup_dataset(store,dataset_id,*,stopped=None):
     """Delete only explicitly released datasets after all users have stopped."""
     from .processes import process_alive
     keep=False
     with store.db() as db:
         data = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
+        if not data:return
         request = json.loads(data['request'])
         abandoned = request.get('version_abandoned') is True
         if request.get('deletion'):return
@@ -189,6 +207,7 @@ def _cleanup_dataset(store,dataset_id):
             # Commit the tombstone before filesystem changes: a crash must not make
             # partially removed inputs eligible for a new analysis or raw download.
             request['version_cleanup'] = {'status': 'cleaning', 'job_id': last['id'], 'at': time.time(),
+                                          'examined_at': request.get('version_cleanup', {}).get('examined_at', 0),
                                           'error_logged': request.get('version_cleanup', {}).get('error_logged', False)}
     if keep:
         _defer_cleanup(store,dataset_id)
@@ -212,6 +231,7 @@ def _cleanup_dataset(store,dataset_id):
         if root != expected_root.absolute():
             raise ValueError('managed root changed')
         for asset in assets:
+            if stopped and stopped():return
             path = Path(asset['storage_path'])
             target = path.resolve()
             target.relative_to(root)
@@ -221,21 +241,26 @@ def _cleanup_dataset(store,dataset_id):
                 raise ValueError('shared input')
             paths.append((asset, target))
         for asset, path in paths:
+            if stopped and stopped():return
             if path.exists():
                 path.unlink()
         for path in root.glob(temporary_prefix(dataset_id) + '*.part'):
+            if stopped and stopped():return
             if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
                 raise ValueError('unmanaged temporary input')
             path.unlink()
         with store.db(write=True) as db:
-            request['version_cleanup'] = {'status': 'released', 'job_id': last['id'], 'at': time.time()}
+            request['version_cleanup'] = {'status': 'released', 'job_id': last['id'], 'at': time.time(),
+                                          'examined_at': request.get('version_cleanup', {}).get('examined_at', 0)}
             db.execute('UPDATE datasets SET status=?,request=?,revision=revision+1 WHERE id=?',
                        ('cleaned', encode(request), dataset_id))
             audit(db, None, 'version.inputs_cleaned', dataset_id, data['project_id'], {'job_id': last['id']})
     except (OSError, ValueError) as exc:
         # Partial deletion is recorded; the next tick retries, keeping the inputs occupied.
         if not request.get('version_cleanup', {}).get('error_logged'):
-            logging.getLogger(__name__).warning('stage=version_cleanup dataset=%s status=failed error_type=%s', dataset_id, type(exc).__name__)
-        request['version_cleanup'] = {'status': 'failed', 'job_id': last['id'], 'at': time.time(), 'error_type': type(exc).__name__, 'error_logged': True}
+            logging.getLogger(__name__).warning('stage=version_cleanup dataset=%s status=failed error_type=%s reason=%s', dataset_id, type(exc).__name__, exc)
+        request['version_cleanup'] = {'status': 'failed', 'job_id': last['id'], 'at': time.time(),
+                                      'examined_at': request.get('version_cleanup', {}).get('examined_at', 0),
+                                      'error_type': type(exc).__name__, 'error_message': str(exc), 'error_logged': True}
         with store.db(write=True) as db:
             db.execute('UPDATE datasets SET request=? WHERE id=?', (encode(request), dataset_id))

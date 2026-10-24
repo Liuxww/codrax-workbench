@@ -76,8 +76,13 @@ def utf8_chunks(value, encoder):
                 length = 0
     if pending:
         yield ''.join(pending).encode('utf-8')
-def read_json_chunks(stream,cancelled=lambda:False):
-    """Build one JSON object without a whole-file UTF-8/text transport copy."""
+def read_json_chunks(stream,cancelled=lambda:False,*,findings=None):
+    """Decode JSON, optionally spilling root findings into caller-owned rows.
+
+    The default path keeps the C parser's direct container construction. The
+    population path visits the same stream once and retains at most one row;
+    all other fields and the last duplicate-key value keep normal JSON semantics.
+    """
     import ijson
     from decimal import Decimal
     from .native_unit import NativeUnitCancelled
@@ -86,27 +91,66 @@ def read_json_chunks(stream,cancelled=lambda:False):
     class Reader:
         def read(self,size=-1):
             check();return stream.read(size)
-    # Let the parser construct containers directly. Python callbacks for every
-    # JSON event were materially slower on complete native result documents.
+    def entries(value):
+        return iter(value.items()) if isinstance(value,dict) else iter(enumerate(value))
+    def numbers(document):
+        stack=[(document,entries(document))] if isinstance(document,(dict,list)) else []
+        visits=0
+        while stack:
+            container,iterator=stack[-1]
+            try:key,value=next(iterator)
+            except StopIteration:
+                stack.pop();continue
+            visits+=1
+            if visits%1024==0:check()
+            if isinstance(value,Decimal):container[key]=float(value)
+            elif isinstance(value,(dict,list)):stack.append((value,entries(value)))
+        return float(document) if isinstance(document,Decimal) else document
+    externalized=False
+    def external_events():
+        nonlocal externalized
+        events=ijson.parse(Reader(),use_float=False,buf_size=65536)
+        pending=False;depth=0
+        for item in events:
+            prefix,event,value=item
+            if pending:
+                pending=False;externalized=event=='start_array'
+                if externalized:
+                    findings.reset_rows()
+                    yield item
+                    ending=None
+                    def row_events():
+                        nonlocal ending
+                        row_depth=0
+                        for row_event in events:
+                            event=row_event[1]
+                            if event=='end_array' and row_depth==0:
+                                ending=row_event;return
+                            if event in ('start_map','start_array'):row_depth+=1
+                            elif event in ('end_map','end_array'):row_depth-=1
+                            yield row_event
+                    for row in ijson.items(row_events(),'findings.item'):
+                        check();findings.append_row(numbers(row))
+                    if ending is None:raise ValueError('incomplete findings array')
+                    # Keep the parser's event tokens for its C object builder.
+                    yield ending
+                    continue
+            # Prefixes alone cannot distinguish a root field from a nested
+            # object with an empty key. Ownership follows container depth.
+            if depth==1 and prefix=='' and event=='map_key' and value=='findings':pending=True
+            if event in ('start_map','start_array'):depth+=1
+            elif event in ('end_map','end_array'):depth-=1
+            yield item
     missing=object();document=missing
     try:
-        for value in ijson.items(Reader(),'',use_float=False,buf_size=65536):
+        values=(ijson.items(Reader(),'',use_float=False,buf_size=65536) if findings is None
+                else ijson.items(external_events(),''))
+        for value in values:
             if document is not missing:raise ValueError('multiple JSON documents')
             document=value
     except ijson.JSONError as exc:raise ValueError('invalid JSON stream') from exc
     if document is missing:raise ValueError('empty JSON document')
-    def entries(value):
-        return iter(value.items()) if isinstance(value,dict) else iter(enumerate(value))
-    stack=[(document,entries(document))] if isinstance(document,(dict,list)) else []
-    visits=0
-    while stack:
-        container,iterator=stack[-1]
-        try:key,value=next(iterator)
-        except StopIteration:
-            stack.pop();continue
-        visits+=1
-        if visits%1024==0:check()
-        if isinstance(value,Decimal):container[key]=float(value)
-        elif isinstance(value,(dict,list)):stack.append((value,entries(value)))
+    document=numbers(document)
+    if externalized:document['findings']=findings
     check()
-    return float(document) if isinstance(document,Decimal) else document
+    return document

@@ -1,34 +1,18 @@
-"""Commit native results, history receipts, reconciliation and report in one ordered publication."""
+"""Commit native results, history receipts and report in one ordered publication."""
 from pathlib import Path
 from time import perf_counter
 from .catalog import Catalog
 from .run_pipeline import AnalysisContext, ValidatedAnalysis
 from typing import Any, Dict
-from .reconciliation import build_reconciliation
 from perfsage import native_unit
 from .run_store import write_json, append_event
 from .report_publication import render_mode_report
 from .execution_control import check_cancelled
 from perfsage.report_recovery import atomic_json
 
-def _export_reconciliation(run, result):
-    """Commit the D4 review package for the current analysis generation."""
-    run=Path(run);started=perf_counter()
-    summary=build_reconciliation(run)
-    for node in result.get('task_graph',{}).get('nodes',[]):
-        if node.get('kind')=='export_reconciliation':
-            node['status']='succeeded';node['artifact']=summary['output']
-    from .result_writer import update_fields
-    update_fields(run/'analysis.json',{'task_graph':result.get('task_graph',{})})
-    elapsed=round((perf_counter()-started)*1000,3)
-    Catalog(run.parent/'catalog.sqlite').stage(
-        result['run_id'],'reconcile','succeeded',summary['output'],elapsed_ms=elapsed)
-    append_event(run,run_id=result['run_id'],stage='reconcile',status='succeeded',
-                 elapsed_ms=elapsed,artifact=summary['output'])
-    return summary
 
 def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, finding_reader=None) -> Dict[str, Any]:
-    """Persist terminal artifacts, reconciliation and report in the established order."""
+    """Persist terminal artifacts and report; reconciliation is an explicit export."""
     catalog = context.catalog
     groups = validated.groups
     manifest = context.manifest
@@ -42,7 +26,6 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
             write_result(run/'analysis.json',dict(result,findings=finding_reader()))
         catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
-        _export_reconciliation(run,result)
         render_run(run)
     if finding_reader is not None:
         # Control-plane completion returns published references, not another
@@ -94,6 +77,13 @@ def publish_trace(context,result,history):
             committed.append(dict(request_id=row['request_id'],revision_id=row['revision_id'],**receipt))
         if reviews is not None:
             result=dict(result,history_reviews=dict(reviews,persistence_receipts=committed))
+        from .native_preview_projection import PreviewRows
+        rows=result.get('findings')
+        if isinstance(rows,PreviewRows):
+            try:
+                return persist_analysis(context,ValidatedAnalysis(result=result,groups=result['groups']),
+                    finding_reader=lambda:iter(rows))
+            finally:rows.close()
         return persist_analysis(context,ValidatedAnalysis(result=result,groups=result['groups']))
 
 

@@ -37,7 +37,7 @@ def test_version_aggregate_stages_derived_data_and_publishes_native_result(tmp_p
     monkeypatch.setattr(native_unit, 'implementation_identity', lambda: implementation)
     parts=[dict(schema='case-checkpoint-receipt/1', unit='case-1', status='partial')]
     captured=[]
-    def reduce(request, *, cancelled, progress=None, workspace=None):
+    def reduce(request, *, cancelled, progress=None, workspace=None,findings=None):
         assert not cancelled()
         reference=request['receipts'][0]
         data=Path(reference['path']).read_bytes()

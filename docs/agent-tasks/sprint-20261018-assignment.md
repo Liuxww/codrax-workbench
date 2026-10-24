@@ -21,7 +21,7 @@ A00 已由用户指定认领；其它编号尚未收到本轮精确文件 handof
 
 将本段连同对应编号的任务一起发给 Agent：
 
-> 你参与 PerfSage 并行开发。先完整阅读根目录 AGENTS.md，读取 docs/architecture-implementation.md，以及 docs/architecture-v1/README.md、contracts.md、migration.md 中与你职责相关的约束。目标是交付已接入正式路径的可运行首版，真实业务效果由用户人工检查。按本任务编号认领文件，先检查 git status 和现有实现，保护已有未提交成果。已迁移 C++ 的直接改 C++；规划内核职责尚在 Python 的，同步局部迁移并实现需求；编排、接入、报告保留 Python。不得重建已退役 Python 求解路径或在线 LLM 根因路径。
+> 你参与 codrax 并行开发。先完整阅读根目录 AGENTS.md，读取 docs/architecture-implementation.md，以及 docs/architecture-v1/README.md、contracts.md、migration.md 中与你职责相关的约束。目标是交付已接入正式路径的可运行首版，真实业务效果由用户人工检查。按本任务编号认领文件，先检查 git status 和现有实现，保护已有未提交成果。已迁移 C++ 的直接改 C++；规划内核职责尚在 Python 的，同步局部迁移并实现需求；编排、接入、报告保留 Python。不得重建已退役 Python 求解路径或在线 LLM 根因路径。
 >
 > 不只提交设计、模板、未调用函数或伪数据页面。实现实际调用、保存、恢复及报告中与你任务有关的部分。先复用当前契约；必要接口变化尽早写入交接说明，由公共文件负责人合入，不能自行改其他 Agent 负责的文件。候选、已具备实施条件、已实施、收益已验证分别表达；缺事实保持未知，原首根因、计数和取证／预算约定遵守 AGENTS.md。测试保持原冻结基线。
 >

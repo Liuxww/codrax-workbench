@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -260,9 +261,9 @@ StartupEvidenceOutput append_startup_observations(const SourceSet& sources,Value
         // Conservative complete-envelope admission occurs before source scans,
         // node construction or any new scalar-string copy.
         if(!meter.admit(95,2048))break;
-        const SourceEntry* selected=nullptr;
-        for(const auto& source:sources.entries)if(text(get(source.descriptor,"source_id"))==text(get(row,"source_id"))) {
-            if(selected)throw std::runtime_error("ambiguous source identity for startup evidence");selected=&source;
+        std::optional<SourceLease> selected;
+        for(const auto& source:sources.loaded())if(text(get(source.descriptor,"source_id"))==text(get(row,"source_id"))) {
+            if(selected)throw std::runtime_error("ambiguous source identity for startup evidence");selected.emplace(source);
         }
         Value evidence=Object{{"schema","startup-evidence/1"},{"causal_claim",false},
             {"normal_classification",false},{"device_build_verified",false}};
@@ -394,7 +395,7 @@ StartupEvidenceUnitCollector::StartupEvidenceUnitCollector()=default;
 StartupEvidenceUnitCollector::~StartupEvidenceUnitCollector()=default;
 void StartupEvidenceUnitCollector::capture(const Value& reference,
         const EvidenceMemoryReservation& prior,const ControlView& control,
-        StartupEvidenceHostBudgetProof proof) {
+        StartupEvidenceHostBudgetProof proof,const Value* retained) {
     check(control);const auto& calculations=unit_calculations(reference);
     bool recorded=text(get(get(calculations,"startup_evidence_summary"),"schema"))=="startup-evidence-summary/1";
     if(!recorded) {
@@ -421,7 +422,7 @@ void StartupEvidenceUnitCollector::capture(const Value& reference,
     }
     if(!table_){limited_=true;return;}
     if(table_->count==table_->entries.size()){limited_=true;return;}
-    table_->entries[table_->count++]=&reference;
+    table_->entries[table_->count++]=retained?retained:&reference;
 }
 const EvidenceMemoryReservation& StartupEvidenceUnitCollector::reservation()const noexcept {return reservation_;}
 StartupEvidenceUnits StartupEvidenceUnitCollector::view()const noexcept {
@@ -446,13 +447,16 @@ bool scan_startups(const StartupEvidenceUnits& units,const ControlView& control,
         if(!node)throw std::invalid_argument("startup evidence unique-unit chain ended early");
         const Value* unit=units.reference(node);
         if(!unit)throw std::invalid_argument("startup evidence unique-unit reference missing");
+        const auto loaded=units.load?units.load(units.loader_context,unit):std::shared_ptr<const Value>();
+        if(units.load&&!loaded)throw std::logic_error("startup evidence snapshot missing");
+        if(loaded)unit=loaded.get();
         const auto identity=unit_identity(*unit);
         const auto& calculations=unit_calculations(*unit);
-        if(small(identity)&&!visit(identity,calculations,nullptr))return true;
+        if(small(identity)&&!visit(identity,calculations,nullptr,loaded))return true;
         if(small(identity))for(const auto& row:rows(get(calculations,"startups"))) {
             if((inspected_rows&31u)==0)check(control);
             if(inspected_rows++>=8192)return false;
-            if(!visit(identity,calculations,&row))return true;
+            if(!visit(identity,calculations,&row,loaded))return true;
         }
         node=inspected<units.count?units.next(node):nullptr;
     }
@@ -467,7 +471,7 @@ StartupEvidenceOutput merge_startup_observations(const StartupEvidenceUnits& uni
     if(proof!=StartupEvidenceProof::source_disjoint_units_verified||!units.recorded)return result;
     auto* target=std::get_if<Array>(&calculation["startups"].data);if(!target)return result;
     bool recorded=false;
-    const bool discovery_complete=scan_startups(units,control,[&](std::string_view,const Value& value,const Value* row) {
+    const bool discovery_complete=scan_startups(units,control,[&](std::string_view,const Value& value,const Value* row,const std::shared_ptr<const Value>&) {
         if(row)recorded=text(get(get(*row,"startup_evidence"),"schema"))=="startup-evidence/1";
         else recorded=text(get(get(value,"startup_evidence_summary"),"schema"))=="startup-evidence-summary/1";
         return !recorded;
@@ -480,7 +484,8 @@ StartupEvidenceOutput merge_startup_observations(const StartupEvidenceUnits& uni
     for(auto& row:*target) {
         check(control);
         const Value* evidence=nullptr;std::string_view owner;bool conflict=false;
-        const bool complete=scan_startups(units,control,[&](std::string_view identity,const Value&,const Value* raw) {
+        std::shared_ptr<const Value> evidence_owner;
+        const bool complete=scan_startups(units,control,[&](std::string_view identity,const Value&,const Value* raw,const std::shared_ptr<const Value>& document) {
             if(!raw)return true;
             const auto& original=*raw;
             if(text(get(original,"startup_id"))!=text(get(row,"startup_id"))||
@@ -490,7 +495,7 @@ StartupEvidenceOutput merge_startup_observations(const StartupEvidenceUnits& uni
             const auto& candidate=get(original,"startup_evidence");
             if(text(get(candidate,"schema"))!="startup-evidence/1")return true;
             if(evidence&&owner!=identity){conflict=true;return false;}
-            evidence=&candidate;owner=identity;return true;
+            evidence_owner=document;evidence=&candidate;owner=identity;return true;
         });
         incomplete=incomplete||!complete;
         if(conflict){++conflicts;continue;}

@@ -30,7 +30,7 @@ docs/agent-tasks/resource-solutions-rs2/agent-1-list.md，
 ```
 
 Agent 2/3/4分别替换编号和任务文件名。用户自行创建/分派对话，不需要内部脚本或
-运行时LLM调度开发。不要把本目录任务变成PerfSage在线Agent工作流。
+运行时LLM调度开发。不要把本目录任务变成codrax在线Agent工作流。
 
 ## 工作依据和现状
 

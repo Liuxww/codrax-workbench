@@ -94,12 +94,17 @@ def test_user_cancellation_takes_priority_over_delivery_cutoff(tmp_path,monkeypa
 def test_diagnostic_report_can_be_registered_without_promoting_failed_status(service):
     from test_workbench_artifacts import registered
     from perfsage.workbench.artifacts import publish_job
+    from perfsage.workbench.report_index import NAME as INDEX_NAME
     store,result=registered(service)
     result['status']='failed'
     assert publish_job(store,'job',result,attempt=1,outcome_status='failed',outcome_progress={})
     with store.db() as db:
         assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='failed'
-        assert db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id='job'").fetchone()[0]==2
+        artifacts=db.execute("SELECT name,access FROM artifacts WHERE job_id='job'").fetchall()
+        assert {(row['name'],row['access']) for row in artifacts}=={
+            ('report.html','report'),('analysis.json','report'),(INDEX_NAME,'internal')}
+        assert len(artifacts)==3
+        assert db.execute("SELECT COUNT(*) FROM report_indexes").fetchone()[0]==1
 
 
 def test_many_windows_use_streamed_native_transport_with_a_small_copy_limit(tmp_path,monkeypatch):

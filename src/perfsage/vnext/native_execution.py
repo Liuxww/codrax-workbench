@@ -239,29 +239,43 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     if history_summary is not None:request['frozen_input']['history_summary_input']=history_summary
     from .phase_progress import PhaseProgress
     checkpoint_bytes=sum(row['bytes'] for row in references if type(row.get('bytes')) is int and row['bytes']>=0)
-    with PhaseProgress('native_reduce',run_id=manifest['run_id'],units=len(references),
-            checkpoint_bytes=checkpoint_bytes,verified_units=0,reduced_units=0,total_units=len(references)) as progress:
-        result=(native_unit.reduce_streamed(request,workspace=workspace,cancelled=cancelled,progress=progress.observe)
-                if streamed else native_unit.reduce(request, cancelled=cancelled,progress=progress.observe))
-    memory.mark('reduction_returned')
-    if not isinstance(result,dict):raise native_unit.NativeUnitRejected('native reduction returned a non-object calculation')
-    if kind=='trace' and (result.get('run_id') != manifest['run_id'] or
-                          result.get('analysis_fingerprint') != fingerprint):
-        raise native_unit.NativeUnitRejected('native reduction returned another run identity')
-    if kind=='trace':
-        if result.get('schema')!='perfsage-vnext-analysis/1':
-            raise native_unit.NativeUnitRejected('native reduction did not return the existing business result schema')
-        from .native_result_projection import trace_result
-        result=trace_result(result,manifest)
-    else:
-        from .native_result_projection import mode_result
-        result=mode_result(result,manifest,kind)
-    if not isinstance(result.get('status'),str):raise native_unit.NativeUnitRejected('native reduction omitted execution status')
-    memory.mark('result_projection_complete')
-    return result
+    from .native_preview_projection import PreviewRows
+    rows=PreviewRows(directory=workspace) if streamed and kind=='trace' else None
+    try:
+        with PhaseProgress('native_reduce',run_id=manifest['run_id'],units=len(references),
+                checkpoint_bytes=checkpoint_bytes,verified_units=0,reduced_units=0,total_units=len(references)) as progress:
+            result=(native_unit.reduce_streamed(request,workspace=workspace,cancelled=cancelled,progress=progress.observe,
+                        **({'findings':rows} if rows is not None else {}))
+                    if streamed else native_unit.reduce(request, cancelled=cancelled,progress=progress.observe))
+        memory.mark('reduction_returned')
+        if not isinstance(result,dict):raise native_unit.NativeUnitRejected('native reduction returned a non-object calculation')
+        if rows is not None and result.get('findings') is not rows:rows.close()
+        if kind=='trace' and (result.get('run_id') != manifest['run_id'] or
+                              result.get('analysis_fingerprint') != fingerprint):
+            raise native_unit.NativeUnitRejected('native reduction returned another run identity')
+        if kind=='trace':
+            if result.get('schema')!='perfsage-vnext-analysis/1':
+                raise native_unit.NativeUnitRejected('native reduction did not return the existing business result schema')
+            from .native_result_projection import trace_result
+            result=trace_result(result,manifest)
+        else:
+            from .native_result_projection import mode_result
+            result=mode_result(result,manifest,kind)
+        if not isinstance(result.get('status'),str):raise native_unit.NativeUnitRejected('native reduction omitted execution status')
+        memory.mark('result_projection_complete')
+        return result
+    except BaseException:
+        if rows is not None:rows.close()
+        raise
 
 
-def run_trace(context, *, load_history, publish, resume=False, capture_case_receipt=False):
+def _close_findings(result):
+    from .native_preview_projection import PreviewRows
+    rows=result.get('findings')
+    if isinstance(rows,PreviewRows):rows.close()
+
+
+def run_trace(context, *, load_history, publish, resume=False, capture_case_receipt=False,cancelled=None):
     """One native execution per original business unit, plus native reduction."""
     from .case_batches import source_batches, batch_metrics
     from .importer import partition_parse_sources
@@ -290,7 +304,10 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         batches.sort(key=lambda batch: min(order[row['source_id']] for row in batch['sources']))
     from .delivery_control import delivery_policy,computation_check,DeliveryCutoffReached,recover_committed
     policy=delivery_policy();delivery_excluded=[];stop_reason=None
-    def check(): _raise_if_cancelled(run, 'native_unit')
+    def check():
+        if cancelled is not None and cancelled():
+            raise native_unit.NativeUnitCancelled('task cancelled or lease no longer owned')
+        _raise_if_cancelled(run, 'native_unit')
     check_compute=computation_check(check,run,context.workers,policy)
     if context.source_lifecycle is not None:
         from .case_scheduler import resident_batch_bytes
@@ -374,15 +391,20 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         result=_reduce(reduction_manifest, references, fingerprint, implementation,
                        cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,workspace=run,streamed=True,
                        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
-        result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
-        result['stage_metrics']=stage_metrics
-        if policy or delivery_excluded:result['delivery']=dict(policy,completed_units=len(references),
-            unprocessed_sources=len(delivery_excluded),cutoff_reached=stop_reason=='delivery_deadline',stop_reason=stop_reason)
-        result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
-            boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
-        record_marker_profiles(result)
-        # Publishing has no fact queries or root/statistical decisions.
-        return publish(result,history)
+        try:
+            result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
+            result['stage_metrics']=stage_metrics
+            if policy or delivery_excluded:result['delivery']=dict(policy,completed_units=len(references),
+                unprocessed_sources=len(delivery_excluded),cutoff_reached=stop_reason=='delivery_deadline',stop_reason=stop_reason)
+            result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
+                boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
+            record_marker_profiles(result)
+            # Embedded callbacks may retain the independently owned rows. The
+            # formal publisher replaces them with saved references and closes.
+            return publish(result,history)
+        except BaseException:
+            _close_findings(result)
+            raise
 
 
 def publish_receipts(context,receipts,batch_count,*,load_history,publish,excluded=()):
@@ -418,12 +440,13 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
         extra=dict(receipt_lineage=lineage),streamed=True,
         **({'history_summary':history_input['history_summary_input']} if history_input else {}))
 
-    result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)
-
-    result['case_batch_execution']=dict(batches=batch_count,completed=len(references),
-
-        boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
-
-    return publish(result,history)
+    try:
+        result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)
+        result['case_batch_execution']=dict(batches=batch_count,completed=len(references),
+            boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
+        return publish(result,history)
+    except BaseException:
+        _close_findings(result)
+        raise
 
 

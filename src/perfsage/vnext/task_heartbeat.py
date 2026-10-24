@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from ..failure_diagnostics import preserve_failure
 from contextlib import closing
 from threading import Event, Thread
 from time import time,monotonic
@@ -103,7 +104,8 @@ class TaskHeartbeat:
             self.process.stdout.close()
 
     def __enter__(self):return self
-    def __exit__(self,*exc):self.close()
+    def __exit__(self,kind,error,traceback):
+        with preserve_failure(error,'task_heartbeat_context_close'):self.close()
 
 
 def _serve():

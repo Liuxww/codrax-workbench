@@ -36,7 +36,8 @@ def trace(tmp_path,marker,*,render=False,waiting=False,parent=None,extra=(),asyn
     emit(begin,tid,('print: S|100|'+marker+'|5') if async_marker else 'print: B|100|'+marker)
     if waiting:
         emit(begin+wait_edge,tid,f'sched_switch: prev_pid={tid} prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
-        emit(end-wait_edge,tid,f'sched_wakeup: comm=thread pid={tid} prio=120 target_cpu={int(render)}')
+        comm='RenderThread' if render else 'com.example.app'
+        emit(end-wait_edge,tid,f'sched_wakeup: comm={comm} pid={tid} prio=120 target_cpu={int(render)}')
         emit(end-wait_edge,tid,f'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid={tid} next_prio=120')
     for stamp,body in extra:emit(stamp,tid,body)
     emit(end,tid,'print: F|100|'+marker+'|5' if async_marker else 'print: E')
@@ -172,7 +173,8 @@ def test_main_readback_wait_is_not_labelled_gpu_completion(tmp_path):
 def test_fence_snapshot_contains_same_work_rule(tmp_path):
     path=trace(tmp_path,'Constructing StaticLayout')
     result=execute(tmp_path,path,kind='fence-gap',rows=[dict(row=2,source_id='p1',kind='fence-gap',
-        start_ns=1_020_000_000,end_ns=1_085_000_000,platform='aosp',threshold_ms=33.3)])
+        start_ns=1_020_000_000,end_ns=1_101_000_000,platform='aosp',
+        thread_id=100,application_name='com.example.app',threshold_ms=33.3)])
     details=[row for w in result['window_calculations'] for row in w['details']]
     assert any(any(c['root_cause_id']=='text_layout' for c in causes(row)) for row in details)
 
@@ -180,7 +182,7 @@ def test_fence_snapshot_contains_same_work_rule(tmp_path):
 def test_startup_snapshot_contains_same_work_rule(tmp_path):
     lines=STARTUP_TRACE.read_text(encoding='utf-8').splitlines(True)
     for t,body in [(1.99,'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120'),
-        (2.021,'print: B|100|Constructing StaticLayout'),(2.029,'print: E'),
+        (2.002,'print: B|100|Constructing StaticLayout'),(2.018,'print: E'),
         (2.05,'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')]:
         lines.append(f'com.example.app-100 (100) [000] .... {t:.9f}: {body}\n')
     lines.sort(key=lambda line:float(line.split(' .... ')[1].split(':')[0]))
@@ -190,7 +192,8 @@ def test_startup_snapshot_contains_same_work_rule(tmp_path):
     assert any(any(c['root_cause_id']=='text_layout' for c in causes(row)) for row in saved)
     from perfsage.startup_native_report import render
     html=render(result['startup_calculations'])
-    assert '文本排版占用关键帧' in html and '优化方向' in html
+    assert '文本排版占用关键帧' in html
+    assert '优化建议' not in html
 
 
 @pytest.mark.parametrize('gpu,buffer,expected',[(1,0,'bufferless'),(0,1,'buffer'),(None,None,'unknown'),('1',2,'unknown')])

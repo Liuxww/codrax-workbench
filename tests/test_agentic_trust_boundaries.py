@@ -7,6 +7,7 @@ import pytest
 from perfsage.vnext.legacy_report_adapter import adapt
 from perfsage.vnext.catalog import Catalog
 from perfsage.vnext.window_inputs import validate_window_rows
+from report_compatibility_contract import historical_report_view
 
 
 
@@ -29,7 +30,7 @@ def test_supported_membership_does_not_imply_repair_benefit():
 
 
 def test_report_business_change_is_limited_to_unknown_predicted_benefit():
-    """Replay former benefit semantics in memory; never rewrite the golden."""
+    """Check exact current metadata and former benefit semantics independently."""
     fixtures=runpy.run_path(str(Path(__file__).with_name('test_report_adapter_contracts.py')))
     expected=json.loads(Path(__file__).with_name('fixtures').joinpath(
         'report_adapter_refactor_golden.json').read_text(encoding='utf-8'))
@@ -44,7 +45,7 @@ def test_report_business_change_is_limited_to_unknown_predicted_benefit():
         elif isinstance(value,list):
             for child in value:former_projection(child)
     for name,result in fixtures['input_cases']().items():
-        projected=adapt(result,frame_projector=fixtures['saved_frame_projector'](name))
+        projected=historical_report_view(adapt(result,frame_projector=fixtures['saved_frame_projector'](name)),case=name)
         former_projection(projected)
         assert fixtures['digest'](projected)==expected[name],name
 

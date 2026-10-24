@@ -186,7 +186,7 @@ trace cookie 只配该数据源的 begin／end；不能把 cookie 当 VSync／Bu
    区分应用迟交、消费迟到、系统执行迟到及显示晚；不能把别的应用的长帧归给当前目标。
 3. AOSP FrameTimeline.cpp:568–625 使用 prediction、deadline、present 差和刷新／渲染周期，
    :1053–1183 还区分 SF 执行／GPU、调度、HAL 与预测误差；不是简单的 doFrame 长度阈值。
-   这些官方分类是相关阶段证据，不直接等于 PerfSage 的具体可修改根因，不能覆盖既有第一条结论。
+   这些官方分类是相关阶段证据，不直接等于 codrax 的具体可修改根因，不能覆盖既有第一条结论。
 4. OH 的 CommitLayers rate／now、应用 VSync 回调、RS vsyncId、present signal 是不同事实；
    动态刷新／DVSync／目标应用节奏下不能用同一个名义周期或裸 ID 差计算确定丢帧数。
    卓易通以宿主 OH 的相关显示机会为依据，但先证明 guest 内容已经接到该宿主输出。

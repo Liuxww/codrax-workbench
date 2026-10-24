@@ -40,19 +40,22 @@ def _workflow_limitations(config, jank_config, fence_quality, fragment_inventory
         limitations.append('present_fence_trace_adapter_partial')
     if fragment_inventory.get('status')=='budget_exhausted':
         limitations.append('unlabelled_fragment_materialization_budget_exhausted')
-    if any(row.get('thread_selection',{}).get('truncated') for row in observations):
+    rows=observations if callable(observations) else lambda:iter(observations)
+    if any(row.get('thread_selection',{}).get('truncated') for row in rows()):
         limitations.append('metric_thread_investigation_budget_truncated')
-    if any(row.get('result',{}).get('wakeup_source_graph',{}).get('status')=='budget_exhausted' for row in observations):
+    if any(row.get('result',{}).get('wakeup_source_graph',{}).get('status')=='budget_exhausted' for row in rows()):
         limitations.append('wakeup_graph_budget_exhausted_frontier_saved')
     return limitations
 
 
-def native_limitations(result, config):
+def native_limitations(result, config, *, findings=None):
     """Expose actual native coverage and shared workflow caveats.
 
     Legacy text-parser/unsupported-lock constants cannot describe the native
     parser. Missing inventory remains unavailable, never an all-clear signal.
     """
+    from itertools import chain
+    if findings is None:findings=result['findings']
     limitations=list(result.get('limitations') or [])
     inventory=result.get('fragment_inventory') or {}
     inventories={row.get('identity',{}).get('source_id'):row for row in inventory.get('sources',[])}
@@ -66,5 +69,5 @@ def native_limitations(result, config):
     if incomplete:limitations.append('native_fact_family_coverage_partial')
     limitations.extend(_workflow_limitations(config,config.get('jank_detection') or {'mode':'unknown'},
         result.get('present_fence_quality') or [],inventory,
-        result['findings']+list(result.get('validation_findings') or []),result.get('io_conversion') or {}))
+        lambda:chain(findings,result.get('validation_findings') or []),result.get('io_conversion') or {}))
     return list(dict.fromkeys(limitations))

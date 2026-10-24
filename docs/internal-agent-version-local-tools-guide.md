@@ -1,14 +1,14 @@
 # 内部 Agent：版本查询与 Trace 下载本地工具适配
 
-日期：2026-10-08。此文档可直接作为内部 Agent 的实施任务。产品对外名称为 Codrax，代码项目与内部协议仍使用 PerfSage。
+日期：2026-10-08。此文档可直接作为内部 Agent 的实施任务。项目名称统一为 codrax；示例中的包名、协议标识与路径按实际实现保留。
 
 ## 交付目标与当前状态
 
-将内部产品查询、版本查询、文件查询及下载能力统一接入 PerfSage 已有 `local_tools/` 使用约定。控制台负责交互和调度，PerfSage 负责工具调用与数据校验，内部工具负责访问真实数据系统。
+将内部产品查询、版本查询、文件查询及下载能力统一接入 codrax 已有 `local_tools/` 使用约定。控制台负责交互和调度，codrax 负责工具调用与数据校验，内部工具负责访问真实数据系统。
 
 **本地脚本适配已接通，原 HTTP 配置仍兼容。** 推荐统一运行：只启动工作台，程序按需调用本地脚本，无需另外启动版本服务。内部团队负责提供真实数据访问脚本；更新安装和重启工作台后启用。
 
-**路径下载模式现已接通，优先使用本节配置。** 配置 version_source.download 后，内部工具只处理 products、versions、lookup；PerfSage 自己下载，下面旧 download action 示例仅用于未配置 download 的兼容模式。
+**路径下载模式现已接通，优先使用本节配置。** 配置 version_source.download 后，内部工具只处理 products、versions、lookup；codrax 自己下载，下面旧 download action 示例仅用于未配置 download 的兼容模式。
 
 ```json
 {
@@ -72,7 +72,7 @@ Trace 和辅助资产通过原 prepare 进入分析，分析成功并确认退�
 | products | 调用内部产品查询接口 | 稳定产品 ID、显示名、修订及快照 |
 | versions | 用所选 product_id 调用内部版本查询接口 | 该产品下的版本 ID、显示名、修订及快照 |
 | lookup | 用选定产品/版本查询数据库连接信息，连接对应数据库，查询该次测试的 Trace 路径 | 候选文件 ID、名称、大小、SHA-256、修订及业务标签；沿用下文协议 |
-| download（兼容模式） | 未配置 download 时由工具按原契约下载；路径模式由 PerfSage 执行 GET | 兼容模式为字节与回执；路径模式由平台记录实际文件身份 |
+| download（兼容模式） | 未配置 download 时由工具按原契约下载；路径模式由 codrax 执行 GET | 兼容模式为字节与回执；路径模式由平台记录实际文件身份 |
 
 数据库类型、连接信息接口、鉴权、表结构、路径映射以及文件访问方式由内部团队实现，当前未提供这些真实接口，平台不猜测 SQL、字段或连接参数。统一维护在 local_tools/version_source.py；配置集中放 deployment.json 的 version_source.settings。连接按单次工具调用创建和关闭，无需另外启动数据库查询服务，也不假定上一次脚本调用的连接仍然存在。
 
@@ -383,4 +383,4 @@ node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js
 该清单是分批调度的输入，当前下载执行仍是全部准备后分析；尚未接通逐单元下载、
 分析、回收及断点恢复，因此它本身不解决大批量磁盘容量问题。
 
-请依据本指南实现 local_tools/version_source.py 的内部数据查询：products 查询产品，versions 查询所选产品版本，lookup 按产品/版本查数据库连接信息、连接数据库并返回全部 file_path 与对应 path_prefix，以及稳定版本/快照。推荐路径下载模式只需要这三个 action，PerfSage 按集中 download 配置下载 Trace、操作 ZIP 和 IO 映射；工具不承担下载调度。为目录提供 ZIP 打包下载地址，固定后缀填 operations_suffix 与 io_map_suffix。另实现 scope_catalog.py 读取 operation_files 中各用例多次执行的操作序列，io_file_map.py 读取 io_map_file 返回 dev→ino→file。使用原文件式 request/result 契约，保持侧别、测试组、执行身份和时间域，不伪造覆盖或 hash。配置全部集中在项目 runtime/config/deployment.json，脚本放 local_tools，不另起服务、不写工作台 SQLite、不提交凭据或真实 Trace。旧未配置 download 的兼容模式才需要工具 download action。交付依赖、settings 字段、模拟样例及真实内网验证记录。
+请依据本指南实现 local_tools/version_source.py 的内部数据查询：products 查询产品，versions 查询所选产品版本，lookup 按产品/版本查数据库连接信息、连接数据库并返回全部 file_path 与对应 path_prefix，以及稳定版本/快照。推荐路径下载模式只需要这三个 action，codrax 按集中 download 配置下载 Trace、操作 ZIP 和 IO 映射；工具不承担下载调度。为目录提供 ZIP 打包下载地址，固定后缀填 operations_suffix 与 io_map_suffix。另实现 scope_catalog.py 读取 operation_files 中各用例多次执行的操作序列，io_file_map.py 读取 io_map_file 返回 dev→ino→file。使用原文件式 request/result 契约，保持侧别、测试组、执行身份和时间域，不伪造覆盖或 hash。配置全部集中在项目 runtime/config/deployment.json，脚本放 local_tools，不另起服务、不写工作台 SQLite、不提交凭据或真实 Trace。旧未配置 download 的兼容模式才需要工具 download action。交付依赖、settings 字段、模拟样例及真实内网验证记录。

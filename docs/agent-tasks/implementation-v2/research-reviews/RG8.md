@@ -14,7 +14,7 @@ accepted 仅表示限定研究准入，不代表代码实现、实际原生路�
 |---|---|---|---|
 | RP31.P01 | accepted | A06 | 仅复用现有 scenario_evidence 的 task_lifecycles/async_observations/records/endpoint_pairs/audit 观测和限制；不新增第二套身份/生命周期规则。 |
 | RP31.P02 | accepted | A06 | 仅准入 FFRT wake为观测上下文、不能当ready/enqueue/terminal的既有边界及复用记录；不新增队列延迟规则。 |
-| RP31.P03 | revise | A06 | Choreographer mFrameScheduled只是是否已安排一个帧调度机会，doCallbacks:1136–1184可运行多个不同action/token回调；vsyncId不是业务request/content generation。unit_continuation generation是PerfSage预算续查代次，不能证明应用目标过期。UITaskScheduler按dirty node安排必要layout，不发应用请求替代/消费者终止事实。 |
+| RP31.P03 | revise | A06 | Choreographer mFrameScheduled只是是否已安排一个帧调度机会，doCallbacks:1136–1184可运行多个不同action/token回调；vsyncId不是业务request/content generation。unit_continuation generation是codrax预算续查代次，不能证明应用目标过期。UITaskScheduler按dirty node安排必要layout，不发应用请求替代/消费者终止事实。 |
 | RP31.P04 | revise | A03 | unit_frame_matching.cpp:255–273只把Activity*作为匹配特征，事件不含Activity/window实例；没有Stop→所有后帧应排除的规则。ActivityThread.java:5962–6078对指定ActivityClientRecord stop、单独updateVisibility，之后仍执行QueuedWork.waitToFinish。一个Activity Stop不证明同进程其他窗口、转场/已提交帧或必要工作不属于已授权操作。 |
 | RP31.P05 | needs_evidence | A10 | 当前analysis_evidence.cpp确实按同CPU/目标Running/scope交集统计interrupt，coverage完整度另列；decision_projection阈值存在，复用即可。作者没有固定设备irq原文/handler映射，不能把“唯一缺口”当完整调查，也没有量化新增逐行字段驻留。中断分支与数据接入应交A10，不以RP31主题owner接管fact_store。 |
 | RP31.P06 | needs_evidence | A06 | 现有async解码确实只保留pid/name/signed cookie和端点观察，不产生alarm/job/subscription业务身份。HiTrace原文已独立核，但通知/作业/订阅producer原文未提供。保留缺口合理，尚不能变成机制实现。 |
@@ -55,7 +55,7 @@ FFRT co_routine.cpp:494–501 fast-path跳过本次状态迁移；550–565先FF
 
 ### RP31.P03 · revise · A06
 
-Choreographer mFrameScheduled只是是否已安排一个帧调度机会，doCallbacks:1136–1184可运行多个不同action/token回调；vsyncId不是业务request/content generation。unit_continuation generation是PerfSage预算续查代次，不能证明应用目标过期。UITaskScheduler按dirty node安排必要layout，不发应用请求替代/消费者终止事实。
+Choreographer mFrameScheduled只是是否已安排一个帧调度机会，doCallbacks:1136–1184可运行多个不同action/token回调；vsyncId不是业务request/content generation。unit_continuation generation是codrax预算续查代次，不能证明应用目标过期。UITaskScheduler按dirty node安排必要layout，不发应用请求替代/消费者终止事实。
 
 不准入：不准按mFrameScheduled/vsync或续查generation造replacement_ref、旧工作可移除、可省时长/延迟收益。
 

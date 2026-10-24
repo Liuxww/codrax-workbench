@@ -76,7 +76,7 @@ def retire_sources(project, stage):
     return saved
 
 
-def requirements(project):
+def requirements(project,*,deployment=None):
     # The project supports Python 3.10, whose stdlib has no tomllib. Read only
     # literal dependency arrays, rejecting unsupported metadata explicitly.
     text=(Path(project)/'pyproject.toml').read_text(encoding='utf8')
@@ -93,19 +93,19 @@ def requirements(project):
             raise ValueError('Dependency metadata must contain literal strings.')
         return values
     values=array('project','dependencies')+array('project.optional-dependencies','workbench')
-    deployment=Path(project)/'runtime/config/deployment.json'
+    deployment=Path(deployment) if deployment is not None else Path(project)/'runtime/config/deployment.json'
     if deployment.is_file() and json.loads(deployment.read_text(encoding='utf-8-sig')).get('agent_chat',{}).get('enabled'):
         values+=array('project.optional-dependencies','agent')
     return list(dict.fromkeys(values))
 
 
-def ensure_dependencies(project,venv,env,runner,wheelhouse=None):
+def ensure_dependencies(project,venv,env,runner,wheelhouse=None,*,values=None,creator=None):
     venv=Path(venv);python=venv/'bin/python'
-    values=requirements(project)
+    values=requirements(project) if values is None else values
     identity=hashlib.sha256(json.dumps(values,separators=(',',':')).encode()).hexdigest()
     marker=venv/'perfsage-source-dependencies.sha256'
     created=not python.is_file()
-    if created:runner([sys.executable,'-m','venv',venv],env)
+    if created:runner([creator or sys.executable,'-m','venv',venv],env)
     if not created and marker.is_file() and marker.read_text().strip()==identity:return False
     options=[]
     if wheelhouse:
@@ -132,7 +132,12 @@ def source_unit(text,project,venv,workspace):
     prefix=next((value for value in prefixes if old.startswith(value+' ')),None)
     if prefix is None:raise ValueError('Service command is not owned by this project virtual environment.')
     launch='ExecStart="%s/bin/python" -m perfsage.workbench.cli%s' % (venv.as_posix(),old[len(prefix):])
-    return re.sub(r'^ExecStart=.*$',lambda _: 'Environment="PYTHONPATH=%s/src"\n%s' % (project.as_posix(),launch),text,flags=re.M)
+    # Keep operator pre-start hooks. Replace only our exact owned gate so
+    # repeated source-unit conversion never duplicates it.
+    gate='ExecStartPre="%s/bin/python" "%s/deploy/workbench-linux/native_deployment.py" --runtime "%s/build/libperfsage_vnext.so" "%s"' % (
+        venv.as_posix(),project.as_posix(),project.as_posix(),project.as_posix())
+    text=''.join(line for line in text.splitlines(keepends=True) if line.rstrip('\r\n')!=gate)
+    return re.sub(r'^ExecStart=.*$',lambda _: 'Environment="PYTHONPATH=%s/src"\n%s\n%s' % (project.as_posix(),gate,launch),text,flags=re.M)
 
 
 if __name__=='__main__':

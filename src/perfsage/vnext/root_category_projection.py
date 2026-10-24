@@ -103,33 +103,6 @@ def _detail(cause):
     return duration_text_ms(_hypothesis_detail(cause))
 
 
-def _proposals(finding, member, root):
-    ref = member['cause_ref']
-    path = '%s/%d' % (ref['field'], ref['index']) + ('/'+ref['path'] if ref['path'] else '')
-    output = []
-    for proposal in _rows(finding.get('native_optimization_proposals')):
-        if not isinstance(proposal, dict) or path not in _rows(proposal.get('diagnosis_refs')):
-            continue
-        if (proposal.get('root_cause_id') != _mechanism(root) or
-                proposal.get('diagnosis_thread_id') not in (None, member.get('thread_id')) or
-                _obj(proposal.get('root_cause_scope')).get('source_id') not in (None, '', member.get('source_id'))):
-            continue
-        output.append(dict(proposal_id=_text(proposal.get('proposal_id')),
-            recipe_id=_text(proposal.get('recipe_id')), title=_display_text(proposal.get('title')),
-            goal=_display_text(proposal.get('goal')), strategy=_display_text(proposal.get('strategy')),
-            readiness=_text(proposal.get('readiness')), status=_text(proposal.get('status')),
-            presentation_note=_display_text(_obj(proposal.get('presentation')).get('note')),
-            verification_plan=[_display_text(row) for row in _rows(proposal.get('verification_plan'))[:4]],
-            risks=[_display_text(row) for row in _rows(proposal.get('risks'))[:4]],
-            estimated_gain_ns=_number(_obj(proposal.get('expected_effect')).get('estimated_gain_ns')),
-            benefit_verified=_obj(proposal.get('expected_effect')).get('validated'),
-            implemented='not_recorded', application=_text(member.get('application')),
-            diagnosis_ref=path))
-        if len(output) == 4:
-            break
-    return output
-
-
 def _sample(finding, member, category, resolved, frame, unique_observation, *, display_identity=None):
     from .root_cause_report import _sample as saved_sample
     from .legacy_report_adapter import _hypothesis_title
@@ -157,7 +130,7 @@ def _sample(finding, member, category, resolved, frame, unique_observation, *, d
     view = saved_sample(scoped, local_frame, [], {})
     view['category_member'] = True
     view['app_name'] = _text(member.get('application')) or view['app_name']
-    view['gaps'] = [];view['responsibility'] = [];view['proposal_states'] = []
+    view['gaps'] = [];view['responsibility'] = []
     view['cause_ref'] = dict(member['cause_ref'])
     view['root_thread_id'] = member.get('thread_id')
     intervals = _rows(_obj(root.get('investigation_detail')).get('intervals'))
@@ -167,7 +140,6 @@ def _sample(finding, member, category, resolved, frame, unique_observation, *, d
                               and _number(row.get('end_ns')) is not None
                               and row['end_ns'] > row['start_ns']]
     view['cause_intervals_omitted'] = max(0, len(intervals)-16)
-    view['proposals'] = _proposals(finding, member, root)
     return view
 
 
@@ -277,7 +249,7 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6, window_f
             if len(chosen) >= max_samples:
                 break
         # Representative refs are producer-owned. Never pick an arbitrary member.
-        ids, proposals = [], []
+        ids = []
         for position in chosen:
             member = members[position];finding = resolved[position][0]
             identity = 'category-%d-member-%d' % (category_index, position)
@@ -291,7 +263,6 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6, window_f
                 frame = frames.get(finding['observation_id'], {}) if observations[finding['observation_id']] == 1 else {}
                 view = _sample(finding, member, category, resolved[position], frame, observations[finding['observation_id']] == 1)
             samples[identity] = view;ids.append(identity)
-            proposals.extend(view['proposals'])
         applications = [dict(app_name=_text(row.get('application')), observation_count=_number(row.get('observation_count')),
             source_count=_number(row.get('source_count'))) for row in _rows(category.get('application_distribution')) if isinstance(row, dict)]
         from .root_distribution_projection import distributions
@@ -314,7 +285,7 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6, window_f
             contribution_union_ns=_number(category.get('contribution_union_ns')),
             contribution_union_status=category.get('contribution_union_status'),
             original_group_metric_counts=_rows(category.get('original_group_metric_counts')),
-            proposals=proposals[:6], evidence=_detail(resolved[chosen[0]][2]) if chosen else ''))
+            evidence=_detail(resolved[chosen[0]][2]) if chosen else ''))
     if diagnostics:
         LOG.info('stage=root_category_projection diagnostics=%s', dict(diagnostics))
     return dict(cases=cases, samples=samples, schema=SCHEMA,
@@ -363,7 +334,7 @@ def attach_window_categories(report, result, window_frames, *, max_cases=200):
             causes = _rows(sample.get('causes'))[:1]
         sample.update(causes=causes, category_member=True, window_outcome=True,
             window_ref=dict(ref), objects=[], dependencies=[], checks=[], gaps=[], responsibility=[],
-            proposal_states=[], causes_omitted=0, checks_omitted=0, gaps_omitted=0)
+            causes_omitted=0, checks_omitted=0, gaps_omitted=0)
         if source:
             sample['source_id'] = source
         key = 'window-result-sample-%d' % position

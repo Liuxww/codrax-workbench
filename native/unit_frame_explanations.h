@@ -1,5 +1,6 @@
 #pragma once
 #include "analysis_unit_contract.h"
+#include "unit_supplementary_explanations.h"
 #include <map>
 
 namespace perfsage::unit {
@@ -20,4 +21,10 @@ Value exclusive_frame_work(const Value& functions,const Value& target_running_in
 std::map<std::string,Value> frame_work_explanations(const Value& findings,
     const Value& frozen_marker_history,const Value& policy,const ControlView&,
     Value* audit=nullptr);
+void frame_work_explanations_to(const Value& findings,const Value& frozen_marker_history,
+    const Value& policy,const ControlView&,const FrameExplanationSink& causes,
+    const FrameExplanationSink& audit={});
+void frame_work_explanations_to(const FindingRowReader& findings,const Value& frozen_marker_history,
+    const Value& policy,const ControlView&,const FrameExplanationSink& causes,
+    const FrameExplanationSink& audit={});
 }

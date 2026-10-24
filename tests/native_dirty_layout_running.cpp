@@ -1,11 +1,13 @@
 #include "unit_supplementary_explanations.h"
 #include "unit_json.h"
 #include "unit_business.h"
+#include "unit_frame_explanations.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <filesystem>
 
 using namespace perfsage;
 using namespace perfsage::unit;
@@ -57,6 +59,52 @@ int main(int argc, char **argv) {
   // Raw evidence stays a full marker, not a fabricated CPU-only call.
   assert(cause.at("trace_markers").items().back().at("end_ns").integer() == 91000000);
   assert(original.json() == before);
+  // The sink preserves the complete population (recurrence, baseline lookup
+  // and repeated-ID last-write semantics), rather than solving each row alone.
+  auto baseline=original;baseline["side"]="baseline";baseline["observation_id"]="normal";baseline["count"]=0;
+  auto compared=original;compared["comparison"]=O{{"baseline_observation_id","normal"}};
+  auto another=compared;another["observation_id"]="second";
+  const Value population=A{compared,baseline,another,compared};
+  Value sink_output=O{};
+  supplementary_frame_explanations_to(population,O{},ControlView{},
+      [&](const std::string& id,Value value){sink_output[id]=std::move(value);});
+  assert(sink_output.json()==supplementary_frame_explanations(population,O{},ControlView{}).json());
+  Value old_audit=O{},sink_audit=O{};std::map<std::string,Value> sink_work;
+  const auto old_work=frame_work_explanations(population,O{},O{},ControlView{},&old_audit);
+  frame_work_explanations_to(population,O{},O{},ControlView{},
+      [&](const std::string& id,Value value){sink_work[id]=std::move(value);},
+      [&](const std::string& id,Value value){sink_audit[id]=std::move(value);});
+  assert(sink_audit.json()==old_audit.json()&&sink_work.size()==old_work.size());
+  for(const auto& row:old_work)assert(sink_work.at(row.first).json()==row.second.json());
+  bool stopped=false;
+  try {supplementary_frame_explanations_to(population,O{},ControlView{},
+      [&](const std::string&,Value){throw std::runtime_error("sink stopped");});}
+  catch(const std::runtime_error& error){stopped=std::string(error.what())=="sink stopped";}
+  assert(stopped);
+  // Actual publication path: disk rows and legacy memory rows are identical.
+  // Only OS-managed private files may be created, and must close on success
+  // and cancellation without changing any input evidence.
+  const auto workspace=std::filesystem::temp_directory_path()/
+      ("native-explanation-spill-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directory(workspace);
+  struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code error;std::filesystem::remove(path,error);}} cleanup{workspace};
+  Value memory_publication=O{{"findings",population}},disk_publication=memory_publication;
+  project_native_frame_explanations(memory_publication,O{},ControlView{});
+  project_native_frame_explanations(disk_publication,O{},ControlView{},workspace.u8string());
+  assert(memory_publication.json()==disk_publication.json());
+  assert(std::filesystem::is_empty(workspace));
+  for(const auto* stopped_phase:{"explanation_common","explanation_work","explanation_merge"}) {
+    struct State {std::uint32_t flag=0;const char* phase;};
+    State state{0,stopped_phase};ReductionProgress progress;progress.context=&state;
+    progress.callback=[](void* raw,const char* phase,std::uint64_t,std::uint64_t,
+        std::uint64_t,std::uint64_t,std::uint64_t)noexcept{
+      auto& value=*static_cast<State*>(raw);if(std::string_view(phase)==value.phase)value.flag=1;
+    };
+    auto cancelled=Value(O{{"findings",population}});bool rejected=false;
+    try{project_native_frame_explanations(cancelled,O{},ControlView{&state.flag,1,&progress},workspace.u8string());}
+    catch(const std::runtime_error&){rejected=true;}
+    assert(rejected&&std::filesystem::is_empty(workspace));
+  }
   // A specific explanation admitted at final publication must remain visible
   // even if an earlier stage authorized a scheduler-only frame observation.
   auto pending=original;

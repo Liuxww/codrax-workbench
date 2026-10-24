@@ -8,6 +8,16 @@ from .storage import encode,identity
 TERMINAL=frozenset(('completed','partial','failed','cancelled'))
 
 
+def record_engine_mapping(db,job_id,attempt,run_id,*,now=None):
+    """A service projection belongs to one current attempt, never its successor."""
+    row=db.execute('SELECT attempt,status,explicit_resume FROM jobs WHERE id=?',(job_id,)).fetchone()
+    if (not row or row['attempt']!=attempt or row['status'] in TERMINAL or
+            row['status']=='queued' and row['explicit_resume']):return False
+    db.execute('UPDATE jobs SET engine_run_id=?,updated=? WHERE id=? AND attempt=?',
+        (run_id,time.time() if now is None else now,job_id,attempt))
+    return True
+
+
 def begin_attempt(db,job_id,expected_attempt,*,authorized,workers,parse_admission,now=None):
     row=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     timestamp=time.time() if now is None else now

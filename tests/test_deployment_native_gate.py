@@ -4,6 +4,7 @@ import ctypes
 import sys
 import pytest
 import native_deployment as deployment
+from source_deployment_fixture import native_candidate
 
 
 class Function:
@@ -22,16 +23,18 @@ class Library:
 
 @pytest.mark.parametrize('bad',[
     'perfsage_interval_abi','perfsage_analysis_unit_abi','perfsage_analysis_unit_transport_abi',
-    'perfsage_analysis_unit_stream_abi','perfsage_native_outcome_checkpoint'])
+    'perfsage_analysis_unit_stream_abi','perfsage_analysis_unit_stream64_abi',
+    'perfsage_native_outcome_checkpoint','perfsage_native_outcome_checkpoint64',
+    'perfsage_execute_analysis_unit_stream64','perfsage_reduce_analysis_units_stream64'])
 def test_loadable_incompatible_candidate_keeps_old_library(tmp_path,monkeypatch,bad):
     target=tmp_path/'build/libperfsage_vnext.so'
     target.parent.mkdir();target.write_bytes(b'old')
     stage=tmp_path/'stage';stage.mkdir()
     monkeypatch.setattr(ctypes,'CDLL',lambda path:Library(bad))
     def runner(args,env):
-        if 'perfsage.vnext.build_native' in args:Path(args[-1]).write_bytes(b'candidate')
+        if 'perfsage.vnext.build_native' in args:native_candidate(tmp_path,args[-1],b'candidate')
         else:
-            monkeypatch.setattr(sys,'argv',['-c',str(args[-1])])
+            monkeypatch.setattr(sys,'argv',['-c',*map(str,args[3:])])
             exec(args[2],{})
     with pytest.raises(RuntimeError,match=bad):
         deployment.build_native(tmp_path,stage,Path(sys.executable),{},runner)
@@ -44,4 +47,5 @@ def test_deployment_gate_accepts_actual_configured_native_library(tmp_path):
     from perfsage.native_library import discover_native_library
     library=discover_native_library()
     assert library is not None
-    subprocess.run([sys.executable,'-c',deployment.NATIVE_CHECK,str(library)],cwd=tmp_path,check=True)
+    repo=Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable,'-c',deployment.NATIVE_CHECK,str(library),str(repo)],cwd=tmp_path,check=True)

@@ -246,7 +246,7 @@ guest 与 host 的 PID、TID、VSync、Buffer 和 Fence 身份分域，即使数
 RNOH 与 OH WebView／ArkWeb 已补固定公开源码和发射器审查，分别见
 [RNOH 更新—挂载—RS](oh-rnoh-frame-association.md) 与
 [ArkWeb 内容—Buffer—RS](oh-webview-frame-association.md)。
-三者均为关联设计，不代表当前 PerfSage 已支持完整框架归因。
+三者均为关联设计，不代表当前 codrax 已支持完整框架归因。
 后续实现仍需固定设备对应提交、核对编译开关、事件格式和实际采集能力。
 
 平台与绘制框架是两个维度，不生成 AOSP×OH×guest×每个框架的一组重复根因规则。

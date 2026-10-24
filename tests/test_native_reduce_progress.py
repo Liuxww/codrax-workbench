@@ -38,6 +38,13 @@ def test_observed_reduce_matches_legacy_and_counts_duplicate_inputs(tmp_path):
     phases=[row['phase'] for row in events]
     assert phases.index('unit_reduction')<phases.index('global_reduction')<phases.index('output_encoding')
     assert 'native_completed' in phases
+    business_phases=('business_inventory','business_row_merge','business_contracts',
+        'business_statistics','business_pairing','business_grouping','business_history')
+    assert all(phase in phases for phase in business_phases)
+    assert [phases.index(phase) for phase in business_phases]==sorted(phases.index(phase) for phase in business_phases)
+    explanation_phases=('explanation_common','explanation_work','explanation_merge')
+    assert all(phase in phases for phase in explanation_phases)
+    assert [phases.index(phase) for phase in explanation_phases]==sorted(phases.index(phase) for phase in explanation_phases)
     assert phases[-1]=='result_decoding'
 
 

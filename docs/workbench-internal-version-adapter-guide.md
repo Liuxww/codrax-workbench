@@ -24,7 +24,7 @@ grep 'stage=operation_' '<工作区>/logs/<job-id>-<attempt>.log'
 
 更新日期：2026-10-08。面向内部数据服务开发人员和工作台接入人员。
 
-如由内部 Agent 实现 PerfSage 的 `local_tools/version_source.py`，优先使用 [本地工具完整适配指南](internal-agent-version-local-tools-guide.md)。该指南明确脚本、集中配置、workspace 下成品/临时路径、文件式调用和实施验收。本地文件传输现已接通，推荐只启动工作台；HTTP 传输保留兼容。
+如由内部 Agent 实现 codrax 的 `local_tools/version_source.py`，优先使用 [本地工具完整适配指南](internal-agent-version-local-tools-guide.md)。该指南明确脚本、集中配置、workspace 下成品/临时路径、文件式调用和实施验收。本地文件传输现已接通，推荐只启动工作台；HTTP 传输保留兼容。
 
 目标流程是：**选择产品 → 选择版本 → 查询文件 → 用户选择文件 → 下载 → 校验并准备 → 提交分析**。
 

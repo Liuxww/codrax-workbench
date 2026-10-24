@@ -49,10 +49,15 @@ def test_native_done_publication_fault_rolls_back_and_explicit_resume_publishes(
     actual_implementation()
     request,_=prepared_request(service,'trace')
     selected=create_job(service,'publish-'+fault,request)
-    real_outcome=job_authority.record_worker_outcome;real_native=native_unit.execute
+    real_outcome=job_authority.record_worker_outcome
     calls=[];injected=[]
-    def actual_native(message,**kwargs):
-        calls.append(message['unit_identity']);return real_native(message,**kwargs)
+    # Production checkpoints may stream or retain the outcome; observe all
+    # execution entries rather than assuming the old bytes-returning path.
+    for entry in ('execute','execute_checkpoint','execute_owned'):
+        real_native=getattr(native_unit,entry)
+        def actual_native(message,*args,_native=real_native,**kwargs):
+            calls.append(message['unit_identity']);return _native(message,*args,**kwargs)
+        monkeypatch.setattr(native_unit,entry,actual_native)
     def fail_commit(db,job_id,attempt,status,*args,**kwargs):
         if job_id==selected['id'] and status in ('completed','partial') and not injected:
             # Artifact INSERTs already occurred inside the real SQLite writer.
@@ -61,7 +66,6 @@ def test_native_done_publication_fault_rolls_back_and_explicit_resume_publishes(
             if fault=='memory':raise MemoryError('controlled publication allocation failure')
             raise OSError(errno.ENOSPC,'controlled publication disk-full failure')
         return real_outcome(db,job_id,attempt,status,*args,**kwargs)
-    monkeypatch.setattr(native_unit,'execute',actual_native)
     monkeypatch.setattr(job_authority,'record_worker_outcome',fail_commit)
     worker.execute_job(service,selected['id'],1)
     assert injected and calls

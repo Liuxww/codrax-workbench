@@ -5,6 +5,7 @@
 // Actual controller IO: docs/agent-tasks/native-completion-integration-io.md.
 #include "fact_store.h"
 #include "kernel_api.h"
+#include "unit_source_residency.h"
 #include <array>
 #include <algorithm>
 #include <cstddef>
@@ -52,9 +53,44 @@ struct SourceEntry {
     std::shared_ptr<void> owner;
     const facts::Store* store=nullptr;
     Value recovery_asset=Value::object(); // Stable native fact asset, never a raw working-copy pointer.
+    std::size_t residency_index=std::size_t(-1); // Internal cache slot, never serialized.
+};
+struct SourceLease {
+    const SourceEntry* entry;
+    const Value& descriptor;
+    const Value& diagnostics;
+    const std::shared_ptr<void>& owner;
+    const facts::Store* store;
+    const Value& recovery_asset;
+    std::shared_ptr<void> lease;
+    static const SourceEntry& empty(){static const SourceEntry value;return value;}
+    SourceLease():SourceLease(empty(),{}){}
+    SourceLease(const SourceEntry& source,std::shared_ptr<void> pin):entry(&source),
+        descriptor(source.descriptor),diagnostics(source.diagnostics),owner(source.owner),
+        store(source.store),recovery_asset(source.recovery_asset),lease(std::move(pin)){}
+    operator const SourceEntry&()const{return *entry;}
 };
 struct SourceSet {
     std::vector<SourceEntry> entries; // Original request order, including failures.
+    std::shared_ptr<SourceResidency> residency;
+    SourceLease acquire(std::size_t index) const {
+        const auto& entry=entries.at(index);
+        auto pin=residency&&entry.residency_index!=std::size_t(-1)?
+            residency->pin(entry.residency_index):std::shared_ptr<void>();
+        return SourceLease(entry,std::move(pin));
+    }
+    struct Range {
+        const SourceSet* source;
+        struct Iterator {
+            const SourceSet* source;std::size_t index;
+            SourceLease operator*()const{return source->acquire(index);}
+            Iterator& operator++(){++index;return *this;}
+            bool operator!=(const Iterator& other)const{return index!=other.index;}
+        };
+        Iterator begin()const{return {source,0};}
+        Iterator end()const{return {source,source->entries.size()};}
+    };
+    Range loaded()const{return {this};}
 };
 
 struct ThreadRange {I tid=0,start_ns=0,end_ns=0;};

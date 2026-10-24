@@ -16,6 +16,7 @@
 #include <charconv>
 #include <string_view>
 #include "fact_store.h"
+#include "trace_source_metadata.h"
 #include "event_decode_registry.h"
 #ifdef _WIN32
 #define SYS_API extern "C" __declspec(dllexport)
@@ -343,10 +344,24 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         std::unordered_map<std::uint32_t,std::string> event_names;
         std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
         std::vector<SysSegment> segments;
+        perfsage::facts::Store captured_metadata;
+        perfsage::facts::Array section_inventory;
+        const auto metadata_text=[&](std::uint64_t offset,std::uint64_t length) {
+            // Annotation/header metadata is bounded independently of raw pages.
+            if(length>1024*1024)return;
+            const std::string text(reinterpret_cast<const char*>(data+offset),std::size_t(length));
+            if(!perfsage::facts::valid_utf8(text)||text.find('\0')!=std::string::npos)return;
+            std::istringstream lines(text);std::string line;std::int64_t position=0;
+            while(std::getline(lines,line))perfsage::facts::source_metadata_line(captured_metadata,line,++position);
+        };
+        if(header_offset)metadata_text(0,header_offset);
         for(std::uint64_t p=header_offset+12;p<size;){
             if(size-p<8)throw std::runtime_error("truncated HiTrace segment header");
             const auto type=reader.number(p,4),length=reader.number(p+4,4);p+=8;
             if(length>max_bytes||length>size-p)throw std::runtime_error("invalid HiTrace segment size");
+            if(section_inventory.size()>=max_events)throw FactsBudgetExceeded("HiTrace metadata section budget exceeded");
+            section_inventory.emplace_back(perfsage::facts::Object{{"type",std::int64_t(type)},{"size",std::int64_t(length)}});
+            if(type==33)metadata_text(p,length);
             if(type==1)sys_formats(reader,std::string(reinterpret_cast<const char*>(data+p),std::size_t(length)),event_names);
             else if(type==2||type==3){
                 std::istringstream rows(std::string(reinterpret_cast<const char*>(data+p),std::size_t(length)));std::string row;
@@ -390,6 +405,11 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         }
         std::sort(reader.pages.begin(),reader.pages.end(),[](const Page& a,const Page& b){return std::tie(a.stamp,a.offset,a.base,a.cpu)<std::tie(b.stamp,b.offset,b.base,b.cpu);});
         perfsage::facts::Builder builder;
+        for(const auto& segment:segments)if(segment.size%4096)
+            perfsage::facts::note_trace_loss(captured_metadata,"sys_partial_raw_page",1);
+        for(const auto& item:std::get<perfsage::facts::Object>(captured_metadata.metadata.data))
+            builder.store.metadata[item.first]=item.second;
+        builder.store.metadata["sys_sections"]=std::move(section_inventory);
         std::int64_t first_observed=-1,last_observed=0;
         for(std::size_t i=0;i<present_count;++i){if(!present_names||!present_names[i])throw std::runtime_error("invalid present adapter");builder.present_names.emplace_back(present_names[i]);}
         if(present_fields)for(std::size_t i=0;i<6;++i)builder.present_fields[i]=present_fields[i]?present_fields[i]:"";

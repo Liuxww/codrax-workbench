@@ -1,4 +1,5 @@
 #include "analysis_unit_contract.h"
+#include "trace_source_metadata.h"
 #include "priority_semantics.h"
 #include "mapped_input.h"
 #include "state_queries.h"
@@ -321,17 +322,22 @@ Value source_identity(const Value& descriptor) {
     }
     return identity;
 }
-Value parser_identity(const Value& descriptor,const Value& policy) {
+Value parser_identity(const Value& descriptor,const Value& policy,const Value& input) {
     const auto& override=descriptor.at("present_fence_adapter");
     const auto& configured=policy.at("present_fence_adapter");
-    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",6},{"fact_store_generation",4},
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",7},{"fact_store_generation",4},
         {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
         {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
         {"present_fence_adapter",override.null()?configured:override}};
     const auto format=descriptor.at("format").text();
-    const auto extension=std::filesystem::path(descriptor.at("path").text()).extension().string();
-    if(format=="trace_streamer_db"||format=="openharmony_sys_export"||extension==".db"||extension==".sqlite")
+    const auto prepared_format=input.at("format").text();
+    const auto suffix=extension(descriptor.at("path").text());
+    if(format=="trace_streamer_db"||format=="openharmony_sys_export"||
+       prepared_format=="trace_streamer_db"||prepared_format=="openharmony_sys_export"||
+       suffix==".db"||suffix==".sqlite") {
         identity["frame_timeline_fields"]="composition/1";
+        identity["sqlite_metadata_fields"]="capture-integrity/1";
+    }
     return identity;
 }
 Value input_identity(const Value& asset) {
@@ -343,15 +349,16 @@ Value input_identity(const Value& asset) {
     return identity;
 }
 Value recovery_identity(const Value& descriptor,const Value& policy,const Value& asset) {
+    const auto input=input_identity(asset);
     return Object{{"source",source_identity(descriptor)},
-        {"parser",parser_identity(descriptor,policy)},{"input",input_identity(asset)}};
+        {"parser",parser_identity(descriptor,policy,input)},{"input",input}};
 }
 bool is_recovery_asset(const Asset& asset) {
     return asset.value&&text(asset.value->at("schema"))=="native-fact-asset/1";
 }
 void validate_recovery_context(const Value& identity,const Value& descriptor,const Value& policy) {
     if(!object(identity)||identity.at("source").json()!=source_identity(descriptor).json()||
-       identity.at("parser").json()!=parser_identity(descriptor,policy).json()||
+       identity.at("parser").json()!=parser_identity(descriptor,policy,identity.at("input")).json()||
        !object(identity.at("input")))
         throw std::runtime_error("native recovery asset identity does not match source and parser policy");
 }
@@ -591,6 +598,10 @@ Value fact_family_coverage(const Store& store,const std::string& format,bool rec
             coverage_start=supplement.at("first_ns").integer(-1);
             coverage_end=supplement.at("last_ns").integer(-1);
         }
+        if(!perfsage::facts::trace_integrity_complete(store)&&status!="unavailable") {
+            if(status!="partial")reason="trace_capture_integrity_incomplete";
+            status="partial";
+        }
         coverage[family]=Object{{"status",status},{"row_count",static_cast<I>(std::min<std::uint64_t>(count,
             std::uint64_t((std::numeric_limits<I>::max)())))},{"complete",status=="available"||status=="available_empty"},
             {"coverage_start_ns",coverage_start},{"coverage_end_ns",coverage_end},{"reason",reason}};
@@ -721,6 +732,9 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         const auto line_size=content_end-line_start;
         if(line_size>max_line)throw ParseBudgetExceeded("text trace line exceeds record budget");
         if(line_size) {
+            const std::string_view raw_line(reinterpret_cast<const char*>(mapped.data+line_start),line_size);
+            if(raw_line.front()=='#'||raw_line.rfind("CPU:",0)==0||raw_line.rfind("CPU ",0)==0)
+                perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             NativeTraceLine row{};std::size_t required=0;
             const auto rc=perfsage_lex_ftrace(reinterpret_cast<const char*>(mapped.data+line_start),line_size,
                 &row,1,std::size_t(max_line),&required);
@@ -731,6 +745,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
             if(required>0) {
                 if(required!=1)throw std::runtime_error("native text lexer returned an unexpected row count");
                 if(!row.valid) {
+                    perfsage::facts::note_trace_loss(builder.store,"malformed_trace_line",1,std::int64_t(physical_line));
                     ++builder.store.quality_count;
                     auto& quality=builder.store.metadata["quality"];
                     if(quality.items().size()<20)quality.push(Object{{"line",std::int64_t(physical_line)},
@@ -823,7 +838,7 @@ std::set<std::string> sqlite_columns(SqliteApi& api,SqliteDb& db,const std::stri
         "trace_range","instant","sched_slice","measure","stat","args","data_dict",
         "cpu_measure_filter","file_system_sample","bio_latency_sample","perfsage_filemap",
         "perfsage_filemap_meta","slice","thread_track","trace_bounds",
-        "actual_frame_timeline_slice","expected_frame_timeline_slice"};
+        "actual_frame_timeline_slice","expected_frame_timeline_slice","metadata","stats"};
     if(!allowed.count(table))throw std::runtime_error("unexpected official Trace Streamer schema query");
     SqliteStatement query(api,db,"PRAGMA table_info(\""+table+"\")");
     std::set<std::string> result;
@@ -872,9 +887,10 @@ bool normalize_perfetto_export(SqliteApi& api,SqliteDb& db,std::set<std::string>
     db.run("CREATE TEMP VIEW callstack AS SELECT s.id,s.parent_id,coalesce(s.name,'') AS name,s.ts,s.dur,tt.utid AS callid,CASE WHEN tt.name IS NULL THEN NULL ELSE s.id END AS cookie FROM main.slice s JOIN main.thread_track tt ON tt.id=s.track_id");
     db.run("CREATE TEMP VIEW trace_range AS SELECT start_ts,end_ts FROM main.trace_bounds");
     // Other similarly named tables have different schemas. Do not silently
-    // interpret Perfetto args/stats/instant rows as Trace Streamer payloads.
+    // interpret Perfetto args/instant rows as Trace Streamer payloads.
+    // Metadata and capture-loss stats have their own schema-checked readers.
     std::set<std::string> compatible{"thread","process","thread_state","callstack","trace_range"};
-    for(const auto* name:{"actual_frame_timeline_slice","expected_frame_timeline_slice"})
+    for(const auto* name:{"actual_frame_timeline_slice","expected_frame_timeline_slice","metadata","stats"})
         if(tables.count(name))compatible.insert(name);
     tables=std::move(compatible);return true;
 }
@@ -1118,10 +1134,52 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
 
     Builder builder;
     auto& store=builder.store;
+    if(tables.count("metadata")) {
+        const auto columns=sqlite_columns(api,db,"metadata");
+        if(columns.count("name")&&columns.count("str_value")) {
+            SqliteStatement query(api,db,"SELECT name,str_value FROM metadata WHERE name LIKE '/sys/devices/system/cpu/%' AND str_value IS NOT NULL");
+            std::uint64_t count=0;
+            while(query.next()) {
+                check_cancelled(control);if(++count>max_events)throw ParseBudgetExceeded("captured policy metadata row budget exceeded");
+                perfsage::facts::source_metadata_line(store,query.text(0,"captured sysfs path",std::size_t(max_record))+": "+
+                    query.text(1,"captured sysfs value",std::size_t(max_record)),I(count));
+            }
+        }
+    }
+    if(tables.count("stats")) {
+        const auto columns=sqlite_columns(api,db,"stats");
+        if(columns.count("severity")&&columns.count("name")&&columns.count("value")) {
+            const bool indexed=columns.count("idx")!=0;
+            SqliteStatement query(api,db,indexed?"SELECT name,idx,value FROM stats WHERE severity='data_loss'":
+                "SELECT name,0,value FROM stats WHERE severity='data_loss'");
+            std::map<std::pair<std::string,I>,I> counts;std::uint64_t count=0;
+            while(query.next()) {
+                check_cancelled(control);if(++count>max_events)throw ParseBudgetExceeded("capture loss metadata row budget exceeded");
+                const auto name=query.text(0,"capture loss name",std::size_t(max_record));
+                const I index=query.is_null(1)?0:query.integer(1,"capture loss index"),value=query.integer(2,"capture loss count");
+                if(value<0)throw std::runtime_error("negative capture loss counter");
+                auto& total=counts[{name,index}];if(value>(std::numeric_limits<I>::max)()-total)throw std::runtime_error("capture loss counter overflow");total+=value;
+            }
+            for(const auto& row:counts) {
+                const auto& name=row.first.first;
+                if(name.size()>=6&&name.compare(name.size()-6,6,"_begin")==0)continue;
+                I loss=row.second;
+                if(name.size()>=4&&name.compare(name.size()-4,4,"_end")==0) {
+                    const auto initial=counts.find({name.substr(0,name.size()-4)+"_begin",row.first.second});
+                    // Cumulative CPU counters require both endpoints. A positive
+                    // initial count describes history before this capture.
+                    if(initial==counts.end())continue;
+                    loss=std::max<I>(0,loss-initial->second);
+                }
+                perfsage::facts::note_trace_loss(store,"perfetto_"+name,loss);
+            }
+        }
+    }
     const auto frame_timeline_rows=import_frame_timeline(api,db,tables,store,perfetto,max_events,std::size_t(max_record),control);
     store.metadata["frame_timeline_clock"]=perfetto&&store.metadata.at("frame_timeline_import_error").null()?"perfetto_trace_time":"unavailable";
     store.first=first;store.last=last;
     store.quality_count=quality_count;
+    if(quality_count)perfsage::facts::note_trace_loss(store,"export_data_lost_or_invalid",I(quality_count));
     Value candidates=Value::object(),process_names=Value::object(),wake_ambiguities=Value::array();
     for(const auto& candidate:tid_process_candidates) {
         Array values;for(const auto pid:candidate.second)values.emplace_back(pid);
@@ -1774,6 +1832,13 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
     auto owner=build_system_store(mapped,descriptor,policy,max_bytes,max_events,max_line,control,true);
     auto& raw=perfsage::facts::mutable_view(owner.get());
     store.decode_statistics=raw.decode_statistics;
+    for(const auto* key:{"captured_cpu_policy_files","cpu_frequency_domains","cpu_frequency_metadata_status","sys_sections"})
+        if(!raw.metadata.at(key).null())store.metadata[key]=raw.metadata.at(key);
+    // A clean/unknown raw supplement cannot erase loss reported by the export.
+    if(!perfsage::facts::trace_integrity_complete(raw)) {
+        for(const auto& issue:raw.metadata.at("trace_integrity").at("issues").items())
+            perfsage::facts::note_trace_loss(store,issue.at("reason").text(),issue.at("count").integer(),issue.at("line").integer());
+    } else if(store.metadata.at("trace_integrity").null())store.metadata["trace_integrity"]=raw.metadata.at("trace_integrity");
     if(mapped.size!=size||std::filesystem::file_size(file)!=size||std::filesystem::last_write_time(file)!=modified)
         throw std::runtime_error("raw SYS changed during export metadata supplementation");
     Object families;
@@ -1975,12 +2040,14 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             }
             const auto* recovery_fields=object(entry.recovery_asset);
             const bool has_recovery_asset=recovery_fields&&!recovery_fields->empty();
-            entry.diagnostics=Object{{"status",quality_count||!recovery_error.empty()?"partial":"observed"},
+            entry.diagnostics=Object{{"status",quality_count||!recovery_error.empty()||!perfsage::facts::trace_integrity_complete(*entry.store)?"partial":"observed"},
                 {"source_index",std::int64_t(index)},{"format",actual_format},
                 {"event_count",std::int64_t(event_count)},{"quality_count",std::int64_t(quality_count)},
                 {"recovery_status",!has_recovery_asset?
                     (recovery_error.empty()?"unavailable":"failed"):"saved"}};
             entry.diagnostics["fact_family_coverage"]=mutable_store->metadata.at("fact_family_coverage");
+            entry.diagnostics["trace_integrity"]=mutable_store->metadata.at("trace_integrity");
+            entry.diagnostics["cpu_frequency_metadata_status"]=mutable_store->metadata.at("cpu_frequency_metadata_status");
             entry.diagnostics["clock_alignment"]=entry.descriptor.at("clock_alignment");
             entry.diagnostics["event_decoding"]=entry.store->decode_statistics.at("status").null()?
                 Value(Object{{"status","not_recorded"}}):entry.store->decode_statistics;
@@ -2010,6 +2077,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     // One lease is shared by this unit, never multiplied by a nested pool.
     // Cap in-flight parser temporaries; completed Store owners remain resident.
     constexpr std::size_t source_worker_limit=4;
+    if(rows->size()>source_worker_limit)
+        result.residency=std::make_shared<SourceResidency>(rows->size(),source_worker_limit);
     constexpr std::uintmax_t source_window_bytes=1024ULL*1024*1024;
     const auto workers=std::max(std::size_t(1),std::min(control.workers,source_worker_limit));
     struct Resources {std::string read,write;std::uintmax_t bytes=0;bool independent=false;};
@@ -2055,6 +2124,25 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         }
         resource.independent=true;return resource;
     };
+    const auto append_source=[&](std::size_t index,SourceEntry source) {
+        if(result.residency&&source.store&&!source.recovery_asset.at("path").text().empty()) {
+            // Existing immutable recovery assets are the sole backing. Do
+            // not serialize the Trace again or change its cache identity.
+            const auto saved=source.recovery_asset;
+            const auto identity=saved.at("identity");
+            const auto* stop=control.cancelled;
+            auto shell=std::make_shared<Store>(std::move(*const_cast<Store*>(source.store)));
+            source.owner=shell;source.store=shell.get();
+            source.residency_index=index;
+            result.residency->add(index,shell,[saved,identity,stop]() {
+                const auto path=saved.at("path").text();
+                auto reopened=Store::load(path,stop);
+                validate_recovery_asset(Asset{path,saved.at("format").text(),&saved},reopened,identity);
+                return reopened;
+            });
+        }
+        result.entries.push_back(std::move(source));
+    };
     for(std::size_t begin=0;begin<rows->size();) {
         check_cancelled(control);
         std::vector<Resources> admitted;
@@ -2070,7 +2158,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             bytes+=candidate.bytes;admitted.push_back(std::move(candidate));
         }
         const auto count=std::max(std::size_t(1),admitted.size());
-        if(count==1) {result.entries.push_back(load_one(begin));++begin;continue;}
+        if(count==1) {append_source(begin,load_one(begin));++begin;continue;}
         std::vector<SourceEntry> loaded(count);
         std::vector<std::exception_ptr> errors(count);
         auto run=[&](std::size_t offset) {
@@ -2090,7 +2178,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         for(auto offset=launched;offset<count;++offset)run(offset);
         for(std::size_t offset=0;offset<count;++offset) {
             if(errors[offset])std::rethrow_exception(errors[offset]);
-            result.entries.push_back(std::move(loaded[offset]));
+            append_source(begin+offset,std::move(loaded[offset]));
         }
         begin+=count;
     }

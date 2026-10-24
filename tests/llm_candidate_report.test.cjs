@@ -14,7 +14,8 @@ const context = {
 };
 vm.createContext(context);
 const analysisHelpers = script.slice(script.indexOf('  function targetFrameAnalysis('), start);
-vm.runInContext(helpers + analysisHelpers + frameCard, context);
+const diagnosisHelpers = script.slice(script.indexOf('  function ohFrameDiagnosis('), script.indexOf('  function frameKeyEvidence('));
+vm.runInContext(helpers + diagnosisHelpers + analysisHelpers + frameCard, context);
 const roots = [{root_cause: '确定性结论'}];
 const candidate = {conclusion: '<script>候选</script>', reason: '<未知因果>', evidence_ids: ['fact<1>']};
 for (const matched of [true, false]) {

@@ -80,7 +80,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       let markup=`<p>修订状态：${esc(sceWord(h.input_status||h.status))}${h.reason?` · ${esc(h.reason)}`:''}；快照：${esc(sceText(h.snapshot_identity))}；选中运行 ${esc(sceText(h.selected_run_count))} 个、修订 ${esc(sceText(h.selected_revision_count))} 个。</p>`;
       if(!cohorts.length){
         markup+=sceNote(h.status==='not_recorded'
-          ? '未保存历史冻结修订（旧结果或未选择历史），记为未记录；不代表没有历史退化。'
+          ? '未保存历史冻结修订（旧结果或未选择历史），记为未记录；不代表没有历史劣化。'
           : h.status==='unavailable'
             ? `历史冻结修订不可用：${sceText(h.reason)}。`
             : '已保存历史修订中没有可比群体。');
@@ -715,6 +715,23 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     });
   }
 
+  function ohFrameDependencies(d){
+    if(!d)return '';
+    const transactions=(d.transaction_chains||[]).map(t=>`<li>PID ${esc(t.application?.process_id??'未知')} / 事务 ${esc(t.identity?.index)}：${esc(t.status)}；延后记录 ${esc(t.deferred_observations)}。缺失证据：${esc((t.missing_evidence||[]).join('、'))}</li>`).join('');
+    const cache=(d.uifirst_observations||[]).map(w=>`<li>${esc(w.role)} / 节点 ${esc(w.node_id??'未知')}：${esc(w.wait_branch)}；缓存代次 ${esc(w.generation_status)}，应用归属未知。</li>`).join('');
+    const propagation=(d.cross_frame_propagation||[]).map(p=>`<li>PID ${esc(p.application?.process_id??'未知')} / 事务 ${esc(p.identity?.index)}：在 ${esc((p.deferred_in||[]).length)} 个 composition 中延后，后续被选择。</li>`).join('');
+    return `<details><summary>事务、UiFirst 与跨帧链</summary><p class="muted">${esc(d.status)}；观察区间不直接计为阻塞耗时。事务延后不证明阻塞前驱；节点相同不证明缓存代次相同。</p>${transactions?`<ul>${transactions}</ul>`:''}${cache?`<ul>${cache}</ul>`:''}${propagation?`<ul>${propagation}</ul>`:''}<p>省略明细：${esc(d.omitted_detail_rows||0)}</p></details>`;
+  }
+  function ohFrameDiagnosis(d){
+    if(!d)return '';
+    if(!Array.isArray(d.stages))return ohFrameDependencies(d.dependency_chains);
+    const ms=value=>esc(((Number(value)||0)/1e6).toFixed(3));
+    const stages=d.stages.map(p=>{const s=p.exclusive_states_ns||{};return `<tr><td>${esc(p.title)}</td><td>${ms(s.running)}</td><td>${ms(s.runnable)}</td><td>${ms((s.sleep||0)+(s.d||0)+(s.io||0))}</td><td>${ms(s.unknown)}</td></tr>`;}).join('');
+    const nodes=(d.node_observations||[]).map(n=>`<tr><td>${esc(n.container_instance_id??'未知')}</td><td>${esc(n.node_id)}</td><td>${esc(n.kind)}</td><td>${esc(n.visits)}</td></tr>`).join('');
+    const dependencies=ohFrameDependencies(d.dependency_chains);
+    return `<details class="analysis-result-group"><summary>OH 排他阶段计量</summary><p class="muted">仅计当前线程已观测区间；单位 ms。未知时间保留，阶段 CPU 不等于 GPU 时间或应用延迟责任。</p><div class="table-wrap"><table><thead><tr><th>阶段</th><th>CPU运行</th><th>等待CPU</th><th>阻塞</th><th>未知</th></tr></thead><tbody>${stages}</tbody></table></div>${nodes?`<details><summary>节点访问记录</summary><p class="muted">任务根、节点访问和队列大小分别记录；重复访问不直接认定无效工作。</p><table><thead><tr><th>容器</th><th>节点</th><th>工作</th><th>访问次数</th></tr></thead><tbody>${nodes}</tbody></table></details>`:''}${dependencies}</details>`;
+  }
+
   function frameKeyEvidence(i){
     if(!SHOW_FRAME_KEY_EVIDENCE)return '';
     const facts=(i.key_evidence||[]).filter(f=>(f.functions||[]).length||(f.blockers||[]).length||(f.io_file||[]).length||(f.high_load_threads||[]).length);
@@ -775,7 +792,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             ? analysisResultList(i.difference_results,"差异分析",[],true)
               +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
             : '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
-                ? '目标帧时长不高于基线，未观察到帧时长退化；以下分别展示两帧自身的分析结论。'
+                ? '目标帧时长不高于基线，未观察到帧时长劣化；以下分别展示两帧自身的分析结论。'
                 : i.difference_investigation?.status==='no_material_regression'
                   ? '两帧时长增量很小，以下分别展示两帧自身的分析结论。'
                   : i.difference_investigation?.status==='not_investigated'
@@ -788,6 +805,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
+          ${ohFrameDiagnosis(i.oh_frame_diagnosis)}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
         ${crossFrameInsightList(i)}
       </div>

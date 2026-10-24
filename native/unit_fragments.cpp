@@ -13,6 +13,7 @@ struct Fragment {
     std::size_t source=0;
     I index=0,tid=0,duration=0;
     const facts::Function* function=nullptr;
+    std::shared_ptr<const facts::Function> retained_function;
     std::string source_id,side,key,name;
     std::shared_ptr<const V> signal;
 };
@@ -128,7 +129,7 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
         !(get(range_policy,"inputs")&&get(*get(range_policy,"inputs"),"unlabelled_fallback")&&
           !truthy(get(*get(range_policy,"inputs"),"unlabelled_fallback"))));
     if(allowed)for(std::size_t source_index=0;source_index<sources.entries.size();++source_index) {
-        check_cancelled(control);const auto& source=sources.entries[source_index];
+        check_cancelled(control);const auto& source=sources.acquire(source_index);
         if(!source.store||(!force_candidates&&source_has_metric(source,plan,source_index)))continue;
         std::vector<Fragment> candidates,fallback;
         for(const auto& thread:source.store->function_threads()) {
@@ -173,6 +174,12 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
                 row.signal=found->second;
             }
         }
+        // Only retained frame/fallback candidates escape this source lease.
+        // Their small envelope remains valid after the full Store is evicted.
+        for(auto& row:candidates) {
+            row.retained_function=std::make_shared<const facts::Function>(*row.function);
+            row.function=row.retained_function.get();
+        }
         fragments.insert(fragments.end(),std::make_move_iterator(candidates.begin()),std::make_move_iterator(candidates.end()));
     }
     return fragments;
@@ -184,7 +191,7 @@ void append_fragment(ScopePlan& plan,const SourceSet& sources,const Fragment& ro
     const auto end_us=std::max(function.start/1000+1,function.end/1000);
     if(end_us>(std::numeric_limits<I>::max)()/1000)throw std::overflow_error("fragment query endpoint overflow");
     scope.end_ns=end_us*1000;scope.purpose="basic_investigation";
-    const auto& descriptor=sources.entries[row.source].descriptor;
+    const auto& descriptor=sources.acquire(row.source).descriptor;
     const auto path=str(descriptor,"original_path").empty()?str(descriptor,"path"):str(descriptor,"original_path");
     scope.observation=O{{"observation_id",stable_integer_identity("observation",A{row.source_id,row.tid,row.index})},
         {"source_id",row.source_id},{"trace_id",std::filesystem::u8path(str(descriptor,"path")).stem().u8string()},

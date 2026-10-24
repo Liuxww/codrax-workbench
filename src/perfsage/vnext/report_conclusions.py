@@ -7,11 +7,18 @@ MAX_FRAME_CONCLUSIONS=5
 
 
 def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_first=False):
-    rows=[];unresolved=None
+    rows=[];unresolved=None;unresolved_notes=[]
     for cause in causes:
         row=dict(cause)
+        guidance=row.get('code_guidance')
+        if isinstance(guidance,dict):
+            # Source references remain evidence; paused intervention text does not.
+            row['code_guidance']={key:value for key,value in guidance.items()
+                                  if key not in ('direction','verification')}
         row['_display_primary']=cause.get('rank')==primary_rank
         if row.get('root_cause_id')=='unknown' or is_unresolved_placeholder(row.get('root_cause')):
+            for note in [row.get('evidence'),row.get('evidence_details')]+list(row.get('unresolved_details') or []):
+                if note and note not in unresolved_notes:unresolved_notes.append(note)
             if unresolved is None:
                 unresolved=row;rows.append(row)
                 row['unresolved_details']=[]
@@ -31,6 +38,11 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
     elif unresolved and not unresolved.get('evidence'):
         unresolved['evidence']='现有证据不足以确认原因。'
         if unresolved['unresolved_details']:unresolved['evidence_details']=unresolved['unresolved_details'][0]
+    # Presentation only: late native additions/title projection can leave an
+    # unresolved slot after append_explanations has already done its cleanup.
+    details_only=bool(unresolved and any(row is not unresolved and row.get('root_cause') and
+        row.get('status') not in ('insufficient','candidate','unavailable') for row in rows))
+    if details_only:rows=[row for row in rows if row is not unresolved]
     if primary_first:
         primary=[row for row in rows if row['_display_primary']]
         secondary=[row for row in rows if not row['_display_primary']]
@@ -38,6 +50,14 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
     elif impact_order:rows=measured_impact_order(rows)
     omitted=max(0,len(rows)-MAX_FRAME_CONCLUSIONS)
     rows=rows[:MAX_FRAME_CONCLUSIONS]
+    if details_only and rows:
+        # Attach after sorting/capping so the saved investigation stays visible.
+        # Do not transfer the removed primary marker or any impact/statistics.
+        owner=next((row for row in rows if row['_display_primary']),rows[0])
+        notes=unresolved_notes or [unresolved['evidence']]
+        owner['unresolved_details']=list(dict.fromkeys(list(owner.get('unresolved_details') or [])+notes))
+        detail='未确认信息（仅作调查详情）：\n'+'\n'.join(notes)
+        owner['evidence_details']='\n'.join(filter(None,[owner.get('evidence_details') or owner.get('evidence'),detail]))
     selected=next((i+1 for i,row in enumerate(rows) if row['_display_primary']),0)
     for i,row in enumerate(rows):
         row.pop('_display_primary',None);row['rank']=i+1

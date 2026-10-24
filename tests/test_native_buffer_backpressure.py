@@ -32,7 +32,7 @@ def trace(path, *, platform='guest', release_queue=QUEUE, wake=True, endpoint=Tr
         call(1.006, 1.159, 100, 'postAndWait')
         emit(.99, 100, 'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120', 3)
         emit(1.006, 100, 'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120', 3)
-        emit(1.159, 101, 'sched_wakeup: comm=app pid=100 prio=120 target_cpu=003')
+        emit(1.159, 101, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=003')
         emit(1.1595, 100, 'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120', 3)
         emit(1.170, 100, 'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120', 3)
     marker = 'ProducerSurfaceDelegator::DequeueBuffer slot 0' if platform == 'guest' else 'dequeueBuffer - appSurface'
@@ -54,7 +54,7 @@ def trace(path, *, platform='guest', release_queue=QUEUE, wake=True, endpoint=Tr
         emit(1.030, 200, 'sched_switch: prev_pid=200 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
         if wake:
             emit(1.140, 300, 'sched_wakeup: comm=OS_IPC_0_200 pid=200 prio=120 target_cpu=001')
-            emit(1.150, 200, f'sched_wakeup: comm=app pid={producer} prio=120 target_cpu=000')
+            emit(1.150, 200, f'sched_wakeup: comm={names[producer]} pid={producer} prio=120 target_cpu=000')
         emit(1.141, 200, 'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=200 next_prio=120')
         emit(1.151, producer, f'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid={producer} next_prio=120')
     for tid in (producer, 200, 300):
@@ -228,7 +228,7 @@ def test_supplementary_admission_cannot_change_primary_statistics_or_budget(tmp_
     assert buffer_causes(first) and not buffer_causes(control)
 
 
-def test_startup_uses_the_same_supplementary_wait_id(tmp_path):
+def test_startup_retains_wait_witness_below_absolute_admission_threshold(tmp_path):
     path = tmp_path / 'startup.ftrace'
     lines = STARTUP_TRACE.read_text(encoding='utf8').splitlines(keepends=True)
     names = {100: 'com.example.app', 200: 'OS_IPC_0_200', 300: 'surfaceflinger'}
@@ -240,10 +240,10 @@ def test_startup_uses_the_same_supplementary_wait_id(tmp_path):
         (2.0113, 100, 'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120'),
         (2.0115, 200, 'sched_switch: prev_pid=200 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120'),
         (2.0192, 300, 'print: B|200|releaseBuffer'),
-        (2.0193, 300, 'sched_wakeup: comm=OS_IPC pid=200 prio=120 target_cpu=001'),
+        (2.0193, 300, 'sched_wakeup: comm=OS_IPC_0_200 pid=200 prio=120 target_cpu=001'),
         (2.01935, 200, 'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=200 next_prio=120'),
         (2.0194, 300, 'print: E'),
-        (2.0195, 200, 'sched_wakeup: comm=app pid=100 prio=120 target_cpu=000'),
+        (2.0195, 200, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=000'),
         (2.0196, 100, 'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120'),
         (2.0197, 200, 'print: E'), (2.0199, 100, 'print: E'),
     ]
@@ -256,4 +256,7 @@ def test_startup_uses_the_same_supplementary_wait_id(tmp_path):
     lines.sort(key=lambda line: float(re.search(r' (\d+\.\d+): ', line)[1]))
     path.write_text(''.join(lines), encoding='utf8')
     analysis = execute(tmp_path, path, platform='aosp', kind='startup')
-    assert any(buffer_causes(f) for f in analysis['startup_calculations']['findings'])
+    findings=analysis['startup_calculations']['findings']
+    assert not any(buffer_causes(f) for f in findings)
+    packets=[f.get('native_frame_work_facts',{}).get('buffer_backpressure') for f in findings]
+    assert any(packet and packet['wait_ns']==8_200_000 for packet in packets)

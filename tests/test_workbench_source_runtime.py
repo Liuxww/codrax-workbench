@@ -54,10 +54,12 @@ def test_agent_dependencies_are_optional_and_follow_private_configuration(tmp_pa
 def test_service_conversion_preserves_flags_and_is_idempotent(tmp_path):
     project=source_project(tmp_path);venv=project/'runtime/venv';workspace=project/'runtime/data'
     unit=service_unit(project,venv,workspace)
-    old=unit.read_text().replace('--port 8765','--port 8765 --deployment "/custom/config.json"')+'TimeoutStopSec=90s\n'
+    old=unit.read_text().replace('--port 8765','--port 8765 --deployment "/custom/config.json"')+'TimeoutStopSec=90s\nExecStartPre=/operator/check\n'
     converted=source_unit(old,project,venv,workspace)
     assert 'TimeoutStopSec=90s' in converted and '--deployment "/custom/config.json"' in converted
     assert ' -m perfsage.workbench.cli ' in converted and 'PYTHONPATH=' in converted
+    assert converted.count('native_deployment.py" --runtime ')==1
+    assert 'ExecStartPre=/operator/check' in converted
     assert source_unit(converted,project,venv,workspace)==converted
     with pytest.raises(ValueError):source_unit(old.replace('/bin/perfsage-workbench','/bin/other'),project,venv,workspace)
 

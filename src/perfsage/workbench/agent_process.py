@@ -1,6 +1,7 @@
 """Per-turn Agent process; only authorized tool RPC crosses the workbench boundary."""
 import asyncio
 import json
+import logging
 import multiprocessing
 import os
 import time
@@ -21,22 +22,38 @@ def _send(connection, value):
 
 
 def _receive(connection):
-    return json.loads(connection.recv_bytes(PACKET_BYTES))
+    data=connection.recv_bytes(PACKET_BYTES)
+    try:return json.loads(data)
+    except json.JSONDecodeError as error:
+        logging.getLogger(__name__).error('agent_packet_invalid pid=%s bytes=%s offset=%s reason=%s',
+                                         os.getpid(),len(data),error.pos,error.msg)
+        raise
+
+
+async def _receive_async(connection):
+    """Cancel readiness waiting without leaving an executor reading this pipe.
+
+    Cancelling to_thread(recv_bytes) does not cancel the OS read: it can still
+    consume a later RPC packet. Only start the bounded receive when ready.
+    """
+    while not connection.poll():
+        await asyncio.sleep(.01)
+    return _receive(connection)
 
 
 def _limit_worker():
     import psutil
     process = psutil.Process()
-    # A single allowed logical CPU plus lower scheduling priority; not a CPU reservation.
+    # Keep the CPU bound without lowering priority: under batch saturation a
+    # BELOW_NORMAL worker can starve even during imports and kernel file reads.
     process.cpu_affinity(process.cpu_affinity()[-1:])
     if os.name == 'nt':
-        process.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        process.nice(psutil.NORMAL_PRIORITY_CLASS)
     else:
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
         resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        os.nice(10)
 
 
 def _worker(connection):
@@ -58,13 +75,15 @@ def _worker(connection):
             async def call(name, arguments):
                 async with lock:
                     _send(connection, dict(type='call', name=name, arguments=arguments))
-                    answer = await asyncio.to_thread(_receive, connection)
+                    answer = await _receive_async(connection)
                     if 'error' in answer:
                         error = answer['error']
                         raise WorkbenchError(error['code'], error['status'], message=error['message'])
                     return answer['value']
             async def resources():return await call('list_resources', {})
-            async def report(job_id, question):return await call('read_report', dict(job_id=job_id, question=question))
+            async def report(job_id, question, excerpt_id='', filters=None):
+                return await call('read_report',dict(job_id=job_id,question=question,
+                    **({'excerpt_id':excerpt_id} if excerpt_id else {}),**({'filters':filters} if filters is not None else {})))
             async def prepare():return await call('prepare_task', {})
             handlers = dict(list_resources=resources, read_report=report)
             if value['mode'] == 'task':handlers['prepare_task'] = prepare
@@ -127,6 +146,8 @@ def _stop_process(process, job, started, parent, child, observed):
                     except psutil.NoSuchProcess:pass
                 if alive:
                     raise WorkbenchError('agent_process_stop_failed', 503, message='调查辅助进程未能完全退出，请联系维护人员。')
+            if process.is_alive():
+                raise WorkbenchError('agent_process_stop_failed',503,message='调查主进程未能退出，进程句柄已保留；请联系维护人员。')
             process.close()
     finally:
         if job:job.close()
@@ -135,6 +156,8 @@ def _stop_process(process, job, started, parent, child, observed):
 
 async def reply(configuration, model_settings, message, history, mode, handlers, check_session):
     """Own and reap one bounded child, even on disconnect, timeout or revocation."""
+    from .report_references import ReportReferences
+    references = ReportReferences()
     deadline = time.monotonic() + WALL_SECONDS
     context = multiprocessing.get_context('spawn')
     parent, child = context.Pipe()
@@ -145,6 +168,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     observed = {}
     trusted_plan = None
     calls = 0
+    started_at=time.monotonic()
+    phase='spawn'
     try:
         check_session()
         process.start();started = True
@@ -154,12 +179,13 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             from .processes import WindowsJob
             job = WindowsJob(memory_bytes=MEMORY_BYTES, cpu_seconds=CPU_SECONDS)
             job.assign(SimpleNamespace(_handle=process.sentinel))
-        spawned = await asyncio.wait_for(asyncio.to_thread(_receive, parent),
+        spawned = await asyncio.wait_for(_receive_async(parent),
                                         max(.001, deadline-time.monotonic()))
         if (spawned.get('type') != 'spawned' or type(spawned.get('pid')) is not int
                 or spawned['pid'] <= 0):
             raise WorkbenchError('invalid_agent_response', 503)
         if job:job.assign_pid(spawned['pid'])
+        phase='worker_limits'
         async def watch_children():
             while True:
                 children = await asyncio.to_thread(_children, process.pid)
@@ -172,7 +198,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             remaining = deadline - time.monotonic()
             if remaining <= 0:raise asyncio.TimeoutError()
             try:
-                packet = await asyncio.wait_for(asyncio.to_thread(_receive, parent), remaining)
+                packet = await asyncio.wait_for(_receive_async(parent), remaining)
             except asyncio.TimeoutError:
                 raise
             except (EOFError, OSError):
@@ -182,10 +208,12 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             kind = packet.get('type')
             if kind == 'ready' and not initialized:
                 initialized = True
+                phase='component_loading'
                 await asyncio.to_thread(_send, parent, dict(configuration=configuration, model=model_settings,
                     message=message, history=history, mode=mode))
             elif kind == 'call' and initialized:
                 name, arguments = packet.get('name'), packet.get('arguments')
+                phase='tool_'+str(name)
                 calls += 1
                 if calls > 6:raise WorkbenchError('agent_budget_exceeded', 429)
                 if name not in ('list_resources', 'read_report', 'prepare_task') or name not in handlers:
@@ -199,6 +227,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                         value = await asyncio.wait_for(handlers[name](**arguments), max(.001, deadline-time.monotonic()))
                     check_session()
                     if name == 'prepare_task':trusted_plan = value
+                    if name == 'read_report':value = references.register(value, arguments['question'])
                     if len(json.dumps(value, ensure_ascii=False).encode('utf-8')) > 48 * 1024:
                         value = dict(status='too_large', message='查询结果超过本轮预算，请缩小范围。')
                     answer = dict(value=value)
@@ -207,12 +236,13 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 await asyncio.to_thread(_send, parent, answer)
             elif kind == 'event' and initialized:
                 event = packet['value']
+                if event.get('type')=='status':phase=event.get('phase','investigating')
                 if event.get('type') == 'result':
                     # Only the original parent-side planner may supply an actionable draft.
                     if mode == 'task' and trusted_plan is not None:
                         event['result'] = dict(trusted_plan, provider='langchain', execution='confirm')
                     else:
-                        event['result'] = dict(provider='langchain', reply=event['result']['reply'])
+                        event['result'] = references.finish(event['result']['reply'])
                     yield event
                     return
                 if event.get('type') not in ('status', 'text', 'heartbeat'):
@@ -222,13 +252,15 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 raise WorkbenchError(packet['code'], packet['status'], message=packet['message'])
             else:raise WorkbenchError('invalid_agent_response', 503)
     except asyncio.TimeoutError:
-        raise WorkbenchError('agent_budget_exceeded', 503, message='本轮调查超过120秒，已停止调查进程。') from None
+        logging.getLogger(__name__).error('agent_process_timeout phase=%s elapsed_seconds=%.3f tool_calls=%s',phase,time.monotonic()-started_at,calls)
+        raise WorkbenchError('agent_budget_exceeded', 503, message='本轮调查超过120秒（阶段：%s），已停止调查进程。'%phase) from None
     except WorkbenchError:
         raise
-    except Exception:
-        raise WorkbenchError('agent_unavailable', 503, message='调查进程无法启动或通信失败，请使用任务助手。') from None
+    except Exception as error:
+        logging.getLogger(__name__).error('agent_process_failed phase=%s error_type=%s elapsed_seconds=%.3f',phase,type(error).__name__,time.monotonic()-started_at)
+        raise WorkbenchError('agent_unavailable', 503, message='调查进程无法启动或通信失败（阶段：%s），请使用任务助手。'%phase) from error
     finally:
-        # Killing first releases a pending blocking pipe read in the executor as well.
+        # Readiness waits are cancellable; no executor owns a pending pipe read.
         import anyio
         with anyio.CancelScope(shield=True):
             if monitor:

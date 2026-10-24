@@ -10,6 +10,7 @@ a speedup. Reports remain closed. Real inputs/results belong under outputs only.
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -75,7 +76,7 @@ def iter_differences(left,right,path=''):
         return
     if isinstance(left,dict):
         for key in sorted(set(left)|set(right)):
-            p=path+'/'+key
+            p=path+'/'+key.replace('~','~0').replace('/','~1')
             if p in ignored:continue
             if key not in left or key not in right:yield dict(path=p,kind='missing',oracle=key in left,native=key in right)
             else:yield from iter_differences(left[key],right[key],p)
@@ -83,7 +84,11 @@ def iter_differences(left,right,path=''):
         if len(left)!=len(right):yield dict(path=path,kind='length',oracle=len(left),native=len(right))
         for index,(a,b) in enumerate(zip(left,right)):
             yield from iter_differences(a,b,path+'/'+str(index))
-    elif left!=right:yield dict(path=path,kind='value',oracle=left,native=right)
+    elif isinstance(left,float) and (not math.isfinite(left) or not math.isfinite(right)):
+        yield dict(path=path,kind='invalid_number',oracle=repr(left),native=repr(right))
+    elif (left!=right or isinstance(left,float) and left==0 and
+          math.copysign(1,left)!=math.copysign(1,right)):
+        yield dict(path=path,kind='value',oracle=left,native=right)
 
 
 def differences(left,right,path='',limit=100):

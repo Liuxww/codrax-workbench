@@ -1,7 +1,4 @@
-"""Prepared author tests: raw/export input -> native -> save/reduce/read-only.
-
-No tests in this file have yet run against a candidate containing the module.
-"""
+"""Raw/export input -> native -> save/reduce/read-only evidence contracts."""
 from contextlib import nullcontext
 from pathlib import Path
 import hashlib,json,os,sqlite3
@@ -91,7 +88,9 @@ def test_raw_same_incarnation_premain_and_complete_ams_outcome_are_additive(tmp_
     assert row['first_frame_endpoint']['presentation_claim'] is False
     assert row['completion_evidence']=='not_observed'
     reference=_save_outcome(tmp_path/'checkpoints',value,original,nullcontext,lambda:False)
-    assert _load_outcome(reference)==original
+    restored=_load_outcome(reference)
+    assert 'diagnostics' not in restored
+    assert restored=={key:value for key,value in original.items() if key!='diagnostics'}
     Path(value['input_assets'][0]['path']).unlink()
     reduced=_reduce(value['manifest'],[reference,reference],value['analysis_fingerprint'],value['implementation'],kind='startup',cancelled=lambda:False)
     assert len(reduced['startups'])==1

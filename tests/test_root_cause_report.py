@@ -103,7 +103,8 @@ def test_application_case_operation_scope_never_reuses_other_scope_evidence():
     assert view['scope_views']['operation'][1]['sample_ids'] == ['two']
     assert view['samples']['one']['responsibility'] == []
     assert view['samples']['two']['responsibility'][0]['gaps']['missing_facts'] == ['fact-two']
-    assert view['samples']['three']['proposal_states'][0]['proposal_id'] == 'p3'
+    assert all('proposal_states' not in row for row in view['samples'].values())
+    assert report['saved_core_evidence']['solutions']['rows'][0]['proposal_id'] == 'p3'
     assert view['ungrouped']['sample_ids'] == ['three']
 
 

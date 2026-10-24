@@ -82,7 +82,7 @@ def resolve_directory_name(store, root_id, name, *, max_directories=10000,
     pending=[base];matches=[];directories=0;entries=0
     deadline=time.monotonic()+timeout_seconds
     def check_budget():
-        if directories>max_directories or entries>max_entries or time.monotonic()>deadline:
+        if directories>max_directories or entries>max_entries or time.monotonic()>=deadline:
             raise WorkbenchError('directory_lookup_limit',422,
                 message='目录定位超过搜索范围，请提供来源根内的完整相对路径。')
     try:

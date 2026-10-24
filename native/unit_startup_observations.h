@@ -31,6 +31,10 @@ struct StartupEvidenceUnits {
     const void* (*next)(const void*)=nullptr;
     bool complete=true;
     bool recorded=true;
+    // File-backed reductions load one verified snapshot at a time. The table
+    // still owns only pointers into the reducer's stable identity array.
+    const void* loader_context=nullptr;
+    std::shared_ptr<const Value> (*load)(const void*,const Value*)=nullptr;
 };
 // Host-only proof; never reconstructed from request/receipt JSON. The existing
 // composer must deduct this allocation from the SAME 8MiB typed live envelope
@@ -49,7 +53,7 @@ public:
     // Called ONLY in the existing reducer seen-first branch. prior is a real
     // host reservation, not bytes claimed by optional documents.
     void capture(const Value& reference,const EvidenceMemoryReservation& prior,
-        const ControlView&,StartupEvidenceHostBudgetProof);
+        const ControlView&,StartupEvidenceHostBudgetProof,const Value* retained=nullptr);
     const EvidenceMemoryReservation& reservation()const noexcept;
     StartupEvidenceUnits view()const noexcept;
 };

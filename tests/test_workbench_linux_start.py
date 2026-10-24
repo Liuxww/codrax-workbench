@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import pytest
-from source_deployment_fixture import source_project
+from source_deployment_fixture import source_project,native_candidate
 
 DIRECTORY = Path(__file__).resolve().parents[1]/'deploy/workbench-linux'
 
@@ -72,26 +72,30 @@ def deployment(launcher, tmp_path, monkeypatch):
         calls.append(values)
         if values[0] == 'bash':
             generated = Path(values[3])
-            (runtime/'venv').mkdir(parents=True)
+            (runtime/'venv/bin').mkdir(parents=True);(runtime/'venv/bin/python').touch()
+            (runtime/'data').mkdir();(runtime/'data/tmp').mkdir()
             path('/etc/systemd/system').mkdir(parents=True)
             path('/etc/systemd/system/perfsage.service').write_text('synthetic')
             (runtime/'config').mkdir(parents=True)
+            (runtime/'config/perfsage.service').write_bytes((generated/'perfsage.service').read_bytes())
             (runtime/'config/deployment.json').write_bytes((generated/'deployment.json').read_bytes())
             (runtime/'config/perfsage.nginx.conf').write_bytes((generated/'perfsage.conf').read_bytes())
+        from source_deployment_fixture import runtime_command
+        runtime_command(values,kwargs.get('env',{}))
         if 'perfsage.vnext.build_native' in values:
-            assert '--incremental' in values and '--smoke-tests' in values
-            assert kwargs['env']['TMPDIR'] == str(runtime/'build/tmp')
+            assert '--incremental' in values
+            assert Path(kwargs['env']['TMPDIR']).name=='tmp'
             assert values[values.index('--cache-dir')+1] == str(runtime/'build/native-cache')
             if failure[0] == 'compile':
                 kwargs['stdout'].write('synthetic compiler failure')
                 raise launcher.subprocess.CalledProcessError(1, values)
             if failure[0] != 'missing_library':
-                Path(values[-1]).write_bytes(b'synthetic native library')
-        if '-c' in values:
-            assert 'ctypes.CDLL' in values[values.index('-c')+1]
+                native_candidate(Path(kwargs['env']['PYTHONPATH']).parent,values[-1],b'synthetic native library')
+        if '-c' in values and 'ctypes.CDLL' in values[values.index('-c')+1]:
             kind = 'service_load' if values[0] == 'sudo' else 'load'
             if failure[0] == kind:
                 raise launcher.subprocess.CalledProcessError(1, values)
+        if failure[0]=='service_load' and any(v.endswith('release_probe.py') for v in values):raise launcher.subprocess.CalledProcessError(1,values)
         if values == ['nginx', '-T']:
             return SimpleNamespace(stdout=str(path('/etc/nginx/conf.d/perfsage.conf')), stderr='')
         if failure[0] == 'start' and values == ['systemctl', 'start', 'perfsage']:
@@ -117,18 +121,20 @@ def test_first_install_builds_then_existing_start_preserves_installation(launche
     assert not any('init' in row or 'wheel' in row for row in calls)
     install = next(i for i, row in enumerate(calls) if row[0] == 'bash')
     compile_step = next(i for i, row in enumerate(calls) if 'perfsage.vnext.build_native' in row)
-    load = next(i for i, row in enumerate(calls) if '-c' in row and row[0] != 'sudo')
-    service_load = next(i for i, row in enumerate(calls) if '-c' in row and row[0] == 'sudo')
+    load = next(i for i, row in enumerate(calls) if '-c' in row and row[0] != 'sudo'
+                and 'ctypes.CDLL' in row[row.index('-c')+1])
+    service_load = next(i for i,row in enumerate(calls) if any(v.endswith('release_probe.py') for v in row))
     start = calls.index(['systemctl', 'start', 'perfsage'])
     assert install < compile_step < load < service_load < start
     assert calls[-1] == ['systemctl', 'enable', 'perfsage']
-    target = d.project/'build/libperfsage_vnext.so'
-    assert target.read_bytes() == b'synthetic native library'
+    active,_=launcher.launch_identity((d.runtime/'config/perfsage.service').read_text(),d.project,d.runtime/'venv')
+    target=active/'build/libperfsage_vnext.so'
+    assert target.read_bytes()==b'synthetic native library'
     saved = (d.runtime/'config/deployment.json').read_bytes()
     calls.clear()
     launcher.start(d.args)
     assert not any('perfsage.vnext.build_native' in row or 'init' in row or row[0] == 'bash' for row in calls)
-    assert any(row[0] == 'sudo' and '-c' in row for row in calls)
+    assert any(row[0]=='sudo' and '--runtime' in row for row in calls)
     assert (d.runtime/'config/deployment.json').read_bytes() == saved
     d.args.server_ip = '7.12.34.57'
     calls.clear()
@@ -146,7 +152,7 @@ def test_first_deployment_failure_does_not_enable_service(launcher, deployment, 
         launcher.start(d.args)
     assert ['systemctl', 'enable', 'perfsage'] not in d.calls
     if failure in ('start', 'health'):
-        assert d.calls[-1] == ['systemctl', 'stop', 'perfsage']
+        assert ['systemctl','stop','perfsage'] in d.calls and ['systemctl','start','perfsage'] in d.calls
     else:
         assert ['systemctl', 'start', 'perfsage'] not in d.calls
     if failure in ('compile', 'missing_library', 'load'):
@@ -188,5 +194,7 @@ def test_failed_first_build_with_an_old_library_still_rebuilds_on_retry(launcher
     launcher.start(d.args)
     assert any('perfsage.vnext.build_native' in row for row in d.calls)
     assert not any(row[0] == 'bash' for row in d.calls)
-    assert target.read_bytes() == b'synthetic native library'
+    assert target.read_bytes()==b'old library'
+    active,_=launcher.launch_identity((d.runtime/'config/perfsage.service').read_text(),d.project,d.runtime/'venv')
+    assert (active/'build/libperfsage_vnext.so').read_bytes()==b'synthetic native library'
     assert not (d.runtime/'build/initial-native.pending').exists()

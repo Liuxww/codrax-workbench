@@ -82,18 +82,16 @@ def test_startup_uses_shared_advice_and_original_stage_boundaries(tmp_path,work_
     assert len(analysis['startup_calculations']['startups'])==1
 
 
-def test_saved_publication_keeps_native_proposals_without_deciding_or_running(monkeypatch):
+def test_saved_publication_omits_paused_proposals_without_deciding_or_mutating(monkeypatch):
     from perfsage import native_unit
     from perfsage.vnext.external_report import _frame_summary
-    from perfsage.startup_report import optimization_proposals_markup
+    from perfsage.startup_report import supplementary_evidence
     def forbidden(*args,**kwargs):raise AssertionError('publication must not run native analysis')
     monkeypatch.setattr(native_unit,'execute',forbidden)
     plan=dict(title='<script>alert(1)</script>',preconditions=[dict(status='unknown',required='确认语义')],
         before_after_behavior=dict(before='旧行为',after='新行为'),change_target='调用位置',
         counterexamples=['反例'],verification_plan=['验证正确'],risks=['资源代价'])
     before=deepcopy(plan)
-    html=optimization_proposals_markup([plan])
-    assert '<script>' not in html and '&lt;script&gt;' in html
-    assert '条件待核实' in html and '新行为' in html and '确认语义' in html
+    assert supplementary_evidence(dict(optimization_proposals=[plan]))==''
     summary=_frame_summary(dict(target=dict(optimization_proposals=[plan],analysis_results=[])))
-    assert summary['target']['optimization_proposals']==[plan] and plan==before
+    assert 'optimization_proposals' not in summary['target'] and plan==before

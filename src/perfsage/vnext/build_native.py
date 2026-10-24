@@ -58,7 +58,7 @@ def _source_directory():
     installed=Path(sys.prefix)/'share'/'perfsage'/'native'
     for candidate in (repository,installed):
         if not all((candidate/name).is_file() for name in ('analysis_unit_contract.h','unit_json.h',
-                'unit_finding_projection.h','unit_work_evidence_budget.h','unit_startup_observations.h','unit_cross_frame_opportunities.h','unit_history_differences.h','unit_comparison_frame_work.h','unit_clock.h','unit_business.h','unit_continuation.h','state_source.h')):
+                'unit_finding_projection.h','unit_finding_rows.h','unit_work_evidence_budget.h','unit_startup_observations.h','unit_cross_frame_opportunities.h','unit_history_differences.h','unit_comparison_frame_work.h','unit_clock.h','unit_business.h','unit_continuation.h','state_source.h')):
             continue
         if not all((candidate/name).is_file() for name in ('analysis_dependencies.cpp','analysis_dependencies.h','public_mechanisms.h','analysis_session.cpp','analysis_session.h','analysis_evidence.cpp','analysis_evidence.h','fact_store.cpp','fact_store.h','mapped_input.h','model_port.h','marker_semantics.h','public_lifecycle.cpp','public_lifecycle.h','ffrt_markers.h','fence_chain.cpp','state_queries.h','supplementary_work.cpp','supplementary_work.h','scenario_investigation.cpp','scenario_investigation.h','investigation_tree.cpp','investigation_tree.h')):
             continue
@@ -95,24 +95,25 @@ def main(argv=None):
         if not args.compiler:parser.error('no C++ compiler found; install MSVC, Clang or GCC or pass --compiler')
     if args.output is None:
         args.output=default_output_path()
-    native=_source_directory();sources=[native/name for name in ('public_lifecycle.cpp','public_mechanisms.cpp',
+    native=_source_directory();sources=[native/name for name in ('trace_source_metadata.cpp','cpu_frequency_domains.cpp','public_lifecycle.cpp','public_mechanisms.cpp',
         'interval_ops.cpp','interval_sets.cpp','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','text_replacements.cpp','sequence_matching.cpp','decision_projection.cpp','diagnostic_counters.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fence_chain.cpp','trace_lexer.cpp','sys_decoder.cpp','fact_store.cpp','analysis_evidence.cpp','analysis_dependencies.cpp','analysis_session.cpp')]
     if not (args.reference_decisions or args.reference_kernels):
         unit_names=('analysis_unit.cpp','unit_json.cpp','unit_clock.cpp','unit_business.cpp','unit_continuation.cpp','unit_sources.cpp','unit_source_projection.cpp','unit_source_probe.cpp','unit_scopes.cpp',
                     'unit_investigation.cpp','unit_frame_difference.cpp','unit_comparison_frame_work.cpp','unit_work_evidence.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_cross_frame_opportunities.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
                     'unit_operations.cpp','unit_population.cpp','unit_reduction_inputs.cpp','unit_fragments.cpp',
                     'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
-                    'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
+                    'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_oh_rs_frames.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
                     'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',
                     'unit_lifecycle_facts.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',
                     'unit_optimization_knowledge.cpp','unit_optimization_advisor.cpp',
                     'unit_optimization_evidence.cpp','unit_source_verification.cpp','unit_buffer_solution.cpp','unit_resource_solution.cpp',
-                    'unit_list_solution.cpp','unit_io_solution.cpp','unit_image_solution.cpp')
+                    'unit_list_solution.cpp','unit_io_solution.cpp','unit_image_solution.cpp','unit_oh_frame_diagnosis.cpp',
+                    'unit_oh_frame_dependencies.cpp')
         missing=[name for name in unit_names if not (native/name).is_file()]
         if missing:raise FileNotFoundError('complete native unit modules not delivered: '+', '.join(missing))
         sources.extend(native/name for name in unit_names)
     if args.reference_decisions:
-        sources=[source for source in sources if source.name not in ('decision_projection.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fact_store.cpp','analysis_evidence.cpp','analysis_dependencies.cpp','analysis_session.cpp')]
+        sources=[source for source in sources if source.name not in ('trace_source_metadata.cpp','cpu_frequency_domains.cpp','decision_projection.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fact_store.cpp','analysis_evidence.cpp','analysis_dependencies.cpp','analysis_session.cpp')]
     if args.reference_kernels:
         sources=[native/name for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp')]
     def source_snapshot():
@@ -125,9 +126,12 @@ def main(argv=None):
     is_msvc=compiler_name in ('cl','cl.exe')
     is_gcc=compiler_name in ('g++','g++.exe') or compiler_name.startswith('g++-')
     suffix_link=[]
+    # CPython redirects CRT file descriptors during capture/log management.
+    # A private static CRT can retain a closed OS stderr handle and overwrite
+    # an unrelated file after handle reuse. Share the Windows CRT with Python.
     if is_msvc:
         if sys.platform!='win32':parser.error('MSVC is only supported on Windows')
-        command=[args.compiler,'/nologo','/std:c++17','/O2','/EHsc','/LD','/W4','/WX']
+        command=[args.compiler,'/nologo','/std:c++17','/O2','/EHsc','/MD','/LD','/W4','/WX']
         suffix=['/Fe:'+str(args.output.resolve())]
     else:
         command=[args.compiler,'-std=c++17','-O3','-Wall','-Wextra','-Werror','-shared']
@@ -135,6 +139,7 @@ def main(argv=None):
         # toolchain targets MSVC and rejects them under -Werror.
         if sys.platform=='win32':
             if is_gcc:command+=['-static-libgcc','-static-libstdc++']
+            else:command+=['-fms-runtime-lib=dll']
         else:
             command+=['-fPIC','-pthread']
             if sys.platform.startswith('linux'):suffix_link=['-Wl,-z,defs','-ldl']
@@ -155,6 +160,8 @@ def main(argv=None):
         objects=builder.objects(sources,compile_flags)
         stats['production']=dict(builder.stats)
         link=[str(tool),'/nologo','/LD'] if is_msvc else [str(tool),'-shared']
+        if sys.platform=='win32' and not is_gcc:
+            link+=['/MD'] if is_msvc else ['-fms-runtime-lib=dll']
         if not is_msvc and sys.platform!='win32':link+=['-pthread']
         if is_gcc and sys.platform=='win32':link+=['-static-libgcc','-static-libstdc++']
         candidate=builder.work/args.output.name
@@ -164,32 +171,36 @@ def main(argv=None):
         builder.run(link+list(map(str,objects))+destination+suffix_link)
         if args.smoke_tests:
             tests=native.parent/'tests'
-            names=('native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
+            names=('native_oh_frame_diagnosis','native_source_residency','native_resource_measurement_index','native_cpu_frequency_domains','native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
                    'native_main_source_adaptation','native_parallel_2_investigation',
                    'native_parallel_3_continuation','native_parallel_4_population_history',
                    'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
-                   'native_content_paths','native_record_merge','native_receipt_io','native_analysis_dependencies_smoke','native_optimization_advisor',
+                   'native_content_paths','native_record_merge','native_receipt_io','native_global_finding_rows','native_analysis_dependencies_smoke','native_optimization_advisor',
                    'native_list_solution_rs2','native_io_solution_rs2_index','native_work_evidence_u02','native_render_ui_rt_r12',
-                   'native_frame_experience','native_window_pre_frame','native_frame_difference')
+                   'native_frame_experience','native_window_pre_frame','native_frame_difference','native_stream_capacity_limits')
             test_sources=[tests/(name+'.cpp') for name in names]
             for source in test_sources:
                 if not source.is_file():raise FileNotFoundError('native smoke source unavailable: '+str(source))
             if is_msvc:
-                flags=[str(tool),'/nologo','/std:c++17','/EHsc','/O2','/W4','/WX','/UNDEBUG','/I'+str(native)]
+                flags=[str(tool),'/nologo','/std:c++17','/EHsc','/MD','/O2','/W4','/WX','/UNDEBUG','/I'+str(native)]
             else:
                 flags=[str(tool),'-std=c++17','-O2','-Wall','-Wextra','-Werror','-UNDEBUG','-I'+str(native)]
+                if sys.platform=='win32' and not is_gcc:flags+=['-fms-runtime-lib=dll']
                 if sys.platform!='win32':flags+=['-pthread']
             test_objects=builder.objects(test_sources,flags)
             for name,test_object in zip(names,test_objects):
                 target=builder.work/(name+('.exe' if sys.platform=='win32' else ''))
                 destination=['/Fe:'+str(target)] if is_msvc else ['-o',str(target)]
                 test_link=[str(tool),'/nologo'] if is_msvc else [str(tool)]
+                if sys.platform=='win32' and not is_gcc:
+                    test_link+=['/MD'] if is_msvc else ['-fms-runtime-lib=dll']
                 if not is_msvc and sys.platform!='win32':test_link+=['-pthread']
                 builder.run(test_link+[str(test_object)]+list(map(str,objects))+destination+suffix_link)
                 fixture_args=([str(tests/'fixtures'/'native_parallel'/'4'/'population_history.json')]
                     if name=='native_parallel_4_population_history' else
                     [str(tests/'fixtures'/'native_parallel'/'population_groups.json')]
-                    if name=='native_grouping_oracle_smoke' else [])
+                    if name=='native_grouping_oracle_smoke' else
+                    ['--large'] if name=='native_stream_capacity_limits' else [])
                 builder.run([str(target)]+fixture_args)
         builder.validate()
         if source_snapshot()!=frozen_sources:

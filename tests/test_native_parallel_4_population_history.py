@@ -4,26 +4,14 @@ import json
 from pathlib import Path
 
 import pytest
-import uuid
 
 from perfsage import native_unit
 
 _FIXTURE_PATH = Path(__file__).parent / "fixtures" / "native_parallel" / "4" / "population_history.json"
 @pytest.fixture
-def tmp_path():
-    root = Path(__file__).parent / ".native_parallel_4_tmp"
-    root.mkdir(exist_ok=True)
-    path = root / uuid.uuid4().hex
-    path.mkdir()
-    try:
-        yield path
-    finally:
-        for child in path.iterdir():
-            if child.is_file():
-                child.unlink()
-        path.rmdir()
-        if not any(root.iterdir()):
-            root.rmdir()
+def tmp_path(tmp_path_factory):
+    # Honor pytest --basetemp; runtime artifacts must stay off the worktree.
+    return tmp_path_factory.mktemp('native-population-history')
 
 
 def _fixture():

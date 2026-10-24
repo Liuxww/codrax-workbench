@@ -67,6 +67,7 @@ class ResourceScheduler <<service>> {
   +shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk
   +Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof
   +Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution
+  +explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate
 }
 interface ResourceBudgetPort <<interface>> {
   +reserve_atomic(project, demand): GrantRef
@@ -130,6 +131,12 @@ class VersionSourceLifecycle <<service>> {
   +acquire receives one admitted case source list; ordered results, bounded frozen download pool
   +release retires case occupancy only; prepared bytes remain reusable until explicit dataset release
 }
+class SourcePrefetch <<service>> {
+  +ready(job): bool; acquired(sources): ordered source descriptors
+  +release(job): release resident byte reservation after ordered consumption
+  +close: stop admission, cancel queued acquisition and drain active producers
+  +raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection
+}
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
   +finalize_if_current(task, request_revision): ArtifactRefs
@@ -139,7 +146,7 @@ class PublicationService <<service>> {
   +workbench.trace_links: project prefix + download URL for online/download reports
   +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
   +checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable
-  +native checkpoint stream: complete durable v1/v2 bytes, Python hash during write, original identity validation and atomic gate; metadata header only for validation
+  +native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef
@@ -163,6 +170,7 @@ class RetentionService <<service>> {
   +one existing-work directory enumeration; per-run publication/ownership and final shared atomic-detach proofs unchanged
   +workbench.run_storage.inspect_run: read-only file metadata plus bounded retention/order summaries; no Trace/checkpoint body reads or deletion
   +native facts retention: nonblocking execution gate; keep every source of continuable units and unknown layouts; reclaim only covered completed sources
+  +one existing background sweep also consumes explicitly abandoned version inputs; bounded candidate batch, examined-at fairness, stop checks between filesystem operations; no new executor
 }
 interface TaskRepository <<interface>> {
   +create_idempotent(key, request_ref): TaskRef
@@ -192,7 +200,7 @@ class UploadSink <<service>> {
   +serialize_stream_writes: bool (quota admission policy)
   +write(bytes): project byte gate / read quota / file / hash
   +check_external(expected_size): read-only owned part monitor
-  +finish(context?, cancelled?): outside-writer request JSON / capacity -> dataset gate -> fresh CAS / atomic quota and asset fence
+  +finish(context?, cancelled?): outside-writer request JSON and missing-input flag / capacity -> dataset gate -> fresh status and exact request CAS / atomic quota and asset fence
   +abort(): remove owned unpublished part
   +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
   +reopen_reserved(server receipt): resume owned HTTP part without reallocating quota
@@ -249,12 +257,6 @@ class UploadSessions <<service>> {
   +complete(): verify full hash / delegate UploadSink / replay asset receipt
   +cancel(): session gate / remove owned unpublished part / release quota
 }
-class SourcePrefetch <<service>> {
-  +ready(job): bool; acquired(sources): ordered source descriptors
-  +release(job): release resident byte reservation after ordered consumption
-  +close: stop admission, cancel queued acquisition and drain active producers
-  +raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection
-}
 ClusterMonitor ..> TaskRepository : read-only node/grant projection
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
@@ -266,6 +268,7 @@ ResourceScheduler ..> WorkLease : grants
 AnalysisWorker ..> WorkUnit : execute
 AnalysisWorker ..> WorkLease : heartbeat / ownership
 AnalysisWorker ..> BatchSourceLifecycle : case admission / committed release
+VersionSourceLifecycle *-- SourcePrefetch : scoped raw acquisition; ordered source references
 VersionSourceLifecycle ..|> BatchSourceLifecycle : implements
 AnalysisWorkflow ..> PublicationService : publish
 PublicationService ..> ArtifactRepository : CAS owner / revision / cancel
@@ -286,5 +289,4 @@ AnalysisWorker ..> ParseExecution : case slot bounded submissions
 AnalysisWorker ..> RootCalculations : prepare pure roots; ordered external decisions
 ResourceScheduler ..> OutputSizeSampler : optional scan outside dispatcher
 UploadSessions ..> UploadSink : reserved byte admission and atomic publication
-VersionSourceLifecycle *-- SourcePrefetch : scoped raw acquisition; ordered source references
 @enduml

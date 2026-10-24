@@ -31,7 +31,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
             throw std::runtime_error("native finding has no matching planned scope");
         const auto& scope=plan.scopes[std::size_t(*ordinal)];
         if(scope.source_index>=sources.entries.size())throw std::runtime_error("native finding source is unavailable");
-        const auto& source=sources.entries[scope.source_index].descriptor;
+        const auto& source=sources.acquire(scope.source_index).descriptor;
         const auto& observation=scope.observation;
         const auto& wrapped=member(observation,"metric");
         const auto& metric=std::holds_alternative<facts::Object>(wrapped.data)?wrapped:observation;

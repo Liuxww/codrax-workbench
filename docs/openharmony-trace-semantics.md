@@ -1,10 +1,10 @@
-# OpenHarmony Trace 语义与 PerfSage 提取边界
+# OpenHarmony Trace 语义与 codrax 提取边界
 
 本文记录官方文档能够确认的事件语义、关联方式，以及当前实现与目标之间的差距。Android 与 OpenHarmony 可共用调度状态模型，但不能仅凭名称把两平台的 IPC、绘帧或送显事件视为同一机制。
 
 ## 输入与采集
 
-- `hitrace --text` 输出文本，`--raw` 输出二进制；二者是容器格式，不改变事件本身的因果证明标准。当前 `.sys` 可由 PerfSage 直接解码事件，不必先转换为文本；其他二进制容器仍按其配置的转换路径处理。
+- `hitrace --text` 输出文本，`--raw` 输出二进制；二者是容器格式，不改变事件本身的因果证明标准。当前 `.sys` 可由 codrax 直接解码事件，不必先转换为文本；其他二进制容器仍按其配置的转换路径处理。
 - 官方 tag 中，`binder` 是内核态 Binder 通信，`rpc` 是用户态 RPC/IPC 通信，`sched` 是内核调度，`ace`/`graphic` 分别覆盖 ArkUI/图形侧。采集缺少相应 tag 时，报告只能标记证据缺失，不能推断该机制不存在。
 - 同一 Trace 的时间戳须采用同一时钟口径；不同 Trace 不以原始绝对时间直接拼接。
 
@@ -34,7 +34,7 @@ API 19 及以后，记录尾部可有级别及 Tag 集合、自定义类别和�
 2. **用户态 RPC/IPC marker** 位于 `tracing_mark_write` 的 `B/E/S/F` 内容中，记录 API 调用或业务区间。其名称、链路 ID、任务 ID 应按 HiTraceMeter 语法解析，不应冒充内核 Binder 事务 ID。
 3. **调度与唤醒** `sched_switch`、`sched_wakeup` 等证明线程状态和唤醒事件；与前两者联合后，仍需时间窗、线程身份和方向一致，才可展示为候选依赖。缺少明确 reply/完成事件时，不计算“完整 Binder 往返耗时”。
 
-目前 PerfSage 已解析前述两个内核 Binder 端点并在事务 ID 唯一时配对，但尚未还原完整 Binder 调用/回复链，也未把鸿蒙用户态 RPC marker 与内核事务做可靠连接。Perfetto/SmartPerf 中看到的 `binder transaction` 长块，不能简单由发送→接收端点扩展成“服务线程执行时间”。
+目前 codrax 已解析前述两个内核 Binder 端点并在事务 ID 唯一时配对，但尚未还原完整 Binder 调用/回复链，也未把鸿蒙用户态 RPC marker 与内核事务做可靠连接。Perfetto/SmartPerf 中看到的 `binder transaction` 长块，不能简单由发送→接收端点扩展成“服务线程执行时间”。
 
 本地 `donghu.ftrace` 实测：解析到 710 条内核 Binder 端点事件、355 对唯一发送→接收配对、0 条配对歧义。比如事务 `12145787` 在第 14 行发送、第 20 行接收，发送 TID `8638`、接收 TID `45174`；随后第 42/45 行的 `12145788` 是 reply 方向的新事务 ID。这个结果说明端点提取在该样本可用，**不说明**完整同步调用链或接收线程执行耗时已可用。该样本第 23 行的 `H:AttachBuffer` 是用户态 `print`/`tracing_mark_write` 打点，不属于内核 `binder_transaction` 事件。
 

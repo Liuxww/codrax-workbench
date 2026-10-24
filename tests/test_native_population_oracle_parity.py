@@ -176,14 +176,26 @@ def test_global_adaptive_groups_match_frozen_python_oracle(case):
     # The complete controller now appends its independently audited report
     # projection; every original finding field and its order remain frozen.
     assert len(actual["findings"]) == len(findings)
-    projected = [{key: row[key] for key in original}
+    projected = [deepcopy({key: row[key] for key in original})
                  for row, original in zip(actual["findings"], findings)]
+    for current, original in zip(projected, findings):
+        for hypothesis, prior in zip(current.get("hypotheses", []), original.get("hypotheses", [])):
+            if "root_cause_display" not in prior and "root_cause_display" in hypothesis:
+                # Display metadata is additive; all frozen decision fields stay exact.
+                display = hypothesis.pop("root_cause_display")
+                assert display["schema"] == "native-root-cause-display/1"
+                assert display["mechanism"] == prior["mechanism"]
+                assert display["raw_function_name_preserved"] is True
+                assert isinstance(display["title"], str) and display["title"]
     assert projected == findings  # Grouping cannot reorder/replace causes.
     assert all(set(row) - set(original) <= {
         "native_frame_explanations", "native_frame_explanation_audit", "constraints", "supplementary_policy",
-        "native_frame_explanation_evidence"}
+        "native_frame_explanation_evidence", "native_optimization_audit", "native_optimization_proposals"}
         for row, original in zip(actual["findings"], findings))
     assert all(isinstance(row.get("native_frame_explanations", []), list)
+               for row in actual["findings"])
+    assert all(isinstance(row["native_optimization_audit"], dict)
+               and isinstance(row["native_optimization_proposals"], list)
                for row in actual["findings"])
     for finding in actual["findings"]:
         evidence=finding.get("native_frame_explanation_evidence", [])
@@ -360,7 +372,7 @@ def test_matched_baseline_reference_is_deeply_measured_and_validated_separately(
     from test_native_frame_matching_parity import _trace as frame_trace, _native
     target = tmp_path / "target.ftrace"
     baseline = tmp_path / "baseline.ftrace"
-    frame_trace(target, [(41, 1., .08, ("ShaderCompile",))])
+    frame_trace(target, [(41, 1., .08, ("ShaderCompile",))], marker_duration=.06)
     frame_trace(baseline, [(901, 1., .01, ("ShaderCompile",))])
     outcome = _native(tmp_path, target, baseline, raw=True)
     analysis = outcome["analysis"]
@@ -390,14 +402,14 @@ def test_whole_trace_without_business_scope_does_not_expand_normal_controls(tmp_
 
 
 def test_continuation_audit_counts_only_native_selected_graphs(monkeypatch):
-    from perfsage.vnext import native_execution
+    from perfsage.vnext import run_continuation
     saved={"analysis":{"findings":[
         {"observation_id":"a","result":{"wakeup_source_graph":{"nodes":[{},{}],"frontier":[{}]}}},
         {"observation_id":"b","result":{"wakeup_source_graph":{"nodes":[{}],"frontier":[]}}}]}}
-    monkeypatch.setattr(native_execution,"_load_outcome",lambda reference:saved)
+    monkeypatch.setattr(run_continuation,"_load_outcome",lambda reference:saved)
     refs=[{"continuation_observation_ids":["a","b"]}]
-    assert native_execution._continuation_node_counts(refs,["a"]) == {"a":{"nodes":2,"frontier":1}}
-    assert native_execution._continuation_node_counts(refs,[]) == {
+    assert run_continuation._continuation_node_counts(refs,["a"]) == {"a":{"nodes":2,"frontier":1}}
+    assert run_continuation._continuation_node_counts(refs,[]) == {
         "a":{"nodes":2,"frontier":1},"b":{"nodes":1,"frontier":0}}
 
 

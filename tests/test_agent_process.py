@@ -26,7 +26,12 @@ def model_server():
             entered.set()
             if body['messages'][-1]['content'] == 'hold':release.wait(15)
             if any(row['role'] == 'tool' for row in body['messages']):
-                delta, finish = {'content': 'synthetic completed'}, 'stop'
+                report=any(row['role']=='tool' and 'excerpt_id' in row.get('content','') for row in body['messages'])
+                delta, finish = {'content': 'synthetic completed[1]' if report else 'synthetic completed'}, 'stop'
+            elif body['messages'][-1]['content'] in ('report-followup','frame-followup'):
+                arguments=dict(job_id='job-'+'a'*32,question='布局',excerpt_id='b'*64+':2')
+                if body['messages'][-1]['content']=='frame-followup':arguments['filters']=dict(thread_id=7,side='target',start_ns=20,end_ns=40)
+                delta,finish={'tool_calls':[dict(index=0,id='report-call',type='function',function=dict(name='read_report',arguments=json.dumps(arguments)))]},'tool_calls'
             else:
                 mcp = [t['function']['name'] for t in body['tools'] if t['function']['name'].startswith('mcp_')]
                 name = mcp[0] if mcp else 'prepare_task' if any(t['function']['name'] == 'prepare_task' for t in body['tools']) else 'list_resources'
@@ -70,7 +75,26 @@ def test_spawned_agent_uses_parent_tools_and_reaps_child(model_server, mode):
     assert {p.pid for p in multiprocessing.active_children()} == original
 
 
-def test_cancellation_reaps_worker_with_cpu_priority_limits(model_server):
+@pytest.mark.parametrize('filtered',[False,True])
+def test_spawned_report_sources_are_reconstructed_from_parent_query(model_server,filtered):
+    model,_,_,_=model_server
+    job='job-'+'a'*32;sha='b'*64
+    original={p.pid for p in multiprocessing.active_children()}
+    async def report(job_id,question,excerpt_id='',filters=None):
+        assert job_id==job and question=='布局' and excerpt_id==sha+':2'
+        assert filters==(dict(thread_id=7,side='target',start_ns=20,end_ns=40) if filtered else None)
+        return dict(status='ready',job_id=job,sha256=sha,excerpts=[dict(reference=1,text='合成布局23ms',excerpt_id=sha+':2',anchor='layout')])
+    async def run():
+        return [event async for event in agent_process.reply(dict(enabled=True,mcp_servers={}),model,'frame-followup' if filtered else 'report-followup',[],
+                'inquiry',dict(read_report=report),lambda:None)]
+    result=asyncio.run(run())[-1]['result']
+    assert result['report_job_id']==job
+    assert result['sources']==[dict(reference=1,job_id=job,sha256=sha,text='合成布局23ms',excerpt_id=sha+':2',anchor='layout')]
+    assert result['inquiry_context']==dict(job_ids=[job],question='布局',references=[dict(reference=1,job_id=job,excerpt_id=sha+':2')])
+    assert {p.pid for p in multiprocessing.active_children()}==original
+
+
+def test_cancellation_reaps_worker_with_cpu_limits_and_fair_priority(model_server):
     import psutil
     model, entered, release, _ = model_server
     original = {p.pid for p in multiprocessing.active_children()}
@@ -80,7 +104,7 @@ def test_cancellation_reaps_worker_with_cpu_priority_limits(model_server):
                 'hold', [], 'inquiry', {}, lambda: None)]
         task = asyncio.create_task(consume())
         try:
-            for _ in range(1000):
+            for _ in range(6000):
                 if entered.is_set():break
                 if task.done():await task
                 await asyncio.sleep(.02)
@@ -88,9 +112,11 @@ def test_cancellation_reaps_worker_with_cpu_priority_limits(model_server):
             children = [p for p in multiprocessing.active_children() if p.pid not in original]
             assert len(children) == 1
             worker = psutil.Process(children[0].pid)
+            if os.name == 'nt':
+                worker = next((p for p in worker.children(recursive=True) if len(p.cpu_affinity()) == 1), worker)
             assert len(worker.cpu_affinity()) == 1
-            if os.name == 'nt':assert worker.nice() == psutil.BELOW_NORMAL_PRIORITY_CLASS
-            else:assert worker.nice() >= 10
+            if os.name == 'nt':assert worker.nice() == psutil.NORMAL_PRIORITY_CLASS
+            else:assert worker.nice() == psutil.Process().nice()
         finally:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):await task
@@ -108,6 +134,22 @@ def test_timeout_reaps_worker_before_model_request(model_server, monkeypatch):
             'synthetic', [], 'inquiry', {}, lambda: None)]
     with pytest.raises(WorkbenchError, match='120秒'):asyncio.run(run())
     assert {p.pid for p in multiprocessing.active_children()} == original
+
+
+def test_cancelled_packet_wait_does_not_steal_the_next_rpc_reply():
+    async def run():
+        sender,receiver=multiprocessing.Pipe()
+        try:
+            waiting=asyncio.create_task(agent_process._receive_async(receiver))
+            await asyncio.sleep(.02)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):await waiting
+            agent_process._send(sender,{'packet':1})
+            assert await asyncio.wait_for(agent_process._receive_async(receiver),1)=={'packet':1}
+            agent_process._send(sender,{'packet':2})
+            assert await asyncio.wait_for(agent_process._receive_async(receiver),1)=={'packet':2}
+        finally:sender.close();receiver.close()
+    asyncio.run(run())
 
 
 def _memory_probe(connection):

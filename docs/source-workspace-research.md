@@ -2,7 +2,7 @@
 
 真实模型验收可运行`python3 scripts/verify_source_workspace_live.py --root /源码之外/全新验证目录`，复用当前项目`config/perfsage.local.json`模型配置。该脚本使用本地已缓存的Bionic和Ark镜像，选取三个完整真实文件构造隔离Git／repo布局，校验上游blob，实际调用模型验证暂停、恢复、重命名／正文增量及任务交付；不代表全上游仓覆盖。需要当前工程中对应outputs镜像存在，公开资料／Token和模型费用由操作者授权；不用于直接上线。首次实际验收23次调用、23份任务包、65004报告Token，源码与线上服务均未修改。
 
-在项目根目录执行。源码支持普通Git工作区和带.repo的多仓工作区；需要本地Git及已安装PerfSage依赖的Python。不会同步或修改源码。
+在项目根目录执行。源码支持普通Git工作区和带.repo的多仓工作区；需要本地Git及已安装codrax依赖的Python。不会同步或修改源码。
 
 把配置放到源码目录之外，例如`/data/codrax-research/config.json`：
 

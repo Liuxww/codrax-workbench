@@ -108,6 +108,9 @@ async def _stdio_tools(server):
 @asynccontextmanager
 async def tools_for_turn(servers):
     """A stdio server is started once and shared by discovery/calls for this turn."""
+    if not servers:
+        yield []
+        return
     from langchain_mcp_adapters.client import MultiServerMCPClient
     connections = {}
     for name, server in servers.items():

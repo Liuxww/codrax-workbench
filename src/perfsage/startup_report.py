@@ -53,34 +53,11 @@ def latency_comparison_html(label, comparison):
              if remaining else ''))
 
 
-def optimization_proposals_markup(proposals):
-    """Render saved native candidates without selecting or promoting a plan."""
-    if not proposals:return ''
-    markup='<h3>优化建议</h3>'
-    for proposal in proposals:
-        behavior=proposal.get('before_after_behavior') or {}
-        conditions=[c.get('required') for c in proposal.get('preconditions') or []
-                    if c.get('status')=='unknown' and c.get('required')]
-        details=[['适用情形',behavior.get('before','')],['修改位置',proposal.get('change_target','')],
-            ['修改方向',behavior.get('after','')],['实施前确认','；'.join(conditions)],
-            ['不适用','；'.join(proposal.get('counterexamples') or [])],
-            ['验证','；'.join(proposal.get('verification_plan') or [])],
-            ['上游参考依据','；'.join(c.get('url','') for c in proposal.get('component_locations') or [])],
-            ['代价与风险','；'.join(proposal.get('risks') or [])]]
-        details.extend(['生效与恢复',change.get('activation','')] for change in proposal.get('code_changes') or [])
-        presentation=proposal.get('presentation') or {}
-        markup+='<details><summary>'+e(proposal.get('title','方案候选'))+' · '+e(presentation.get('status','条件待核实'))+'</summary>'
-        markup+=table(['项目','内容'],[[e(k),e(v)] for k,v in details])
-        markup+='<p>已保留原始原因；'+e(presentation.get('note','方案条件尚未全部确认，未实施修改，也未验证优化收益。'))+'</p></details>'
-    return markup
-
-
 def supplementary_evidence(row):
     from .analysis.impact import prioritize_conclusions
     causes=prioritize_conclusions([classify_java_lock_cause(cause)
         for cause in row.get('supplementary_explanations') or []],preserve_primary=False)
-    proposals=optimization_proposals_markup(row.get('optimization_proposals') or [])
-    if not causes:return proposals
+    if not causes:return ''
     text = '<h3>进一步分析</h3>'+table(['解释','证据'],[
         [e(cause['root_cause']),e(cause['evidence'])] for cause in causes])
     events = [event for cause in causes for event in cause.get('lock_events') or []]
@@ -95,7 +72,7 @@ def supplementary_evidence(row):
                '%s（ART 线程 ID %s，Linux TID 未确认）' % (event['owner_runtime_name'],event['owner_runtime_id'])
                if event.get('owner_runtime_name') else '未提供')]
             for event in events])
-    return text+''.join(_causal_detail_markup(cause) for cause in causes)+proposals
+    return text+''.join(_causal_detail_markup(cause) for cause in causes)
 
 
 def association_label(row):

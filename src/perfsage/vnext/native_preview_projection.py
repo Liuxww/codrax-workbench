@@ -1,5 +1,6 @@
 """Report formatting of bounded native facts; no queries or causal decisions."""
 from copy import deepcopy
+from .external_rows import JsonRows
 
 
 SELECTION_SCHEMA='native-preview-selection/1'
@@ -411,8 +412,35 @@ def preview_window(facts):
         missing_tracks=[kind for kind in ('slice','state') if not any(t['kind']==kind for t in tracks)]))
 
 
+class PreviewRows(JsonRows):
+    """Invocation-owned findings with previews projected once before spilling.
+
+    Embedded callers may retain this collection and explicitly close it when
+    done. Each read decodes an independent mutable row, without pooled aliases.
+    """
+    def __init__(self,directory=None):
+        super().__init__(summary=self._workflow_summary,directory=directory)
+
+    @staticmethod
+    def _workflow_summary(row):
+        # These four workflow fields are all task_graph/native_limitations
+        # consume. Never retain previews, facts or the native cause payload.
+        return dict(analysis_depth=row.get('analysis_depth'),
+            investigation_plan={'profile':(row.get('investigation_plan') or {}).get('profile')},
+            thread_selection={'truncated':row.get('thread_selection',{}).get('truncated')},
+            result={'wakeup_source_graph':{'status':row.get('result',{}).get('wakeup_source_graph',{}).get('status')}})
+
+    def workflow_rows(self):
+        """Reusable bounded summaries for workflow projection, never evidence."""
+        return self._summaries
+
+    def append_row(self,row):
+        super().append_row(project_previews(row))
+
+
 def project_previews(value):
     """Copy only result envelopes that own a preview, leaving facts untouched."""
+    if isinstance(value,PreviewRows):return value
     if isinstance(value,list):return [project_previews(row) for row in value]
     if not isinstance(value,dict):return value
     result=dict(value)

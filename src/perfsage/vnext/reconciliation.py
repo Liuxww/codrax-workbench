@@ -216,6 +216,11 @@ def _feedback_reproductions(feedback_rows,facts):
 
 
 def build_reconciliation(run_dir, output=None, feedback=None):
+    """Explicit saved-result export; never rerun analysis or rewrite its result.
+
+    Publication, report rendering and successful resume do not call this API.
+    ``output`` and ``feedback`` retain the existing export contract.
+    """
     run=Path(run_dir).resolve();manifest_path=run/'import.json';analysis_path=run/'analysis.json'
     if not manifest_path.is_file():raise FileNotFoundError('run import manifest not found: '+str(manifest_path))
     if not analysis_path.is_file():raise FileNotFoundError('run analysis result not found: '+str(analysis_path))

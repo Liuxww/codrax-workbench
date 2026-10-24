@@ -18,7 +18,9 @@ def test_packaging_declares_entry_assets_and_native_sources():
     assert 'perfsage-vnext-build-native = "perfsage.vnext.build_native:main"' in project
     assert '"share/perfsage/native"' in project
     declaration=next(line for line in project.splitlines() if line.startswith('"share/perfsage/native" = '))
-    packaged=set(json.loads(declaration.split(' = ',1)[1]))
+    packaged={path.relative_to(ROOT).as_posix()
+              for pattern in json.loads(declaration.split(' = ',1)[1])
+              for path in ROOT.glob(pattern)}
     for path in (ROOT/'native').iterdir():
         if path.suffix in ('.cpp','.h'):
             assert path.relative_to(ROOT).as_posix() in packaged,path.name
@@ -51,8 +53,9 @@ def test_native_builder_falls_back_to_installed_share(tmp_path,monkeypatch):
     # the old frozen list predates the source completeness gate.
     declaration=next(line for line in (ROOT/'pyproject.toml').read_text(encoding='utf-8').splitlines()
                      if line.startswith('"share/perfsage/native" = '))
-    for relative in json.loads(declaration.split(' = ',1)[1]):
-        (native/Path(relative).name).write_text('// packaged source',encoding='utf-8')
+    for pattern in json.loads(declaration.split(' = ',1)[1]):
+        for source in ROOT.glob(pattern):
+            (native/source.name).write_text('// packaged source',encoding='utf-8')
     monkeypatch.setattr(build_native,'__file__',str(package/'build_native.py'))
     monkeypatch.setattr(build_native.sys,'prefix',str(tmp_path))
     assert build_native._source_directory()==native

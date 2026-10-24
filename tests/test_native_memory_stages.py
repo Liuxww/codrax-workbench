@@ -1,5 +1,8 @@
 """Exercise stage observations through the actual native ABI."""
 from contextlib import nullcontext
+import subprocess
+import sys
+import pytest
 from perfsage import native_unit
 from perfsage.vnext.native_checkpoints import _save_outcome
 from test_native_unit_error_context import request
@@ -25,7 +28,6 @@ def test_execute_reduce_and_free_emit_memory_stages(tmp_path, capfd):
 
 
 def test_rejected_request_still_reports_scope_exit(tmp_path, capfd):
-    import pytest
     data = request(tmp_path)
     data['manifest']['config']['jank_detection'] = 7
     with pytest.raises(native_unit.NativeUnitRejected, match='stage=plan_scopes'):
@@ -36,8 +38,64 @@ def test_rejected_request_still_reports_scope_exit(tmp_path, capfd):
     assert 'stage=buffer_released' in logs
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows standard handle lifetime')
+def test_native_diagnostics_follow_current_stderr_without_touching_files(tmp_path):
+    script = '''
+from pathlib import Path
+import ctypes, msvcrt, os, sys
+from ctypes import wintypes
+root = Path(sys.argv[1])
+kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+kernel.GetStdHandle.argtypes = (wintypes.DWORD,)
+kernel.GetStdHandle.restype = wintypes.HANDLE
+kernel.SetStdHandle.argtypes = (wintypes.DWORD, wintypes.HANDLE)
+kernel.SetStdHandle.restype = wintypes.BOOL
+stderr = wintypes.DWORD(-12).value
+saved_fd = os.dup(2)
+first = (root/'first.log').open('w+b')
+second = (root/'second.log').open('w+b')
+try:
+    os.dup2(first.fileno(), 2)
+    assert kernel.SetStdHandle(stderr, msvcrt.get_osfhandle(2))
+    from perfsage import native_unit
+    from test_native_unit_error_context import request
+    data = request(root)
+    native_unit.execute(data)
+    first.flush(); first.seek(0); saved = first.read()
+    assert b'[native_memory]' in saved and b'[native_phase]' in saved
+    os.dup2(second.fileno(), 2)
+    data['manifest']['config']['jank_detection'] = 7
+    def reject():
+        try:
+            native_unit.execute(data)
+        except native_unit.NativeUnitRejected as error:
+            assert 'stage=plan_scopes' in str(error), str(error)
+        else:
+            raise AssertionError('invalid configuration was accepted')
+    reject()
+    first.flush(); first.seek(0)
+    assert first.read() == saved, 'native logs reached a previous stderr destination'
+    first.close()
+    with (root/'checkpoint-sentinel.json').open('w+b') as victim:
+        victim.write(b'{"checkpoint":"unchanged"}'); victim.flush()
+        reject(); victim.seek(0)
+        assert victim.read() == b'{"checkpoint":"unchanged"}', 'native diagnostics corrupted another file'
+    second.flush(); second.seek(0); logs = second.read()
+    for stage in (b'locals_released', b'request_and_locals_released', b'buffer_released'):
+        assert b'stage=' + stage in logs
+    assert b'[native_phase]' in logs
+finally:
+    os.dup2(saved_fd, 2)
+    assert kernel.SetStdHandle(stderr, msvcrt.get_osfhandle(2))
+    os.close(saved_fd)
+    first.close(); second.close()
+'''
+    completed = subprocess.run([sys.executable, '-B', '-c', script, str(tmp_path)],
+                               capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+
+
 def test_non_object_request_keeps_native_validation():
-    import pytest
     for value in (None, [], 7):
         with pytest.raises(native_unit.NativeUnitRejected):
             native_unit.execute(value)

@@ -307,10 +307,14 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
         std::make_tuple(-integer_or(field(b,"running_ns")),-integer_or(field(b,"wall_ns")),str(b,"name"));});return out;
 }
 
-std::map<std::string,Value> frame_work_explanations(const Value& findings,const Value& history,const Value& policy,const ControlView& control,Value* audit) {
-    if(audit)*audit=O{};
+void frame_work_explanations_to(const Value& findings,const Value& history,const Value& policy,const ControlView& control,
+        const FrameExplanationSink& emit,const FrameExplanationSink& audit) {
+    frame_work_explanations_to(ArrayFindingReader(findings),history,policy,control,emit,audit);
+}
+void frame_work_explanations_to(const FindingRowReader& findings,const Value& history,const Value& policy,const ControlView& control,
+        const FrameExplanationSink& emit,const FrameExplanationSink& audit) {
     std::map<std::string,References> references;std::set<std::string> seen;
-    for(const auto& finding:rows(findings)) {
+    for(const auto& finding:findings) {
         check_cancelled(control);const auto kind=str(finding,"metric_kind");
         if(str(finding,"analysis_depth")=="window")continue;
         if((kind!="jank"&&kind!="jank_reference")||integer_or(field(finding,"count"),-1)!=0||!raw_available(finding))continue;
@@ -325,15 +329,14 @@ std::map<std::string,Value> frame_work_explanations(const Value& findings,const 
             for(const auto& load:rows(measured.loads)) {auto& sums=group.functions[str(load,"name")];sums.first=checked_add(sums.first,integer_or(field(load,"running_ns")));sums.second=checked_add(sums.second,integer_or(field(load,"calls")));}
         }
     }
-    std::map<std::string,V> output;
-    for(const auto& finding:rows(findings)) {
+    for(const auto& finding:findings) {
         check_cancelled(control);
         if(str(finding,"analysis_depth")=="window")continue;
         if(str(finding,"side")!="target"||str(finding,"metric_kind")!="jank")continue;
         const auto observation=str(finding,"observation_id");
         if(!raw_available(finding)) {
-            output[observation]=A{};
-            if(audit)(*audit)[observation]=O{{"status","unchecked"},{"reason","bounded_raw_frame_work_facts_unavailable"}};
+            emit(observation,A{});
+            if(audit)audit(observation,O{{"status","unchecked"},{"reason","bounded_raw_frame_work_facts_unavailable"}});
             continue;
         }
         if(audit) {
@@ -342,14 +345,21 @@ std::map<std::string,Value> frame_work_explanations(const Value& findings,const 
                 std::any_of(calls.begin(),calls.end(),[](const V& row){return work(row)&&
                     (!flag(field(row,"complete"))||!flag(field(row,"marker_complete"),true)||
                      !flag(field(row,"scheduler_coverage_complete"),flag(field(row,"complete")))||!has(field(row,"states_ns"),"running"));});
-            (*audit)[observation]=O{{"status",partial?"partial":"checked"},
-                {"reason",partial?"incomplete_scope_work_coverage":"measured_scope_facts_only"}};
+            audit(observation,O{{"status",partial?"partial":"checked"},
+                {"reason",partial?"incomplete_scope_work_coverage":"measured_scope_facts_only"}});
         }
         const auto& hypotheses=rows(field(finding,"hypotheses"));if(!hypotheses.empty()&&str(hypotheses.front(),"mechanism")=="excluded_by_constraint")continue;
         const auto options=frame_policy(finding,policy);A explanations=rare_work(finding,history,options,control);
         auto phase=phase_work(finding,references,options,control);explanations.insert(explanations.end(),std::make_move_iterator(phase.begin()),std::make_move_iterator(phase.end()));
-        output[observation]=std::move(explanations);
+        emit(observation,std::move(explanations));
     }
+}
+std::map<std::string,Value> frame_work_explanations(const Value& findings,const Value& history,const Value& policy,const ControlView& control,Value* audit) {
+    if(audit)*audit=O{};
+    std::map<std::string,Value> output;
+    frame_work_explanations_to(findings,history,policy,control,
+        [&](const std::string& id,Value causes){output[id]=std::move(causes);},
+        audit?FrameExplanationSink([&](const std::string& id,Value row){(*audit)[id]=std::move(row);}):FrameExplanationSink{});
     return output;
 }
 } // namespace perfsage::unit

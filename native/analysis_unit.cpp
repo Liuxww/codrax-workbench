@@ -20,7 +20,10 @@
 #include "unit_render_ui_rt.h"
 #include "unit_startup_observations.h"
 #include "unit_memory_observation.h"
+#include "unit_oh_rs_frames.h"
+#include "unit_oh_frame_dependencies.h"
 #include <algorithm>
+#include <optional>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -353,7 +356,7 @@ void bind_observation_identities(ScopePlan& plan,const SourceSet& sources){
         if(scope.source_index>=sources.entries.size())throw std::runtime_error("scope belongs to an unknown source");
         auto& observation=scope.observation;
         object(observation,"scope observation");
-        const auto& descriptor=sources.entries[scope.source_index].descriptor;
+        const auto& descriptor=sources.acquire(scope.source_index).descriptor;
         const auto& metric=observation.at("metric");
         const auto& source_id=descriptor.at("source_id");
         if(std::holds_alternative<Object>(metric.data)&&!metric.at("metric_id").null()){
@@ -401,6 +404,8 @@ Value investigation_policy(const Value& config,const std::string& kind){
     const auto& thresholds=config.at("thresholds");object(thresholds,"thresholds");
     if(kind!="trace")for(const auto& item:object(thresholds,"thresholds"))
         if(!item.second.null())policy[item.first]=item.second;
+    if(kind=="trace"&&!thresholds.at("supply_threshold_ms").null())
+        policy["supply_threshold_ms"]=thresholds.at("supply_threshold_ms");
     policy["_constraints"]=config.at("constraints").null()?Value(Object{}):config.at("constraints");
     Value query_budget=config.at("budgets");object(query_budget,"budgets");
     const auto& wake_minimum=thresholds.at("sleep_wakeup_min_duration_us");
@@ -461,7 +466,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
     if(sources.entries.size()!=source_rows.size())throw std::runtime_error("native source set omitted an input");
     for(std::size_t i=0;i<sources.entries.size();++i)
-        if(field(sources.entries[i].descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
+        if(field(sources.acquire(i).descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
             throw std::runtime_error("native source result order/identity mismatch");
     Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
     range_input["continuation"]=request.at("continuation");
@@ -602,7 +607,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         const auto source_index=finding.at("scope_identity").at("source_index").integer(-1);
         if(source_index>=0&&std::size_t(source_index)<sources.entries.size()) {
             finding["physical_execution_identity"]=physical_execution_identity(
-                sources.entries[std::size_t(source_index)].descriptor,finding.at("scope"));
+                sources.acquire(std::size_t(source_index)).descriptor,finding.at("scope"));
             finding["result"]["physical_execution_identity"]=finding.at("physical_execution_identity");
         }
     }
@@ -622,6 +627,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     };
     if(request.at("kind").text()!="trace")investigate_differences();
     const auto prepare_scoped_explanations=[&]() {
+        if(config.at("jank_detection").at("mode").text()!="present_fence")
+            append_oh_frame_dependencies(sources,investigation.findings,control);
         // Trace results are projected after population validation. Window and
         // startup details snapshot their findings during validation, so invoke
         // that SAME producer before taking those snapshots as well.
@@ -736,7 +743,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         fixed["validation_findings"]=std::move(validation_findings);
         fixed["optimizations"]=std::move(business_optimizations);
         for(std::size_t index=0;index<sources.entries.size();++index){
-            auto descriptor=sources.entries[index].descriptor;
+            auto descriptor=sources.acquire(index).descriptor;
             if(trace_mode&&config.at("jank_detection").at("mode").text()!="external"){
                 Value detection=Object{{"mode",config.at("jank_detection").at("mode")},{"detected_frames",I(0)}};
                 const auto& diagnostic=plan.diagnostics.at("jank_detection");
@@ -761,7 +768,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 }
                 if(descriptor.at("analysis_platform").null())descriptor["analysis_platform"]="all";
             }
-            fixed["sources"].push(project_source_summary(sources.entries[index],plan,index,
+            fixed["sources"].push(project_source_summary(sources.acquire(index),plan,index,
                 config.at("jank_detection").at("mode").text(),std::move(descriptor)));
         }
         Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
@@ -810,10 +817,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     EvidenceMemoryReservation work_projection_reservation;
     auto work_projection=project_work_evidence(work_view,control,&work_projection_reservation);
     EvidenceMemoryReservation o04_live;
-    const CrossFrameRawCallLookup raw_calls{&sources,[](const void* borrowed,std::size_t si,I tid,I identity)->const facts::Function* {
-        const auto& loaded=*static_cast<const SourceSet*>(borrowed);
-        if(si>=loaded.entries.size()||identity<0||!loaded.entries[si].store)return nullptr;
-        const auto& rows=loaded.entries[si].store->function_rows(tid);
+    struct RawCallSource {const SourceSet* sources;mutable std::optional<SourceLease> lease;};
+    RawCallSource raw_source{&sources,{}};
+    const CrossFrameRawCallLookup raw_calls{&raw_source,[](const void* borrowed,std::size_t si,I tid,I identity)->const facts::Function* {
+        const auto& loaded=*static_cast<const RawCallSource*>(borrowed);
+        if(si>=loaded.sources->entries.size()||identity<0)return nullptr;
+        loaded.lease.emplace(loaded.sources->acquire(si));
+        if(!loaded.lease->store)return nullptr;
+        const auto& rows=loaded.lease->store->function_rows(tid);
         return std::size_t(identity)<rows.size()?&rows[std::size_t(identity)]:nullptr;
     }};
     if(!independent_windows&&work_projection_reservation.derived_bytes) {
@@ -847,6 +858,43 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
         work_projection_reservation.derived_bytes?&completed_optional_reservation:nullptr,
         analysis,population.receipt,control);
+    // Independent ordinary OH RS population. Run after all original UI work so
+    // existing root decisions, query priority and UI statistics stay frozen.
+    Value rs_continuation=Value::object();
+    if(trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence") {
+        enter("oh_rs_frame_planning");
+        auto rs=plan_oh_rs_frames(sources,config,control);
+        if(!rs.inventory.at("source_counts").items().empty()) {
+            bind_observation_identities(rs.work,sources);
+            enter("oh_rs_frame_measurement");
+            auto rs_evidence=measure_scopes(rs.work,*queries,control);
+            ComparisonPlan rs_comparisons;
+            enter("oh_rs_frame_investigation");
+            auto rs_results=investigate_scopes(sources,rs.work,rs_evidence,rs_comparisons,
+                *queries,root_policy,budget,control);
+            project_finding_envelopes(rs_results,rs.work,sources,rs_comparisons);
+            append_oh_frame_dependencies(sources,rs_results.findings,control);
+            Value rs_explanations=Object{{"findings",std::move(rs_results.findings)}};
+            project_native_frame_explanations(rs_explanations,manifest,control);
+            rs_results.findings=std::move(rs_explanations["findings"]);
+            rs_continuation=std::move(rs_results.continuation);
+            // Both populations use observation-keyed dependency receipts.
+            // Preserve the existing resume protocol, without replaying UI roots.
+            for(auto& entry:std::get<Object>(rs_continuation["dependency_queries"].data)) {
+                auto& saved=investigation.continuation["dependency_queries"];
+                if(!saved.at(entry.first).null()&&saved.at(entry.first).json()!=entry.second.json())
+                    throw std::runtime_error("conflicting OH RS dependency continuation identity");
+                saved[entry.first]=std::move(entry.second);
+            }
+            for(const auto& id:rs_continuation.at("eligible_observation_ids").items()) {
+                auto& eligible=investigation.continuation["eligible_observation_ids"].items();
+                if(std::none_of(eligible.begin(),eligible.end(),[&](const Value& old){return old.text()==id.text();}))
+                    eligible.push_back(id);
+            }
+            analysis["oh_rs_analysis"]=complete_oh_rs_frames(std::move(rs),std::move(rs_results),control);
+            population.receipt["oh_rs_analysis"]=analysis.at("oh_rs_analysis");
+        }
+    }
     text(field(analysis,"status"),"analysis.status");
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
         {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},
@@ -993,7 +1041,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
     if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
     bool shared_transport=false,checkpoint_storage=false;
-    const auto publish=[&](Value value,bool observe_cancellation=true){
+    const auto publish=[&](Value value,bool observe_cancellation=true,const ReductionFindings* finding_rows=nullptr){
         auto owner=std::make_unique<Output>();
         const auto* stop=observe_cancellation?cancelled:nullptr;
         if(writer&&observe_cancellation) {
@@ -1001,9 +1049,11 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             if(checkpoint_storage) {
                 std::get<Object>(value.data).erase("diagnostics");compact_checkpoint(value,stop);
             } else if(shared_transport)compact_transport(value,stop);
+            const facts::ResultArrayView rows{finding_rows?finding_rows->size():0,
+                [&](std::size_t at){return finding_rows->read(at);}};
             const auto count=facts::stream_result_json(value,[&](const char* data,std::size_t n){
                 if(writer(writer_context,data,n))throw std::runtime_error("native result stream writer failed");
-            },stop,limit);
+            },stop,limit,finding_rows?&rows:nullptr);
             header["streamed_bytes"]=I(count);owner->text=facts::bounded_result_json(header,stop,limit);
         } else {
             if(shared_transport&&observe_cancellation)compact_transport(value,stop);
@@ -1056,10 +1106,20 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             control=execution_control(request,control);
             const auto workspace=request.at("reduction_workspace").null()?std::string():
                 text(request.at("reduction_workspace"),"reduction_workspace");
-            auto output=reduce_receipts_in_workspace(references,field(request,"frozen_input"),control,workspace);check(control);
+            const auto& frozen=field(request,"frozen_input");
+            std::unique_ptr<ReductionFindings> finding_rows;
+            const auto& ordered=references.items();
+            const bool file_population=!ordered.empty()&&std::all_of(ordered.begin(),ordered.end(),[](const Value& row){
+                return field(row,"schema").text()=="native-analysis-unit-reference/1";
+            });
+            if(writer&&!shared_transport&&!workspace.empty()&&field(frozen,"kind").text()=="trace"&&
+                    std::holds_alternative<Object>(field(frozen,"manifest").data)&&file_population)
+                finding_rows=std::make_unique<ReductionFindings>(control,workspace);
+            auto output=reduce_receipts_in_workspace(references,frozen,control,workspace,finding_rows.get());check(control);
             memory.mark("receipts_reduced");
             if(control.progress)control.progress->enter("output_encoding");
-            publish(std::move(output));
+            const auto* streamed_findings=finding_rows&&std::holds_alternative<Array>(field(output,"findings").data)?finding_rows.get():nullptr;
+            publish(std::move(output),true,streamed_findings);
             if(control.progress)control.progress->enter("native_completed");
         }else if(retained) {
             if(request.at("schema").text()!="native-analysis-unit-request/1"||request.at("kind").text()!="trace"||
@@ -1075,7 +1135,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
     catch(const facts::ResultTooLarge& error){
         const bool stopped=cancelled&&*cancelled;
         try{publish(Object{{"error_code",stopped?"cancelled":"native_result_too_large"},
-            {"error",error.what()},{"limit_bytes",I(std::min(limit,facts::result_transport_limit))}},false);}catch(...){}
+            {"error",error.what()},{"limit_bytes",I(std::min(limit,facts::result_stream_limit))}},false);}catch(...){}
         return stopped?5:2;
     }
     catch(const std::bad_alloc&){return 4;}
@@ -1126,6 +1186,27 @@ PERFSAGE_KERNEL int perfsage_reduce_analysis_units_stream(const char* bytes,std:
     if(!writer)return 2;
     return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,true,
         perfsage::facts::result_transport_limit,observer,observer_context,writer,context);
+}
+PERFSAGE_KERNEL int perfsage_analysis_unit_stream64_abi(){return sizeof(std::size_t)>=8?1:0;}
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit_stream64(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,PerfsageResultWriter writer,void* context){
+    if(!writer||sizeof(std::size_t)<8)return 2;
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_stream_limit,nullptr,nullptr,writer,context);
+}
+PERFSAGE_KERNEL int perfsage_reduce_analysis_units_stream64(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,PerfsageResultWriter writer,void* context,
+        PerfsageReduceProgressCallback observer,void* observer_context){
+    if(!writer||sizeof(std::size_t)<8)return 2;
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,true,
+        perfsage::facts::result_stream_limit,observer,observer_context,writer,context);
+}
+PERFSAGE_KERNEL int perfsage_native_outcome_checkpoint64(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void* outcome,PerfsageResultWriter writer,void* context){
+    if(!outcome||!writer||sizeof(std::size_t)<8)return 2;
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_stream_limit,nullptr,nullptr,writer,context,
+        static_cast<perfsage::unit::OwnedUnitOutcome*>(outcome));
 }
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
     return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,

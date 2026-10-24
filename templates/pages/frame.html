@@ -49,6 +49,67 @@
     </label>
   </div>
 
-  <section id="frameList" class="frame-list">{% if not report_data.frame.items %}<div class="empty-state">无丢帧</div>{% endif %}</section>
+  <section id="frameList" class="frame-list">{% if not report_data.frame.items %}<div class="empty-state">{% if report_data.oh_rs_analysis | default(none) and report_data.oh_rs_analysis.inventory.anomaly_frame_count %}当前没有可展示的 UI 丢帧；RS 帧见下方独立分析。{% else %}无丢帧{% endif %}</div>{% endif %}</section>
   <nav id="framePager" class="core-issue-pager" aria-label="帧分析分页"></nav>
+  {% if report_data.oh_rs_analysis | default(none) %}
+  <section class="panel" aria-label="OH RS 独立帧分析">
+    <h2>OH RS 帧（独立分析）</h2>
+    <p>UI 与 RS 分别检测和统计。下列应用是已观测的参与应用，不代表独占 RS 工作或造成延迟。</p>
+    <table class="data-table">
+      <thead><tr><th>来源</th><th>版本侧</th><th>RS 周期</th><th>正常</th><th>异常</th><th>未完整检测</th><th>应用归属未知</th></tr></thead>
+      <tbody>{% for source in report_data.oh_rs_analysis.inventory.source_counts %}
+        <tr><td>{{ source.source_id }}</td><td>{{ '目标' if source.side == 'target' else '基线' }}</td>
+          <td>{{ source.frame_count }}</td><td>{{ source.normal_frame_count }}</td>
+          <td>{{ source.anomaly_frame_count }}</td><td>{{ source.unmeasured_frame_count | default(0) }}</td><td>{{ source.unknown_application_frame_count }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% for rs in report_data.oh_rs_analysis.frames %}
+    <details>
+      <summary>{{ '目标' if rs.side == 'target' else '基线' }} · {{ rs.source_id }} · RS 周期 {{ rs.vsync_id if rs.vsync_id is not none else '身份未知' }} ·
+        {% for app in rs.applications %}{{ app.application_name or ('PID ' ~ app.process_id) }}{% if not loop.last %}、{% endif %}{% else %}应用归属未知{% endfor %}
+        {% if rs.unresolved_sources %} · 另有未解析来源{% endif %}
+      </summary>
+      <table class="data-table"><thead><tr><th>阶段</th><th>线程</th><th>耗时</th><th>根因</th></tr></thead>
+        <tbody>{% for finding in rs.findings %}<tr>
+          <td>{{ 'RS 主线程' if finding.frame_role == 'rs_main' else 'RS 渲染' }}</td>
+          <td>{{ finding.thread_id }}</td><td>{{ '%.3f' | format(finding.duration_ms) }} ms</td>
+          <td>{{ finding.conclusion }}
+            {% if finding.explanations | default([]) %}<details><summary>补充根因证据</summary>
+              {% for cause in finding.explanations %}<p><strong>{{ cause.title }}</strong>：{{ cause.evidence }}</p>{% endfor %}
+            </details>{% endif %}
+            {% if finding.diagnosis | default(none) and finding.diagnosis.stages | default([]) %}
+            <details><summary>排他阶段计量</summary>
+              <p>当前线程的阶段交集，单位 ms；不表示 GPU 时间或应用延迟责任。</p>
+              <table><thead><tr><th>阶段</th><th>CPU运行</th><th>等待CPU</th><th>阻塞</th><th>未知</th></tr></thead><tbody>
+              {% for phase in finding.diagnosis.stages %}{% set s=phase.exclusive_states_ns %}<tr>
+                <td>{{ phase.title }}</td><td>{{ '%.3f' | format(s.running / 1000000) }}</td>
+                <td>{{ '%.3f' | format(s.runnable / 1000000) }}</td>
+                <td>{{ '%.3f' | format((s.sleep + s.d + s.io) / 1000000) }}</td>
+                <td>{{ '%.3f' | format(s.unknown / 1000000) }}</td>
+              </tr>{% endfor %}</tbody></table>
+              {% if finding.diagnosis.application_contributions %}<h4>事务处理贡献</h4>
+              <p>仅归属有实际处理区间及发送方证据的工作，不将整段 RS 耗时分摊给参与应用。</p>
+              <table><thead><tr><th>应用</th><th>CPU运行（ms）</th></tr></thead><tbody>
+              {% for app in finding.diagnosis.application_contributions %}<tr><td>{{ app.application_name or ('PID ' ~ app.process_id) }}</td>
+                <td>{{ '%.3f' | format(app.states_ns.running / 1000000) }}</td></tr>{% endfor %}</tbody></table>
+              {% endif %}
+              <p>共享 CPU：{{ '%.3f' | format(finding.diagnosis.shared_states_ns.running / 1000000) }} ms；
+                未归属 CPU：{{ '%.3f' | format(finding.diagnosis.unattributed_states_ns.running / 1000000) }} ms。</p>
+            </details>{% endif %}
+            {% if finding.diagnosis | default(none) and finding.diagnosis.dependency_chains | default(none) %}
+            {% set chains=finding.diagnosis.dependency_chains %}
+            <details><summary>事务、UiFirst 与跨帧链</summary>
+              <p>{{ chains.status }}；事务延后不证明阻塞前驱，节点相同不证明缓存代次相同。</p>
+              <ul>{% for t in chains.transaction_chains %}<li>PID {{ t.application.process_id if t.application.process_id is not none else '未知' }} / 事务 {{ t.identity.index }}：{{ t.status }}；延后记录 {{ t.deferred_observations }}。缺失证据：{{ t.missing_evidence | join('、') }}</li>{% endfor %}</ul>
+              <ul>{% for w in chains.uifirst_observations %}<li>{{ w.role }} / 节点 {{ w.node_id if w.node_id is not none else '未知' }}：{{ w.wait_branch }}；缓存代次 {{ w.generation_status }}，应用归属未知。</li>{% endfor %}</ul>
+              <ul>{% for p in chains.cross_frame_propagation %}<li>PID {{ p.application.process_id }} / 事务 {{ p.identity.index }}：在 {{ p.deferred_in | length }} 个 composition 中延后，后续被选择。</li>{% endfor %}</ul>
+              <p>省略明细：{{ chains.omitted_detail_rows }}；观察区间不直接计为阻塞耗时。</p>
+            </details>{% endif %}
+          </td>
+        </tr>{% else %}<tr><td colspan="4">取证未完成，保留异常记录。</td></tr>{% endfor %}</tbody>
+      </table>
+    </details>
+    {% endfor %}
+  </section>
+  {% endif %}
 </section>

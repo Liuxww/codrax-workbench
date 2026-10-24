@@ -87,13 +87,14 @@ Value source_row(const SourceEntry& entry,const ControlView& control){
 }
 }
 Value source_probe(const SourceSet& sources,const Value& input,const ControlView& control){
-    A result;for(const auto& source:sources.entries){check(control);result.push_back(source_row(source,control));}
+    A result;for(const auto& source:sources.loaded()){check(control);result.push_back(source_row(source,control));}
     SourceSet catalogue;
+    catalogue.residency=sources.residency;
     for(const auto& descriptor:rows(field(input,"probe_source_catalogue"))){
         SourceEntry entry;entry.descriptor=descriptor;catalogue.entries.push_back(std::move(entry));
     }
     if(catalogue.entries.empty())catalogue=sources;
-    else for(auto& entry:catalogue.entries)for(const auto& source:sources.entries)
+    else for(auto& entry:catalogue.entries)for(const auto& source:sources.loaded())
         if(field(entry.descriptor,"source_id").text()==field(source.descriptor,"source_id").text())entry=source;
     return O{{"schema","native-source-probe/1"},{"sources",std::move(result)},
         {"metric_associations",locate_probe_metrics(catalogue,field(input,"metrics"),control)}};

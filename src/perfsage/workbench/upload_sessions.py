@@ -6,9 +6,10 @@ import time
 from .contracts import WorkbenchError
 from .inputs import UploadSink,validate_portal_upload_type,_selection
 from .storage import encode,identity
+from . import upload_session_storage
 from ..vnext.task_publication import PublicationGate
 
-CHUNK_SIZE=4*1024*1024
+CHUNK_SIZE=upload_session_storage.DEFAULT_CHUNK_SIZE
 PARALLEL_REQUESTS=4
 MAX_ACTIVE_CHUNKS=16
 
@@ -31,13 +32,17 @@ class UploadSessions:
         value=json.loads(row[0])
         if value['project_id']!=project or value['creator']!=creator:
             raise WorkbenchError('resource_not_found',404)
-        return value
+        try:return upload_session_storage.expand(value)
+        except (KeyError,TypeError,ValueError) as error:
+            raise WorkbenchError('input_changed',409) from error
 
     def _save(self,value):
         value['updated']=time.time()
+        key=upload_session_storage.PREFIX+value['session_id']
         with self.store.db(write=True) as db:
             db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
-                       ('http-upload:'+value['session_id'],encode(value)))
+                       (key,encode(upload_session_storage.compact(value,CHUNK_SIZE))))
+            upload_session_storage.index_receipt(db,key,value)
 
     def _view(self,value):
         return {key:value[key] for key in ('session_id','name','size','sha256','side','kind','status','received','updated')}
@@ -45,7 +50,10 @@ class UploadSessions:
     def listing(self,project,creator):
         import json
         with self.store.db() as db:
-            values=[json.loads(row[0]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'http-upload:%'")]
+            values=[json.loads(row[0]) for row in db.execute(
+                'SELECT s.value FROM http_upload_sessions i JOIN settings s ON s.key=?||i.session_id '
+                "WHERE i.project_id=? AND i.creator=? AND i.status='receiving' ORDER BY s.rowid",
+                (upload_session_storage.PREFIX,project,creator))]
         return {'items':[self._view(value) for value in values if value['project_id']==project
                          and value['creator']==creator and value['status']=='receiving']}
 
@@ -67,9 +75,8 @@ class UploadSessions:
                     return dict(old,chunk_size=CHUNK_SIZE,parallel_requests=PARALLEL_REQUESTS)
             import json
             with self.store.db() as db:
-                active=sum(value['project_id']==project and value['status']=='receiving'
-                           for row in db.execute("SELECT value FROM settings WHERE key LIKE 'http-upload:%'")
-                           for value in [json.loads(row[0])])
+                active=db.execute("SELECT COUNT(*) FROM http_upload_sessions WHERE project_id=? AND status='receiving'",
+                                  (project,)).fetchone()[0]
             if active>=min(32,self.limits['max_files']):raise WorkbenchError('upload_busy',429)
             sink=UploadSink(self.store,project,creator,name,side,kind,self.limits,serialize_stream_writes=False)
             try:

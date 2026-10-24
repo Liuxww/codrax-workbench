@@ -1,4 +1,5 @@
 #include "unit_scope_identity.h"
+#include "trace_source_metadata.h"
 #include "unit_investigation.h"
 #include "priority_semantics.h"
 #include "unit_comparison_frame_work.h"
@@ -11,6 +12,7 @@
 #include "analysis_core.h"
 #include "analysis_dependencies.h"
 #include "analysis_evidence.h"
+#include "resource_measurement_index.h"
 #include "analysis_unit_contract.h"
 #include "marker_semantics.h"
 #include "interval_sets.h"
@@ -26,6 +28,7 @@
 #include "unit_buffer_dependencies.h"
 #include "unit_constraint_facts.h"
 #include "unit_lifecycle_facts.h"
+#include "cpu_frequency_domains.h"
 
 #include <algorithm>
 #include <array>
@@ -68,6 +71,75 @@ bool valid_span(I start,I end) {return start>=0&&end>start&&end<=kMaxExact;}
 void add_checked(I& target,I value,const char* label) {
     if(value<0||value>kMaxExact-target)throw std::runtime_error(std::string(label)+" exceeds native integer range");
     target+=value;
+}
+Value runnable_observations(const facts::Store& store,I tid,
+        const std::vector<std::pair<I,I>>& scopes,
+        const std::vector<std::array<I,3>>& competitors,const ControlView& control) {
+    Array episodes;std::vector<perfsage::Span> occupied;I measured=0;
+    bool truncated=competitors.size()>20;std::size_t marks=0;
+    const auto& states=store.state_rows(tid);const auto& wakes=store.wake_rows(tid);
+    const auto continuous=perfsage::interval_union(scopes);
+    for(const auto& scope:continuous) {
+        auto state=std::lower_bound(states.begin(),states.end(),scope.first,
+            [](const auto& row,I stamp){return row.end<=stamp;});
+        for(;state!=states.end()&&state->start<scope.second;++state) {
+            check_cancel(control);if(state->kind!=2)continue;
+            const I a=std::max(scope.first,state->start),b=std::min(scope.second,state->end);
+            if(b<=a)continue;
+            if(episodes.size()==64){truncated=true;break;}
+            add_checked(measured,b-a,"observed Runnable duration");
+            std::string origin="unresolved";Value waker;
+            const auto wake=std::lower_bound(wakes.begin(),wakes.end(),state->start,
+                [](const auto& row,I stamp){return row.stamp<stamp;});
+            if(a!=state->start)origin="scope_started_after_ready";
+            else if(wake!=wakes.end()&&wake->stamp==state->start) {
+                const facts::Wake* ready=nullptr;std::size_t checked=0;bool ambiguous=false;
+                for(auto candidate=wake;candidate!=wakes.end()&&candidate->stamp==state->start;++candidate) {
+                    if(++checked>64){truncated=true;ambiguous=true;break;}
+                    if(candidate->kind!=1&&candidate->kind!=2)continue;
+                    if(ready){ambiguous=true;break;}ready=&*candidate;
+                }
+                if(ambiguous)origin="ambiguous_wakeup";
+                else if(ready){origin="wakeup";waker=ready->waker>0?Value(ready->waker):Value();}
+                else origin="waking_only";
+            } else if(state!=states.begin()&&std::prev(state)->kind==1&&
+                    std::prev(state)->end==state->start)origin="switch_out_runnable";
+            const auto next=std::next(state);
+            const bool complete=a==state->start&&b==state->end&&next!=states.end()&&
+                next->kind==1&&next->start==state->end;
+            Array witnesses;
+            if(state->cpu>=0)for(std::size_t i=0;i<competitors.size()&&i<20;++i) {
+                check_cancel(control);const I other=competitors[i][0];if(other==tid)continue;
+                const auto& axis=store.state_rows(other);
+                auto run=std::lower_bound(axis.begin(),axis.end(),a,
+                    [](const auto& row,I stamp){return row.end<=stamp;});
+                for(;run!=axis.end()&&run->start<b;++run) {
+                    if(run->kind!=1||run->cpu!=state->cpu)continue;
+                    if(marks==64){truncated=true;break;}
+                    const I left=std::max(a,run->start),right=std::min(b,run->end);
+                    if(right<=left)continue;
+                    witnesses.emplace_back(Object{{"thread_id",other},{"cpu",state->cpu},
+                        {"start_ns",left},{"end_ns",right},{"source_line",run->line}});
+                    occupied.emplace_back(left,right);++marks;
+                }
+                if(marks==64){truncated=true;break;}
+            }
+            episodes.emplace_back(Object{{"start_ns",a},{"end_ns",b},{"ready_origin",origin},
+                {"waker_tid",waker},{"last_cpu",state->cpu>=0?Value(state->cpu):Value()},
+                {"observed_runnable_ns",b-a},{"ready_to_run_ns",complete&&
+                    (origin=="wakeup"||origin=="switch_out_runnable")?Value(b-a):Value()},
+                {"complete_episode",complete},{"same_cpu_running",std::move(witnesses)},
+                {"preemption_status","unresolved"},{"source_line",state->line}});
+        }
+        if(episodes.size()==64&&scope.second!=continuous.back().second){truncated=true;break;}
+    }
+    I overlap=0;for(const auto& span:perfsage::interval_union(std::move(occupied)))
+        add_checked(overlap,span.second-span.first,"same-CPU Running union");
+    return Object{{"schema","runnable-observations/1"},{"episodes",std::move(episodes)},
+        {"measured_runnable_ns",measured},{"same_cpu_running_union_ns",overlap},
+        {"truncated",truncated},{"causal_claim",false},{"impact_is_additive",false},
+        {"trace_integrity",store.metadata.at("trace_integrity")},
+        {"boundary","Ready-to-Running is observed scheduling latency. Last CPU is not an affinity constraint; simultaneous Running does not prove preemption or exclusive responsibility."}};
 }
 I value_int(const Value& value,I fallback) {
     if(const auto* item=std::get_if<I>(&value.data))return *item;
@@ -218,13 +290,17 @@ struct ThreadQueryIndex {
 };
 struct SourceQueryGeneration {
     const SourceEntry* entry=nullptr;
+    const SourceSet* sources=nullptr;
+    std::size_t source_index=0;
     const ControlView* control=nullptr;
     std::vector<I> state_tids;
     std::map<I,std::size_t> state_positions;
     std::unique_ptr<perfsage::analysis::IoSourceIndex> io_index;
+    std::unique_ptr<perfsage::analysis::ResourceMeasurementIndex> resource_index;
     std::unique_ptr<perfsage::analysis::IoAccessIndex> io_access_index;
     std::unique_ptr<LifecycleFactsSource> lifecycle_facts;
     std::unique_ptr<ConstraintFactsSource> constraint_facts;
+    std::unique_ptr<perfsage::analysis::CpuFrequencyDomains> frequency_domains;
     OwnedHandle state_source{perfsage_state_source_free};
     // The Running view borrows immutable axes from state_source, so declaration
     // order keeps it alive through the Running source's destruction.
@@ -238,15 +314,16 @@ struct SourceQueryGeneration {
 
     bool initialized=false;
     std::exception_ptr initialization_error;
-    explicit SourceQueryGeneration(const SourceEntry& source,const ControlView& owner_control,bool deferred=false)
-        :entry(&source),control(&owner_control) {if(!deferred)initialize();}
+    explicit SourceQueryGeneration(const SourceSet& input,std::size_t index,const ControlView& owner_control,bool deferred=false)
+        :entry(&input.entries.at(index)),sources(&input),source_index(index),control(&owner_control) {if(!deferred)initialize();}
     void initialize() {
         if(initialization_error)std::rethrow_exception(initialization_error);
         if(initialized)return;
         try {
-        const auto& source=*entry;
+        const auto source=sources->acquire(source_index);
         if(!source.store){initialized=true;return;}
         const auto& store=*source.store;
+        frequency_domains=std::make_unique<perfsage::analysis::CpuFrequencyDomains>(store,control->cancelled);
         std::size_t frequency_points=0;
         if(const auto family=store.point_families().find("cpu_frequencies");family!=store.point_families().end())
             for(const auto& cpu:family->second)for(const auto& point:cpu.second){
@@ -318,7 +395,8 @@ struct SourceQueryGeneration {
             return *found->second;
         }
         if(!entry||!entry->store)throw std::runtime_error("source facts are unavailable");
-        const auto& store=*entry->store;auto next=std::make_unique<ThreadQueryIndex>();next->tid=tid;
+        const auto source=sources->acquire(source_index);
+        const auto& store=*source.store;auto next=std::make_unique<ThreadQueryIndex>();next->tid=tid;
         const auto& functions=store.function_rows(tid);std::vector<I> calls;calls.reserve(functions.size()*8);
         std::map<std::string,I> name_codes,node_codes;node_codes.emplace(std::string(),0);
         for(std::size_t i=0;i<functions.size();++i) {
@@ -370,14 +448,17 @@ public:
         :sources_(&sources),control_(control),explanation_policy_(member(policy,"analysis_policy")) {
         if(explanation_policy_.null())explanation_policy_=Object{};
         (void)budget;
-        generations_.reserve(sources.entries.size());
+        generations_.resize(sources.entries.size());
         dependencies_.resize(sources.entries.size());
         buffer_dependencies_.resize(sources.entries.size());
-        for(const auto& entry:sources.entries) {
+        if(sources.residency)residency_observer_=sources.residency->observe(this,[this](std::size_t index) {
+            std::lock_guard<std::mutex> lock(dependency_mutex_);
+            buffer_dependencies_[index].reset();dependencies_[index].reset();generations_[index].reset();
+        });
+        for(std::size_t index=0;index<sources.entries.size();++index) {
             check_cancel(control_);
-            const auto index=generations_.size();
             const bool deferred=count_only_sources&&index<count_only_sources->size()&&(*count_only_sources)[index];
-            generations_.push_back(std::make_unique<SourceQueryGeneration>(entry,control_,deferred));
+            generations_[index]=std::make_unique<SourceQueryGeneration>(sources,index,control_,deferred);
         }
     }
     std::shared_ptr<const ScopeEvidence> query(const ScopeRequest& request) override;
@@ -386,39 +467,47 @@ public:
         const Value& identity,const Value& observation);
     void* thread_handle(std::size_t source,I tid) {
         if(source>=generations_.size())return nullptr;
-        auto& generation=*generations_[source];std::lock_guard<std::mutex> lock(generation.mutex);
+        const auto lease=sources_->acquire(source);
+        auto& generation=generation_for(source);std::lock_guard<std::mutex> lock(generation.mutex);
         return generation.thread(tid,false).thread.value;
     }
     perfsage::analysis::DependencySource& dependency_source(std::size_t source_index) {
-        if(source_index>=sources_->entries.size()||!sources_->entries[source_index].store)
+        if(source_index>=sources_->entries.size()||!sources_->acquire(source_index).store)
             throw std::invalid_argument("dependency source is unavailable");
+        const auto lease=sources_->acquire(source_index);
+        (void)generation_for(source_index);
         std::lock_guard<std::mutex> lock(dependency_mutex_);
         auto& entry=dependencies_[source_index];
         if(!entry) {
-            const auto* store=sources_->entries[source_index].store;
+            const auto* store=lease.store;
             entry=std::make_unique<perfsage::analysis::DependencySource>(*store,
                 [this,source_index](I tid){return thread_handle(source_index,tid);});
         }
         return *entry;
     }
-    const SourceEntry& source(std::size_t index)const{return sources_->entries.at(index);}
+    SourceLease source(std::size_t index)const{return sources_->acquire(index);}
     const BufferDependencyIndex& buffer_dependencies(std::size_t index) {
-        if(index>=sources_->entries.size()||!sources_->entries[index].store)
+        if(index>=sources_->entries.size()||!sources_->acquire(index).store)
             throw std::invalid_argument("buffer dependency source is unavailable");
+        const auto lease=sources_->acquire(index);
         std::lock_guard<std::mutex> lock(dependency_mutex_);
         auto& entry=buffer_dependencies_[index];
-        if(!entry)entry=std::make_unique<BufferDependencyIndex>(*sources_->entries[index].store,control_,
-            sources_->entries[index].descriptor.at("source_id").text());
+        if(!entry)entry=std::make_unique<BufferDependencyIndex>(*lease.store,control_,
+            lease.descriptor.at("source_id").text());
         return *entry;
     }
-    const perfsage::analysis::IoSourceIndex* io_index(std::size_t index)const {
+    const perfsage::analysis::IoSourceIndex* io_index(std::size_t index) {
         if(index>=generations_.size())return nullptr;
-        return generations_[index]->io_index.get();
+        const auto lease=sources_->acquire(index);
+        auto& generation=generation_for(index);
+        std::lock_guard<std::mutex> lock(generation.mutex);
+        generation.initialize();return generation.io_index.get();
     }
     Value io_access_context(std::size_t index,I tid,I start,I end,
             const std::vector<std::pair<I,I>>& scopes) {
         if(index>=generations_.size()||scopes.empty())return Value::object();
-        auto& generation=*generations_[index];
+        const auto lease=sources_->acquire(index);
+        auto& generation=generation_for(index);
         // Index flags are mutable; serialize its lazy construction and queries
         // with the same source-local lock, never a global Trace lock.
         std::lock_guard<std::mutex> lock(generation.mutex);
@@ -443,6 +532,14 @@ public:
     }
     const ControlView& control()const{return control_;}
 private:
+    SourceQueryGeneration& generation_for(std::size_t index) {
+        // Every caller already holds this source's lease, excluding eviction.
+        if(auto* ready=generations_.at(index).get())return *ready;
+        std::lock_guard<std::mutex> lock(dependency_mutex_);
+        auto& generation=generations_.at(index);
+        if(!generation)generation=std::make_unique<SourceQueryGeneration>(*sources_,index,control_,true);
+        return *generation;
+    }
     std::shared_ptr<const ScopeEvidence> execute(std::size_t,I,const std::vector<ThreadRange>&,
         const std::string&,const Value&,const Value&);
     const SourceSet* sources_;
@@ -452,10 +549,11 @@ private:
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
     std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;
     std::mutex dependency_mutex_;
+    std::shared_ptr<void> residency_observer_;
 };
 
 const perfsage::analysis::IoSourceIndex* io_source_index(ScopeQueryPort& query,std::size_t source_index) {
-    const auto* native=dynamic_cast<const UnitQueryPort*>(&query);
+    auto* native=dynamic_cast<UnitQueryPort*>(&query);
     return native?native->io_index(source_index):nullptr;
 }
 
@@ -488,7 +586,8 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         const Value& observation) {
     check_cancel(control_);
     if(source_index>=sources_->entries.size())throw std::invalid_argument("scope query source index is out of range");
-    if(!sources_->entries[source_index].store)return nullptr;
+    const auto source_lease=sources_->acquire(source_index);
+    if(!sources_->acquire(source_index).store)return nullptr;
     if(tid<=0||ranges.empty()||ranges.size()>1000000)throw std::invalid_argument("invalid native scope query");
     const std::set<std::string> profiles{"all","none","scheduler","running","runnable","sleep","d","io",
         "calls","function_load","shallow","deep","runnable_priority","comparison_basic"};
@@ -508,7 +607,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         // query; it must not erase the requested full-scope measurement.
         scopes.insert(scopes.end(),{range.start_ns,range.end_ns,I(competitor_profile)});
     }
-    auto& generation=*generations_[source_index];
+    auto& generation=generation_for(source_index);
     std::lock_guard<std::mutex> lock(generation.mutex);
     auto& index=generation.thread(tid);
     check_cancel(control_);
@@ -560,7 +659,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         if((i&4095u)==0u)check_cancel(control_);
         const I q=keys[i*2],source_call=keys[i*2+1];
         if(q<0||std::size_t(q)>=ranges.size()||source_call<0||
-                std::size_t(source_call)>=sources_->entries[source_index].store->function_rows(tid).size())
+                std::size_t(source_call)>=sources_->acquire(source_index).store->function_rows(tid).size())
             throw std::runtime_error("native query returned an invalid source-call identity");
         const auto* row=calls.data()+i*9;
         if(row[6]<0||std::size_t(row[6])>=query_name_codes[std::size_t(q)].size())
@@ -616,13 +715,16 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         {"start_ns",range.start_ns},{"end_ns",range.end_ns}});
     for(const auto& range:ranges)exact_resource_scopes.emplace_back(range.start_ns,range.end_ns);
     Value resource_summary;
-    if(profile!="comparison_basic")resource_summary=perfsage::analysis::resource_measurements(
-        *sources_->entries[source_index].store,tid,exact_resource_scopes,control_.cancelled);
-    const auto* source_thread_name=sources_->entries[source_index].store->thread_name(tid);
+    if(profile!="comparison_basic") {
+        if(!generation.resource_index)generation.resource_index=std::make_unique<perfsage::analysis::ResourceMeasurementIndex>(*source_lease.store);
+        resource_summary=perfsage::analysis::resource_measurements(
+            *source_lease.store,tid,exact_resource_scopes,control_.cancelled,generation.resource_index.get());
+    }
+    const auto* source_thread_name=sources_->acquire(source_index).store->thread_name(tid);
     Array runnable_running_threads,top_running_threads;
     std::map<I,I> running_totals;
     std::vector<std::array<I,3>> competitor_rows;
-    const auto& store=*sources_->entries[source_index].store;
+    const auto store_lease=sources_->acquire(source_index);const auto& store=*store_lease.store;
     for(std::size_t i=0;i<competitors.size();i+=4) {
         const I thread_position=competitors[i],kind=competitors[i+1],query_index=competitors[i+2],amount=competitors[i+3];
         if(thread_position<0||std::size_t(thread_position)>=generation.state_tids.size()||
@@ -694,12 +796,20 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         {"max_observed_cpu_frequency",generation.max_observed_cpu_frequency>0?Value(generation.max_observed_cpu_frequency):Value()},
         {"requested_ns",requested_ns},{"coverage",Object{{"requested_ns",requested_ns},
             {"known_ns",total_known},{"unknown_ns",unknown},
-            {"complete",unknown==0&&total_known==requested_ns}}},
+            {"complete",unknown==0&&total_known==requested_ns&&facts::trace_integrity_complete(store)},
+            {"trace_integrity",store.metadata.at("trace_integrity")}}},
         {"function_call_count",I(values[0].size()/9)},
         {"running_interval_count",I(values[3].size()/3)},
         {"fact_families",std::move(fact_families)},
         {"fact_family_status",std::move(fact_family_status)},
         {"resource_measurements",std::move(resource_summary)}};
+    if(competitor_profile)metadata["runnable_observations"]=runnable_observations(
+        store,tid,exact_resource_scopes,ordered_competitors,control_);
+    if(profile!="comparison_basic") {
+        std::vector<std::pair<I,I>> frequency_ranges;
+        for(const auto& range:ranges)frequency_ranges.emplace_back(range.start_ns,range.end_ns);
+        metadata["frequency_supply"]=generation.frequency_domains->supply(tid,frequency_ranges,control_.cancelled);
+    }
     if(profile=="comparison_basic") {
         // Keep the same scheduler/call/function kernels and exact coverage.
         // Comparison foundation work does not request resource/lifecycle facts.
@@ -709,12 +819,12 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
     }
     if(profile=="all"||profile=="deep"||profile=="sleep"){
         if(!generation.lifecycle_facts)generation.lifecycle_facts=std::make_unique<LifecycleFactsSource>(store,explanation_policy_,control_,
-            perfsage::analysis::priority_direction(sources_->entries[source_index].descriptor.at("priority_semantics").text()));
+            perfsage::analysis::priority_direction(sources_->acquire(source_index).descriptor.at("priority_semantics").text()));
         metadata["scenario_evidence"]=generation.lifecycle_facts->query(tid,ranges,control_);
     }
     if(competitor_profile){
         const auto* next_info=store.metadata_family("next_info");
-        const auto platform=value_text(member(sources_->entries[source_index].descriptor,"analysis_platform"));
+        const auto platform=value_text(member(sources_->acquire(source_index).descriptor,"analysis_platform"));
         const auto thread_key=std::to_string(tid);
         if(platform!="aosp"&&platform!="android"&&next_info&&!value_array(member(*next_info,thread_key.c_str())).empty()){
             if(!generation.constraint_facts)generation.constraint_facts=std::make_unique<ConstraintFactsSource>(store,control_);
@@ -756,7 +866,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::from_dependency(std::size_t 
         const std::vector<perfsage::analysis::DependencyScopeFact>& scopes,const Value& identity,
         const Value& observation) {
     check_cancel(control_);
-    if(source_index>=sources_->entries.size()||!sources_->entries[source_index].store)return nullptr;
+    if(source_index>=sources_->entries.size()||!sources_->acquire(source_index).store)return nullptr;
     if(scopes.empty())return nullptr;
     std::vector<ThreadRange> ranges;ranges.reserve(scopes.size());
     for(const auto& scope:scopes) {
@@ -2391,7 +2501,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             member(scope.observation,"id"):member(scope.observation,"observation_id"));
         if(!only_observation.empty()&&current_id!=only_observation)continue;
         if(scope.source_index>=sources.entries.size())throw std::invalid_argument("scope source index is out of range");
-        const auto& source=sources.entries[scope.source_index];auto measured=evidence.scopes[i];
+        const auto& source=sources.acquire(scope.source_index);auto measured=evidence.scopes[i];
         if(!measured||!source.store) {
             diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
                 {"status","insufficient"},{"reason","source_or_scope_evidence_unavailable"}});continue;
@@ -2496,8 +2606,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 value_bool(measured->metadata.at("coverage").at("complete"),false);
             if(scope.source_index>=sources.entries.size())complete=false;
             else {
-                auto target_role=value_text(sources.entries[scope.source_index].descriptor.at("side"));
-                if(target_role.empty())target_role=value_text(sources.entries[scope.source_index].descriptor.at("role"));
+                auto target_role=value_text(sources.acquire(scope.source_index).descriptor.at("side"));
+                if(target_role.empty())target_role=value_text(sources.acquire(scope.source_index).descriptor.at("role"));
                 if(target_role!="target")complete=false;
             }
             for(const auto& baseline_id:baseline_ids)
@@ -2510,8 +2620,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     const auto baseline_source=baseline_view.first.source_index;
                     if(baseline_source>=sources.entries.size())complete=false;
                     else {
-                        auto role=value_text(sources.entries[baseline_source].descriptor.at("side"));
-                        if(role.empty())role=value_text(sources.entries[baseline_source].descriptor.at("role"));
+                        auto role=value_text(sources.acquire(baseline_source).descriptor.at("side"));
+                        if(role.empty())role=value_text(sources.acquire(baseline_source).descriptor.at("role"));
                         if(role!="baseline")complete=false;
                     }
                 }
@@ -2581,7 +2691,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     if(!baseline_view.second) {baseline_ready=false;break;}
                     const auto& baseline_scope=baseline_view.first;
                     if(baseline_scope.source_index>=sources.entries.size()) {baseline_ready=false;break;}
-                    const auto& baseline_source=sources.entries[baseline_scope.source_index];
+                    const auto& baseline_source=sources.acquire(baseline_scope.source_index);
                     auto baseline_joint=query_joint_frame_evidence(baseline_source,baseline_scope,
                         *baseline_view.second,query,control,effective_profile);
                     if(!baseline_joint.ready) {baseline_ready=false;break;}
@@ -2663,22 +2773,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 [](I stamp,const auto& row){return stamp<row.end;});
             for(;state!=state_rows.end()&&state->start<span.second;++state)if(state->kind==1) {
                 const I a=std::max(span.first,state->start),b=std::min(span.second,state->end);
-                if(a<b){running.insert(running.end(),{a,b});running_cpus.push_back(state->cpu);add_checked(scoped_duration,b-a,"running duration");}
+                if(a<b){running.insert(running.end(),{a,b});running_cpus.push_back(state->cpu);}
             }
-        }
-        const auto& families=store->point_families();const auto frequency_family=families.find("cpu_frequencies");
-        if(frequency_family!=families.end())for(const auto& cpu:frequency_family->second) {
-            const auto& points=cpu.second;
-            for(const auto& span:exact) {
-                auto point=std::upper_bound(points.begin(),points.end(),span.first,
-                    [](I stamp,const auto& row){return stamp<row.stamp;});if(point!=points.begin())--point;
-                for(;point!=points.end()&&point->stamp<span.second;++point) {
-                    auto next=point+1;const I a=std::max(span.first,point->stamp);
-                    const I b=std::min(span.second,next!=points.end()?next->stamp:span.second);
-                    if(a<b){frequency_bounds.insert(frequency_bounds.end(),{a,b});frequency_cpus.push_back(cpu.first);
-                        frequency_values.push_back(double(point->a));}
-                }
-            }
+            add_checked(scoped_duration,span.second-span.first,"scope duration");
         }
         // EvidencePacket owns the already measured, ordered interrupt totals.
         // Do not rescan a conditional Value temporary through value_array():
@@ -2697,22 +2794,24 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         const double explanation_minimum=value_number(policy.at("explanation_min_duration_ms"),1.0);
         packet->mechanisms.network_minimum=checked_ns(network_minimum,"network minimum");
         packet->supplementary.minimum=checked_ns(explanation_minimum,"explanation minimum");
-        I reference_frequency=0;
-        if(frequency_family!=families.end())for(const auto& cpu:frequency_family->second)
-            for(const auto& point:cpu.second)reference_frequency=std::max(reference_frequency,point.a);
+        perfsage::analysis::normalized_frequency_columns(measured->metadata.at("frequency_supply"),
+            frequency_bounds,frequency_cpus,frequency_values);
+        const double reference_frequency=frequency_values.empty()?0.:1.;
         PerfsageRunningScope running_scope{1,&function_scope,running.data(),running_cpus.data(),running_cpus.size(),
             frequency_bounds.data(),frequency_cpus.data(),frequency_values.data(),frequency_values.size(),
             double(reference_frequency),interrupt_values.data(),interrupt_values.size(),nullptr,0,
             scoped_duration,measured->states_ns[0],I(!policy.at("supply_threshold_ms").null()),
             value_number(policy.at("supply_threshold_ms"),0),0,value_number(policy.at("sleep_supply_ratio_threshold"),.60)};
-        if(difference_witness) {
+        if(difference_witness||!startup_objective) {
             const auto& metric=member(scope.observation,"metric").null()?scope.observation:member(scope.observation,"metric");
             const auto& business=member(metric,"scope");
             const double threshold=value_number(member(business,"threshold_ms"),0);
-            running_scope.observed_duration=scope.end_ns-scope.start_ns;
             // Only the actual frame's missed deadline licenses this claim.
-            running_scope.threshold_known=threshold>0;
-            running_scope.threshold_ms=threshold;
+            if(threshold>0||difference_witness) {
+                running_scope.observed_duration=scope.end_ns-scope.start_ns;
+                running_scope.threshold_known=threshold>0;
+                running_scope.threshold_ms=threshold;
+            }
         }
         std::array<I,8> running_numbers{};std::array<double,2> running_ratios{};
         PerfsageRunningResult running_result{&function_result,running_numbers.data(),running_ratios.data()};
@@ -2920,25 +3019,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                         child->scheduler.data(),child->scheduler.size()/2,child->ranks.data(),
                         child->deltas.data(),child->names.size(),0,observed,child_minimum,child_ratio,
                         nullptr,nullptr,nullptr};
-                    const auto& child_families=store->point_families();
-                    const auto child_frequency=child_families.find("cpu_frequencies");I child_reference_frequency=0;
-                    if(child_frequency!=child_families.end())for(const auto& cpu:child_frequency->second)
-                        for(const auto& span:exact) {
-                            const auto& points=cpu.second;
-                            auto point=std::upper_bound(points.begin(),points.end(),span.first,
-                                [](I stamp,const auto& row){return stamp<row.stamp;});
-                            if(point!=points.begin())--point;
-                            for(;point!=points.end()&&point->stamp<span.second;++point) {
-                                auto next=point+1;const I a=std::max(span.first,point->stamp);
-                                const I b=std::min(span.second,next!=points.end()?next->stamp:span.second);
-                                if(a<b) {
-                                    child->frequency_bounds.insert(child->frequency_bounds.end(),{a,b});
-                                    child->frequency_cpus.push_back(cpu.first);
-                                    child->frequency_values.push_back(double(point->a));
-                                    child_reference_frequency=std::max(child_reference_frequency,point->a);
-                                }
-                            }
-                        }
+                    perfsage::analysis::normalized_frequency_columns(child->evidence->metadata.at("frequency_supply"),
+                        child->frequency_bounds,child->frequency_cpus,child->frequency_values);
+                    const double child_reference_frequency=child->frequency_values.empty()?0.:1.;
                     child->running_result={&child->function_result,child->running_numbers.data(),
                         child->running_ratios.data()};
                     child->running_scope={1,&child->function_scope,child->running.data(),
@@ -3229,7 +3312,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             // Call-local raw witnesses, never a published single-frame verdict.
             // No preview, context expansion or optimization pass is needed here.
             projected.finding["functions"]=compact_function_groups(*measured);
-            projected.finding["resource_context"]=Object{{"runnable_running_threads",measured->metadata.at("runnable_running_threads")}};
+            projected.finding["resource_context"]=Object{{"runnable_running_threads",measured->metadata.at("runnable_running_threads")},
+                {"runnable_observations",measured->metadata.at("runnable_observations")}};
             projected.finding["supply_counterfactual"]=Object{{"branch",running_numbers[0]},
                 {"impact_duration_ns",running_numbers[4]},{"counterfactual_estimate_ns",running_numbers[5]},
                 {"threshold_ns",running_numbers[6]},{"coverage_ratio",running_ratios[0]}};
@@ -3437,6 +3521,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         projected.finding["resource_context"]=Object{
             {"resource_measurements",measured->metadata.at("resource_measurements")},
             {"runnable_running_threads",measured->metadata.at("runnable_running_threads")},
+            {"runnable_observations",measured->metadata.at("runnable_observations")},
             {"fact_family_status",measured->metadata.at("fact_family_status")}};
         projected.finding["frame_timeline"]=Object{
             {"status",scope.frame_links.empty()?"scope_only":"frame_linked"},
@@ -3510,6 +3595,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             {"quality_issue_count",I(std::min<std::uint64_t>(source.store->quality_count,
                 static_cast<std::uint64_t>(kMaxExact)))}};
         const auto observation_id=value_text(scope.observation.at("observation_id"));
+        for(auto& decision:frame_decisions)facts::gate_trace_conclusion(decision,source.store->metadata.at("trace_integrity"));
         Array decision_ids;
         std::map<I,Value> blocked_subjects;
         for(auto& decision:frame_decisions) {
@@ -3591,6 +3677,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             absolute_projection,projected.finding,analysis_policy,node.guard!=0||lifecycle_ambiguous);
         for(const auto* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"})
             if(!member(scope.observation,key).null())projected.finding[key]=member(scope.observation,key);
+        facts::gate_trace_finding(projected.finding,source.store->metadata.at("trace_integrity"));
         grouping::project_conclusion_display(projected.finding);
         findings.push_back(std::move(projected.finding));
         for(auto& row:frame_decisions)decisions.push_back(std::move(row));
@@ -3789,7 +3876,7 @@ void append_window_pre_frame_analyses(const SourceSet& sources,const ScopePlan& 
         const I row=job.row,tid=job.tid,start=job.start,end=job.end;
         const char* type_stage="pre_frame_setup";
         try {
-        const auto& source=sources.entries[index];if(!source.store)continue;
+        const auto& source=sources.acquire(index);if(!source.store)continue;
         const auto *current=job.current,*previous=job.previous;
         if(!current||!previous||previous->end_ns>=original->start_ns||previous->end_ns>=start)continue;
         const auto& calls=source.store->function_rows(tid);
@@ -3917,7 +4004,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
             throw std::invalid_argument("incremental request has an unknown native query profile");
         if(purpose=="history_review"&&value_text(request.identity.at("historical_revision_id")).empty())
             throw std::invalid_argument("history_review requires historical_revision_id");
-        const auto& source=sources.entries[request.source_index];
+        const auto& source=sources.acquire(request.source_index);
         auto source_side=value_text(source.descriptor.at("side"));
         if(source_side.empty())source_side=value_text(source.descriptor.at("role"));
         if(!source_side.empty()&&source_side!=side)
@@ -3991,7 +4078,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                     metric_kind_of(original.observation)!=metric_kind)identity_conflict=true;
             if(original.source_index>=sources.entries.size())identity_conflict=true;
             else {
-                const auto& original_source=sources.entries[original.source_index];
+                const auto& original_source=sources.acquire(original.source_index);
                 auto original_side=value_text(member(original_source.descriptor,"side"));
                 if(original_side.empty())original_side=value_text(member(original_source.descriptor,"role"));
                 if(!original_side.empty()&&original_side!=side)identity_conflict=true;
@@ -4426,7 +4513,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         const I source_index=value_int(resolution.at("source_index"),-1),number=value_int(member(row,"row"),-1);
         if(source_index<0||std::size_t(source_index)>=sources.entries.size()||number<0||decision.null())continue;
         if(!windows.emplace(source_index,number).second)continue;
-        const auto& source=sources.entries[std::size_t(source_index)];if(!source.store)continue;
+        const auto& source=sources.acquire(std::size_t(source_index));if(!source.store)continue;
         const auto& store=*source.store;
         const auto convert=[&](const char* nanos,const char* millis) {
             const auto& ns=row.at(nanos);if(!ns.null())return value_int(ns,-1);

@@ -98,7 +98,7 @@ def test_directory_map_device_and_hex_inode_matching(tmp_path,monkeypatch,envelo
     from perfsage.vnext import io_converter
     files={'123:456':{'0x123':'ddd.jpg'},'123:457':{'291':'other.jpg'}}
     payload=dict(schema=io_converter.MAP_RESULT_SCHEMA,files=files) if envelope else files
-    def execute(run,request,config,validator):
+    def execute(run,request,config,validator,cancel_check=None):
         return dict(records=validator(payload,request),elapsed_ms=0)
     monkeypatch.setattr(io_converter,'_execute',execute)
     row=observation();io=row['result']['kernel_wait_context']['io_requests'][0]
@@ -181,10 +181,22 @@ def test_engine_runs_io_conversion_before_investigation_and_records_task(tmp_pat
     run=create_run([trace],tmp_path/'workspace',metrics=metrics,config_path=config,workers=1)
     result=analyze_run(run,workers=1)
     assert result['io_conversion']['mapped']==1
-    assert any('catalog.db' in item['reason'] for finding in result['findings']
-               for item in finding['hypotheses'])
+    finding=next(row for row in result['findings']
+                 if row['primary_conclusion']['root_cause_id']=='io_blocking')
+    # Conversion enriches saved facts and report display; it must not rewrite
+    # the kernel's diagnosis, signature or measured IO contribution.
+    cause=finding['primary_conclusion']
+    assert cause==finding['hypotheses'][0]
+    assert cause['io_detail']['file']=='dev 8:0 ino 42'
+    assert cause['io_detail']['impact_duration_ns']==20_000_000
+    request=finding['result']['kernel_wait_context']['io_requests'][0]
+    assert request['conversion']['status']=='mapped'
+    assert request['conversion']['mapped']['display_name']=='catalog.db'
     node=next(row for row in result['task_graph']['nodes'] if row['kind']=='io_conversion')
     assert node['status']=='succeeded' and node['mapped']==1
+    from perfsage.vnext.reconciliation import build_reconciliation
+    assert not (run/'reconciliation.json').exists()
+    build_reconciliation(run)
     reconciliation=json.loads((run/'reconciliation.json').read_text(encoding='utf-8'))
     assert reconciliation['io_conversion']['mapped']==1
     assert 'catalog.db' in (run/'report.html').read_text(encoding='utf-8')

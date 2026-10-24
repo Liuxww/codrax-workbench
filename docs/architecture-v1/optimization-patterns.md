@@ -35,7 +35,7 @@
 
 上述方法参考作者的一手 [性能方法论](https://www.brendangregg.com/methodology.html)、
 [线程状态分析](https://www.brendangregg.com/tsamethod.html) 与 [Off-CPU 分析](https://www.brendangregg.com/offcpuanalysis.html)。
-本文的 14 类与 86 个模式是 PerfSage 的工程组织方式，不声称由这些来源定义。
+本文的 14 类与 86 个模式是 codrax 的工程组织方式，不声称由这些来源定义。
 
 ## 3. 共同适用和排除门禁
 

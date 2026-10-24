@@ -415,8 +415,6 @@ class Scheduler:
             if not self.started:return
             self.gap_collection.kick()
             self._poll()
-            from .version_lifecycle import cleanup_finished
-            cleanup_finished(self.store)
             if not self.stop_event.is_set():self.result_cleanup.tick()
             self.control_intents.deliver_cancellations()
             if self.stop_event.is_set():return

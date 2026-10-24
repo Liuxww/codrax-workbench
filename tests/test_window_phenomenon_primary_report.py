@@ -136,14 +136,18 @@ def test_short_frame_work_cannot_outrank_saved_window_phenomenon(tmp_path, monke
     assert window['frame_decision']['kind'] == 'short_frames'
     assert window['conclusion'] == window['native_window_conclusion']['summary'] == expected
     assert window['native_window_conclusion']['causal_claim'] is False
-    frame_roots = [item['primary_conclusion'] for item in window['details'] if item['thread_id'] == 100]
-    assert any(root.get('function') == 'KnownShortWork' and root['status'] == 'supported' for root in frame_roots)
+    frames = [item for item in window['details'] if item['thread_id'] == 100]
+    # Short-frame fallback measures work and submission, without requesting
+    # frame root decisions. Measured work must remain expandable evidence.
+    assert frames and all(item['analysis_depth']=='window' for item in frames)
+    assert all(not item['primary_conclusion'] and not item['hypotheses'] for item in frames)
+    work = [function for item in frames for function in item['functions']
+            if function['name']=='KnownShortWork']
+    assert work and all(function['inclusive_running_ns']==4_000_000 for function in work)
     payload = _payload(analysis, manifest, monkeypatch)
     target = payload['frame']['items'][0]['target']
     assert target['root_cause'] == target['analysis_results'][0]['root_cause'] == expected
-    work = next(item for item in target['analysis_results'][1:] if item['root_cause'] == 'KnownShortWork高负载')
-    assert work['impact_duration_ns'] == 4000000
-    assert work['fence_causal_claim'] is False
+    assert not any(item['root_cause']=='KnownShortWork高负载' for item in target['analysis_results'])
     view = payload['root_cause_evidence']
     assert [case['title'] for case in view['cases']] == [expected]
     core = payload['overview']['core_issues']

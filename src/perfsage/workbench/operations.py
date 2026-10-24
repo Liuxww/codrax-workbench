@@ -276,6 +276,8 @@ def restore(archive, destination):
                            (encode(frozen), 'ready' if usable else 'failed', 'restore_source_unavailable' if len(usable) != len(json.loads(dataset['manifest']).get('entries', [])) else dataset['error_code'], dataset['id']))
         store.initialize()
         os.rename(staging, destination)
+        from .report_index import refresh_restored_seals
+        refresh_restored_seals(Store(destination))
         return dict(workspace=str(destination), full=manifest['full'], external_sources_available=False)
     except (BadZipFile, sqlite3.DatabaseError, ValueError, KeyError, TypeError) as exc:
         raise WorkbenchError('invalid_backup') from exc

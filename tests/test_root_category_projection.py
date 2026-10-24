@@ -43,7 +43,7 @@ def saved():
     return result,frames
 
 
-def test_each_category_has_only_its_exact_cause_and_bound_advice_without_mutation():
+def test_each_category_has_only_its_exact_cause_without_paused_advice_or_mutation():
     result,frames=saved();before=deepcopy((result,frames))
     view=project_root_cause_evidence(result,{},frame_items=frames)
     assert [row['id'] for row in view['cases']]==['native-load','native-lock']
@@ -51,10 +51,8 @@ def test_each_category_has_only_its_exact_cause_and_bound_advice_without_mutatio
     assert len(load['causes'])==len(lock['causes'])==1
     assert load['causes'][0]['title']=='SavedFunction高负载'
     assert lock['causes'][0]['title']=='SavedLock等待'
-    assert [p['title'] for p in load['proposals']]==['OnlyLoadAdvice']
-    assert [p['title'] for p in lock['proposals']]==['OnlyLockAdvice']
-    assert load['proposals'][0]['readiness']=='conditions_required'
-    assert load['proposals'][0]['benefit_verified'] is False
+    assert all('proposals' not in row for row in (load,lock)+tuple(view['cases']))
+    assert result['findings'][0]['native_optimization_proposals'][0]['title']=='OnlyLoadAdvice'
     assert view['samples']['obs']['causes'][0]['title']=='OriginalFirst'
     assert view['summary']['analyzed']==1
     assert (result,frames)==before
@@ -96,7 +94,7 @@ def test_reference_conflict_never_falls_back_to_other_cause(change,caplog):
     assert 'missing-source' not in caplog.text  # Compact tokens, not source payload.
 
 
-def test_nested_terminal_reference_keeps_only_its_chain_and_advice():
+def test_nested_terminal_reference_keeps_only_its_chain_without_paused_advice():
     result,frames=saved();finding=result['findings'][0];category=result['root_cause_categories']['categories'][0]
     root=finding['hypotheses'][0]
     outer=dict(id='wait',signature_key=['sleep_dependency','caller'],mechanism='sleep_dependency',status='supported',
@@ -112,7 +110,7 @@ def test_nested_terminal_reference_keeps_only_its_chain_and_advice():
     assert sample['causes'][0]['title']=='SavedCaller被Worker阻塞'
     assert 'SavedCaller被Worker阻塞' in sample['causes'][0]['evidence']
     assert sample['root_thread_id']==9 and len(sample['causes'])==1
-    assert [p['title'] for p in sample['proposals']]==['OnlyLoadAdvice']
+    assert 'proposals' not in sample
     assert 'OtherFrameCause' not in str(sample)
 
 

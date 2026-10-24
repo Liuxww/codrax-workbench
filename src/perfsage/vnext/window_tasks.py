@@ -15,6 +15,7 @@ from .importer import digest
 from .window_inputs import validate_window_rows
 from ..report_recovery import atomic_text
 from .task_publication import PublicationGate
+from ..failure_diagnostics import preserve_failure
 
 SCHEMA='''CREATE TABLE IF NOT EXISTS window_task(
  request_id TEXT PRIMARY KEY,run_id TEXT UNIQUE,payload TEXT,status TEXT,
@@ -334,6 +335,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             # small file checkpoint needs fencing reads, not a workspace writer.
             yield
     from .catalog import LOCK_WAIT_SECONDS
+    failure=None
     try:
         heartbeat.activate(catalog.path,run_id,owner,lease_until,lease_seconds=TASK_LEASE_SECONDS,
             interval=HEARTBEAT_INTERVAL_SECONDS,retry=HEARTBEAT_RETRY_SECONDS,
@@ -367,7 +369,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 options=dict(source_lifecycle=source_lifecycle) if request.get('planned_sources') else {}
                 if execution_workers is not None:options['workers']=execution_workers
                 if capture_case_receipt:options['capture_case_receipt']=True
-                result=analyze_run(execution,resume=resume,publication_guard=publication_guard,**options)
+                result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
         else:
             from .mode_execution import run_rows,run_startup_inputs
             config=request['configuration']
@@ -393,12 +395,17 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         terminal=str(result.get('status','completed')).lower()
         final=('cancelled' if is_cancelled() or terminal=='cancelled' else
                'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')
-    except Exception:
-        if not heartbeat_failed.is_set() and is_cancelled():final='cancelled'
+    except Exception as exc:
+        failure=exc;cancelled=False
+        with preserve_failure(exc,'task_failure_cancel_probe',run_id=run_id,owner=owner):
+            cancelled=not heartbeat_failed.is_set() and is_cancelled()
+        if cancelled:final='cancelled'
         else:
-            with gate.hold(),catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=? AND status='running'",(run_id,owner))
+            with preserve_failure(exc,'task_failure_registration',run_id=run_id,owner=owner):
+                with gate.hold(),catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=? AND status='running'",(run_id,owner))
             raise
-    finally:heartbeat.close()
+    finally:
+        with preserve_failure(failure,'task_heartbeat_close',run_id=run_id,owner=owner):heartbeat.close()
     with gate.hold():
         with catalog.db() as db:
             state=db.execute('SELECT owner,cancel_requested,status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()

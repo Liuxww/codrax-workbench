@@ -3,11 +3,38 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from threading import Condition, Thread
 import logging
+import sys
 from time import monotonic
 from time import sleep
 from .source_lifecycle import SourceCapacityError
 
 LOG=logging.getLogger('perfsage.vnext')
+
+
+def _cleanup_failure(errors,phase,action,run_id,job=None):
+    """Attempt each owned cleanup, retaining the first cause and all diagnostics."""
+    try:
+        action()
+        return True
+    except BaseException as error:
+        unit=(job.get('request',{}).get('unit_identity',job.get('id')) if job else None)
+        errors.append((phase,unit,error))
+        try:
+            LOG.error('stage=case_cleanup phase=%s run_id=%s unit=%s error_type=%s reason=%s',
+                phase,run_id,unit,type(error).__name__,error,exc_info=True)
+        except Exception:pass  # A diagnostic sink must not interrupt other cleanup.
+        return False
+
+
+def _raise_cleanup(errors,primary):
+    if not errors:return
+    retained=primary if primary is not None and not isinstance(primary,GeneratorExit) else errors[0][2]
+    # Keep the caller/compute exception, even on Python 3.8 without add_note.
+    try:
+        retained.cleanup_failures=tuple(dict(phase=phase,unit=unit,
+            error_type=type(error).__name__,reason=str(error)) for phase,unit,error in errors)
+    except Exception:pass
+    if retained is not primary:raise retained
 
 
 def resident_batch_bytes(sources, byte_capacity):
@@ -36,6 +63,14 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     if completion_slots is not None and (type(completion_slots) is not int or completion_slots<1):
         raise ValueError('completion_slots must be a positive integer')
     job_limit=capacity if max_job_slots is None else min(capacity,max_job_slots)
+    cleanup_errors=[]
+    def cleanup(phase,action,job=None):
+        return _cleanup_failure(cleanup_errors,phase,action,run_id,job)
+    def release_result(job,result):
+        first=len(cleanup_errors)
+        cleanup('release',lambda:release(result),job)
+        cleanup('retire',lambda:retire(job),job)
+        return cleanup_errors[first:]
     LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s',
                 run_id,capacity,parallel,job_limit,len(jobs),byte_capacity)
     if not parallel or capacity == 1:
@@ -49,11 +84,13 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 try:
                     check();yield job,result
                 finally:
-                    try:release(result)
-                    finally:retire(job)
+                    _raise_cleanup(release_result(job,result),sys.exc_info()[1])
         iterator=serial()
         try:yield iterator
-        finally:iterator.close()
+        finally:
+            primary=sys.exc_info()[1]
+            cleanup('iterator_close',iterator.close)
+            _raise_cleanup(cleanup_errors,primary)
         return
     pool=ThreadPoolExecutor(max_workers=capacity,thread_name_prefix='case-prepare')
     guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0;pending_slots=0
@@ -151,22 +188,30 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
             try:
                 check();yield job,result
             finally:
-                try:release(result)
-                finally:
-                    retire(job)
+                primary=sys.exc_info()[1]
+                failures=release_result(job,result)
+                if not failures:
                     with guard:
                         resident_bytes-=weight;pending_slots-=slots;guard.notify_all()
+                _raise_cleanup(failures,primary)
     iterator=consume()
     try:yield iterator
     finally:
-        iterator.close()
+        primary=sys.exc_info()[1]
+        # Stop admission before closing the suspended consumer: its release may
+        # fail, but neither that failure nor a later tail failure can skip drain.
         with guard:stopped=True;guard.notify_all()
-        owner.join()
-        for _,future,_,_ in pending:future.cancel()
-        pool.shutdown(wait=True)
+        cleanup('iterator_close',iterator.close)
+        cleanup('admission_join',owner.join)
+        for job,future,_,_ in pending:cleanup('future_cancel',future.cancel,job)
+        cleanup('pool_shutdown',lambda:pool.shutdown(wait=True))
         for job,future,_,_ in pending:
-            try:
+            def release_pending(future=future):
                 if not future.cancelled() and future.exception() is None:release(future.result())
-            finally:retire(job)
-        LOG.warning('stage=case_admission status=finished run_id=%s capacity=%d parallel=%s admitted=%d peak_units=%d peak_reserved_slots=%d',
-                    run_id,capacity,parallel,cursor,peak_units,peak_slots)
+            cleanup('release',release_pending,job)
+            cleanup('retire',lambda job=job:retire(job),job)
+        try:
+            LOG.warning('stage=case_admission status=finished run_id=%s capacity=%d parallel=%s admitted=%d peak_units=%d peak_reserved_slots=%d',
+                        run_id,capacity,parallel,cursor,peak_units,peak_slots)
+        except Exception:pass
+        _raise_cleanup(cleanup_errors,primary)

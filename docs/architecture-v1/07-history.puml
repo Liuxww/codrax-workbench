@@ -84,8 +84,10 @@ class ReportProjector <<service>> {
   +overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged
   +bind native calculations to frozen input rows; restore order including failed rows
   +Python envelope / audit graph only; no root, coverage or impact recomputation
+  +Trace publication consumes repeatable external finding rows without full population expansion; durable indexed results replace temporary rows; embedded callbacks own retained read-only rows
   +root evidence: preserve scoped facts, separate supported dependency from other checks; internal reason codes only in bounded logs, no signature promotion
   +startup phase_status: observed_from_start + time_origin for saved first endpoint without response; missing boundaries retain null + reason
+  +startup statistics: published result.json native business cohorts and saved report_metrics -> chart/Excel; preserve complete cohort identity and null values; never combine cohort medians or query Trace
   +startup_support_evidence/1: preserve native provenance; saved calls + ancestry + main states + explicit root relation endpoints only; phase retains top-level marks
   +Fence one conclusion list: saved multi-frame verdicts, stable measured-impact display order; original limits and native accounting unchanged
   +pipeline_selection: display native long-frame admission, separate original doFrame duration and linked stage effective duration
@@ -97,7 +99,9 @@ class ReportProjector <<service>> {
   +raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range
   +application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation
   +window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count
-  +native root category cards: exact source/observation/cause_ref/path join; cause-bound samples and conditional advice; native counts preserved; no canonicalization
+  +native root category cards: exact source/observation/cause_ref/path join; cause-bound samples; native counts preserved; no canonicalization
+  +paused advice: ordinary/operation/Fence/startup omit proposals, readiness and action projections; preserve original analysis, cause order, statistics, expandable evidence and source references
+  +reconciliation.build_reconciliation: explicit saved-result D4 export; publication/render/resume never require it; preserve analysis bytes and existing optional exports
   +Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation
   +Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only
 }
@@ -133,7 +137,7 @@ class PublicationService <<service>> {
   +workbench.trace_links: project prefix + download URL for online/download reports
   +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
   +checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable
-  +native checkpoint stream: complete durable v1/v2 bytes, Python hash during write, original identity validation and atomic gate; metadata header only for validation
+  +native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation
 }
 class FrameExplanationPipeline <<module>> {
   +frame_mechanism_results(findings, phase_work_references?): supplementary decisions

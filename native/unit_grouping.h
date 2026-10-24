@@ -1,5 +1,6 @@
 #pragma once
 #include "fact_store.h"
+#include "unit_finding_rows.h"
 
 namespace perfsage::unit::grouping {
 // Canonical business identities shared by discovery, validation and reporting.
@@ -15,6 +16,10 @@ void project_conclusion_display(facts::Value& finding);
 // Global linear fold over final findings. Never replaces per-frame decisions
 // or original root-cause order; formal validation is a separate projection.
 void project_business_groups(facts::Value& analysis,const facts::Value& config);
+// Invocation-local computation rows only. Raw facts and unknown extensions
+// stay in the finding store; features are computed by the same full-row rule.
+facts::Value business_finding_projection(const facts::Value& finding);
+void project_business_groups_projected(facts::Value& analysis,const facts::Value& config,const FindingRowReader&);
 // Same cause builder, explicit saved window membership/count domain only.
 std::string window_scope_identity(const facts::Value& saved_scope_identity);
 void project_window_categories(facts::Value& analysis);

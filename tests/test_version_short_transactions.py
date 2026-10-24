@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import json
 import hashlib
 from pathlib import Path
-from threading import Barrier,local
+from threading import Barrier,Event,local
 from types import SimpleNamespace
 import time
 
@@ -194,3 +194,98 @@ def test_shared_reference_still_blocks_release_before_tombstone_or_unlink(enviro
         assert db.execute("SELECT available FROM assets WHERE id='a'").fetchone()[0]==1
         request=json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
     assert 'version_release_pending' not in request
+
+
+@pytest.mark.parametrize('context_type',['version','link'])
+@pytest.mark.parametrize('phase',['decode','encode'])
+def test_paused_large_registration_json_allows_unrelated_writer(environment,monkeypatch,context_type,phase):
+    store,job,keys,sources,lifecycle=setup_release(environment)
+    with store.db() as db:
+        request=json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
+    request['version_groups']=[{'padding':'x'*200000}]
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET request=? WHERE id='version'",(encode(request),))
+    entered,resume,admitted=Event(),Event(),Event();original_loads=json.loads;original_encode=inputs.encode
+    def pause():
+        if not entered.is_set():
+            entered.set();assert resume.wait(8)
+    def loads(value,*args,**kwargs):
+        if phase=='decode' and isinstance(value,str) and len(value)>100000:pause()
+        return original_loads(value,*args,**kwargs)
+    def encoded(value):
+        if phase=='encode' and isinstance(value,dict) and 'version_groups' in value:pause()
+        return original_encode(value)
+    monkeypatch.setattr(json,'loads',loads);monkeypatch.setattr(inputs,'encode',encoded)
+    sink,context=download(store,job,'c')
+    kwargs={'version_context':context} if context_type=='version' else {'dataset_context':context[:4]}
+    def write():
+        with store.db(write=True) as db:
+            db.execute("INSERT INTO settings VALUES('json-writer-progress','true')")
+            admitted.set()  # BEGIN IMMEDIATE and INSERT succeeded while JSON is paused.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending=pool.submit(sink.finish,**kwargs,cancelled=lambda:False)
+        try:
+            assert entered.wait(5)
+            writer=pool.submit(write)
+            assert admitted.wait(5),'large JSON prevented unrelated SQLite writer admission'
+        finally:resume.set()
+        writer.result(timeout=30)  # Disk commit latency is independent of JSON ownership.
+        pending.result(timeout=30)
+    with store.db() as db:
+        latest=original_loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
+        assert db.execute("SELECT value FROM settings WHERE key='json-writer-progress'").fetchone()[0]=='true'
+    expected=original_loads(original_encode(request))
+    source=dict(asset_id=sink.asset_id,side=sink.side,kind=sink.kind)
+    if context_type=='version':source['context_key']=context[4]
+    expected.setdefault('sources',[]).append(source)
+    expected.setdefault('version_completed' if context_type=='version' else 'link_completed',{})[context[3]]=sink.asset_id
+    if context_type=='version':expected.setdefault('version_verification',{})[context[3]]=context[5]
+    assert original_encode(latest)==original_encode(expected)
+
+
+@pytest.mark.parametrize('context_type',['version','link'])
+@pytest.mark.parametrize('initially_missing',[False,True])
+def test_registration_revalidates_changed_missing_input_snapshot(environment,monkeypatch,context_type,initially_missing):
+    store,job,keys,sources,lifecycle=setup_release(environment)
+    def set_missing(missing):
+        with store.db(write=True) as db:
+            request=json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
+            request['input_reconciliation']={'missing_asset_ids':['a'] if missing else []}
+            db.execute("UPDATE datasets SET request=? WHERE id='version'",(encode(request),))
+    set_missing(initially_missing)
+    sink,context=download(store,job,'c');original=sink._registration_snapshot;calls=[]
+    def snapshot(*args):
+        result=original(*args);calls.append(True)
+        if len(calls)==1:set_missing(not initially_missing)
+        return result
+    monkeypatch.setattr(sink,'_registration_snapshot',snapshot)
+    kwargs={'version_context':context} if context_type=='version' else {'dataset_context':context[:4]}
+    if initially_missing:
+        sink.finish(**kwargs,cancelled=lambda:False)
+        assert sink.destination.exists()
+    else:
+        with pytest.raises(WorkbenchError) as caught:
+            sink.finish(**kwargs,cancelled=lambda:False)
+        assert caught.value.code=='input_missing'
+        assert not sink.destination.exists() and not sink.temporary.exists()
+        with store.db() as db:
+            assert db.execute('SELECT 1 FROM assets WHERE id=?',(sink.asset_id,)).fetchone() is None
+    assert len(calls)==2
+
+
+@pytest.mark.parametrize('context_type',['version','link'])
+@pytest.mark.parametrize('status',['deleting','deletion_failed','deleted'])
+def test_registration_checks_fresh_deletion_status_without_request_change(environment,monkeypatch,context_type,status):
+    store,job,keys,sources,lifecycle=setup_release(environment)
+    sink,context=download(store,job,'c');original=sink._registration_snapshot
+    def snapshot(*args):
+        result=original(*args)
+        with store.db(write=True) as db:db.execute("UPDATE datasets SET status=? WHERE id='version'",(status,))
+        return result
+    monkeypatch.setattr(sink,'_registration_snapshot',snapshot)
+    kwargs={'version_context':context} if context_type=='version' else {'dataset_context':context[:4]}
+    with pytest.raises(WorkbenchError,match='dataset_deleted'):
+        sink.finish(**kwargs,cancelled=lambda:False)
+    assert not sink.destination.exists() and not sink.temporary.exists()
+    with store.db() as db:
+        assert db.execute('SELECT 1 FROM assets WHERE id=?',(sink.asset_id,)).fetchone() is None

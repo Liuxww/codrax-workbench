@@ -8,6 +8,8 @@ import time
 from .contracts import MODES,TASK_KINDS,WorkbenchError
 from .storage import Store,encode
 from ..vnext import tasks
+from ..failure_diagnostics import preserve_failure,secondary_failure
+from .job_authority import record_engine_mapping
 
 
 def authorized(db,job):
@@ -99,8 +101,20 @@ def reconcile_mapping(store,job):
         raise WorkbenchError('invalid_reused_engine_mapping')
     if status:
         with store.db(write=True) as db:
-            db.execute('UPDATE jobs SET engine_run_id=?,updated=? WHERE id=?',
-                       (status['run_id'],time.time(),job['id']))
+            mapped=record_engine_mapping(db,job['id'],job['attempt'],status['run_id'])
+            current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
+        if not mapped:
+            # A resume still needs the engine lease observation, and a late
+            # cancelled submission still needs cancellation. Neither grants
+            # permission to rebind a terminal job or a replacement attempt.
+            if (not current or current['attempt']!=job['attempt'] or
+                    current['engine_request_id']!=job['engine_request_id']):return None
+            current_request=json.loads(current['projection'] or '{}').get('reused_engine_request_id') or current['engine_request_id']
+            if current_request!=request_id:return None
+            if current['cancel_requested']:
+                return tasks.cancel_task(workspace,status['run_id'])
+            if current['status']=='queued' and current['explicit_resume']:return status
+            return None
         if cancellation_requested(store,job['id'],job['attempt']):
             status=tasks.cancel_task(workspace,status['run_id'])
     return status
@@ -383,7 +397,7 @@ def execute_job(store,job_id,attempt):
     def complete(status,error_code=None):
         progress.flush()
         finish(store,job_id,attempt,status,error_code)
-    source_lifecycle=None
+    source_lifecycle=None;failure=None
     try:
         request=validate_request(job)
         error_code=None
@@ -435,8 +449,10 @@ def execute_job(store,job_id,attempt):
                                 raise WorkbenchError('cancelled',409)
                             projection=json.loads(current['projection'] or '{}')
                             projection.update(reused_engine_request_id=previous['engine_request_id'])
-                            db.execute('UPDATE jobs SET engine_run_id=?,projection=? WHERE id=? AND attempt=?',
-                                (candidate['run_id'],encode(projection),job_id,attempt))
+                            if not record_engine_mapping(db,job_id,attempt,candidate['run_id']):
+                                raise WorkbenchError('cancelled',409)
+                            db.execute('UPDATE jobs SET projection=? WHERE id=? AND attempt=?',
+                                (encode(projection),job_id,attempt))
                         status=candidate
                         progress('submit',reused_job_id=previous['id'])
             if status is None:
@@ -452,7 +468,7 @@ def execute_job(store,job_id,attempt):
                     status=submit_analysis(store,job,request)
             if status is None:complete('cancelled');return
             with store.db(write=True) as db:
-                db.execute('UPDATE jobs SET engine_run_id=? WHERE id=? AND attempt=?',(status['run_id'],job_id,attempt))
+                if not record_engine_mapping(db,job_id,attempt,status['run_id']):return
             workspace=execution_workspace(store,job)
             if cancellation_requested(store,job_id,attempt):
                 tasks.cancel_task(workspace,status['run_id']);complete('cancelled');return
@@ -488,27 +504,32 @@ def execute_job(store,job_id,attempt):
                 if not published:raise WorkbenchError('publication_rejected')
         complete(status,error_code)
     except Exception as exc:
+        failure=exc
         # Only a stable classification is public; diagnostic stack stays in registered log.
         import traceback
-        traceback.print_exc()
-        if job['kind']=='prepare':
-            with store.db(write=True) as db:
-                current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
-                if current and current['attempt']==attempt:
-                    db.execute("UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!='ready'",
-                               ('cancelled' if current['cancel_requested'] else 'failed',getattr(exc,'code','worker_failed'),job['dataset_id']))
-        error_code=getattr(exc,'code','worker_failed')
-        if isinstance(exc,MemoryError) and job['kind']=='analysis':
-            error_code='analysis_memory_exhausted'
-            # The native call did not return an outcome. Previously committed
-            # units may exist, so zero/failed source counts would be fictional.
-            progress('analysis',analysis_error_code=error_code,
-                     analysis_coverage={'statistics_unavailable':True})
-        if isinstance(exc,ValueError) and str(exc)=='window_reference_ambiguous_or_unregistered':
-            error_code='window_reference_ambiguous_or_unregistered'
-        complete('cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',error_code)
+        with preserve_failure(exc,'worker_failure_log',job_id=job_id,attempt=attempt):traceback.print_exc()
+        try:
+            if job['kind']=='prepare':
+                with store.db(write=True) as db:
+                    current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
+                    if current and current['attempt']==attempt:
+                        db.execute("UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!='ready'",
+                                   ('cancelled' if current['cancel_requested'] else 'failed',getattr(exc,'code','worker_failed'),job['dataset_id']))
+            error_code=getattr(exc,'code','worker_failed')
+            if isinstance(exc,MemoryError) and job['kind']=='analysis':
+                error_code='analysis_memory_exhausted'
+                # No returned outcome: do not invent zero/failed source counts.
+                progress('analysis',analysis_error_code=error_code,
+                         analysis_coverage={'statistics_unavailable':True})
+            if isinstance(exc,ValueError) and str(exc)=='window_reference_ambiguous_or_unregistered':
+                error_code='window_reference_ambiguous_or_unregistered'
+            complete('cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',error_code)
+        except Exception as error:
+            secondary_failure(exc,'worker_failure_registration',error,job_id=job_id,attempt=attempt)
+            raise exc from error
     finally:
-        if source_lifecycle is not None:source_lifecycle.close()
+        if source_lifecycle is not None:
+            with preserve_failure(failure,'source_lifecycle_close',job_id=job_id,attempt=attempt):source_lifecycle.close()
 
 
 def finish(store,job_id,attempt,status,error_code=None):

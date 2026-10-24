@@ -37,6 +37,19 @@ int main() {
     assert(actual[0].json()==a.json()&&actual[1].json()==a.json());
     assert(actual[2].json()==b.json());
 
+    // A consumed shard must transfer the same population, including duplicate
+    // IDs with different complete evidence, without copying accepted buffers.
+    Array moved{a,a},move_expected=moved;
+    RecordArrayMergeIndex moving_index;
+    Array owned{a,b,Object{{"id","large"},{"evidence",std::string(200000,'x')}}};
+    const auto* owned_buffer=std::get<std::string>(owned.back().at("evidence").data).data();
+    original_append(move_expected,owned);
+    moving_index.append(moved,std::move(owned));
+    assert(owned.empty()&&Value(moved).json()==Value(move_expected).json());
+    assert(std::get<std::string>(moved.back().at("evidence").data).data()==owned_buffer);
+    moving_index.append(moved,std::move(moved));
+    assert(Value(moved).json()==Value(move_expected).json());
+
     // Structural comparison must preserve canonical spelling equality.
     const std::vector<Value> leaves{Value(),false,true,0,1,-1,0.0,-0.0,1.0,1.5,
         Value(perfsage::facts::IdentityInteger{"1"}),

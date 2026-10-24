@@ -68,7 +68,7 @@ Java（`ImageDecoder.java`）：
    这是 Trace 中**唯一**可能带源尺寸、期望尺寸和资源描述的点位，但它属于
    `resources` 类别、需要采集该类别才会出现，且 `src` 是应用侧文本（`FileSource{file=…}`、
    `Resource{name=…}`、截断的 `ContentResolverSource{uri=…}`），不是内容身份。
-   PerfSage 当前**没有**为这个名称族建立任何类型化规则或事实字段。
+   codrax 当前**没有**为这个名称族建立任何类型化规则或事实字段。
 3. `computeDensity(src)`（1908）：若 `requestedResize()`（`mDesiredWidth/Height` 与
    源尺寸不同，1254）为真 → 直接返回 `Bitmap.DENSITY_NONE`（1909–1912），
    "caller changed the size then we treat the density as unknown"。
@@ -104,7 +104,7 @@ JNI（`libs/hwui/jni/ImageDecoder.cpp::ImageDecoder_nDecodeBitmap`）：
      然后 `ATRACE_NAME("Handling scale/origin/crop")`，用 `kLinear` 采样把 `tmp`
      画到最终输出。**任意目标尺寸会多一次线性缩放步骤**（除非目标正好等于
      codec 采样尺寸，此时 `scale=false`）。
-   - 这两个 ATRACE 名称目前没有被 PerfSage 映射，任何现有根因都不包含它们的独立计量。
+   - 这两个 ATRACE 名称目前没有被 codrax 映射，任何现有根因都不包含它们的独立计量。
 6. 回到 JNI：gainmap（`extractGainmap`，仅在无 post-process 且不 conserveMemory 时）、
    可选 post-process（Java 回调）、`requireMutable` 判定、默认分配器下
    `Bitmap::allocateHardwareBitmap` → `HardwareBitmapUploader::allocateHardwareBitmap`

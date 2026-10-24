@@ -332,10 +332,16 @@ void project_optimization_advice(Value& findings,const ControlView& c) {
 }
 void project_optimization_advice(Value& findings,const ControlView& c,const Value& sources) {
     if(!std::holds_alternative<Array>(findings.data))return;
+    ArrayFindingEditor rows(findings);project_optimization_advice(rows,c,sources);
+}
+void project_optimization_advice(FindingRowEditor& findings,const ControlView& c,const Value& sources) {
     OptimizationEvidence external(sources);
-    for(auto& finding:findings.items()){poll(c);if(std::holds_alternative<Object>(finding.data))advise(finding,c,external);}
+    findings.transform([&](Value& finding){poll(c);if(std::holds_alternative<Object>(finding.data))advise(finding,c,external);});
 }
 Value optimization_portfolio(const Value& analysis,const ControlView& c) {
+    return optimization_portfolio(analysis,c,ArrayFindingReader(at(analysis,"findings")));
+}
+Value optimization_portfolio(const Value& analysis,const ControlView& c,const FindingRowReader& findings) {
     struct Group {Value sample;std::set<std::pair<std::string,std::string>> observations;std::set<std::string> sources;Array refs;};
     std::map<std::string,Group> groups;std::set<std::string> seen;
     const auto add=[&](const Value& finding) {
@@ -350,7 +356,7 @@ Value optimization_portfolio(const Value& analysis,const ControlView& c) {
             g.refs.emplace_back(Object{{"proposal_id",id},{"scope_refs",at(p,"scope_refs")}});
         }
     };
-    for(const auto& f:rows(at(analysis,"findings")))add(f);
+    for(const auto& f:findings)add(f);
     for(const auto& window:rows(at(analysis,"window_calculations")))for(const auto& f:rows(at(window,"details")))add(f);
     for(const auto& f:rows(at(at(analysis,"startup_calculations"),"findings")))add(f);
     Array output;for(auto& entry:groups) {

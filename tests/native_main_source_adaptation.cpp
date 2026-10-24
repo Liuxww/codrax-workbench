@@ -67,7 +67,7 @@ void verify_export_supplement(const char* database,const char* raw_path){
     assert(restored.entries[0].store->function_rows(100)[0].line==0);
     assert(restored.entries[0].store->state_rows(100)[0].line==0);
     assert(restored.entries[0].store->metadata.at("async_marker_endpoints").items().size()==2);
-    const auto& filemaps=restored.entries[0].store->metadata.at("filemap_events").items();
+    const auto filemaps=restored.entries[0].store->event_rows("filemap_events");
     assert(filemaps.size()==1&&filemaps[0].at("ino").null());
     assert(filemaps[0].at("ino_text").text()=="0xfedcba9876543210");
     assert(filemaps[0].at("source_reference").text()=="sys_byte_offset");

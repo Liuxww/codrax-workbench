@@ -27,7 +27,7 @@ def migrate_snapshot(value):
 
 
 def validate_snapshot(value):
-    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft','provider'}:raise WorkbenchError('invalid_conversation')
+    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft','provider','inquiry_context'}:raise WorkbenchError('invalid_conversation')
     value=migrate_snapshot(value)
     provider=value.get('provider','task')
     if provider not in ('task','langchain'):raise WorkbenchError('invalid_conversation')
@@ -36,7 +36,11 @@ def validate_snapshot(value):
     messages=value.get('messages',[])
     if not isinstance(messages,list) or len(messages)>MAX_MESSAGES:raise WorkbenchError('invalid_conversation')
     for row in messages:
-        if not isinstance(row,dict) or not {'role','content'}<=set(row) or set(row)-{'role','content','statistics','report_job_id'} or row['role'] not in ('user','assistant') or not isinstance(row['content'],str) or len(row['content'])>32768:raise WorkbenchError('invalid_conversation')
+        if not isinstance(row,dict) or not {'role','content'}<=set(row) or set(row)-{'role','content','statistics','report_job_id','sources'} or row['role'] not in ('user','assistant') or not isinstance(row['content'],str) or len(row['content'])>32768:raise WorkbenchError('invalid_conversation')
+        if 'sources' in row:
+            from .report_references import validate_sources
+            if row['role']!='assistant':raise WorkbenchError('invalid_conversation')
+            validate_sources(row['sources'])
         if 'report_job_id' in row and (row['role']!='assistant' or not isinstance(row['report_job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',row['report_job_id'])):raise WorkbenchError('invalid_conversation')
         if 'statistics' in row:
             ref=row['statistics']
@@ -61,6 +65,9 @@ def validate_snapshot(value):
     if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',draft,re.I):raise WorkbenchError('assistant_sensitive_input')
     snapshot=dict(title=title.strip(),messages=messages,history=history,attachments=attachments,selected_job_id=selected,draft=draft)
     if 'provider' in value:snapshot['provider']=provider
+    if 'inquiry_context' in value:
+        from .report_references import validate_context
+        snapshot['inquiry_context']=validate_context(value['inquiry_context'])
     encoded=encode(snapshot)
     if len(encoded.encode('utf-8'))>MAX_BYTES:raise WorkbenchError('conversation_too_large',413)
     return snapshot,encoded

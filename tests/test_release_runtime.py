@@ -1,0 +1,194 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+import release_runtime as release
+import update
+from source_deployment_fixture import source_project,service_unit,native_candidate,runtime_command
+
+
+def installation(root):
+    project=source_project(root/'project');venv=project/'runtime/venv'
+    (venv/'bin').mkdir(parents=True);(venv/'bin/python').write_text('old interpreter')
+    workspace=project/'runtime/data';workspace.mkdir();(workspace/'service.sqlite').touch()
+    unit=service_unit(project,venv,workspace)
+    return project,venv,workspace,unit
+
+
+def commands(calls,failure=None):
+    def run(args,env):
+        values=list(map(str,args));calls.append(values)
+        if failure and failure(values):raise OSError('controlled candidate failure')
+        runtime_command(args,env)
+        if 'perfsage.vnext.build_native' in values:
+            root=Path(env['PYTHONPATH']).parent
+            native_candidate(root,Path(values[-1]),b'candidate library')
+    return run
+
+
+@pytest.mark.parametrize('fault',['src/perfsage/workbench/cli.py','templates/report.html',
+    'static/report.css','native/core.cpp','venv/bin/python','added.py','removed'])
+def test_complete_release_manifest_rejects_resource_and_dependency_drift(tmp_path,fault):
+    project,venv,workspace,unit=installation(tmp_path)
+    stage=project/'runtime/build/v1';stage.mkdir(parents=True);(stage/'tmp').mkdir()
+    candidate,env=release.prepare_release(project,stage,commands([]))
+    release.verify_release(candidate)
+    target=candidate/('static/report.css' if fault=='removed' else fault)
+    if target.exists():target.chmod(0o644)
+    if fault=='removed':target.unlink()
+    else:target.write_bytes(b'changed')
+    with pytest.raises(ValueError,match='release files differ'):release.verify_release(candidate)
+
+
+@pytest.mark.parametrize('failure',['install','compile','probe','health','switch'])
+def test_candidate_failure_preserves_old_pair_and_rolls_back_switched_unit(tmp_path,monkeypatch,failure):
+    project,venv,workspace,unit=installation(tmp_path);original=unit.read_bytes();calls=[]
+    old=project/'build/libperfsage_vnext.so';old.parent.mkdir();old.write_bytes(b'old library')
+    def fails(values):
+        return ((failure=='install' and 'install' in values) or
+                (failure=='compile' and 'perfsage.vnext.build_native' in values) or
+                (failure=='probe' and any(v.endswith('release_probe.py') for v in values)))
+    runner=commands(calls,fails);health_calls=[]
+    def ready(_):
+        health_calls.append(unit.read_text())
+        if failure=='health' and len(health_calls)==1:raise ValueError('candidate unhealthy')
+    replace=update.os.replace
+    def publish(a,b):
+        if failure=='switch' and Path(b)==unit and '/releases/' in Path(a).read_text():raise OSError('switch failed')
+        return replace(a,b)
+    monkeypatch.setattr(update.os,'replace',publish)
+    with pytest.raises((OSError,ValueError)):
+        update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',
+            runner,check=lambda _:[],ready=ready,backup_enabled=False)
+    assert unit.read_bytes()==original and old.read_bytes()==b'old library'
+    if failure in ('install','compile','probe'):assert ['systemctl','stop','perfsage'] not in calls
+    else:
+        assert calls[-1]==['systemctl','daemon-reload'] # legacy launch remains stopped
+
+
+def test_successful_update_runs_fixed_source_and_preserves_operator_paths(tmp_path):
+    project,venv,workspace,unit=installation(tmp_path)
+    unit.write_text(unit.read_text()+'ExecStartPre=/operator/check\nTimeoutStopSec=120s\n')
+    calls=[];stage=project/'runtime/build/v1'
+    update.perform(project,stage,venv,workspace,project/'runtime/backups',commands(calls),
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    candidate=project/'runtime/releases/v1';text=unit.read_text()
+    assert str(candidate/'venv/bin/python').replace('\\','/') in text
+    assert str(workspace).replace('\\','/') in text
+    assert 'ExecStartPre=/operator/check' in text and 'TimeoutStopSec=120s' in text
+    import shlex
+    gate=next(line.split('=',1)[1] for line in text.splitlines() if line.startswith('ExecStartPre=') and 'native_deployment.py' in line)
+    arguments=shlex.split(gate)
+    assert Path(arguments[0])==candidate/'venv/bin/python'
+    assert Path(arguments[1])==candidate/'deploy/workbench-linux/native_deployment.py'
+    assert arguments[2]=='--runtime' and Path(arguments[3])==candidate/'build/libperfsage_vnext.so'
+    assert Path(arguments[4])==candidate
+    assert calls.index(next(v for v in calls if any(x.endswith('release_probe.py') for x in v)))<calls.index(['systemctl','stop','perfsage'])
+    creation=next(v for v in calls if '-m' in v and 'venv' in v)
+    assert Path(creation[0])==venv/'bin/python'
+    install=next(v for v in calls if 'install' in v)
+    assert 'jsonschema==4.17.3' in install
+    assert release.launch_identity(text,project,venv)==(candidate,candidate/'venv')
+    (project/'src/perfsage/workbench/cli.py').write_text('next mutable checkout')
+    release.verify_release(candidate)
+    assert (candidate/'src/perfsage/workbench/cli.py').read_text()=='# synthetic source\n'
+
+
+def test_snapshot_missing_resources_or_source_links_is_rejected(tmp_path):
+    project=source_project(tmp_path/'project');(project/'static/report.css').unlink()
+    # Missing a complete required tree is an invalid candidate, never a partial copy.
+    (project/'static').rmdir()
+    with pytest.raises(ValueError,match='release source missing'):release.snapshot(project,tmp_path/'candidate')
+
+
+def test_dependency_metadata_comes_from_snapshot_and_agent_setting_from_installation(tmp_path,monkeypatch):
+    project,venv,workspace,unit=installation(tmp_path)
+    config=project/'runtime/config/deployment.json'
+    config.write_text(json.dumps({'agent_chat':{'enabled':True}}))
+    metadata=project/'pyproject.toml'
+    original=metadata.read_text(encoding='utf8')
+    original=original.replace('[project.optional-dependencies]',
+        '[project.optional-dependencies]\nagent = ["acceptance-agent==1.0"]') if '\nagent =' not in original else original
+    metadata.write_text(original,encoding='utf8')
+    expected=release.requirements(project)
+    capture=release.snapshot
+    def snapshot(*args):
+        result=capture(*args)
+        metadata.write_text(original.replace('jsonschema>=4','jsonschema>=999'),encoding='utf8')
+        return result
+    monkeypatch.setattr(release,'snapshot',snapshot)
+    stage=project/'runtime/build/v1';stage.mkdir(parents=True);(stage/'tmp').mkdir()
+    calls=[]
+    release.prepare_release(project,stage,commands(calls))
+    install=next(value for value in calls if 'install' in value)
+    assert all(value in install for value in expected)
+    assert not any(value.startswith('jsonschema>=999') for value in install)
+
+
+def test_source_generation_must_not_change_during_copy(tmp_path,monkeypatch):
+    project=source_project(tmp_path/'project');copy=release.shutil.copytree
+    def change(source,destination,*args,**kwargs):
+        result=copy(source,destination,*args,**kwargs)
+        if Path(source)==project/'src':(project/'src/perfsage/workbench/cli.py').write_text('concurrent edit')
+        return result
+    monkeypatch.setattr(release.shutil,'copytree',change)
+    with pytest.raises(ValueError,match='source changed during snapshot'):release.snapshot(project,tmp_path/'candidate')
+
+
+def test_os_lock_rejects_simultaneous_update_and_releases_on_failure(tmp_path):
+    with pytest.raises(ValueError):
+        with release.deployment_lock(tmp_path):
+            with pytest.raises(OSError):
+                with release.deployment_lock(tmp_path):pytest.fail('second updater acquired the lock')
+            raise ValueError('updater failed')
+    with release.deployment_lock(tmp_path):pass
+
+
+@pytest.mark.parametrize('reported,accepted',[('expected',True),('old',False)])
+def test_health_requires_the_candidate_ui_identity(tmp_path,reported,accepted):
+    import io
+    config=tmp_path/'config';config.mkdir()
+    (config/'deployment.json').write_text(json.dumps({'allowed_hosts':['testserver']}))
+    now=[0]
+    def sleep(seconds):now[0]+=seconds
+    def response(*args,**kwargs):return io.BytesIO(json.dumps({'status':'ok','release':reported}).encode())
+    kwargs=dict(open_url=response,clock=lambda:now[0],sleep=sleep,seconds=2,expected_release='expected')
+    if accepted:update.wait_ready(tmp_path/'data',**kwargs)
+    else:
+        with pytest.raises(ValueError,match='did not become healthy'):update.wait_ready(tmp_path/'data',**kwargs)
+
+
+def test_failed_rollback_retains_the_candidate_start_failure(tmp_path):
+    project,venv,workspace,unit=installation(tmp_path);calls=[];run=commands(calls)
+    primary=ValueError('candidate unhealthy')
+    def runner(args,env):
+        if list(map(str,args))==['systemctl','stop','perfsage'] and ['systemctl','start','perfsage'] in calls:
+            raise OSError('rollback stop failed')
+        run(args,env)
+    def ready(_):raise primary
+    with pytest.raises(ValueError) as caught:
+        update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
+            check=lambda _:[],ready=ready,backup_enabled=False)
+    assert caught.value is primary and isinstance(caught.value.__cause__,OSError)
+
+
+def test_fixed_to_fixed_health_failure_restores_the_complete_previous_generation(tmp_path):
+    project,venv,workspace,unit=installation(tmp_path)
+    update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands([]),
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    original=unit.read_bytes();old=project/'runtime/releases/v1';files=release.inventory(old)
+    (project/'static/report.css').write_text('next version')
+    health=[];calls=[]
+    def ready(_):
+        health.append(unit.read_bytes())
+        if len(health)==1:raise ValueError('new generation unhealthy')
+    with pytest.raises(ValueError,match='new generation unhealthy'):
+        update.perform(project,project/'runtime/build/v2',venv,workspace,project/'runtime/backups',commands(calls),
+            check=lambda _:[],ready=ready,backup_enabled=False)
+    assert unit.read_bytes()==original and health[-1]==original
+    assert release.verify_release(old)['files']==files
+    assert (old/'static/report.css').read_text()=='body{}'
+    assert calls[-2:]==[['systemctl','start','perfsage'],['systemctl','is-active','perfsage']]

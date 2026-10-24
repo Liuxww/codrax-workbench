@@ -77,6 +77,17 @@ def _scope_index(value,paths,*,descriptors=False):
 
 def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome_progress=None):
     """Publication is atomic with cancellation/permission revalidation."""
+    if not isinstance(job_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',job_id):
+        raise WorkbenchError('invalid_job')
+    from ..vnext.task_publication import PublicationGate
+    # Share exclusion with archive/restore and explicit index backfill; source
+    # hashing and index construction still never hold the catalog writer.
+    with PublicationGate(store.root/'result-transfers',job_id).hold():
+        return _publish_job(store,job_id,engine_status,attempt=attempt,
+                            outcome_status=outcome_status,outcome_progress=outcome_progress)
+
+
+def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress):
     from .worker import authorized
     if engine_status.get('status') not in ('completed','partial','failed') or engine_status.get('cancel_requested'):return
     with store.db() as db:
@@ -101,6 +112,30 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
         names={row[0] for row in prepared}
         if 'report.html' not in names or not names.intersection(('analysis.json','result.json')):
             raise WorkbenchError('publication_incomplete')
+    from .report_index import NAME as INDEX_NAME, build as build_query_index
+    index_identities=None
+    source_rows={name:(Path(path),digest) for name,path,_,digest in prepared
+                 if name in ('report.html','analysis.json','result.json')}
+    if 'report.html' in source_rows:
+        last_check=[0.]
+        def check_index():
+            import time
+            now=time.monotonic()
+            if now-last_check[0]<.25:return
+            last_check[0]=now
+            with store.db() as db:
+                active=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+                if (not active or active['cancel_requested'] or not authorized(db,active)
+                        or active['attempt']!=attempt or active['status']!='running'):
+                    raise WorkbenchError('publication_cancelled',409)
+        try:
+            index_path,index_digest,index_identities=build_query_index(
+                {name:item[0] for name,item in source_rows.items()},
+                {name:item[1] for name,item in source_rows.items()},check=check_index)
+        except WorkbenchError as error:
+            if error.code=='publication_cancelled':return
+            raise
+        prepared.append((INDEX_NAME,str(index_path),'application/vnd.sqlite3',index_digest))
     entries=[entry for entry in entries if entry.get('kind')=='trace']
     scopes_by_path={}
     if entries:
@@ -111,7 +146,7 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
             scopes_by_path=_scope_index(reader.iter_scope_descriptors(),
                                         {entry['path'] for entry in entries},descriptors=True)
     artifact_rows=[(identity('art'),job_id,job['project_id'],name,path,media,
-                    'internal' if name==FRAME_EXPLANATIONS else 'report',digest)
+                    'internal' if name in (FRAME_EXPLANATIONS,INDEX_NAME) else 'report',digest)
                    for name,path,media,digest in prepared]
     evidence_rows=[]
     for entry in entries:
@@ -125,6 +160,10 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
         if current['attempt']!=attempt or current['status']!='running' or current['engine_run_id']!=engine_status['run_id']:return
         if current['request']!=job['request']:return
         db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
+        if index_identities is not None:
+            index_row=db.execute('SELECT id,sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,INDEX_NAME)).fetchone()
+            if index_row['sha256']!=index_digest:raise WorkbenchError('artifact_changed',409)
+            db.execute('INSERT OR REPLACE INTO report_indexes VALUES(?,?)',(index_row['id'],encode(index_identities)))
         if not db.execute('SELECT 1 FROM evidence WHERE job_id=?',(job_id,)).fetchone():
             db.executemany('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)',evidence_rows)
         if outcome_status is not None:

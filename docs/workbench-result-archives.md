@@ -4,7 +4,7 @@
 
 ## 配置
 
-1. 由运维把归档服务器的 NFS/SMB 存储挂载到服务机器，例如 `/mnt/result-storage`。该目录必须已存在、服务账号有读写权限，不得位于项目 runtime/data 内或为其上级目录。挂载、凭据、容量和远端备份由运维管理；PerfSage 不自动配置网络共享或防火墙。
+1. 由运维把归档服务器的 NFS/SMB 存储挂载到服务机器，例如 `/mnt/result-storage`。该目录必须已存在、服务账号有读写权限，不得位于项目 runtime/data 内或为其上级目录。挂载、凭据、容量和远端备份由运维管理；codrax 不自动配置网络共享或防火墙。
 2. 在项目 `runtime/config/deployment.json` 顶层增加以下字段，保留其他配置：
 
 ```json

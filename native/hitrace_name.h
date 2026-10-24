@@ -7,7 +7,10 @@ namespace perfsage {
 inline std::string_view hitrace_name(std::string_view name) {
     if(name.compare(0,2,"H:")!=0)return name;
     name.remove_prefix(2);
-    if(!name.empty()&&name.front()=='[') {
+    // ProcessCommandForUniRender emits a semantic "[pid:N, index:N]"
+    // execution label. It is not a chain/span envelope; leave tuple validation
+    // to the transaction consumer, and still remove a reviewed tag trailer.
+    if(!name.empty()&&name.front()=='['&&name.substr(0,5)!="[pid:") {
         std::size_t cursor=1;
         for(int field=0;field<3;++field) {
             const auto first=cursor;

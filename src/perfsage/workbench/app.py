@@ -356,6 +356,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         value=await body(request,('revision','snapshot'),('revision','snapshot'))
         snapshot,_=validate_snapshot(value['snapshot'])
         if snapshot['selected_job_id']:resource(request,'jobs',snapshot['selected_job_id'],'report.read')
+        for job_id in snapshot.get('inquiry_context',{}).get('job_ids',[]):resource(request,'jobs',job_id,'report.read')
+        for message in snapshot['messages']:
+            for source in message.get('sources',[]):resource(request,'jobs',source['job_id'],'report.read')
         for attachment in snapshot['attachments']:resource(request,'datasets',attachment['dataset_id'])
         return await run_in_threadpool(conversations.save,actor['id'],conversation_id,value['revision'],snapshot)
 
@@ -403,7 +406,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if new_source:statistics_query=None
             if statistics_query:
                 if statistics_query.get('unsupported'):
-                    return dict(source='builtin',plan=dict(action='chat',reply='当前图表统计支持丢帧／窗口结果，按应用、用例、操作、主要根因统计记录数量、区间总时长和主要根因影响时长。暂不支持启动、CPU／内存及时间序列统计，不会用其他指标代替。'))
+                    return dict(source='builtin',plan=dict(action='chat',reply='图表支持丢帧／窗口的数量、区间时长和主要根因影响时长；启动结果支持完整业务分组的次数和已保存阶段中位数。暂不支持启动根因统计、平均数、百分位及CPU／内存时间序列统计。'))
                 from .assistant_actions import resolve_job
                 target=resolve_job('',value['message'],context)
                 explicit_jobs=set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',value['message']))
@@ -412,7 +415,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if not target and not re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message']):
                     target=value.get('selected_job_id')
                 if not target:
-                    return dict(source='builtin',plan=dict(action='chat',reply='请先打开要统计的分析任务，或在消息中指定任务ID，再说明按应用、用例、操作或主要根因统计。'))
+                    return dict(source='builtin',plan=dict(action='chat',reply='请先打开要统计的分析任务，或在消息中指定任务ID，再说明丢帧统计维度或启动次数、首帧／阶段耗时。'))
                 _,job=resource(request,'jobs',target,'report.read')
                 statistics_result=await run_in_threadpool(published_statistics,store,job,**statistics_query)
                 return dict(source='builtin',plan=dict(action='statistics',statistics=statistics_result))
@@ -501,7 +504,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/agent/chat')
     async def agent_chat_reply(request:Request, stream:bool=True):
         user(request,True)
-        value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids'),('message',))
+        value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
         message,history=agent_runtime.validate_message(value)
         mode=value.get('mode','inquiry')
         if mode=='inquiry' and value.get('attachment_ids'):
@@ -512,15 +515,42 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
         def check_session():return user(request,True)
         def authorize(project,capability):auth.authorize(check_session(),project,capability)
-        from .agent_queries import resources as query_resources, read_report as query_report
+        from .agent_queries import resources as query_resources
+        from .report_query_session import ReportQuerySession
+        inquiry_context=value.get('inquiry_context')
+        report_queries=None
         async def list_resources():
-            return await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),message)
-        report_reads=0
-        async def read_report(job_id,question):
-            nonlocal report_reads
-            if report_reads>=1:return dict(status='budget_exceeded',message='本轮已读取一份报告，请依据已有摘录回答或在下一轮缩小调查问题。')
-            report_reads+=1
-            return await run_in_threadpool(query_report,store,authorize,job_id,question)
+            context=await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),message)
+            if inquiry_context:
+                for job_id in inquiry_context['job_ids']:resource(request,'jobs',job_id,'report.read')
+                context['inquiry_context']=inquiry_context
+            return context
+        async def read_report(job_id,question,excerpt_id='',filters=None):
+            nonlocal report_queries
+            context=await list_resources()
+            from .assistant_actions import resolve_job
+            # History and model arguments cannot silently choose a different task.
+            explicit=bool(re.search(r'job-[a-f0-9]{32}|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',message))
+            try:
+                requested=resolve_job('',message,context)
+                resolved=resolve_job(job_id,message,context)
+            except ValueError:resolved=''
+            cited={int(number) for number in re.findall(r'\[(\d+)\]',message)}
+            reference_mismatch=False
+            if cited and inquiry_context and not explicit and not requested:
+                linked=[row for row in inquiry_context.get('references',[]) if row['reference'] in cited]
+                resolved=job_id if any(row['job_id']==job_id and row['excerpt_id']==excerpt_id for row in linked) else ''
+                reference_mismatch=not resolved
+            ambiguous=inquiry_context and len(inquiry_context['job_ids'])>1 and not explicit and not resolved
+            selected=value.get('selected_job_id')
+            wrong_target=bool(requested and requested!=job_id and not resolved)
+            needs_target=not resolved and (explicit or job_id!=selected)
+            if ambiguous or wrong_target or needs_target or reference_mismatch:
+                return dict(status='clarification_required',message='请明确要追问的任务完整ID、唯一尾号或唯一文件名；本轮未选择报告。',excerpts=[])
+            if report_queries is None:
+                previous=inquiry_context['question'] if inquiry_context and job_id in inquiry_context['job_ids'] else ''
+                report_queries=ReportQuerySession(store,authorize,selected,previous)
+            return await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters)
         async def prepare_task():
             if mode!='task':raise WorkbenchError('agent_read_only',403)
             request.state.assistant_value={k:value[k] for k in ('message','profile_id','selected_job_id','attachment_ids') if k in value}
@@ -542,7 +572,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 finally:await source.aclose()
             except WorkbenchError as exc:
                 yield dict(type='error',error_code=exc.code,message=exc.message)
-            finally:release()
+            finally:
+                try:
+                    if report_queries is not None:
+                        import anyio
+                        with anyio.CancelScope(shield=True):await run_in_threadpool(report_queries.close)
+                finally:release()
         async def encoded():
             iterator=events()
             try:
@@ -1141,7 +1176,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def artifacts(job_id:str,request:Request):
         actor,row=resource(request,'jobs',job_id,'report.read')
         member=auth.authorize(actor,row['project_id'],'read')
-        with store.db() as db:rows=db.execute("SELECT id,name,media_type,access FROM artifacts WHERE job_id=? AND state='published'",(job_id,)).fetchall()
+        with store.db() as db:rows=db.execute("SELECT id,name,media_type,access,sha256 FROM artifacts WHERE job_id=? AND state='published'",(job_id,)).fetchall()
         from .artifacts import public_artifact
         from ..output_branding import public_output_name
         return {'items':[dict(r,name=public_output_name(r['name']),allowed_actions=['download']+(['online'] if r['media_type']=='text/html' else [])) for r in rows if public_artifact(row,r) and (r['access']!='raw' or member['raw_read'])],'next_cursor':None}

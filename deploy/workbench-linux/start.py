@@ -11,7 +11,8 @@ import uuid
 
 from render import render
 from source_runtime import source_environment
-from update import wait_ready
+from update import wait_ready,perform
+from release_runtime import launch_identity
 from native_deployment import build_native, NATIVE_CHECK
 
 HERE = Path(__file__).resolve().parent
@@ -57,7 +58,12 @@ def start(args):
     unit = Path('/etc/systemd/system/perfsage.service')
     existing = installed_state(venv, config, unit)
     native_pending=runtime/'build/initial-native.pending'
-    needs_native = not existing or native_pending.exists() or not (project/'build/libperfsage_vnext.so').is_file()
+    native_root=project
+    if existing:
+        native_root,_=launch_identity((runtime/'config/perfsage.service').read_text(encoding='utf8'),project,venv)
+    needs_native = (not existing or native_pending.exists() or
+        not (native_root/'build/libperfsage_vnext.so').is_file() or
+        not (native_root/'build/libperfsage_vnext.so.build.json').is_file())
     if needs_native and not any(shutil.which(name) for name in ('clang++', 'g++')):
         raise ValueError('Install a C++17 compiler first: g++ or clang++ (Ubuntu/Debian: apt install build-essential).')
     wheelhouse = Path(args.wheelhouse).resolve() if args.wheelhouse else None
@@ -80,20 +86,12 @@ def start(args):
             command = ['bash', HERE/'install.sh', project, generated]
             if wheelhouse:command.append(wheelhouse)
             run(command)
-        # Reuse the update publication path; no interactive identity bootstrap.
-        # Keep build diagnostics/cache for retries, including a failed first build.
-        if needs_native:
-            stage=build_root/'deployments'/uuid.uuid4().hex
-            stage.mkdir(parents=True,mode=0o700)
-            print('Building and validating native kernel. Build directory: '+str(stage),flush=True)
-            def native_run(command, environment):
-                with (stage/'build.log').open('a',encoding='utf-8') as log:
-                    run(command,env=environment,stdout=log,stderr=subprocess.STDOUT)
-            build_native(project,stage,venv/'bin/python',env,native_run,smoke_tests=True)
-        # Verify readability and dynamic loading as the actual service account.
-        run(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],venv/'bin/python',
-             '-c',NATIVE_CHECK,project/'build/libperfsage_vnext.so'])
-        if native_pending.exists():native_pending.unlink()
+        installed_unit=runtime/'config/perfsage.service'
+        owned,owned_venv=launch_identity(installed_unit.read_text(encoding='utf8'),project,venv)
+        needs_release=needs_native or owned==project
+        if not needs_release:
+            run(['sudo','-u','perfsage','env','PYTHONPATH='+str(owned/'src'),owned_venv/'bin/python',
+                 owned/'deploy/workbench-linux/native_deployment.py','--runtime',owned/'build/libperfsage_vnext.so',owned])
         target = Path(args.nginx_conf_dir)/'perfsage.conf'
         write_nginx(runtime/'config/perfsage.nginx.conf', target)
         run(['nginx', '-t'])
@@ -103,6 +101,16 @@ def start(args):
         run(['systemctl', 'daemon-reload'])
         run(['systemctl', 'enable', '--now', 'nginx'])
         run(['systemctl', 'reload', 'nginx'])
+        if needs_release:
+            stage=build_root/'deployments'/('release-'+uuid.uuid4().hex)
+            def release_run(command,environment):
+                with (stage/'build.log').open('a',encoding='utf8') as log:
+                    run(command,env=environment,stdout=log,stderr=subprocess.STDOUT)
+            perform(project,stage,venv,runtime/'data',runtime/'backups',release_run,
+                    wheelhouse=wheelhouse,ready=wait_ready,backup_enabled=False,initial=not existing or native_pending.exists())
+            if native_pending.exists():native_pending.unlink()
+            print('Website: '+url)
+            return
         try:
             run(['systemctl', 'start', 'perfsage'])
             run(['systemctl', 'is-active', 'perfsage'])

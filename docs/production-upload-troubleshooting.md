@@ -1,6 +1,6 @@
 # 生产环境 Trace 上传缓慢排查手册
 
-适用：PerfSage / Codrax 的 Linux systemd + Nginx 部署。编写日期：2026-10-19。
+适用：codrax 的 Linux systemd + Nginx 部署。编写日期：2026-10-19。
 
 本文提供排查步骤，尚未确认生产根因。2026-10-19 后续试修在普通 HTTP 上传中加入
 1 MiB 小块合并；下文逐块扫描的描述对应试修前的实现，试修后容量扫描随实际

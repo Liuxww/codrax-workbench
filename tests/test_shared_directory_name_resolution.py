@@ -16,14 +16,15 @@ def configured(tmp_path):
     return store,mount
 
 
-def test_server_sentence_resolves_nested_directory_and_prepares_real_inputs(tmp_path):
+@pytest.mark.parametrize('label',['1.0.0.2','lab1.0.0.2'])
+def test_server_sentence_resolves_nested_directory_and_prepares_real_inputs(tmp_path,label):
     mount=tmp_path/'mount'
     relative='global/trace/DH_ADB123/ABC123_20261009005342'
     folder=mount/relative/'hitrace';folder.mkdir(parents=True)
     (folder/'one.sys').write_bytes(TRACE)
     app=create_app(tmp_path/'workspace',hosts=('testserver',),origins=('http://testserver',),
                    assistant_model={'enabled':False},
-                   shared_directories=[dict(id='server',label='1.0.0.2',path=str(mount))])
+                   shared_directories=[dict(id='server',label=label,path=str(mount))])
     app.state.auth.create_user('tester','synthetic-password-1234')
     with TestClient(app) as client:
         login=client.post('/api/workbench/v1/login',headers={'Origin':'http://testserver'},

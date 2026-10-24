@@ -25,10 +25,21 @@ class _Result(ctypes.Structure):
 
 
 # ctypes.string_at has used a signed C int/long length on supported Python
-# builds, even when size_t and Py_ssize_t are 64-bit.  Keep the ABI transport
-# within the common safe bound; a large native document is not copied in parts.
+# builds, even when size_t and Py_ssize_t are 64-bit. Contiguous results and
+# stream receipt headers retain this bound; stream bodies use bounded chunks.
 _MAX_RESULT_BYTES = min(sys.maxsize, (1 << (ctypes.sizeof(ctypes.c_int) * 8 - 1)) - 1)
+_MAX_STREAM_BYTES = min(sys.maxsize, (1 << 63) - 1)
+_MAX_STREAM_CHUNK_BYTES = 65536
 LOG=logging.getLogger('perfsage.vnext')
+
+
+def _stream_total(current,size):
+    """Validate a bounded chunk independently of the contiguous-copy ceiling."""
+    if not 0 < size <= _MAX_STREAM_CHUNK_BYTES:
+        raise NativeUnitRejected('invalid native stream chunk')
+    if current < 0 or current > _MAX_STREAM_BYTES-size:
+        raise NativeUnitRejected('native stream exceeds signed 64-bit byte count')
+    return current+size
 
 
 def _validate_result(result):
@@ -66,12 +77,13 @@ def implementation_identity():
 
 def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkpoint=False, on_stream=None,
             owned=None,retained=None):
-    memory = MemoryObservation(operation, request.get("unit_identity") if isinstance(request, dict) else None)
+    request_metadata = request if isinstance(request, dict) else {}
+    memory = MemoryObservation(operation, request_metadata.get("unit_identity"))
     memory.mark("before_request_encode")
     library = available_library()
     encode_started=perf_counter()
     transport=request
-    if request.get('schema')=='native-analysis-unit-request/1':
+    if request_metadata.get('schema')=='native-analysis-unit-request/1':
         capability=getattr(library,'perfsage_analysis_unit_transport_abi',None)
         if capability is None:
             raise NativeUnitUnavailable('原生结果去重传输能力未编入运行库；需要重新构建原生库')
@@ -131,18 +143,28 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
         if capability is None:raise NativeUnitUnavailable('原生分块结果能力未编入运行库；需要配套构建')
         capability.argtypes=();capability.restype=ctypes.c_int
         if capability()!=1:raise NativeUnitUnavailable('原生分块结果能力版本不匹配')
+        large_stream=getattr(library,'perfsage_analysis_unit_stream64_abi',None)
+        if large_stream is None:
+            raise NativeUnitUnavailable('原生64位分块结果能力未编入运行库；需要配套构建')
+        large_stream.argtypes=();large_stream.restype=ctypes.c_int
+        if large_stream()!=1:raise NativeUnitUnavailable('原生64位分块结果能力版本不匹配')
         reducing=operation=='perfsage_reduce_analysis_units'
-        name=('perfsage_native_outcome_checkpoint' if owned is not None else
-              'perfsage_reduce_analysis_units_stream' if reducing else 'perfsage_execute_analysis_unit_stream')
-        if not hasattr(library,name):raise NativeUnitUnavailable('原生结果所有权能力未编入运行库；需要配套构建')
+        name=('perfsage_native_outcome_checkpoint64' if owned is not None else
+              'perfsage_reduce_analysis_units_stream64' if reducing else 'perfsage_execute_analysis_unit_stream64')
+        if not hasattr(library,name):raise NativeUnitUnavailable('原生64位分块入口未编入运行库: %s；需要配套构建' % name)
         call=getattr(library,name)
         writer_type=ctypes.CFUNCTYPE(ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_size_t)
         def write(context,data,size):
             nonlocal streamed_bytes
             try:
-                if not data or not 0<size<=65536:raise NativeUnitRejected('invalid native stream chunk')
+                if not data:raise NativeUnitRejected('invalid native stream chunk')
+                total=_stream_total(streamed_bytes,size)
                 if streamed_bytes==0 and on_stream is not None:on_stream()
-                stream(ctypes.string_at(data,size));streamed_bytes+=size
+                accepted=stream(ctypes.string_at(data,size))
+                if accepted is not None and accepted!=size:
+                    detail=accepted if isinstance(accepted,int) else 'type='+type(accepted).__name__
+                    raise NativeUnitRejected('native stream short write: accepted %s of %s bytes' % (detail,size))
+                streamed_bytes=total
                 return 0
             except BaseException as exc:
                 errors.append(exc);flag.value=1;return 1
@@ -211,15 +233,17 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
             memory.mark('python_result_decoded')
             LOG.warning('stage=native_transport operation=%s action=%s unit=%s request_bytes=%d result_bytes=%d '
                 'encode_s=%.6f native_call_s=%.6f copy_release_s=%.6f decode_s=%.6f',
-                operation,request.get('action'),request.get('unit_identity'),len(encoded),size,
+                operation,request_metadata.get('action'),request_metadata.get('unit_identity'),len(encoded),size,
                 encode_s,completed['elapsed_s'],copy_s,perf_counter()-decode_started)
         except (UnicodeError,ValueError) as exc:
             raise NativeUnitRejected('native unit returned invalid UTF-8/JSON') from exc
         if not isinstance(document, dict): raise NativeUnitRejected('native unit returned a non-object result')
         if code:
             raise NativeUnitRejected(document.get('error', 'native analysis unit failed: %s' % code))
-        if stream is not None and document.get('streamed_bytes')!=streamed_bytes:
-            raise NativeUnitRejected('native stream length does not match receipt')
+        if stream is not None and (type(document.get('streamed_bytes')) is not int or
+                                   document['streamed_bytes']!=streamed_bytes):
+            raise NativeUnitRejected('native stream length does not match receipt: received=%s receipt=%r' %
+                                     (streamed_bytes,document.get('streamed_bytes')))
         if 'checkpoint_codec' in document:
             from .vnext.checkpoint_codec import decode
             document=decode(document)
@@ -299,14 +323,15 @@ def execute_owned(request,*,cancelled=lambda:False):
         raise
 
 
-def reduce_streamed(request, *, workspace,cancelled=lambda:False,progress=None):
+def reduce_streamed(request, *, workspace,cancelled=lambda:False,progress=None,findings=None):
+    """Decode a reduction; an optional internal row sink remains caller-owned."""
     from tempfile import TemporaryFile
     from .json_stream import read_json_chunks
     with TemporaryFile(mode='w+b',dir=workspace) as stream:
         metadata=_invoke(request,'perfsage_reduce_analysis_units',cancelled,progress,stream=stream.write)
         if metadata.get('schema')!='native-stream-result/1':raise NativeUnitRejected('invalid native stream receipt')
         stream.seek(0)
-        try:value=read_json_chunks(stream,cancelled)
+        try:value=read_json_chunks(stream,cancelled,findings=findings)
         except (ValueError,UnicodeError) as exc:
             raise NativeUnitRejected('native stream returned invalid UTF-8/JSON') from exc
         if not isinstance(value,dict):raise NativeUnitRejected('native stream returned a non-object calculation')

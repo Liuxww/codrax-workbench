@@ -13,7 +13,7 @@
 - 设备完整 build fingerprint/build ID 到 framework/native/RS/HDI 组件 commit、编译配置与厂商修改的映射。缺少映射时，code_guidance 仅作为固定上游位置，不得标注为设备准确源码。
 - AOSP Trace 类别开关、event loss、完整 B/E 片段、FrameTimeline setter 返回状态、BLAST queue lifetime、queue frameNumber、producerId、Transaction、Layer 与 Fence endpoint 的同一捕获事实。当前源码链不能证明设备上成功执行或可观察；缺少稳定 queue/surface 生命周期键时，即使 frameNumber 与 vsyncId 相同也不能对多窗口作成员级配对。
 - AOSP 共享缓冲模式的运行配置、mQueuedBuffer/auto-refresh 等实际事实，以及旧 Buffer 对应的稳定 generation。Slot、GraphicBuffer 名称或临近时间不能替代内容身份。
-- OpenHarmony 设备上 ReceiveVsync/Render/CommitLayers 的 mode/screen/output 信息、PID 生命周期、transaction tuple 完整性与格式、worker enqueue/start/task ID。当前 PerfSage 可解析的事件文本不代表发射源语义已经核验。
+- OpenHarmony 设备上 ReceiveVsync/Render/CommitLayers 的 mode/screen/output 信息、PID 生命周期、transaction tuple 完整性与格式、worker enqueue/start/task ID。当前 codrax 可解析的事件文本不代表发射源语义已经核验。
 - OH Fence trace 对象到 releaseFence_/PresentFence_ 的同一 timeline/point/方向映射，Signal 与实际 wait 的闭合 endpoint；还需确认 CompThread 标签与实际 handler 执行 TID 的映射。
 - 卓易通兼容层把真实目标应用 AOSP Buffer/Transaction/帧身份接到宿主鸿蒙 layer/output/fence 的接口字段与版本。公开 OpenHarmony 源码无法证明该私有边界；需公开接口描述或合规的非敏感运行事实。不得把桌面或宿主壳进程映射成目标应用。
 - 建议成为 RepairProposal 前所需的目标 app/system 栈、同一运行事实、CodeVersion 与 CodeEvidence。缺源码位置、配置、资源或版本映射时，指导只给调查方向；不造应用路径、不写通用补丁、不预估收益。

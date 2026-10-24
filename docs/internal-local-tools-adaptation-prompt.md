@@ -1,20 +1,20 @@
 # 内部本地脚本适配提示词
 
-请在内部环境为 PerfSage 实现两个独立 Python 脚本，并放在项目根目录的
+请在内部环境为 codrax 实现两个独立 Python 脚本，并放在项目根目录的
 `local_tools/`；也可以在工作台分析请求的 `configuration.local_tool_directory` 中
 指定目录。`local_tools/` 已被 Git 忽略。内部原始操作表、IO 映射文件可以保留在
-内部任意可读路径，由脚本读取；PerfSage 不直接读取这些文件。不要提交内部
+内部任意可读路径，由脚本读取；codrax 不直接读取这些文件。不要提交内部
 数据、凭证或真实路径。
 
 完整协议以 [local-tools-contract.md](local-tools-contract.md) 为准。两个脚本都由
-PerfSage 当前 Python 解释器执行，接收 `--request-json PATH --result-json PATH`，
+codrax 当前 Python 解释器执行，接收 `--request-json PATH --result-json PATH`，
 将 UTF-8 JSON 写到指定结果文件，成功退出码为 0；不要把标准输出当作接口。
 
 ## 1. `scope_catalog.py`
 
 每个数据目录、目标／基线侧只调用一次；请求包含 `data_directory`、`side`，
 `sources` 可有多份 Trace，含 `side`、`trace_path`、`trace_id`、`source_id`、`sha256`。
-返回该目录该侧的完整操作执行序列，PerfSage 按各 Trace 的时间轴分别匹配，每条输出：
+返回该目录该侧的完整操作执行序列，codrax 按各 Trace 的时间轴分别匹配，每条输出：
 
 ```json
 {"schema":"perfsage-local-tool/1","records":[
@@ -27,15 +27,15 @@ PerfSage 当前 Python 解释器执行，接收 `--request-json PATH --result-js
 北京时间按 UTC+8 转为 Unix 微秒，声明 `time_domain: "unix"`，不要将开机累计
 微秒当成 Unix 微秒。旧 Trace 时间序列仍可声明 `time_domain: "trace"`。
 文件名前 `@` 的日期是采集开始的北京时间，后面的数字不是时间，工具不从中
-推算开机时刻；PerfSage 负责验证时钟对齐，只有第一条事件时保存近似候选。
+推算开机时刻；codrax 负责验证时钟对齐，只有第一条事件时保存近似候选。
 `end_us` 必须大于 `start_us`。跨段的同一
 操作可返回多条原始区间；不要在脚本中推断操作序号、操作类型、应用名，
-也不要重复 `side` 或 Trace 路径。PerfSage 负责注入目标／基线身份、计算
+也不要重复 `side` 或 Trace 路径。codrax 负责注入目标／基线身份、计算
 操作序号并将范围关联到帧。
 
 ## 2. `io_file_map.py`
 
-PerfSage 解析 Trace 后批量传入 `perfsage-io-conversion-request/1`。逐条读取
+codrax 解析 Trace 后批量传入 `perfsage-io-conversion-request/1`。逐条读取
 `conversion_id`、`source_sha256`、`trace_id`、`raw_identity.dev` 和
 `raw_identity.ino`，用内部映射文件查找唯一文件。不能只按 `ino` 查，避免
 跨设备或跨 Trace 串号。返回示例：

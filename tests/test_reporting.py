@@ -21,8 +21,8 @@ class ReportingTest(unittest.TestCase):
 
     def test_renders_self_contained_report(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
-        html = ReportRenderer(project_root=ROOT).render(data, report_title="PerfSage Test")
-        self.assertIn("<title>Codrax · PerfSage Test</title>", html)
+        html = ReportRenderer(project_root=ROOT).render(data, report_title="codrax Test")
+        self.assertIn("<title>codrax Test</title>", html)
         self.assertIn("const REPORT_DATA =", html)
         self.assertIn('globalThis.PerfSageResourceTables =', html)
         self.assertIn('globalThis.PerfSageResourceTables?.mount(root)', html)
@@ -30,13 +30,13 @@ class ReportingTest(unittest.TestCase):
         self.assertIn('globalThis.PerfSageFrameTimeline?.mount(root)', html)
         self.assertIn('id="page-overview"', html)
         self.assertNotIn("{{ report_data", html)
-        self.assertIn('id="rootCauseSolutionSummary"', html)
-        self.assertIn('id="rootCauseSolutionList"', html)
-        self.assertIn('id="crossScopeOverview"', html)
+        self.assertNotIn('id="rootCauseSolutionSummary"', html)
+        self.assertNotIn('id="rootCauseSolutionList"', html)
+        self.assertIn('id="rootCauseAnalysisList"', html)
         overview = html.split('id="page-overview"', 1)[1].split('id="page-root-cause"', 1)[0]
         root_cause = html.split('id="page-root-cause"', 1)[1]
         self.assertNotIn('id="rootCauseSolutionList"', overview)
-        self.assertIn('id="rootCauseSolutionList"', root_cause)
+        self.assertIn('id="rootCauseAnalysisList"', root_cause)
 
     def test_overview_omits_comparison_basis_card(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
@@ -113,19 +113,21 @@ class ReportingTest(unittest.TestCase):
             script.count("if(!SHOW_FRAME_KEY_EVIDENCE)return"), 2
         )
 
-    def test_six_page_template_has_operation_analysis_pages(self):
+    def test_report_has_current_analysis_pages(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
         data["operation_mining"] = {"canonical_insights": [], "canonical_solutions": [], "operation_pair_summaries": []}
         html = ReportRenderer(project_root=ROOT).render(data)
-        for page in ("root-cause", "application", "test-case", "operation"):
+        for page in ("overview", "root-cause", "application", "operation", "frame"):
             self.assertIn('data-page-target="%s"' % page, html)
             self.assertIn('id="page-%s"' % page, html)
+        self.assertNotIn('data-page-target="test-case"', html)
+        self.assertNotIn('id="page-test-case"', html)
 
-    def test_six_page_template_has_full_unified_scope_dashboard_hosts(self):
+    def test_report_has_current_scope_dashboard_hosts(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
         html = ReportRenderer(project_root=ROOT).render(data)
         self.assertIn('id="unifiedApplicationDashboard"', html)
-        self.assertIn('id="unifiedTestCaseDashboard"', html)
+        self.assertNotIn('id="unifiedTestCaseDashboard"', html)
         self.assertIn('id="unifiedOperationDashboard"', html)
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
         self.assertIn("mountUnifiedScopeDashboard", script)
@@ -162,7 +164,8 @@ class ReportingTest(unittest.TestCase):
         self.assertNotIn("劣化复现", script)
         self.assertNotIn("function priorityFrontier", script)
         self.assertNotIn("优先处理右上角的大圆", script)
-        self.assertIn("用例分布", overview)
+        self.assertIn("操作分布", overview)
+        self.assertIn('id="overviewOperationDistribution"', overview)
         self.assertNotIn("<h2>场景分布</h2>", overview)
         self.assertNotIn("劣化场景优先级", overview)
 
@@ -190,9 +193,9 @@ class ReportingTest(unittest.TestCase):
         self.assertIn("当前报告未生成问题清单数据", script)
 
     def test_overview_uses_plain_priority_investigation_title(self):
-        overview = (ROOT / "templates" / "pages" / "overview.html").read_text(encoding="utf-8")
-        self.assertIn("优先排查方向与关注要点", overview)
-        self.assertNotIn("系统性排查方向与关注要点", overview)
+        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
+        self.assertIn('priorityInsightChart(insights,"优先排查方向与关注要点")', script)
+        self.assertNotIn("系统性排查方向与关注要点", script)
 
     def test_priority_insights_show_problem_and_action_not_algorithm_jargon(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
@@ -200,12 +203,12 @@ class ReportingTest(unittest.TestCase):
         self.assertIn("优先检查：", script)
         self.assertIn("const selected=[],seen=new Set();", script)
         self.assertIn('lensTables(lenses.test_case||[],"整机关键指标对比",true)', script)
-        self.assertIn('summaryOnly?"劣化应用 / 用例":"范围"', script)
+        self.assertIn("summaryOnly?'劣化应用 / 用例':'范围'", script)
         self.assertIn("function isLensRegression", script)
         self.assertIn('gpu_submitted:"送显",gpu_not_submitted:"未送显"', script)
         self.assertIn("前沿技术启发", script)
         self.assertIn("application_to_current_problem", script)
-        self.assertIn("每个视角使用独立表格", script)
+        self.assertIn("function lensTables", script)
         self.assertNotIn("版本级系统证据矩阵", script)
         self.assertNotIn('${esc(item.algorithm||"")} · ${esc(item.statistical_unit||"")}', script)
 

@@ -25,6 +25,73 @@ using I=std::int64_t;
 
 
 namespace {
+void test_runnable_origins_and_same_cpu_witnesses() {
+    auto store=std::make_shared<facts::Store>();
+    store->names[10]="target";store->names[20]="worker";store->names[21]="other_cpu";
+    store->states[10]={{0,10,1,2,0,1},{10,30,2,3,0,2},{30,40,3,4,0,1},
+        {40,50,4,5,-1,3},{50,70,5,6,0,2},{70,90,6,7,0,1}};
+    store->states[20]={{10,30,8,9,0,1},{50,70,12,13,0,1}};
+    store->states[21]={{0,90,10,11,1,1}};
+    // Match Store's parser contract: sched_wakeup=1, wakeup_new=2, waking=3.
+    // Kind 0 is not a recorded ready endpoint and must not confirm a wakeup.
+    store->wakes[10]={{50,20,10,40,4,5,3,1,false}};
+    SourceSet sources;SourceEntry source;source.owner=store;source.store=store.get();
+    source.descriptor=Value::object();source.descriptor["source_id"]="runnable-observations";
+    sources.entries.push_back(source);Value policy=Value::object(),budget=Value::object();
+    std::uint32_t cancelled=0;ControlView control{&cancelled};
+    auto query=make_scope_queries(sources,policy,budget,control);
+    ScopeRequest request;request.source_index=0;request.tid=10;request.profile="all";
+    request.ranges={{10,0,90}};
+    auto result=query->query(request);assert(result);
+    const auto& detail=result->metadata.at("runnable_observations");
+    assert(detail.at("measured_runnable_ns").integer()==40);
+    assert(detail.at("same_cpu_running_union_ns").integer()==40);
+    assert(!std::get<bool>(detail.at("causal_claim").data));
+    const auto& episodes=detail.at("episodes").items();assert(episodes.size()==2);
+    assert(episodes[0].at("ready_origin").text()=="switch_out_runnable");
+    assert(episodes[1].at("ready_origin").text()=="wakeup");
+    assert(episodes[1].at("waker_tid").integer()==20);
+    for(const auto& episode:episodes) {
+        assert(episode.at("ready_to_run_ns").integer()==20);
+        assert(episode.at("preemption_status").text()=="unresolved");
+        for(const auto& witness:episode.at("same_cpu_running").items())
+            assert(witness.at("thread_id").integer()==20);
+    }
+    request.ranges={{10,55,70}};
+    const auto clipped=query->query(request);
+    const auto& partial=clipped->metadata.at("runnable_observations").at("episodes").items();
+    assert(partial.size()==1&&partial[0].at("ready_to_run_ns").null());
+    assert(partial[0].at("ready_origin").text()=="scope_started_after_ready");
+    request.ranges={{10,0,20},{10,20,90}};
+    const auto divided=query->query(request);
+    assert(divided->metadata.at("runnable_observations").json()==detail.json());
+    request.profile="none";
+    assert(query->query(request)->metadata.at("runnable_observations").null());
+    for(const bool duplicate:{false,true}) {
+        auto changed=std::make_shared<facts::Store>(*store);
+        if(duplicate)changed->wakes[10].push_back(changed->wakes[10].front());
+        else changed->wakes[10].front().kind=3; // sched_waking is not a ready endpoint.
+        SourceSet altered;auto entry=source;entry.owner=changed;entry.store=changed.get();
+        altered.entries.push_back(entry);auto altered_query=make_scope_queries(altered,policy,budget,control);
+        request.profile="all";request.ranges={{10,50,90}};
+        const auto result=altered_query->query(request);
+        const auto& episode=result->metadata.at("runnable_observations").at("episodes").items().front();
+        assert(episode.at("ready_origin").text()==(duplicate?"ambiguous_wakeup":"waking_only"));
+        assert(episode.at("ready_to_run_ns").null());
+    }
+    auto limited=std::make_shared<facts::Store>(*store);limited->states.clear();limited->wakes.clear();
+    for(I i=0;i<66;++i) {
+        limited->states[10].push_back({3*i,3*i+1,1,1,0,1});
+        limited->states[10].push_back({3*i+1,3*i+2,2,2,0,2});
+        limited->states[10].push_back({3*i+2,3*i+3,3,3,0,1});
+    }
+    SourceSet limited_sources;auto entry=source;entry.owner=limited;entry.store=limited.get();
+    limited_sources.entries.push_back(entry);
+    auto limited_query=make_scope_queries(limited_sources,policy,budget,control);
+    request.ranges={{10,0,198}};const auto capped=limited_query->query(request);
+    const auto& cap=capped->metadata.at("runnable_observations");
+    assert(cap.at("episodes").items().size()==64&&std::get<bool>(cap.at("truncated").data));
+}
 void test_complete_drawing_directory_is_independent_of_preview_cap() {
     using namespace perfsage::facts;
     auto store=std::make_shared<facts::Store>();
@@ -111,6 +178,7 @@ void result_transport_codec_cases() {
 }
 
 int main() {
+    test_runnable_origins_and_same_cpu_witnesses();
     test_complete_drawing_directory_is_independent_of_preview_cap();
     result_transport_codec_cases();
     try {

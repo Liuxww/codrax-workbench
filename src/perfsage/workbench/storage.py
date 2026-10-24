@@ -54,7 +54,7 @@ def _acquire_write(db, cancelled):
         from .contracts import WorkbenchError
         raise WorkbenchError('cancelled', 409)
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 TABLES = [
 '''CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
  enabled INTEGER NOT NULL DEFAULT 1,admin INTEGER NOT NULL DEFAULT 0,must_change INTEGER NOT NULL DEFAULT 0,
@@ -167,6 +167,11 @@ class Store:
                     elif row['status'] in ('accepted','queued','ready'):enqueue(db,row['id'],row['control_revision'],'start')
                 db.execute('PRAGMA user_version=5')
             for statement in WRITE_INDEXES:db.execute(statement)
+            from .upload_session_storage import initialize as initialize_upload_receipts
+            initialize_upload_receipts(db)
+            from .report_index import initialize as initialize_report_indexes
+            initialize_report_indexes(db)
+            if version<6:db.execute('PRAGMA user_version=6')
         return self
 
     @contextmanager

@@ -40,7 +40,7 @@ def trace_result(calculation, manifest):
         _object(calculation[field], 'native '+field)
     for row in calculation['decisions']:
         _required(row, ('id','action','outcome','reason'), 'native decision record')
-    from .native_preview_projection import project_previews
+    from .native_preview_projection import project_previews,PreviewRows
     result=project_previews(calculation)
     for field, expected in (('engine',ENGINE_VERSION),('report_contract',REPORT_VERSION)):
         if field in result and result[field]!=expected:
@@ -50,12 +50,14 @@ def trace_result(calculation, manifest):
     result['run_id']=manifest['run_id']
     config=manifest['config']
     from .publication_metadata import source_collection_advice, native_limitations
+    workflow_findings=(result['findings'].workflow_rows() if isinstance(result['findings'],PreviewRows)
+                       else result['findings'])
     result['sources']=source_collection_advice(result['sources'])
-    result['limitations']=native_limitations(result,config)
+    result['limitations']=native_limitations(result,config,findings=workflow_findings)
     # Pure workflow presentation: build consumes already-computed decisions,
     # groups and coverage. It cannot open facts or produce a new root cause.
     from .task_graph import build
-    result['task_graph']=build(result['sources'], result['findings'], result['decisions'],
+    result['task_graph']=build(result['sources'], workflow_findings, result['decisions'],
         result['groups'], result['optimizations'], config.get('constraints'), result.get('codrax'),
         result.get('fragment_inventory'), result.get('io_conversion'),
         patterns=result.get('cross_frame_patterns'), representative_plan=result.get('representative_plan'),

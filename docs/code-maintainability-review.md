@@ -1,5 +1,143 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-24 根因修改使用最新构建完成定向验收
+
+直接验证已有最新构建8cf30198e941346e8ad6b88a8713314cfd2ecd2df5d1f365b79cdf873e6690f3，
+没有重建DLL。13份关键源码、行为用例及原优先级夹具与构建快照相等，验收后摘要复核
+不变；测试进程memory_maps与ABI身份确认实际加载该库。96项实际原生ABI回归全过，
+0失败／0跳过，覆盖频率供给、完整性、呈现、Fence、启动优先级和Buffer依赖。
+
+同构建82个生产对象逐项校验，使用共享CRT编译两个原生行为程序，均通过。包含任意
+域数量、相邻范围、迁核与收益守恒，以及Runnable来源、裁切、重复唤醒、waking-only、
+同CPU见证和64片段截断。两份本机原始SYS覆盖3901／3838线程窗口，频率总收益及
+限频／提频分项与前次已验证记录完全相等，输入摘要未变；跨线程和不作整帧影响。
+本次域索引约3.18／2.23ms，仅为单次本机测量，不外推4000份吞吐或整体提速。
+
+真实样本仍为3个推断域，没有明确policy／硬件最高频声明；not_reported不证明无损。
+未修改旧断言或冻结预期，未改本轮业务代码。当前8765无监听，未重启或切换服务；
+不能把本次产物验证写成正在运行的服务已加载。完整凭据和范围见
+`G:/codrax_test/outputs/root-cause-verification-20261024/VALIDATION.md`及validation-summary.json。
+
+## 2026-10-24 追问复用现有知识
+
+定位到LangChain追问未使用已有performance_knowledge/research_knowledge，且部署遗漏资料。
+本次共用既有机制卡、优化必要检查和有界摘录；项目资料与研究资料共享检索实现，
+不新建向量库、知识服务或独立规则。补齐标准安装data-files和固定文档定位。
+机制/项目说明与实测报告继续分开引用，不用研究猜测覆盖原生结论。
+实际多轮验证与本机配套部署见 `inquiry-knowledge-integration-20261024.md`。
+
+## 2026-10-24 继续先补调度与呈现代码，集中验收暂后
+
+按用户“先改，不等构建”推进。C++共用范围查询补有限的Runnable事实观察：唤醒完成／
+切出仍可运行／只有waking／重复唤醒／范围内截断分别表达；只对完整就绪端点给出
+Ready到Running实测时长，同CPU运行贡献使用既有interval_union去重。未证明亲和性和
+抢占时保持未知，不提升原根因，也不把观察再次加入影响总数。64片段／20候选／64见证
+显式截断，沿priority_detail和resource_context发布。新增原生行为用例保留所有旧断言。
+
+另修FrameTimeline正向呈现未检查源采集损失的缺口：共用FramePresentationIndex复用
+既有完整性门禁；有损失时保留已采集SurfaceFrame但不宣称已呈现。新增实际原生入口的
+SQLite损失0／3行为用例。调查身份46，契约与UML权威说明同步，Python不实现决策。
+本轮尚未完成构建／行为执行／本机Trace验收，不据旧构建结果声称已验证或已部署。
+已完成Python语法、UML JSON和04内核图生成校验（178类／1图），本轮相关文件
+diff空白检查通过；新增用例另覆盖裁切、相邻范围、waking-only、重复唤醒和64片段截断。
+设备未采集的目标可见性、OH事务→node和私有桥身份仍缺现场事实，不以假想事件解析
+或时间相近替代；4000份吞吐和服务切换也未据此完成。
+
+## 2026-10-24 来源驻留修改与补验
+
+串行来源注册和驻留计数两处同期修改已纳入本轮源码构建范围，补充单／四 worker
+启动证据、淘汰、恢复中取消、同请求重试、资产损坏与修复及原生租约计数测试。
+按用户决定继续并行修改、按固定快照验收：81 个生产模块重编译、26/26 原生 smoke
+通过；本轮 46 模块 Python 620 passed、0 skipped，JS 17/17，保存报告回放一致。
+逐项关闭本轮 10 项 Python 失败，区分测试维护与包装层、SQLite 元数据遗漏、Windows
+静态 CRT 文件句柄污染三类实际缺陷；采用标准共享 CRT，保持回执大小和 SHA 严格校验。
+源码绑定与冻结哈希均通过。未重生成冻结基线，未调整首因顺序或统计口径，未部署。
+并行后续变化在 verification.json 单列，不宣称当前整个工作树或所有历史测试已通过。
+当前状态及产物依据见 [来源驻留验证记录](source-residency-validation-20261024.md)。
+
+## 2026-10-24 Fence 边界核查与频率影响计量
+
+Fence 原失败的窗口终点为1.050秒，夹具第一帧结束于1.100秒。既有完整帧准入契约及
+`unit_scopes` 的 `frame.end > end` 排除条件一致；执行固定回看不保证找到候选。
+本轮没有再修改生产选帧或旧断言，用实际原生库复验已有三组边界，分别要求0、1、1帧。
+这项闭环依据是原契约与事实边界，并非把原失败改称生产缺陷已修复。
+
+影响计量审查确认限频／提频慢分项互斥且包含于总收益，依赖贡献按已测范围有界，
+解释合并不把各条时长直接相加。新增C++行为在已验证旧生产对象复现一个具体缺陷：
+连续Running按首尾相接范围切分后，前段看不到同段的后续提频点，导致提频归因减少。
+`CpuFrequencyDomains::supply` 现以原有顺序遍历连接相邻范围；真实空隙不连接，重叠
+仍拒绝，原调度状态边界保留。跨两个域使用各自参考频率，重复限频记录不增加收益；
+分项纳秒舍入余量归于未解释部分，保持总收益守恒。不更改原首因排序和其它统计口径。
+
+调查身份45明确标识本次归因修复；ABI、事实缓存和类接口不变，无需新增UML类型。
+产物、修复前失败及验证日志位于 `G:/codrax_test/outputs/cause-impact-20261024/`。
+
+## 2026-10-23 报告 18 项既有失败闭环
+
+逐项复现并区分过时断言、合成 Trace 身份冲突、测试替身接口和实际展示缺陷，
+详见 [18 项核查记录](report-failure-closure-20261023.md)。未重生成冻结报告基线，
+未调整根因顺序、统计口径、短帧调查范围或启动 10 ms 准入门槛。
+原生构建另修启动证据的 SourceLease 持有，验证多来源淘汰、恢复和既有证据预算。
+测试与构建产物均位于 `G:\codrax_test\outputs\failure-closure-18-20261023`，
+最终结果：原 18 项全部通过，Python 414 passed、JavaScript 17/17、原生 smoke
+24/24；真实保存报告回放一致，冻结哈希不变。构建后同期修改的两个来源驻留文件
+未纳入已验证快照，详见逐项记录和 verification.json；未部署或重启服务。
+
+## 2026-10-23 根因：优先级子因、采集完整性与调频声明
+
+- 原 `sleep_priority` 启动原生测试在 22ff14ce 构建复现：期望 priority_insufficiency，
+  实际被依赖绑定替换为 priority_inversion。只修 C++ 绑定，保留已确认具体 worker 子因，
+  父等待见证另存；未知／通用调度结论仍允许原父上下文细化。未修改旧测试或冻结预期。
+- 新增 TraceSourceMetadata 原生接入／门禁函数；解析事实与根因决策分开，最终发布只依赖
+  窄的完整性回执。文本头、SYS 注释／33号文本元数据、SQLite metadata 捕获的 sysfs
+  related_cpus/cpuinfo_max_freq 进入共用域索引；不读取分析主机 sysfs，不把 scaling_max
+  当硬件最大值，不把 policyN 当代表 CPU。冲突拒绝；缺少明确字段继续 inferred/unknown。
+- 采集损失与连续调度覆盖分别表达；文本丢失／缓冲覆盖、SYS 残缺页、官方导出及 Perfetto
+  丢失统计进入 source 范围回执。累计计数扣除 begin；补充原始数据不能清除已有损失。
+  共用查询及最终补充解释发布均约束结论：保留已知时长与首因身份，降为 insufficient。
+  明确跳过／解析失败的已知事件同样进入完整性回执；门禁保持可选字段缺省，不补 null。
+  未报告计数为 not_reported，不能宣称采集无损；结构与时钟错误仍拒绝接入。
+- 原生 ABI、事实 v4 布局保持；业务证据变化显式升级 parser_generation=7、调查版本44。
+  已有物理事实恢复不得绕过新证据。UML 权威模型及04内核图同步。
+- 验证产物统一在 `G:\codrax_test\outputs\root-gap-20261023`。新增原生单元用例先在旧库
+  运行，原8项均复现缺口；两份本机原始 SYS 首轮原生解析确认没有明确策略／硬件最大
+  声明，不能标成元数据确认域。最终构建、回归及本机验证以该目录最终验证摘要为准。
+- 最终冻结构建 SHA-256：`e7c1d73829c587b3117b42c6c57966197e0b792eccafb1e00f9698795bbdd5f0`。
+  定向51项（含新增16项）全过；单次扩展回归75过、1项既有Fence回退回执失败、0跳过，
+  后者已在旧22ff14ce库复现。3个C++行为程序及来源适配集成通过；来源适配原生测试
+  仅改用公开event_rows读取紧凑事实，原inode／来源／恢复断言未改。
+  两份原始SYS覆盖3901／3838线程窗口、域数均3、输入哈希不变；原生域索引约
+  2.71／1.56ms（单次本机样本，不外推4000份吞吐）。本轮未切换服务。
+  当前工作树存在其它窗口后续的并行修改，记录列明与快照的差异，不冒充最新整个
+  工作树的完整发布验收；本次结论与凭据见completed/VALIDATION.md及validation-summary.json。
+
+## 2026-10-23 报告低风险精简与按需对账
+
+本轮仅修改 Python 报告投影和发布编排。启动单侧／双侧入口不再渲染优化建议；
+普通、操作、Fence 的方案载荷、样本方案状态、根因方案与就绪度扫描移除，报告元数据
+不再保留方案目录。源码参考保留位置与依据，只去掉隐藏的修改方向和验证建议。
+旧模板的空容器／空 action 保留兼容，原始分析中的方案不裁剪。未改 C++ 决策、
+第一根因及顺序、统计、匹配、预算、缓存、完整检查点和可展开证据。
+
+正常发布和成功恢复不再生成／补齐 reconciliation.json；任务图将其标为
+not_requested，render 直接依赖分析提交。需要对账时显式调用既有
+perfsage.vnext.reconciliation.build_reconciliation(run_dir, output=None, feedback=None)，
+保持脱敏、反馈校验、流式原子写入，且不改写 analysis.json。旧对账包不删除。
+
+验证产物位于 G:\codrax_test\outputs\report-pruning-20261023。Python 去重汇总 298 项：
+280 passed，18 项历史失败；这些失败用修改前源码及同一原生库复现，涉及旧页面断言、
+原生 Buffer／Fence 和 IO 场景，不改业务规则或冻结基线来消除它们。定向合同门禁
+79 passed（含实际原生发布／成功恢复），JavaScript 10/10 通过，UML 171 类／报告历史
+视图生成验证通过。11 份冻结报告的既有哈希保留，仅对 formal/comparison/startup/mixed
+四个夹具的两个固定 action 位置验证为空后恢复历史视图，其余字段严格比较；增加缺失、
+类型和非空反例，未重生成基线。已保存真实结果在禁止重新分析／读取 Trace 的条件下
+完成新旧报告回放：剔除明确暂停字段后的完整报告数据相同，原分析与显示快照哈希不变。
+
+原生验证显式使用 G 盘 ab50655e03201623 构建；本轮没有 C++ 或 ABI 变化，不另建内核。
+尚未部署／重启服务，也未批量改写已有报告。部署沿用现有成套发布、来源回执和启动
+校验流程；已有 HTML 需显式重绘才采用新展示。回退到上个配套发布目录即可，无数据库
+或检查点迁移；已有分析和对账包仍可读取。后续 case 最终结果持久化方案仍未实施。
+
 ## 2026-10-23 接入数量上限与错误区分
 
 按多组 4000 份数据持续接入需求，将共用默认 max_files 从 10000 提高至 100000，
@@ -55,7 +193,7 @@ SHA256、发布门禁和原子提交；原检查点 codec、资格清单、来�
 实际任务 job-fdcb1188e8fc4b39966cfc6b40184208 完成、analysis_status=succeeded、
 sources=observed，analysis.json 与 report.html 已发布，tracebacks=0、failed_stages=0。
 检查点／原生顺序清单记录的 DLL 哈希与上述最终发布一致。记录见
-service-deployment.json 与 service-final-verification.json。未自动打开报告。
+service-deployment.json 与 service-final-verification.json。未自动打开报告，未推送本轮修改。
 随后 MCP 自动发现版本再次发布，已核验其继承相同最终 DLL 与本轮五个 Python 文件，
 392 文件清单、stream/所有权能力及 health 均通过，见 service-current-verification.json。
 
@@ -163,21 +301,6 @@ Python 投影与组装 native-tool-updates/1；不复制内核决策。补充实
 预取背压与28槽位7单元行为测试。生产瓶颈尚需服务器原始日志，合成测试不外推670源
 运行耗时。现有未提交报告／共享目录修改保留，冻结输出基线不重写。
 
-## 2026-10-23 汇总内存与检查点体积（用户选择方案 01、02）
-
-- Python 新增只读离线字段体积工具，C++ 修改原有汇总实现；未把分析规则迁回 Python。
-- 确认原实现先将全部 receipt＋analysis 展开并保留，再构造全局结果。新增私有已验证
-  字节快照和同步 analysis 字段读取视图，完整单元按阶段释放；正向证据索引不再保存
-  每条 finding 的大 result／等待树／事实。完全重复快照按实际字节核对，非仅凭散列。
-- 不裁剪结果或恢复字段，不改变匹配、预算、身份、去重和校验顺序；原检查点保持可读。
-  有界路径覆盖多单元原生 Trace 文件收据；单输入、派生旧收据和 startup/window 未扩大改造。
-- 用户测试目录的实际双侧样本为 2 份 Trace、11 条 findings、100,005,478 字节检查点；
-  发现两处 budget_receipt 各 18,034,737 字节完全重复。嵌套字段体积不可相加，未据此实施
-  方案 03 的持久结构改造或删除证据。原始文件与私人配置不进入提交。
-- 规模合成输入、实际样本和完整旧／新库结果对照、取消／恢复／清理及已知失败复现
-  均记录到 outputs/reduce-memory-20261023；最终数字以 verification.json 为准。
-  额外临时磁盘 IO 与最终结果本身的内存仍是交付限制，不宣称生产批次已解决全部内存风险。
-
 ## 2026-10-22 集中操作 TXT 文件名绑定
 
 修复共享输入只按目录就近选择操作文件导致工程集中 TXT 未传给工具的问题。
@@ -221,6 +344,22 @@ skip为既有平台符号链接限制。追加缺失版本仍可放弃清理、�
 通过，定向diff --check通过。不涉及C++职责／ABI／根因规则／缓存版本；未推送、
 重启服务或改动内部真实数据与配额。既有前缀IP匹配、报告等未提交修改原样保留。
 
+## 2026-10-22 带前缀来源名称的服务器IP匹配
+
+用户确认内部来源label在IP前有业务前缀，原句仅提供IP。原规则只按完整名称或显式
+物理前缀匹配，因此即使目录已登记仍返回未匹配。保持输入接入职责在Python：
+resource_context从已登记label提取有效IPv4，只有用户明确引用该IP共享路径／服务器
+句式时才装入既有aliases；不改登记名称、不从挂载路径末级名猜主机。相同IP对应多根
+保留歧义，完整名称仍可明确选中。明确来源优先于默认30项截断；label本身含服务器
+后缀时不要求重复写两次。未匹配提示说明完整名称与IP别名的规则。
+
+新增前缀／完整名称、重复IP、30项之外明确来源、服务器后缀、非法IP与allowlist测试，
+扩展真实合成HTTP原句→定位→准备测试覆盖带前缀label。相关五组最终194 passed
+（60.72s）；此前一项零秒搜索预算在Windows同tick内未触发，改为deadline相等即
+耗尽，保证不执行零预算查询。新增允许名单拒绝场景另行定向复验。同步契约、迁移
+说明及权威UML，159类／8视图生成通过，定向diff --check通过。
+未涉及C++规则、ABI、Trace数据或私人配置；未推送、未重启或部署内部服务，无法
+据本地回归宣称已在内部现场生效。内部原版本可先使用列表中的完整来源名称。
 
 ## 2026-10-22 18441c0a 普通提升与差异取证顺序
 
@@ -270,7 +409,6 @@ shared_directory_kind只接纳hitrace/.sys，原过滤条件未被本次修改�
 completed、数据集ready。记录outputs/workbench-local/server-wording-http-prepared-20261022.json。
 未提交实际根因分析任务，旧失败附件记录未删除或改写。
 
-
 ## 2026-10-22 共享来源“服务器的目录”自然语言识别
 
 输入接入继续由 Python 负责。在 assistant_intents.directory_candidates 共用分词点加入
@@ -291,7 +429,6 @@ global/trace/DH_ADB123/ABC123_20261009005342。补全相对路径的“服务器
 返回正确来源、trace分析及review配置门禁，目录浏览成功（3项）。未提交真实分析任务，
 未更改根路径或增加全目录自动搜索。HTTP验证记录保存在outputs/workbench-local/
 server-wording-http-20261022.json和server-wording-http-full-path-20261022.json。
-
 
 ## 2026-10-22 共享目录分析提交去除历史遍历与重复辅助读取
 
@@ -1808,7 +1945,7 @@ Python 仅编码冻结请求、执行一次并读取最终文档。修正原型�
 
 ## 2026-10-15 Luna 异步端点补充核验及实际原生路径
 
-3项提案36段证据、输入契约39段外部证据逐段与固定HiTrace/官方Gitee SmartPerf commit/blob核验一致；两项旧PerfSage工作树引用仅为历史上下文。沿原演进门禁登记，source_verified不等于发布。详情位于 luna-r03-ffrt-endpoint-followup/codex-implementation.json，原始三份研究未修改。
+3项提案36段证据、输入契约39段外部证据逐段与固定HiTrace/官方Gitee SmartPerf commit/blob核验一致；两项旧codrax工作树引用仅为历史上下文。沿原演进门禁登记，source_verified不等于发布。详情位于 luna-r03-ffrt-endpoint-followup/codex-implementation.json，原始三份研究未修改。
 
 C++ trace_lexer在同次扫描保留原始S/F到既有resource section，不因无Begin或旧span配对失败而丢失观察。compact与旧文本入口只运输原文，官方DB入口补回cookie/exact name/DB行引用；不把callstack行当原始行号。新增create_observed与async observation ABI 1，C++做完整signed int64解析、点/区间校验、一次注册索引及半开查询；名称/原cookie由有界结果访问器交付，句柄释放前复制完。输出观察而非新ready/terminal/等待根因，未重写Python配对规则、推断生命周期或做低位gid关联。共用scenario/FFRT上下文已接入；首根因/五状态/调查预算不变。
 
@@ -3045,7 +3182,7 @@ M01 统一索引结果与外存报告入口，移除发布后全量 findings 展
 
 - 对话通过 performance_knowledge 的有界检索组合公开机制、Trace验证方法和既有 KnowledgeRegistry 优化约束；不修改或另写根因检测规则，不序列化原始 Trace。
 - 通用机制问题与指定报告问答分流，通用追问保留上下文，不因缺少任务而要求选任务。指定报告继续授权、摘要取证和引用校验，公开知识不冒充实测证据。
-- 来源核对 AOSP 图形架构与同步框架、Perfetto FrameTimeline、OpenHarmony 常用Trace/FFRT、Linux ftrace 与安卓启动资料；区分商业实现、版本差异和 PerfSage 业务边界。
+- 来源核对 AOSP 图形架构与同步框架、Perfetto FrameTimeline、OpenHarmony 常用Trace/FFRT、Linux ftrace 与安卓启动资料；区分商业实现、版本差异和 codrax 业务边界。
 - 回归覆盖主题命中、平台过滤、预算、复用现有卡、追问、只读路由、真实模型请求载荷及报告事实/机制隔离；没有真实模型质量评测时不宣称已超过通用模型。
 
 ## 2026-10-11：控制台共享 Trace worker 配额
@@ -3201,7 +3338,7 @@ update.py 在原注册检查组合点增加相同项目服务副本的自动登�
 
 ## 2026-10-09 控制台直接源码运行
 
-按用户要求，有意改变部署运行方式：普通账号、systemd、旧布局迁移共用 source_runtime 的窄装配函数，以固定虚拟环境 Python、绝对 PYTHONPATH 和模块入口运行项目源码。基础及 workbench 第三方依赖从 pyproject.toml 提取并记录指纹，首次切换或依赖变化时安装；日常源码更新不构建或安装 PerfSage 包。保留原服务启动参数、数据、账号和工具配置；systemd 更新检查任务、正常停服、完整备份、保存旧 unit、按需更新依赖、重载并健康检查。停服前错误不再附带误导性的“服务保持停止”提示。
+按用户要求，有意改变部署运行方式：普通账号、systemd、旧布局迁移共用 source_runtime 的窄装配函数，以固定虚拟环境 Python、绝对 PYTHONPATH 和模块入口运行项目源码。基础及 workbench 第三方依赖从 pyproject.toml 提取并记录指纹，首次切换或依赖变化时安装；日常源码更新不构建或安装 codrax 包。保留原服务启动参数、数据、账号和工具配置；systemd 更新检查任务、正常停服、完整备份、保存旧 unit、按需更新依赖、重载并健康检查。停服前错误不再附带误导性的“服务保持停止”提示。
 
 普通账号新增 --update，核对已记录进程身份、等待正常退出、备份并重新后台启动；缺少记录时拒绝猜测进程，要求先明确停止原前台/systemd 实例。启动前已记录服务仍活动时不修改依赖。发布 ZIP 直接携带源码、模板、静态资源和原生源码，不包含 runtime、真实 Trace 或私人配置；wheel 为可选发行附件，不是运行前提。常用命令文档同步更新。
 
@@ -4768,7 +4905,7 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 新增 `native/sys_decoder.cpp` 与窄 ctypes 桥接 `native_sys.py`：直接映射原始 SYS，原始页排序/多 CPU 归并、字段解码和有界批量缓冲由 C++ 完成，每批 4096 条；元数据与调度/标记语义复用 SYS 模块，现有事实构建和分析决策保持不变。替换边界是事件迭代器，不是 CLI 或根因策略。没有大型 Trace 的文本转换、中间文本落盘或跨阶段复制；最终 Python 事实与 JSON 缓存仍存在，未承诺整体吞吐目标已达成。
 - 保留事件顺序、线程身份、已知事件计数、错误记录跳过、预算失败和生成器关闭行为。显式 SYS ABI=2 检查防止旧库被按新结构读取；首次本地热重编译产生的新旧 ABI 混用事件测试无效，原日志保留且不计入性能结论。随后独立构建目录验证成功，产物装到项目默认 build。缓存语义版本、根因模板、预算和冻结输出未修改；现有 C++ 缓存身份包含库内容摘要。新增源文件纳入 canonical build、CMake 和安装包。
 - 专项与既有 SYS、查询流水线、库定位回归：108 passed、1 skipped。扩展文本解析测试中 6 项已有 list/tuple 类型比较失败；用 `git show HEAD:src/perfsage/native_trace.py` 在隔离模块中复验同 6 项失败，未修改既有测试或生产输出规避失败。
-- 真实两份 SYS 对照产物在 `outputs/sys-native-comparison-20261010`，不提交真实 Trace。Windows 10、Python 3.8.3、4 物理核/8 逻辑核、约 16 GiB 内存；应用解析缓存未启用、操作系统文件缓存未清空，独立进程顺序执行。官方工具来自用户目录，`-v` 为 4.3.5，命令 `Trace -e SQLite`，数据库记录另行核验。官方导出工作量与 PerfSage 完整事实构建并不相同，不能等同端到端报告耗时。
+- 真实两份 SYS 对照产物在 `outputs/sys-native-comparison-20261010`，不提交真实 Trace。Windows 10、Python 3.8.3、4 物理核/8 逻辑核、约 16 GiB 内存；应用解析缓存未启用、操作系统文件缓存未清空，独立进程顺序执行。官方工具来自用户目录，`-v` 为 4.3.5，命令 `Trace -e SQLite`，数据库记录另行核验。官方导出工作量与 codrax 完整事实构建并不相同，不能等同端到端报告耗时。
 - 样本 A（151.16 MiB，2,840,204 事件）完整事实构建 Python 208.12s / C++ 解码路径 168.22s；完整事实 SHA-256 相同，额外结果校验分别 106.36s/124.77s，不算解析耗时。官方解析 27.26s、导出 19.97s，独立进程墙钟 49.43s；数据库包含调度片段 453,244、线程状态 924,156、调用栈 396,511，非空解析有效。当前原生解码路径仍未追平官方整体速度。
 - 样本 B（124.71 MiB，2,341,843 事件）事件读取含逐条全量摘要校验 Python 125.43s / C++ 83.33s，事件与身份摘要均相同；完整事实构建 Python 175.58s / C++ 125.75s，事实摘要相同，额外校验分别 112.48s/91.81s。官方解析 22.32s、导出 17.60s，墙钟 42.67s，调度片段 345,340、线程状态 720,756、调用栈 322,796，数据库解析有效。最终核验记录在 `validated-comparison.json`，失败试验单独保留，不列入有效样本。后续重点是事实构建与持久化，而不是继续增加根因规则。
 
@@ -5964,7 +6101,7 @@ P4 节点输入后续：runtime.source_materialization 流式交付对象源，a
 2026-10-15 IO／细碎 Running 修正与官方 IO 文档核对完成：
 - 文本 filemap 按完整半开分析范围、同线程收集，dev/ino 不依赖 io_map；真实 IO 调度事实即使文件字段缺失也不再整体变成原因待确认。所有文件预算继续由原生分配器估算。
 - 取消 running_marker_clue 报告根因。新增原生全量已测量函数组机制聚合，仅明确 API 家族命中且累计达既有补充耗时门槛时，追加一个具体机制根因；普通 inflate 诊断不能冒充机制，未覆盖 Running 不分摊。已确认 IO 优先展示，统一根因 ID 去重。
-- 官方资料从 OpenHarmony developtools_smartperf_host 仓库 API 读取并与源码核对，留存在 outputs/trace-streamer-io-research：smartperf_host/trace_streamer/doc/des_tables.md、ide/src/doc/md/quickstart_filesystem.md、quickstart_bio.md、parser/ebpf_parser/file_system_data_parser.cpp、bio_latency_data_parser.cpp、table/ebpf/* 及官方 SqlLite.sql.ts。FileSystem/BIO 需要相应采集插件，路径为字典索引，不能把 file_id/fd/path_id 当作 inode。文档的 read/write 无路径与具体源码可带路径需按实际导出判断；当前本机 bio 表列名为 path，官方部分 UI 查询仍用 path_id，不可不检查 schema 就照抄。PerfSage 当前尚未读取这两类 eBPF 表，不能泛称官方工具没有 IO 文件能力。
+- 官方资料从 OpenHarmony developtools_smartperf_host 仓库 API 读取并与源码核对，留存在 outputs/trace-streamer-io-research：smartperf_host/trace_streamer/doc/des_tables.md、ide/src/doc/md/quickstart_filesystem.md、quickstart_bio.md、parser/ebpf_parser/file_system_data_parser.cpp、bio_latency_data_parser.cpp、table/ebpf/* 及官方 SqlLite.sql.ts。FileSystem/BIO 需要相应采集插件，路径为字典索引，不能把 file_id/fd/path_id 当作 inode。文档的 read/write 无路径与具体源码可带路径需按实际导出判断；当前本机 bio 表列名为 path，官方部分 UI 查询仍用 path_id，不可不检查 schema 就照抄。codrax 当前尚未读取这两类 eBPF 表，不能泛称官方工具没有 IO 文件能力。
 - 新原生库 build/perfsage-frame-io-mechanism-20261015.dll 已构建并显式加载验证；核心 142 项通过，官方适配针对性 2 项通过（XML 分别为 outputs/frame-io-mechanism-core-final.xml、frame-io-mechanism-official-final.xml）。全套混合运行遇到 Windows 进程管道 WinError 5 及 SQLite fixture KeyboardInterrupt，未宣称全量回归通过；独立针对性用例全部通过。没有更新冻结基线。100 个函数组机制扫描与 Python 投影微基准中位约 0.4481ms／调用，不代表端到端性能。
 - 本机官方二进制的文本 filemap 探针：绘制帧导出成功，filemap 计入 other/not_supported，无 dev/ino 字典记录；仅证明本版本的这个通道未导出，不外推到 eBPF 或其他版本。没有自动打开报告、替换默认运行库或重启服务。
 
@@ -6841,6 +6978,7 @@ UML 模型、07-history PUML/DOT/SVG 的全部成员一致，SVG XML 有效；�
 146个文件均存在、无重复且已跟踪。未重建或替换原生库，未打开报告或重启服务。
 提交仅包含明确列出的代码、测试、配置及文档，临时测试目录、依赖和 outputs 均不纳入。
 
+
 ## 2026-10-22 已匹配帧的调度差异根因（有意业务变化）
 
 普通 Trace 的可信 frame_match（baseline_normal / baseline_jank）在原始单帧调查后，
@@ -6892,6 +7030,58 @@ frame_difference_investigation调用的原生参考候选，两项同样复现�
 不能依赖缓存命中时不会再执行的投影回调，也不能更换身份领取另一份等待图预算。
 差异模板读取原生impact_duration_ns展示增量贡献，目标排他Running仍单独显示，
 防止把目标全部耗时当作新增影响；旧单帧模板的默认参数与输出保持。
+
+## 2026-10-22 报告 AI 解读试用撤回
+
+用户评估试用效果后决定暂不加入。已撤回本次摘要生成、报告接入、模板与专用测试，
+现有确定性报告方式保留，原分析与已发布报告不变。独立试用HTML仅保留为历史产物，
+不部署、不默认启用，也不再触发模型调用。
+
+
+## 2026-10-23 汇总内存与检查点体积（用户选择方案 01、02）
+
+- Python 新增只读离线字段体积工具，C++ 修改原有汇总实现；未把分析规则迁回 Python。
+- 确认原实现先将全部 receipt＋analysis 展开并保留，再构造全局结果。新增私有已验证
+  字节快照和同步 analysis 字段读取视图，完整单元按阶段释放；正向证据索引不再保存
+  每条 finding 的大 result／等待树／事实。完全重复快照按实际字节核对，非仅凭散列。
+- 不裁剪结果或恢复字段，不改变匹配、预算、身份、去重和校验顺序；原检查点保持可读。
+  有界路径覆盖多单元原生 Trace 文件收据；单输入、派生旧收据和 startup/window 未扩大改造。
+- 用户测试目录的实际双侧样本为 2 份 Trace、11 条 findings、100,005,478 字节检查点；
+  发现两处 budget_receipt 各 18,034,737 字节完全重复。嵌套字段体积不可相加，未据此实施
+  方案 03 的持久结构改造或删除证据。原始文件与私人配置不进入提交。
+- 规模合成输入、实际样本和完整旧／新库结果对照、取消／恢复／清理及已知失败复现
+  均记录到 outputs/reduce-memory-20261023；最终数字以 verification.json 为准。
+  额外临时磁盘 IO 与最终结果本身的内存仍是交付限制，不宣称生产批次已解决全部内存风险。
+
+
+## 2026-10-23 LibreChat 对话接入第一阶段
+
+新增 workbench/librechat.py 负责受限文本协议和传输；部署脚本负责复用 assistant_model、
+启动与桥接初始化；app 负责鉴权和独立并发上限，web 负责显式 provider 切换与独立会话。
+不向传输层传入 Store、Scheduler 或任务执行器，不解释模型回复为平台命令。
+保留原任务助手功能；无 MCP/Codrax/Trace 数据接入。契约、迁移和应用类图同步。
+行为验证及实际部署状态以 docs/librechat-local.md 和本轮交付记录为准。
+
+
+方案 01／02 最终本机验收：Windows 原生构建及源快照校验通过；263 项组合用例、24 项
+恢复／编排用例通过，另 7 项原有失败在旧库复现，冻结预期未重生成。32 单元合成输入
+峰值 RSS 325.1→42.0 MB（约降 87.1%）；实际双侧样本的重复收据回放 1549.5→804.8 MB
+（约降 48.1%），完整结果与已保存旧库输出一致。回放不是两个独立用例，不外推为
+670 份生产收益；记录中的耗时未隔离整机负载。旧库产物目录在工作中被清理，最终对照
+明确使用此前保存的原完整结果和峰值记录，不重建输出基线。最终原生库保存在 build 下
+带 artifact SHA 前缀的独立文件，未替换默认库、未重启服务、未调整 worker 配置。
+详细证明：outputs/reduce-memory-20261023/verification.json。
+
+LibreChat交付验证：本机原生部署、官方Remote Agent API两轮、原对话框两轮和正式工作台认证聊天均通过；最终34项专项/前端契约与3项Node行为验证通过。首次内部控制器初始化方案因审批拒绝已移除，改由正常管理界面创建Agent后使用公开API接线。模型名变更仍需同步Agent选择；未验收4000 Trace吞吐。详见 docs/librechat-local.md。
+
+## 2026-10-23 Linux LibreChat 服务组合
+
+复用既有 systemd 控制台部署，新增 deploy/workbench-linux/librechat.py 负责一次准备、
+单向服务依赖、健康检查与配置发布。模型调用、Agent 初始化仍委托 scripts/librechat_service.py，
+bootstrap 增加可选 bridge-output，避免以 root 运行上游账号工具或赋予聊天进程写部署配置的权限。
+不改分析内核、批量队列、冻结结果；Linux 实际启停与吞吐待目标环境验收。
+本轮 Linux 编排/配置保护/初始化输出与既有 Linux 部署回归共51项通过，UML应用图生成校验通过。
+开发机没有可用 Linux/systemd，未安装或重启任何目标服务器服务。
 
 ## 2026-10-23 LangChain 嵌入对话框
 
@@ -7052,6 +7242,21 @@ FULL 的逐笔提交同步。参考 SQLite 官方 synchronous 与 WAL 文档，�
 full-sync-old-repro.xml。未部署或重启本机服务；原生库沿用已验证 G 盘产物。
 依据：https://www.sqlite.org/pragma.html#pragma_synchronous 与 https://www.sqlite.org/wal.html。
 
+### 2026-10-23 追问失败步骤与异常诊断
+
+用户反馈公司服务器平台助手正常、stdio MCP 追问每轮返回统一失败。以 HEAD 原实现和真实
+MCP SDK 的不存在命令复现相同提示，确认异常原因被 from None 丢弃；该合成复现不证明
+公司服务器也是命令路径错误，实际 command/args/cwd、账号环境和 Linux 限制仍待现场核对。
+仅调整 Python 对话边界：区分加载、MCP 初始化／清理、模型初始化／调用和工具调用；
+保留原始异常因果链，单一子异常组展开底层类型。日志记录步骤、类型、HTTP 状态及耗时，
+不记录上游正文、URL、工具参数或凭据。IPC 字段、预算、重试、取消、分析规则和原生库不变。
+相关 Agent／真实子进程／stdio 回归 73 passed（209.79 秒）；最终诊断专项 11 passed
+（9.69 秒），两组有重叠，不相加。专项包含 SDK 400/401/403/404/429/500、超时无重试、
+组件加载失败、MCP 初始化失败、真实不存在命令、错误跨进程返回及进程清理。
+测试缓存与临时文件位于 G:/codrax_test/langchain/failure-*；未部署、未重启本机或公司服务，
+未连接真实模型／MCP 或提交分析任务。部署使用既有更新入口；若回退，只恢复本次
+agent_chat.py 修改前版本及配套文档，私人配置和运行数据不改。现场根因尚未确认。
+
 ## 2026-10-23：报告截止与大结果传输修复
 
 用户明确接受少量 Trace 异常，优先在目标时间内产出报告。Python 只处理交付预算、
@@ -7094,6 +7299,504 @@ codec/身份校验保持，输入格式、预算、原子写入和错误／取�
 入口，一项留存下载旧预期保持单列。未修改冻结基线、提交、推送、部署或重启服务。
 契约、权威UML及两个派生视图同步；详情见 docs/batch-efficiency-small-20261023.md。
 
+
+# 2026-10-23：按 CPU 调频域统一供给不足、限频与提频慢
+
+- C++ CpuFrequencyDomains 在源查询代内复用只读数值时间线；显式策略成员优先，缺失时以
+  完整变化序列、500us 内同步和唯一限频代表核推断，未知归属隔离。支持任意域数与非连续
+  CPU 编号；各域独立参考频率及来源，不用全局最高频折算其他域。
+- 代表核上限按域传播，第一条低上限和重复上报持续生效；普通责任范围补回非 Running
+  墙钟，普通/差异帧优先使用实际业务阈值。源模型输出互斥限频/提频慢/未解释收益。
+  缺频点不缩短，非绑定上限只保留候选观察，不能冒充优化收益或隐藏线程负载观察。
+- 补充来源在共同生产与最终发布两处复用同一频率模型资格，避免被整帧贡献门槛再次丢弃；
+  未量化上限观察按未知收益排序。CPU 供给不足的原 Running 优先顺序保留，来源影响不与
+  总影响相加。Python 只更新调查身份43与构建清单，没有实现后备决策；数值 ABI 未变。
+  契约、迁移与权威 UML 同步，04-kernel 图册重新生成并通过模型验证。
+- G盘 LLVM C++17 -O3/-Wall/-Wextra/-Werror 完整库构建成功，源码/头文件摘要与最终制品
+  核验一致。新增7项实际 native unit 场景全通过，覆盖普通帧/启动、150ms/100ms Running
+  整帧折算83.333ms、异域5GHz隔离、代表核上限、限频后提频互斥来源、非绑定观察及不隐藏
+  线程负载。5个同生产对象链接的C++专项全部通过；动态域专项覆盖1/2/3/4/9域、非连续核、
+  歧义/失同步拒绝、首点/重复/carry-in、半开边界、80%覆盖、跨域迁移、取消与范围重叠拒绝。
+- 定向回归66项：65 passed、1 failed、0 skipped。唯一失败为已有 sleep_priority 启动夹具
+  期望 priority_insufficiency、实际 priority_inversion；用修改前运行库同样复现，未修改
+  该冻结夹具或扩大到无关优先级规则。旧库另复现反事实丢失非 Running 与跨域参考混用。
+- 两份本机不同内容原始 SYS 通过实际 C++ 解码/索引/全部线程查询，均识别0-3、4-9、10-11
+  三个 inferred 域，代表0/4/10，观察参考频率1.55/2.18/2.30GHz；非硬件最高频声明。
+  分别校验3901与3838个线程范围的来源收益不超过总收益，原始文件SHA保持不变。
+  性能仅记录单源索引与诊断查询，未清空OS缓存，不声称4000份吞吐验收。
+- 所有库、日志、pytest缓存/临时目录在 G:/codrax_test；本机pytest目录mode0700的ACL问题
+  仅在测试启动器中使用继承权限隔离，产品目录权限实现未改。无Python回退、不自动打开报告、
+  不提交真实Trace/私人配置、不覆盖其他会话修改、不替换运行库或重启服务。
+  最终产物及证据：G:/codrax_test/outputs/cpu-domains-20261023/completed/
+  perfsage_vnext.dll、validation-summary.json、regression.xml、real-native-validation.log。
+
+## 2026-10-23 报告契约收口与批次 B 首轮验证
+
+记录见 [报告契约收口与批次 B 首轮](report-contract-closure-and-batch-b-20261023.md)。
+三项报告失败以精确历史兼容与当前展示合同收口，独立报告 63 passed，定点联合检查
+202 passed；两份冻结文件与 11 份当前报告哈希不变。批次 B 首轮落实旧 attempt 映射
+门禁、次级异常保留、构建回执配对和实际服务环境 preflight。另四项既有真实引擎集成
+差异在修改前控制面复跑仍失败，单独保留，不纳入报告例外。完整 B 的不可变发布／
+成套回退与 Linux 现场验收未完成；未部署或重启真实服务。
+
+## 2026-10-23 显式版本清理不阻塞调度
+
+实际调用链原为 `Scheduler.tick → cleanup_finished → PublicationGate → unlink`。
+一次显式版本释放的慢文件删除会占用 dispatcher guard，使后续任务准入和新取消观察等待；
+仅限制每轮 8 个数据集不能限制单数据集耗时。原失败清理没有保存 `examined_at`，前 8 个
+持续失败还会占满以后每轮的候选集合。
+
+本轮把版本清理接入已有 `ResultCleanup` 唯一后台 sweep，复用标准库线程，不增加工作
+进程、队列或第三方调度依赖。保持每轮 8 个、sweep 完成后 60 秒间隔；请求为异步释放，
+已有慢维护会继续延后下一轮，不承诺立即释放。尝试前持久化轮转时间；单数据集异常隔离，
+记录原始原因、因果链与耗时。原明确授权、gate 内重新读取、写事务快照复核、路径所有权
+和先 tombstone 后删除不变。数据集之间、gate 后和逐文件前检查停止；中途保留恢复状态。
+
+有效证据均在 `G:/codrax_test/outputs/capability-gap-20261023/runtime-cleanup/`：
+
+- `focus.xml`：显式 F 盘源码、G 盘 Python 3.8.3，9 passed（172.62 秒）。覆盖真实慢
+  unlink 不阻塞准入/新取消、失败批次轮转、文件间停止与恢复、gate 后停止、唯一后台执行
+  与有界关闭、单数据集错误隔离、等待 gate 后撤销授权/新增活动任务的复核。
+- `neighbor.xml`：随后串行验证既有 `test_workbench_version_lifecycle.py`、
+  `test_workbench_result_cleanup.py`、`test_version_release_contention.py` 与
+  `test_result_cleanup_scaling.py`，70 passed（64.97 秒）；没有重跑已通过专项来增加计数。
+- `baseline-source.xml`：只读 Git HEAD 原函数装入独立进程，前两项分别在“准入等待删除”
+  和“dispatcher 留在清理”断言失败。该次第三项先命中新诊断字段缺失，不作为公平性证据；
+  finally 还包含新维护调用与旧签名不匹配的次级日志，不作为根因。
+- `baseline-fairness.xml`：同样显式 F 盘源码，单独恢复原清理函数；第 9 个数据集在两轮
+  清理后仍存在，预期公平性断言失败（1 failed、8 deselected，5.58 秒）。早期导入旧安装
+  包或被中断的运行均不计入有效验收。
+
+退出审查：`ResultCleanup.tick` 在已停止、线程存活或间隔未到时不启动 sweep；生产调用
+仍由 `Scheduler.guard` 串行触发，不并发叠加。`close` 沿用 5 秒有界等待且先标记 stopped，
+阻塞中的单次系统 IO 可能仍存活；返回后逐步停止，不声称强制中断文件系统调用。该修复
+没有解决整个任务的其他慢 IO，也不代表真实 4000 份 Trace、内存峰值或 Linux 现场验收。
+
+部署需按既有流程配套更新三个 Python 模块并在维护窗口重启服务；无需 C++ 重建或库迁移。
+回退只恢复本次三模块增量的上一配套版本，不能覆盖其它在途改动；新增清理元数据兼容，
+已明确授权且完成的文件删除不可回滚。本轮未部署、重启服务、处理真实 Trace 或打开报告。
+
+## 2026-10-23 明确结论旁的未确认占位展示修复
+
+报告的 append_explanations 清理发生在原生补充及最终标题投影前；finalize_conclusions
+原来只合并未明确占位，因此明确结论与占位仍会共存。修改限定为 Python 发布投影：
+最终列表存在明确结论时去掉占位行，把它们的 evidence、evidence_details 和已有
+unresolved_details 去重放进排序、五条截断后的可见行“完整调查记录”。只有候选或
+未明确结果时保留原展示。原主因未展示时 primary_rank 仍为 0，不把标记转移给其它根因。
+原始 findings、hypotheses、根因身份、已确认结论证据与影响量、概览及人口统计不改；
+超限 omitted 仅计算被展示上限截断的行，隐藏占位不再占名额。不涉及 C++ 计算职责，
+没有新接口、字段、类关系、依赖或缓存版本，复用既有原生占位识别与前端折叠详情。
+
+先复现再验证：tests/test_report_unresolved_details.py 的 9 项用修复前收口函数全部失败，
+修复后全部通过。覆盖后追加原生明确结论、最终标题 below_threshold／not_quantified
+降级、多条占位及完整调查文本保留、排序／截断、原主因标记、unknown-only／candidate
+保留、adapt 调用链原根因及概览统计、输入不变，以及真实 report.js 折叠详情和转义。
+tests/report_quality.test.cjs 亦通过。相关输出为 G:/codrax_test/outputs/ 下的
+report-unresolved-before-final.xml 和 report-unresolved-final.xml；使用 F 盘源码、
+G 盘 Python 和已部署原生 DLL，没有 Python 回退，缓存及临时产物均在 G 盘。
+
+相邻六文件回归初轮为 53 passed、6 failed：2 项原生等待测试命中原生构建摘要与当前
+工作树不一致，3 项短帧测试的 KnownShortWork supported 断言失败，这 5 项在旧报告
+函数下同样失败；相同六文件集合的旧函数对照为 46 passed、5 failed、10 deselected
+（排除新增用例和已调整的展示上限用例），输出 report-unresolved-neighbor-baseline.xml。
+初轮另 1 项冻结报告契约 paused action 断言失败未复现：最终将新增 9 项与完整报告
+契约 6 项同进程联合验证，15 passed，见 report-unresolved-contract-final.xml；冻结
+基线没有重新生成，不将初轮瞬态失败认定为已修复。上述原生相关旧失败仍在。这些结果不宣称
+当前原生源码全量验收通过，不代表实际 Trace 或 Linux 现场验证。
+
+部署只需按现有发布流程更新 report_conclusions.py 并重新发布报告，无需改原生库、
+重算根因或迁移保存结果；已生成的静态报告不会自动变化。本轮未部署、重启或打开报告。
+回退仅撤回该函数的本次增量，保留原有 code_guidance 过滤及其它未提交修改。
+
+## 2026-10-23 已保存启动统计的只读投影
+
+补齐已有原生启动结果的统计入口：复用 `ResultReader`、统计 API／助手、Web 展示及
+openpyxl，Python 只读取已发布 `result.json` 的 cohort 身份、计数与 response／present／
+content／first_frame／complete 五个已保存中位数。原生 `unit_population.cpp` 的身份
+构造只复制存在的七字段，也允许未知身份；文档因此表述为完整保留实际保存身份，不要求
+七字段齐全或在 Python 猜补。原生在单元内及跨单元按 startup_id 去重并拒绝冲突，再按
+身份分组；次数合计仅展示选定侧样本数量，不是新物理启动去重结论，两侧不宣称逐次配对。
+中位数不跨组求和／平均，缺失值保持未观测。权限、发布状态与散列校验沿用现有门禁。
+
+有效证据位于 `G:/codrax_test/outputs/capability-gap-20261023/startup-statistics/`：
+
+- 原实现代理的 `reproduction.xml` 记录 3 项预期失败；`projection.xml` 为 7 passed、
+  2 deselected（112.08 秒），覆盖原生保存值投影、未知值、身份隔离、Excel、会话引用
+  和非法输入。`api.xml` 为 3 passed、6 deselected（78.88 秒），覆盖普通／索引结果的
+  HTTP、模型禁用的助手入口、Excel、归档恢复、散列变化与登出门禁。两组重叠意图用例，
+  合计为 9 个唯一 Python 用例，不能按 10 个累计。
+- `tests/workbench_startup_statistics.cjs` 和 `node --check` 由原实现代理运行通过；
+  只有工具 stdout 记录，未另存日志文件。前者使用 DOM 测试替身，不是实际浏览器验收。
+- 独立审查发现“统计启动耗时”误返回次数；`intent-before.xml` 在新增反例上预期失败，
+  最小修复让未指定阶段的耗时／时长请求返回既有支持范围提示，显式阶段和默认次数保持。
+  `intent-after.xml` 记录该已有意图用例 1 passed（8.30 秒），不增加唯一用例计数。
+  同一用例再补最大／最小／最长／最短及总耗时／总时长反例，
+  `intent-extrema-before.xml` 为预期 1 failed（5.41 秒）；只扩展不支持口径拒绝表，
+  不新增统计指标，收口复验 `intent-final.xml` 为 1 passed、8 deselected（5.38 秒）。
+
+这些测试使用合成的已保存原生格式结果，不证明真实 Trace 的计算正确性、4000 份性能
+或现场稳定性。无需 C++ 重建或重算；部署配套更新服务与 Web 资源并按既有流程重启，
+回退本次展示增量，历史结果保持原件。本轮未部署或自动打开报告。
+
+## 2026-10-23 Trace 归约结果外排与原生发行完整性
+
+复现：虽然 C++ 已流式输出，Python 正式归约仍将根 findings 全部展开，16 MiB 合成
+人口在返回后仍占用约 18 MB Python 对象；失败证据为
+`G:/codrax_test/outputs/capability-gap-20261023/reduce-findings/baseline.xml`。
+
+按职责边界复用 ijson、JsonRows 和既有索引发布器：逐条投影预览、写入调用所属临时行，
+工作流使用四字段窄摘要，成功发布转为持久 ResultFindings；取消和失败关闭资源。
+默认公开流式接口保持普通容器。没有迁移或复制 C++ 分析规则，不变更结果协议、首根因、
+优先级、预算或缓存版本。接口所有权与限制已同步契约及 UML LocalKernelClient、
+ReportProjector。其他元数据仍驻留，偏移、摘要和最大单行也有成本。
+
+最终专项与相邻回归 71 passed、1 deselected；使用本轮新安装态真实 DLL，包含非空
+原生归约对照、字节一致、数值与重复键边界、取消与清理。唯一排除为既有报告夹具的
+重复 observation_id 失败，原完整 oracle 同样失败；原失败和对照保留，未改冻结基线。
+证据为同目录 `final.xml`、`report-oracle-repro.txt`。
+
+同进程合成样本中，Python 保留对象分别从 17,215,074 降至 773,420 字节、19,673,464
+降至 581,442 字节；解码／投影至索引保存分别为 2.105→2.695 秒、3.328→3.184 秒。
+原生计算、报告渲染和目录回调在性能探针中均被替换，真实原生调用单独回归。
+外排的额外 IO／解析代价仍存在，不宣称通用提速；详细口径在 `performance.json`。
+
+发行物原显式 native 清单遗漏实际编译源／头文件。改用 setuptools 已有 glob，测试
+覆盖编译计划与本地 include 闭包；原失败对照与 6 passed 在 `native-packaging/`。
+固定 wheel 安装后 169 个原生文件逐项哈希相等；G 盘 Clang 冷构建 80 个生产单元成功，
+1179.606 秒，实际 unit／stream／checkpoint／4 回执 reduce／取消／writer 错误及清理
+验证 4.344 秒通过。记录在 `distribution/`，DLL SHA256 为
+`10e139360536ff1827ca10a50ab30f0e5fd602df3d36f03f0fb1b6931dc18e62`。
+
+wheel 为打包验证快照，早于最终 Python 外排修改；部署应从最终审定源码重新制作配套
+发布物，通过现有环境／原生门禁后部署，回退用上一配套版本，不整体回退共享工作树。
+本轮未部署、重启服务或打开报告。监控的 8 输入批测仍超时，真实 4000 份端到端及
+目标 Linux 未验收。完整优先级、证据和剩余缺口见
+[本轮能力审查](capability-gap-review-20261023.md)。
+
+## 2026-10-24 原生结果容量修复代码先行
+
+按用户要求先改、不等完整构建。新增独立 stream64 能力及 execute/reduce/owned
+checkpoint 入口，复用现有编码器、64 KiB writer、取消与结果所有权；旧整块／stream
+ABI 1 保留 INT_MAX 保护。Python 正式流式路径要求新能力，无默认静默回退。
+
+已消费批次的核心数组在原结构哈希和完整相等核验后 move 转移，保留碰撞、重复及顺序
+语义；解释辅助人口先于优化组合释放。业务投影进度拆分为 inventory、merge、contracts、
+statistics、pairing、grouping、history，便于分开测量增长关系，不再假定整个尾段线性。
+不新增依赖、调度器、业务规则或分析预算。完整全局结果的有界驻留仍未完成。
+
+修复前能力缺口用例 1 failed 保留，Python 缺能力拒绝／清理用例 1 passed；六个相关
+C++ 翻译单元语法检查通过，最后的进度细分复查另记源码哈希。新增原生边界与 move
+行为断言尚须运行，修改后 DLL 的构建、行为和性能对照不因语法通过而视为完成。
+来源、证据、部署／回退及剩余问题见
+[原生结果容量修复](native-stream-capacity-20261024.md)。本轮未部署或重启服务。
+
+
+## 2026-10-23 连续报告追问
+
+职责保持在Python的对话编排、已发布报告检索及界面投影；未修改C++事实/根因决策、冻结统计、原生ABI或分析缓存版本。
+ReportQuerySession复用原报告解析器、授权/产物校验和SQLite FTS5/BM25；ReportReferences只登记实际工具来源与检查引用。
+原LangChain循环、spawn、预算、取消和私有会话保存继续复用，不新增调度器、进程服务或向量数据库。
+
+本次增加会话报告/主题/引用定位、同轮补查与双报告比较、可核对摘录、错误及归档竞态清理；
+报告读取使用固定发布快照并在索引完成后复核发布记录，避免版本切换时错误标注来源。
+图步骤容纳原4次模型预算；未配置MCP时不导入无用适配器，配置时仍完整初始化。
+接口和预算变化见architecture-v1/contracts.md；UML AgentQueryTools/LangChainRuntime已同步。
+
+已进行合成报告、多轮HTTP、真实配置模型四轮与真实spawn来源/回收专项验证。
+此前进程相关回归出现120秒/启动超时，历史失败保留；不能用局部或单次通过替代整体验收。
+部署/回退和剩余大型报告、结构化查询、Linux/真实数据验证边界见langchain-chat.md。
+
+
+## 2026-10-23 OH 普通 UI／RS 帧独立检测与应用参与归属
+
+按本轮用户要求只扩展非 Fence trace。新增 native/unit_oh_rs_frames.cpp/.h，借用
+SourceLease／Store 的已有同步调用与事务选择事实，在独立人口中检测 RS 主阶段及
+唯一同进程同周期的 Render 阶段；各阶段分别使用配置刷新周期，不合计墙钟。
+异常阶段复用原 ScopeQueryPort、measure_scopes、investigate_scopes 与公共补充规则，
+不在 Python 新增根因，不把 RS 插入原 UI FrameDirectory／metrics／findings／匹配／统计。
+
+应用关联保留普通 ordered transaction selection 的完整 uint64 index、实际发送进程
+和原始引用；cache／skip／格式冲突不成为执行或呈现证据。单应用、多应用、未知均保留，
+参与集合不当作延迟责任。开放调用在解析器中被丢弃时复用源 open_markers 与 functions
+完整性收据；未发现超时但范围不完整的观察记为 unmeasured，不冒充正常。
+原恢复协议按独立观察 ID 合并依赖收据；已验证重开只改变 saved/reused 运行收据。
+
+原生 composer 在 UI 调查完成后追加 oh_rs_analysis；专用 reducer 按已验证来源合并，
+不按参与应用数复制帧。报告增加独立 RS 区域，只投影原生人口、参与应用与根因。
+契约、迁移说明、UML 权威模型及 04-kernel 图册已同步，详见 oh-rs-ordinary-frames.md。
+
+构建期间当前工作树有其他原生改造并行写入，一致性门禁已拒绝混合代次；未绕过该门禁。
+验证在 G:/codrax_test/outputs/oh-rs-p0-20261023/source-snapshot 固定源码上完成。
+必需构建检查还暴露空 compact 事件族初始化和 SourceLease 临时 descriptor 取址，
+分别补空数组初始化和返回稳定 descriptor 地址；保留现有重构内容，未恢复无关迁移。
+
+验证结果：
+
+- Clang C++17／O3／Werror 构建及共用内核 22 组原生 smoke 通过。末次仅修改 OH RS
+  完整性计数与分类，最终构建复用 79 个生产对象、重编 1 个；最终 DLL 的 23 项新增
+  生产 ABI 用例全部通过，覆盖多应用、未知、跨周期／进程、正常 UI＋RS 超时、
+  UI／RS 同时异常、缺事件、重开、取消、报告、跨 unit 归并及 Fence 不接入。
+- 12 个相关 pytest 模块合计 164 passed、1 failed（48.75 s）。唯一失败为原有
+  test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof 的诊断标签断言；
+  任务前原生库 88067af45ff6bf9b892320082309c6c428bc96b11e24301dc3616cd2d9c5d044
+  同样失败。未改该断言、冻结基线或 Fence 业务，不称整套回归全绿。
+- 只读真实 donghu：原 OH UI 人口仍 0，新增 11 个 RS 观察周期；全部应用未知。
+  源有 16 个开放标记，11 个观察均为未完整检测，不称正常或物理丢帧。
+  该样本没有验证真实 RS 长帧根因命中，也不代表商业 OH 设备全面验收。
+- 真实样本与合成 2 个 UI 长帧样本的新旧 UI 人口关键计数、完整 metrics、首因的
+  ID／机制／名称／状态／函数／影响及状态时长一致。验收对照未重生成固定答案。
+- 16 来源合成批量产出 16 个多应用 RS 异常周期、32 个阶段 findings，约 2.19 s，
+  进程峰值 RSS 83,435,520 bytes。是小样本有界验证，不是 4000 份真实吞吐验收，
+  不依据单次新旧耗时差宣称加速。
+
+最终 DLL SHA256 c15fe82cc363a816bc4b2f09c9f2006254d2b55df1b60612c7f38e11da2a0ea9。
+完整构建、原生 smoke、pytest、旧库失败对照、UML 与 acceptance.json 位于上述 G 盘目录。
+OH 模块与验证快照逐字节一致；acceptance.json 另列后续并行变化的非 P0 源文件，
+不能将本轮快照结果视为这些并行变化也已验证。未部署、未重启服务、未自动打开报告。
+部署应从匹配该快照及 Python 投影的版本经既有发布入口切换，保留旧库及相应源码；
+回退整套匹配版本，不在运行中混用不一致的头、源和库。
+
+## 2026-10-24 OH UI／RS 最新工作树原生复验与 Fence 断言处理
+
+本轮直接从 F 盘当前工作树运行标准 build_native，未使用源码快照替代交付候选。
+修正 tests/test_native_parallel_1_sources_scopes.py 的旧断言：fixture UI 帧于1.100秒结束，
+1.050秒终点不能准入该帧；固定回看方法已执行与找到候选是两个事实。改为1.050、
+1.100、1.110秒三项行为用例，分别要求0、1、1条候选，保留半开窗口及关联未证实。
+没有修改Fence选帧规则或重生成冻结基线。用户术语统一使用帧数与统计范围。
+
+构建期间暴露资源索引smoke未初始化io_intervals数组的测试输入问题；最新工作树已补齐，
+未绕过smoke。并行依赖变动曾使收尾门禁拒绝候选，最后重建包含该最新变化。
+G盘Clang C++17/O3/Werror，80个生产单元、24组同对象原生smoke全通过；
+同一DLL的12个相关回归模块167 passed（含23项OH RS用例），无剩余失败。
+测试后源码／头文件及DLL哈希再核对一致，完整记录不再仅覆盖历史快照。
+
+真实OH SYS新旧对照262个UI帧、258正常、4丢帧、完整metrics及首因名称／顺序／
+状态／影响时长一致。原生首因详情明确有补充：trace_integrity、未应用优先级见证，
+相同频率域集合顺序变化；逐项校验后其余原首因字段完全一致，未整体忽略详情。
+合成双UI长帧的两个完整首因对象逐项相等。真实SYS新增639个独立RS周期（单应用131、
+多应用23、未知485），1个异常／1条阶段finding；源23个开放标记，其余638个周期保留
+未完整检测、整体partial。16来源原生验证得到16个多应用异常周期、32条阶段finding，
+单次2.25秒、峰值约79.4MiB；未宣称4000份真实Trace吞吐验收完成。
+
+证据：G:/codrax_test/outputs/oh-rs-latest-20261023下的build-final.log、pytest.log、
+acceptance.json、verify_latest.py和真实首因详情差异。库SHA256为
+ e1dd06ad6bff5dc75d1263e8b86d08bf5585cc526f41749ae88da0f1f1f94100。
+未部署服务、未自动打开报告。部署使用本轮DLL与匹配源码及收据；回退同时切回原匹配
+源码和原生库。具体检测与证据边界见docs/oh-rs-ordinary-frames.md。
+
+## 2026-10-24 七项性能、稳定性与内存风险修复
+
+按 P1 再 P2 完成，仅处理本次七项风险；保留已有未提交修改，没有重生成冻结输出、
+提交真实 Trace／私人配置、部署服务或自动打开报告。
+
+| 优先级 | 实际修复 |
+|---|---|
+| P1 | SourceSet.acquire / SourceLease 保护事实借用；SourceResidency 复用既有验证恢复文件，驻留目标四来源，回收前撤销来源索引。帧／片段只保留已选择的紧凑函数记录。串行、大文件和并行加载共用准入，热命中不扫描全部来源槽位。 |
+| P1 | 既有 ReductionInputStore 外排覆盖 Fence 和启动文件回执；启动证据持有所选快照至消费完毕。完整重复冲突验证、8192 扫描限制、8MiB 可选预算和顺序保持。 |
+| P1 | ZIP 解压前复用 UploadSink 预留新增成员总量，发布在同一容量门禁内转换为资产；未知大小下载也在门禁内检查并写入。失败先删成员再释放预留，删除失败保留容量保护。 |
+| P2 | 来源级惰性 ResourceMeasurementIndex 用排序起点／max-end 树选择 IRQ、idle、IO、typed IO、Binder 的原始顺序候选；原函数继续裁剪和统计，长循环补取消轮询。 |
+| P2 | 现有任务取消／心跳／owner 检查经 analyze_run、run_trace 贯穿 native flag 与检查点，沿用发布围栏和 TaskHeartbeat，不另加进程、重试或超时。 |
+| P2 | 服务 schema 6 同事务回填上传项目／创建者／状态索引，查询只解码授权活动范围；完成连续块列表使用 complete-chunks/1，公开 received 和历史幂等行为不变。 |
+| P2 | 沿用工作树已有 native/*.cpp、native/*.h 打包修复，新增头文件纳入闭包；隔离 wheel 安装后构建并实际调用完整内核，无 F 盘原生源兜底。 |
+
+既有并行加载窗口不能控制累计事实驻留，既有资源索引未覆盖上述事件族，因此仅补充
+C++ 借用生命周期和时间索引。容量复用 UploadSink/PublicationGate，任务复用现有
+TaskHeartbeat/取消协议，上传查询复用 SQLite；不引入调度框架、全局服务容器或
+静默 Python 分析回退。契约、迁移、权威 UML 和两个受影响类图已同步；类图在 G 盘
+生成，经模型／目标文件哈希校验后同步，引用校验通过。
+
+### 最终验证
+
+证据目录：`G:\codrax_test\outputs\risk-fixes-20261023`。Python 字节码、pytest
+缓存／basetemp、合成数据、wheel、原生输出和增量缓存均使用 G 盘。编译器为
+`G:\codrax_test\.toolchain\LLVM\bin\clang++.exe`。
+
+- `native-final.xml/log`：最终 DLL 的 103 项回归全部通过，覆盖普通帧／范围／资源、
+  恢复／继续执行、人口／历史及新增多源、模式归约、真实心跳终止和 owner 替换场景。
+- `zip-cleanup-final.xml/log`：59 passed、1 skipped。跳过的是本机账号无法创建符号
+  链接，不是缺少原生库或用 Python 回退替代原生验证。
+- `upload-after.xml`：11 passed（索引／迁移和分块上传）；扩展组 `upload-final2.xml`
+  为 50 passed、1 个已证实的既有失败，见下述边界。`orchestration.xml` 为 9 passed，
+  属于明确的编排替身／持久化测试。各组有重叠，不相加冒充独立用例数。
+- `storage-current.xml`：当前工作树新增独立 report_index 初始化后，上传迁移／回退和
+  分发闭包专项 5 passed。最终 171 个原生源／头文件与构建回执、安装树、工作树完全
+  一致；本轮 Python 实现一致，storage.py 唯一额外差异为该独立初始化调用，已保留。
+- `build-release.log` 和 `final/perfsage_vnext.dll.build.json`：80 个生产翻译单元、
+  24 个同生产对象 C++ smoke 全通过，源码／依赖／二进制哈希门禁通过。测试源码和
+  合成夹具另放 G 盘；生产源及 include 均来自 wheel。开发中被源码变动门禁拒绝的
+  候选与合成测试初始化错误日志均保留，未作为交付成功证据。
+- `installed-parity.json/log`：Python 模块、native 源目录均在隔离安装前缀；真实调用
+  最终 DLL，八源完整业务输出与同代 P1 控制结果一致。DLL SHA256 为
+  `93d4e6816da3cb86d428c5cd7dc6e24961ccb634f2feb598e1609f74d427a836`。
+- `mode-parity-*-summary.json` 与各模式的 baseline.json/final.json：旧核与最终核消费
+  完全相同的 2/32 单元启动／Fence 回执，四组完整 JSON 一致，没有删减业务字段。
+  `resident-oracle.xml` 的同代串行常驻／并行回收对照同样一致；这里只排除最外层运行
+  diagnostics。冷运行与恢复只处理协议明确的 saved/reused 状态镜像。
+- 备份中的 8 个 native_parallel 冻结夹具哈希未改；Python AST、修改文件的
+  git diff --check 通过。早期整体旧核对照中，64 处 trace_integrity／
+  cpu_frequency_metadata_status 诊断增项来自同期已有改动，未为此重生成基线。
+
+### 实际测量与限制
+
+以下为合成输入的进程树 RSS，包含 Python 传输／解码，不是仅 C++ 堆或 4000 份
+现场验收。来源实验使用独立路径／内容 SHA／事实文件及同 case 双侧闭包；2/8/32
+组完整业务结果一致。串行常驻对照与并行回收混合了并行度、冷缓存和机器负载差异，
+不把其耗时当作单一缓存策略加速比。
+
+| 场景 | 常驻／旧归约峰值 | 回收／新归约峰值 |
+|---|---:|---:|
+| 32 来源 source_probe | 87.6 MiB | 51.4 MiB |
+| 32 单元启动归约 | 332.8 MiB | 204.2 MiB |
+| 32 单元 Fence 归约 | 56.7 MiB | 33.7 MiB |
+
+32 来源 trace_loaded 私有提交为 75.2 → 31.7 MiB。2 来源总峰值接近；8 来源该阶段
+私有提交下降，但总 RSS 接近、耗时上升，重开／重建确有成本。32 单元归约样本保留
+原有可扩展字段增加回执体积，数据、哈希和完整结果可重放，不是吞吐量验收。
+
+最终资源微基准：10 万条 idle 事件含一个长覆盖区间，10 次全扫 142.258 ms，复用
+索引的 10 次查询 0.4445 ms，完整 JSON 一致；1000 次精确候选查询 0.5623 ms。
+这是热索引测量，构建和淘汰后重建仍有成本，不代表端到端加速比。
+
+来源数量目标不是字节硬上限；单个大 Trace、索引、完整匹配人口和输出元数据仍有
+内存成本。无验证恢复文件的显式兼容输入保留原驻留行为，正式编排提供既有恢复资产。
+ZIP 强制终止或删除失败可留下保守预留／暂存；不自动删除无法证明归属和停止状态的
+目录，清理前须确认任务已停且目录未被注册资产引用。
+
+既有失败 `test_large_metadata_json_transform_never_owns_sqlite_writer` 位于
+UploadSink.finish → dataset_deletion.require_available 的大型 request 写锁内解码。
+`existing-writer-baseline.xml/log` 用修复前 inputs.py 复现同样失败。本轮不扩大修改
+该独立问题，不把部分通过表述为工作树所有问题已解决。
+
+### 部署与回退
+
+未部署／重启服务，未迁移真实业务库，未做 4000 份真实 Trace、Linux 或现场验收。
+本轮 wheel 是实际安装／原生验证快照；共享工作树还在增加独立 report_index 等未提交
+改动，不能把验证快照当作全部工作树的最终发布包。发布须从审定源码重新制作配套
+Python／原生包并执行既有门禁，本机入口继续为 G:\codrax_test\start-service.py。
+
+本轮工作台服务库 schema 5 → 6：停接任务／上传、退出全部写入者并备份数据库和运行
+目录，再启动新版本；迁移在同一事务完成，失败回滚。分析协议、分析缓存版本、首因
+顺序及统计口径不变。回退先停服务，用新代码在一个事务内执行
+perfsage.workbench.upload_session_storage.restore_legacy(connection)，成功提交后再换
+上一配套 Python／原生包；或停服务后恢复部署前完整备份。该函数还原 completed
+received、清理上传索引标记并恢复服务 schema 5，不针对分析 Catalog。其他并行改动
+的发布／迁移按其对应记录一起核对；不让旧新版本混写，不整体重置共享工作树。
+
+## 2026-10-24 大 JSON 登记写锁补漏
+
+先用当前工作树复现 `test_large_metadata_json_transform_never_owns_sqlite_writer`：
+UploadSink.finish → require_available 在 BEGIN IMMEDIATE 内再次解码完整 request，
+触发 large JSON transform under global SQLite writer。修复前日志与 XML 保存在
+`G:\codrax_test\outputs\json-writer-20261024\before.*`，两个模块的修改前备份同目录保留。
+
+复用现有 SQLite、UploadSink、PublicationGate 和八次有界 CAS，不引入框架、后台线程、
+缓存或新表。快照构建在 writer 外提取 missing_inputs 布尔值；事务内使用最新 status
+检查删除，确认原始 request 完全相等后才应用该布尔值。原文变化退出事务后重新计算。
+删除／缺失错误规则集中到 require_available_state，旧 require_available 入口委托它，
+继续保留缺失输入的显式豁免。attempt、取消、账户、配额、单次 rename 和资产登记的
+原有顺序不变。request/manifest 的 SQL 比较与持久化仍随大小增长，不宣称消除该成本。
+
+新增版本／链接两条入口的暂停解码／编码并发写入、完整 request 等价、缺失状态双向
+变化和无 request 修改的三类删除状态回归；既有批量八路下载、释放、取消、attempt
+失效及八次冲突清理用例继续覆盖。契约、迁移说明、权威 UML 和两个 PlantUML 源同步。
+源差异与 AST／模型检查通过，未覆盖此前未提交修改，未重新生成冻结分析基线。
+
+扩大检查 `regression.xml/log` 为 121 passed、1 skipped、2 failed。跳过项为本机无法
+创建符号链接；两项失败是旧版本清理必须 unlink、以及中断释放后必须重新下载的断言，
+与当前来源保留策略不同。使用修改前两个模块的备份注入独立进程，`baseline-guards.*`
+复现相同两项失败，未修改这些独立策略或测试来使本轮通过。该组不等于整个工作树通过。
+
+最终专项与实际原生调用链验收结果见同目录 `short-final.*`、`native-build.log`、
+`native-proof.json` 和 `native-chain.*`；原生构建及链路验收完成后补记结果。
+
+本轮只改 Python 输入发布编排；计算规则、统计、输出契约、数据库／缓存版本和 C ABI
+不变。原生流式累计 INT_MAX 限制仍未修改：后续需复用现有块回调、spool 和原子发布，
+协商独立的 64 位累计传输能力，同时保持完整缓冲区上限、块大小、预算、取消和错误
+清理；还须验证消费端不重新整份加载，以及结果 DOM 的独立内存成本。
+
+未部署、重启服务或打开报告。发布采用匹配工作树的 Python 包和已验证原生库，经既有
+入口切换；本机继续使用 G:\codrax_test\start-service.py。无需本轮数据库迁移。回退在
+停接任务后成对回退本轮 inputs.py／dataset_deletion.py 修改，不整体恢复这些文件或
+重置共享工作树，避免丢失其他未提交修改；其他并行变更的部署要求按对应记录执行。
+
+### 后续：按用户要求先落 stream64 代码，不等待构建
+
+大 JSON 写锁最终因果专项 `short-causal-final.xml/log` 为 24 passed。并发断言要求
+JSON 暂停时另一个事务已取得 BEGIN IMMEDIATE 并执行 INSERT，再确认最终提交；
+避免把磁盘提交超过两秒误判为 JSON 占有写锁，产品超时及重试规则没有变化。
+
+保留工作树并行加入的 stream64 能力、三个原生入口及 Python 接线，在此基础上补充
+Python 回调复制前的单块／signed-int64 累计边界保护。完整缓冲区和旧 stream 仍为
+INT_MAX，新入口每块至多 65536 字节，小回执头仍受完整缓冲区限制。契约、迁移和
+权威 UML／04-kernel 类图同步。修改前并行实现备份位于证据目录 stream64-before。
+
+`stream64-guards-accepted.xml/log` 为 21 passed：复用 64 KiB 小块经过 Python 的
+实际 ctypes 接收回调，累计 2147483648 字节；不保留全部块或分配同等内存。另覆盖
+累计上限／溢出、无效块、旧库／能力版本拒绝、完整缓冲区所有权和取消。此处 C 调用
+使用边界替身，不能称为真实原生大结果验收。新增 native_stream_capacity_limits.cpp
+为原生计数边界用例，尚待编译运行，不以 Python 测试代替它。
+
+首次全量候选因并行源码变化被构建门禁拒绝，失败记录保留 native-build.log；增量
+构建另记 native-build-final.log。按用户“先改，不等构建”指令，不等待构建收尾。
+新库、三条实际服务分析链、真实超过 2 GiB 的原生输出、取消／磁盘失败清理以及
+完整分析输出对照均尚未完成，当前不宣称可部署或已解决结果 DOM 的内存边界。
+
+### 后续完成：stream64 写入完整性与原生调用链收尾
+
+证据目录：`G:\codrax_test\outputs\stream64-completion-20261024`。保留已有未提交
+修改，未改分析规则、统计口径、schema／缓存版本，也未重生成冻结输出或部署服务。
+
+先复现后修复了接收端短写、非整数回执和检查点封装吞掉短写三个方面的缺口。
+`repro.xml/log` 为 3 项失败，`checkpoint-before.xml/log` 为 2 项失败：部分字节未写入
+仍被计入长度／SHA，可能覆盖旧检查点。修复复用现有 staged_binary 与 spool；文件
+完整接收一块后才更新长度／SHA，短写立即失败，旧文件／引用保留且私有暂存清理。
+Python 边界继续支持无返回值的消费回调；返回字节数时必须等于完整块长。streamed_bytes
+必须是 int，不能用数值相等的 float 或 bool 替代。额外的错误回调返回正文用例先失败，
+修复后错误仅包含接收计数或返回类型，不把结果正文写进异常。
+
+原有 native_stream_capacity_limits.cpp 接入标准 build_native --smoke-tests，使用
+同一批生产对象运行；生产 JSON 编码器将 357913942 字节合成 NUL 字符串编码为
+2147483654 字节，回调最大 65536，旧 INT_MAX 路径明确拒绝。没有分配或落盘完整
+2 GiB 输出；原始字符串仍占内存，这不是内存峰值测量，也不是大型业务 Trace 验收。
+同一 smoke 还覆盖精确累计边界、溢出、取消、writer 失败及小结果编码等价。
+
+最终验证如下；各组有重叠，不相加冒充独立用例总数：
+
+- `integrity-accepted.xml/log`：27 passed，接收、所有权、取消、短写、回执类型及
+  异常正文保护。这里有明确的 C 边界替身，不将其称为真实原生大结果验收。
+- `storage.xml/log`：16 passed，原检查点字节、完整恢复字段、发布门禁和原子替换。
+- `deploy-contract.xml/log`：15 passed，1 项按源码代际另行执行的真实门禁未在该组
+  运行。已有并行 stream64 部署门禁修改被保留；真实候选门禁见 preflight-current.log。
+- `build-accepted.log` 与 DLL build.json：82 个生产单元、26 个同对象 C++ smoke
+  全通过，包括真实跨 INT_MAX 的原生序列化。最后一次复用 82 个生产对象，仅重编
+  已由工作树修正唤醒类型的查询测试夹具；不修改原断言或业务规则。
+- `native-current.xml/log`：39 passed，真实 DLL 下的新旧 C ABI 完整字节对照、
+  owned checkpoint、归约、恢复、取消、writer／短写失败及阶段进度均通过。
+- `service-current.xml/log`：3 passed，合成 Trace 的普通帧／Fence／启动经过实际
+  服务提交、原生计算、发布、报告读取，并与直接执行的完整业务结果对照。
+  `service-current-proof.json` 记录 6 次 execute_checkpoint、6 次 reduce_streamed，
+  与最终 DLL 哈希一致，没有以 Python 分析回退替代。
+- 语法、类图模型引用和本轮文件 diff 检查通过。受影响图在 G 盘生成，核对模型与
+  目标哈希后同步，保护并行修改。
+
+最终 DLL：`G:\codrax_test\outputs\stream64-completion-20261024\perfsage_vnext.dll`，
+SHA256 `01f6fde293989f7b1a0e502118f17375666477e050b66b93034045c9a392e923`。
+175 个生产源／头文件与构建快照、收据及二进制一致；`preflight-current.log` 对匹配
+源码代际通过实际部署能力门禁。早期候选失败和旧阶段断言记录仍保留，没有重新生成
+分析基线来消除失败；`accepted-v1` 另存上一候选及源码归档，便于追溯。
+
+**验收边界：** 构建期间工作树继续有并行原生改造，涉及新的 findings 行存储等，
+清单保存在 source-verification.json。本轮结论针对上述已验证源码快照，不能表述为
+整个最新工作树已经验收；这些并行修改未覆盖、撤回或纳入本轮发布。完整结果对象、
+巨大单字段及恢复读取仍有独立内存成本；未做 4000 份真实 Trace、Linux 或现场验收。
+
+**部署与回退：** 未部署／重启服务，也未自动打开报告。后续从审定的匹配 Python／
+原生源码代际制作发布包，经同组门禁后切换，本机仍用 G:\codrax_test\start-service.py。
+当前工作树尚含未验收并行改造，不直接整体打包与本轮测试 DLL 混用。本轮无需数据库
+迁移；回退只成对回退 native_unit.py／native_checkpoints.py 的本轮修改，并保留配套
+原生库，不整体重置文件。整体退回不支持 stream64 的版本时，应停接超大输出任务，
+保留已发布的大产物，由支持该能力的配套版本读取，不截断或删除它们来迁就旧上限。
+
 ## 2026-10-24：版本批量验证中的目录事务与短预算修复
 
 真实版本批次与线程栈定位到目录初始化的逐语句 schema 提交；迁移失败的两项测试
@@ -7104,3 +7807,97 @@ WAL 配置留在事务外，普通连接保持 FULL。失败主体不重试，�
 以半预算封顶，默认 8 小时预留 30 分钟不变；不延长总时限。测试区分完整报告、部分
 报告与无有效单元的失败诊断，不以低覆盖或诊断报告冒充业务成功。测试启动条件单列，
 通过 SQLite 审计确认 GIL 阻塞期间真实续约，验证共享映射按 USS 计量和 Job 退出。详见本轮批量验证记录。
+
+## 2026-10-24 OH UI／RS 源码语义与根因阶段补齐（代码已改，原生验收待完成）
+
+用户要求根据开源文档／源码补齐OH帧UI与RS根因，随后明确“先改，不等构建”。
+本轮先完成代码与接线，不以旧库通过结果替代当前源码原生验收。
+
+已复读官方Trace使用指导，并对既有7份固定提交源码正文逐一复核原SHA256收据。
+UI参考arkui_ace_engine 36e564869291f147d2675c1098dae483eca47ba5，
+RS参考graphic_graphic_2d 0fa4396a14a9717472a45ca45f184338760f720a。
+在线固定提交访问失败，使用已取得且哈希一致的源码正文；适用性仍为上游参考，
+不能替代设备vendor源码映射。证据在G:/codrax_test/outputs/oh-roots-20261024。
+
+新增C++ OhFrameDiagnosis在既有补充解释组合点接入。复用现有受控事实、HiTrace名称、
+事务选择解析器、exclusive-load数值内核与根因准入；未引入新的Trace解析器、区间引擎、
+调度器或Python规则。按六种调度状态保留排他阶段计量，节点访问／队列大小分别记录；
+有实际处理子区间及精确父批次／发送方身份才计算事务处理贡献，保留共享和未归属。
+负数、超int32、cache／skip、不匹配事务不猜归属。新增线程和机制排除门禁用例。
+RS检测仅凭唯一真实RenderFrame父调用包含前置Sync，无父子边或歧义时不扩范围。
+新解释只追加原来没有的机制，不更改原UI统计与首因；等待链和具体业务根因复用共用规则。
+
+Python／报告模板／JavaScript只显示保存的阶段、补充根因和贡献。投影直接接入原逐帧
+构造路径，保留流式报告方式，不为添加字段再遍历／改写整个报告集合。契约、迁移与
+权威UML及04内核类图已同步。新增生产ABI用例覆盖源码形态、长Sync、守恒、未知调度、
+丢失、事务身份、报告、事实重开与真实保存归并；新原生smoke覆盖阶段、节点及约束。
+旧DLL先执行两项新用例，分别复现缺少阶段字段和漏掉同步长帧。
+
+当前状态：新代码尚未完成最终原生构建和回归验收。实现过程中曾有基础原生smoke通过，
+随后补充的约束／未归属修订必须重新构建；不能将旧代次候选当成完整本轮结果。
+不自动部署、不打开报告、不提交真实Trace。部署需新DLL与匹配源码／模板和收据，
+回退同时恢复原匹配组合。详情与仍缺设备证据见docs/oh-ui-rs-root-cause-analysis.md。
+
+## 2026-10-24 对话冷启动与报告查询
+
+本次仅修改对话隔离、已发布产物索引和保存事实的展示查询。复用LangChain、官方MCP适配器、
+标准库multiprocessing/HTMLParser/SQLite FTS5、ResultReader与PublicationGate；未修改C++内核、
+统计、原第一根因、原生ABI或缓存版本。依赖归档预热方案及lxml试验未保留，不新增框架。
+
+满载冷启动对照确认低优先级会导致调查进程饿死，改普通调度优先级，仍单逻辑CPU、
+1GiB/30秒CPU/120秒墙钟。进一步复现取消to_thread(recv_bytes)仍会消费下一包的生命周期缺陷；
+改用现有Connection.poll等待就绪后读取，取消不留下阻塞接收线程。记录加载阶段、耗时及
+无效包长度/偏移，不记录消息或凭据；清理失败保留明确步骤，避免ValueError掩盖原始错误。
+
+发布期索引和显式旧报告补建使用现有产物生命周期；封存散列和文件身份，前台不扫描大文件。
+帧/线程/来源/侧别/半开时间窗过滤保留保存次序和未知，分页及来源引用有行为测试。
+归档、完整备份恢复后校验并重封文件身份；删除artifact级联清除索引receipt。
+96MiB脚本和超过4MiB正文验证内存上界与尾部检索；两份现有报告隔离副本各约96–99MB（含
+保存结果）实际索引3–4秒、查询约62ms。真实配置模型四轮新进程合成报告验证通过，未发送真实Trace。
+
+本地按用户要求沿用G盘现有Python/原生配对快照，叠加本次工作台文件，不等待或触发原生构建。
+未部署无关启动统计或上传schema迁移。官方开源Filesystem MCP固定2.0.0，只开放G盘调试文档
+目录和四个只读工具，真实读操作、目录越界拒绝及stdio回收通过。服务配置和SQLite先备份，
+回退使用该备份与原配对快照；不覆盖工作树未提交修改或改写冻结输出基线。
+最终集中回归及服务检查结果补记在docs/langchain-chat.md。
+
+## 2026-10-24 四项集成失败与批次 B 代码收尾
+
+四项失败已逐项复现和分类：匹配审计的运行引用/路径长度需要准确验证，显式窗口
+completed 的两项旧断言需更新，共享目录应使用有效 hitrace/*.sys 合成输入。
+四项及相邻回归 67 passed；预算、未知字段、保存 analysis 和数值类型仍完整比较。
+批次 B 复用 venv/pip/systemd、既有构建器与 OS 文件锁，实现候选固定代次、原依赖
+版本锁定、停服前合成验收、启动身份门禁与完整代次回退。架构契约及应用类图同步。
+按用户“先改，不等构建”交付代码，完整原生候选及 Linux 现场验收仍待完成，未部署。
+具体证据、失败过程及回退方法见 docs/integration-four-and-batch-b-20261024.md。
+最终无需构建的集中回归：187 passed（G:/codrax_test/outputs/b1024-code-final3.xml，107.16秒）。
+首次安装顺序断言已准确识别原生加载命令，未放宽门禁；冻结基线摘要未变。
+
+补充检查：源码审查收据增加FrameNode正文，合计8份固定提交正文哈希一致。
+Python／Jinja／JavaScript语法、UML JSON与04类图生成验证通过，差异空白检查通过。
+后台验证命令为G:/codrax_test/outputs/oh-roots-20261024/run-validation.ps1；按顺序执行
+当前源码25组原生smoke、13个回归模块、真实SYS完整UI首因对象与metrics对照以及16来源检查。
+任何步骤失败即停止，待这些检查实际结束才可更新为本轮原生验收通过；未部署。
+
+2026-10-24 批次 B 后续代码收尾：依赖声明改读固定源码副本，私有功能开关仍读取原安装配置；
+探针按 I/O plan.records 判断空计划，补非空工具计划与完整检查点对照；启动门禁补齐当前
+Python 必需的 stream64 ABI/入口。元数据混代与四项缺失符号均先复现失败。未改内核业务、
+分析/展示/预算/缓存/恢复协议，未启动构建。原生旧库缺 stream64 的实际探针失败保留，
+不使用回退消除；代码测试及未完成验收见 docs/integration-four-and-batch-b-20261024.md。
+## 2026-10-24：全局解释中间结果外排
+
+后续完成正式 Trace 流式归约的完整 findings/Candidate 外排。复用 ReductionRowMap、std::shared_ptr 同步行生命周期和原 JSON stream，新增的窄 reader/editor 接入真实消费者；原数组 API 委托同一规则。结构哈希仍全内容核验，计算投影来自原分组/历史规则，完整证据不裁剪，原始行加顶层差量避免重复写大事实。原生成功、错误顺序、取消和 writer 恢复专项通过；整库 query smoke 失败仍单列。发布/回退、驻留测量与剩余边界见 `docs/native-full-findings-20261024.md`，下文保留上一阶段状态。
+
+common/work/audit 外排复用现有 ReductionRowMap；生产者增加同步所有权 sink，原返回值 API 收集同一实现。按完整人口建立 recurrence、baseline 和正常帧参照后逐行落盘、合并，保持重复 ID 最后写入及原根因。行存储复用 64 KiB JSON 编码，消除整行字符串副本和 32 位 fseek；失败写入不替换原键。参考 DuckDB/Arrow 的分批与落盘思想，无新部署依赖。完整 findings 和 Candidate 缓存仍驻留；验收和回退见 `docs/native-explanation-spill-20261024.md`。
+
+# 2026-10-24：OH 依赖链追加实现
+
+本次复用严格事务解析、SourceLease、原始调用祖先和 interval_union；依赖证据采集独立于阶段计量和首因决策。UI 与 RS 独立调查后保存同一事实契约，报告不运行规则。没有用节点 ID 或时间最近项代替缓存代次，也没有用 marshalling→selection 间隔代替阻塞耗时。索引及详情有界且饱和显式降级。新增 C++ 行为断言和生产 ABI 回归，原 UI 统计与首因保持断言。后续最新共享工作树原生验收已完成：82 个生产编译单元、27 组 smoke、44 项专项、218 项扩大回归通过；16 来源的重开、归约和报告验证通过，真实 SYS 的完整 UI 统计及首因对象与原基线一致。修复真实事务标签被信封解析剥除的问题，并修正无效唤醒测试输入，未改变调度未知或首因规则。证据、剩余部分链限制及回退见 [OH 原生验收记录](oh-frame-native-validation-20261024.md)。未部署；回退仅撤销本轮必要修改，不覆盖共享修改或冻结基线。
+
+2026-10-24 已有 stream64 最新构建复验：库 SHA256 为
+01f6fde293989f7b1a0e502118f17375666477e050b66b93034045c9a392e923。
+本轮209项发布/报告/服务集成回归、40项原生/流式检查及9项部署反例通过，共258项。
+新库对原构建快照的175份原生来源及当前stream64门禁通过；当前工作树有18份原生
+内容差异及1份新增原生文件，成套配套门禁仍拒绝，未篡改回执/来源检查来放行。
+未构建、未部署、未重启服务、未重生成冻结基线；整套固定候选及Linux现场验收仍单列。
+证据见 docs/integration-four-and-batch-b-20261024.md 与 G:/codrax_test/outputs/b1024-latest-build-audit.json。

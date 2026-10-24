@@ -14,7 +14,7 @@ def is_report_question(message,history=(),selected_job_id=None):
         # An open task's concrete function/state question remains a report
         # follow-up. Explicit platform/theory questions may leave that context.
         report_reference=re.search(r'报告|结果|这(?:个|一?帧|次|份)|该|上述|当前任务',message)
-        general=re.search(r'什么是|原理|区别|一般|通常',message,re.I) and not report_reference
+        general=re.search(r'什么是|机制|原理|区别|一般|通常',message,re.I) and not report_reference
         previous=next((row.get('content','') for row in reversed(history) if row.get('role')=='user'),'')
         general_history=is_mechanism_question(previous) and bool(re.search(r'aosp|android|安卓|鸿蒙|openharmony|机制|原理|区别|什么是|关系|如何判断|如何验证',previous,re.I))
         if not selected_job_id or general or general_history and not report_reference:return False
@@ -99,15 +99,34 @@ class ReportExcerpts(HTMLParser):
     BLOCKS={'p','li','tr','h1','h2','h3','h4','summary','figcaption','dt','dd'}
     SKIP={'script','style','svg','noscript'}
 
-    def __init__(self,question):
+    def __init__(self,question,collector=None):
         super().__init__(convert_charrefs=True)
+        self.collector=collector;self.heading_anchor='';self.block_anchor=''
         self.skip=0;self.block=None;self.parts=[];self.length=0;self.heading='';self.serial=0;self.candidates=[];self.metric_depth=0
         self.in_script=False;self.script_parts=[];self.script_size=0;self.overview=[];self.summary=any(word in question for word in ('核心','主要','总结','概览','总览','性能问题'))
         self.terms=set(re.findall(r'[a-zA-Z0-9_#]{2,}',question.lower()))
         for word in re.findall(r'[\u4e00-\u9fff]+',question):
             self.terms.update(word[i:i+2] for i in range(len(word)-1) if word[i:i+2] not in {'为什么','为什','什么','这个','报告','分析','结果','问题','原因'})
 
+    def feed(self,data):
+        super().feed(data)
+        # HTMLParser retains an entire unfinished raw-text element. Deliver
+        # completed data to the same callback now, retaining only a possible
+        # split closing tag. The stdlib still owns tokenization and tag parsing.
+        if self.cdata_elem in ('script','style') and self.rawdata:
+            prefixes='|'.join(re.escape(self.cdata_elem[:i]) for i in range(len(self.cdata_elem)+1))
+            pending=re.search(r'<(?:/\s*(?:'+prefixes+r')\s*)?$',self.rawdata,re.I)
+            cut=0 if self.interesting.match(self.rawdata) else pending.start() if pending else len(self.rawdata)
+            if len(self.rawdata)-cut>4096:
+                raise WorkbenchError('report_format_unsupported',422,message='报告脚本结束标签超过4096字符，无法安全建立索引。')
+            if cut:
+                self.handle_data(self.rawdata[:cut])
+                self.updatepos(0,cut)
+                self.rawdata=self.rawdata[cut:]
+
     def handle_starttag(self,tag,attrs):
+        anchor=dict(attrs).get('id','')
+        if tag in ('h1','h2','h3','h4'):self.heading_anchor=anchor
         if tag=='script':self.in_script=True;self.script_parts=[];self.script_size=0
         if tag in self.SKIP:self.skip+=1
         if self.skip:return
@@ -115,8 +134,9 @@ class ReportExcerpts(HTMLParser):
             if tag=='article':self.metric_depth+=1
             self.handle_data(' ');return
         if tag=='article' and 'metric-card' in dict(attrs).get('class','').split():
-            self.flush();self.block='article';self.metric_depth=1;return
-        if tag in self.BLOCKS:self.flush();self.block=tag
+            self.flush();self.block='article';self.block_anchor=anchor or self.heading_anchor;self.metric_depth=1;return
+        if tag in self.BLOCKS:
+            self.flush();self.block=tag;self.block_anchor=anchor or self.heading_anchor
         elif tag in ('br','td','th'):self.handle_data(' ')
 
     def handle_endtag(self,tag):
@@ -146,6 +166,7 @@ class ReportExcerpts(HTMLParser):
         if tag in ('h1','h2','h3','h4'):self.heading=text[:160]
         content=(self.heading+' · '+text) if self.heading and text!=self.heading else text
         self.serial+=1
+        if self.collector and tag not in ('h1','h2','h3','h4'):self.collector(self.serial,content,self.block_anchor)
         score=sum(1 for term in self.terms if term in content.lower())
         item=(score,-self.serial,content)
         if len(self.candidates)<24:heapq.heappush(self.candidates,item)
@@ -159,19 +180,22 @@ class ReportExcerpts(HTMLParser):
         return [{'reference':index,'text':text} for index,text in enumerate(texts[:24],1)]
 
 
-def report_context(store,job,question,*,max_read_bytes=None):
-    with store.db() as db:
-        row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(job['id'],)).fetchone()
+def report_context(store,job,question,*,max_read_bytes=None,collector=None,artifact_row=None,check=lambda:None):
+    row=artifact_row
+    if row is None:
+        with store.db() as db:
+            row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(job['id'],)).fetchone()
     if not row:return dict(status='pending' if job['status'] not in ('completed','partial','failed','cancelled') else 'unavailable',job_id=job['id'],excerpts=[])
     if row['state']!='published':return dict(status='archived',job_id=job['id'],excerpts=[])
     from .artifacts import _controlled
     path=_controlled(store,job['project_id'],row['path'])
-    parser=ReportExcerpts(question);digest=hashlib.sha256();scanned=0;limit=64*1024*1024;read_bytes=0
+    parser=ReportExcerpts(question,collector);digest=hashlib.sha256();scanned=0;limit=64*1024*1024;read_bytes=0
     import codecs
     decoder=codecs.getincrementaldecoder('utf-8')('replace')
     try:
         with path.open('rb') as stream:
             for chunk in iter(lambda:stream.read(65536),b''):
+                check()
                 read_bytes+=len(chunk)
                 if max_read_bytes is not None and read_bytes>max_read_bytes:
                     raise WorkbenchError('report_budget_exceeded',422,message='报告超过本轮读取预算，请在报告页查看。')
@@ -181,6 +205,8 @@ def report_context(store,job,question,*,max_read_bytes=None):
     except OSError:raise WorkbenchError('artifact_unavailable',404) from None
     if digest.hexdigest()!=row['sha256']:raise WorkbenchError('artifact_changed',409)
     excerpts=parser.excerpts()
+    if collector:
+        for index,text in enumerate(parser.overview,1):collector(-index,text,'')
     return dict(status='ready',job_id=job['id'],excerpts=excerpts,
                 scope='Question-ranked excerpts from the published report, not exhaustive. No new Trace analysis.',
                 truncated=path.stat().st_size>limit)

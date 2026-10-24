@@ -19,7 +19,9 @@ def test_final_cap_applies_after_sort_and_unknowns_merge_without_false_rank():
                impact_duration_ms=i+1) for i in range(8)]
     before=deepcopy(rows)
     selected,rank,omitted=finalize_conclusions(rows,impact_order=True)
-    assert len(selected)==5 and omitted==4 and rank==0
+    # Unresolved rows are details, so only the three hidden concrete rows count.
+    assert len(selected)==5 and omitted==3 and rank==0
+    assert all('stage '+str(i) in selected[0]['evidence_details'] for i in range(3))
     assert [r['impact_duration_ms'] for r in selected]==[8,7,6,5,4]
     assert [r['rank'] for r in selected]==[1,2,3,4,5]
     unknown,rank,_=finalize_conclusions(rows[:3])

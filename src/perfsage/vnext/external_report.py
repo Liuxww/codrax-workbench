@@ -28,7 +28,7 @@ def project_report(path,*,frame_rows=None):
                 source_sha256=_digest(ResultReader(converted)),findings=asset.iter_findings()))
             with project_report(converted) as projected:yield projected
         return
-    result=reader.read_metadata(exclude=('receipt_index',));summaries=[];display=asset.read_metadata()
+    result=reader.read_metadata(exclude=('receipt_index','optimizations','native_optimization_portfolio'));summaries=[];display=asset.read_metadata()
     grouped_members={identity for group in result.get('groups',[]) for identity in group.get('members',[])}
     # Keep cohort identity, scope, hypotheses and accounting; charts and raw
     # function trees are loaded only for the active pair. The population keeps
@@ -40,7 +40,8 @@ def project_report(path,*,frame_rows=None):
             small['functions']=[{key:fn[key] for key in ('name','exclusive_running_ns','measurement_complete') if key in fn}
                                 for fn in facts.get('functions') or []]
         from .report_io_projection import project_io_files
-        summaries.append(project_io_files(dict(row,result=small,scope=display['display_scopes'][position]),row))
+        summary={key:value for key,value in row.items() if key!='native_optimization_proposals'}
+        summaries.append(project_io_files(dict(summary,result=small,scope=display['display_scopes'][position]),row))
     result['findings']=summaries
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
     with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames,JsonRows(directory=Path(path).parent) as work_rows,JsonRows(directory=Path(path).parent) as bound_work_rows:
@@ -120,6 +121,4 @@ def _frame_summary(frame):
         for cause in target.get('analysis_results') or []]}
     if target.get('displayed_primary_problem') is not None:
         summary['target']['displayed_primary_problem']=target['displayed_primary_problem']
-    if target.get('optimization_proposals'):
-        summary['target']['optimization_proposals']=target['optimization_proposals']
     return summary

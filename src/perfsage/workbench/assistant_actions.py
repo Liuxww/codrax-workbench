@@ -105,7 +105,9 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
             if not any(x['id'] == identity for x in datasets):datasets.append(item)
         profiles = [dict(row) for row in db.execute('SELECT id,name FROM profiles ORDER BY id LIMIT 30')]
         from .shared_directories import require_allowed
-        roots = []
+        roots = [];named_roots=[]
+        from ipaddress import IPv4Address
+        from .assistant_intents import directory_candidates
         for row in db.execute('SELECT id,label,path FROM import_roots ORDER BY id'):
             try:require_allowed(db,row['id'])
             except WorkbenchError:continue
@@ -115,9 +117,20 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
             prefix=row['path'].rstrip('/\\')
             spellings={prefix,prefix.replace('\\','/'),prefix.replace('/','\\')}
             aliases=[name for name in spellings if name and (name+'/' in message or name+'\\' in message or message.strip()==name)]
+            # A display prefix does not change an explicitly named IPv4 host.
+            # Only registered label metadata supplies aliases, never mount paths.
+            for match in re.finditer(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])',row['label']):
+                host=match.group()
+                try:IPv4Address(host)
+                except ValueError:continue
+                if (host!=row['label'] and host not in aliases and
+                        directory_candidates(message,[dict(id=row['id'],label=host)])):
+                    aliases.append(host)
             if aliases:item['aliases']=aliases
-            roots.append(item)
-            if len(roots)==30:break
+            if directory_candidates(message,[item]):
+                if len(named_roots)<30:named_roots.append(item)
+            elif len(roots)<30:roots.append(item)
+        roots=named_roots+roots[:30-len(named_roots)]
         accounts = [dict(row) for row in db.execute('SELECT id,username,enabled FROM users ORDER BY username LIMIT 30')]
     return dict(jobs=jobs, datasets=datasets, attachments=attachments, profiles=profiles, roots=roots,
                 accounts=accounts,

@@ -84,6 +84,19 @@ def test_remote_tool_names_are_bounded_and_do_not_shadow_local_names():
     assert len(agent_chat.remote_tool_name('s'*40,'t'*100))<=64
 
 
+def test_empty_mcp_configuration_does_not_load_unused_adapter(monkeypatch):
+    import builtins
+    from perfsage.workbench.agent_mcp import tools_for_turn
+    original=builtins.__import__
+    def guarded(name,*args,**kwargs):
+        if name.startswith('langchain_mcp_adapters'):pytest.fail('unused MCP adapter imported')
+        return original(name,*args,**kwargs)
+    monkeypatch.setattr(builtins,'__import__',guarded)
+    async def run():
+        async with tools_for_turn({}) as tools:assert tools==[]
+    asyncio.run(run())
+
+
 def test_cold_sdk_loading_does_not_block_event_loop(fake_model,monkeypatch):
     import threading
     install,AI=fake_model

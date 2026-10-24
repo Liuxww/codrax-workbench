@@ -2,7 +2,7 @@
 
 import re
 
-INVESTIGATION_VERSION='deterministic-investigation/42-running-load-evidence'
+INVESTIGATION_VERSION='deterministic-investigation/46-scheduler-observations-presentation-integrity'
 
 
 

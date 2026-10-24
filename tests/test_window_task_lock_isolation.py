@@ -32,21 +32,22 @@ def update(database,sql,args=()):
 def test_real_wal_writer_does_not_block_publication_or_checkpoint(tmp_path,monkeypatch):
     from perfsage.vnext import mode_execution
     workspace,run_id,database=submitted(tmp_path)
-    writes=[];acquire=catalog_module._acquire_transaction
-    def acquiring(db):writes.append(time.monotonic());return acquire(db)
+    writes=[];acquire=catalog_module._acquire_transaction;writer_held=[False]
+    def acquiring(db):
+        assert not writer_held[0], 'publication attempted a catalog write behind the held writer'
+        writes.append(time.monotonic());return acquire(db)
     monkeypatch.setattr(catalog_module,'_acquire_transaction',acquiring)
     def working(rows,run,*,publication_guard,on_batch,**kwargs):
         with closing(sqlite3.connect(str(database))) as writer:
             writer.execute('BEGIN IMMEDIATE')
-            before=len(writes);started=time.monotonic()
+            before=len(writes);writer_held[0]=True
             try:
                 # This is the same guard supplied to native_tools.ToolSession.
                 for _ in range(5):
                     with publication_guard():pass
                 on_batch(rows[0]['trace'],[dict(window={'row':rows[0]['row']},status='completed')])
                 assert len(writes)==before
-                assert time.monotonic()-started<1
-            finally:writer.rollback()
+            finally:writer_held[0]=False;writer.rollback()
         return {'status':'completed'}
     monkeypatch.setattr(mode_execution,'run_rows',working)
     result=tasks.execute_window_task(workspace,run_id,defer_retention=True)
@@ -224,13 +225,14 @@ def test_heartbeat_renews_while_analysis_interpreter_holds_gil(tmp_path,monkeypa
     from perfsage.vnext.task_heartbeat import TaskHeartbeat
     workspace,run_id,database=submitted(tmp_path)
     monkeypatch.setattr(tasks,'HEARTBEAT_INTERVAL_SECONDS',.02)
-    # Audit actual writes during the GIL stall; helper startup uses the normal
-    # admission lease, independently of the runtime renewal being tested.
-    with closing(sqlite3.connect(str(database))) as db:
-        db.executescript('CREATE TABLE heartbeat_audit(renewed_at REAL); '
-            'CREATE TRIGGER audit_heartbeat AFTER UPDATE OF lease_until ON window_task '
-            "BEGIN INSERT INTO heartbeat_audit VALUES((julianday('now')-2440587.5)*86400); END;")
-    children=[];prepare=TaskHeartbeat.prepare
+    children=[];prepare=TaskHeartbeat.prepare;activate=TaskHeartbeat.activate
+    def short_confirmed_lease(self,*args,**kwargs):
+        # Keep normal claim/startup admission. The independent renewer grants
+        # the short lease only once it owns the live connection; interpreter
+        # startup/handshake disk latency is not the GIL scenario under test.
+        kwargs['lease_seconds']=.5
+        return activate(self,*args,**kwargs)
+    monkeypatch.setattr(TaskHeartbeat,'activate',short_confirmed_lease)
     def track(self):
         prepare(self);children.append(self.process)
     monkeypatch.setattr(TaskHeartbeat,'prepare',track)
@@ -242,13 +244,10 @@ def test_heartbeat_renews_while_analysis_interpreter_holds_gil(tmp_path,monkeypa
     def working(rows,run,*,publication_guard,cancelled,**kwargs):
         with closing(sqlite3.connect(str(database))) as db:
             before=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
-        began=time.time()
+        assert 0<before-time.time()<=.5
         block(1200 if os.name=='nt' else 1200000)
-        ended=time.time()
         with closing(sqlite3.connect(str(database))) as db:
             after=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
-            assert db.execute('SELECT COUNT(*) FROM heartbeat_audit WHERE renewed_at>? AND renewed_at<?',
-                (began+.05,ended-.05)).fetchone()[0]>0
         assert after>before and after>time.time()
         assert not cancelled()
         with publication_guard():pass

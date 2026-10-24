@@ -216,10 +216,13 @@ Value priority_detail(const PerfsageFrameAux& auxiliary,const PerfsageFrameOutpu
         auxiliary.priority_flags?auxiliary.priority_flags[3]:0);
     Array competitors;const auto& rows=value_array(query_metadata.at("runnable_running_threads"));
     for(std::size_t i=0;i<rows.size()&&i<5;++i)competitors.push_back(rows[i]);
-    return Object{{"semantics",semantics},{"durations",std::move(durations)},
+    Value detail=Object{{"semantics",semantics},{"durations",std::move(durations)},
         {"low_priority_threshold",auxiliary.runnable&&auxiliary.runnable[0]?Value(auxiliary.runnable[2]):Value()},
         {"selected_priority",selected_priority},{"low_priority_duration_ns",output.priority_choices[2]},
         {"low_priority_minimum_ns",output.priority_choices[3]},{"competitors",std::move(competitors)}};
+    if(!query_metadata.at("runnable_observations").null())
+        detail["runnable_observations"]=query_metadata.at("runnable_observations");
+    return detail;
 }
 Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunningResult* running,
         bool include_others,I work_minimum=-1) {
@@ -296,14 +299,19 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
     }
     return detail;
 }
-Value supply_detail(const PerfsageRunningResult* running) {
+Value supply_detail(const PerfsageRunningResult* running,const PerfsageRunningScope* scope,const Value& frequency_supply) {
     if(!running||!running->integers||!running->ratios)return Value();
-    return Object{{"branch",running->integers[0]},{"observed_duration_ns",running->integers[6]},
+    return Object{{"branch",running->integers[0]},{"observed_duration_ns",scope?scope->observed_duration:0},{"threshold_ns",running->integers[6]},
         {"observed_running_ns",running->integers[2]},{"covered_running_ns",running->integers[3]},
         {"impact_duration_ns",running->integers[4]},{"counterfactual_estimate_ns",running->integers[5]},
         {"coverage_ratio",running->ratios[0]},
         {"supply_ratio",running->ratios[1]>=0?Value(running->ratios[1]):Value()},
-        {"threshold_known",running->integers[6]>0}};
+        {"threshold_known",running->integers[6]>0},
+        {"frequency_domains",value_field(frequency_supply,"domains")},
+        {"frequency_total_saved_ns",value_field(frequency_supply,"saved_ns")},
+        {"limit_saved_ns",value_field(frequency_supply,"limit_saved_ns")},
+        {"ramp_saved_ns",value_field(frequency_supply,"ramp_saved_ns")},
+        {"reference_policy","per_domain_no_cross_domain_migration"}};
 }
 Value running_clue(const ScopeEvidence& evidence,const PerfsageFrameOutput& output,
         const PerfsageRunningResult* running,const PerfsageFrameNode& node,const Value& policy) {
@@ -477,7 +485,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     if(primary_state==1) {
         primary["priority_detail"]=priority_detail(packet.auxiliary,output,query_metadata);
     } else if(primary_state==0&&running) {
-        primary["supply_counterfactual"]=supply_detail(running);
+        primary["supply_counterfactual"]=supply_detail(running,node.running,evidence.metadata.at("frequency_supply"));
         if(primary_code==0||running_function_unconfirmed) {
             primary["running_clue"]=running_clue(evidence,output,running,node,policy);
             primary["running_mechanism"]=running_mechanism(evidence,running,node,policy,function_deltas);
@@ -607,7 +615,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             }
         } else if(state==1&&!state_no_positive)row["priority_detail"]=priority_detail(packet.auxiliary,output,query_metadata);
         else if(state==0&&running) {
-            row["supply_counterfactual"]=supply_detail(running);
+            row["supply_counterfactual"]=supply_detail(running,node.running,evidence.metadata.at("frequency_supply"));
             if(code==0||running_unconfirmed) {
                 row["running_clue"]=running_clue(evidence,output,running,node,policy);
                 row["running_mechanism"]=running_mechanism(evidence,running,node,policy,function_deltas);

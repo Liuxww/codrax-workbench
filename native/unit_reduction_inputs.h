@@ -1,5 +1,6 @@
 #pragma once
 #include "analysis_unit_contract.h"
+#include "unit_finding_rows.h"
 #include <initializer_list>
 #include <memory>
 #include <vector>
@@ -8,6 +9,9 @@
 namespace perfsage::unit {
 // Global row payloads are immutable private spill records. Only sorted keys
 // and offsets survive between passes; an iterator owns one decoded row.
+// Writes use the existing 64 KiB JSON stream and checked 64-bit offsets; a
+// failed write never replaces the prior committed key. clear/destruction close
+// the OS-managed private file, including during exception unwinding.
 class ReductionRowMap {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -26,6 +30,18 @@ public:
     };
     Iterator begin()const;
     Iterator end()const;
+};
+// Complete, ordered findings remain in the existing private row store. Only
+// canonical hashes and ordinals are resident; hash collisions read full rows.
+class ReductionFindings final:public FindingRowEditor {
+    struct Impl;std::unique_ptr<Impl> impl_;
+public:
+    ReductionFindings(const ControlView&,std::string_view workspace);
+    ~ReductionFindings();
+    std::size_t size()const override;
+    std::shared_ptr<const Value> read(std::size_t)const override;
+    bool append(const Value&,bool deduplicate);
+    void transform(const std::function<void(Value&)>&)override;
 };
 // Private immutable byte snapshots, not facts or a new checkpoint format.
 // The verification barrier captures the exact verified bytes before releasing
@@ -75,5 +91,6 @@ public:
     Range select(std::initializer_list<const char*> fields={})const;
 };
 // Runtime IO location only; not part of frozen analysis/cache identity.
-Value reduce_receipts_in_workspace(const Value&,const Value&,const ControlView&,std::string_view);
+Value reduce_receipts_in_workspace(const Value&,const Value&,const ControlView&,std::string_view,
+    ReductionFindings* findings=nullptr);
 }

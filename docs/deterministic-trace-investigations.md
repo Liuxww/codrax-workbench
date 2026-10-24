@@ -125,5 +125,5 @@ power_cap/power_frequency_limit、cpu_quota/cgroup_cpu_throttled。
 - [Linux 电源子系统追踪事件](https://www.kernel.org/doc/html/latest/trace/events-power.html)
 - [OpenHarmony ArkCompiler 运行时](https://github.com/openharmony/arkcompiler_ets_runtime)
 
-资料定义事件、执行阶段和运行时行为；关键路径的证据门槛及统计保护是 PerfSage
+资料定义事件、执行阶段和运行时行为；关键路径的证据门槛及统计保护是 codrax
 自己的确定性规则。合成测试不能替代远端真实 Trace 验证。

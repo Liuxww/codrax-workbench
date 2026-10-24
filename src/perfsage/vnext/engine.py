@@ -8,7 +8,6 @@ from perfsage.result_retention import clean_completed_run
 from .catalog import Catalog
 from .run_pipeline import AnalysisContext
 from .phase_progress import PhaseProgress
-from .task_graph import build as build_task_graph
 
 from functools import partial
 from .run_admission import create_run, revise_run, _configuration, time_id
@@ -17,16 +16,17 @@ from .source_snapshot import _source_snapshot_error
 from .run_control import (AnalysisCancelled, request_cancel, cancellation_requested,
     _raise_if_cancelled, _clear_cancellation, _cancel_path)
 from .run_identity import _analysis_fingerprint
-from .run_publication import render_run, publish_trace, _export_reconciliation
+from .run_publication import render_run, publish_trace
 from .history_snapshots import freeze_history
 
 LOG=logging.getLogger('perfsage.vnext')
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None):
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
+    if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
     if workers<1 or workers>64:raise ValueError('workers must be between 1 and 64')
     if any(row.get('acquisition_ref') for row in manifest['sources']):
@@ -38,6 +38,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     snapshot_errors={}
     with PhaseProgress('source_validation',run_id=manifest['run_id'],finished=0,total=len(manifest.get('sources',[]))) as progress:
         for position,row in enumerate(manifest.get('sources',[]),1):
+            if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
             progress.update(side=row.get('side'),current=row.get('path'))
             try:check_cutoff(policy)
             except DeliveryCutoffReached:
@@ -56,16 +57,6 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
             append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='successful_analysis_fingerprint_match')
             with publication_guard():
-                if not (run/'reconciliation.json').is_file():
-                    existing['task_graph']=build_task_graph(
-                        existing.get('sources',[]),existing.get('findings',[]),existing.get('decisions',[]),
-                        existing.get('groups',[]),existing.get('optimizations',[]),
-                        config.get('constraints',{}),existing.get('codrax'),
-                        population_discovery=existing.get('population_discovery'),
-                        deep_investigation_plan=existing.get('deep_investigation_plan'),
-                        llm=existing.get('llm'))
-                    write_json(existing_path,existing)
-                    _export_reconciliation(run,existing)
                 if not (run/'report.html').is_file():render_run(run)
             return existing
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
@@ -88,7 +79,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     from .native_execution import run_trace
     from perfsage.native_unit import NativeUnitCancelled
     try:
-        return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,
+        return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,cancelled=cancelled,
             load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
                 context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
                 result_refs=context.config.get('history_result_refs'),
@@ -110,14 +101,15 @@ def _has_single_case_receipt(run,fingerprint):
     return False
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
+    if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
         result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
-            capture_case_receipt=capture_case_receipt)
+            capture_case_receipt=capture_case_receipt,cancelled=cancelled)
         clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:

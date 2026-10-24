@@ -2,6 +2,7 @@
 #include "unit_json.h"
 #include "native_io_path.h"
 #include "native_result_transport.h"
+#include "unit_value_compare.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <set>
 #include <stdexcept>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -131,6 +133,7 @@ struct ReductionRowMap::Impl {
     struct Row {Span span;Value memory;};
     ControlView control;std::filesystem::path workspace;bool spill;
     mutable std::FILE* file=nullptr;
+    std::uint64_t end=0;
     std::map<std::string,Row> rows;
     mutable std::vector<const std::pair<const std::string,Row>*> order;
     Impl(const ControlView& view,std::string_view directory,bool disk):control(view),spill(disk){
@@ -164,18 +167,17 @@ void ReductionRowMap::put(const std::string& key,const Value& value){
     auto& state=*impl_;check(state.control);Impl::Row row;
     if(state.spill) {
         if(!state.file)state.file=temporary_file(state.workspace);
-        if(std::fseek(state.file,0,SEEK_END))throw std::runtime_error("native reduction row append failed");
-        const auto raw=facts::bounded_result_json(value,state.control.cancelled);
-        row.span={tell(state.file),raw.size()};
-        for(std::size_t at=0;at<raw.size();) {
-            check(state.control);const auto n=std::min<std::size_t>(65536,raw.size()-at);
-            if(std::fwrite(raw.data()+at,1,n,state.file)!=n)throw std::runtime_error("native reduction row write failed");
-            at+=n;
-        }
+        // Reads reposition this same stream. Use its explicit 64-bit append
+        // offset, never Windows' signed-32-bit fseek or a whole-row JSON copy.
+        seek(state.file,state.end);
+        const auto bytes=facts::stream_result_json(value,[&](const char* data,std::size_t size){
+            if(std::fwrite(data,1,size,state.file)!=size)throw std::runtime_error("native reduction row write failed");
+        },state.control.cancelled,facts::result_stream_limit-state.end);
+        row.span={state.end,bytes};state.end+=bytes;
     } else row.memory=value;
     state.rows[key]=std::move(row);state.order.clear();
 }
-void ReductionRowMap::clear(){impl_->order.clear();impl_->rows.clear();if(impl_->file){std::fclose(impl_->file);impl_->file=nullptr;}}
+void ReductionRowMap::clear(){impl_->order.clear();impl_->rows.clear();impl_->end=0;if(impl_->file){std::fclose(impl_->file);impl_->file=nullptr;}}
 ReductionRowMap::Iterator ReductionRowMap::begin()const {
     auto& state=*impl_;state.order.clear();state.order.reserve(state.rows.size());
     for(const auto& row:state.rows)state.order.push_back(&row);
@@ -188,6 +190,64 @@ const std::pair<std::string,Value>& ReductionRowMap::Iterator::operator*()const 
         current.emplace(row.first,source->impl_->read(row.second));
     }
     return *current;
+}
+
+struct ReductionFindings::Impl {
+    ControlView control;std::string workspace;
+    std::unique_ptr<ReductionRowMap> rows,updates;std::size_t count=0;
+    std::map<std::size_t,std::vector<std::size_t>> hashes;
+    // The original input verification owns workspace validation and its error
+    // priority. Do not introduce an earlier row-workspace error at the boundary.
+    Impl(const ControlView& view,std::string_view directory):control(view),workspace(directory){}
+};
+ReductionFindings::ReductionFindings(const ControlView& control,std::string_view workspace):
+    impl_(std::make_unique<Impl>(control,workspace)){}
+ReductionFindings::~ReductionFindings()=default;
+std::size_t ReductionFindings::size()const{return impl_->count;}
+std::shared_ptr<const Value> ReductionFindings::read(std::size_t at)const{
+    if(at>=size())throw std::out_of_range("finding row outside reduction population");
+    auto value=impl_->rows->get(std::to_string(at));
+    if(!value)throw std::logic_error("committed finding row unavailable");
+    if(auto patch=impl_->updates?impl_->updates->get(std::to_string(at)):std::optional<Value>{}) {
+        auto& fields=std::get<facts::Object>(value->data);
+        for(const auto& name:patch->at("erase").items())fields.erase(name.text());
+        for(const auto& field:std::get<facts::Object>(patch->at("set").data))fields[field.first]=field.second;
+    }
+    return std::make_shared<const Value>(std::move(*value));
+}
+bool ReductionFindings::append(const Value& row,bool deduplicate){
+    auto& indices=impl_->hashes[detail::canonical_value_hash(row)];
+    if(deduplicate)for(const auto at:indices)
+        if(detail::canonical_value_equal(*read(at),row))return false;
+    if(!impl_->rows)impl_->rows=std::make_unique<ReductionRowMap>(impl_->control,impl_->workspace,true);
+    impl_->rows->put(std::to_string(size()),row);indices.push_back(impl_->count++);return true;
+}
+void ReductionFindings::transform(const std::function<void(Value&)>& edit){
+    // Appending/deduplication ends before the first mutation. Hash ordinals
+    // are no longer an authority over edited output rows.
+    impl_->hashes.clear();
+    for(std::size_t at=0;at<size();++at){
+        const auto before=read(at);Value value=*before;edit(value);
+        if(detail::canonical_value_equal(*before,value))continue;
+        const auto* previous=std::get_if<facts::Object>(&before->data);
+        const auto* next=std::get_if<facts::Object>(&value.data);
+        if(!previous||!next)throw std::invalid_argument("finding edits require object rows");
+        auto patch=(impl_->updates?impl_->updates->get(std::to_string(at)):std::optional<Value>{}).value_or(Value(facts::Object{{"set",facts::Object{}},{"erase",facts::Array{}}}));
+        auto& changed=std::get<facts::Object>(patch["set"].data);
+        std::set<std::string> erased;
+        for(const auto& name:patch.at("erase").items())erased.insert(name.text());
+        for(const auto& field:*next) {
+            const auto old=previous->find(field.first);
+            if(old==previous->end()||!detail::canonical_value_equal(old->second,field.second)) {
+                changed[field.first]=field.second;erased.erase(field.first);
+            }
+        }
+        for(const auto& field:*previous)if(!next->count(field.first)){changed.erase(field.first);erased.insert(field.first);}
+        facts::Array names;for(const auto& name:erased)names.emplace_back(name);
+        patch["erase"]=std::move(names);
+        if(!impl_->updates)impl_->updates=std::make_unique<ReductionRowMap>(impl_->control,impl_->workspace,true);
+        impl_->updates->put(std::to_string(at),patch);
+    }
 }
 
 struct ReductionInputStore::Impl {

@@ -181,10 +181,10 @@ def test_source_snapshot_relocation_keeps_semantic_solution_identity(tmp_path):
     assert first['proposal_id']==second['proposal_id'] and first['solution_evidence_digest']==second['solution_evidence_digest']
 
 
-def test_startup_markup_projects_ready_status_and_activation_only():
-    from perfsage.startup_report import optimization_proposals_markup
+def test_startup_markup_pauses_ready_status_and_activation():
+    from perfsage.startup_report import supplementary_evidence
     p=dict(title='方案',presentation=dict(status='可实施方案',note='未执行修改'),
         code_changes=[dict(activation='<script>bad()</script>')])
-    html=optimization_proposals_markup([p])
-    assert '可实施方案' in html and '条件待核实' not in html and '<script>' not in html
-    assert '&lt;script&gt;' in html
+    before=deepcopy(p)
+    assert supplementary_evidence(dict(optimization_proposals=[p]))==''
+    assert p==before

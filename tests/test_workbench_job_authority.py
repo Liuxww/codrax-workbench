@@ -125,14 +125,16 @@ def test_stale_active_tree_is_closed_without_projecting_new_owner(store):
     class Process:
         def poll(self):return 0
     class Tree:
-        process=Process();closed=False
-        def sample(self):return dict(uss_bytes=0,rss_bytes=0)
+        process=Process();closed=False;terminated=False
+        def sample(self):return dict(uss_bytes=0,rss_bytes=0,elapsed_seconds=0,process_count=0,cpu_seconds=0)
+        def terminate(self):self.terminated=True
+        def stopped(self):return self.terminated
         def close(self):self.closed=True
     tree=Tree();scheduler=Scheduler(store,dict(workers=1))
     scheduler.active['task']=dict(tree=tree,attempt=1)
     try:scheduler._poll()
     finally:scheduler.output_sampler.close();scheduler.result_cleanup.close()
-    assert tree.closed and not scheduler.active
+    assert tree.closed and tree.terminated and not scheduler.active
     assert get_job(store,'task')['status']=='running'
 
 
