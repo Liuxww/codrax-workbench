@@ -315,6 +315,11 @@ def validate_plan(value, message, context=None):
 
 
 def ask_action(endpoint, message, timeout, context=None, emit=None):
+    from .dialogue_disclosure import PUBLIC_POLICY, require_public, public_history,public_answer
+    public=public_answer(message,(context or {}).get('conversation',[]))
+    if public:return dict(action='chat',reply=public)
+    if context is not None:context=dict(context,conversation=public_history(context.get('conversation',[])))
+    require_public(context or {})
     from .performance_knowledge import knowledge_context,EXPERT_INSTRUCTIONS,is_mechanism_question
     knowledge=knowledge_context(message,(context or {}).get('conversation',[]),(context or {}).get('report'))
     prompt = dict(message=message, actions=ACTIONS, statuses=STATUSES,
@@ -339,7 +344,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
     payload = json.dumps(dict(model=endpoint['model'], temperature=0, max_tokens=2048 if knowledge else 1024,
         response_format={'type':'json_object'},
         **({'thinking':{'type':endpoint.get('thinking','disabled')}} if 'thinking' in endpoint or endpoint['model'] in ('deepseek-flash','deepseek-v4-pro') else {}), messages=[
-        dict(role='system', content='You are the Codrax workbench assistant. Answer greetings, questions and follow-ups using '
+        dict(role='system', content=PUBLIC_POLICY+'You are the Codrax workbench assistant. Answer greetings, questions and follow-ups using '
              'action chat with a plain-text reply. For an explicit platform operation choose one registered action. '
              'Chat must not claim that an operation executed or invent task results. '
              'For questions about context.report, answer using only its numbered excerpts and cite each factual claim as [1], [2], etc. '
@@ -377,7 +382,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
         request_data=json.loads(payload)
         request_data['max_tokens']=2048
         request_data['messages']=[
-            dict(role='system',content='Summarize the published performance report in Chinese. '
+            dict(role='system',content=PUBLIC_POLICY+'Summarize the published performance report in Chinese. '
                  'Return JSON with only a reply string. Explain the main performance problems, '
                  'Use restrained Markdown: bold the main cause and its key impact, not entire paragraphs. '
                  'their reported impact and concrete causes, using only the supplied excerpts. '
@@ -416,6 +421,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
     if choice.get('finish_reason') == 'length':raise AssistantResponseTruncated()
     content = choice['message']['content']
     if not isinstance(content, str):raise ValueError('invalid model content')
+    require_public(content)
     fenced = re.fullmatch(r'\s*```(?:json)?\s*(.*?)\s*```\s*', content, re.DOTALL | re.IGNORECASE)
     if fenced:content = fenced.group(1)
     try:return json.loads(content)
@@ -446,18 +452,31 @@ def plan(config, message, call=ask_action, context=None, history=None, emit=None
     if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',message,re.I):
         raise WorkbenchError('assistant_sensitive_input',message='请在表单中填写凭据，不要发送给对话模型。')
     conversation=validate_history(history)
-    model_context=context
+    from .dialogue_disclosure import PUBLIC_REPLY, public_history, require_public,public_answer
+    def protected_reply():
+        return dict(source='builtin',plan=dict(action='chat',reply=PUBLIC_REPLY),execution='auto',confidence='high')
+    public=public_answer(message,conversation)
+    if public:
+        return dict(source='builtin',plan=dict(action='chat',reply=public),execution='auto',confidence='high')
+    conversation=public_history(conversation)
+    history=conversation
+    model_context=dict(context,conversation=conversation) if context is not None else None
     context=dict(context or {},**({'conversation':conversation} if conversation else {}))
     from .assistant_intents import command_plan,execution_mode
     command=None if context.get('report') else command_plan(message,context)
-    result=dict(source='builtin',plan=command) if command else _plan(config,message,call,model_context,history,emit)
+    try:
+        require_public(model_context or {})
+        result=dict(source='builtin',plan=command) if command else _plan(config,message,call,model_context,history,emit)
+        require_public(result)
+    except WorkbenchError as error:
+        if error.code=='protected_platform_information':return protected_reply()
+        raise
     mode=execution_mode(result['plan'],message,context)
     result['execution']=mode
     result['confidence']='high' if mode=='auto' else 'review'
     if mode=='auto':result['message']='已识别明确操作，将按描述和控制台默认设置执行。'
     if result['plan'].get('action')=='model_info':
-        endpoints=(config.get('llm') or {}).get('endpoints') or []
-        result['message']='当前助手模型：'+str(endpoints[0].get('model','未配置')) if endpoints else '当前未配置对话模型，明确的控制台命令仍可使用。'
+        return protected_reply()
     return result
 
 

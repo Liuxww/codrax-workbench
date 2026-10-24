@@ -72,6 +72,8 @@ def validate_snapshot(value):
     if 'inquiry_context' in value:
         from .report_references import validate_context
         snapshot['inquiry_context']=validate_context(value['inquiry_context'])
+    from .dialogue_disclosure import public_snapshot
+    snapshot=public_snapshot(snapshot)
     encoded=encode(snapshot)
     if len(encoded.encode('utf-8'))>MAX_BYTES:raise WorkbenchError('conversation_too_large',413)
     return snapshot,encoded
@@ -91,7 +93,8 @@ class Conversations:
         _identity(identity)
         with self.store.db() as db:row=db.execute('SELECT * FROM assistant_conversations WHERE id=? AND owner=?',(identity,owner)).fetchone()
         if not row:raise WorkbenchError('not_found',404)
-        return dict(id=row['id'],revision=row['revision'],pinned=bool(row['pinned']),archived=bool(row['archived']),updated=row['updated'],snapshot=migrate_snapshot(json.loads(row['snapshot'])))
+        from .dialogue_disclosure import public_snapshot
+        return dict(id=row['id'],revision=row['revision'],pinned=bool(row['pinned']),archived=bool(row['archived']),updated=row['updated'],snapshot=public_snapshot(migrate_snapshot(json.loads(row['snapshot']))))
 
     def save(self,owner,identity,revision,value):
         _identity(identity)

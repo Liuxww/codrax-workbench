@@ -2,6 +2,7 @@
 import json
 import re
 import time
+from .dialogue_disclosure import public_preview
 
 
 def reply_preview(content, report=False):
@@ -47,7 +48,7 @@ def read_model_stream(response, emit, report=False):
         if not isinstance(delta,str):raise ValueError('invalid stream delta')
         content+=delta
         if len(content)>65536:raise ValueError('model response too large')
-        preview=reply_preview(content,report)
+        preview=public_preview(reply_preview(content,report))
         now=time.monotonic()
         if preview and preview!=last and now-updated>=0.04:
             if not generating:
@@ -56,7 +57,7 @@ def read_model_stream(response, emit, report=False):
         if choice.get('finish_reason'):finish=choice['finish_reason']
     if finish not in ('stop','length'):raise ValueError('incomplete model stream')
     # Flush the last safe preview even when the last chunk arrived within 40ms.
-    preview=reply_preview(content,report)
+    preview=public_preview(reply_preview(content,report))
     if preview and preview!=last:
         if not generating:emit(dict(type='status',phase='generating_answer',message='正在生成回答…'))
         emit(dict(type='text',text=preview,provisional=True))

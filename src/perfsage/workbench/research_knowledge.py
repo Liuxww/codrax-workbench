@@ -1,30 +1,22 @@
-"""Bounded excerpts from the repository's mechanism research, for dialogue only."""
+"""Bounded public product excerpts; internal research is not dialogue knowledge."""
 from functools import lru_cache
 from pathlib import Path
 import re
 import sys
 
 
-DOCUMENTS=(
-    ('docs/architecture-v1/aosp16-drawing-source-study.md',('aosp-pipeline','frame-timeline','resources')),
-    ('docs/architecture-v1/aosp16-p1-mechanisms.md',('presentation','scheduling','blocking')),
-    ('docs/architecture-v1/public-execution-source-map.md',('startup','harmony-pipeline','analysis-method','ffrt')),
-    ('docs/native-buffer-backpressure.md',('presentation','blocking')),
-    ('docs/architecture-v1/oh-guest-native-frame-chain.md',('harmony-pipeline','startup')),
-    ('docs/native-resource-solutions.md',('blocking','resources')),
-)
+DOCUMENTS=()
 
 # Shipped product documentation only: no model-supplied paths or private config.
 PROJECT_DOCUMENTS=(
-    ('docs/architecture-implementation.md',('project',)),
-    ('docs/codrax-console-user-guide.md',('project',)),
-    ('docs/platform-knowledge-base.md',('project',)),
+    ('docs/codrax-public-overview.md',('project',)),
 )
 
 
 @lru_cache(maxsize=9)
 def _document(relative):
     # Paths are a fixed repository catalogue, never supplied by the model/user.
+    if relative not in {name for name,_ in PROJECT_DOCUMENTS}:return ''
     candidates=(Path(__file__).resolve().parents[3]/relative,
                 Path(sys.prefix)/'share/perfsage'/relative)
     for path in candidates:
@@ -40,8 +32,10 @@ def research_context(topic_ids,query):
 
 def project_context(query):
     """Reuse the same bounded retrieval for current product docs, not designs."""
+    from .dialogue_disclosure import protected_question
+    if protected_question(query):return []
     return _retrieve(PROJECT_DOCUMENTS,{'project'},query,budget=3600,per_document=1200,
-                     scope='项目说明；保留原文设计/未实现/待验证状态，不是当前任务实测证据')
+                     scope='公开产品说明，不是当前任务实测证据')
 
 
 def _retrieve(documents,topic_ids,query,budget=6000,per_document=None,

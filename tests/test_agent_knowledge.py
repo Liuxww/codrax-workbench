@@ -23,8 +23,10 @@ def test_inquiry_receives_existing_project_and_domain_knowledge(fake_model, monk
     asyncio.run(run())
     prompt = captured['system_prompt']
     assert 'performance_knowledge' in prompt
-    assert '提交代理' in prompt
-    assert 'docs/architecture-implementation.md' in prompt
+    assert '公开机制知识' in prompt
+    assert 'docs/codrax-public-overview.md' in prompt
+    assert 'docs/architecture-implementation.md' not in prompt
+    assert 'PerfSage 业务口径' not in prompt
     assert 'read_knowledge' in prompt
     assert '不是当前任务的实测证据' in prompt
 
@@ -79,15 +81,15 @@ def test_installed_document_lookup_preserves_source_identity(monkeypatch,tmp_pat
     from perfsage.workbench import research_knowledge as research
     source=tmp_path/'absent/src/perfsage/workbench/research_knowledge.py'
     installed=tmp_path/'installed'
-    path=installed/'share/perfsage/docs/architecture-v1/aosp16-p1-mechanisms.md'
+    path=installed/'share/perfsage/docs/codrax-public-overview.md'
     path.parent.mkdir(parents=True)
     path.write_text('# installed mechanism\nPending verification.',encoding='utf8')
     monkeypatch.setattr(research,'__file__',str(source))
     monkeypatch.setattr(research.sys,'prefix',str(installed))
     research._document.cache_clear()
     try:
-        rows=research.research_context({'presentation'},'mechanism')
-        assert len(rows)==1 and rows[0]['source']=='docs/architecture-v1/aosp16-p1-mechanisms.md'
+        rows=research.project_context('使用说明')
+        assert len(rows)==1 and rows[0]['source']=='docs/codrax-public-overview.md'
         assert 'Pending verification' in str(rows)
     finally:research._document.cache_clear()
 

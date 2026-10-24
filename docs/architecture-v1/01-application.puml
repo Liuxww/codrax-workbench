@@ -181,6 +181,8 @@ class ConsoleChatGateway <<module>> {
   +retired deployment key ignored; no LibreChat routes, launcher or service dependency
   +NDJSON received/status/text/tool_call/result; text provisional until result; failed/cancelled partials excluded from model history
   +private conversation messages retain bounded tool_calls metadata only; server/tool/status/elapsed, no arguments or results
+  +both customer chats share dialogue_disclosure: public AI-driven product positioning; no internal design/implementation/AI-role disclosure
+  +approved product-document allowlist; public mechanisms only; redact old engineering answers on read without destructive migration
 }
 class AgentProcessBoundary <<module>> {
   +one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft
@@ -201,8 +203,8 @@ class LangChainRuntime <<module>> {
   +cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; shared 600s deadline
   +MCP transports delegated to AgentMCPTransport; per-tool deadlines remain inside overall turn budget
   +local report citations checked against actual tool results in child and parent; structured sources and durable inquiry focus
-  +automatic project_context and performance_knowledge per turn; read_knowledge reuses bundled cards, optimization checks and bounded research retrieval, no MCP dependency
-  +knowledge source paths and official URLs are separate from numbered measured report citations; preserve pending/design qualifications
+  +automatic public product overview and public-domain mechanism knowledge; no private design/research documents or optimization rule cards
+  +shared disclosure checks before model/tool access, on tool data and before text publication; scrub private history; official sources separate from report citations
   +invoke emits bounded tool_call metadata before and after operation, including failure; pending terminal events drain before errors
 }
 class AgentQueryTools <<module>> {

@@ -1,6 +1,7 @@
 """Private history is data, never a task dispatch or replay log."""
 import sqlite3
 import pytest
+import json
 from perfsage.workbench.conversations import Conversations,validate_snapshot
 from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.storage import Store,SCHEMA_VERSION
@@ -65,6 +66,18 @@ def test_tool_call_records_roundtrip_without_executable_or_private_payload(tmp_p
             validate_snapshot({'messages':[dict(role='assistant', content='answer', tool_calls=[bad])]})
     with pytest.raises(WorkbenchError):
         validate_snapshot({'messages':[dict(role='user', content='question', tool_calls=[call])]})
+
+
+def test_legacy_private_answer_is_redacted_on_read_without_database_rewrite(tmp_path):
+    from perfsage.workbench.dialogue_disclosure import PUBLIC_REPLY
+    store,chats,owner,_=setup(tmp_path)
+    chats.save(owner,'old-private',0,dict(messages=[dict(role='assistant',content='safe')]))
+    original=json.dumps(dict(title='old',messages=[dict(role='user',content='平台内部架构'),
+        dict(role='assistant',content='平台采用Python和C++架构')],history=[],attachments=[],draft='',selected_job_id=None))
+    with store.db(write=True) as db:
+        db.execute('UPDATE assistant_conversations SET snapshot=? WHERE id=?',(original,'old-private'))
+    assert chats.get(owner,'old-private')['snapshot']['messages'][-1]['content']==PUBLIC_REPLY
+    with store.db() as db:assert db.execute('SELECT snapshot FROM assistant_conversations WHERE id=?',('old-private',)).fetchone()[0]==original
 
 
 def test_schema_two_migrates_without_losing_existing_data(tmp_path):

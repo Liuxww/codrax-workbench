@@ -17,10 +17,7 @@ TREES=('src','native','templates','static','deploy/workbench-linux')
 # evolving architecture/research tree into every service generation.
 FILES=('pyproject.toml','docs/workbench-reservations.md','docs/workbench-statistics.md',
        'docs/workbench-result-archives.md','docs/codrax-console-user-guide.md','docs/workbench-common-commands.md',
-       'docs/architecture-implementation.md','docs/platform-knowledge-base.md',
-       'docs/native-buffer-backpressure.md','docs/native-resource-solutions.md',
-       'docs/architecture-v1/aosp16-drawing-source-study.md','docs/architecture-v1/aosp16-p1-mechanisms.md',
-       'docs/architecture-v1/public-execution-source-map.md','docs/architecture-v1/oh-guest-native-frame-chain.md')
+       'docs/codrax-public-overview.md')
 IDENTITY='''import hashlib,importlib.metadata,json,sys
 from pathlib import Path
 root=Path(sys.prefix).resolve()
