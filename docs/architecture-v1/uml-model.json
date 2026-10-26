@@ -48,6 +48,7 @@
         "TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; synchronous check polls child exit before cancel/publication reads and after SQLite errors; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish",
         "run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative",
         "job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel",
+        "window_tasks resume compatibility: exact reviewed Python SHA256 alias groups preserve legacy revision family; unreviewed source, native implementation and capability changes invalidate checkpoints; prior analysis_engine_changed resumes require proof bound to the exact frozen engine_run_id",
         "failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success",
         "Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart",
         "release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback",

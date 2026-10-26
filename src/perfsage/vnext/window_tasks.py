@@ -47,15 +47,30 @@ def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite
 
 
 def _engine_revision():
+    return _engine_revisions()[0]
+
+
+def _engine_revisions():
+    """Exact reviewed source aliases; all other code and kernel bytes stay frozen."""
+    from itertools import product
+    policy=json.loads(Path(__file__).with_name('resume_compatibility.json').read_text(encoding='utf-8'))
+    if policy.get('schema')!='task-resume-compatibility/1':
+        raise ValueError('unsupported task resume compatibility policy')
     root=Path(__file__).resolve().parents[1]
-    versions=[(str(path.relative_to(root)),digest(path))
-        for path in sorted(root.rglob('*.py')) if path.relative_to(root).parts[0]!='workbench']
+    versions=[]
+    for path in sorted(root.rglob('*.py')):
+        relative=path.relative_to(root)
+        if relative.parts[0]=='workbench':continue
+        value=digest(path)
+        groups=policy['sources'].get(relative.as_posix(),[])
+        equivalents=next((group for group in groups if value in group),[value])
+        versions.append([(str(relative),candidate) for candidate in equivalents])
     from ..evolution.runtime import analysis_identity
     governed=analysis_identity()
-    if governed is not None:versions.append(('capability_snapshot',governed))
+    if governed is not None:versions.append([('capability_snapshot',governed)])
     from ..native_unit import implementation_identity
-    versions.append(('native_unit_implementation',implementation_identity()))
-    return stable_id('window-engine',versions)
+    versions.append([('native_unit_implementation',implementation_identity())])
+    return tuple(stable_id('window-engine',variant) for variant in product(*versions))
 
 
 def _task(db,run_id):
@@ -367,7 +382,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             interval=HEARTBEAT_INTERVAL_SECONDS,retry=HEARTBEAT_RETRY_SECONDS,
             lock_wait=LOCK_WAIT_SECONDS,on_error=fail_heartbeat)
         revision=_engine_revision()
-        if revision!=request['engine_revision']:raise EngineChangedError('engine changed; submit a new task')
+        if revision!=request['engine_revision'] and request['engine_revision'] not in _engine_revisions():
+            raise EngineChangedError('engine changed; submit a new task')
         for path,identity in request['sources'].items():
             if _input_identity(path,request['configuration'])!=identity:raise ValueError('task input content changed')
         if request['kind']=='trace':

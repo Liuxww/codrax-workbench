@@ -1078,7 +1078,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['status'] in ('accepted','queued','ready','preparing','running'):
             return [] if row['cancel_requested'] else ['cancel']
         if row['status'] in ('failed','cancelled','recovery_required'):
-            return (['rerun'] if row['error_code']=='analysis_engine_changed' else ['resume','rerun'])+deletion
+            from .analysis_reuse import compatible_resume_run
+            incompatible=(row['error_code']=='analysis_engine_changed' and not compatible_resume_run(store,row))
+            return (['rerun'] if incompatible else ['resume','rerun'])+deletion
         if row['status'] in ('completed','partial'):return ['rerun']+archive_actions+deletion
         return []
 
@@ -1274,6 +1276,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             return {'id':job_id,'accepted':True}
         rerun=await body(request,('request_key',),('request_key',)) if action=='rerun' else None
         if rerun and (not isinstance(rerun['request_key'],str) or not 1<=len(rerun['request_key'])<=128):raise WorkbenchError('invalid_request_key')
+        compatible_run=None
+        if action=='resume' and row['error_code']=='analysis_engine_changed':
+            from .analysis_reuse import compatible_resume_run
+            compatible_run=compatible_resume_run(store,row)
         with store.db(write=True) as db:
             current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             if current['status']!=row['status']:raise WorkbenchError('state_conflict',409)
@@ -1285,7 +1291,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 from .version_lifecycle import check_job
                 check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id)
                 from .job_authority import request_resume
-                result=request_resume(db,job_id,current['attempt'],current['status'],actor['id'])
+                result=request_resume(db,job_id,current['attempt'],current['status'],actor['id'],
+                                      compatible_engine_run_id=compatible_run)
                 if result is None:raise WorkbenchError('state_conflict',409)
             audit(db,actor['id'],'job.'+action,job_id,row['project_id'])
         if scheduler:scheduler.notify_revocation()

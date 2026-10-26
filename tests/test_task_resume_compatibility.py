@@ -1,0 +1,118 @@
+"""Reviewed hosting changes may resume; unknown code/kernel changes fail closed."""
+import json
+from pathlib import Path
+
+import pytest
+
+from perfsage.vnext import window_tasks as tasks
+from perfsage.vnext.contracts import stable_id
+from test_workbench_app import service
+
+
+def policy():
+    return json.loads(Path(tasks.__file__).with_name('resume_compatibility.json').read_text())['sources']
+
+
+def legacy_revision(lock_version):
+    """The exact pre-policy revision algorithm, with reviewed historical bytes."""
+    root=Path(tasks.__file__).resolve().parents[1]
+    reviewed=policy();versions=[]
+    for path in sorted(root.rglob('*.py')):
+        relative=path.relative_to(root)
+        if relative.parts[0]=='workbench':continue
+        value=tasks.digest(path)
+        if relative.as_posix() in reviewed:
+            group=next(group for group in reviewed[relative.as_posix()] if value in group)
+            value=group[lock_version if path.name=='task_publication.py' else 0]
+        versions.append((str(relative),value))
+    from perfsage.evolution.runtime import analysis_identity
+    governed=analysis_identity()
+    if governed is not None:versions.append(('capability_snapshot',governed))
+    from perfsage.native_unit import implementation_identity
+    versions.append(('native_unit_implementation',implementation_identity()))
+    return stable_id('window-engine',versions)
+
+
+def test_policy_pins_current_reviewed_sources():
+    root=Path(tasks.__file__).resolve().parents[1]
+    for relative,groups in policy().items():
+        assert any(tasks.digest(root/relative) in group for group in groups),relative
+
+
+@pytest.mark.parametrize('lock_version',[0,1])
+def test_pre_policy_tasks_have_same_compatible_revision(lock_version):
+    assert legacy_revision(lock_version) in tasks._engine_revisions()
+    assert tasks._engine_revision()==legacy_revision(0)
+
+
+@pytest.mark.parametrize('filename',['engine.py','task_publication.py','window_tasks.py'])
+def test_unreviewed_python_change_invalidates_old_revisions(monkeypatch,filename):
+    before=set(tasks._engine_revisions());original=tasks.digest
+    monkeypatch.setattr(tasks,'digest',lambda path:'unknown-content' if path.name==filename else original(path))
+    assert before.isdisjoint(tasks._engine_revisions())
+
+
+def test_native_kernel_change_invalidates_old_revisions(monkeypatch):
+    from perfsage import native_unit
+    before=set(tasks._engine_revisions())
+    monkeypatch.setattr(native_unit,'implementation_identity',lambda:dict(abi=1,artifact_sha256='changed-kernel'))
+    assert before.isdisjoint(tasks._engine_revisions())
+
+
+@pytest.mark.parametrize('lock_version',[0,1])
+@pytest.mark.parametrize('changed_input',[False,True])
+def test_legacy_failed_task_reaches_engine_with_resume_enabled(tmp_path,monkeypatch,lock_version,changed_input):
+    from perfsage.vnext import engine
+    from perfsage.vnext.catalog import Catalog
+    trace=tmp_path/'capture.ftrace';trace.write_text('synthetic capture')
+    workspace=tmp_path/'tasks'
+    task=tasks.submit_trace_task(workspace,'legacy',[str(trace)],configuration={})
+    with Catalog(workspace/'catalog.sqlite').db() as db:
+        frozen=json.loads(db.execute('SELECT payload FROM window_task WHERE run_id=?',(task['run_id'],)).fetchone()[0])
+        frozen['engine_revision']=legacy_revision(lock_version)
+        db.execute("UPDATE window_task SET payload=?,status='failed' WHERE run_id=?",(json.dumps(frozen),task['run_id']))
+    seen=[]
+    def create(inputs,root,**options):
+        (root/options['run_id']/'import.json').write_text('{}')
+    def analyze(run,**options):
+        seen.append(options['resume'])
+        return dict(status='succeeded')
+    monkeypatch.setattr(engine,'create_run',create)
+    monkeypatch.setattr(engine,'analyze_run',analyze)
+    if changed_input:
+        trace.write_text('different input')
+        with pytest.raises(ValueError,match='input content changed'):
+            tasks.execute_window_task(workspace,task['run_id'],resume=True)
+        assert seen==[]
+    else:
+        assert tasks.execute_window_task(workspace,task['run_id'],resume=True)['status']=='completed'
+        assert seen==[True]
+
+
+@pytest.mark.parametrize('compatible',[True,False])
+def test_previously_engine_changed_job_requires_proven_frozen_run(service,compatible):
+    from perfsage.workbench.worker import execution_workspace
+    from perfsage.vnext.catalog import Catalog
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    uploaded=client.post(base+'/uploads?name=input.ftrace',content=b'synthetic',headers=headers).json()
+    job_id=uploaded['job']['id'];store=app.state.store
+    with store.db() as db:
+        job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
+    workspace=execution_workspace(store,job)
+    source=store.root/'input.ftrace';source.write_bytes(b'synthetic')
+    task=tasks.submit_trace_task(workspace,'legacy',[str(source)],configuration={})
+    with Catalog(workspace/'catalog.sqlite').db() as db:
+        frozen=json.loads(db.execute('SELECT payload FROM window_task WHERE run_id=?',(task['run_id'],)).fetchone()[0])
+        frozen['engine_revision']=legacy_revision(1) if compatible else 'unreviewed-engine'
+        db.execute('UPDATE window_task SET payload=? WHERE run_id=?',(json.dumps(frozen),task['run_id']))
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET kind='analysis',request=?,status='failed',error_code='analysis_engine_changed',engine_run_id=? WHERE id=?",
+                   (json.dumps(dict(dataset_ids=[uploaded['id']],kind='trace')),task['run_id'],job_id))
+    endpoint='/api/workbench/v1/jobs/'+job_id
+    assert ('resume' in client.get(endpoint).json()['allowed_actions']) is compatible
+    assert client.post(endpoint+'/resume',headers=headers).status_code==(202 if compatible else 409)
+    with store.db() as db:
+        current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+    assert current['status']==('queued' if compatible else 'failed')
+    assert current['explicit_resume']==int(compatible)

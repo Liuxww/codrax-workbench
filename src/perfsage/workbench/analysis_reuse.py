@@ -8,6 +8,23 @@ from .storage import encode
 from .case_selection import has_platform_case_filter
 
 
+def compatible_resume_run(store,job):
+    """Return a proven frozen run; missing/corrupt legacy metadata fails closed."""
+    if not job['engine_run_id']:return None
+    from .worker import execution_workspace
+    catalog=execution_workspace(store,job)/'catalog.sqlite'
+    if not catalog.is_file():return None
+    try:
+        with sqlite3.connect(catalog.resolve().as_uri()+'?mode=ro',uri=True) as engine:
+            row=engine.execute('SELECT payload FROM window_task WHERE run_id=?',(job['engine_run_id'],)).fetchone()
+        if not row:return None
+        frozen=json.loads(row[0])
+        from ..vnext.window_tasks import _engine_revisions
+        if frozen.get('engine_revision') in _engine_revisions():return job['engine_run_id']
+    except (OSError,sqlite3.Error,ValueError,TypeError,AttributeError):return None
+    return None
+
+
 def defer_shared_identity(store, project, dataset_ids):
     """Classify registered selections using service metadata only."""
     with store.db() as db:

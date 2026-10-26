@@ -6548,3 +6548,25 @@ ThreadPoolExecutor 观察线程执行：最多一个样本在途，无后台轮�
 输入层把锁超时识别为可重试的 HTTP 503 `input_lock_timeout`，异常链保留锁路径、
 等待上限及底层 OS 异常；不增加等待时长或自动重试。属于 Python 输入接入职责，
 无新组件、跨语言接口、数据库迁移或 UML 关系变化。
+
+## 2026-10-26 审核过的更新允许恢复旧任务
+
+`vnext/resume_compatibility.json` 是随代码发布、经 release 文件清单保护的精确 SHA256
+等价清单，不由用户配置或根据异常类型推断兼容。`window_tasks._engine_revisions` 保留
+原按路径排序、逐 Python 文件／capability snapshot／原生实现身份组成的版本算法，
+只为命中清单的文件展开等价散列；首项作为规范身份，历史组合也可通过恢复校验。
+未命中清单的文件继续按实际字节参与身份；原生库、能力、其他分析代码变化仍不兼容。
+LF／CRLF 分组各自保留，不授权跨平台恢复。清单缺失或格式不支持时明确失败。
+
+本次只审核 task_publication.py 在 440e9fcc 与 f5fd0859 间的超时诊断变化，以及
+window_tasks.py 本次恢复身份校验接入。今后每次等价变更都需审核完整文件差异并记录
+确切散列；真正改变分析／控制语义的代码不得加入旧等价组。不按目录排除调度代码，
+也不把更新后的任意代码或任意旧任务标为兼容。包数据同步包含清单。
+
+旧 failed／cancelled／recovery_required 任务仍由用户显式选择 resume；不自动重新运行。
+若旧错误是 analysis_engine_changed，输入资源仍可用且该任务冻结的 engine_revision 属于
+当前等价集合时，恢复动作重新开放。兼容检查在服务 writer 外读取既有引擎元数据，
+`request_resume` 的可选 compatible_engine_run_id 证明必须与当前行完全相同，防止换绑
+后沿用旧证明。缺失、损坏或未知身份仍仅允许 rerun。旧 payload、检查点和结论不改写；
+输入、配置、检查点散列、单元请求／内核身份、预算和取消校验沿用既有实现。
+这是 Python 任务协议与恢复编排，不新增 C++ 规则、ABI 或缓存版本；UML 同步说明。

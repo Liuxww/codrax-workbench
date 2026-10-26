@@ -29,7 +29,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-perfsage = ["knowledge/*.json", "evolution/contracts/*.json", "vnext/default_config.json", "workbench/web/*.html", "workbench/web/*.css", "workbench/web/*.js", "workbench/web/*.svg", "workbench/web/*.xlsx"]
+perfsage = ["knowledge/*.json", "evolution/contracts/*.json", "vnext/default_config.json", "vnext/resume_compatibility.json", "workbench/web/*.html", "workbench/web/*.css", "workbench/web/*.js", "workbench/web/*.svg", "workbench/web/*.xlsx"]
 
 [tool.setuptools.data-files]
 "share/perfsage/docs" = ["docs/workbench-reservations.md", "docs/workbench-statistics.md", "docs/workbench-result-archives.md", "docs/codrax-console-user-guide.md", "docs/workbench-common-commands.md", "docs/codrax-public-overview.md"]

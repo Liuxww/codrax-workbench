@@ -168,6 +168,14 @@ def test_changed_engine_is_not_resumable(store):
         assert request_resume(db,'task',1,'failed','u1') is None
 
 
+def test_resume_compatibility_proof_is_bound_to_exact_engine_run(store):
+    running(store,engine_run_id='frozen-run');complete(store,status='failed')
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET error_code='analysis_engine_changed' WHERE id='task'")
+        assert request_resume(db,'task',1,'failed','u1',compatible_engine_run_id='other-run') is None
+        assert request_resume(db,'task',1,'failed','u1',compatible_engine_run_id='frozen-run')['explicit_resume']==1
+
+
 def test_recovery_publication_cannot_reopen_cancelled_or_completed_owner(store):
     running(store);complete(store)
     with store.db(write=True) as db:
