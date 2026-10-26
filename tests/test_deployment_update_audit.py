@@ -14,6 +14,16 @@ from source_runtime import source_environment,source_unit
 from test_release_runtime import installation,commands
 
 
+def test_dependency_metadata_supports_binary_extras_in_multiline_arrays(tmp_path):
+    from source_runtime import requirements
+    (tmp_path/'pyproject.toml').write_text(
+        '[project]\ndependencies = ["jsonschema>=4"]\n'
+        '[project.optional-dependencies]\nworkbench = [\n'
+        '  "psycopg[binary]>=3.1,<4",\n  "psycopg2-binary>=2.9,<3",\n] # drivers\n',
+        encoding='utf8')
+    assert requirements(tmp_path)==['jsonschema>=4','psycopg[binary]>=3.1,<4','psycopg2-binary>=2.9,<3']
+
+
 def test_build_environment_removes_old_python_and_pip_destinations(tmp_path):
     project,_,_,_=installation(tmp_path)
     old=dict(PYTHONHOME='/old/python',PYTHONUSERBASE='/old/user',PYTHONPYCACHEPREFIX='/old/cache',
@@ -49,6 +59,8 @@ def test_candidate_dependencies_do_not_pin_obsolete_environment(tmp_path):
     install=next(row for row in calls if 'install' in row)
     assert 'jsonschema==4.17.3' not in install
     assert 'jsonschema>=4' in install
+    assert 'psycopg[binary]>=3.1,<4' in install
+    assert 'psycopg2-binary>=2.9,<3' in install
     create=next(row for row in calls if '-m' in row and 'venv' in row)
     assert Path(create[0])==Path(sys.executable)
     candidate=project/'runtime/releases/v1'

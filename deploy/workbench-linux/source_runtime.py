@@ -88,7 +88,7 @@ def requirements(project,*,deployment=None):
         header=re.search(r'^\['+re.escape(section)+r'\]\s*$',text,re.M)
         if not header:raise ValueError('Missing dependency section: '+section)
         body=text[header.end():].split('\n[',1)[0]
-        match=re.search(r'^'+re.escape(key)+r'\s*=\s*(\[[\s\S]*?\])',body,re.M)
+        match=re.search(r'^'+re.escape(key)+r'\s*=\s*(\[[\s\S]*?\])[ \t\r]*(?:#.*)?$',body,re.M)
         if not match:raise ValueError('Missing dependency array: '+key)
         try:values=ast.literal_eval(match.group(1))
         except (ValueError,SyntaxError) as error:

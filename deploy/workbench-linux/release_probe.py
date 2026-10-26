@@ -63,6 +63,31 @@ def tool_request(config,scratch):
     return unit
 
 
+def assert_same_result(actual,expected,path='$'):
+    """Compare reruns strictly except for the schema's computation stopwatch."""
+    if type(actual) is not type(expected):
+        raise AssertionError(f'{path}: type {type(actual).__name__} != {type(expected).__name__}')
+    if isinstance(actual,dict):
+        if actual.keys()!=expected.keys():
+            raise AssertionError(f'{path}: fields differ; actual_only={sorted(actual.keys()-expected.keys())}; '
+                                 f'expected_only={sorted(expected.keys()-actual.keys())}')
+        for key in sorted(actual):
+            if key=='elapsed_ns' and actual.get('schema')==expected.get('schema')=='runnable-contention/1':
+                # These are independent native executions. Keep both saved
+                # values intact; require valid stopwatches rather than equality.
+                for value in (actual[key],expected[key]):
+                    if type(value) is not int or value<0:
+                        raise AssertionError(f'{path}.{key}: expected a nonnegative integer stopwatch; got {value!r}')
+                continue
+            assert_same_result(actual[key],expected[key],f'{path}.{key}')
+    elif isinstance(actual,list):
+        if len(actual)!=len(expected):raise AssertionError(f'{path}: length {len(actual)} != {len(expected)}')
+        for index,(left,right) in enumerate(zip(actual,expected)):
+            assert_same_result(left,right,f'{path}[{index}]')
+    elif json.dumps(actual,allow_nan=False)!=json.dumps(expected,allow_nan=False):
+        raise AssertionError(f'{path}: {actual!r} != {expected!r}')
+
+
 def probe_owned_tools(unit,checkpoint,*,require_nonempty=True):
     """Compare owned tools with the existing JSON transport on synthetic input."""
     from perfsage import native_unit
@@ -83,12 +108,12 @@ def probe_owned_tools(unit,checkpoint,*,require_nonempty=True):
         outcome=original,plan=plan,replies=replies))
     expected.pop('diagnostics',None)
     with native_unit.execute_owned(unit) as owned:
-        assert owned.plan_tools({},lambda:False)==planned
+        assert_same_result(owned.plan_tools({},lambda:False),planned,'$.plan')
         assert owned.apply_tools(plan,replies,lambda:False) is owned
         ref,header=_save_native_checkpoint(checkpoint,unit,nullcontext,lambda:False,producer=owned.write_checkpoint)
     restored=_load_outcome(ref)
     assert header['streamed_bytes']>0
-    assert json.dumps(restored,sort_keys=True,allow_nan=False)==json.dumps(expected,sort_keys=True,allow_nan=False)
+    assert_same_result(restored,expected)
     before=original['analysis'];after=restored['analysis']
     assert [row['primary_conclusion'] for row in before['findings']]==[
         row['primary_conclusion'] for row in after['findings']]

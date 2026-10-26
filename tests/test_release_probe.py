@@ -79,6 +79,41 @@ def test_probe_failure_saves_step_and_completed_prefix_with_original_cause(tmp_p
         ('single_trace','passed'),('version_comparison','failed')]
 
 
+def test_probe_failure_reports_the_differing_result_field(tmp_path):
+    from release_probe import assert_same_result,run_check
+    report=dict(status='running',scenarios=[])
+    with pytest.raises(RuntimeError,match=r'\$\.analysis\.findings\[0\]\.duration'):
+        run_check(report,tmp_path,'owned_empty',lambda:assert_same_result(
+            {'analysis':{'findings':[{'duration':11}]}},
+            {'analysis':{'findings':[{'duration':10}]}}))
+    saved=json.loads((tmp_path/'acceptance.json').read_text())
+    assert '$.analysis.findings[0].duration: 11 != 10' in saved['scenarios'][0]['error']
+
+
+@pytest.mark.parametrize('fault',[None,'schema','missing','negative','float','bool','status','duration','other_elapsed'])
+def test_rerun_comparison_only_allows_valid_runnable_stopwatch_differences(fault):
+    from copy import deepcopy
+    from release_probe import assert_same_result
+    expected={'analysis':{'resource':{'schema':'runnable-contention/1',
+        'elapsed_ns':10,'status':'observed','duration_ns':42},'elapsed_ns':50}}
+    actual=deepcopy(expected);actual['analysis']['resource']['elapsed_ns']=20
+    before=deepcopy(actual);saved=deepcopy(expected)
+    detail=actual['analysis']['resource']
+    if fault=='schema':detail['schema']='other/1'
+    elif fault=='missing':del detail['elapsed_ns']
+    elif fault=='negative':detail['elapsed_ns']=-1
+    elif fault=='float':detail['elapsed_ns']=20.0
+    elif fault=='bool':detail['elapsed_ns']=True
+    elif fault=='status':detail['status']='partial'
+    elif fault=='duration':detail['duration_ns']=43
+    elif fault=='other_elapsed':actual['analysis']['elapsed_ns']=51
+    if fault is None:
+        assert_same_result(actual,expected)
+        assert actual==before and expected==saved
+    else:
+        with pytest.raises(AssertionError,match=r'\$\.analysis'):assert_same_result(actual,expected)
+
+
 @pytest.mark.parametrize('fault',['missing','failed','duplicate','legacy'])
 def test_acceptance_gate_rejects_incomplete_matrix(fault):
     from release_probe import REQUIRED_SCENARIOS
